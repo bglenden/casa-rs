@@ -18,7 +18,7 @@ use casa_ms::observation_io::{
 use casa_observation::{
     AntennaId, AntennaPointing, BatchBuffers, BatchHeader, Catalogue, CorrelationAxis, FieldId,
     ObservationId, OrderedBaseline, PartitionId, PointingSeries, Roles, ScanEntry, ScanId, Sharing,
-    TimeBaselineGrid, WeightRule,
+    TimeBaselineGrid, VisibilityUnits, WeightRule,
 };
 
 use super::*;
@@ -278,6 +278,10 @@ fn describe(
     for (part, plan) in catalogue.partitions.iter_mut().zip(plans) {
         let scan = planned[plan.scan_index];
         part.intents = state_intents(session, scan).map(str::to_owned).collect();
+        // Simulation produces visibility values in Jy, even for an empty sky.
+        for group in &mut part.data_groups {
+            group.units = VisibilityUnits::Jansky;
+        }
     }
     let ids = catalogue
         .partitions

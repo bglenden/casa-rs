@@ -57,6 +57,7 @@ fn prepare(
         windows,
         pointings: &[(0, CENTRE, CENTRE)],
         pointing_of_scan: &[0],
+        window_of_scan: &[0],
         beam,
         frame: &frame,
         squint: None,
@@ -77,7 +78,7 @@ fn a_point_at_the_phase_centre_adds_its_flux_in_the_windows_basis() {
     let mut out = vec![Complex32::new(0.5, 0.0); 2 * 2 * 2];
     prediction
         .add_rows(
-            (0, 0),
+            0,
             [[120.0, -40.0, 3.0], [0.0, 0.0, 0.0]]
                 .into_iter()
                 .map(|row| (row, 0.)),
@@ -109,13 +110,7 @@ fn the_beam_scales_each_component_by_its_power_at_its_separation() {
     let mut out = vec![Complex32::new(0.0, 0.0); 2 * 2];
     // The zero spacing: the flux times the beam, whatever the phase.
     prediction
-        .add_rows(
-            (0, 0),
-            [([0.0, 0.0, 0.0], 0.)].into_iter(),
-            &mut out,
-            None,
-            0,
-        )
+        .add_rows(0, [([0.0, 0.0, 0.0], 0.)].into_iter(), &mut out, None, 0)
         .unwrap();
     let separation = separation_rad(offset, CENTRE);
     assert!((separation - 1.0e-4 * CENTRE[1].cos()).abs() < 1.0e-12);
@@ -229,13 +224,7 @@ fn a_rows_channels_predict_as_each_components_visibility_one_channel_at_a_time()
     let samples = window.channels * 4;
     let mut out = vec![Complex32::new(0.0, 0.0); rows.len() * samples];
     prediction
-        .add_rows(
-            (0, 0),
-            rows.into_iter().map(|row| (row, 0.)),
-            &mut out,
-            None,
-            0,
-        )
+        .add_rows(0, rows.into_iter().map(|row| (row, 0.)), &mut out, None, 0)
         .unwrap();
     for (row, uvw_m) in rows.into_iter().enumerate() {
         let expected = direct(
@@ -278,6 +267,7 @@ fn a_prediction_holds_the_bytes_its_targets_say_before_it_is_formed() {
                 ),
             ],
             pointing_of_scan: &[2, 0, 2],
+            window_of_scan: &[0, 0, 1],
             beam,
             frame: &frame,
             squint: None,

@@ -117,6 +117,21 @@ impl DataPlan {
         self.phases.iter().all(DataPhase::is_empty)
     }
 
+    pub(crate) fn components_only(&self) -> bool {
+        self.phases.iter().all(|phase| {
+            phase
+                .steps_for_scan(0)
+                .iter()
+                .all(|step| matches!(step, phase::DataStep::PredictComponents { .. }))
+        })
+    }
+
+    pub(crate) fn predicts_acquisition(&self, index: usize, scan: &super::observe::Scan) -> bool {
+        self.phases
+            .iter()
+            .any(|phase| phase.predicts_scan(index) && phase.selection.contains_scan(scan))
+    }
+
     pub(crate) fn predicts_images(&self) -> bool {
         self.phases
             .iter()

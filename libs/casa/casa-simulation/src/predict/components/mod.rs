@@ -101,6 +101,8 @@ pub(crate) struct ComponentTargets<'a> {
     pub(crate) pointings: &'a [(usize, [f64; 2], [f64; 2])],
     /// `[scan]`: the scan's pointing.
     pub(crate) pointing_of_scan: &'a [usize],
+    /// `[scan]`: the scan's prepared frequency and correlation axis.
+    pub(crate) window_of_scan: &'a [usize],
     pub(crate) beam: Option<&'a BeamPattern>,
     pub(crate) frame: &'a MeasFrame,
     pub(crate) squint: Option<squint::Config>,
@@ -142,7 +144,8 @@ impl ComponentTargets<'_> {
             + self.windows.len() * size_of::<PreparedWindow>()
             + field_slots * size_of::<Option<FieldTerms>>()
             + self.pointings.len() * per_field
-            + size_of_val(self.pointing_of_scan)) as u64
+            + size_of_val(self.pointing_of_scan)
+            + size_of_val(self.window_of_scan)) as u64
             + self.squint.as_ref().map_or(0, |config| {
                 Squint::bytes(
                     self.workers,
@@ -174,8 +177,8 @@ pub(crate) struct ComponentPrediction {
     windows: Vec<PreparedWindow>,
     /// `[pointing]`: a pointing's terms, `None` for one not prepared.
     fields: Vec<Option<FieldTerms>>,
-    /// `[scan]`: the scan's pointing.
-    of_scan: Vec<usize>,
+    /// `[scan]`: the scan's pointing and prepared spectral axis.
+    of_scan: Vec<(usize, usize)>,
     /// The bytes [`Self::bytes`] counts, admitted before they were formed
     /// and held with them.
     _reservation: Reservation,
@@ -308,7 +311,12 @@ impl ComponentPrediction {
             transforms,
             windows,
             fields,
-            of_scan: targets.pointing_of_scan.to_vec(),
+            of_scan: targets
+                .pointing_of_scan
+                .iter()
+                .copied()
+                .zip(targets.window_of_scan.iter().copied())
+                .collect(),
             _reservation: reservation,
         })
     }
@@ -346,7 +354,7 @@ impl ComponentPrediction {
             + self.directions.len() * size_of::<MDirection>()
             + windows
             + fields
-            + self.of_scan.len() * size_of::<usize>()) as u64
+            + self.of_scan.len() * size_of::<(usize, usize)>()) as u64
             + self
                 .squint
                 .as_ref()
@@ -378,7 +386,7 @@ impl ComponentPrediction {
         self.squint
             .as_ref()
             .map(|squint| {
-                let pointing = self.of_scan[scan];
+                let pointing = self.of_scan[scan].0;
                 let terms = self.fields[pointing].as_ref().expect("prepared pointing");
                 squint.prepare_job((field, pointing), times, &terms.phase, &self.frame)
             })
@@ -386,35 +394,28 @@ impl ComponentPrediction {
     }
 
     /// Add to `out` the visibilities of `rows` (each row's raw uvw in
-    /// metres) of scan `scan` with DATA_DESCRIPTION `description`, at the
-    /// scan's pointing. A description supplies both frequencies and products.
+    /// metres) of scan `scan`, using its prepared frequencies, products and pointing.
     /// `out` holds the rows' samples back to back,
     /// `[row][channel][correlation]`.
     pub(crate) fn add_rows(
         &self,
-        (scan, description): (usize, usize),
+        scan: usize,
         rows: impl Iterator<Item = ([f64; 3], f64)> + Clone,
         out: &mut [Complex32],
         context: Option<BeamContext>,
         worker: usize,
     ) -> Result<(), casa_components::ComponentError> {
-        let Some(terms) = self
-            .of_scan
-            .get(scan)
-            .and_then(|&pointing| self.fields.get(pointing))
-            .and_then(Option::as_ref)
-        else {
-            // A prediction covers the scans observed before it, whose
-            // pointings it prepared.
+        let Some(&(pointing, window)) = self.of_scan.get(scan) else {
             debug_assert!(false, "scan {scan} was not observed before the prediction");
             return Ok(());
         };
-        let prepared = &self.windows[description];
+        let terms = self.fields[pointing].as_ref().expect("prepared pointing");
+        let prepared = &self.windows[window];
         let (channels, correlations) = (prepared.channels, prepared.correlations);
         let powers = terms
             .powers
             .as_ref()
-            .map(|powers| powers[description].as_slice());
+            .map(|powers| powers[window].as_slice());
         let mut workspace = self
             .squint
             .as_ref()

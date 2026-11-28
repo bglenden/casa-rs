@@ -784,6 +784,51 @@ mod tests {
         );
     }
 
+    /// A late path substitution cannot redirect an already bound write.
+    #[test]
+    fn late_directory_replacement_does_not_redirect_a_bound_update() {
+        let root = tempfile::tempdir().expect("root");
+        let other = tempfile::tempdir_in(root.path()).expect("other");
+        let path = fixture(root.path());
+        let replacement = fixture(other.path());
+        let relocated = root.path().join("relocated.ps.zarr");
+        let before = contents(&replacement);
+        let observation = super::super::Msv4Observation::open(&path).unwrap();
+        let session = UpdateSession::over_msv4(
+            observation,
+            &[UpdateTarget::new("base", WritableRole::Visibilities)],
+        )
+        .unwrap();
+        let request = request(session.observation());
+        let mut traversal = session.observation().bind_read(&request).unwrap();
+        let mut updater = session.updater(&request, &[0]).unwrap();
+        let mut buffers = BatchBuffers::default();
+        let Some(ReadEvent::Batch(batch)) = traversal.next(&mut buffers).unwrap() else {
+            panic!("fixture has a visibility batch");
+        };
+        std::fs::rename(&path, &relocated).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        let patched = batch.shape().iter().product::<usize>();
+        updater.write(&batch, &[doubled(&batch).view()]).unwrap();
+        updater
+            .finish()
+            .expect("the captured store stays addressable");
+        assert!(
+            contents(&path) == before,
+            "the replacement store must stay unchanged"
+        );
+        let (values, flags) = contents(&relocated);
+        assert_eq!(flags, before.1);
+        for (index, (&actual, &original)) in values.iter().zip(&before.0).enumerate() {
+            let expected = if index < patched {
+                original * 2.0
+            } else {
+                original
+            };
+            assert_eq!(actual, expected, "element {index} of the captured store");
+        }
+    }
+
     /// An absent chunk (one equal to the fill value is never stored) is
     /// first written by an update; when that write fails it stays absent
     /// and reads as the fill value. `FLAG`'s chunk `c/2/0/0/0` is absent in

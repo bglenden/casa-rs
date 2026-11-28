@@ -8,6 +8,8 @@
 //! Blosc or Zstandard bytes codecs, `unix`-format times and the units the
 //! schema requires. Anything else is refused with a typed error.
 
+#[cfg(unix)]
+mod bound_root;
 mod cursor;
 mod ephemeris;
 mod held;

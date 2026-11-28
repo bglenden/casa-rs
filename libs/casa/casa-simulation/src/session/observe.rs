@@ -176,6 +176,9 @@ pub(crate) struct Scan {
     pub(crate) observation_id: i32,
     pub(crate) field_id: usize,
     pub(crate) spectral_window_id: usize,
+    /// The correlation axis paired with the spectral window.
+    pub(crate) polarization_id: usize,
+    /// Native metadata used by the legacy append and row-query paths.
     pub(crate) data_description_id: usize,
     /// The J2000 phase centre, radians: the field's PHASE_DIR, on which
     /// CASA's `VisBuffer` phases the DATA `predict` writes.
@@ -425,6 +428,7 @@ impl super::Simulator {
                     observation_id,
                     field_id,
                     spectral_window_id,
+                    polarization_id: self.data_descriptions[data_description_id].polarization,
                     data_description_id,
                     phase_center_rad: self.fields[field_id].direction_rad,
                     pointing_rad,

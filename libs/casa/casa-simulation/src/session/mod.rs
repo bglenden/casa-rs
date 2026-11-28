@@ -39,6 +39,7 @@ mod feeds;
 pub mod fields;
 pub(crate) mod focus;
 mod from_ms;
+pub(crate) mod from_observation;
 mod gains;
 mod later_noise;
 mod mosaic;
@@ -216,6 +217,13 @@ pub struct Simulator {
     /// The MeasurementSet `openfromms` opened, whose rows `close` patches;
     /// `None` when `close` creates the MeasurementSet.
     opened: Option<from_ms::OpenedMs>,
+    pub(crate) packed_generation: Option<
+        Result<
+            casa_ms::observation_io::Msv2PackedGeneration,
+            casa_ms::observation_io::Msv2PackedError,
+        >,
+    >,
+    opened_observation: Option<from_observation::OpenedObservation>,
     scan_memory: Option<casa_imaging_runtime::Reservation>,
     /// Original MAIN rows preceding a separately rendered append segment.
     noise_row_offset: u64,
@@ -283,6 +291,8 @@ impl Simulator {
             beam_angle_increment_rad: std::f64::consts::TAU,
             data_plan: DataPlan::default(),
             opened: None,
+            packed_generation: None,
+            opened_observation: None,
             noise_row_offset: 0,
             existing_array_id: 0,
         }
@@ -592,6 +602,11 @@ impl Simulator {
         field_ids: &[i64],
         ms_select: &str,
     ) -> SimulatorResult<()> {
+        if self.opened_observation.is_some() && !ms_select.trim().is_empty() {
+            return Err(SimulatorError::not_yet_implemented(
+                "openfromms on MSv4 does not yet support a simulator TaQL selection (#1055)",
+            ));
+        }
         tracing::info!("Selecting data");
         let windows: Vec<usize> = (0..self.spectral_windows.len())
             .filter(|window| {
@@ -663,9 +678,12 @@ impl Simulator {
     ///
     /// A failure to create, read or write the observation or a side table.
     pub fn close_with_report(
-        self,
+        mut self,
     ) -> SimulatorResult<Vec<casa_ms::observation_io::creation::Loss>> {
-        let losses = if self.opened.is_some() {
+        let losses = if let Some(source) = self.opened_observation.take() {
+            write::patch_observation(&self, source)?;
+            Vec::new()
+        } else if self.opened.is_some() {
             if self.scans.iter().any(|scan| scan.planned().is_some()) {
                 self.append_existing()?;
             } else {
@@ -754,7 +772,7 @@ impl Simulator {
         Arc::clone(&self.data_descriptions)
     }
     pub(crate) fn correlations_for_scan(&self, scan: &Scan) -> &[i32] {
-        &self.polarizations[self.data_descriptions[scan.data_description_id].polarization]
+        &self.polarizations[scan.polarization_id]
     }
 
     pub(crate) fn fields(&self) -> &[Field] {

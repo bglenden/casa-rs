@@ -27,7 +27,7 @@ impl TableUseLock {
     /// Returns an error if the table cannot be opened or a writer holds an
     /// access lock while this handle attaches.
     pub fn acquire(path: &Path) -> Result<Self, TableError> {
-        Self::open(path, false, 1)
+        Self::open(path, false, 1, false)
     }
 
     /// Marks the table open, waiting if another process holds its write lock.
@@ -36,7 +36,7 @@ impl TableUseLock {
     /// the table's request list. The temporary read lock is released after
     /// the in-use marker is established.
     pub fn acquire_waiting(path: &Path) -> Result<Self, TableError> {
-        Self::open(path, false, 0)
+        Self::open(path, false, 0, false)
     }
 
     /// Mark a read-only attachment as open, waiting for a current writer.
@@ -44,7 +44,7 @@ impl TableUseLock {
     /// # Errors
     /// Returns an error for an unreadable table or a failed lock request.
     pub fn acquire_waiting_readonly(path: &Path) -> Result<Self, TableError> {
-        Self::open(path, true, 0)
+        Self::open(path, true, 0, false)
     }
 
     /// Mark a read-only attachment as open where locking is available.
@@ -54,7 +54,38 @@ impl TableUseLock {
     /// # Errors
     /// Returns an error for an unreadable table or a conflicting writer.
     pub fn acquire_readonly(path: &Path) -> Result<Self, TableError> {
-        Self::open(path, true, 1)
+        Self::open(path, true, 1, false)
+    }
+
+    /// Keep a casacore read lock while a cached table identity is in use.
+    /// This opens the lock and directory only, without reading table cells
+    /// or descriptors. A read-only table with no lock file can be held
+    /// by directory identity, as with [`Self::acquire_readonly`].
+    ///
+    /// # Errors
+    /// A writer holds the table or its directory or lock cannot be read.
+    pub fn hold_read(path: &Path) -> Result<Self, TableError> {
+        Self::open(path, true, 1, true)
+    }
+
+    /// The modification counter of the table held by this guard.
+    ///
+    /// # Errors
+    /// The lock file's synchronization state cannot be read.
+    pub fn modify_counter(&self, path: &Path) -> Result<Option<u32>, TableError> {
+        #[cfg(unix)]
+        if let Some(lock) = &self._lock_file {
+            return lock
+                .read_sync_data()
+                .map(|sync| sync.map(|sync| sync.modify_counter))
+                .map_err(|error| TableError::LockIo {
+                    path: path.display().to_string(),
+                    message: error.to_string(),
+                });
+        }
+        #[cfg(not(unix))]
+        let _ = path;
+        Ok(None)
     }
 
     /// Whether a read-only directory has no lock file to join.
@@ -72,7 +103,12 @@ impl TableUseLock {
             })
     }
 
-    fn open(path: &Path, readonly: bool, attempts: u32) -> Result<Self, TableError> {
+    fn open(
+        path: &Path,
+        readonly: bool,
+        attempts: u32,
+        hold_read: bool,
+    ) -> Result<Self, TableError> {
         #[cfg(unix)]
         {
             let lock_io = |error: std::io::Error| TableError::LockIo {
@@ -112,7 +148,9 @@ impl TableUseLock {
                     message: outcome.refusal(LockType::Read, attempts),
                 });
             }
-            lock_file.release().map_err(lock_io)?;
+            if !hold_read {
+                lock_file.release().map_err(lock_io)?;
+            }
             Ok(Self {
                 _lock_file: Some(lock_file),
                 directory,
@@ -120,7 +158,7 @@ impl TableUseLock {
         }
         #[cfg(not(unix))]
         {
-            let _ = (path, readonly, attempts);
+            let _ = (path, readonly, attempts, hold_read);
             Ok(Self {})
         }
     }
