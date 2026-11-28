@@ -574,6 +574,7 @@ impl VisibilityScratch {
                     ))
                 })
         };
+        self.baselines.reserve_exact(rows.rows.len());
         for (&first, &second) in self.antenna1.iter().zip(&self.antenna2) {
             self.baselines.push(OrderedBaseline {
                 antenna1: antenna(first)?,
