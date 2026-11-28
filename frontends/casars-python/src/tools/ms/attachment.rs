@@ -45,7 +45,7 @@ impl Attachment {
 
     pub(super) fn with_split<T>(
         &self,
-        run: impl FnOnce(&OnceLock<String>) -> PyResult<T>,
+        run: impl FnOnce(Arc<OnceLock<String>>) -> PyResult<T>,
     ) -> PyResult<T> {
         if self.on_split_caller(|_| ()).is_some() {
             return Err(runtime_error(SPLIT_BUSY));
@@ -58,7 +58,7 @@ impl Attachment {
             });
         });
         let _restore = RestoreCaller;
-        run(&name)
+        run(name)
     }
 
     fn on_split_caller<T>(&self, read: impl FnOnce(&OnceLock<String>) -> T) -> Option<T> {

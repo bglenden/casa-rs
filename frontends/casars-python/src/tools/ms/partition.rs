@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use casa_ms::schema::main_table::OptionalMainColumn;
 
@@ -89,7 +89,7 @@ impl PyMsTool {
     ) -> PyResult<bool> {
         let time_split = operation == "split" && options.time_averaging.is_some();
         let write = |options: MsTransformTaskOptions, checkpoints| {
-            let checkpoints: Option<(SplitCheckpoints, &OnceLock<String>)> = checkpoints;
+            let checkpoints: Option<(SplitCheckpoints, Arc<OnceLock<String>>)> = checkpoints;
             let attached = self.attached.lock().map_err(runtime_error)?;
             let Some(ms) = attached.as_ref() else {
                 if operation != "partition" {
