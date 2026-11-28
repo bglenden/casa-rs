@@ -498,6 +498,14 @@ impl Msv4Observation {
         ))
     }
 
+    /// Whether a partition records effective integration time for its samples.
+    #[must_use]
+    pub fn has_exposure(&self, id: PartitionId) -> bool {
+        self.datasets
+            .get(id.0 as usize)
+            .is_some_and(|dataset| dataset.exposure.is_some())
+    }
+
     /// The dataset of partition `id` and its entry.
     pub(super) fn dataset(
         &self,

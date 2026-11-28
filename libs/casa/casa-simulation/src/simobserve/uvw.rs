@@ -14,11 +14,34 @@ pub(super) fn largest_signed_uv(
     path: &Path,
     resources: &SessionResources,
 ) -> Result<Option<f64>, SimobserveError> {
+    let mut largest = None;
+    survey(path, resources, &mut |[u, v, _]| {
+        largest = Some(largest.unwrap_or(f64::NEG_INFINITY).max(u).max(v));
+    })?;
+    Ok(largest)
+}
+
+/// A continuation recognises interferometric data by its actual UVW.
+pub(super) fn has_nonzero_uvw(
+    path: &Path,
+    resources: &SessionResources,
+) -> Result<bool, SimobserveError> {
+    let mut nonzero = false;
+    survey(path, resources, &mut |uvw| {
+        nonzero |= uvw.into_iter().any(|value| value != 0.0);
+    })?;
+    Ok(nonzero)
+}
+
+fn survey(
+    path: &Path,
+    resources: &SessionResources,
+    visit: &mut dyn FnMut([f64; 3]),
+) -> Result<(), SimobserveError> {
     let (host, policy) = (resources.host(), resources.policy());
     let budget = free_memory(host, policy) as usize;
     let mut reservation = Reservation::none();
     let mut refusal = None;
-    let mut largest = None;
     visit_stored_uvw(
         path,
         budget,
@@ -47,9 +70,7 @@ pub(super) fn largest_signed_uv(
                 }
             }
         },
-        &mut |[u, v, _]| {
-            largest = Some(largest.unwrap_or(f64::NEG_INFINITY).max(u).max(v));
-        },
+        visit,
     )
     .map_err(|error| {
         refusal.map_or_else(
@@ -59,6 +80,5 @@ pub(super) fn largest_signed_uv(
             },
             |admission| SimulatorError::admission(admission).into(),
         )
-    })?;
-    Ok(largest)
+    })
 }

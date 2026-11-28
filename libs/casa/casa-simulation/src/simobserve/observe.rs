@@ -110,10 +110,8 @@ fn render(
     sm.close_with_report().map_err(Into::into)
 }
 
-/// Keep an existing processing set in place until its replacement passes
-/// the stored baseline check. A new destination uses the same no-clobber
-/// publication as the common creation boundary.
-fn publish_msv4(
+/// Keep the existing set in place while its replacement is prepared.
+pub(super) fn publish_msv4(
     destination: &Path,
     overwrite: bool,
     create: impl FnOnce(&Path) -> Result<Vec<Loss>, SimobserveError>,

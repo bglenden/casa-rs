@@ -49,7 +49,7 @@ use casa_imaging_runtime::{
     free_memory,
 };
 use casa_ms::observation_io::{
-    Msv2Acquisitions, Msv2ComponentBatch, Msv2ComponentLayout, Msv2PackedPatch, Msv2PackedRows,
+    Msv2Acquisitions, Msv2PackedPatch, Msv2PackedRows, Msv2VisibilityBatch, Msv2VisibilityLayout,
 };
 use casa_ms::{
     MeasurementSetColumnStorage, MeasurementSetColumnWriteMode, MeasurementSetMutationColumnBatch,
@@ -91,6 +91,8 @@ struct PatchShape {
     reads_scratch: [bool; 2],
     /// Columns written: DATA and the scratch columns kept in step.
     columns: usize,
+    /// Additional typed antenna pairs held by the packed visibility adapter.
+    packed_baselines: bool,
     /// Antennas of the MeasurementSet.
     antennas: usize,
     /// Whether the noise needs each row's airmasses and exposure (the Tsys
@@ -157,7 +159,7 @@ pub(crate) fn patch_measurement_set(session: &Simulator) -> SimulatorResult<()> 
     if rows == 0 {
         return Ok(());
     }
-    let selected_components = plan.components_only()
+    let bound_visibilities = (plan.components_only() || plan.direct_thermal_only())
         && !plan.has_query()
         && opened.acquisitions.len() == session.scans().len();
     let resources = &session.options().resources;
@@ -170,7 +172,7 @@ pub(crate) fn patch_measurement_set(session: &Simulator) -> SimulatorResult<()> 
         },
     )
     .map_err(SimulatorError::admission)?;
-    let generation = if selected_components {
+    let generation = if bound_visibilities {
         session
             .packed_generation
             .as_ref()
@@ -183,11 +185,11 @@ pub(crate) fn patch_measurement_set(session: &Simulator) -> SimulatorResult<()> 
     let mut context = PatchContext {
         session,
         packed: Msv2PackedPatch::open(session.path(), rows, generation).map_err(lock_error)?,
-        partial_rows: !selected_components && plan.has_partial_rows(session.scans()),
+        partial_rows: !bound_visibilities && plan.has_partial_rows(session.scans()),
         _opening: reservation,
     };
-    if selected_components {
-        patch_components(&mut context, &opened.acquisitions)?;
+    if bound_visibilities {
+        patch_visibilities(&mut context, &opened.acquisitions)?;
     } else if let Ok(Some(cell)) = cell_shape(session) {
         patch_range(&mut context, &PatchRows::Legacy(0..rows), cell, false)?;
     } else {
@@ -222,7 +224,7 @@ pub(crate) fn patch_measurement_set(session: &Simulator) -> SimulatorResult<()> 
 
 enum PatchRows {
     Legacy(Range<usize>),
-    Components {
+    Visibilities {
         acquisitions: Msv2Acquisitions,
         scans: Range<usize>,
     },
@@ -232,7 +234,7 @@ impl PatchRows {
     fn len(&self) -> usize {
         match self {
             Self::Legacy(rows) => rows.len(),
-            Self::Components { acquisitions, .. } => acquisitions.row_count(),
+            Self::Visibilities { acquisitions, .. } => acquisitions.row_count(),
         }
     }
 
@@ -244,12 +246,12 @@ impl PatchRows {
                         scan.on_disk().expect("stored rows").start < rows.end
                     })
             }
-            Self::Components { scans, .. } => scans.clone(),
+            Self::Visibilities { scans, .. } => scans.clone(),
         }
     }
 }
 
-fn patch_components(
+fn patch_visibilities(
     context: &mut PatchContext<'_>,
     spans: &[Msv2Acquisitions],
 ) -> SimulatorResult<()> {
@@ -267,7 +269,7 @@ fn patch_components(
     .map_err(SimulatorError::admission)?;
     let mut selected = Vec::<(PatchRows, (usize, usize))>::with_capacity(spans.len());
     for (index, (scan, span)) in session.scans().iter().zip(spans).enumerate() {
-        if !session.data_plan().predicts_acquisition(index, scan) {
+        if !session.data_plan().updates_acquisition(index, scan) {
             continue;
         }
         let cell = (
@@ -275,7 +277,7 @@ fn patch_components(
             session.spectral_windows()[scan.spectral_window_id].channel_count,
         );
         if let Some((
-            PatchRows::Components {
+            PatchRows::Visibilities {
                 acquisitions,
                 scans,
             },
@@ -288,7 +290,7 @@ fn patch_components(
             scans.end += 1;
         } else {
             selected.push((
-                PatchRows::Components {
+                PatchRows::Visibilities {
                     acquisitions: span.clone(),
                     scans: index..index + 1,
                 },
@@ -350,6 +352,8 @@ fn patch_range(
             context.partial_rows && opened.corrected_data,
         ],
         columns: 1 + usize::from(opened.corrected_data) + usize::from(writes_model),
+        packed_baselines: matches!(rows, PatchRows::Visibilities { .. })
+            && plan.direct_thermal_only(),
         antennas: session.antennas().len(),
         airmass: noise_varies_by_row(plan),
         times: plan
@@ -380,10 +384,11 @@ fn patch_range(
                 .any(crate::predict::ComponentPrediction::needs_epoch),
         noise_scales: NoiseScales::of(plan, channels, None),
     };
-    let layout = Msv2ComponentLayout {
+    let layout = Msv2VisibilityLayout {
         cell: (correlations, channels),
         incremental: shape.reads_data,
         timed: shape.times,
+        noise_antennas: shape.packed_baselines.then_some(shape.antennas),
         corrected: opened.corrected_data,
         model: writes_model,
     };
@@ -394,8 +399,8 @@ fn patch_range(
         rows.len(),
         |budget| match rows {
             PatchRows::Legacy(rows) => patch_plan(&shape, &columns, budget, rows),
-            PatchRows::Components { acquisitions, .. } => {
-                Msv2PackedPatch::plan_components(acquisitions, layout, budget)
+            PatchRows::Visibilities { acquisitions, .. } => {
+                Msv2PackedPatch::plan_visibilities(acquisitions, layout, budget)
             }
         },
     )?;
@@ -435,8 +440,8 @@ fn patch_range(
         // As many runs as a batch can have, as admitted.
         runs: Vec::with_capacity(most_runs(shape.scans, batch_rows)),
         cursor: scan_scope.start,
-        component_start: 0,
-        component_end: scan_scope.end,
+        span_offset: 0,
+        scan_end: scan_scope.end,
         batches: 0,
     };
     let written = match rows {
@@ -447,11 +452,11 @@ fn patch_range(
                     patch.batch(&batch)
                 })?
         }
-        PatchRows::Components { .. } => context.packed.apply_components(
+        PatchRows::Visibilities { .. } => context.packed.apply_visibilities(
             admission.plan,
             layout,
-            write_error("the component patch"),
-            |batch, values| patch.component_batch(batch, values),
+            write_error("the visibility patch"),
+            |batch, values| patch.visibility_batch(batch, values),
         )?,
     };
     let (grid_preparations, grid_prepare) = patch
@@ -505,8 +510,8 @@ struct Patch<'s> {
     runs: Vec<Run>,
     /// The first scan the next batch can reach.
     cursor: usize,
-    component_start: usize,
-    component_end: usize,
+    span_offset: usize,
+    scan_end: usize,
     batches: usize,
 }
 
@@ -558,34 +563,34 @@ impl Patch<'_> {
         Ok(self.mutation(count))
     }
 
-    fn component_batch(
+    fn visibility_batch(
         &mut self,
-        batch: Msv2ComponentBatch<'_>,
+        batch: Msv2VisibilityBatch<'_>,
         output: &mut [Complex32],
     ) -> SimulatorResult<()> {
         let geometry = &mut self.reader.geometry;
         geometry.clear();
-        geometry.extend(
-            batch
-                .uvw_m
-                .iter()
-                .enumerate()
-                .map(|(index, &uvw_m)| RowGeometry {
-                    uvw_m,
-                    time_s: batch.time_s.get(index).copied().unwrap_or(0.0),
-                    ..RowGeometry::default()
-                }),
-        );
+        geometry.extend(batch.uvw_m.iter().enumerate().map(|(index, &uvw_m)| {
+            let baseline = batch.baselines.get(index);
+            RowGeometry {
+                antenna1: baseline.map_or(0, |value| value.antenna1.0 as usize),
+                antenna2: baseline.map_or(0, |value| value.antenna2.0 as usize),
+                uvw_m,
+                time_s: batch.time_s.get(index).copied().unwrap_or_default(),
+                exposure_s: batch.exposure_s.get(index).copied().unwrap_or_default(),
+                ..RowGeometry::default()
+            }
+        }));
         let end = batch.offset + geometry.len();
         let scans = self.session.scans();
         self.runs.clear();
         for (index, scan) in scans
             .iter()
             .enumerate()
-            .take(self.component_end)
+            .take(self.scan_end)
             .skip(self.cursor)
         {
-            let first = self.component_start;
+            let first = self.span_offset;
             let next = first + scan.row_count();
             let from = first.max(batch.offset);
             let to = next.min(end);
@@ -596,24 +601,25 @@ impl Patch<'_> {
                 break;
             }
             self.cursor = index + 1;
-            self.component_start = next;
+            self.span_offset = next;
         }
-        self.prediction
-            .as_mut()
-            .expect("component prediction")
-            .apply(
-                self.team,
-                DataBatch {
-                    rows: geometry,
-                    runs: &self.runs,
-                    first_row: 0,
-                    flags: None,
-                    stored: batch.stored,
-                },
-                output,
-                &self.shape.noise_scales,
-                false,
-            )?;
+        if let Some(array) = &self.array {
+            self.reader
+                .fill_airmass(array, (scans, &self.runs), self.shape.antennas)?;
+        }
+        self.prediction.as_mut().expect("visibility update").apply(
+            self.team,
+            DataBatch {
+                rows: &self.reader.geometry,
+                runs: &self.runs,
+                first_row: batch.first_acquisition,
+                flags: None,
+                stored: batch.stored,
+            },
+            output,
+            &self.shape.noise_scales,
+            false,
+        )?;
         self.batches += 1;
         Ok(())
     }
@@ -881,7 +887,7 @@ impl BatchReader {
     ) -> SimulatorResult<()> {
         for &(scan, start, count) in runs {
             for index in start..start + count {
-                let time_s = self.time[index];
+                let time_s = self.geometry[index].time_s;
                 if self.airmass_at != Some((scan, time_s.to_bits())) {
                     self.airmasses =
                         array.airmasses(scans[scan].phase_center_rad, time_s, antennas)?;
@@ -1073,7 +1079,10 @@ fn pipeline_bytes(shape: &PatchShape, columns: usize, batch_rows: usize) -> u64 
             + scratch);
     let times = staged * 8 * (u64::from(shape.times) + u64::from(shape.airmass));
     let written = columns as u64 * MUTATION_CELL_COPIES * (cell + size_of::<ArrayValue>() as u64);
-    let row = 4
+    let baselines =
+        u64::from(shape.packed_baselines) * size_of::<casa_observation::OrderedBaseline>() as u64;
+    let row = baselines
+        + 4
         + 4
         + 1
         + staged * 3 * 8
@@ -1164,6 +1173,7 @@ mod tests {
             reads_flags: false,
             reads_scratch: [false; 2],
             columns: 1,
+            packed_baselines: false,
             antennas: 1,
             airmass: false,
             times: false,

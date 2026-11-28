@@ -233,19 +233,21 @@ pub(crate) fn artifact(stem: &str, path: &Path) -> SimobserveArtifact {
         .and_then(|suffix| suffix.strip_prefix('.'))
         .unwrap_or(&name)
         .to_string();
-    let resource_kind = if kind == "ms" || kind.ends_with(".ms") || kind == "ps.zarr" {
-        RunProductKind::MeasurementSet
-    } else if kind.ends_with("skymodel")
-        || kind.ends_with(".flat")
-        || kind == "newmodel"
-        || kind == "quick.psf"
-    {
-        RunProductKind::CasaImage
-    } else if kind.ends_with(".txt") || kind.ends_with(".png") {
-        RunProductKind::File
-    } else {
-        RunProductKind::CasaTable
-    };
+    let resource_kind =
+        if kind == "ms" || kind.ends_with(".ms") || kind == "ps.zarr" || kind.ends_with(".ps.zarr")
+        {
+            RunProductKind::MeasurementSet
+        } else if kind.ends_with("skymodel")
+            || kind.ends_with(".flat")
+            || kind == "newmodel"
+            || kind == "quick.psf"
+        {
+            RunProductKind::CasaImage
+        } else if kind.ends_with(".txt") || kind.ends_with(".png") {
+            RunProductKind::File
+        } else {
+            RunProductKind::CasaTable
+        };
     SimobserveArtifact {
         label: name,
         kind,

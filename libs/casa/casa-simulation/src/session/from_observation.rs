@@ -25,9 +25,19 @@ use super::{Simulator, SimulatorFormat, SimulatorOptions, array::Antenna};
 /// The admitted source and its persisted address for each restored simulator scan.
 pub(crate) struct OpenedObservation {
     pub(crate) source: Msv4Observation,
-    pub(crate) stored_scans: Vec<(PartitionId, TimeRange)>,
+    pub(crate) stored_scans: Vec<StoredScan>,
     pub(crate) directory: std::fs::File,
     _opening: Reservation,
+}
+
+/// A stored scan's coordinate window and canonical acquisition ordinal.
+#[derive(Clone, Copy)]
+pub(crate) struct StoredScan {
+    pub(crate) partition: PartitionId,
+    pub(crate) times: TimeRange,
+    /// First sample's ordinal in the processing set's complete ordered grids.
+    /// This keeps the seeded sampler independent of selections and batching.
+    pub(crate) first_acquisition: u64,
 }
 
 pub(crate) fn verify_directory(path: &Path, directory: &std::fs::File) -> SimulatorResult<()> {
@@ -105,7 +115,7 @@ pub(super) fn open(path: &Path, options: SimulatorOptions) -> SimulatorResult<Si
 fn restore(
     session: &mut Simulator,
     source: &dyn StoredObservation,
-) -> SimulatorResult<Vec<(PartitionId, TimeRange)>> {
+) -> SimulatorResult<Vec<StoredScan>> {
     let catalogue = source.catalogue();
     let mut shape = request(vec![PartitionId(0)]);
     let mut integrations = 0usize;
@@ -129,8 +139,7 @@ fn restore(
     let memory = (catalogue.held_bytes() as u64)
         .saturating_mul(2)
         .saturating_add((integrations as u64).saturating_mul(
-            (size_of::<Scan>() + size_of::<(PartitionId, TimeRange)>() + 12 * size_of::<usize>())
-                as u64,
+            (size_of::<Scan>() + size_of::<StoredScan>() + 12 * size_of::<usize>()) as u64,
         ))
         .saturating_add(grid_scratch as u64);
     let resources = session.options.resources;
@@ -231,8 +240,12 @@ fn restore(
                 pointing_rad: phase,
                 rows: ScanRows::OnDisk(row..row + rows),
             });
+            addresses.push(StoredScan {
+                partition: id,
+                times: TimeRange::of_grid(&grid, start..start + len),
+                first_acquisition: row as u64,
+            });
             row += rows;
-            addresses.push((id, TimeRange::of_grid(&grid, start..start + len)));
             opened.scan_times_s.push([times[0], times[len - 1]]);
             opened.integration_times_s.push(times);
             start += len;

@@ -9,6 +9,7 @@ use std::path::Path;
 
 use super::integrations::Msv2Acquisitions;
 use casa_core::{ArrayValue, Complex32};
+use casa_observation::{AntennaId, OrderedBaseline};
 use casa_tables::{
     RequiredScalarColumnDestination, RequiredScalarColumnValuesMut, SelectedArray1DCellsMut,
     SelectedArray2DCellsMut, Table, TableError, TableOptions, TableUseLock, TableWriteLock,
@@ -233,7 +234,7 @@ pub enum Msv2PackedError {
     /// The lock and the scan metadata refer to different generations.
     #[error("MAIN changed since the stored scans were read")]
     Changed,
-    /// A table describing the selected prediction's geometry changed.
+    /// A table describing the selected visibility operation's geometry changed.
     #[error("{0:?} changed since the stored prediction geometry was read")]
     GeometryChanged(SubtableId),
     /// The old scan layout refers to a different number of acquisitions.
@@ -246,35 +247,44 @@ pub enum Msv2PackedError {
     },
 }
 
-/// The coordinates and existing visibilities of one packed component batch.
+/// The coordinates and existing visibilities of one packed acquisition batch.
 /// The inverse row mapping stays behind the adapter.
-pub struct Msv2ComponentBatch<'a> {
+pub struct Msv2VisibilityBatch<'a> {
     /// Acquisition offset within this selected span.
     pub offset: usize,
+    /// Acquisition ordinal used by row-seeded noise.
+    pub first_acquisition: u64,
     /// UVW triples in metres and acquisition order.
     pub uvw_m: &'a [[f64; 3]],
     /// Epoch seconds in acquisition order, empty when the model is untimed.
     pub time_s: &'a [f64],
-    /// Existing base visibility values for incremental prediction.
+    /// Integration exposure in seconds, present for Tsys noise.
+    pub exposure_s: &'a [f64],
+    /// Physical antenna pairs in acquisition order, present for Tsys noise.
+    pub baselines: &'a [OrderedBaseline],
+    /// Existing base visibility values for incremental operations.
     pub stored: Option<&'a [Complex32]>,
 }
 
-/// Shape and roles of a selected component prediction.
+/// Shape and roles of a selected visibility update.
 #[derive(Clone, Copy)]
-pub struct Msv2ComponentLayout {
+pub struct Msv2VisibilityLayout {
     /// Cell axes in native `[correlation, channel]` order.
     pub cell: (usize, usize),
     /// Read existing base visibility values.
     pub incremental: bool,
     /// Read the acquisition epoch coordinates.
     pub timed: bool,
+    /// Read antenna pairs for thermal noise to distinguish autos and crosses.
+    /// The value is the number of antennas in the held catalogue.
+    pub noise_antennas: Option<usize>,
     /// Update an existing corrected visibility group.
     pub corrected: bool,
     /// Update an existing model visibility group to unity.
     pub model: bool,
 }
 
-impl Msv2ComponentLayout {
+impl Msv2VisibilityLayout {
     fn columns(self) -> impl Iterator<Item = &'static str> {
         [
             ("DATA", true),
@@ -343,9 +353,9 @@ impl Msv2PackedPatch {
     ///
     /// # Errors
     /// The selected rows or the destination's batch budget are invalid.
-    pub fn plan_components(
+    pub fn plan_visibilities(
         rows: &Msv2Acquisitions,
-        layout: Msv2ComponentLayout,
+        layout: Msv2VisibilityLayout,
         available_bytes: usize,
     ) -> Result<MeasurementSetWritePlan, MeasurementSetWriteError> {
         let (correlations, channels) = layout.cell;
@@ -372,7 +382,7 @@ impl Msv2PackedPatch {
         )
     }
 
-    /// Update the exact acquisitions of a component plan with packed
+    /// Update the exact acquisitions of a visibility plan with packed
     /// domain coordinates. The callback writes base values in the buffer's
     /// `[acquisition][channel][correlation]` order. The adapter binds and
     /// maintains the matching corrected and model values when present.
@@ -380,25 +390,28 @@ impl Msv2PackedPatch {
     /// # Errors
     /// A batch cannot be read, processed or written. Earlier batches remain
     /// published according to the selected mutation's guarantees.
-    pub fn apply_components<E>(
+    pub fn apply_visibilities<E>(
         &mut self,
         plan: MeasurementSetWritePlan,
-        layout: Msv2ComponentLayout,
+        layout: Msv2VisibilityLayout,
         error: impl Fn(MeasurementSetWriteError) -> E,
-        mut process: impl FnMut(Msv2ComponentBatch<'_>, &mut [Complex32]) -> Result<(), E>,
+        mut process: impl FnMut(Msv2VisibilityBatch<'_>, &mut [Complex32]) -> Result<(), E>,
     ) -> Result<MeasurementSetWriteTelemetry, E> {
-        let mut scratch = ComponentScratch::default();
+        let mut scratch = VisibilityScratch::default();
         self.apply(plan, &error, |native| {
             scratch.read(&native, layout).map_err(&error)?;
-            let batch = Msv2ComponentBatch {
+            let batch = Msv2VisibilityBatch {
                 offset: scratch.offset,
+                first_acquisition: native.rows[0] as u64,
                 uvw_m: scratch.uvw.as_chunks::<3>().0,
                 time_s: &scratch.time,
+                exposure_s: &scratch.exposure,
+                baselines: &scratch.baselines,
                 stored: layout.incremental.then_some(scratch.stored.as_slice()),
             };
             process(batch, &mut scratch.predicted)?;
             scratch.offset += native.rows.len();
-            Ok(component_cells(&scratch.predicted, layout))
+            Ok(visibility_cells(&scratch.predicted, layout))
         })
     }
 
@@ -457,19 +470,23 @@ impl Msv2PackedPatch {
 }
 
 #[derive(Default)]
-struct ComponentScratch {
+struct VisibilityScratch {
     offset: usize,
     uvw: Vec<f64>,
     time: Vec<f64>,
+    exposure: Vec<f64>,
+    antenna1: Vec<i32>,
+    antenna2: Vec<i32>,
+    baselines: Vec<OrderedBaseline>,
     stored: Vec<Complex32>,
     predicted: Vec<Complex32>,
 }
 
-impl ComponentScratch {
+impl VisibilityScratch {
     fn read(
         &mut self,
         rows: &Msv2PackedRows<'_>,
-        layout: Msv2ComponentLayout,
+        layout: Msv2VisibilityLayout,
     ) -> Result<(), MeasurementSetWriteError> {
         let (corr, chan) = layout.cell;
         let elements = rows.rows.len() * corr * chan;
@@ -484,7 +501,9 @@ impl ComponentScratch {
                 "UVW must contain one triple per acquisition".into(),
             ));
         }
-        if layout.timed {
+        if let Some(antennas) = layout.noise_antennas {
+            self.read_thermal_geometry(rows, antennas, layout.timed)?;
+        } else if layout.timed {
             rows.read_scalars(&mut [RequiredScalarColumnDestination::new(
                 "TIME",
                 RequiredScalarColumnValuesMut::Float64(&mut self.time),
@@ -504,11 +523,70 @@ impl ComponentScratch {
         self.predicted.fill(Complex32::new(0., 0.));
         Ok(())
     }
+
+    fn read_thermal_geometry(
+        &mut self,
+        rows: &Msv2PackedRows<'_>,
+        antennas: usize,
+        timed: bool,
+    ) -> Result<(), MeasurementSetWriteError> {
+        self.antenna1.clear();
+        self.antenna2.clear();
+        self.exposure.clear();
+        self.baselines.clear();
+        let error = |error: TableError| MeasurementSetWriteError::Column(error.to_string());
+        let mut pairs = [
+            RequiredScalarColumnDestination::new(
+                "ANTENNA1",
+                RequiredScalarColumnValuesMut::Int32(&mut self.antenna1),
+            ),
+            RequiredScalarColumnDestination::new(
+                "ANTENNA2",
+                RequiredScalarColumnValuesMut::Int32(&mut self.antenna2),
+            ),
+        ];
+        if timed {
+            let [first, second] = pairs;
+            rows.read_scalars(&mut [
+                first,
+                second,
+                RequiredScalarColumnDestination::new(
+                    "TIME",
+                    RequiredScalarColumnValuesMut::Float64(&mut self.time),
+                ),
+                RequiredScalarColumnDestination::new(
+                    "EXPOSURE",
+                    RequiredScalarColumnValuesMut::Float64(&mut self.exposure),
+                ),
+            ])
+            .map_err(error)?;
+        } else {
+            rows.read_scalars(&mut pairs).map_err(error)?;
+        }
+        let antenna = |value: i32| {
+            u32::try_from(value)
+                .ok()
+                .filter(|&antenna| (antenna as usize) < antennas)
+                .map(AntennaId)
+                .ok_or_else(|| {
+                    MeasurementSetWriteError::Column(format!(
+                        "MAIN names antenna {value}, which ANTENNA does not have"
+                    ))
+                })
+        };
+        for (&first, &second) in self.antenna1.iter().zip(&self.antenna2) {
+            self.baselines.push(OrderedBaseline {
+                antenna1: antenna(first)?,
+                antenna2: antenna(second)?,
+            });
+        }
+        Ok(())
+    }
 }
 
-fn component_cells(
+fn visibility_cells(
     values: &[Complex32],
-    layout: Msv2ComponentLayout,
+    layout: Msv2VisibilityLayout,
 ) -> Vec<MeasurementSetMutationColumnBatch> {
     let (correlations, channels) = layout.cell;
     let shape = IxDyn(&[correlations, channels]).f();
@@ -525,19 +603,19 @@ fn component_cells(
     let mut columns =
         Vec::with_capacity(1 + usize::from(layout.corrected) + usize::from(layout.model));
     if layout.corrected {
-        columns.push(component_column("CORRECTED_DATA", data.clone()));
+        columns.push(visibility_column("CORRECTED_DATA", data.clone()));
     }
     if layout.model {
-        columns.push(component_column(
+        columns.push(visibility_column(
             "MODEL_DATA",
             vec![cell(vec![Complex32::new(1., 0.); samples]); data.len()],
         ));
     }
-    columns.insert(0, component_column("DATA", data));
+    columns.insert(0, visibility_column("DATA", data));
     columns
 }
 
-fn component_column(column: &str, data: Vec<ArrayValue>) -> MeasurementSetMutationColumnBatch {
+fn visibility_column(column: &str, data: Vec<ArrayValue>) -> MeasurementSetMutationColumnBatch {
     MeasurementSetMutationColumnBatch {
         name: column.into(),
         values: MeasurementSetMutationColumnValues::Arrays(data),

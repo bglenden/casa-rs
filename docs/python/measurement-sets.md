@@ -9,8 +9,8 @@ in `.ps.zarr`.
 | Public Python parameter | Operation | MSv2 | MSv4 | End-to-end tests |
 | --- | --- | --- | --- | --- |
 | `tools.simulator.open(ms=…, outformat=…)` | Create a simulated observation at `close()` | Default or `outformat="msv2"` | `outformat="msv4"` with [simulation limits](#simulate-an-observation) | [CASA and XRADIO simulation checks][simulator-tests] |
-| `tools.simulator.openfromms(ms=…)` | Predict into an existing observation at `close()` | Yes | [Component prediction](#predict-into-an-existing-observation) | [CASA and XRADIO prediction checks][simulator-reopen-tests] |
-| `tasks.simobserve(project=…, outformat=…)` | Create the simulated observation in the project | Default or `outformat="msv2"` | `outformat="msv4"` for [interferometric projects](#simulate-a-project) | [CASA and XRADIO task checks][simobserve-tests] |
+| `tools.simulator.openfromms(ms=…)` | Predict or add thermal noise to an existing observation at `close()` | Yes | [Component prediction](#predict-into-an-existing-observation) and [thermal noise](#add-thermal-noise-to-an-existing-observation) | [Prediction][simulator-reopen-tests] and [thermal noise][simulator-thermal-tests] |
+| `tasks.simobserve(project=…, outformat=…)` | Create or continue a simulated observation in the project | Default or `outformat="msv2"` | `outformat="msv4"` for [interferometric projects](#simulate-a-project) | [Creation][simobserve-tests] and [continuation][simobserve-thermal-tests] |
 | `tasks.importvla(vis=…, outformat=…)` | Create a MeasurementSet from a VLA archive | Default or `outformat="msv2"` | `outformat="msv4"` with [archive limits](#import-vla-archives) | [CASA and XRADIO archive checks][importvla-tests] |
 | `tasks.msconvert(vis=…)` | Read an existing MeasurementSet | Yes | Yes | [All four input/output pairings][format-tests] |
 | `tasks.msconvert(outputvis=…, outformat=…)` | Create a new MeasurementSet | `outformat="msv2"` | `outformat="msv4"` | [All four input/output pairings][format-tests] |
@@ -21,6 +21,8 @@ in `.ps.zarr`.
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
+[simulator-thermal-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_thermal_formats_oracle.py
+[simobserve-thermal-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/simobserve_corruption_oracle.py
 [simulator-reopen-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_reopen_formats_oracle.py
 [simobserve-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/simobserve_format_oracle.py
 [importvla-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/importvla_oracle.py
@@ -96,7 +98,29 @@ attribute still open. Component writes refuse an unsupported unit before
 changing any group. Prediction updates the selected acquisitions, including
 flagged samples, and keeps any existing corrected and model groups in step
 with the base group. Use MSv2 for TaQL, image or beam prediction, single-dish
-sampling, corruption or appending with `observe` and `observemany`.
+sampling, or appending with `observe` and `observemany`.
+
+## Add thermal noise to an existing observation
+
+```python
+from casars.tools import simulator
+
+sm = simulator()
+sm.openfromms(ms="target.ps.zarr")
+sm.setdata(fieldid=[1], spwid=[1])
+sm.setseed(617)
+sm.setnoise(mode="tsys-manual", tau=0.065, tatmos=20.0, tground=275.0)
+sm.corrupt()
+sm.close()
+```
+
+MSv4 supports direct `simplenoise`, `tsys-manual`, and `tsys-atm` in the
+same `openfromms` session profile as component prediction. The Tsys modes
+require recorded effective integration time. Noise updates the base and
+any existing corrected visibilities, retaining the model, flags and weights.
+The same seed repeats the result within a store format. Use MSv2 for
+calibration corruption, offline noise, or mixed prediction and corruption
+within one opened session.
 
 ## Simulate a project
 
@@ -105,8 +129,14 @@ Set `outformat="msv4"` on `tasks.simobserve` with `obsmode="int"`,
 `<project>.<configuration>.ps.zarr` inside the project and returns `None`.
 It stores the sky model's spectral reference frequency separately from
 the first channel and reports the [MSv4 simulation losses](#simulate-an-observation)
-in the task log. Use the default `outformat="msv2"` for single-dish
-simulation, noise, leakage, or plotting.
+in the task log.
+
+To continue an existing MSv4 interferometric project, set
+`obsmode=""`, `sdantlist=""`, `graphics="none"`, and
+`thermalnoise="tsys-manual"` or `"tsys-atm"`. The task writes
+`<project>.<configuration>.noisy.ps.zarr` and preserves the original
+processing set. Use the default `outformat="msv2"` for single-dish
+simulation, noise during creation, leakage, or plotting.
 
 ## Import VLA archives
 

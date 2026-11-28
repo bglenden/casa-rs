@@ -194,6 +194,16 @@ impl NoiseApplication {
         }
     }
 
+    /// Whether the term is a direct seeded sampler, with no stored noise
+    /// field, calibration snapshot or attached baseline terms.
+    pub(crate) fn direct_thermal(&self) -> bool {
+        self.baseline.is_empty()
+            && matches!(
+                self.level,
+                NoiseLevel::Simple(_) | NoiseLevel::TsysManual(_) | NoiseLevel::TsysAtm(_)
+            )
+    }
+
     /// Whether σ depends on the row (the Tsys modes), which then needs each
     /// row's [`RowNoise`].
     pub(crate) fn varies_by_row(&self) -> bool {

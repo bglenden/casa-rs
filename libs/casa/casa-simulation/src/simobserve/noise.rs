@@ -6,15 +6,19 @@
 
 use std::path::{Path, PathBuf};
 
-use casa_ms::MeasurementSet;
+use casa_imaging::Cancel;
+use casa_ms::observation_io::is_msv4_store;
 
 use super::antennas::Array;
 use super::sky::Sky;
-use super::{Run, SimobserveError, copy_tree, make_way, python, remove};
+use super::{Run, SimobserveError, check_cancel, copy_tree, make_way, python, remove};
 use crate::session::Simulator;
 use crate::simutil::analysis::{self, AnalysisError};
 use crate::simutil::receivers::noise_temperature;
-use crate::{AtmosphereSpec, LeakageSpec, NoiseSpec, TsysParameters};
+use crate::{
+    AtmosphereSpec, LeakageSpec, NoiseSpec, SessionResources, SimulatorError, SimulatorFormat,
+    TsysParameters,
+};
 
 /// The cosmic background's temperature `simobserve` uses, K.
 const CMB_K: f64 = 2.725;
@@ -26,7 +30,12 @@ const KNOWN_TELESCOPES: [&str; 6] = ["ALMASD", "ALMA", "ACA", "SMA", "EVLA", "VL
 const RELATIVE_HUMIDITY_PERCENT: f64 = 20.0;
 
 /// Leakage, then thermal noise, as `leakage` and `thermalnoise` ask.
-pub(super) fn corrupt(run: &mut Run<'_>, sky: &Sky, array: &Array) -> Result<(), SimobserveError> {
+pub(super) fn corrupt(
+    run: &mut Run<'_>,
+    sky: &Sky,
+    array: &Array,
+    cancel: &Cancel,
+) -> Result<(), SimobserveError> {
     let parameters = run.parameters;
     if !run.uvmode && parameters.leakage > 0. {
         tracing::warn!("Can't corrupt SD data with polarization leakage");
@@ -35,7 +44,7 @@ pub(super) fn corrupt(run: &mut Run<'_>, sky: &Sky, array: &Array) -> Result<(),
         .then(|| leak(run))
         .transpose()?;
     if !parameters.thermalnoise.is_empty() {
-        add_noise(run, sky, array, fullpol.as_deref())?;
+        add_noise(run, sky, array, fullpol.as_deref(), cancel)?;
     }
     Ok(())
 }
@@ -80,10 +89,13 @@ fn add_noise(
     sky: &Sky,
     array: &Array,
     fullpol: Option<&Path>,
+    cancel: &Cancel,
 ) -> Result<(), SimobserveError> {
-    let parameters = run.parameters;
+    let msv4 = run.parameters.outformat == SimulatorFormat::Msv4;
     tracing::warn!("Applying thermal noise ...");
-    let (source, noisy) = if !run.uvmode {
+    let (source, noisy) = if msv4 {
+        (run.measurement_set(), run.file(".noisy.ps.zarr"))
+    } else if !run.uvmode {
         (run.file(".sd.ms"), run.file(".noisy.sd.ms"))
     } else if let Some(fullpol) = fullpol {
         (fullpol.to_path_buf(), run.file(".noisier.ms"))
@@ -101,20 +113,53 @@ fn add_noise(
         source.display(),
         noisy.display()
     );
-    remove(&noisy)?;
-    copy_tree(&source, &noisy)?;
-    let telescope = if run.predict {
-        array.config.telescope.clone()
+    if msv4 {
+        super::observe::publish_msv4(&noisy, run.parameters.overwrite, |destination| {
+            copy_and_add_noise(run, sky, array, &source, destination, &noisy)?;
+            check_cancel(cancel)?;
+            Ok(Vec::new())
+        })?;
     } else {
-        let telescope = observing_telescope(&noisy)?;
-        tracing::info!("telescopename read from {}: {telescope}", noisy.display());
+        remove(&noisy)?;
+        copy_and_add_noise(run, sky, array, &source, &noisy, &noisy)?;
+    }
+    run.wrote(&noisy);
+    if run.parameters.verbose {
+        tracing::info!("done corrupting with thermal noise");
+    }
+    Ok(())
+}
+
+fn copy_and_add_noise(
+    run: &Run<'_>,
+    sky: &Sky,
+    array: &Array,
+    source: &Path,
+    destination: &Path,
+    product: &Path,
+) -> Result<(), SimobserveError> {
+    copy_tree(source, destination)?;
+    let mut sm = Simulator::open_from_ms(destination, run.request.options.clone())?;
+    let telescope = if run.predict {
+        array.config.telescope.as_str()
+    } else {
+        let telescope = sm
+            .observations()
+            .first()
+            .map(|observation| observation.telescope.as_str())
+            .ok_or_else(|| SimobserveError::Table {
+                table: product.join("OBSERVATION"),
+                reason: "no observing telescope".into(),
+            })?;
+        tracing::info!("telescopename read from {}: {telescope}", product.display());
         telescope
     };
-    if !KNOWN_TELESCOPES.contains(&telescope.as_str()) {
+    let parameters = run.parameters;
+    if !KNOWN_TELESCOPES.contains(&telescope) {
         tracing::warn!("thermal noise only works properly for ALMA/ACA, (E)VLA, and SMA");
     }
     let correlator = Some(parameters.correlator.as_str()).filter(|name| !name.is_empty());
-    let receiver = noise_temperature(&telescope, &sky.model.specrefval, None, None, correlator)?;
+    let receiver = noise_temperature(telescope, &sky.model.specrefval, None, None, correlator)?;
     let antenna = receiver.antenna();
     // `senscoeff`: 1/√2 (CASA's default, asked for by -1) for an
     // interferometer, 1 for a single dish.
@@ -163,30 +208,26 @@ fn add_noise(
             parameters.seed
         ))
     })?;
-    let mut sm = Simulator::open_from_ms(&noisy, run.request.options.clone())?;
     sm.set_data(&[], &[], "")?;
     sm.set_seed(seed);
     sm.set_noise(&spec)?;
     sm.corrupt()?;
     sm.close()?;
-    run.wrote(&noisy);
-    if parameters.verbose {
-        tracing::info!("done corrupting with thermal noise");
-    }
     Ok(())
 }
 
-/// OBSERVATION's first TELESCOPE_NAME.
-fn observing_telescope(ms: &Path) -> Result<String, SimobserveError> {
-    let failed = |reason: &dyn std::fmt::Display| SimobserveError::Table {
-        table: ms.join("OBSERVATION"),
-        reason: format!("TELESCOPE_NAME: {reason}"),
-    };
-    let set = MeasurementSet::open(ms).map_err(|error| failed(&error))?;
-    let observation = set.observation().map_err(|error| failed(&error))?;
-    observation
-        .string(0, "TELESCOPE_NAME")
-        .map_err(|error| failed(&error))
+/// Refuse a continuation outside the supported interferometric profile.
+pub(super) fn require_interferometric_msv4(
+    path: &Path,
+    resources: &SessionResources,
+) -> Result<(), SimobserveError> {
+    if !is_msv4_store(path) || !super::uvw::has_nonzero_uvw(path, resources)? {
+        return Err(SimulatorError::not_yet_implemented(
+            "MSv4 simobserve thermal noise requires an existing interferometric processing set (#1055)",
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// `simutil.ismstp` ([`analysis::is_total_power`]).
