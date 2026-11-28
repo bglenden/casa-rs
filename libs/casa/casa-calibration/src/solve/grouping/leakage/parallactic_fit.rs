@@ -3,8 +3,9 @@
 
 use num_complex::{Complex32, Complex64};
 
-use crate::solve::GainSolveMode;
+use super::GATHER_ROWS;
 use crate::solve::kernel::complex32_to_64;
+use crate::solve::{GainSolveError, GainSolveMode, control::SolveControl};
 
 /// CASA applies the selected amplitude or phase constraint to averaged
 /// coherencies and scales phase-only weights by the measured power.
@@ -51,21 +52,19 @@ pub(super) struct Segment {
     pub(super) channels: Vec<SegmentChannel>,
 }
 
-pub(super) enum FitError {
-    Singular,
-}
-
 pub(super) fn solve(
     segments: &[Segment],
     channels: usize,
     circular: bool,
     align_model: bool,
-) -> Result<(Vec<Option<Complex32>>, Complex32), FitError> {
+    control: SolveControl<'_>,
+) -> Result<(Vec<Option<Complex32>>, Complex32), GainSolveError> {
     let mut phases = Vec::with_capacity(channels);
     let mut previous = Complex64::ONE;
     let mut ambiguity = 1.0;
     let mut alignment = 0.0;
     for channel in 0..channels {
+        control.check()?;
         let rows = segments
             .iter()
             .map(|segment| &segment.channels[channel])
@@ -80,13 +79,16 @@ pub(super) fn solve(
             continue;
         }
         let mut phase = if circular {
-            let slope = fit_complex(rows.clone().map(|row| {
-                (
-                    row.weight,
-                    row.model / row.weight,
-                    row.corrected / row.weight,
-                )
-            }))?;
+            let slope = fit_complex(
+                rows.clone().map(|row| {
+                    (
+                        row.weight,
+                        row.model / row.weight,
+                        row.corrected / row.weight,
+                    )
+                }),
+                control,
+            )?;
             let amplitude = slope.norm();
             if amplitude == 0.0 || !amplitude.is_finite() {
                 phases.push(None);
@@ -95,13 +97,20 @@ pub(super) fn solve(
             }
             slope / amplitude
         } else {
-            ambiguity * fit_phase(rows.clone())
+            ambiguity * fit_phase(rows.clone(), control)?
         };
         if !circular && channel > 0 && (phase / previous).re < 0.0 {
             phase = -phase;
             ambiguity = -ambiguity;
         }
-        alignment += rows.map(|row| (row.alignment / phase).re).sum::<f64>();
+        let mut channel_alignment = 0.0;
+        for (index, row) in rows.enumerate() {
+            if index % GATHER_ROWS == 0 {
+                control.check()?;
+            }
+            channel_alignment += (row.alignment / phase).re;
+        }
+        alignment += channel_alignment;
         previous = phase;
         phases.push(Some(phase));
     }
@@ -132,9 +141,9 @@ pub(super) fn solve(
             );
             (weight > 0.0).then(|| (weight, model / weight, corrected / weight))
         });
-        fit_complex(rows)?
+        fit_complex(rows, control)?
     } else {
-        fit_linear(segments, &phases)?
+        fit_linear(segments, &phases, control)?
     };
     Ok((
         phases
@@ -145,9 +154,15 @@ pub(super) fn solve(
     ))
 }
 
-fn fit_phase<'a>(rows: impl Iterator<Item = &'a SegmentChannel>) -> Complex64 {
+fn fit_phase<'a>(
+    rows: impl Iterator<Item = &'a SegmentChannel>,
+    control: SolveControl<'_>,
+) -> Result<Complex64, GainSolveError> {
     let (mut weight, mut sum, mut rr, mut ii, mut ri) = (0.0, Complex64::ZERO, 0.0, 0.0, 0.0);
-    for row in rows {
+    for (index, row) in rows.enumerate() {
+        if index % GATHER_ROWS == 0 {
+            control.check()?;
+        }
         let v = row.corrected / row.weight;
         weight += row.weight;
         sum += row.corrected;
@@ -165,16 +180,23 @@ fn fit_phase<'a>(rows: impl Iterator<Item = &'a SegmentChannel>) -> Complex64 {
     } else {
         steep.recip().atan()
     };
-    Complex64::from_polar(1.0, if angle.is_finite() { angle } else { 0.0 })
+    Ok(Complex64::from_polar(
+        1.0,
+        if angle.is_finite() { angle } else { 0.0 },
+    ))
 }
 
 fn fit_complex(
     rows: impl Iterator<Item = (f64, Complex64, Complex64)>,
-) -> Result<Complex64, FitError> {
+    control: SolveControl<'_>,
+) -> Result<Complex64, GainSolveError> {
     let (mut weight, mut power) = (0.0, 0.0);
     let (mut model, mut corrected, mut product) =
         (Complex64::ZERO, Complex64::ZERO, Complex64::ZERO);
-    for (w, m, d) in rows {
+    for (index, (w, m, d)) in rows.enumerate() {
+        if index % GATHER_ROWS == 0 {
+            control.check()?;
+        }
         weight += w;
         power += w * m.norm_sqr();
         model += w * m;
@@ -185,27 +207,31 @@ fn fit_complex(
         vec![weight.into(), model, model.conj(), power.into()],
         vec![corrected, product],
     )
-    .ok_or(FitError::Singular)?;
+    .ok_or(GainSolveError::SingularSourcePolarization)?;
     if rank < 2 {
-        return Err(FitError::Singular);
+        return Err(GainSolveError::SingularSourcePolarization);
     }
     Ok(values[1])
 }
 
-fn fit_linear(segments: &[Segment], phases: &[Option<Complex64>]) -> Result<Complex64, FitError> {
+fn fit_linear(
+    segments: &[Segment],
+    phases: &[Option<Complex64>],
+    control: SolveControl<'_>,
+) -> Result<Complex64, GainSolveError> {
     let mut matrix = [[0.0; 3]; 3];
     let mut values = [0.0; 3];
     for segment in segments {
-        let (weight, corrected) = segment.channels.iter().zip(phases).fold(
-            (0.0, 0.0),
-            |(weight, corrected), (row, phase)| {
-                if let Some(phase) = phase {
-                    (weight + row.weight, corrected + (row.corrected / *phase).re)
-                } else {
-                    (weight, corrected)
-                }
-            },
-        );
+        let (mut weight, mut corrected) = (0.0, 0.0);
+        for (index, (row, phase)) in segment.channels.iter().zip(phases).enumerate() {
+            if index % GATHER_ROWS == 0 {
+                control.check()?;
+            }
+            if let Some(phase) = phase {
+                weight += row.weight;
+                corrected += (row.corrected / *phase).re;
+            }
+        }
         if weight <= 0.0 {
             continue;
         }
@@ -218,8 +244,8 @@ fn fit_linear(segments: &[Segment], phases: &[Option<Complex64>]) -> Result<Comp
             }
         }
     }
-    let [q, u, _] =
-        casa_numerics::solve_symmetric_ldlt_casacore(matrix, values).ok_or(FitError::Singular)?;
+    let [q, u, _] = casa_numerics::solve_symmetric_ldlt_casacore(matrix, values)
+        .ok_or(GainSolveError::SingularSourcePolarization)?;
     Ok(Complex64::new(q, u))
 }
 

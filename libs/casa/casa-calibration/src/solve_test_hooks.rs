@@ -52,6 +52,14 @@ pub enum Checkpoint {
     PolynomialSpectrumFinished(usize),
     /// All spectra have been collected for this polynomial fit.
     PolynomialSpectraFinished,
+    /// A polarization interval's next physical row batch has been read.
+    PolarizationBatchRead(usize, usize),
+    /// A polarization interval's row batch has been accumulated.
+    PolarizationBatchFinished(usize),
+    /// The iterative leakage step evaluated the residual loss.
+    LeakageIterationEvaluated(usize),
+    /// The iterative leakage step updated its candidate parameters.
+    LeakageIterationFinished(usize),
     /// The fully staged product is about to be accepted or discarded.
     BeforePublication,
     /// The final guard accepted publication.

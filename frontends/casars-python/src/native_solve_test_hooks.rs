@@ -31,6 +31,8 @@ pub(crate) fn _arm_solve_test(stage: &str, channel: usize) -> PyResult<()> {
         "polynomial-spectra-finished" => Checkpoint::PolynomialSpectraFinished,
         "bandpass-channel" => Checkpoint::BandpassChannelFinished(channel),
         "polynomial-spectrum" => Checkpoint::PolynomialSpectrumFinished(0),
+        "polarization-batch" => Checkpoint::PolarizationBatchFinished(channel),
+        "leakage-iteration" => Checkpoint::LeakageIterationFinished(channel),
         "before-publication" => Checkpoint::BeforePublication,
         "publication-accepted" => Checkpoint::PublicationAccepted,
         _ => {
@@ -43,7 +45,7 @@ pub(crate) fn _arm_solve_test(stage: &str, channel: usize) -> PyResult<()> {
 }
 
 pub(super) fn take(surface: &str) -> Option<Checkpoint> {
-    if matches!(surface, "applycal" | "gaincal" | "bandpass") {
+    if matches!(surface, "applycal" | "gaincal" | "bandpass" | "polcal") {
         NEXT_SOLVE.take()
     } else {
         None

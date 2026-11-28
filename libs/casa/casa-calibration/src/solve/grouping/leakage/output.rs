@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! CASA calibration table output for known-source leakage fits.
 
-use super::{LeakageSolution, LeakageSolveKind, LeakageSolveRequest, SelectedSolveRow};
+use super::{
+    GainSolveError, LeakageSolution, LeakageSolveKind, LeakageSolveRequest, SelectedSolveRow,
+    SolveControl,
+};
 use casa_core::{ArrayValue, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::{MeasurementSet, schema::SubtableId};
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
@@ -18,7 +21,9 @@ pub(super) fn write(
     selected_rows: &[SelectedSolveRow],
     solutions: &[LeakageSolution],
     channel_bin_widths: BTreeMap<i32, usize>,
-) -> Result<usize, String> {
+    control: SolveControl<'_>,
+) -> Result<usize, GainSolveError> {
+    control.check()?;
     if solutions.is_empty() {
         return Ok(0);
     }
@@ -41,26 +46,27 @@ pub(super) fn write(
         } else {
             CalibrationOutputMode::Replace
         },
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     let mut written = 0;
     let receptors = request.kind.parameter_count();
     for interval in solutions {
+        control.check()?;
         let antennas = interval.values.first().map_or(0, Vec::len);
         let baseline = request.kind == LeakageSolveKind::XMueller;
         for antenna in 0..antennas {
             let seconds = if baseline { antenna..antennas } else { 0..1 };
             for second in seconds {
+                if written % super::GATHER_ROWS == 0 {
+                    control.check()?;
+                }
                 let reference = if baseline {
                     second as i32
                 } else {
                     interval.reference
                 };
-                writer
-                    .append(solution_row(
-                        interval, antenna, reference, receptors, complex,
-                    ))
-                    .map_err(|error| error.to_string())?;
+                writer.append(solution_row(
+                    interval, antenna, reference, receptors, complex,
+                ))?;
                 written += 1;
             }
         }
@@ -68,10 +74,11 @@ pub(super) fn write(
     if request.kind.parallactic() {
         let windows = ms
             .spectral_window()
-            .map_err(|error| error.to_string())?
+            .map_err(|error| GainSolveError::Polarization(error.to_string()))?
             .row_count();
         let mut qu = ArrayD::zeros(IxDyn(&[2, windows]).f());
         for solution in solutions {
+            control.check()?;
             if let Some(source) = solution.polarization {
                 let spw = solution.spectral_window as usize;
                 qu[[0, spw]] = source.re;
@@ -87,15 +94,15 @@ pub(super) fn write(
             .keywords_mut()
             .upsert("QU", Value::Record(record));
     }
-    writer
-        .copy_subtables(&[
-            (SubtableId::Antenna, "ANTENNA"),
-            (SubtableId::Field, "FIELD"),
-            (SubtableId::History, "HISTORY"),
-            (SubtableId::Observation, "OBSERVATION"),
-            (SubtableId::SpectralWindow, "SPECTRAL_WINDOW"),
-        ])
-        .map_err(|error| error.to_string())?;
+    control.check()?;
+    writer.copy_subtables(&[
+        (SubtableId::Antenna, "ANTENNA"),
+        (SubtableId::Field, "FIELD"),
+        (SubtableId::History, "HISTORY"),
+        (SubtableId::Observation, "OBSERVATION"),
+        (SubtableId::SpectralWindow, "SPECTRAL_WINDOW"),
+    ])?;
+    control.check()?;
     let windows = solutions
         .iter()
         .map(|interval| interval.spectral_window)
@@ -107,8 +114,13 @@ pub(super) fn write(
         selected_rows,
         request.combine.spectral_windows,
     )
-    .map_err(|error| error.to_string())?;
-    writer.save_main().map_err(|error| error.to_string())?;
+    .map_err(|error| GainSolveError::Polarization(error.to_string()))?;
+    writer
+        .save_main_with_control(control)
+        .map_err(|error| match error {
+            crate::table::CalibrationTableWriteError::Interrupted => GainSolveError::Interrupted,
+            error => error.into(),
+        })?;
     Ok(written)
 }
 

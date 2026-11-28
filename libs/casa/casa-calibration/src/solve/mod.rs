@@ -451,6 +451,10 @@ pub enum GainSolveError {
     #[error("polarization solve scratch I/O failed: {0}")]
     PolarizationScratch(#[source] std::io::Error),
 
+    /// A polarization request or its metadata cannot form a solution.
+    #[error("{0}")]
+    Polarization(String),
+
     /// The cross-hand data cannot constrain both terms of the source fit.
     #[error("Source polarization solution is singular; try solving for D-terms only.")]
     SingularSourcePolarization,
