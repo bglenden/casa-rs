@@ -4,6 +4,7 @@
 
 mod addephemeris;
 mod asdm_reference;
+mod attachment;
 mod attachment_info;
 mod concatenate;
 mod continuum;
@@ -46,7 +47,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use casa_ms::MeasurementSet;
 use casa_tables::{Table, TableOptions, TablePartNames, TableWriteLock, table_cache_name};
@@ -57,7 +58,7 @@ use pyo3::types::{PyBool, PyBoolMethods};
 /// CASA's `ms` tool.
 #[pyclass(name = "ms", module = "casars.tools", frozen)]
 pub(crate) struct PyMsTool {
-    attached: Mutex<Option<AttachedMs>>,
+    attached: attachment::Attachment,
 }
 
 struct AttachedMs {
@@ -244,7 +245,7 @@ impl PyMsTool {
     #[new]
     fn new() -> Self {
         Self {
-            attached: Mutex::new(None),
+            attached: attachment::Attachment::default(),
         }
     }
 

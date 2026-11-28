@@ -17,7 +17,7 @@ use super::time_average::{
 };
 use super::visibility_columns::VisibilityColumns;
 use super::{
-    MsTransformError, PreparedTransformInputView, STANDARD_SPECTRA, missing_column_error,
+    MsTransformError, PreparedTransformInputView, STANDARD_SPECTRA, TimeWork, missing_column_error,
     scalar_f64, select_channels, transform_flag_category_channels,
 };
 use casa_ms::schema::main_table::OptionalMainColumn;
@@ -25,6 +25,27 @@ use casa_ms::schema::main_table::OptionalMainColumn;
 pub(super) const TIME_OUTPUT_SCALARS: [&str; 5] =
     ["TIME", "TIME_CENTROID", "INTERVAL", "EXPOSURE", "FLAG_ROW"];
 const TIME_INPUT_SCALARS: [&str; 4] = ["TIME", "TIME_CENTROID", "INTERVAL", "EXPOSURE"];
+
+pub(super) fn local_channel_bins(
+    channel_bins: &BTreeMap<i32, Vec<Vec<usize>>>,
+) -> BTreeMap<i32, Vec<Vec<usize>>> {
+    channel_bins
+        .iter()
+        .map(|(&spw, bins)| {
+            let mut start = 0;
+            let positions = bins
+                .iter()
+                .map(|bin| {
+                    let end = start + bin.len();
+                    let local = (start..end).collect();
+                    start = end;
+                    local
+                })
+                .collect();
+            (spw, positions)
+        })
+        .collect()
+}
 
 pub(super) struct TimeProjection<'a> {
     table: &'a Table,
@@ -34,6 +55,7 @@ pub(super) struct TimeProjection<'a> {
     available: BTreeMap<(usize, &'static str), bool>,
     rows_per_block: usize,
     view: Option<&'a dyn PreparedTransformInputView>,
+    work: TimeWork<'a>,
 }
 
 pub(super) struct TimeGroupRead<'a> {
@@ -65,6 +87,7 @@ impl<'a> TimeProjection<'a> {
         visibility: &'a VisibilityColumns,
         rows_per_block: usize,
         view: Option<&'a dyn PreparedTransformInputView>,
+        work: TimeWork<'a>,
     ) -> Self {
         Self {
             table,
@@ -74,6 +97,7 @@ impl<'a> TimeProjection<'a> {
             available: BTreeMap::new(),
             rows_per_block,
             view,
+            work,
         }
     }
 
@@ -101,6 +125,9 @@ impl<'a> TimeProjection<'a> {
             if block.is_empty() {
                 break;
             }
+            self.work.check()?;
+            #[cfg(feature = "transform-test-hooks")]
+            super::test_hooks::notify(super::test_hooks::Checkpoint::TimeInputStarted(block.len()));
             let rows = block
                 .iter()
                 .map(|(_, row)| row.physical)
@@ -121,7 +148,12 @@ impl<'a> TimeProjection<'a> {
                 intervals.map_err(|source| self.table_error(source))?,
                 exposures.map_err(|source| self.table_error(source))?,
             ];
+            #[cfg(feature = "transform-test-hooks")]
+            super::test_hooks::notify(super::test_hooks::Checkpoint::TimeInputRead(rows.len()));
             for (offset, (group, row)) in block.into_iter().enumerate() {
+                if offset % super::time_work::COMPUTE_ROWS == 0 {
+                    self.work.check()?;
+                }
                 if group != active_group {
                     std::mem::take(&mut accumulator)
                         .finish(plans[active_group].group)
@@ -137,7 +169,12 @@ impl<'a> TimeProjection<'a> {
                     &scalars,
                 )?;
             }
+            #[cfg(feature = "transform-test-hooks")]
+            super::test_hooks::notify(super::test_hooks::Checkpoint::TimeInputAccumulated(
+                rows.len(),
+            ));
         }
+        self.work.check()?;
         if !plans.is_empty() {
             accumulator
                 .finish(plans[active_group].group)

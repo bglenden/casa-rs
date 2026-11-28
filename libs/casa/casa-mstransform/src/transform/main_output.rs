@@ -468,18 +468,20 @@ pub(super) fn selected_field_ids_for_rows(
     table: &Table,
     selected_rows: &[usize],
     output_path: &Path,
+    work: TimeWork<'_>,
 ) -> Result<Vec<i32>, MsTransformError> {
-    table
-        .column_accessor("FIELD_ID")
-        .and_then(|column| column.scalar_cells_owned_for_rows(selected_rows))
-        .map_err(|source| MsTransformError::MutateMeasurementSet {
+    let mut fields = Vec::with_capacity(selected_rows.len());
+    work.visit_output_keys(
+        table,
+        "FIELD_ID",
+        selected_rows,
+        |source| MsTransformError::MutateMeasurementSet {
             path: output_path.display().to_string(),
             source: Box::new(source),
-        })?
-        .into_iter()
-        .zip(selected_rows.iter().copied())
-        .map(|(value, row_index)| scalar_i32(value.as_ref(), "FIELD_ID", row_index))
-        .collect()
+        },
+        |_, field| fields.push(field),
+    )?;
+    Ok(fields)
 }
 
 pub(super) fn rewrite_selected_table_rows<F>(

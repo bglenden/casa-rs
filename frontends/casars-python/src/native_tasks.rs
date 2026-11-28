@@ -332,7 +332,9 @@ pub(crate) fn run_native_task(
         .map_err(|error| {
             PyRuntimeError::new_err(format!("cannot start native task worker: {error}"))
         })?;
-    let (logs, interrupted) = collect_logs(py, sys.as_any(), &mut receiver, &cancel, &worker);
+    let (logs, interrupted) = collect_logs(py, sys.as_any(), &mut receiver, &cancel, || {
+        worker.is_finished()
+    });
     let reply = py.detach(move || worker.join());
     if let Some(error) = interrupted {
         return Err(error);
@@ -341,12 +343,93 @@ pub(crate) fn run_native_task(
     Ok(NativeTaskResult { reply, logs })
 }
 
+/// Test observer for a legacy split. The caller supplies a lock-free window.
+pub(crate) struct SplitCheckpoints {
+    #[cfg(all(unix, feature = "transform-test-hooks"))]
+    control: Option<transform_test_hooks::Control>,
+    #[cfg(all(unix, feature = "transform-test-hooks"))]
+    sender: Sender<WorkerMessage>,
+}
+
+impl SplitCheckpoints {
+    pub(crate) fn run<T>(self, lock_free: bool, work: impl FnOnce() -> T) -> T {
+        #[cfg(all(unix, feature = "transform-test-hooks"))]
+        if lock_free {
+            return transform_test_hooks::run(self.control, &self.sender, work);
+        }
+        let _ = lock_free;
+        work()
+    }
+}
+
+/// Run the timed legacy tool operation while its Python thread checks signals.
+pub(crate) fn run_split_tool(
+    py: Python<'_>,
+    run: impl FnOnce(TaskCancellation, SplitCheckpoints) -> PyResult<bool> + Send,
+) -> PyResult<bool> {
+    py.check_signals()?;
+    let sys = py.import("sys")?;
+    let cancel = TaskCancellation::new();
+    let worker_cancel = cancel.clone();
+    let (sender, mut receiver) = channel();
+    #[cfg(all(unix, feature = "transform-test-hooks"))]
+    let control = transform_test_hooks::take("split");
+    #[cfg(all(unix, feature = "transform-test-hooks"))]
+    let logging = control
+        .map(|_| TaskLogging::read(Path::new(".")))
+        .transpose()?;
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .name("casars-ms-split".to_owned())
+            .spawn_scoped(scope, move || {
+                let work = || {
+                    run(
+                        worker_cancel,
+                        SplitCheckpoints {
+                            #[cfg(all(unix, feature = "transform-test-hooks"))]
+                            control,
+                            #[cfg(all(unix, feature = "transform-test-hooks"))]
+                            sender: sender.clone(),
+                        },
+                    )
+                };
+                #[cfg(all(unix, feature = "transform-test-hooks"))]
+                let result = if let Some(logging) = logging {
+                    let sink = logging.sink(sender.clone());
+                    let subscriber = Registry::default().with(CasaLogLayer::filtered(sink.clone()));
+                    let result = tracing::subscriber::with_default(subscriber, work);
+                    if let Err(error) = sink.flush() {
+                        let _ = sender.send(WorkerMessage::Log(format!(
+                            "Error: failed to flush logging: {error}\n"
+                        )));
+                    }
+                    result
+                } else {
+                    work()
+                };
+                #[cfg(not(all(unix, feature = "transform-test-hooks")))]
+                let result = work();
+                let _ = sender.send(WorkerMessage::Finished);
+                result
+            })
+            .map_err(|error| PyRuntimeError::new_err(format!("cannot start ms.split: {error}")))?;
+        let (_, interrupted) = collect_logs(py, sys.as_any(), &mut receiver, &cancel, || {
+            worker.is_finished()
+        });
+        let result = py.detach(move || worker.join());
+        if let Some(error) = interrupted {
+            return Err(error);
+        }
+        result.map_err(|_| PyRuntimeError::new_err("ms.split worker panicked"))?
+    })
+}
+
 fn collect_logs(
     py: Python<'_>,
     sys: &Bound<'_, PyAny>,
     receiver: &mut Receiver<WorkerMessage>,
     cancel: &TaskCancellation,
-    worker: &std::thread::JoinHandle<TaskReply>,
+    worker_finished: impl Fn() -> bool,
 ) -> (String, Option<PyErr>) {
     let mut interrupted = None;
     let mut logs = String::new();
@@ -388,7 +471,7 @@ fn collect_logs(
                 }
                 drop(resume);
             }
-            Err(RecvTimeoutError::Timeout) if !worker.is_finished() => {}
+            Err(RecvTimeoutError::Timeout) if !worker_finished() => {}
             Ok(WorkerMessage::Finished) | Err(_) => break,
         }
     }

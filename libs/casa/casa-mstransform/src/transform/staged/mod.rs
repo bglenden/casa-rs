@@ -166,6 +166,7 @@ pub(super) fn mstransform_staged(
     })
     .transpose()?;
     let averaging_time = time_groups.is_some();
+    let time_work = TimeWork(options.cancel.as_ref().filter(|_| averaging_time));
     let legacy_channel_averaging = splitting
         && !averaging_time
         && channel_bins
@@ -184,6 +185,7 @@ pub(super) fn mstransform_staged(
                         &ddid_to_spw,
                         correlations.as_ref(),
                         input_view,
+                        time_work,
                     )
                 })
                 .transpose()?;
@@ -194,6 +196,7 @@ pub(super) fn mstransform_staged(
                 &ddid_to_spw,
                 &grid.windows,
                 times.as_deref().zip(time_groups.as_deref()),
+                time_work,
             )
         })
         .transpose()?;
@@ -221,8 +224,12 @@ pub(super) fn mstransform_staged(
         .transpose()
         .map_err(|source| selection_error(MsSelectionError::Domain(source)))?
         .flatten();
-    let selected_field_ids_for_metadata =
-        selected_field_ids_for_rows(input.main_table(), output_input_rows, &request.output_ms)?;
+    let selected_field_ids_for_metadata = selected_field_ids_for_rows(
+        input.main_table(),
+        output_input_rows,
+        &request.output_ms,
+        time_work,
+    )?;
     maybe_log_transform_progress(
         "sort_selected_rows",
         stage_started_at.elapsed(),
@@ -491,6 +498,7 @@ pub(super) fn mstransform_staged(
             output_schema: &output_main,
             regrid: regrid.as_ref(),
             tile,
+            time_work,
             combined: combined_grid
                 .as_ref()
                 .zip(combination.as_deref())
@@ -572,24 +580,8 @@ pub(super) fn mstransform_staged(
     } else {
         &spectra.source
     };
-    let local_channel_bins = averaging_time.then(|| {
-        channel_bins
-            .iter()
-            .map(|(&spw, bins)| {
-                let mut start = 0;
-                let positions = bins
-                    .iter()
-                    .map(|bin| {
-                        let end = start + bin.len();
-                        let local = (start..end).collect();
-                        start = end;
-                        local
-                    })
-                    .collect();
-                (spw, positions)
-            })
-            .collect::<BTreeMap<i32, Vec<Vec<usize>>>>()
-    });
+    let local_channel_bins =
+        averaging_time.then(|| time_projection::local_channel_bins(&channel_bins));
     let binned_time_channels = (splitting
         && averaging_time
         && channel_bins
@@ -610,6 +602,7 @@ pub(super) fn mstransform_staged(
             &visibility,
             input_batch_rows,
             input_view,
+            time_work,
         )
     });
     for batch_start in (0..row_count).step_by(batch_rows.max(1)) {
@@ -760,6 +753,9 @@ pub(super) fn mstransform_staged(
         let mut row_spectra = vec![None; spectrum_values.len()];
         for (batch_offset, (flags, &ddid)) in flag_values.into_iter().zip(descriptions).enumerate()
         {
+            if averaging_time && batch_offset % time_work::COMPUTE_ROWS == 0 {
+                time_work.check()?;
+            }
             let row_index = batch_start + batch_offset;
             let write_error =
                 |source: casa_ms::MeasurementSetWriteError| MsTransformError::WriteMeasurementSet {
