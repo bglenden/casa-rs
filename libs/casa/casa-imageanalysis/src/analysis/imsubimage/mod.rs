@@ -411,10 +411,22 @@ impl SubimagePlan {
         mask_expression: Option<&str>,
         stretch: bool,
     ) -> Result<(), ImageError> {
+        self.copy_to_with_check(image, output, mask_expression, stretch, || Ok(()))
+    }
+
+    pub(super) fn copy_to_with_check<T: ImagePixel + Copy>(
+        &self,
+        image: &dyn ImageInterface<T>,
+        output: &mut dyn MutableImageInterface<T>,
+        mask_expression: Option<&str>,
+        stretch: bool,
+        check: impl Fn() -> Result<(), ImageError>,
+    ) -> Result<(), ImageError> {
+        check()?;
         self.copy_metadata(image, output)?;
         let selection = &self.selection;
         if let Some(stride) = selection.stride.as_deref() {
-            return self.copy_strided_to(image, output, mask_expression, stretch, stride);
+            return self.copy_strided_to(image, output, mask_expression, stretch, stride, check);
         }
         let mut mask =
             image.get_mask_slice(&selection.start, &selection.shape, &vec![1; image.ndim()])?;
@@ -430,7 +442,10 @@ impl SubimagePlan {
         }
         self.write_selection_mask(output, mask)?;
         let spec = TraversalSpec::tiles().section(selection.start.clone(), selection.shape.clone());
-        for chunk in TraversalIter::new(image, spec) {
+        let mut chunks = TraversalIter::new(image, spec);
+        loop {
+            check()?;
+            let Some(chunk) = chunks.next() else { break };
             let chunk = chunk?;
             let position = self
                 .kept_axes
@@ -449,6 +464,7 @@ impl SubimagePlan {
         mask_expression: Option<&str>,
         stretch: bool,
         stride: &[usize],
+        check: impl Fn() -> Result<(), ImageError>,
     ) -> Result<(), ImageError> {
         let packed_shape = self.selection.packed_shape();
         let section = StridedSection {
@@ -464,6 +480,7 @@ impl SubimagePlan {
             &section,
         )?;
         for cursor in section.cursors(image.nice_cursor_shape()) {
+            check()?;
             let cursor = cursor?;
             let source = section.source_start(&cursor.position);
             if let Some(inherited) = image.get_mask_slice(&source, &cursor.shape, stride)? {

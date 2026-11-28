@@ -457,6 +457,7 @@ impl<'a, T: ImageExprValue> ImageExprBuilder<'a, T> {
             execution_policy: ExecutionPolicy::Auto,
             execution_resources: ExecutionResources::default(),
             expr_string: self.expr_string.as_deref().map(Arc::from),
+            cancellation: None,
         })
     }
 }
@@ -474,6 +475,7 @@ impl<'a, T: ImageExprValue> MaskExprBuilder<'a, T> {
             shape: self.shape.clone(),
             execution_policy: ExecutionPolicy::Auto,
             execution_resources: ExecutionResources::default(),
+            cancellation: None,
         })
     }
 }

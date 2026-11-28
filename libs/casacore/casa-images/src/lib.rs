@@ -127,3 +127,5 @@ pub use saved_region::{PolygonRegion, RegionStatistics};
 pub use subimage::{SubImage, SubImageMut};
 pub use temp_image::TempImage;
 pub use virtual_concat::{ConcatImage, ConcatLockState, ConcatMember};
+#[cfg(feature = "image-expr-test-hooks")]
+pub mod image_expr_test_hooks;

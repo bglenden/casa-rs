@@ -4,6 +4,9 @@
 pub mod analysis;
 mod component_list_image;
 pub mod convolve2d;
+#[cfg(feature = "immath-test-hooks")]
+#[doc(hidden)]
+pub mod immath_test_hooks;
 #[cfg(feature = "immoments-test-hooks")]
 #[doc(hidden)]
 pub mod immoments_test_hooks;
@@ -24,9 +27,9 @@ pub use analysis::{
     ImstatPlanesSummary, ImstatRequest, ImsubimageRequest, MomentAxis, MomentImageSummary,
     MomentMapSummary, PbcorBeam, PbcorRegion, PbcorSummary, PvAmount, PvImageSummary, PvPosition,
     export_fits, exportfits, feather, imhead, imhead_add_delete, imhead_extrema, imhead_put,
-    immath, immoments, immoments_with_cancellation, impbcor, import_fits, importfits, impv,
-    imregrid, imregrid_with_cancellation, imstat, imstat_with_cancellation, imsubimage,
-    parse_image_channel_selection, parse_imstat_algorithm,
+    immath, immath_with_cancellation, immoments, immoments_with_cancellation, impbcor, import_fits,
+    importfits, impv, imregrid, imregrid_with_cancellation, imstat, imstat_with_cancellation,
+    imsubimage, parse_image_channel_selection, parse_imstat_algorithm,
 };
 pub use analysis::{ImregridOutcome, ImregridTemplate};
 pub use component_list_image::ComponentListImage;

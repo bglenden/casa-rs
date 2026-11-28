@@ -8,9 +8,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use casa_coordinates::{CoordinateSystem, CoordinateType, StokesType};
+use casa_core::cancellation::Cancellation;
 use casa_core::{ArrayD, RecordValue, Value};
-use casa_lattices::{Lattice, LatticeError};
-use ndarray::{Axis, IxDyn, Slice, SliceInfoElem, Zip};
+use casa_lattices::{Lattice, LatticeError, TraversalCursor, TraversalCursorIter, TraversalSpec};
+use ndarray::{Axis, AxisDescription, IxDyn, ShapeBuilder, Slice, SliceInfoElem, Zip};
 
 use casa_images::can_broadcast_to;
 use casa_images::expr_parser::referenced_images;
@@ -30,6 +31,7 @@ use super::super::{
     PixelRegion, direction_plane_axes, mask_error_wording, parse_image_channel_selection,
     parse_stokes_selection, region_pixels,
 };
+use super::check;
 use crate::ImmathRequest;
 
 pub(super) trait RealMathPixel:
@@ -74,9 +76,14 @@ impl<T: RealMathPixel> RawImage<T> {
     }
 }
 
-pub(super) fn open_raw_image<T: RealMathPixel>(path: &Path) -> Result<RawImage<T>, ImageError> {
+pub(super) fn open_raw_image<T: RealMathPixel>(
+    path: &Path,
+    cancellation: Option<&Cancellation>,
+) -> Result<RawImage<T>, ImageError> {
+    check(cancellation)?;
     if path.is_file() {
         let fits = read_fits_image(path)?;
+        check(cancellation)?;
         let pixels = fits.pixels.mapv(|v| T::from_f64_pixel(f64::from(v)));
         let has_nan = fits.pixels.iter().any(|v| v.is_nan());
         let mut temp = TempImage::new(fits.shape, fits.coordinates, TempStoragePolicy::Memory)?;
@@ -92,8 +99,8 @@ pub(super) fn open_raw_image<T: RealMathPixel>(path: &Path) -> Result<RawImage<T
     }
 
     match AnyPagedImage::open(path)? {
-        AnyPagedImage::Float32(img) => cast_or_wrap_paged::<f32, T>(img, f64::from),
-        AnyPagedImage::Float64(img) => cast_or_wrap_paged::<f64, T>(img, |v| v),
+        AnyPagedImage::Float32(img) => cast_or_wrap_paged::<f32, T>(img, f64::from, cancellation),
+        AnyPagedImage::Float64(img) => cast_or_wrap_paged::<f64, T>(img, |v| v, cancellation),
         AnyPagedImage::Complex32(_) | AnyPagedImage::Complex64(_) => Err(
             ImageError::InvalidMetadata("immath requires real-valued input images".into()),
         ),
@@ -103,6 +110,7 @@ pub(super) fn open_raw_image<T: RealMathPixel>(path: &Path) -> Result<RawImage<T
 fn cast_or_wrap_paged<S: ImagePixel + 'static, T: RealMathPixel>(
     img: PagedImage<S>,
     to_f64: impl Fn(S) -> f64,
+    cancellation: Option<&Cancellation>,
 ) -> Result<RawImage<T>, ImageError> {
     let legacy_coords = img
         .table()
@@ -121,20 +129,36 @@ fn cast_or_wrap_paged<S: ImagePixel + 'static, T: RealMathPixel>(
         }),
         Err(original) => {
             let img = *original.downcast::<PagedImage<S>>().expect("original type");
-            let data = img.get()?;
-            let converted = data.mapv(|v| T::from_f64_pixel(to_f64(v)));
-            let mask = img.default_mask()?;
+            let shape = img.shape();
+            let tile = work_tiles(shape, cancellation)?;
+            let stride = vec![1; img.ndim()];
             let mut temp = TempImage::new(
-                img.shape().to_vec(),
+                shape.to_vec(),
                 img.coordinates().clone(),
                 TempStoragePolicy::Memory,
             )?;
             temp.set_units(img.units())?;
             temp.set_image_info(&img.image_info()?)?;
             temp.set_misc_info(img.misc_info())?;
-            temp.put_slice(&converted, &vec![0; temp.ndim()])?;
-            if let Some(m) = mask {
-                temp.put_mask("mask0", &m)?;
+            let mut has_mask = false;
+            for cursor in
+                TraversalCursorIter::new(shape.to_vec(), tile.clone(), TraversalSpec::chunks(tile))
+            {
+                check(cancellation)?;
+                let cursor = cursor?;
+                let data = img.get_slice(&cursor.position, &cursor.shape)?;
+                let converted = data.mapv(|v| T::from_f64_pixel(to_f64(v)));
+                temp.put_slice(&converted, &cursor.position)?;
+                if let Some(mask) = img.get_mask_slice(&cursor.position, &cursor.shape, &stride)? {
+                    temp.put_mask_slice("mask0", &mask, &cursor.position)?;
+                    has_mask = true;
+                }
+                #[cfg(feature = "immath-test-hooks")]
+                crate::immath_test_hooks::observe(
+                    crate::immath_test_hooks::Checkpoint::ConversionTile,
+                );
+            }
+            if has_mask {
                 temp.set_default_mask("mask0")?;
             }
             Ok(RawImage::Memory(Box::new(temp)))
@@ -520,12 +544,86 @@ pub(super) fn slice_array_subimage<A: Clone>(
     arr.slice(slices.as_slice()).to_owned()
 }
 
+/// Read a contiguous selection with the same bound used by LEL input reads.
+pub(super) fn read_pixels<T: RealMathPixel>(
+    image: &dyn ImageInterface<T>,
+    start: &[usize],
+    shape: &[usize],
+    cancellation: Option<&Cancellation>,
+) -> Result<ArrayD<T>, ImageError> {
+    Ok(read_section(
+        start,
+        shape,
+        cancellation,
+        T::from_f64_pixel(0.0),
+        |start, shape, stride| {
+            image
+                .get_slice(start, shape, stride)
+                .map(Some)
+                .map_err(Into::into)
+        },
+    )?
+    .expect("pixel reads always supply data"))
+}
+
+pub(super) fn work_tiles(
+    shape: &[usize],
+    cancellation: Option<&Cancellation>,
+) -> Result<Vec<usize>, ImageError> {
+    if cancellation.is_some() {
+        Ok(casa_images::bounded_read_cursor(shape.to_vec())?)
+    } else {
+        Ok(shape.to_vec())
+    }
+}
+
+pub(super) fn tile_slice(cursor: &TraversalCursor, axis: AxisDescription) -> Slice {
+    let axis = axis.axis.index();
+    let start = cursor.position[axis];
+    Slice::from(start..start + cursor.shape[axis])
+}
+
+fn read_section<T: Clone>(
+    start: &[usize],
+    shape: &[usize],
+    cancellation: Option<&Cancellation>,
+    fill: T,
+    mut read: impl FnMut(&[usize], &[usize], &[usize]) -> Result<Option<ArrayD<T>>, ImageError>,
+) -> Result<Option<ArrayD<T>>, ImageError> {
+    check(cancellation)?;
+    let stride = vec![1; shape.len()];
+    let tile = work_tiles(shape, cancellation)?;
+    if tile == shape {
+        return read(start, shape, &stride);
+    }
+    let mut result = None;
+    for cursor in
+        TraversalCursorIter::new(shape.to_vec(), tile.clone(), TraversalSpec::chunks(tile))
+    {
+        check(cancellation)?;
+        let cursor = cursor?;
+        let origin: Vec<_> = start
+            .iter()
+            .zip(&cursor.position)
+            .map(|(a, b)| a + b)
+            .collect();
+        if let Some(chunk) = read(&origin, &cursor.shape, &stride)? {
+            result
+                .get_or_insert_with(|| ArrayD::from_elem(IxDyn(shape).f(), fill.clone()))
+                .slice_each_axis_mut(|axis| tile_slice(&cursor, axis))
+                .assign(&chunk);
+        }
+    }
+    Ok(result)
+}
+
 pub(super) fn selection_and_mask<T: RealMathPixel>(
     image: &dyn ImageInterface<T>,
     sel: &ImmathSelection,
     window_mask_override: Option<ArrayD<bool>>,
+    cancellation: Option<&Cancellation>,
 ) -> Result<Option<ArrayD<bool>>, ImageError> {
-    let stride = vec![1; image.ndim()];
+    check(cancellation)?;
     let mut mask = if let Some(wm) = window_mask_override {
         if wm.shape() == sel.shape.as_slice() {
             Some(wm)
@@ -536,13 +634,20 @@ pub(super) fn selection_and_mask<T: RealMathPixel>(
         None
     };
 
-    if let Some(native_mask) = image.get_mask_slice(&sel.start, &sel.shape, &stride)? {
+    if let Some(native_mask) = read_section(
+        &sel.start,
+        &sel.shape,
+        cancellation,
+        true,
+        |start, shape, stride| image.get_mask_slice(start, shape, stride),
+    )? {
         and_mask(&mut mask, &native_mask);
     }
     if let Some(saved_mask) = &sel.saved_mask {
         and_mask(&mut mask, saved_mask);
     }
 
+    check(cancellation)?;
     if let Some(ref b) = sel.box_spec
         && b.boxes.len() > 1
     {
@@ -651,7 +756,9 @@ pub(super) fn evaluate_immath_mask<T: RealMathPixel>(
     aliases: &[(String, &dyn ImageInterface<T>)],
     stretch: bool,
     window: Option<(&[usize], &[usize])>,
+    cancellation: Option<&Cancellation>,
 ) -> Result<Option<ArrayD<bool>>, ImageError> {
+    check(cancellation)?;
     let Some(raw_expr) = mask_expr.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -668,10 +775,12 @@ pub(super) fn evaluate_immath_mask<T: RealMathPixel>(
         if aliases.iter().any(|(k, _)| k == name) {
             continue;
         }
-        let opened = open_raw_image::<T>(&super::operand_path(name)).map_err(|_| {
-            ImageError::CasaSelection(format!(
+        check(cancellation)?;
+        let opened = open_raw_image::<T>(&super::operand_path(name), cancellation).map_err(|error| match error {
+            ImageError::Interrupted => error,
+            _ => ImageError::CasaSelection(format!(
                 "Input mask specification is incorrect: ImageExprParse: '{name}' is an unknown lattice or image or it is an unqualified region"
-            ))
+            )),
         })?;
         extra_images.push((name.clone(), opened));
     }
@@ -683,12 +792,13 @@ pub(super) fn evaluate_immath_mask<T: RealMathPixel>(
         map.insert(name.clone(), raw.as_interface());
     }
     let resolver = HashMapResolver(map);
-    let parsed = parse_mask_expr(&expr, &resolver).map_err(|error| {
+    let mut parsed = parse_mask_expr(&expr, &resolver).map_err(|error| {
         ImageError::CasaSelection(format!(
             "Input mask specification is incorrect: {}",
             mask_error_wording(error)
         ))
     })?;
+    parsed.set_cancellation(cancellation.cloned());
     let mask_shape = parsed.shape();
     if mask_shape != target_shape && !mask_shape.is_empty() {
         if !can_broadcast_to(mask_shape, target_shape) {
@@ -863,7 +973,9 @@ pub(super) fn apply_selection_to_raw<T: RealMathPixel>(
     raw: RawImage<T>,
     mask_override: Option<ArrayD<bool>>,
     sel: Option<&ImmathSelection>,
+    cancellation: Option<&Cancellation>,
 ) -> Result<PreparedInput<T>, ImageError> {
+    check(cancellation)?;
     const SMALL_SNAPSHOT_MAX_ELEMENTS: usize = 2_097_152;
     let full_shape = raw.as_interface().shape().to_vec();
     let total_elems: usize = full_shape.iter().product();
@@ -879,7 +991,7 @@ pub(super) fn apply_selection_to_raw<T: RealMathPixel>(
                     } = raw
                 {
                     let lc = legacy_coords.clone();
-                    let snap = snapshot_from_interface(image, lc)?;
+                    let snap = snapshot_from_interface(image, lc, cancellation)?;
                     return Ok(PreparedInput {
                         raw,
                         subimaged: Some(snap),
@@ -915,7 +1027,7 @@ pub(super) fn apply_selection_to_raw<T: RealMathPixel>(
             } = raw
         {
             let lc = legacy_coords.clone();
-            let snap = snapshot_from_interface(image, lc)?;
+            let snap = snapshot_from_interface(image, lc, cancellation)?;
             return Ok(PreparedInput {
                 raw,
                 subimaged: Some(snap),
@@ -926,14 +1038,17 @@ pub(super) fn apply_selection_to_raw<T: RealMathPixel>(
             subimaged: None,
         });
     }
-    materialize_subimage(raw, sel_ref, mask_override)
+    materialize_subimage(raw, sel_ref, mask_override, cancellation)
 }
 
 fn snapshot_from_interface<T: RealMathPixel>(
     image: &PagedImage<T>,
     legacy_coords: Option<RecordValue>,
+    cancellation: Option<&Cancellation>,
 ) -> Result<MemorySnapshotImage<T>, ImageError> {
+    check(cancellation)?;
     let data = image.get()?;
+    check(cancellation)?;
     let mask = image
         .default_mask()?
         .filter(|m| m.iter().any(|&v| !v))
@@ -953,6 +1068,7 @@ fn materialize_subimage<T: RealMathPixel>(
     raw: RawImage<T>,
     sel: &ImmathSelection,
     window_mask_override: Option<ArrayD<bool>>,
+    cancellation: Option<&Cancellation>,
 ) -> Result<PreparedInput<T>, ImageError> {
     let img = raw.as_interface();
     if let Some((plan, stride)) = &sel.strided_plan {
@@ -961,7 +1077,7 @@ fn materialize_subimage<T: RealMathPixel>(
             plan.coordinates.clone(),
             TempStoragePolicy::Memory,
         )?;
-        plan.copy_to(img, &mut output, None, false)?;
+        plan.copy_to_with_check(img, &mut output, None, false, || check(cancellation))?;
         let mut mask = output.default_mask()?;
         if let Some(override_mask) = window_mask_override {
             let sampled = override_mask
@@ -982,9 +1098,8 @@ fn materialize_subimage<T: RealMathPixel>(
             subimaged: Some(snapshot),
         });
     }
-    let stride = vec![1; img.ndim()];
-    let data = img.get_slice(&sel.start, &sel.shape, &stride)?;
-    let mask = selection_and_mask(img, sel, window_mask_override)?;
+    let data = read_pixels(img, &sel.start, &sel.shape, cancellation)?;
+    let mask = selection_and_mask(img, sel, window_mask_override, cancellation)?;
 
     let out_coords = subimage_coordinates_with_stokes(
         img.coordinates(),
