@@ -136,6 +136,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--native-bin', type=Path, required=True)
+    parser.add_argument('--interruptions', action='store_true',
+                        help='also require the editable native SIGINT and lock cases')
     options = parser.parse_args()
     assert casatasks.version_string() == '6.7.6.14'
     os.environ['CASARS_CALIBRATE_BIN'] = str(options.native_bin.resolve())
@@ -194,6 +196,11 @@ def main():
     result['missing-partition'] = compare_missing_partition(root, source, gain, native)
     (root/'results.json').write_text(json.dumps(result, indent=2)+'\n')
     print('missing-partition passed', flush=True)
+    if options.interruptions:
+        from applycal_mms_interruptions import check_interruptions
+
+        result.update(check_interruptions(root, source, gain, native))
+        (root/'results.json').write_text(json.dumps(result, indent=2)+'\n')
 
 
 if __name__ == '__main__':

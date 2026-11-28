@@ -122,38 +122,19 @@ pub(super) fn execute_apply_from_path_inner(
             };
         let planning_ns = planning_started_at.elapsed().as_nanos() as u64;
         if plan.apply_mode == ApplyMode::Trial {
-            // Calibrater::correct2 still runs the calibration operators in
-            // trial mode, including their input/basis validation.
-            preview::for_each_apply_row_controlled(
-                &ms,
-                &plan,
-                observed_column,
-                false,
-                false,
-                PreviewWeightSource::UnitFactors,
-                (None, preview::PreviewControl::Trial(cancellation)),
-                |_, _| {},
-            )?;
-            return Ok(ApplyExecutionReport {
-                plan,
-                created_corrected_data_column: false,
-                wrote_measurement_set: false,
-                updated_row_count: 0,
-                flagged_row_count: 0,
-                flagged_sample_count: 0,
-                flag_backup_version: None,
-                timings: ApplyExecutionTimings {
-                    planning_ns,
-                    planning_selection_ns: plan_timings.selection_ns,
-                    planning_selected_rows_ns: plan_timings.selected_rows_ns,
-                    planning_measurement_set_spectral_windows_ns: plan_timings
-                        .measurement_set_spectral_windows_ns,
-                    planning_calibration_table_plans_ns: plan_timings.calibration_table_plans_ns,
-                    open_measurement_set_ns,
-                    total_ns: total_started_at.elapsed().as_nanos() as u64,
-                    ..ApplyExecutionTimings::default()
-                },
-            });
+            let mut report = evaluate_apply_trial(&ms, plan, observed_column, cancellation)?;
+            report.timings = ApplyExecutionTimings {
+                planning_ns,
+                planning_selection_ns: plan_timings.selection_ns,
+                planning_selected_rows_ns: plan_timings.selected_rows_ns,
+                planning_measurement_set_spectral_windows_ns: plan_timings
+                    .measurement_set_spectral_windows_ns,
+                planning_calibration_table_plans_ns: plan_timings.calibration_table_plans_ns,
+                open_measurement_set_ns,
+                total_ns: total_started_at.elapsed().as_nanos() as u64,
+                ..ApplyExecutionTimings::default()
+            };
+            return Ok(report);
         }
 
         let input = ApplyInput {
@@ -216,6 +197,36 @@ pub(super) fn execute_apply_from_path_inner(
         plan_trace_summary,
     );
     Ok(report)
+}
+
+pub(super) fn evaluate_apply_trial(
+    ms: &MeasurementSet,
+    plan: ApplyPlan,
+    observed_column: &str,
+    cancellation: Option<&Cancellation>,
+) -> Result<ApplyExecutionReport, ApplyExecutionError> {
+    // Calibrater::correct2 still runs the calibration operators in trial
+    // mode, including their input/basis validation.
+    preview::for_each_apply_row_controlled(
+        ms,
+        &plan,
+        observed_column,
+        false,
+        false,
+        PreviewWeightSource::UnitFactors,
+        (None, preview::PreviewControl::Trial(cancellation)),
+        |_, _| {},
+    )?;
+    Ok(ApplyExecutionReport {
+        plan,
+        created_corrected_data_column: false,
+        wrote_measurement_set: false,
+        updated_row_count: 0,
+        flagged_row_count: 0,
+        flagged_sample_count: 0,
+        flag_backup_version: None,
+        timings: ApplyExecutionTimings::default(),
+    })
 }
 
 /// CASA opens with addcorr=True and takes the requested backup before

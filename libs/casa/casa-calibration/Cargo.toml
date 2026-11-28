@@ -48,6 +48,7 @@ thiserror.workspace = true
 tracing.workspace = true
 ureq = "3"
 tempfile = "3"
+fs2 = "0.4"
 time = { version = "0.3", features = ["local-offset"] }
 csv-core = "0.1.13"
 
