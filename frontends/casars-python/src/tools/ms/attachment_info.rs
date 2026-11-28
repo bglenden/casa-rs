@@ -164,6 +164,9 @@ impl PyMsTool {
 impl PyMsTool {
     #[pyo3(signature = (), text_signature = "($self)")]
     fn name(&self, py: Python<'_>) -> PyResult<String> {
+        if let Some(name) = self.attached.split_name() {
+            return Ok(name);
+        }
         self.attachment_info(py, |attached| {
             Ok(attached.map_or_else(
                 || "none".into(),

@@ -147,12 +147,118 @@ def averaging_source(native_dataset, tmp_path):
 @pytest.mark.skipif(
     not hasattr(_core, "_arm_transform_test"), reason="requires transform-test-hooks on POSIX"
 )
+def test_untimed_flag_filter_keeps_original_read_plan(averaging_source, tmp_path, monkeypatch):
+    source, _ = averaging_source
+    output = tmp_path / "unaveraged.ms"
+    logfile = tmp_path / "untimed.logtable"
+    table = open_table(source)
+    try:
+        rows = table.nrows()
+        assert rows > 2
+    finally:
+        assert table.done()
+    monkeypatch.setenv("CASA_RS_LOG_STDERR_PRIORITY", "off")
+    monkeypatch.setenv("CASA_RS_LOG_TABLE", str(logfile))
+    monkeypatch.setenv("CASA_RS_LOG_TABLE_PRIORITY", "DEBUG")
+    _core._arm_transform_test("observe")
+    tasks.mstransform(vis=str(source), outputvis=str(output), datacolumn="data", keepflags=False)
+    assert checkpoints(messages(logfile), "FlagReadStarted") == [f"({rows})"]
+
+
+@pytest.mark.skipif(
+    not hasattr(_core, "_arm_transform_test"), reason="requires transform-test-hooks on POSIX"
+)
+def test_timed_split_signal_handler_cannot_write_its_source(averaging_source, tmp_path):
+    source, expected = averaging_source
+    output = tmp_path / "average.ms"
+    ms = tools.ms()
+    assert ms.open(str(source), nomodify=False)
+    calls = []
+    try:
+        replacement = np.full_like(ms.getdata(["data"])["data"], 1000 + 1000j)
+
+        def write_source(_signum, _frame):
+            assert ms.name() == str(source)
+            try:
+                calls.append(ms.putdata({"data": replacement}))
+            except RuntimeError as error:
+                calls.append(str(error))
+
+        previous = signal.signal(signal.SIGINT, write_source)
+        try:
+            _core._arm_transform_test("time-input")
+            assert ms.split(str(output), spw="0:1~2", timebin="100s")
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        assert calls == ["ms tool is busy with a timed split"]
+        assert ms.putdata({"data": replacement})
+    finally:
+        assert ms.done()
+
+    table = open_table(output)
+    try:
+        pairs = tuple(zip(table.getcol("ANTENNA1"), table.getcol("ANTENNA2"), strict=True))
+        assert len(pairs) == len(expected) and set(pairs) == expected.keys()
+        np.testing.assert_allclose(table.getcol("DATA"),
+                                   np.stack([expected[pair] for pair in pairs], axis=-1))
+    finally:
+        assert table.done()
+
+
+@pytest.mark.skipif(
+    not hasattr(_core, "_arm_transform_test"), reason="requires transform-test-hooks on POSIX"
+)
+def test_timed_split_omits_test_handshake_with_retained_read_locks(averaging_source, tmp_path):
+    source, _ = averaging_source
+    ms = tools.ms()
+    assert ms.open(str(source), lock=True)
+    delivered = []
+    previous = signal.signal(signal.SIGINT, lambda signum, _frame: delivered.append(signum))
+    try:
+        _core._arm_transform_test("time-input")
+        assert ms.split(str(tmp_path / "locked.ms"), timebin="100s")
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        assert ms.done()
+    assert delivered == []
+
+
+@pytest.mark.skipif(
+    not hasattr(_core, "_arm_transform_test"), reason="requires transform-test-hooks on POSIX"
+)
+def test_timed_split_cancellation_preserves_replaceable_destination(averaging_source, tmp_path):
+    source, expected = averaging_source
+    output = tmp_path / "average.ms"
+    output.mkdir()
+    inode = output.stat().st_ino
+    ms = tools.ms()
+    assert ms.open(str(source))
+    try:
+        _core._arm_transform_test("before-tool-publication")
+        with pytest.raises(KeyboardInterrupt):
+            ms.split(str(output), timebin="100s")
+        assert output.stat().st_ino == inode
+        assert not list(output.iterdir())
+        assert ms.split(str(output), timebin="100s")
+    finally:
+        assert ms.done()
+    table = open_table(output)
+    try:
+        assert table.nrows() == len(expected)
+    finally:
+        assert table.done()
+
+
+@pytest.mark.skipif(
+    not hasattr(_core, "_arm_transform_test"), reason="requires transform-test-hooks on POSIX"
+)
 @pytest.mark.parametrize("surface", ["mstransform", "split", "ms.split"])
 @pytest.mark.parametrize(
     ("mode", "started", "finished"),
     [
         ("time-flags", "FlagReadStarted", "FlagReadFinished"),
         ("time-metadata", "TimeMetadataStarted", "TimeMetadataFinished"),
+        ("time-output-metadata", "OutputMetadataStarted", "OutputMetadataFinished"),
         ("time-input", "TimeInputStarted", "TimeInputAccumulated"),
         ("before-publication", None, None),
     ],
@@ -220,8 +326,9 @@ def test_sigint_stops_time_average_and_preserves_output(
         if not legacy:
             output.rename(other)
     else:
-        assert checkpoints(log, started) == ["(2)"]
-        assert checkpoints(log, finished) == ["(2)"]
+        first_block = '("FIELD_ID", 2)' if mode == "time-output-metadata" else "(2)"
+        assert checkpoints(log, started) == [first_block]
+        assert checkpoints(log, finished) == [first_block]
         if mode == "time-input":
             assert checkpoints(log, "TimeInputRead") == ["(2)"]
         assert not checkpoints(log, "BeforePublication")

@@ -28,6 +28,9 @@ pub(crate) fn _arm_transform_test(mode: &str) -> PyResult<()> {
         "visibility" => Control::Interrupt(Checkpoint::VisibilityBatchStaged(0)),
         "time-flags" => Control::Interrupt(Checkpoint::FlagReadFinished(2)),
         "time-metadata" => Control::Interrupt(Checkpoint::TimeMetadataFinished(2)),
+        "time-output-metadata" => {
+            Control::Interrupt(Checkpoint::OutputMetadataFinished("FIELD_ID", 2))
+        }
         "time-input" => Control::Interrupt(Checkpoint::TimeInputAccumulated(2)),
         "before-publication" => Control::Interrupt(Checkpoint::BeforePublication),
         "before-tool-publication" => Control::Interrupt(Checkpoint::BeforeToolPublication),

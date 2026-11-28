@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use casa_ms::schema::main_table::OptionalMainColumn;
 
@@ -87,7 +88,8 @@ impl PyMsTool {
         (operation, history): (&'static str, Option<String>),
     ) -> PyResult<bool> {
         let time_split = operation == "split" && options.time_averaging.is_some();
-        let write = |options: MsTransformTaskOptions, checkpoints: Option<SplitCheckpoints>| {
+        let write = |options: MsTransformTaskOptions, checkpoints| {
+            let checkpoints: Option<(SplitCheckpoints, &OnceLock<String>)> = checkpoints;
             let attached = self.attached.lock().map_err(runtime_error)?;
             let Some(ms) = attached.as_ref() else {
                 if operation != "partition" {
@@ -100,19 +102,14 @@ impl PyMsTool {
             }
             let link = ms.working_metadata_link();
             let view = link.working_view().map_err(runtime_error)?;
-            let source = ms.path.clone();
-            let source_without_writes = ms.write_locks.is_empty();
-            // A timed split keeps its source view through publication. Signal
-            // handlers can inspect the tool while work uses that view.
-            let _attachment = if time_split {
-                drop(attached);
-                None
-            } else {
-                Some(attached)
-            };
+            let source = &ms.path;
+            let source_without_locks = ms.write_locks.is_empty() && ms.read_locks.is_empty();
+            if let Some((_, name)) = checkpoints.as_ref() {
+                let _ = name.set(ms.name.to_string_lossy().into_owned());
+            }
             let input = view.path();
             let output = (!outputms.is_empty())
-                .then(|| named_path(Path::new(&outputms), &source, operation))
+                .then(|| named_path(Path::new(&outputms), source, operation))
                 .transpose()?;
             let destination = output
                 .as_deref()
@@ -128,7 +125,7 @@ impl PyMsTool {
                 }
                 _ => Vec::new(),
             };
-            let lock_free = source_without_writes && locks.is_empty();
+            let lock_free = source_without_locks && locks.is_empty();
             let publish = || {
                 let scratch = output
                     .as_deref()
@@ -210,19 +207,21 @@ impl PyMsTool {
                 Ok(true)
             };
             match checkpoints {
-                Some(checkpoints) => checkpoints.run(lock_free, publish),
+                Some((checkpoints, _)) => checkpoints.run(lock_free, publish),
                 None => publish(),
             }
         };
         if time_split {
-            run_split_tool(py, |cancel, checkpoints| {
-                write(
-                    MsTransformTaskOptions {
-                        cancel: Some(cancel),
-                        ..options
-                    },
-                    Some(checkpoints),
-                )
+            self.attached.with_split(|name| {
+                run_split_tool(py, |cancel, checkpoints| {
+                    write(
+                        MsTransformTaskOptions {
+                            cancel: Some(cancel),
+                            ..options
+                        },
+                        Some((checkpoints, name)),
+                    )
+                })
             })
         } else {
             py.detach(|| write(options, None))

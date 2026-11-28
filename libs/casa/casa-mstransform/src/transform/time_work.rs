@@ -3,8 +3,9 @@
 
 use casa_core::cancellation::Cancellation;
 use casa_ms::TARGET_BATCH_BYTES;
+use casa_tables::{Table, TableError};
 
-use super::MsTransformError;
+use super::{MsTransformError, scalar_i32};
 
 pub(super) const COMPUTE_ROWS: usize = 256;
 pub(super) const METADATA_ROWS: usize = 4096;
@@ -32,5 +33,36 @@ impl TimeWork<'_> {
         #[cfg(feature = "transform-test-hooks")]
         let rows = super::test_hooks::limit_time_rows(rows);
         rows
+    }
+
+    pub(super) fn visit_output_keys(
+        self,
+        table: &Table,
+        name: &'static str,
+        rows: &[usize],
+        error: impl Fn(TableError) -> MsTransformError,
+        mut visit: impl FnMut(usize, i32),
+    ) -> Result<(), MsTransformError> {
+        let column = table.column_accessor(name).map_err(&error)?;
+        let mut index = 0;
+        for block in rows.chunks(self.read_rows(rows.len(), size_of::<i32>())) {
+            self.check()?;
+            #[cfg(feature = "transform-test-hooks")]
+            super::test_hooks::notify(super::test_hooks::Checkpoint::OutputMetadataStarted(
+                name,
+                block.len(),
+            ));
+            let values = column.scalar_cells_owned_for_rows(block).map_err(&error)?;
+            for (value, &row) in values.into_iter().zip(block) {
+                visit(index, scalar_i32(value.as_ref(), name, row)?);
+                index += 1;
+            }
+            #[cfg(feature = "transform-test-hooks")]
+            super::test_hooks::notify(super::test_hooks::Checkpoint::OutputMetadataFinished(
+                name,
+                block.len(),
+            ));
+        }
+        self.check()
     }
 }

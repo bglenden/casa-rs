@@ -26,6 +26,10 @@ pub enum Checkpoint {
     TimeMetadataStarted(usize),
     /// The grouping keys for this block have been read.
     TimeMetadataFinished(usize),
+    /// Starting to read a grouping column for this many output representatives.
+    OutputMetadataStarted(&'static str, usize),
+    /// Finished reading a grouping column for this many output representatives.
+    OutputMetadataFinished(&'static str, usize),
     /// Starting a read of the inputs to a time accumulator.
     TimeInputStarted(usize),
     /// Visibility and scalar input cells for this block have been read.

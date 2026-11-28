@@ -332,7 +332,12 @@ pub(super) fn filter_selected_rows(
             correlations.as_ref(),
             None,
         )?;
-        let work = TimeWork(options.cancel.as_ref());
+        let work = TimeWork(
+            options
+                .cancel
+                .as_ref()
+                .filter(|_| options.time_averaging.is_some()),
+        );
         let flag_rows =
             flag_filter_read_plan(selected_rows.len(), budget, dimensions.values(), work)
                 .map_err(selection_error)?;
