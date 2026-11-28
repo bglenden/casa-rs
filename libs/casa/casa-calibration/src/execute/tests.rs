@@ -40,7 +40,7 @@ fn assert_complex_close(actual: Complex32, expected: Complex32, tolerance: f32) 
     );
 }
 
-fn empty_cal_summary(path: PathBuf) -> CalibrationTableSummary {
+pub(super) fn empty_cal_summary(path: PathBuf) -> CalibrationTableSummary {
     CalibrationTableSummary {
         path,
         table_type: "Calibration".to_string(),

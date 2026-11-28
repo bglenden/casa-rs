@@ -18,6 +18,14 @@ pub enum Checkpoint {
     ApplyBeforeCommit,
     /// Applycal has published MAIN and is about to record HISTORY.
     ApplyMainCommitted,
+    /// A physical Multi-MS partition is about to be prepared.
+    MmsPartitionStarted(usize),
+    /// A physical Multi-MS partition's calculated results are private.
+    MmsPartitionPrepared(usize),
+    /// All Multi-MS partitions are prepared. MAIN locks are not yet held.
+    MmsBeforeCommit,
+    /// The accepted Multi-MS MAIN writes are complete. HISTORY is about to start.
+    MmsMainCommitted,
     /// One visibility batch has been read and is about to be consumed.
     ObservationBatchStarted(usize),
     /// One visibility batch has been accumulated.
@@ -78,7 +86,8 @@ pub fn with_observer<T>(
     run()
 }
 
-pub(crate) fn observe(checkpoint: Checkpoint) {
+/// Notify the test observer at a checkpoint with no write locks held.
+pub fn observe(checkpoint: Checkpoint) {
     OBSERVER.with_borrow(|observer| {
         if let Some(observer) = observer {
             (observer.callback)(checkpoint);

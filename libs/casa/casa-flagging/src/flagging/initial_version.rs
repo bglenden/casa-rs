@@ -50,24 +50,76 @@ pub(super) fn write_flag_snapshot(
     let source = ms.main_table();
     let shapes = match shapes {
         Some(shapes) => shapes,
-        None => snapshot_shapes(source).map_err(error)?,
+        None => {
+            let mut histogram = BTreeMap::new();
+            count_shapes(source, &mut histogram).map_err(error)?;
+            shape_plans(histogram)
+        }
     };
-    let options = TableOptions::new(output).with_data_manager(DataManagerKind::StandardStMan);
-    let schema = flag_version_schema(row_flags).map_err(|source| error(source.to_string()))?;
-    Table::with_schema(schema)
-        .save(options.clone())
-        .map_err(|source| error(source.to_string()))?;
-    let row_count = ms.row_count();
-    if row_count == 0 {
+    let Some((mut writer, batch_rows)) =
+        start_snapshot(output, ms.row_count(), shapes, row_flags).map_err(error)?
+    else {
         return Ok(());
+    };
+    write_snapshot_table(source, &mut writer, batch_rows, row_flags).map_err(error)?;
+    finish_snapshot(output, ms.row_count(), writer).map_err(error)
+}
+
+pub(super) fn write_partition_flag_snapshot(
+    path: &Path,
+    partitions: &[std::path::PathBuf],
+    output: &Path,
+) -> Result<(), FlaggingError> {
+    let error = |reason| FlaggingError::FlagVersion {
+        path: path.display().to_string(),
+        reason,
+    };
+    let open = |part: &std::path::PathBuf| {
+        MeasurementSet::open(part).map_err(|source| FlaggingError::OpenMeasurementSet {
+            path: part.display().to_string(),
+            source,
+        })
+    };
+    let mut histogram = BTreeMap::new();
+    let mut rows = 0;
+    for part in partitions {
+        let ms = open(part)?;
+        rows += ms.row_count();
+        count_shapes(ms.main_table(), &mut histogram).map_err(error)?;
+    }
+    let Some((mut writer, batch_rows)) =
+        start_snapshot(output, rows, shape_plans(histogram), true).map_err(error)?
+    else {
+        return Ok(());
+    };
+    for part in partitions {
+        let ms = open(part)?;
+        write_snapshot_table(ms.main_table(), &mut writer, batch_rows, true).map_err(error)?;
+    }
+    finish_snapshot(output, rows, writer).map_err(error)
+}
+
+fn start_snapshot(
+    output: &Path,
+    row_count: usize,
+    shapes: Vec<MeasurementSetArrayShapePlan>,
+    row_flags: bool,
+) -> Result<Option<(MeasurementSetWriteSession, usize)>, String> {
+    let options = TableOptions::new(output).with_data_manager(DataManagerKind::StandardStMan);
+    let schema = flag_version_schema(row_flags).map_err(|source| source.to_string())?;
+    Table::with_schema(schema)
+        .save(options)
+        .map_err(|source| source.to_string())?;
+    if row_count == 0 {
+        return Ok(None);
     }
     let tile_rows = shapes
         .iter()
         .filter_map(|shape| shape.tile_shape.last().copied())
         .max()
         .unwrap_or(1);
-    let resources = MeasurementSetWriteResources::from_system_memory(2)
-        .map_err(|source| error(source.to_string()))?;
+    let resources =
+        MeasurementSetWriteResources::from_system_memory(2).map_err(|source| source.to_string())?;
     let plan = MeasurementSetWritePlan::variable_array_creation(
         row_count,
         vec![MeasurementSetArrayColumnPlan {
@@ -85,37 +137,56 @@ pub(super) fn write_flag_snapshot(
             .collect(),
         resources,
     )
-    .map_err(|source| error(source.to_string()))?;
+    .map_err(|source| source.to_string())?;
     // Keep the owned row views within one row band of the largest tile.
     let batch_rows = plan.batch_rows().min(tile_rows);
-    let mut writer = MeasurementSetWriteSession::start(output, plan)
-        .map_err(|source| error(source.to_string()))?;
+    let writer =
+        MeasurementSetWriteSession::start(output, plan).map_err(|source| source.to_string())?;
+    Ok(Some((writer, batch_rows)))
+}
+
+fn write_snapshot_table(
+    source: &Table,
+    writer: &mut MeasurementSetWriteSession,
+    batch_rows: usize,
+    row_flags: bool,
+) -> Result<(), String> {
     let flags = source
         .column_accessor(FLAG_COLUMN)
-        .map_err(|source| error(source.to_string()))?;
+        .map_err(|source| source.to_string())?;
     let row_flags = row_flags
         .then(|| source.column_accessor(FLAG_ROW_COLUMN))
         .transpose()
-        .map_err(|source| error(source.to_string()))?;
+        .map_err(|source| source.to_string())?;
+    let row_count = source.row_count();
     for start in (0..row_count).step_by(batch_rows) {
         let rows: Vec<_> = (start..(start + batch_rows).min(row_count)).collect();
-        write_snapshot_flags(&flags, &rows, &mut writer).map_err(error)?;
+        write_snapshot_flags(&flags, &rows, writer)?;
         if let Some(row_flags) = &row_flags {
             let scalars = row_flags
                 .scalar_cells_owned_for_rows(&rows)
-                .map_err(|source| error(source.to_string()))?;
+                .map_err(|source| source.to_string())?;
             for (row, scalar) in rows.into_iter().zip(scalars) {
                 let Some(ScalarValue::Bool(flag)) = scalar else {
-                    return Err(error(format!("missing Boolean FLAG_ROW in row {row}")));
+                    return Err(format!("missing Boolean FLAG_ROW in row {row}"));
                 };
                 writer
                     .push_scalar_row(FLAG_ROW_COLUMN, Some(ScalarValue::Bool(flag)))
-                    .map_err(|source| error(source.to_string()))?;
+                    .map_err(|source| source.to_string())?;
             }
         }
     }
+    Ok(())
+}
+
+fn finish_snapshot(
+    output: &Path,
+    row_count: usize,
+    writer: MeasurementSetWriteSession,
+) -> Result<(), String> {
+    let options = TableOptions::new(output).with_data_manager(DataManagerKind::StandardStMan);
     let mut table = Table::open_metadata_for_construction(options.clone(), row_count)
-        .map_err(|source| error(source.to_string()))?;
+        .map_err(|source| source.to_string())?;
     let mut overrides = ColumnOverrides::for_row_count(row_count);
     overrides.insert_deferred(FLAG_COLUMN);
     let bindings = HashMap::from([(
@@ -127,7 +198,7 @@ pub(super) fn write_flag_snapshot(
     )]);
     writer
         .save_table_and_finish(&mut table, options, &bindings, &overrides)
-        .map_err(|source| error(source.to_string()))?;
+        .map_err(|source| source.to_string())?;
     Ok(())
 }
 
@@ -173,8 +244,10 @@ fn write_snapshot_flags(
     Ok(())
 }
 
-fn snapshot_shapes(table: &Table) -> Result<Vec<MeasurementSetArrayShapePlan>, String> {
-    let mut histogram = BTreeMap::new();
+fn count_shapes(
+    table: &Table,
+    histogram: &mut BTreeMap<(usize, usize), usize>,
+) -> Result<(), String> {
     for start in (0..table.row_count()).step_by(256) {
         let rows: Vec<_> = (start..(start + 256).min(table.row_count())).collect();
         let shapes = read_flag_shapes(table, &rows).map_err(|source| source.to_string())?;
@@ -185,12 +258,16 @@ fn snapshot_shapes(table: &Table) -> Result<Vec<MeasurementSetArrayShapePlan>, S
             *histogram.entry((*correlations, *channels)).or_insert(0) += 1;
         }
     }
-    Ok(histogram
+    Ok(())
+}
+
+fn shape_plans(histogram: BTreeMap<(usize, usize), usize>) -> Vec<MeasurementSetArrayShapePlan> {
+    histogram
         .into_iter()
         .map(|((correlations, channels), rows)| {
             MeasurementSetArrayShapePlan::visibility(correlations, channels, rows, "")
         })
-        .collect())
+        .collect()
 }
 
 pub(super) fn read_flag_shapes(

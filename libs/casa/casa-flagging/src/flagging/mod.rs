@@ -16,13 +16,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use casa_core::cancellation::Cancellation;
-use casa_core::{
-    ArrayValue, Complex32, Complex64, PrimitiveType, RecordField, RecordValue, ScalarValue, Value,
-};
-use casa_tables::{
-    ColumnBinding, ColumnSchema, DataManagerKind, Table, TableError, TableOptions, TableSchema,
-    TableWriteLock,
-};
+use casa_core::{ArrayValue, Complex32, Complex64, PrimitiveType, ScalarValue, Value};
+use casa_tables::{ColumnSchema, Table, TableError, TableOptions, TableSchema, TableWriteLock};
 #[cfg(unix)]
 use casa_tables::{LockMode, LockOptions};
 use ndarray::{ArrayD, Ix2, IxDyn};

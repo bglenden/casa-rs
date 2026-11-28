@@ -260,6 +260,7 @@ dependencies = [
  "casa-test-support",
  "csv-core",
  "flate2",
+ "fs2",
  "libm",
  "ndarray",
  "num-complex",

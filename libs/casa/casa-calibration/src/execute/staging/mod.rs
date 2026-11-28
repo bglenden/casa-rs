@@ -7,6 +7,9 @@ use super::*;
 
 mod spool;
 use spool::{ReplayRows, StagedRows};
+mod partition;
+mod plan_memory;
+pub use partition::{ApplyPartitionScratch, PreparedApplyPartition, prepare_apply_partition};
 
 /// A native task checks this before each batch. Keep the existing write
 /// session's memory bound as well; either bound may require fewer rows.
@@ -19,14 +22,16 @@ pub(super) fn check(cancellation: Option<&Cancellation>) -> Result<(), ApplyExec
     Ok(())
 }
 
-pub(super) struct MainSnapshot {
+/// The identity and generation of a MAIN read during preparation.
+pub struct MainSnapshot {
     #[cfg(unix)]
     directory: File,
     generation: Option<u32>,
 }
 
 impl MainSnapshot {
-    pub(super) fn capture(path: &Path) -> Result<Self, ApplyExecutionError> {
+    /// Capture the identity that a writer must validate before publication.
+    pub fn capture(path: &Path) -> Result<Self, ApplyExecutionError> {
         Ok(Self {
             #[cfg(unix)]
             directory: File::open(path).map_err(|source| mutation_error(path, source))?,
@@ -43,6 +48,16 @@ impl MainSnapshot {
         #[cfg(feature = "solve-test-hooks")]
         crate::solve_test_hooks::observe(crate::solve_test_hooks::Checkpoint::ApplyBeforeCommit);
 
+        self.lock(path, cancellation)
+    }
+
+    /// Acquire MAIN interruptibly and refuse a replaced or changed table.
+    /// This permits callers to acquire several locks before accepting a commit.
+    pub fn lock(
+        &self,
+        path: &Path,
+        cancellation: &Cancellation,
+    ) -> Result<TableWriteLock, ApplyExecutionError> {
         check(Some(cancellation))?;
         #[cfg(unix)]
         let lock = TableWriteLock::acquire_interruptibly(path, &|| cancellation.is_cancelled());
@@ -106,7 +121,10 @@ struct StagedMutation {
 
 pub(super) enum ApplyMutation<'a, 'c> {
     Direct(Option<&'a mut TableWriteLock>),
-    Staged(&'a mut ApplyStaging<'c>),
+    Staged(
+        &'a mut ApplyStaging<'c>,
+        Option<&'a mut ApplyPartitionScratch>,
+    ),
 }
 
 impl ApplyMutation<'_, '_> {
@@ -115,13 +133,13 @@ impl ApplyMutation<'_, '_> {
     }
 
     pub(super) fn is_staged(&self) -> bool {
-        matches!(self, Self::Staged(_))
+        matches!(self, Self::Staged(..))
     }
 
     pub(super) fn cancellation(&self) -> Option<&Cancellation> {
         match self {
             Self::Direct(_) => None,
-            Self::Staged(stage) => Some(stage.cancellation),
+            Self::Staged(stage, _) => Some(stage.cancellation),
         }
     }
 
@@ -154,12 +172,15 @@ impl ApplyMutation<'_, '_> {
                 },
             )
             .map(|(output, _)| output),
-            Self::Staged(stage) => {
+            Self::Staged(stage, scratch) => {
                 stage.initialize_corrected_data_on_error |= plan.columns().iter().any(|column| {
                     column.name == VisibilityDataColumn::CorrectedData.name()
                         && column.mode == MeasurementSetColumnWriteMode::Create
                 });
                 let batch_rows = batch_rows.min(CANCELLABLE_BATCH_ROWS);
+                if let Some(scratch) = scratch {
+                    scratch.reserve(&plan, batch_rows)?;
+                }
                 let mut rows = StagedRows::default();
                 let output = calculate(
                     &mut BatchOutput::Staged {
@@ -167,6 +188,7 @@ impl ApplyMutation<'_, '_> {
                         batch_rows,
                         cancellation: stage.cancellation,
                         _mutation: stage.mutations.len(),
+                        admitted: scratch.is_some().then_some(&plan),
                     },
                     ms,
                 )?;
@@ -195,6 +217,7 @@ pub(super) enum BatchOutput<'a> {
         batch_rows: usize,
         cancellation: &'a Cancellation,
         _mutation: usize,
+        admitted: Option<&'a MeasurementSetWritePlan>,
     },
 }
 
@@ -234,8 +257,14 @@ impl BatchOutput<'_> {
                 ..
             } => writer.write_mutation_batch(ms, batch).map_err(write_error),
             Self::Staged {
-                rows, _mutation, ..
+                rows,
+                _mutation,
+                admitted,
+                ..
             } => {
+                if let Some(plan) = admitted {
+                    partition::check_payload(plan, &batch)?;
+                }
                 rows.push(batch)
                     .map_err(ApplyExecutionError::StageSelectedRows)?;
                 #[cfg(feature = "solve-test-hooks")]
@@ -322,7 +351,7 @@ pub(super) fn execute(
         plan,
         input,
         None,
-        ApplyMutation::Staged(&mut stage),
+        ApplyMutation::Staged(&mut stage, None),
         None,
     );
     let (mut report, mut trace) = match result {
@@ -351,16 +380,13 @@ pub(super) fn execute(
     {
         let mut lock = snapshot.accept(&path, cancellation)?;
         report.flag_backup_version = save_apply_flag_backup(ms, mode, options, Some(&lock))?;
-        if report.created_corrected_data_column {
-            ensure_corrected_data_column_holding(ms, input.observed_column, Some(&mut lock))
-                .map_err(|source| ApplyExecutionError::CreateCorrectedData {
-                    path: display_ms_path(ms),
-                    source,
-                })?;
-        }
-        for mutation in stage.mutations {
-            mutation.publish(ms, &mut lock)?;
-        }
+        publish_rows(
+            ms,
+            input.observed_column,
+            &report,
+            stage.mutations,
+            &mut lock,
+        )?;
         lock.release()
             .map_err(|source| mutation_error(&path, source))?;
     }
@@ -372,6 +398,27 @@ pub(super) fn execute(
     #[cfg(feature = "solve-test-hooks")]
     crate::solve_test_hooks::observe(crate::solve_test_hooks::Checkpoint::ApplyMainCommitted);
     Ok((report, trace))
+}
+
+fn publish_rows(
+    ms: &mut MeasurementSet,
+    observed_column: &str,
+    report: &ApplyExecutionReport,
+    mutations: Vec<StagedMutation>,
+    lock: &mut TableWriteLock,
+) -> Result<(), ApplyExecutionError> {
+    if report.created_corrected_data_column {
+        ensure_corrected_data_column_holding(ms, observed_column, Some(lock)).map_err(
+            |source| ApplyExecutionError::CreateCorrectedData {
+                path: display_ms_path(ms),
+                source,
+            },
+        )?;
+    }
+    for mutation in mutations {
+        mutation.publish(ms, lock)?;
+    }
+    Ok(())
 }
 
 #[cfg(all(test, unix))]

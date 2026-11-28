@@ -80,6 +80,10 @@ mod initialization;
 mod ordered_gain;
 mod staging;
 use gain_validity::correcting_gain;
+pub use staging::{
+    ApplyPartitionScratch, MainSnapshot as ApplyTableSnapshot, PreparedApplyPartition,
+    prepare_apply_partition,
+};
 pub(crate) mod additive;
 mod additive_polynomial;
 mod bandpass;
