@@ -919,7 +919,8 @@ mod array_budget_tests {
             requested_bytes_per_row: 1,
             storage_alignment_rows: None,
         };
-        let rows = flag_filter_read_plan(100_000, budget, dimensions.iter()).unwrap();
+        let rows =
+            flag_filter_read_plan(100_000, budget, dimensions.iter(), TimeWork(None)).unwrap();
         assert_eq!(rows, 3);
     }
 
@@ -937,8 +938,16 @@ mod array_budget_tests {
             maximum_live_batches: 2,
             tiled_column_buffer_bytes: 0,
         };
-        let rows = transform_input_batch_rows(100, resources, dimensions.iter(), 2, 8, 32_768)
-            .expect("a full input row fits in the read budget");
+        let rows = transform_input_batch_rows(
+            100,
+            resources,
+            dimensions.iter(),
+            2,
+            8,
+            32_768,
+            TimeWork(None),
+        )
+        .expect("a full input row fits in the read budget");
         assert_eq!(rows, 1);
     }
 }
