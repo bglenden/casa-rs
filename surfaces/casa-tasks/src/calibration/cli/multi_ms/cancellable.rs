@@ -59,7 +59,8 @@ pub(super) fn execute(
         })
         .collect::<Result<BTreeMap<_, _>, TaskFailure>>()?;
     for (alias, physical) in std::iter::once((path, &root)).chain(parts.iter().zip(&physical)) {
-        if &canonical(alias)? != physical {
+        let current = canonical(alias)?;
+        if &current != physical || !locks[physical].matches_table_path(&current) {
             return Err(TaskFailure::execution(format!(
                 "Multi-MS table path changed during applycal calculation: {}",
                 alias.display()
@@ -146,6 +147,7 @@ fn publish(
                 .map_err(|error| error.to_string());
             (
                 partition_report(part, result.and_then(|report| released.map(|()| report))),
+                path,
                 session,
             )
         })
@@ -155,12 +157,9 @@ fn publish(
     observe(Checkpoint::MmsMainCommitted);
     reports
         .into_iter()
-        .map(|(report, session)| {
+        .map(|(report, physical, session)| {
             if report.result.is_ok() {
-                super::super::history::record_applycal(
-                    &task.with_session(&session),
-                    &report.measurement_set,
-                );
+                super::super::history::record_applycal(&task.with_session(&session), &physical);
             }
             report
         })

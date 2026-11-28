@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Shared scratch admission and prepared application for physical Multi-MS members.
 
+use super::plan_memory::retained_plan_bytes;
 use super::spool::SPOOL_BUFFER_BYTES;
 use super::*;
 use std::io;
@@ -49,6 +50,10 @@ impl ApplyPartitionScratch {
         }
         self.charges.retained = retained;
         Ok(())
+    }
+
+    fn reserve_report(&mut self, plan: &ApplyPlan) -> Result<(), ApplyExecutionError> {
+        self.admit_retained(retained_plan_bytes(plan))
     }
 
     pub(super) fn reserve(
@@ -225,12 +230,9 @@ pub fn prepare_apply_partition(
             }
         };
     let planning_ns = planning.elapsed().as_nanos() as u64;
+    check(Some(cancellation))?;
     let checkpoint = scratch.charges;
-    scratch.admit_retained(
-        plan.selected_rows
-            .len()
-            .saturating_mul(size_of::<ApplyRowPlan>()),
-    )?;
+    scratch.reserve_report(&plan)?;
     let mut stage = ApplyStaging {
         cancellation,
         mutations: Vec::new(),
@@ -292,6 +294,7 @@ fn open(path: &Path) -> Result<MeasurementSet, ApplyExecutionError> {
 mod tests {
     use super::*;
     use casa_ms::MeasurementSetWriteColumnPlan;
+    use std::collections::BTreeMap;
 
     #[test]
     fn scratch_admission_counts_first_batches_from_previous_members() {
@@ -322,5 +325,82 @@ mod tests {
         let error = scratch.reserve(&plan, 8).unwrap_err();
         assert!(matches!(error, ApplyExecutionError::StageSelectedRows(_)));
         assert!(error.to_string().contains("resident bytes"));
+    }
+
+    #[test]
+    fn trial_scratch_admits_retained_row_masks_and_channel_grids() {
+        use crate::plan::{
+            ApplyCalibrationTablePlan, ApplyCalibrationTableSpec, SpectralWindowPlan,
+        };
+
+        let caltable = PathBuf::from("gains.gcal");
+        let selected_row_count = 8192;
+        let mut plan = ApplyPlan {
+            measurement_set_path: Some(PathBuf::from("member.ms")),
+            apply_mode: ApplyMode::Trial,
+            requires_corrected_data_column: false,
+            selected_rows: (0..selected_row_count)
+                .map(|row_index| ApplyRowPlan {
+                    row_index,
+                    field_id: 0,
+                    observation_id: 0,
+                    calibration_observation_id: 0,
+                    scan_number: 1,
+                    data_desc_id: 0,
+                    data_spw_id: 0,
+                    polarization_id: 0,
+                    antenna1: 0,
+                    antenna2: 1,
+                    feed1: 0,
+                    feed2: 0,
+                    time_seconds: 30.0,
+                    interval_seconds: 10.0,
+                })
+                .collect(),
+            selected_row_count,
+            parang: false,
+            selected_field_ids: vec![0],
+            selected_data_desc_ids: vec![0],
+            selected_data_spw_ids: vec![0],
+            channel_selections: BTreeMap::new(),
+            measurement_set_spectral_windows: vec![SpectralWindowPlan {
+                spw_id: 0,
+                num_chan: 1,
+                ref_frequency_hz: 1.4e9,
+                channel_frequencies_hz: vec![1.4e9],
+            }],
+            calibration_tables: vec![ApplyCalibrationTablePlan {
+                spec: ApplyCalibrationTableSpec::new(&caltable),
+                applicable_row_indices: Some(vec![0]),
+                unavailable_row_indices: Vec::new(),
+                applicable_selected_row_count: 1,
+                summary: crate::execute::tests::empty_cal_summary(caltable),
+                resolved_gainfields: Vec::new(),
+                resolved_nearest_gainfields: Vec::new(),
+                spw_mapping: Vec::new(),
+                calibration_spectral_windows: Vec::new(),
+                interp: ApplyInterpolationMode::Linear,
+                calwt: false,
+            }],
+        };
+        let mut scratch = ApplyPartitionScratch::from_system_memory().unwrap();
+        scratch.reserve_report(&plan).unwrap();
+        scratch.resident_limit = scratch.charges.retained * 2 + 4096;
+        let rows = plan.calibration_tables[0]
+            .applicable_row_indices
+            .as_mut()
+            .unwrap();
+        rows.extend(1..selected_row_count);
+        plan.calibration_tables[0].applicable_selected_row_count = selected_row_count;
+        assert!(scratch.reserve_report(&plan).is_err());
+
+        plan.calibration_tables[0].applicable_row_indices = Some(vec![0]);
+        plan.calibration_tables[0].applicable_selected_row_count = 1;
+        let window = &mut plan.measurement_set_spectral_windows[0];
+        window.num_chan = 8192;
+        window.channel_frequencies_hz = (0..window.num_chan)
+            .map(|channel| window.ref_frequency_hz + f64::from(channel) * 1e4)
+            .collect();
+        assert!(scratch.reserve_report(&plan).is_err());
     }
 }

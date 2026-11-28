@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 
 import casatasks
 from casatools import table
@@ -142,14 +143,10 @@ def signal_case(root, source, gain, native, expected, name, stage, member):
                 interrupt_to_return_ms=interrupt_ms)
 
 
-def interrupted_lock(root, source, gain, native, expected):
+@contextmanager
+def external_reader(path):
     import casars
 
-    name = 'mms-lock-wait'
-    path, parts = create(root, source, name)
-    before = [snapshot(part) for part in parts]
-    histories = history_counts(parts)
-    trace = set_trace(root, name)
     env = os.environ | {
         'CASA_RS_LOG_STDERR_PRIORITY': 'WARN',
         'PYTHONPATH': str(Path(casars.__file__).resolve().parents[1]),
@@ -164,6 +161,25 @@ print("held", flush=True)
 sys.stdin.readline()
 assert reader.done()
 '''
+    with subprocess.Popen(
+        [sys.executable, '-c', hold, str(path)], stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, text=True, env=env,
+    ) as holder:
+        try:
+            assert holder.stdout.readline().strip() == 'held'
+            yield holder, env
+        finally:
+            if holder.poll() is None:
+                holder.communicate(input='release\n', timeout=8)
+        assert holder.returncode == 0
+
+
+def interrupted_lock(root, source, gain, native, expected):
+    name = 'mms-lock-wait'
+    path, parts = create(root, source, name)
+    before = [snapshot(part) for part in parts]
+    histories = history_counts(parts)
+    trace = set_trace(root, name)
     apply = '''
 import os
 import signal
@@ -190,29 +206,103 @@ else:
     raise AssertionError("Multi-MS applycal returned successfully after SIGINT")
 '''
     held = max(parts)
-    with subprocess.Popen(
-        [sys.executable, '-c', hold, str(held)], stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE, text=True, env=env,
-    ) as holder:
-        try:
-            assert holder.stdout.readline().strip() == 'held'
-            worker = subprocess.run(
-                [sys.executable, '-c', apply, str(path), str(gain), str(held)],
-                capture_output=True, text=True, env=env, timeout=15,
-            )
-            assert worker.returncode == 0, worker.stderr
-            assert holder.poll() is None
-            assert 'applycal interrupted task=applycal reason=applycal interrupted' in log_messages(trace)
-            assert [snapshot(part) for part in parts] == before
-            assert not store(path).exists()
-        finally:
-            holder.communicate(input='release\n', timeout=8)
-        assert holder.returncode == 0
+    with external_reader(held) as (holder, env):
+        worker = subprocess.run(
+            [sys.executable, '-c', apply, str(path), str(gain), str(held)],
+            capture_output=True, text=True, env=env, timeout=15,
+        )
+        assert worker.returncode == 0, worker.stderr
+        assert holder.poll() is None
+        assert 'applycal interrupted task=applycal reason=applycal interrupted' in log_messages(trace)
+        assert [snapshot(part) for part in parts] == before
+        assert not store(path).exists()
     assert native.applycal(vis=str(path), gaintable=[str(gain)]) is None
     assert history_counts(parts) == [count+1 for count in histories]
     applied(parts, expected)
     backup(path, store(root/'default-casa.mms')/'flags.applycal_1', 1)
     return dict(holder_alive_at_interrupt=True, retried=True)
+
+
+def replaced_member(root, source, gain, native, expected):
+    path, parts = create(root, source, 'mms-replaced')
+    first, last = sorted(parts)
+    before = [snapshot(first), snapshot(last)]
+    displaced = first.with_suffix('.displaced')
+    replacement = first.with_suffix('.replacement')
+    shutil.copytree(first, replacement, symlinks=True)
+    replacement_before = snapshot(replacement)
+    os.environ['CASA_RS_LOG_STDERR_PRIORITY'] = 'WARN'
+    original_stderr = sys.stderr
+    with external_reader(last) as (holder, _env):
+        class ReplaceOnWait:
+            changed = False
+
+            def write(self, line):
+                if not self.changed and str(last) in line and 'waiting for the write lock' in line:
+                    try:
+                        first.rename(displaced)
+                        replacement.rename(first)
+                        self.changed = True
+                    finally:
+                        holder.communicate(input='release\n', timeout=8)
+                return original_stderr.write(line)
+
+            def flush(self):
+                original_stderr.flush()
+
+        sys.stderr = terminal = ReplaceOnWait()
+        try:
+            native.applycal(vis=str(path), gaintable=[str(gain)])
+        except RuntimeError as error:
+            assert 'Multi-MS table path changed during applycal calculation' in str(error), error
+        else:
+            raise AssertionError('published after an already-locked member was replaced')
+        finally:
+            sys.stderr = original_stderr
+        assert terminal.changed
+    assert not store(path).exists()
+    assert [snapshot(displaced), snapshot(last)] == before
+    assert snapshot(first) == replacement_before
+    first.rename(replacement)
+    displaced.rename(first)
+    assert native.applycal(vis=str(path), gaintable=[str(gain)]) is None
+    assert history_counts(parts) == [1, 1]
+    applied(parts, expected)
+    backup(path, store(root/'default-casa.mms')/'flags.applycal_1', 1)
+    return dict(replaced_member_rejected=True, retried=True)
+
+
+def retargeted_member(root, source, gain, native, expected):
+    from casars import _core
+
+    path, parts = create(root, source, 'mms-retargeted')
+    alias, second = parts
+    physical = alias.with_suffix('.physical')
+    replacement = alias.with_suffix('.replacement')
+    shutil.copytree(alias, replacement, symlinks=True)
+    before = snapshot(replacement)
+    alias.rename(physical)
+    alias.symlink_to(physical.name, target_is_directory=True)
+    retargeted = []
+
+    def retarget(_signum, _frame):
+        alias.unlink()
+        alias.symlink_to(replacement.name, target_is_directory=True)
+        retargeted.append(True)
+
+    previous = signal.signal(signal.SIGINT, retarget)
+    try:
+        _core._arm_solve_test('apply-mms-main-committed', 0)
+        assert native.applycal(vis=str(path), gaintable=[str(gain)]) is None
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    assert retargeted == [True]
+    assert snapshot(replacement) == before, 'HISTORY followed the retargeted alias'
+    assert history_counts([physical, second]) == [1, 1]
+    assert f'vis         = "{alias}"' in contents(physical/'HISTORY')['MESSAGE']
+    applied([physical, second], expected)
+    backup(path, store(root/'default-casa.mms')/'flags.applycal_1', 1)
+    return dict(history_kept_physical_member=True)
 
 
 def stale_member(root, source, gain, native, expected):
@@ -297,7 +387,7 @@ def check_interruptions(root, source, gain, native):
     ]:
         results[name] = signal_case(root, source, gain, native, expected, name, stage, member)
         print(name, 'passed', flush=True)
-    for check in (interrupted_lock, stale_member, orphan_version):
+    for check in (interrupted_lock, stale_member, orphan_version, replaced_member, retargeted_member):
         results[check.__name__] = check(root, source, gain, native, expected)
         print(check.__name__, 'passed', flush=True)
     return results

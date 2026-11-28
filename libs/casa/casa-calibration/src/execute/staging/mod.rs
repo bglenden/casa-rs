@@ -8,6 +8,7 @@ use super::*;
 mod spool;
 use spool::{ReplayRows, StagedRows};
 mod partition;
+mod plan_memory;
 pub use partition::{ApplyPartitionScratch, PreparedApplyPartition, prepare_apply_partition};
 
 /// A native task checks this before each batch. Keep the existing write
