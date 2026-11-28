@@ -106,3 +106,51 @@ fn existing_rows_are_copied_within_append_admission() {
         }
     }
 }
+
+#[test]
+fn encoded_append_heap_fits_its_native_admission() {
+    use casa_tables::publication::copy_locked_table_tree;
+    use std::path::Path;
+
+    if !alone("existing_append::encoded_append_heap_fits_its_native_admission") {
+        return;
+    }
+    casa_tables::set_table_cache_budget_bytes(0);
+    let policy = resources(24 << 20);
+    charge_process_caches(policy.host(), policy.policy()).unwrap();
+    let measures = casa_test_support::deterministic_measures_provider();
+    let directory = tempfile::tempdir().unwrap();
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/sm_existing_append/base.ms");
+    for name in ["warm.ms", "measured.ms"] {
+        let path = directory.path().join(name);
+        copy_locked_table_tree(&source, &path).unwrap();
+        let mut sm = Simulator::open_from_ms(
+            &path,
+            SimulatorOptions {
+                measures: measures.clone(),
+                resources: policy.clone(),
+                now: MEpoch::from_mjd(REFERENCE_MJD, EpochRef::UTC),
+            },
+        )
+        .unwrap();
+        sm.set_times(10., false, MEpoch::from_mjd(REFERENCE_MJD, EpochRef::UTC))
+            .unwrap();
+        sm.observe(&super::predict_support::scan("target", 40., 60.))
+            .unwrap();
+        if name == "warm.ms" {
+            sm.close().unwrap();
+            continue;
+        }
+        let excess = super::excess_now();
+        super::EXCESS.store(excess, super::Ordering::Relaxed);
+        let (closed, _) = measured_close(sm, &path, false);
+        let beyond = super::EXCESS.load(super::Ordering::Relaxed) - excess;
+        println!(
+            "encoded append held {} bytes; admitted {}; excess {beyond}",
+            closed.heap, closed.admitted
+        );
+        assert!(closed.heap <= closed.admitted + ALLOWANCE_BYTES);
+        assert!(beyond <= ALLOWANCE_BYTES as i64);
+    }
+}

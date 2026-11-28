@@ -173,6 +173,23 @@ fn compare_metadata(table: &Table, columns: &Value) {
     }
 }
 
+fn tiled_payloads(path: &Path) -> Vec<(std::path::PathBuf, u64, Vec<u8>)> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut files: Vec<_> = std::fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.file_name().unwrap().to_string_lossy().contains("_TSM"))
+        .map(|path| {
+            let inode = path.metadata().unwrap().ino();
+            let bytes = std::fs::read(&path).unwrap();
+            (path, inode, bytes)
+        })
+        .collect();
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    files
+}
+
 #[test]
 fn reopened_observe_and_observemany_match_actual_casa() {
     let fixture: Value = serde_json::from_reader(GzDecoder::new(
@@ -192,6 +209,7 @@ fn reopened_observe_and_observemany_match_actual_casa() {
         let path = directory.path().join("appended.ms");
         copy(&inputs.join("base.ms"), &path);
         let name = case["name"].as_str().unwrap();
+        let original_tiles = (name == "one").then(|| tiled_payloads(&path));
         if name == "array_id" {
             let mut table = Table::open(TableOptions::new(&path)).unwrap();
             for row in 0..table.row_count() {
@@ -306,6 +324,14 @@ fn reopened_observe_and_observemany_match_actual_casa() {
         }
         sm.close().unwrap();
         compare(&path, case);
+        if let Some(original_tiles) = original_tiles {
+            assert!(!original_tiles.is_empty());
+            for (name, inode, bytes) in original_tiles {
+                use std::os::unix::fs::MetadataExt;
+                assert_eq!(name.metadata().unwrap().ino(), inode, "{name:?}");
+                assert_eq!(std::fs::read(&name).unwrap(), bytes, "{name:?}");
+            }
+        }
         if let Some(output) = std::env::var_os("CASA_RS_SIMULATION_APPEND_EXPORT") {
             copy(
                 &path,
@@ -383,4 +409,62 @@ fn append_noise_uses_physical_rows_and_close_failure_preserves_the_input() {
         before,
         casa_test_support::ms_digest::measurement_set_manifest(&path)
     );
+}
+
+#[test]
+fn encoded_append_refuses_staging_memory_and_changed_geometry_before_publication() {
+    use casa_test_support::ms_digest::measurement_set_manifest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/sm_existing_append/base.ms");
+    for (name, budget, error) in [
+        (
+            "insufficient-staging",
+            8 << 20,
+            "staging the native simulator append",
+        ),
+        ("replaced-feed", 64 << 20, "Feed changed"),
+    ] {
+        let path = directory.path().join(format!("{name}.ms"));
+        copy(&fixture, &path);
+        let mut sm = Simulator::open_from_ms(
+            &path,
+            SimulatorOptions {
+                measures: casa_test_support::deterministic_measures_provider(),
+                resources: predict_support::resources(1, budget),
+                now: MEpoch::from_mjd(predict_support::REFERENCE_MJD, EpochRef::UTC),
+            },
+        )
+        .unwrap();
+        sm.set_times(
+            10.,
+            false,
+            MEpoch::from_mjd(predict_support::REFERENCE_MJD, EpochRef::UTC),
+        )
+        .unwrap();
+        sm.observe(&predict_support::scan("target", 40., 60.))
+            .unwrap();
+        if name == "replaced-feed" {
+            let feed = path.join("FEED");
+            let displaced = directory.path().join("original-feed");
+            std::fs::rename(&feed, &displaced).unwrap();
+            copy(&displaced, &feed);
+        }
+        let before = measurement_set_manifest(&path);
+        let refused = sm.close().expect_err(name);
+        assert!(refused.message().contains(error), "{refused}");
+        assert_eq!(
+            refused.admission_refused().is_some(),
+            name == "insufficient-staging"
+        );
+        assert_eq!(measurement_set_manifest(&path), before);
+        assert!(std::fs::read_dir(directory.path()).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".simulation-append-")
+        }));
+    }
 }

@@ -4,6 +4,8 @@ use super::*;
 use crate::session::feeds::Feed;
 use crate::session::observe::{PlannedRows, ScanRows, StateSpec};
 use casa_core::ArrayValue;
+use casa_imaging_runtime::{Demand, admit, free_memory};
+use casa_ms::observation_io::creation::Msv2EncodedAppend;
 
 impl Simulator {
     /// Evaluate cell-dependent selection against the current logical MS.
@@ -138,6 +140,11 @@ impl Simulator {
         )
         .map_err(SimulatorError::admission)?;
         let ms = MeasurementSet::open(self.path()).map_err(read_error("append metadata"))?;
+        if let Some(Ok(generation)) = self.packed_generation.as_mut()
+            && let Err(error) = generation.retain_append_geometry(&ms)
+        {
+            self.packed_generation = Some(Err(error));
+        }
         let table = ms.feed().map_err(read_error("FEED"))?;
         let mut feeds = Vec::with_capacity(table.row_count());
         for row in 0..table.row_count() {
@@ -242,6 +249,12 @@ impl Simulator {
             },
         )
         .map_err(SimulatorError::admission)?;
+        if self.data_plan.is_empty()
+            && old_scans + 1 == self.scans.len()
+            && self.append_encoded(scratch.path(), old_scans)?
+        {
+            return Ok(());
+        }
         let mut segment = self.append_segment(&scratch.path().join("segment.ms"), old_scans)?;
         let steps = std::mem::take(&mut segment.data_plan);
         crate::write::write_measurement_set(&segment)?;
@@ -299,6 +312,66 @@ impl Simulator {
             .publish(&output)
             .map_err(|e| SimulatorError::raised(e.to_string()))?;
         Ok(())
+    }
+
+    fn append_encoded(&self, stage: &Path, old_scans: usize) -> SimulatorResult<bool> {
+        let opened = self.opened.as_ref().expect("append opened input");
+        let scratch = [opened.model_data, opened.corrected_data];
+        let Some(generation) = &self.packed_generation else {
+            return Ok(false);
+        };
+        let generation = generation
+            .as_ref()
+            .map_err(|e| SimulatorError::raised(e.to_string()))?;
+        let error =
+            |e: casa_ms::observation_io::ObservationError| SimulatorError::raised(e.to_string());
+        let resources = &self.options.resources;
+        let _opening = admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: "opening the native simulator append",
+                memory: Msv2EncodedAppend::opening_bytes(self.path()) as u64,
+            },
+        )
+        .map_err(SimulatorError::admission)?;
+        let rows = self.scans[..old_scans].iter().map(Scan::row_count).sum();
+        let Some(append) = Msv2EncodedAppend::open(
+            self.path(),
+            rows,
+            generation,
+            self.observations.len(),
+            self.states.len(),
+            scratch,
+        )
+        .map_err(error)?
+        else {
+            return Ok(false);
+        };
+        let target_memory = append.target_workspace_bytes().map_err(error)? as u64;
+        if target_memory > free_memory(resources.host(), resources.policy()) {
+            // The native edit stages all old non-encoded metadata. The
+            // existing streamed append handles larger metadata footprints.
+            return Ok(false);
+        }
+        let path = stage.join("encoded.ms");
+        let segment = self.append_segment(&path, old_scans)?;
+        crate::write::mixed::write(&segment, scratch)?;
+        drop(segment);
+        let donor_memory = append.donor_workspace_bytes(&path).map_err(error)? as u64;
+        let memory = target_memory.saturating_add(donor_memory);
+        let _staging = admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: "staging the native simulator append",
+                memory,
+            },
+        )
+        .map_err(SimulatorError::admission)?;
+        let used = append.append(&path).map_err(error)?;
+        tracing::debug!(used, "simulation encoded native append");
+        Ok(used)
     }
 
     fn append_context(&self, path: &Path) -> Self {
