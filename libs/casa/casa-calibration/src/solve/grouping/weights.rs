@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::solve::control::SolveControl;
 use casa_core::ArrayValue;
 use casa_ms::MeasurementSet;
 use casa_tables::{TableColumn, TableError};
@@ -26,6 +27,15 @@ impl SpectralWeights {
         rows: &[BucketedRow<'_>],
         combine: GainSolveCombine,
     ) -> Result<Self, GainSolveError> {
+        Self::with_control(ms, rows, combine, SolveControl::default())
+    }
+
+    pub(super) fn with_control(
+        ms: &MeasurementSet,
+        rows: &[BucketedRow<'_>],
+        combine: GainSolveCombine,
+        control: SolveControl<'_>,
+    ) -> Result<Self, GainSolveError> {
         let table = ms.main_table();
         let available = |name| {
             table
@@ -42,7 +52,10 @@ impl SpectralWeights {
             .column_accessor("SIGMA_SPECTRUM")
             .map_err(|source| ms_read_error(ms, source))?;
         let mut first_rows = HashMap::<VisibilityBuffer, (usize, i32)>::new();
-        for row in rows {
+        for (index, row) in rows.iter().enumerate() {
+            if index % 256 == 0 {
+                control.check()?;
+            }
             let value = (row.0.row_index, row.0.data_spw_id);
             first_rows
                 .entry(VisibilityBuffer::new(row, combine))
@@ -55,6 +68,7 @@ impl SpectralWeights {
         let mut enabled = HashSet::new();
         let mut cache = SpectralColumnCache::default();
         for block in first_rows.chunks(256) {
+            control.check()?;
             let indices = block.iter().map(|&(_, (row, _))| row).collect::<Vec<_>>();
             let weights = defined_cells(&weight_column, &indices)
                 .map_err(|source| ms_read_error(ms, source))?;

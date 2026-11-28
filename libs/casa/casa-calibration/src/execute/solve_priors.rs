@@ -80,14 +80,45 @@ impl SolvePriorApply {
         forward: bool,
         share_input_flags: bool,
         parang_terms: usize,
+        control: SolveControl<'_>,
     ) -> Result<Self, ApplyExecutionError> {
-        let rows = plan
-            .selected_rows
-            .iter()
-            .enumerate()
-            .map(|(position, row)| (row.row_index, position))
-            .collect();
+        let check = || {
+            if control.is_cancelled() {
+                Err(ApplyExecutionError::Interrupted)
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
+        let batch_rows = super::staging::CANCELLABLE_BATCH_ROWS;
+        #[cfg(feature = "solve-test-hooks")]
+        let batch_rows = if crate::solve_test_hooks::small_batches() {
+            16
+        } else {
+            batch_rows
+        };
+        let mut rows = HashMap::with_capacity(plan.selected_rows.len());
+        for (batch_index, batch) in plan.selected_rows.chunks(batch_rows).enumerate() {
+            check()?;
+            #[cfg(feature = "solve-test-hooks")]
+            control.observe(
+                crate::solve_test_hooks::Checkpoint::DeferredPriorBatchStarted(batch_index),
+            );
+            let start = batch_index * batch_rows;
+            rows.extend(
+                batch
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| (row.row_index, start + index)),
+            );
+            #[cfg(feature = "solve-test-hooks")]
+            control.observe(
+                crate::solve_test_hooks::Checkpoint::DeferredPriorBatchPrepared(batch_index),
+            );
+        }
+        check()?;
         let mut chain = ApplyChain::load(ms, &plan, forward)?;
+        check()?;
         chain.repeat_parang(parang_terms);
         let calwt = !forward && applies_preview_weights(&plan, &chain);
         Ok(Self {
@@ -104,7 +135,7 @@ impl SolvePriorApply {
     /// Prepares prior calibration for single-dish data using the input MeasurementSet's antenna and
     /// spectral metadata.
     pub fn single_dish(ms: &MeasurementSet, plan: ApplyPlan) -> Result<Self, ApplyExecutionError> {
-        let mut priors = Self::new(ms, plan, false, false, 1)?;
+        let mut priors = Self::new(ms, plan, false, false, 1, SolveControl::default())?;
         priors.chain.single_dish_solve = true;
         Ok(priors)
     }
@@ -304,7 +335,16 @@ pub(crate) fn evaluate_solve_priors(
     plan.parang &= !forward_parang;
     plan.calibration_tables = data_tables;
     let data_prior = (deferred_data && (!plan.calibration_tables.is_empty() || plan.parang))
-        .then(|| SolvePriorApply::new(ms, plan.clone(), false, share_input_flags, parang_terms))
+        .then(|| {
+            SolvePriorApply::new(
+                ms,
+                plan.clone(),
+                false,
+                share_input_flags,
+                parang_terms,
+                control,
+            )
+        })
         .transpose()?;
     let mut rows = if deferred_data {
         HashMap::new()
@@ -336,6 +376,7 @@ pub(crate) fn evaluate_solve_priors(
                 true,
                 share_input_flags && !gain_boundary,
                 parang_terms,
+                control,
             )?),
             polarized,
         });

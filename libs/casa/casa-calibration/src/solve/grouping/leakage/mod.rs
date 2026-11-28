@@ -14,11 +14,13 @@ mod standard;
 
 use super::*;
 use crate::execute::{ParallacticAngleState, coherency_order, load_parallactic_angle_state};
-use crate::session::prepare_calibration_solve;
+use crate::session::prepare_calibration_solve_with_control;
+use crate::solve::control::SolveControl;
 use crate::solve_stats::{
     AntennaSolution, IntervalStages, SolveStats, SolveStatsBuilder, ToolSolveActivity,
 };
 use crate::{apply::ApplyCalibrationTableSpec, solve::SelectedData};
+use casa_core::cancellation::Cancellation;
 use casa_core::{ArrayValue, RecordField, RecordValue, Value};
 use std::path::PathBuf;
 
@@ -271,7 +273,17 @@ pub fn solve_polarization(
     ms: &MeasurementSet,
     request: &LeakageSolveRequest,
 ) -> Result<PolarizationSolveOutcome, String> {
-    solve_polarization_with_activity(ms, request, None, false)
+    solve_polarization_with_cancellation(ms, request, None).map_err(|error| error.to_string())
+}
+
+/// Solves and stages polarization products with optional cooperative cancellation.
+/// An accepted publication finishes even if cancellation arrives during commit.
+pub fn solve_polarization_with_cancellation(
+    ms: &MeasurementSet,
+    request: &LeakageSolveRequest,
+    cancellation: Option<&Cancellation>,
+) -> Result<PolarizationSolveOutcome, GainSolveError> {
+    solve_with_control(ms, request, None, false, SolveControl(cancellation))
 }
 
 pub(crate) fn solve_polarization_with_activity(
@@ -280,24 +292,37 @@ pub(crate) fn solve_polarization_with_activity(
     activity: Option<&mut ToolSolveActivity>,
     legacy: bool,
 ) -> Result<PolarizationSolveOutcome, String> {
+    solve_with_control(ms, request, activity, legacy, SolveControl::default())
+        .map_err(|error| error.to_string())
+}
+
+fn solve_with_control(
+    ms: &MeasurementSet,
+    request: &LeakageSolveRequest,
+    activity: Option<&mut ToolSolveActivity>,
+    legacy: bool,
+    control: SolveControl<'_>,
+) -> Result<PolarizationSolveOutcome, GainSolveError> {
+    control.check()?;
     if request.kind == LeakageSolveKind::XMueller && !legacy {
-        return Err("Can't do selfGatherAndSolve for X Mueller".into());
+        return Err(GainSolveError::Polarization(
+            "Can't do selfGatherAndSolve for X Mueller".into(),
+        ));
     }
     let preparation = crate::timing::Phase::start("polarization_prepare");
-    let error = |error: GainSolveError| error.to_string();
-    let context = prepare_calibration_solve(
+    let context = prepare_calibration_solve_with_control(
         ms,
         &request.selection,
         &request.refant,
         &request.priors,
         request.parang_terms > 0,
         true,
-        request.prior_calibration_mode(),
-    )
-    .map_err(error)?;
+        (request.prior_calibration_mode(), control),
+    )?;
     let legacy_cross_hand = legacy && request.kind.cross_hand();
     let include_autocorrelations = request.kind.cross_hand()
         && (!request.kind.parallactic() || (activity.is_some() && request.kind.gain_phase()));
+    control.check()?;
     let ordered = bucketed_rows(
         &context.rows,
         request.interval,
@@ -306,24 +331,25 @@ pub(crate) fn solve_polarization_with_activity(
         legacy_cross_hand,
         false,
     );
-    let mut models = super::super::model::ModelInputs::new(ms, &context.rows, request.model_source)
-        .map_err(error)?;
-    models
-        .bind_buffers(ms, &ordered, request.combine)
-        .map_err(error)?;
+    control.check()?;
+    let mut models =
+        super::super::model::ModelInputs::new(ms, &context.rows, request.model_source)?;
+    control.check()?;
+    models.bind_buffers(ms, &ordered, request.combine)?;
     models.phase_times =
         weights::chunk_phase_times(&ordered, request.combine, models.dynamic_fields());
     let spectral_weights = if legacy_cross_hand {
         SpectralWeights::default()
     } else {
-        SpectralWeights::new(ms, &ordered, request.combine).map_err(error)?
+        SpectralWeights::with_control(ms, &ordered, request.combine, control)?
     };
     let parallactic_angles = request
         .kind
         .parallactic()
         .then(|| load_parallactic_angle_state(ms))
         .transpose()
-        .map_err(|source| source.to_string())?;
+        .map_err(|error| GainSolveError::Polarization(error.to_string()))?;
+    control.check()?;
     let channel_bin_widths = crate::bandpass::solution_frequency_bin_widths(
         ms,
         &context.rows,
@@ -331,16 +357,18 @@ pub(crate) fn solve_polarization_with_activity(
             .frequency_interval
             .filter(|_| request.kind.channelized()),
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| GainSolveError::Polarization(error.to_string()))?;
     let mut windows = BTreeMap::new();
-    for row in &context.rows {
+    for (index, row) in context.rows.iter().enumerate() {
+        if index % GATHER_ROWS == 0 {
+            control.check()?;
+        }
         if let std::collections::btree_map::Entry::Vacant(entry) = windows.entry(row.data_spw_id) {
-            let data = main_cell(ms, row.row_index, "DATA").map_err(error)?;
+            let data = main_cell(ms, row.row_index, "DATA")?;
             if data.shape().len() != 2 {
-                return Err(unsupported_shape("DATA", data).to_string());
+                return Err(unsupported_shape("DATA", data));
             }
-            let channels = selected_channels(row.channel_selection.as_ref(), data.shape()[1])
-                .map_err(error)?;
+            let channels = selected_channels(row.channel_selection.as_ref(), data.shape()[1])?;
             let bin_width = if request.kind.channelized() {
                 channel_bin_widths
                     .get(&row.data_spw_id)
@@ -361,7 +389,9 @@ pub(crate) fn solve_polarization_with_activity(
             .values()
             .any(|window| window.count() != first.count())
     {
-        return Err("Cannot combine spectral windows with different channel counts".into());
+        return Err(GainSolveError::Polarization(
+            "Cannot combine spectral windows with different channel counts".into(),
+        ));
     }
     let setup = LeakageInputs {
         ms,
@@ -373,6 +403,7 @@ pub(crate) fn solve_polarization_with_activity(
         parallactic_angles: parallactic_angles.as_ref(),
         tool: activity.is_some(),
         legacy_cross_hand,
+        control,
     };
     let intervals = polarization_intervals(&ordered, request.kind);
     let mut references = Vec::new();
@@ -383,19 +414,16 @@ pub(crate) fn solve_polarization_with_activity(
             RefAntSelector::Expression { strict: true, .. }
         ) {
             references.extend(context.refant_alternates.iter().copied());
-            references.extend(
-                super::super::refant_distance_order(
-                    ms,
-                    *references.last().expect("primary antenna"),
-                )
-                .map_err(error)?,
-            );
+            references.extend(super::super::refant_distance_order(
+                ms,
+                *references.last().expect("primary antenna"),
+            )?);
         }
     }
     let mut gain_stats = if request.kind.gain_phase()
         || (setup.tool && request.kind != LeakageSolveKind::XMueller)
     {
-        let windows = crate::solve::spectral_window_ids(ms).map_err(error)?;
+        let windows = crate::solve::spectral_window_ids(ms)?;
         Some(SolveStatsBuilder::new(
             request.kind.parameter_count(),
             windows,
@@ -412,8 +440,8 @@ pub(crate) fn solve_polarization_with_activity(
         context.available_antennas.len(),
         &mut references,
         gain_stats.as_mut(),
-    )
-    .map_err(error)?;
+    )?;
+    control.check()?;
     if request.kind.iterative() {
         interval::reference_iterative_solutions(&mut solutions, &mut references);
     }
@@ -440,10 +468,11 @@ pub(crate) fn solve_polarization_with_activity(
         .iter()
         .map(|(&id, window)| (id, window.bin_width))
         .collect();
-    let source = source_polarization(ms, request.kind, setup.tool, &solutions)?;
+    let source = source_polarization(ms, request.kind, setup.tool, &solutions)
+        .map_err(GainSolveError::Polarization)?;
     drop(fitting);
     let _publication = crate::timing::Phase::start("polarization_write");
-    let rows = output::write(ms, request, &context.rows, &solutions, bin_widths)?;
+    let rows = output::write(ms, request, &context.rows, &solutions, bin_widths, control)?;
     Ok(PolarizationSolveOutcome {
         rows,
         source,
@@ -498,6 +527,7 @@ fn fit_polarization_intervals(
     let mut previous_mueller_time = None;
     let mut solutions: Vec<LeakageSolution> = Vec::new();
     for (rows, scan) in intervals {
+        setup.control.check()?;
         let previous_interval = previous
             .and_then(|index: usize| solutions.get(index))
             .filter(|solution| solution.spectral_window == interval_window(rows));
@@ -611,7 +641,10 @@ struct LeakageInputs<'a> {
     parallactic_angles: Option<&'a ParallacticAngleState>,
     tool: bool,
     legacy_cross_hand: bool,
+    control: SolveControl<'a>,
 }
+
+const GATHER_ROWS: usize = 256;
 
 struct WindowChannels {
     channels: Vec<usize>,
@@ -842,8 +875,16 @@ impl LeakageInputs<'_> {
             .legacy_cross_hand
             .then(cross_hand::LegacyCrossHandAveraging::default);
         let mut gain_data = gain_stats.as_ref().map(|_| GainIntervalData::default());
-        for batch in rows.chunks(256) {
+        for (batch_index, batch) in rows.chunks(GATHER_ROWS).enumerate() {
+            self.control.check()?;
             let input = self.read_interval_batch(batch)?;
+            #[cfg(feature = "solve-test-hooks")]
+            self.control
+                .observe(crate::solve_test_hooks::Checkpoint::PolarizationBatchRead(
+                    batch_index,
+                    batch.len(),
+                ));
+            let _ = batch_index;
             for (index, &(row, _, _)) in batch.iter().enumerate() {
                 let pair = [row.antenna1, row.antenna2];
                 let start = legacy.as_mut().map_or(row.time_seconds, |legacy| {
@@ -893,6 +934,7 @@ impl LeakageInputs<'_> {
                             antennas,
                             segment,
                             self.legacy_cross_hand,
+                            self.control,
                         )?;
                     } else {
                         active.bins.fill(CoherencyMean::default());
@@ -934,8 +976,13 @@ impl LeakageInputs<'_> {
                     time.observe(row.time_centroid_seconds, weights.spectrum);
                 }
             }
+            #[cfg(feature = "solve-test-hooks")]
+            self.control.observe(
+                crate::solve_test_hooks::Checkpoint::PolarizationBatchFinished(batch_index),
+            );
         }
         for ((_, _, pair), mut active) in averages {
+            self.control.check()?;
             active.finish_legacy_xy_weights();
             if let Some(data) = &mut gain_data {
                 data.observe(pair, &active.bins);
@@ -954,6 +1001,7 @@ impl LeakageInputs<'_> {
                     antennas,
                     active.segment,
                     self.legacy_cross_hand,
+                    self.control,
                 )?;
             }
         }
@@ -971,6 +1019,7 @@ impl LeakageInputs<'_> {
                 self.parallactic_angles,
                 legacy.as_ref(),
                 stages.as_mut(),
+                self.control,
             )?
         } else {
             None
@@ -1122,6 +1171,9 @@ impl LeakageInputs<'_> {
             && window.bin_width == 1;
         let share_flags = !self.request.correlation_dependent_flags || self.legacy_cross_hand;
         for (position, &channel) in window.channels.iter().enumerate() {
+            if position % GATHER_ROWS == 0 {
+                self.control.check()?;
+            }
             if channel >= samples.data.shape()[1] {
                 continue;
             }

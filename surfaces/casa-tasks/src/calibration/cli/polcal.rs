@@ -4,7 +4,10 @@
 use std::collections::BTreeMap;
 
 use crate::{TaskFailure, TaskInvocation, TaskSuccess};
-use casa_calibration::solve::grouping::leakage::{LeakageSolveKind, solve_polarization};
+use casa_calibration::solve::GainSolveError;
+use casa_calibration::solve::grouping::leakage::{
+    LeakageSolveKind, solve_polarization_with_cancellation,
+};
 use casa_contracts::CasaValue;
 use casa_core::Complex32;
 use casa_ms::MeasurementSet;
@@ -45,7 +48,13 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
     }
     let ms = MeasurementSet::open(&vis)
         .map_err(|error| TaskFailure::execution(error.to_string()).at("vis"))?;
-    let outcome = solve_polarization(&ms, &request).map_err(TaskFailure::execution)?;
+    let outcome = solve_polarization_with_cancellation(&ms, &request, task.cancellation())
+        .map_err(|error| match error {
+            GainSolveError::Interrupted => {
+                TaskFailure::interrupted(format!("{} interrupted", task.surface()))
+            }
+            error => TaskFailure::execution(error.to_string()),
+        })?;
     if let Some((stats, report)) = outcome.gain_stats.zip(report) {
         let result = crate::calibration::casa_return::solve_record(
             &request.priors,

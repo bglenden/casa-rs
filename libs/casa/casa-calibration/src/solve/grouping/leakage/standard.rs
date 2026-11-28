@@ -5,8 +5,8 @@ use num_complex::{Complex32, Complex64};
 
 use crate::solve::kernel::complex32_to_64;
 
-use super::LeakageEstimate;
 use super::general;
+use super::{GATHER_ROWS, GainSolveError, LeakageEstimate, SolveControl};
 
 #[derive(Clone, Copy)]
 pub(super) enum LeakageAlgebra {
@@ -21,6 +21,8 @@ pub(super) struct StandardSample {
     pub(super) weights: [f32; 4],
 }
 
+pub(super) type ChannelFit = Result<Vec<LeakageEstimate>, Vec<[bool; 2]>>;
+
 /// Start at the preceding channel's solution. CASA traverses channels from
 /// high to low, preserving that starting point until the next time interval.
 pub(super) fn solve_channel(
@@ -29,36 +31,46 @@ pub(super) fn solve_channel(
     eligible: &[bool],
     min_snr: f32,
     algebra: LeakageAlgebra,
-) -> Result<Vec<LeakageEstimate>, Vec<[bool; 2]>> {
+    control: SolveControl<'_>,
+) -> Result<ChannelFit, GainSolveError> {
     let mut valid = eligible
         .iter()
         .map(|&eligible| [eligible; 2])
         .collect::<Vec<_>>();
-    let usable = samples
-        .iter()
-        .filter(|sample| sample.pair.iter().all(|&antenna| eligible[antenna]))
-        .collect::<Vec<_>>();
+    let mut usable = Vec::new();
+    for block in samples.chunks(GATHER_ROWS) {
+        control.check()?;
+        usable.extend(
+            block
+                .iter()
+                .filter(|sample| sample.pair.iter().all(|&antenna| eligible[antenna])),
+        );
+    }
     for (gain, &eligible) in gains.iter_mut().zip(eligible) {
         if !eligible {
             *gain = [Complex32::ONE; 2];
         }
     }
     if usable.is_empty() {
-        return Err(valid);
+        return Ok(Err(valid));
     }
     let mut last_loss = f64::MAX;
     let mut stable_steps = 0_usize;
     let mut last_gains = gains.clone();
     let mut direction = vec![[Complex32::ZERO; 2]; gains.len()];
     let mut derivatives = Derivatives::new(gains.len());
-    for _ in 0..=50 {
-        let loss = chi_squared(&usable, gains, &valid, algebra);
+    for iteration in 0..=50 {
+        control.check()?;
+        let loss = chi_squared(&usable, gains, &valid, algebra, control)?;
+        #[cfg(feature = "solve-test-hooks")]
+        control.observe(crate::solve_test_hooks::Checkpoint::LeakageIterationEvaluated(iteration));
+        let _ = iteration;
         if !loss.is_finite() {
             gains.clone_from(&last_gains);
-            return Err(vec![[false; 2]; gains.len()]);
+            return Ok(Err(vec![[false; 2]; gains.len()]));
         }
         if loss == 0.0 {
-            return Err(valid);
+            return Ok(Err(valid));
         }
         let change = loss - last_loss;
         if (change / loss) as f32 <= 0.001 {
@@ -69,19 +81,19 @@ pub(super) fn solve_channel(
             stable_steps = stable_steps.saturating_sub(1);
         }
         if stable_steps > 5 {
-            derivatives.accumulate(&usable, gains, &valid, algebra);
-            return Ok(estimate(
+            derivatives.accumulate(&usable, gains, &valid, algebra, control)?;
+            return Ok(Ok(estimate(
                 gains,
                 &valid,
                 &derivatives,
                 &usable,
                 loss,
                 min_snr,
-            ));
+            )));
         }
         if change <= 0.0 {
             last_loss = loss;
-            derivatives.accumulate(&usable, gains, &valid, algebra);
+            derivatives.accumulate(&usable, gains, &valid, algebra, control)?;
             for (antenna, deltas) in direction.iter_mut().enumerate() {
                 for (receptor, delta) in deltas.iter_mut().enumerate() {
                     let hessian = derivatives.hessian[antenna][receptor];
@@ -98,10 +110,12 @@ pub(super) fn solve_channel(
             gains.clone_from(&last_gains);
         }
         if !valid.iter().flatten().any(|&usable| usable) {
-            return Err(valid);
+            return Ok(Err(valid));
         }
         let scale = match algebra {
-            LeakageAlgebra::Linearized => step_scale(&usable, gains, &direction, &valid, loss),
+            LeakageAlgebra::Linearized => {
+                step_scale(&usable, gains, &direction, &valid, loss, control)?
+            }
             // CASA materializes full Jones matrices and refreshes them on
             // accepted parameter updates. Its trial steps see the same
             // matrices, keeping the nominal damped step for Dgen.
@@ -109,23 +123,29 @@ pub(super) fn solve_channel(
         };
         last_gains.clone_from(gains);
         update(gains, &direction, scale);
+        #[cfg(feature = "solve-test-hooks")]
+        control.observe(crate::solve_test_hooks::Checkpoint::LeakageIterationFinished(iteration));
     }
-    Err(valid)
+    Ok(Err(valid))
 }
 
 pub(super) fn eligible_antennas(
     samples: &[StandardSample],
     antennas: usize,
     minimum: usize,
-) -> Vec<bool> {
+    control: SolveControl<'_>,
+) -> Result<Vec<bool>, GainSolveError> {
     let mut neighbors = vec![std::collections::BTreeSet::new(); antennas];
-    for sample in samples
-        .iter()
-        .filter(|sample| sample.weights.iter().any(|&weight| weight > 0.0))
-    {
-        let [left, right] = sample.pair;
-        neighbors[left].insert(right);
-        neighbors[right].insert(left);
+    for block in samples.chunks(GATHER_ROWS) {
+        control.check()?;
+        for sample in block
+            .iter()
+            .filter(|sample| sample.weights.iter().any(|&weight| weight > 0.0))
+        {
+            let [left, right] = sample.pair;
+            neighbors[left].insert(right);
+            neighbors[right].insert(left);
+        }
     }
     let mut eligible = vec![true; antennas];
     let mut remaining = (0..antennas).collect::<Vec<_>>();
@@ -138,7 +158,7 @@ pub(super) fn eligible_antennas(
             }
         }
     }
-    eligible
+    Ok(eligible)
 }
 
 struct Derivatives {
@@ -160,10 +180,14 @@ impl Derivatives {
         gains: &[[Complex32; 2]],
         valid: &[[bool; 2]],
         algebra: LeakageAlgebra,
-    ) {
+        control: SolveControl<'_>,
+    ) -> Result<(), GainSolveError> {
         self.gradient.fill([Complex64::ZERO; 2]);
         self.hessian.fill([0.0; 2]);
-        for sample in samples {
+        for (index, sample) in samples.iter().enumerate() {
+            if index % GATHER_ROWS == 0 {
+                control.check()?;
+            }
             let [left, right] = sample.pair;
             let (residual, partials) = sample.residual(gains, valid, algebra);
             let [xx, _, _, yy] = sample.model;
@@ -196,6 +220,7 @@ impl Derivatives {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -249,18 +274,24 @@ fn chi_squared(
     gains: &[[Complex32; 2]],
     valid: &[[bool; 2]],
     algebra: LeakageAlgebra,
-) -> f64 {
-    samples
-        .iter()
-        .map(|sample| {
+    control: SolveControl<'_>,
+) -> Result<f64, GainSolveError> {
+    let mut loss = 0.0;
+    // The caller checks before starting each evaluation.
+    for (index, block) in samples.chunks(GATHER_ROWS).enumerate() {
+        if index > 0 {
+            control.check()?;
+        }
+        for sample in block {
             let (residual, _) = sample.residual(gains, valid, algebra);
-            residual
+            loss += residual
                 .into_iter()
                 .zip(sample.weights)
                 .map(|(value, weight)| f64::from(weight * value.norm_sqr()))
-                .sum::<f64>()
-        })
-        .sum()
+                .sum::<f64>();
+        }
+    }
+    Ok(loss)
 }
 
 fn update(gains: &mut [[Complex32; 2]], direction: &[[Complex32; 2]], scale: f32) {
@@ -277,39 +308,41 @@ fn step_scale(
     direction: &[[Complex32; 2]],
     valid: &[[bool; 2]],
     loss: f64,
-) -> f32 {
+    control: SolveControl<'_>,
+) -> Result<f32, GainSolveError> {
     let mut trial = gains.to_vec();
     let mut evaluate = |scale| {
+        control.check()?;
         trial.copy_from_slice(gains);
         update(&mut trial, direction, scale);
-        chi_squared(samples, &trial, valid, LeakageAlgebra::Linearized)
+        chi_squared(samples, &trial, valid, LeakageAlgebra::Linearized, control)
     };
     let mut step = 1.0;
-    let mut mid = evaluate(step);
+    let mut mid = evaluate(step)?;
     let mut high;
     if mid < loss {
-        high = evaluate(2.0 * step);
+        high = evaluate(2.0 * step)?;
         while high < mid && step < f32::MAX / 4.0 {
             step *= 2.0;
             mid = high;
-            high = evaluate(2.0 * step);
+            high = evaluate(2.0 * step)?;
         }
     } else {
         high = mid;
         step *= 0.5;
-        mid = evaluate(step);
+        mid = evaluate(step)?;
         while mid > loss && step > f32::MIN_POSITIVE {
             step *= 0.5;
             high = mid;
-            mid = evaluate(step);
+            mid = evaluate(step)?;
         }
     }
     let curvature = loss - 2.0 * mid + high;
     let scale = f64::from(step) * (1.5 - (high - mid) / curvature);
     if scale.is_finite() && scale > 0.0 {
-        scale as f32
+        Ok(scale as f32)
     } else {
-        1.0
+        Ok(1.0)
     }
 }
 
