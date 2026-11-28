@@ -129,7 +129,7 @@ fn encoded_append_heap_fits_its_native_admission() {
             &path,
             SimulatorOptions {
                 measures: measures.clone(),
-                resources: policy.clone(),
+                resources: policy,
                 now: MEpoch::from_mjd(REFERENCE_MJD, EpochRef::UTC),
             },
         )
