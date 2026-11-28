@@ -115,15 +115,17 @@ impl SimobserveParameters {
         if self.outformat == SimulatorFormat::Msv2 {
             return None;
         }
-        if self.obsmode != "int" {
+        // CASA applies leakage only on a new prediction.
+        let continuing_thermal_noise = self.obsmode.is_empty()
+            && self.sdantlist.is_empty()
+            && matches!(self.thermalnoise.as_str(), "tsys-manual" | "tsys-atm");
+        if !continuing_thermal_noise && self.obsmode != "int" {
             return Some(
-                "MSv4 simobserve creates an interferometric observation with obsmode='int' (#1055)",
+                "MSv4 simobserve creates an interferometric observation with obsmode='int' or adds Tsys noise to an existing interferometric observation (#1055)",
             );
         }
-        if !self.thermalnoise.is_empty() || self.leakage > 0.0 {
-            return Some(
-                "MSv4 simobserve requires thermalnoise='' and leakage=0 until existing-store corruption is supported (#1055)",
-            );
+        if !continuing_thermal_noise && (!self.thermalnoise.is_empty() || self.leakage > 0.0) {
+            return Some("MSv4 simobserve creation requires thermalnoise='' and leakage=0 (#1055)");
         }
         if !matches!(self.graphics.as_str(), "" | "none") {
             return Some(

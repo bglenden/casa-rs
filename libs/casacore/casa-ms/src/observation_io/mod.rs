@@ -42,10 +42,12 @@ pub use msv2::integrations::{
     INTEGRATION_SCAN_BYTES, Msv2Acquisitions, Msv2Integration, visit_msv2_integrations,
 };
 pub use msv2::packed::{
-    Msv2ComponentBatch, Msv2ComponentLayout, Msv2PackedError, Msv2PackedGeneration,
-    Msv2PackedPatch, Msv2PackedRows,
+    Msv2PackedError, Msv2PackedGeneration, Msv2PackedPatch, Msv2PackedRows, Msv2VisibilityBatch,
+    Msv2VisibilityLayout,
 };
 pub use msv2::{MainRowKeys, Msv2Cursor, Msv2Observation};
+#[cfg(all(unix, feature = "msv4"))]
+pub use msv4::copy_held_msv4;
 #[cfg(feature = "msv4")]
 pub use msv4::{
     Msv4Codec, Msv4Cursor, Msv4Observation, Msv4ProcessingSetWriter, Msv4StorageOptions,

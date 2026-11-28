@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Use the stored observation's update session for in-place component prediction.
+//! Use the stored observation's update session for in-place visibility updates.
 
 use casa_core::Complex32;
 use casa_imaging_runtime::pass::WorkerTeam;
@@ -8,16 +8,16 @@ use casa_ms::TARGET_BATCH_BYTES;
 use casa_ms::observation_io::UpdateSession;
 use casa_observation::{
     AccessRequest, BatchBuffers, CorrelationRequest, FieldSelection, Grouping, PartitionEntry,
-    PartitionId, PatchValues, ReadEvent, Roles, TimeRange, TimeSelection, UpdateTarget,
-    VisibilityUnits, WeightRequest, WritableRole,
+    PatchValues, ReadEvent, Roles, TimeSelection, UpdateTarget, VisibilityUnits, WeightRequest,
+    WritableRole,
 };
 use ndarray::{ArrayView3, Axis};
 
 use super::data::{DataBatch, DataStage};
-use super::{RowGeometry, resources::NoiseScales};
+use super::{ArrayGeometry, RowGeometry, resources::NoiseScales};
 use crate::Simulator;
 use crate::session::error::{SimulatorError, SimulatorResult};
-use crate::session::from_observation::{OpenedObservation, verify_directory};
+use crate::session::from_observation::{OpenedObservation, StoredScan, verify_directory};
 
 pub(crate) fn patch_observation(
     session: &Simulator,
@@ -26,10 +26,10 @@ pub(crate) fn patch_observation(
     let plan = session.data_plan();
     if session.scans().iter().any(|scan| scan.planned().is_some())
         || plan.has_query()
-        || !plan.components_only()
+        || !(plan.components_only() || plan.direct_thermal_only())
     {
         return Err(SimulatorError::not_yet_implemented(
-            "only existing-row component prediction is currently supported after openfromms on MSv4 (#1055)",
+            "MSv4 openfromms supports existing-row component prediction and direct thermal noise (#1055)",
         ));
     }
     if plan.is_empty() {
@@ -39,7 +39,7 @@ pub(crate) fn patch_observation(
     let targets: Vec<_> = [
         ("base", true),
         ("corrected", opened_groups.corrected_data),
-        ("model", opened_groups.model_data),
+        ("model", opened_groups.model_data && plan.predicts()),
     ]
     .into_iter()
     .filter(|(_, present)| *present)
@@ -51,16 +51,23 @@ pub(crate) fn patch_observation(
     let team = WorkerTeam::new(workers).map_err(storage)?;
     let batch_budget =
         (free_memory(resources.host(), resources.policy()) as usize / 4).min(TARGET_BATCH_BYTES);
-    let active = |index| plan.predicts_acquisition(index, &session.scans()[index]);
+    let active = |index| plan.updates_acquisition(index, &session.scans()[index]);
     let mut decode = 0;
-    for (index, &(partition, times)) in opened.stored_scans.iter().enumerate() {
+    for (index, scan) in opened.stored_scans.iter().enumerate() {
+        let partition = scan.partition;
         if active(index) {
+            let airmass = needs_exposure(session, index);
             let entry = opened.source.catalogue().partition(partition);
+            if airmass && !opened.source.has_exposure(partition) {
+                return Err(SimulatorError::not_yet_implemented(format!(
+                    "MSv4 Tsys noise requires EFFECTIVE_INTEGRATION_TIME in partition {partition:?} (#1055)"
+                )));
+            }
             for target in &targets {
                 let (_, group) = entry.data_group(&target.data_group).expect("opened group");
                 if group.units != VisibilityUnits::Jansky {
                     return Err(SimulatorError::not_yet_implemented(format!(
-                        "MSv4 simulator component prediction requires Jy in data group {} of partition {:?}; the stored unit is {:?} (#1055)",
+                        "an MSv4 simulator DATA update requires Jy in data group {} of partition {:?}; the stored unit is {:?} (#1055)",
                         group.name, partition, group.units
                     )));
                 }
@@ -68,7 +75,7 @@ pub(crate) fn patch_observation(
             decode = decode.max(
                 opened
                     .source
-                    .payload_decode_bytes(&request(partition, times, entry, batch_budget))
+                    .payload_decode_bytes(&request(*scan, entry, batch_budget, airmass))
                     .map_err(storage)?,
             );
         }
@@ -106,12 +113,28 @@ pub(crate) fn patch_observation(
     Ok(())
 }
 
+/// Only selected thermal applications on this scan and window can ask
+/// for exposure. Another phase can use a different window or noise mode.
+fn needs_exposure(session: &Simulator, index: usize) -> bool {
+    let scan = &session.scans()[index];
+    session
+        .data_plan()
+        .phases()
+        .iter()
+        .filter(|phase| phase.selection.contains_scan(scan))
+        .flat_map(|phase| phase.corruptions_for_window(index, scan.spectral_window_id))
+        .flat_map(|(terms, _)| terms)
+        .any(crate::corrupt::NoiseApplication::varies_by_row)
+}
+
 struct ScanPatch<'a> {
     index: usize,
     request: AccessRequest,
     rows: usize,
     buffer_bytes: usize,
     stage: DataStage<'a>,
+    scan: StoredScan,
+    scales: NoiseScales,
     _memory: Reservation,
 }
 
@@ -120,17 +143,22 @@ impl<'a> ScanPatch<'a> {
         session: &'a Simulator,
         update: &UpdateSession,
         index: usize,
-        (partition, times): (PartitionId, TimeRange),
+        scan: StoredScan,
         batch_budget: usize,
         targets: &[usize],
         decode: usize,
     ) -> SimulatorResult<Self> {
         let resources = &session.options().resources;
         let workers = resources.policy().workers(resources.host());
-        let entry = update.observation().catalogue().partition(partition);
+        let entry = update.observation().catalogue().partition(scan.partition);
         let channels = entry.frequencies_hz.len();
         let correlations = entry.correlations.len();
-        let request = request(partition, times, entry, batch_budget);
+        let airmass = needs_exposure(session, index);
+        let request = request(scan, entry, batch_budget, airmass);
+        let antennas = session.antennas().len();
+        // EXPOSURE is [time, baseline]; one integration can give the
+        // same antenna a different Tsys scale on each baseline.
+        let scales = NoiseScales::of(session.data_plan(), channels, None);
         let estimate = update.observation().estimate(&request).map_err(storage)?;
         let buffer_bytes = estimate.peak_buffer_bytes();
         let rows = estimate.partitions[0].samples_per_batch();
@@ -141,7 +169,7 @@ impl<'a> ScanPatch<'a> {
             index..index + 1,
             true,
         )?
-        .expect("the prediction plan is nonempty");
+        .expect("the visibility update plan is nonempty");
         let memory = buffer_bytes
             .saturating_add(decode)
             .saturating_add(update.write_bytes(&request, targets).map_err(storage)?)
@@ -153,10 +181,18 @@ impl<'a> ScanPatch<'a> {
             resources.host(),
             resources.policy(),
             &Demand {
-                phase: "the simulator's stored component prediction and update",
+                phase: "the simulator's stored prediction or thermal-noise update",
                 memory: (memory as u64)
                     .saturating_add(stage.bytes(rows, workers, rows))
-                    .saturating_add(stage.minimum_grid_bytes()),
+                    .saturating_add(stage.minimum_grid_bytes())
+                    .saturating_add(scales.bytes(rows, workers))
+                    .saturating_add(if airmass {
+                        (antennas as u64).saturating_mul(
+                            (size_of::<casa_core::measures::MPosition>() + 64) as u64,
+                        )
+                    } else {
+                        0
+                    }),
             },
         )
         .map_err(SimulatorError::admission)?;
@@ -166,6 +202,8 @@ impl<'a> ScanPatch<'a> {
             rows,
             buffer_bytes,
             stage,
+            scan,
+            scales,
             _memory: reservation,
         })
     }
@@ -197,13 +235,35 @@ impl<'a> ScanPatch<'a> {
         let mut updater = update.updater(&self.request, targets).map_err(storage)?;
         let mut buffers = BatchBuffers::with_envelope(self.buffer_bytes);
         let mut work = Samples::default();
-        let scales = NoiseScales::of(session.data_plan(), self.request.channels.len(), None);
+        let scan = &session.scans()[self.index];
+        let array = self
+            .request
+            .roles
+            .exposure
+            .then(|| {
+                let observation = &session.observations()[scan.observation_id as usize];
+                ArrayGeometry::new(
+                    &observation.telescope,
+                    session.antennas(),
+                    session.options().measures.clone(),
+                )
+            })
+            .transpose()?;
+        let mut acquisition = self.scan.first_acquisition;
         while let Some(event) = traversal.next(&mut buffers).map_err(storage)? {
             let ReadEvent::Batch(batch) = event else {
                 continue;
             };
             verify_directory(session.path(), directory)?;
             work.prepare(&batch);
+            if let Some(array) = &array {
+                work.airmasses(
+                    &batch,
+                    array,
+                    scan.phase_center_rad,
+                    session.antennas().len(),
+                )?;
+            }
             let [rows, channels, correlations] = batch.shape();
             let runs = [(self.index, 0, rows)];
             self.stage.apply(
@@ -211,7 +271,7 @@ impl<'a> ScanPatch<'a> {
                 DataBatch {
                     rows: &work.geometry,
                     runs: &runs,
-                    first_row: 0,
+                    first_row: acquisition,
                     flags: None,
                     stored: batch
                         .group
@@ -220,9 +280,10 @@ impl<'a> ScanPatch<'a> {
                         .and_then(|values| values.as_slice()),
                 },
                 &mut work.values,
-                &scales,
+                &self.scales,
                 false,
             )?;
+            acquisition += rows as u64;
             let shape = (rows, channels, correlations);
             let mask = ArrayView3::from_shape(shape, &work.mask).expect("the batch's mask");
             let data = ArrayView3::from_shape(shape, &work.values).expect("the batch's values");
@@ -235,7 +296,7 @@ impl<'a> ScanPatch<'a> {
             if opened.corrected_data {
                 values.push(patch);
             }
-            if opened.model_data {
+            if opened.model_data && session.data_plan().predicts() {
                 let unity = ArrayView3::from_shape(shape, &work.unity).expect("the batch's unity");
                 values.push(PatchValues::Visibilities {
                     values: unity,
@@ -292,13 +353,33 @@ impl Samples {
             self.mask.extend(std::iter::repeat_n(present, elements));
         }
     }
+
+    fn airmasses(
+        &mut self,
+        batch: &casa_observation::VisibilityBatch<'_>,
+        array: &ArrayGeometry<'_>,
+        direction: [f64; 2],
+        antennas: usize,
+    ) -> SimulatorResult<()> {
+        let exposure = batch.timing.exposure_s.expect("exposure role");
+        let baselines = batch.baselines.len();
+        for (integration, rows) in self.geometry.chunks_mut(baselines).enumerate() {
+            let airmass = array.airmasses(direction, rows[0].time_s, antennas)?;
+            for (baseline, row) in rows.iter_mut().enumerate() {
+                let sample = integration * baselines + baseline;
+                row.airmass = [airmass[row.antenna1], airmass[row.antenna2]];
+                row.exposure_s = exposure.get(sample, baselines);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn request(
-    partition: PartitionId,
-    time: TimeRange,
+    scan: StoredScan,
     entry: &PartitionEntry,
     batch_target: usize,
+    exposure: bool,
 ) -> AccessRequest {
     let roles = Roles {
         values: true,
@@ -307,7 +388,7 @@ fn request(
         uvw: true,
         time_centroid: false,
         interval: false,
-        exposure: false,
+        exposure,
         scan: false,
     };
     let channels = entry.frequencies_hz.len();
@@ -317,15 +398,20 @@ fn request(
     let one_time = entry
         .baselines
         .len()
-        .saturating_mul(roles.sample_bytes(channels, entry.correlations.len(), true, 0))
+        .saturating_mul(roles.sample_bytes(
+            channels,
+            entry.correlations.len(),
+            true,
+            usize::from(exposure),
+        ))
         .saturating_add(roles.time_bytes(0));
     AccessRequest {
-        partitions: vec![partition],
+        partitions: vec![scan.partition],
         data_group: "base".into(),
         roles,
         weights: WeightRequest::Stored,
         channels: 0..channels,
-        times: TimeSelection::Within(time),
+        times: TimeSelection::Within(scan.times),
         fields: FieldSelection::All,
         correlations: CorrelationRequest::ALL,
         grouping: Grouping::None,

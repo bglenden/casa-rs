@@ -110,10 +110,8 @@ fn render(
     sm.close_with_report().map_err(Into::into)
 }
 
-/// Keep an existing processing set in place until its replacement passes
-/// the stored baseline check. A new destination uses the same no-clobber
-/// publication as the common creation boundary.
-fn publish_msv4(
+/// Keep the existing set in place while its replacement is prepared.
+pub(super) fn publish_msv4(
     destination: &Path,
     overwrite: bool,
     create: impl FnOnce(&Path) -> Result<Vec<Loss>, SimobserveError>,
@@ -465,14 +463,14 @@ fn check_baselines(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::fs::{self, File};
 
     use casa_ms::observation_io::{is_measurement_set, is_msv4_store};
 
     use super::*;
 
-    fn install_fixture(destination: &Path, name: &str) {
+    pub(in crate::simobserve) fn install_fixture(destination: &Path, name: &str) {
         let scratch = tempfile::tempdir().unwrap();
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../casacore/casa-ms/tests/fixtures/ms_trial")

@@ -126,10 +126,20 @@ impl DataPlan {
         })
     }
 
-    pub(crate) fn predicts_acquisition(&self, index: usize, scan: &super::observe::Scan) -> bool {
-        self.phases
-            .iter()
-            .any(|phase| phase.predicts_scan(index) && phase.selection.contains_scan(scan))
+    pub(crate) fn direct_thermal_only(&self) -> bool {
+        !self.is_empty()
+            && self.phases.iter().all(|phase| {
+                phase.steps_for_scan(0).iter().all(|step| {
+                matches!(step, phase::DataStep::Corrupt { jones, .. } if jones.is_empty())
+            }) && phase.noise_for_scan(0).iter().all(NoiseApplication::direct_thermal)
+            })
+    }
+
+    pub(crate) fn updates_acquisition(&self, index: usize, scan: &super::observe::Scan) -> bool {
+        self.phases.iter().any(|phase| {
+            phase.selection.contains_scan(scan)
+                && phase.touches_window(index, scan.spectral_window_id)
+        })
     }
 
     pub(crate) fn predicts_images(&self) -> bool {

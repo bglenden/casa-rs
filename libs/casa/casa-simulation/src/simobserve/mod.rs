@@ -258,7 +258,9 @@ pub fn simobserve_with_controls<'a, 'b>(
                 ms.display()
             )));
         }
-        run.uvmode = !noise::is_total_power(&ms)?;
+        if run.parameters.outformat == crate::SimulatorFormat::Msv2 {
+            run.uvmode = !noise::is_total_power(&ms)?;
+        }
     }
     check_cancel(cancel)?;
     quick_psf::prepare(&mut run, &sky, cancel)?;
@@ -305,7 +307,7 @@ pub fn simobserve_with_controls<'a, 'b>(
         })?;
     }
     check_cancel(cancel)?;
-    noise::corrupt(&mut run, &sky, &array)?;
+    noise::corrupt(&mut run, &sky, &array, cancel)?;
     run.clean_up(&sky)?;
     Ok(SimobserveOutcome {
         directory: run.directory,

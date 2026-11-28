@@ -10,6 +10,8 @@
 
 #[cfg(unix)]
 mod bound_root;
+#[cfg(unix)]
+mod copy;
 mod cursor;
 mod ephemeris;
 mod held;
@@ -23,6 +25,8 @@ pub(super) mod update;
 mod window;
 mod write;
 
+#[cfg(unix)]
+pub use copy::copy_held_msv4;
 pub use cursor::Msv4Cursor;
 pub(crate) use pointing::POINTING_FRAMES;
 pub use read::Msv4Observation;

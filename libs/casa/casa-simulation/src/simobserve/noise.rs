@@ -6,15 +6,20 @@
 
 use std::path::{Path, PathBuf};
 
-use casa_ms::MeasurementSet;
+use casa_imaging::Cancel;
+use casa_ms::observation_io::{copy_held_msv4, is_msv4_store};
 
 use super::antennas::Array;
 use super::sky::Sky;
-use super::{Run, SimobserveError, copy_tree, make_way, python, remove};
+use super::{Run, SimobserveError, check_cancel, copy_tree, make_way, python, remove};
 use crate::session::Simulator;
+use crate::session::from_observation::verify_directory;
 use crate::simutil::analysis::{self, AnalysisError};
 use crate::simutil::receivers::noise_temperature;
-use crate::{AtmosphereSpec, LeakageSpec, NoiseSpec, TsysParameters};
+use crate::{
+    AtmosphereSpec, LeakageSpec, NoiseSpec, SessionResources, SimulatorError, SimulatorFormat,
+    TsysParameters,
+};
 
 /// The cosmic background's temperature `simobserve` uses, K.
 const CMB_K: f64 = 2.725;
@@ -26,7 +31,12 @@ const KNOWN_TELESCOPES: [&str; 6] = ["ALMASD", "ALMA", "ACA", "SMA", "EVLA", "VL
 const RELATIVE_HUMIDITY_PERCENT: f64 = 20.0;
 
 /// Leakage, then thermal noise, as `leakage` and `thermalnoise` ask.
-pub(super) fn corrupt(run: &mut Run<'_>, sky: &Sky, array: &Array) -> Result<(), SimobserveError> {
+pub(super) fn corrupt(
+    run: &mut Run<'_>,
+    sky: &Sky,
+    array: &Array,
+    cancel: &Cancel,
+) -> Result<(), SimobserveError> {
     let parameters = run.parameters;
     if !run.uvmode && parameters.leakage > 0. {
         tracing::warn!("Can't corrupt SD data with polarization leakage");
@@ -35,7 +45,7 @@ pub(super) fn corrupt(run: &mut Run<'_>, sky: &Sky, array: &Array) -> Result<(),
         .then(|| leak(run))
         .transpose()?;
     if !parameters.thermalnoise.is_empty() {
-        add_noise(run, sky, array, fullpol.as_deref())?;
+        add_noise(run, sky, array, fullpol.as_deref(), cancel)?;
     }
     Ok(())
 }
@@ -80,10 +90,13 @@ fn add_noise(
     sky: &Sky,
     array: &Array,
     fullpol: Option<&Path>,
+    cancel: &Cancel,
 ) -> Result<(), SimobserveError> {
-    let parameters = run.parameters;
+    let msv4 = run.parameters.outformat == SimulatorFormat::Msv4;
     tracing::warn!("Applying thermal noise ...");
-    let (source, noisy) = if !run.uvmode {
+    let (source, noisy) = if msv4 {
+        (run.measurement_set(), run.file(".noisy.ps.zarr"))
+    } else if !run.uvmode {
         (run.file(".sd.ms"), run.file(".noisy.sd.ms"))
     } else if let Some(fullpol) = fullpol {
         (fullpol.to_path_buf(), run.file(".noisier.ms"))
@@ -101,20 +114,89 @@ fn add_noise(
         source.display(),
         noisy.display()
     );
-    remove(&noisy)?;
-    copy_tree(&source, &noisy)?;
-    let telescope = if run.predict {
-        array.config.telescope.clone()
+    if msv4 {
+        stage_msv4_noise(
+            &source,
+            &noisy,
+            run.parameters.overwrite,
+            &run.request.options.resources,
+            |destination| {
+                apply_noise(run, sky, array, destination, &noisy)?;
+                check_cancel(cancel)
+            },
+        )?;
     } else {
-        let telescope = observing_telescope(&noisy)?;
-        tracing::info!("telescopename read from {}: {telescope}", noisy.display());
+        remove(&noisy)?;
+        copy_tree(&source, &noisy)?;
+        apply_noise(run, sky, array, &noisy, &noisy)?;
+    }
+    run.wrote(&noisy);
+    if run.parameters.verbose {
+        tracing::info!("done corrupting with thermal noise");
+    }
+    Ok(())
+}
+
+fn stage_msv4_noise(
+    source: &Path,
+    destination: &Path,
+    overwrite: bool,
+    resources: &SessionResources,
+    apply: impl FnOnce(&Path) -> Result<(), SimobserveError>,
+) -> Result<(), SimobserveError> {
+    let held = casa_tables::publication::open_directory_identity(source)
+        .map_err(SimobserveError::io(source))?;
+    let refuse = || {
+        SimulatorError::not_yet_implemented(
+            "MSv4 simobserve thermal noise requires an existing interferometric processing set (#1055)",
+        )
+    };
+    if !is_msv4_store(source) {
+        return Err(refuse().into());
+    }
+    super::observe::publish_msv4(destination, overwrite, |stage| {
+        copy_held_msv4(&held, stage).map_err(|error| SimobserveError::Table {
+            table: source.to_path_buf(),
+            reason: error.to_string(),
+        })?;
+        if !is_msv4_store(stage) || !super::uvw::has_nonzero_uvw(stage, resources)? {
+            return Err(refuse().into());
+        }
+        apply(stage)?;
+        verify_directory(source, &held)?;
+        Ok(Vec::new())
+    })?;
+    Ok(())
+}
+
+fn apply_noise(
+    run: &Run<'_>,
+    sky: &Sky,
+    array: &Array,
+    destination: &Path,
+    product: &Path,
+) -> Result<(), SimobserveError> {
+    let mut sm = Simulator::open_from_ms(destination, run.request.options.clone())?;
+    let telescope = if run.predict {
+        array.config.telescope.as_str()
+    } else {
+        let telescope = sm
+            .observations()
+            .first()
+            .map(|observation| observation.telescope.as_str())
+            .ok_or_else(|| SimobserveError::Table {
+                table: product.join("OBSERVATION"),
+                reason: "no observing telescope".into(),
+            })?;
+        tracing::info!("telescopename read from {}: {telescope}", product.display());
         telescope
     };
-    if !KNOWN_TELESCOPES.contains(&telescope.as_str()) {
+    let parameters = run.parameters;
+    if !KNOWN_TELESCOPES.contains(&telescope) {
         tracing::warn!("thermal noise only works properly for ALMA/ACA, (E)VLA, and SMA");
     }
     let correlator = Some(parameters.correlator.as_str()).filter(|name| !name.is_empty());
-    let receiver = noise_temperature(&telescope, &sky.model.specrefval, None, None, correlator)?;
+    let receiver = noise_temperature(telescope, &sky.model.specrefval, None, None, correlator)?;
     let antenna = receiver.antenna();
     // `senscoeff`: 1/√2 (CASA's default, asked for by -1) for an
     // interferometer, 1 for a single dish.
@@ -163,30 +245,12 @@ fn add_noise(
             parameters.seed
         ))
     })?;
-    let mut sm = Simulator::open_from_ms(&noisy, run.request.options.clone())?;
     sm.set_data(&[], &[], "")?;
     sm.set_seed(seed);
     sm.set_noise(&spec)?;
     sm.corrupt()?;
     sm.close()?;
-    run.wrote(&noisy);
-    if parameters.verbose {
-        tracing::info!("done corrupting with thermal noise");
-    }
     Ok(())
-}
-
-/// OBSERVATION's first TELESCOPE_NAME.
-fn observing_telescope(ms: &Path) -> Result<String, SimobserveError> {
-    let failed = |reason: &dyn std::fmt::Display| SimobserveError::Table {
-        table: ms.join("OBSERVATION"),
-        reason: format!("TELESCOPE_NAME: {reason}"),
-    };
-    let set = MeasurementSet::open(ms).map_err(|error| failed(&error))?;
-    let observation = set.observation().map_err(|error| failed(&error))?;
-    observation
-        .string(0, "TELESCOPE_NAME")
-        .map_err(|error| failed(&error))
 }
 
 /// `simutil.ismstp` ([`analysis::is_total_power`]).
@@ -198,4 +262,51 @@ pub(super) fn is_total_power(ms: &Path) -> Result<bool, SimobserveError> {
             reason: other.to_string(),
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::super::observe::tests::install_fixture;
+    use super::*;
+    use crate::ExecutionControls;
+
+    #[test]
+    fn noisy_publication_refuses_a_source_replaced_after_survey() {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(format!("{name}.ps.zarr"));
+        let source = path("original");
+        let noisy = path("noisy");
+        let foreign = path("foreign");
+        let displaced = path("displaced");
+        for (path, marker) in [
+            (&source, "original"),
+            (&noisy, "previous"),
+            (&foreign, "foreign"),
+        ] {
+            install_fixture(path, "ms_trial.ps.zarr");
+            fs::write(path.join("sentinel"), marker).unwrap();
+        }
+        let resources = SessionResources::from_controls(&ExecutionControls::default()).unwrap();
+        let failure = stage_msv4_noise(&source, &noisy, true, &resources, |stage| {
+            assert_eq!(
+                fs::read_to_string(stage.join("sentinel")).unwrap(),
+                "original"
+            );
+            fs::rename(&source, &displaced).unwrap();
+            fs::rename(&foreign, &source).unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(failure.to_string().contains("MSv4 changed"));
+        for (path, marker) in [
+            (&source, "foreign"),
+            (&noisy, "previous"),
+            (&displaced, "original"),
+        ] {
+            assert_eq!(fs::read_to_string(path.join("sentinel")).unwrap(), marker);
+        }
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+    }
 }
