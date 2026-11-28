@@ -17,7 +17,8 @@ use crate::calibration::managed_output::CalibrationTaskResult;
 use casa_calibration::{
     apply::{
         ApplyArgumentError, ApplyCalibrationTableSpec, ApplyExecutionOptions, ApplyMode,
-        ApplyPlanRequest, plan_apply_from_path,
+        ApplyPartitionScratch, ApplyPlanRequest, ApplyPreparationError, PreparedApplyPartition,
+        plan_apply_from_path,
     },
     bandpass::{
         BandpassFrequencyInterval, BandpassSolveCombine, BandpassSolveCuts, BandpassSolveRequest,
@@ -312,20 +313,8 @@ impl ExecuteApplyTaskRequest {
         casa_calibration::apply::ApplyExecutionReport,
         Box<casa_calibration::apply::ApplyExecutionError>,
     > {
-        let error = self
-            .callibrary_error
-            .as_deref()
-            .map(casa_calibration::apply::ApplyPreparationError::Callibrary)
-            .or(self
-                .argument_error
-                .as_ref()
-                .map(casa_calibration::apply::ApplyPreparationError::Argument));
-        let request = ApplyPlanRequest {
-            selection: self.selection.clone(),
-            apply_mode: self.apply_mode,
-            parang: self.parang,
-            calibration_tables: self.calibration_tables.clone(),
-        };
+        let error = self.preparation_error();
+        let request = self.plan_request();
         let options = ApplyExecutionOptions {
             flag_backup: self.flagbackup,
         };
@@ -345,6 +334,40 @@ impl ExecuteApplyTaskRequest {
             ),
         }
         .map_err(Box::new)
+    }
+
+    pub(super) fn prepare_partition(
+        &self,
+        path: &std::path::Path,
+        scratch: &mut ApplyPartitionScratch,
+        cancellation: &casa_core::cancellation::Cancellation,
+    ) -> Result<PreparedApplyPartition, casa_calibration::apply::ApplyExecutionError> {
+        casa_calibration::apply::prepare_apply_partition(
+            path,
+            &self.plan_request(),
+            self.preparation_error(),
+            scratch,
+            cancellation,
+        )
+    }
+
+    fn preparation_error(&self) -> Option<ApplyPreparationError<'_>> {
+        self.callibrary_error
+            .as_deref()
+            .map(ApplyPreparationError::Callibrary)
+            .or(self
+                .argument_error
+                .as_ref()
+                .map(ApplyPreparationError::Argument))
+    }
+
+    fn plan_request(&self) -> ApplyPlanRequest {
+        ApplyPlanRequest {
+            selection: self.selection.clone(),
+            apply_mode: self.apply_mode,
+            parang: self.parang,
+            calibration_tables: self.calibration_tables.clone(),
+        }
     }
 }
 
