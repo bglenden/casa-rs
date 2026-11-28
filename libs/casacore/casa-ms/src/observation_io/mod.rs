@@ -38,6 +38,8 @@ pub use field_namespace::{
 #[cfg(unix)]
 pub use geometry::visit_stored_uvw;
 pub use msv2::catalogue::{Feeds, read_feeds};
+pub use msv2::integrations::{INTEGRATION_SCAN_BYTES, Msv2Integration, visit_msv2_integrations};
+pub use msv2::packed::{Msv2PackedError, Msv2PackedGeneration, Msv2PackedPatch, Msv2PackedRows};
 pub use msv2::{MainRowKeys, Msv2Cursor, Msv2Observation};
 #[cfg(feature = "msv4")]
 pub use msv4::{

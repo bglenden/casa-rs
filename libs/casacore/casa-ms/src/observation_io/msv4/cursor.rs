@@ -23,6 +23,27 @@ use super::read::{Dataset, GroupArrays, Msv4Observation};
 use crate::observation_io::grouping::GroupIndex;
 
 impl Msv4Observation {
+    /// The transient codec memory needed by the largest chunk a payload
+    /// request can read, in addition to the packed batch and cursor scratch.
+    ///
+    /// # Errors
+    /// An unknown partition or data group, or an unsupported chunk grid.
+    pub fn payload_decode_bytes(&self, request: &AccessRequest) -> Result<usize, ObservationError> {
+        let mut most = 0;
+        for &id in &request.partitions {
+            let (dataset, partition) = self.dataset(id)?;
+            let (index, _) = partition.data_group(&request.data_group).ok_or_else(|| {
+                ObservationError::InvalidRequest {
+                    reason: format!("partition {id:?} has no {} data group", request.data_group),
+                }
+            })?;
+            for (array, _, _) in requested(dataset, &dataset.groups[index], request.roles) {
+                most = most.max(chunk_bytes(array)?.saturating_mul(2));
+            }
+        }
+        Ok(most)
+    }
+
     /// Transient codec storage for a UVW chunk beyond the delivered batch.
     pub(in crate::observation_io) fn stored_uvw_decode_bytes(
         &self,

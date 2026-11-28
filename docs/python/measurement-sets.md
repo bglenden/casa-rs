@@ -9,6 +9,7 @@ in `.ps.zarr`.
 | Public Python parameter | Operation | MSv2 | MSv4 | End-to-end tests |
 | --- | --- | --- | --- | --- |
 | `tools.simulator.open(ms=…, outformat=…)` | Create a simulated observation at `close()` | Default or `outformat="msv2"` | `outformat="msv4"` with [simulation limits](#simulate-an-observation) | [CASA and XRADIO simulation checks][simulator-tests] |
+| `tools.simulator.openfromms(ms=…)` | Predict into an existing observation at `close()` | Yes | [Component prediction](#predict-into-an-existing-observation) | [CASA and XRADIO prediction checks][simulator-reopen-tests] |
 | `tasks.simobserve(project=…, outformat=…)` | Create the simulated observation in the project | Default or `outformat="msv2"` | `outformat="msv4"` for [interferometric projects](#simulate-a-project) | [CASA and XRADIO task checks][simobserve-tests] |
 | `tasks.importvla(vis=…, outformat=…)` | Create a MeasurementSet from a VLA archive | Default or `outformat="msv2"` | `outformat="msv4"` with [archive limits](#import-vla-archives) | [CASA and XRADIO archive checks][importvla-tests] |
 | `tasks.msconvert(vis=…)` | Read an existing MeasurementSet | Yes | Yes | [All four input/output pairings][format-tests] |
@@ -20,6 +21,7 @@ in `.ps.zarr`.
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
+[simulator-reopen-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_reopen_formats_oracle.py
 [simobserve-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/simobserve_format_oracle.py
 [importvla-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/importvla_oracle.py
 [format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msconvert_formats.py
@@ -73,6 +75,26 @@ At close, MSv4 reports individual MSv2 columns it cannot carry, including
 target and interval.
 It folds any row flags into the element flags. Use `outformat="msv2"` when the
 original row flag or those metadata are required.
+
+## Predict into an existing observation
+
+```python
+from casars.tools import simulator
+
+sm = simulator()
+sm.openfromms(ms="target.ps.zarr")
+sm.setdata(fieldid=[1], spwid=[1])
+sm.predict(complist="sky.cl", incremental=True)
+sm.close()
+```
+
+`openfromms` detects the store's format. Select field and spectral window
+indices in that store. For MSv4, component-list prediction supports fixed
+J2000 fields, J2000 UVW, UTC times and a shared geometry for every existing
+scratch group. Prediction updates the selected acquisitions, including
+flagged samples, and keeps any existing corrected and model groups in step
+with the base group. Use MSv2 for TaQL, image or beam prediction, single-dish
+sampling, corruption or appending with `observe` and `observemany`.
 
 ## Simulate a project
 

@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//! Restore the simulator's fixed-field prediction context from a stored observation.
+
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::sync::Arc;
+
+use casa_core::measures::EpochRef;
+use casa_core::measures::direction::DirectionRef;
+use casa_core::quanta::Unit;
+use casa_imaging_runtime::{Admitted, Demand, Reservation, admit};
+use casa_ms::observation_io::{Msv4Observation, OpenOptions};
+use casa_observation::{
+    AccessRequest, CorrelationRequest, FieldSelection, Grouping, Observation as StoredObservation,
+    ObservationError, PartitionId, Roles, TimeRange, TimeSelection, WeightRequest,
+};
+
+use super::error::{SimulatorError, SimulatorResult};
+use super::fields::Field;
+use super::from_ms::OpenedMs;
+use super::observe::{Observation, Scan, ScanRows};
+use super::spectral::{DataDescription, SpectralWindow};
+use super::{Simulator, SimulatorFormat, SimulatorOptions, array::Antenna};
+
+/// The admitted source and its persisted address for each restored simulator scan.
+pub(crate) struct OpenedObservation {
+    pub(crate) source: Msv4Observation,
+    pub(crate) stored_scans: Vec<(PartitionId, TimeRange)>,
+    directory: std::fs::File,
+    _opening: Reservation,
+}
+
+impl OpenedObservation {
+    pub(crate) fn verify_directory(&self) -> SimulatorResult<()> {
+        let captured = self.directory.metadata().map_err(storage)?;
+        let current = std::fs::metadata(self.source.path()).map_err(storage)?;
+        if (captured.dev(), captured.ino()) != (current.dev(), current.ino()) {
+            return Err(SimulatorError::raised(
+                "MSv4 changed since the stored scans were read",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn open(path: &Path, options: SimulatorOptions) -> SimulatorResult<Simulator> {
+    let directory = casa_tables::publication::open_directory_identity(path).map_err(storage)?;
+    let mut opening = Reservation::none();
+    let mut refused = None;
+    let resources = options.resources;
+    let mut grant = |bytes: usize| {
+        let extra = (bytes as u64).saturating_sub(opening.memory());
+        if extra == 0 {
+            return Ok(());
+        }
+        match admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: "the simulator's stored observation catalogue",
+                memory: extra,
+            },
+        ) {
+            Ok(grant) => {
+                opening.join(grant);
+                Ok(())
+            }
+            Err(error) => {
+                refused = Some(error);
+                Err(ObservationError::OverBudget {
+                    what: "the simulator's stored observation catalogue",
+                    required: bytes,
+                    budget: opening.memory() as usize,
+                })
+            }
+        }
+    };
+    let source = Msv4Observation::open_granted(path, &OpenOptions::default(), &mut grant)
+        .map_err(|error| refused.map_or_else(|| storage(error), SimulatorError::admission))?;
+    let retained = source.held_bytes() as u64;
+    if retained > opening.memory() {
+        opening.join(
+            admit(
+                resources.host(),
+                resources.policy(),
+                &Demand {
+                    phase: "the simulator's stored observation catalogue",
+                    memory: retained - opening.memory(),
+                },
+            )
+            .map_err(SimulatorError::admission)?,
+        );
+    }
+    opening.retain(retained);
+    let mut session = Simulator::open_with_format(path, options, SimulatorFormat::Msv4);
+    let stored_scans = restore(&mut session, &source)?;
+    session.opened_observation = Some(OpenedObservation {
+        source,
+        stored_scans,
+        directory,
+        _opening: opening,
+    });
+    Ok(session)
+}
+
+fn restore(
+    session: &mut Simulator,
+    source: &dyn StoredObservation,
+) -> SimulatorResult<Vec<(PartitionId, TimeRange)>> {
+    let catalogue = source.catalogue();
+    let mut shape = request(vec![PartitionId(0)]);
+    let mut integrations = 0usize;
+    let mut grid_scratch = 0usize;
+    for index in 0..catalogue.partitions.len() {
+        shape.partitions[0] = PartitionId(index as u32);
+        let estimate = source.estimate(&shape).map_err(storage)?;
+        let entry = catalogue.partition(PartitionId(index as u32));
+        let times = estimate.partitions[0].times;
+        integrations = integrations.saturating_add(times);
+        // The base grid stays live while each scratch group's grid is
+        // checked. These are owned copies of the source's coordinates.
+        let grid = times.saturating_mul(16).saturating_add(
+            entry
+                .baselines
+                .len()
+                .saturating_mul(size_of::<casa_observation::OrderedBaseline>()),
+        );
+        grid_scratch = grid_scratch.max(grid.saturating_mul(2));
+    }
+    let memory = (catalogue.held_bytes() as u64)
+        .saturating_mul(2)
+        .saturating_add((integrations as u64).saturating_mul(
+            (size_of::<Scan>() + size_of::<(PartitionId, TimeRange)>() + 12 * size_of::<usize>())
+                as u64,
+        ))
+        .saturating_add(grid_scratch as u64);
+    let resources = session.options.resources;
+    let metadata = Arc::new(
+        admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: "the simulator's stored scans and geometry",
+                memory,
+            },
+        )
+        .map_err(SimulatorError::admission)?,
+    );
+    session.description_memory = Some(metadata.clone());
+    restore_axes(session, source)?;
+    session.scans = Vec::with_capacity(integrations);
+    let scratch = |name| {
+        catalogue
+            .partitions
+            .iter()
+            .all(|p| p.data_group(name).is_some())
+    };
+    let mut opened = OpenedMs {
+        model_data: scratch("model"),
+        corrected_data: scratch("corrected"),
+        scan_times_s: Vec::with_capacity(integrations),
+        integration_times_s: Vec::with_capacity(integrations),
+    };
+    let mut addresses = Vec::with_capacity(integrations);
+    let mut row = 0;
+    for (index, entry) in catalogue.partitions.iter().enumerate() {
+        for (name, present) in [
+            ("model", opened.model_data),
+            ("corrected", opened.corrected_data),
+        ] {
+            if entry.data_group(name).is_some() != present {
+                return Err(refuse(
+                    "scratch visibility groups are inconsistent across partitions",
+                ));
+            }
+        }
+        let (_, base) = entry
+            .data_group("base")
+            .ok_or_else(|| refuse("base visibility group is absent"))?;
+        if base.uvw_frame.effective != DirectionRef::J2000 || entry.time_scale != EpochRef::UTC {
+            return Err(refuse("this profile requires J2000 UVW and UTC times"));
+        }
+        let id = PartitionId(index as u32);
+        let grid = source.grid(id, "base").map_err(storage)?;
+        for group in entry
+            .data_groups
+            .iter()
+            .filter(|group| matches!(group.name.as_str(), "corrected" | "model"))
+        {
+            if group.uvw != base.uvw
+                || group.uvw_frame != base.uvw_frame
+                || source
+                    .grid(id, &group.name)
+                    .map_err(storage)?
+                    .field_per_time
+                    != grid.field_per_time
+            {
+                return Err(refuse(
+                    "a scratch visibility group has different field or UVW geometry",
+                ));
+            }
+        }
+        let count = grid.times_s.len();
+        let mut start = 0;
+        while start < count {
+            let field = grid.field_per_time[start].0 as usize;
+            let scan = grid.scan_per_time[start];
+            let len = (start..count)
+                .take_while(|&time| {
+                    grid.field_per_time[time].0 as usize == field
+                        && grid.scan_per_time[time] == scan
+                })
+                .count();
+            let times: Vec<_> = grid.times_s[start..start + len]
+                .iter()
+                .map(|offset| grid.time_origin.as_mjd() * 86_400.0 + offset)
+                .collect();
+            let phase = session.fields[field].direction_rad;
+            let rows = len * entry.baselines.len();
+            session.scans.push(Scan {
+                array_id: 0,
+                scan_number: catalogue.scans[scan.0 as usize]
+                    .number
+                    .ok_or_else(|| refuse("the scan name is not a CASA scan number"))?,
+                observation_id: entry.observation.0 as i32,
+                field_id: field,
+                spectral_window_id: entry.window.0 as usize,
+                data_description_id: entry.window.0 as usize,
+                phase_center_rad: phase,
+                pointing_rad: phase,
+                rows: ScanRows::OnDisk(row..row + rows),
+            });
+            row += rows;
+            addresses.push((id, TimeRange::of_grid(&grid, start..start + len)));
+            opened.scan_times_s.push([times[0], times[len - 1]]);
+            opened.integration_times_s.push(times);
+            start += len;
+        }
+    }
+    session.opened = Some(opened);
+    Ok(addresses)
+}
+
+fn restore_axes(session: &mut Simulator, source: &dyn StoredObservation) -> SimulatorResult<()> {
+    let catalogue = source.catalogue();
+    let metres = Unit::new("m").expect("metres");
+    session.antennas = catalogue
+        .antennas
+        .iter()
+        .map(|antenna| {
+            Ok(Antenna {
+                name: antenna.name.clone(),
+                station: antenna.station.clone(),
+                mount: antenna.mount.clone(),
+                diameter_m: antenna
+                    .dish_diameter
+                    .get_value_in(&metres)
+                    .map_err(storage)?,
+                position_itrf_m: antenna.position.as_itrf(),
+            })
+        })
+        .collect::<SimulatorResult<_>>()?;
+    session.fields = catalogue
+        .fields
+        .iter()
+        .map(|field| {
+            if field.ephemeris.is_some() || field.phase_centre.refer() != DirectionRef::J2000 {
+                return Err(refuse("the field is not fixed in J2000"));
+            }
+            Ok(Field {
+                name: field.name.clone(),
+                code: field.code.clone().unwrap_or_default(),
+                direction_rad: session.j2000_rad(&field.phase_centre, "the stored field")?,
+                polynomial: false,
+                distance_m: 0.0,
+                source_time_s: 0.0,
+                rest_frequency_hz: None,
+            })
+        })
+        .collect::<SimulatorResult<_>>()?;
+    session.observations = catalogue
+        .observations
+        .iter()
+        .map(|observation| Observation {
+            telescope: observation.telescope.clone(),
+            observer: observation.observers.join(", "),
+            project: observation.project.clone(),
+            time_range_s: observation.time_range.as_ref().map_or([0.; 2], |extent| {
+                extent
+                    .each_ref()
+                    .map(|epoch| epoch.value().as_mjd() * 86_400.0)
+            }),
+        })
+        .collect();
+    if let Some(observation) = session.observations.first() {
+        session.telescope.clone_from(&observation.telescope);
+    }
+    let mut correlations = Vec::with_capacity(catalogue.windows.len());
+    let mut descriptions = Vec::with_capacity(catalogue.windows.len());
+    for (id, window) in catalogue.windows.iter().enumerate() {
+        let mut partitions = catalogue
+            .partitions
+            .iter()
+            .filter(|p| p.window.0 as usize == id);
+        let entry = partitions
+            .next()
+            .ok_or_else(|| refuse("there is no partition for a spectral window"))?;
+        if partitions.any(|part| {
+            entry.frequencies_hz != part.frequencies_hz
+                || entry.channel_widths_hz != part.channel_widths_hz
+                || entry.frequency_frame != part.frequency_frame
+                || entry.correlations != part.correlations
+        }) {
+            return Err(refuse(
+                "one spectral window has different stored visibility axes",
+            ));
+        }
+        let codes = entry
+            .correlations
+            .iter()
+            .map(|c| c.casacore_code())
+            .collect::<Vec<_>>();
+        descriptions.push(DataDescription {
+            window: id,
+            polarization: id,
+        });
+        correlations.push(codes.clone());
+        session.spectral_windows.push(SpectralWindow {
+            stored_frequencies: Some(Arc::new(Admitted {
+                value: entry.frequencies_hz.clone(),
+                reservation: Reservation::none(),
+            })),
+            name: window.name.clone(),
+            channel_count: entry.frequencies_hz.len(),
+            start_frequency_hz: entry.frequencies_hz[0],
+            channel_width_hz: entry.channel_widths_hz[0],
+            reference_frequency_hz: window
+                .reference_frequency
+                .as_ref()
+                .map_or(entry.frequencies_hz[0], |value| value.hz()),
+            total_bandwidth_hz: window
+                .total_bandwidth_hz
+                .unwrap_or_else(|| entry.channel_widths_hz.iter().sum()),
+            frame: entry.frequency_frame,
+            correlations: codes,
+        });
+    }
+    session.polarizations = Arc::new(correlations);
+    session.data_descriptions = Arc::new(descriptions);
+    session.feeds_set = true;
+    Ok(())
+}
+
+fn request(partitions: Vec<PartitionId>) -> AccessRequest {
+    AccessRequest {
+        partitions,
+        data_group: "base".into(),
+        roles: Roles {
+            values: false,
+            flags: false,
+            weights: false,
+            uvw: false,
+            time_centroid: false,
+            interval: false,
+            exposure: false,
+            scan: false,
+        },
+        weights: WeightRequest::Stored,
+        channels: 0..1,
+        times: TimeSelection::All,
+        fields: FieldSelection::All,
+        correlations: CorrelationRequest::ALL,
+        grouping: Grouping::None,
+        batch_bytes: 1024,
+    }
+}
+
+fn refuse(reason: &str) -> SimulatorError {
+    SimulatorError::not_yet_implemented(format!("openfromms on MSv4: {reason} (#1055)"))
+}
+
+fn storage(error: impl std::fmt::Display) -> SimulatorError {
+    SimulatorError::raised(format!("openfromms observation: {error}"))
+}

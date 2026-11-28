@@ -8,7 +8,7 @@ use casa_ms::{MeasurementSet, SubtableId};
 use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut};
 
 use super::super::{SessionResources, spectral::DataDescription};
-use super::{SimulatorError, SimulatorResult, index};
+use super::{SimulatorError, SimulatorResult};
 
 pub(super) struct Mappings {
     pub(super) polarizations: Arc<Vec<Vec<i32>>>,
@@ -120,4 +120,16 @@ pub(super) fn read(ms: &MeasurementSet, resources: &SessionResources) -> Simulat
         descriptions: Arc::new(descriptions),
         memory: Arc::new(reservation),
     })
+}
+
+/// `value`, MAIN row `row`'s `column`, as an index below `count`.
+fn index(value: i32, count: usize, row: usize, column: &str) -> SimulatorResult<usize> {
+    usize::try_from(value)
+        .ok()
+        .filter(|&index| index < count)
+        .ok_or_else(|| {
+            SimulatorError::raised(format!(
+                "openfromms: MAIN row {row} has {column} {value}, which does not exist"
+            ))
+        })
 }

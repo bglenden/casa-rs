@@ -117,6 +117,11 @@ impl Simulator {
         bytes as u64 + 16 * 1024
     }
     pub(in crate::session) fn prepare_existing_append(&mut self) -> SimulatorResult<()> {
+        if self.opened_observation.is_some() {
+            return Err(SimulatorError::not_yet_implemented(
+                "appending observations after openfromms on MSv4 is not yet implemented (#1055)",
+            ));
+        }
         if self.opened.is_none() || !self.feeds.is_empty() {
             return Ok(());
         }

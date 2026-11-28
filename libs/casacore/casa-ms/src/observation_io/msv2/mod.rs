@@ -9,8 +9,10 @@ pub(super) mod creation_metadata;
 mod cursor;
 pub(super) mod held;
 mod index;
+pub(super) mod integrations;
 mod main_rows;
 mod metadata;
+pub(super) mod packed;
 mod pointing;
 pub(super) mod update;
 

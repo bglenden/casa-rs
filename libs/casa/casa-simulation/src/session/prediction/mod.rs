@@ -554,6 +554,13 @@ impl Simulator {
         spec.check_images()?;
         let images = spec.named_images();
         let lists = spec.named_lists();
+        if self.opened_observation.is_some()
+            && (!images.is_empty() || self.voltage_pattern || self.single_dish.is_some())
+        {
+            return Err(SimulatorError::not_yet_implemented(
+                "openfromms on MSv4 supports component-only prediction without a voltage pattern (#1055)",
+            ));
+        }
         tracing::info!(
             "Predicting visibilities using model: {images:?} and componentList: {}",
             list_label(&lists)
