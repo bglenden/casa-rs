@@ -7,6 +7,7 @@ use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use num_complex::Complex32;
 
 use super::standard::StandardSample;
+use super::{GATHER_ROWS, GainSolveError, SolveControl};
 
 const SAMPLE_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 const ENCODED_BYTES: usize = 88;
@@ -90,7 +91,11 @@ impl<S: ScratchSample> ChannelSamples<S> {
 
     /// Take one channel's averaged samples in their original order, including
     /// any batches written to the unnamed scratch file.
-    pub(super) fn take(&mut self, channel: usize) -> io::Result<Vec<S>> {
+    pub(super) fn take(
+        &mut self,
+        channel: usize,
+        control: SolveControl<'_>,
+    ) -> Result<Vec<S>, GainSolveError> {
         let Some(spill) = &self.spill else {
             return Ok(std::mem::take(&mut self.pending[channel]));
         };
@@ -100,26 +105,45 @@ impl<S: ScratchSample> ChannelSamples<S> {
                 .map(|(_, count)| count)
                 .sum::<usize>();
         let mut samples = Vec::with_capacity(count);
-        self.drain(channel, |sample| samples.push(sample))?;
+        self.drain(channel, control, |sample| samples.push(sample))?;
         Ok(samples)
     }
 
-    pub(super) fn drain(&mut self, channel: usize, mut visit: impl FnMut(S)) -> io::Result<()> {
+    pub(super) fn drain(
+        &mut self,
+        channel: usize,
+        control: SolveControl<'_>,
+        mut visit: impl FnMut(S),
+    ) -> Result<(), GainSolveError> {
         if let Some(spill) = self.spill.as_mut() {
             let runs = std::mem::take(&mut spill.runs[channel]);
             let mut reader = BufReader::new(&mut spill.file);
             let mut bytes = vec![0; S::BYTES];
             for (offset, count) in runs {
-                reader.seek(SeekFrom::Start(offset))?;
-                for _ in 0..count {
-                    reader.read_exact(&mut bytes)?;
+                control.check()?;
+                reader
+                    .seek(SeekFrom::Start(offset))
+                    .map_err(GainSolveError::PolarizationScratch)?;
+                for index in 0..count {
+                    if index % GATHER_ROWS == 0 {
+                        control.check()?;
+                    }
+                    reader
+                        .read_exact(&mut bytes)
+                        .map_err(GainSolveError::PolarizationScratch)?;
                     visit(S::from_bytes(&bytes));
                 }
             }
         }
-        std::mem::take(&mut self.pending[channel])
+        for (index, sample) in std::mem::take(&mut self.pending[channel])
             .into_iter()
-            .for_each(visit);
+            .enumerate()
+        {
+            if index % GATHER_ROWS == 0 {
+                control.check()?;
+            }
+            visit(sample);
+        }
         Ok(())
     }
 }
@@ -210,7 +234,7 @@ mod tests {
         }
         assert!(channels.spill.is_some());
         for channel in (0..3).rev() {
-            let actual = channels.take(channel).unwrap();
+            let actual = channels.take(channel, SolveControl::default()).unwrap();
             let expected = (channel..11).step_by(3).map(|index| encode(&sample(index)));
             assert!(actual.iter().map(encode).eq(expected));
         }

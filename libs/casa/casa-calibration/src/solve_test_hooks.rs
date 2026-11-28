@@ -34,6 +34,10 @@ pub enum Checkpoint {
     PriorBatchStarted(usize),
     /// One batch of read-only prior-calibration rows has been processed.
     PriorBatchFinished(usize),
+    /// Start indexing selected rows for deferred prior calibration.
+    DeferredPriorBatchStarted(usize),
+    /// A batch of deferred prior row indices is prepared.
+    DeferredPriorBatchPrepared(usize),
     /// The legacy solver is about to start its input reader thread.
     LegacyPipelineStarted,
     /// A cross-hand delay buffer has been transformed.
@@ -52,6 +56,16 @@ pub enum Checkpoint {
     PolynomialSpectrumFinished(usize),
     /// All spectra have been collected for this polynomial fit.
     PolynomialSpectraFinished,
+    /// A polarization interval's next physical row batch has been read.
+    PolarizationBatchRead(usize, usize),
+    /// A polarization interval's row batch has been accumulated.
+    PolarizationBatchFinished(usize),
+    /// The iterative leakage step evaluated the residual loss.
+    LeakageIterationEvaluated(usize),
+    /// The iterative leakage step updated its candidate parameters.
+    LeakageIterationFinished(usize),
+    /// One input block of the circular-feed source polarization fit was scanned.
+    CircularSourceBatchFinished(usize),
     /// The fully staged product is about to be accepted or discarded.
     BeforePublication,
     /// The final guard accepted publication.

@@ -28,9 +28,13 @@ pub(crate) fn _arm_solve_test(stage: &str, channel: usize) -> PyResult<()> {
         "observation-batch" => Checkpoint::ObservationBatchFinished(0),
         "legacy-batch" => Checkpoint::LegacyBatchFinished(0),
         "prior-batch" => Checkpoint::PriorBatchFinished(0),
+        "polarization-prior" => Checkpoint::DeferredPriorBatchPrepared(channel),
         "polynomial-spectra-finished" => Checkpoint::PolynomialSpectraFinished,
         "bandpass-channel" => Checkpoint::BandpassChannelFinished(channel),
         "polynomial-spectrum" => Checkpoint::PolynomialSpectrumFinished(0),
+        "polarization-batch" => Checkpoint::PolarizationBatchFinished(channel),
+        "leakage-iteration" => Checkpoint::LeakageIterationFinished(channel),
+        "circular-source" => Checkpoint::CircularSourceBatchFinished(channel),
         "before-publication" => Checkpoint::BeforePublication,
         "publication-accepted" => Checkpoint::PublicationAccepted,
         _ => {
@@ -43,7 +47,7 @@ pub(crate) fn _arm_solve_test(stage: &str, channel: usize) -> PyResult<()> {
 }
 
 pub(super) fn take(surface: &str) -> Option<Checkpoint> {
-    if matches!(surface, "applycal" | "gaincal" | "bandpass") {
+    if matches!(surface, "applycal" | "gaincal" | "bandpass" | "polcal") {
         NEXT_SOLVE.take()
     } else {
         None
@@ -71,6 +75,7 @@ pub(super) fn run<T>(
             Checkpoint::ObservationBatchFinished(_)
                 | Checkpoint::LegacyBatchFinished(_)
                 | Checkpoint::PriorBatchFinished(_)
+                | Checkpoint::DeferredPriorBatchPrepared(_)
         ),
         run,
     )

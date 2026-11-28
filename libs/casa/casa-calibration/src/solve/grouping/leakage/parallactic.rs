@@ -8,7 +8,9 @@ use crate::execute::ParallacticAngleState;
 use super::channel_samples::{ChannelSamples, ScratchSample};
 use super::cross_hand::LegacyCrossHandAveraging;
 use super::parallactic_fit::{Segment, SegmentChannel, solve, solve_sample};
-use super::{CoherencyMean, Complex32, GainSolveError, GainSolveMode, prior_error};
+use super::{
+    CoherencyMean, Complex32, GATHER_ROWS, GainSolveError, GainSolveMode, SolveControl, prior_error,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct BaselineSegment {
@@ -64,6 +66,7 @@ impl ParallacticAverages {
         antennas: [i32; 2],
         context: BaselineSegment,
         channels: &mut [CoherencyMean],
+        control: SolveControl<'_>,
     ) -> Result<(), GainSolveError> {
         let id = self.segments.len();
         let key_time = if self.legacy && self.gain_phase {
@@ -84,6 +87,9 @@ impl ParallacticAverages {
         let legacy_phase_normalization = (self.legacy && self.mode == GainSolveMode::Phase)
             .then(|| super::cross_hand::legacy_phase_normalization(channels));
         for (channel, mean) in channels.iter_mut().enumerate() {
+            if channel % GATHER_ROWS == 0 {
+                control.check()?;
+            }
             let mean = std::mem::take(mean);
             if mean.unflagged != 0 {
                 unflagged[channel / 64] |= 1 << (channel % 64);
@@ -127,6 +133,7 @@ impl ParallacticAverages {
         mut self,
         angles: &ParallacticAngleState,
         legacy_times: Option<&LegacyCrossHandAveraging>,
+        control: SolveControl<'_>,
     ) -> Result<(Vec<Option<Complex32>>, Complex32), GainSolveError> {
         let channels = self.rows.len();
         let mut positions = vec![None; self.segments.len()];
@@ -143,9 +150,13 @@ impl ParallacticAverages {
             .collect::<HashMap<_, _>>();
         let mut samples = Vec::new();
         for segment in std::iter::once(first).chain(usable) {
+            control.check()?;
             positions[segment.id] = Some(samples.len());
             if !self.gain_phase {
-                for row in segment.flags {
+                for (index, row) in segment.flags.into_iter().enumerate() {
+                    if index % GATHER_ROWS == 0 {
+                        control.check()?;
+                    }
                     if let Some(accepted) = accepted.get_mut(&row.antennas) {
                         for (keep, unflagged) in accepted.iter_mut().zip(row.unflagged) {
                             *keep &= unflagged;
@@ -184,24 +195,19 @@ impl ParallacticAverages {
             return Err(GainSolveError::InsufficientParallacticCoverage { required });
         }
         (0..channels).try_for_each(|channel| {
+            control.check()?;
             let word = channel / 64;
             let bit = 1 << (channel % 64);
-            self.rows
-                .drain(channel, |row| {
-                    if let Some(segment) = positions[row.segment as usize]
-                        && (self.gain_phase
-                            || accepted
-                                .get(&row.antennas)
-                                .is_some_and(|words| words[word] & bit != 0))
-                    {
-                        samples[segment].channels[channel].observe(
-                            row.data,
-                            row.model,
-                            row.weights,
-                        );
-                    }
-                })
-                .map_err(GainSolveError::PolarizationScratch)
+            self.rows.drain(channel, control, |row| {
+                if let Some(segment) = positions[row.segment as usize]
+                    && (self.gain_phase
+                        || accepted
+                            .get(&row.antennas)
+                            .is_some_and(|words| words[word] & bit != 0))
+                {
+                    samples[segment].channels[channel].observe(row.data, row.model, row.weights);
+                }
+            })
         })?;
         if self.legacy
             && self.gain_phase
@@ -212,8 +218,7 @@ impl ParallacticAverages {
         {
             return Ok((vec![None; channels], Complex32::ZERO));
         }
-        solve(&samples, channels, self.circular, !self.gain_phase)
-            .map_err(|_| GainSolveError::SingularSourcePolarization)
+        solve(&samples, channels, self.circular, !self.gain_phase, control)
     }
 }
 

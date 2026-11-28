@@ -15,8 +15,8 @@ use super::parallactic::{BaselineSegment, ParallacticAverages};
 use super::parallactic_fit::solve_sample;
 use super::standard::{LeakageAlgebra, StandardSample, eligible_antennas, solve_channel};
 use super::{
-    CoherencyMean, GainSolveError, GainSolveMode, LeakageEstimate, LeakageSolution,
-    LeakageSolveKind, LeakageSolveRequest, ParallacticAngleState,
+    CoherencyMean, GATHER_ROWS, GainSolveError, GainSolveMode, LeakageEstimate, LeakageSolution,
+    LeakageSolveKind, LeakageSolveRequest, ParallacticAngleState, SolveControl,
 };
 
 pub(super) enum IntervalFits {
@@ -164,19 +164,23 @@ impl IntervalFits {
         antennas: usize,
         segment: BaselineSegment,
         legacy_cross_hand: bool,
+        control: SolveControl<'_>,
     ) -> Result<(), GainSolveError> {
         let pair = pair.map(|antenna| antenna as usize);
         if pair.iter().any(|&antenna| antenna >= antennas) {
             return Ok(());
         }
         if let Self::Parallactic(average) = self {
-            return average.add(pair.map(|antenna| antenna as i32), segment, bins);
+            return average.add(pair.map(|antenna| antenna as i32), segment, bins, control);
         }
         let require_all = matches!(self, Self::LeastSquares(..));
         let legacy_phase_normalization = (legacy_cross_hand
             && matches!(self, Self::CrossHand(_, _, GainSolveMode::Phase)))
         .then(|| super::cross_hand::legacy_phase_normalization(bins));
         for (channel, mean) in bins.iter_mut().enumerate() {
+            if channel % GATHER_ROWS == 0 {
+                control.check()?;
+            }
             let unflagged = if pair[0] == pair[1] {
                 0
             } else {
@@ -244,21 +248,23 @@ impl IntervalFits {
         angles: Option<&ParallacticAngleState>,
         legacy_times: Option<&LegacyCrossHandAveraging>,
         stages: Option<&mut LeakageFitStages>,
+        control: SolveControl<'_>,
     ) -> Result<Option<IntervalEstimates>, GainSolveError> {
         match self {
-            Self::LeastSquares(fits, _) => Ok(least_squares(
+            Self::LeastSquares(fits, _) => least_squares(
                 fits,
                 antennas,
                 references,
                 previous,
                 stages.is_some(),
-            )),
+                control,
+            ),
             Self::CrossHand(fits, measurement, _) => {
-                Ok(cross_hand(fits, measurement, antennas, location))
+                cross_hand(fits, measurement, antennas, location, control)
             }
             Self::Parallactic(average) => {
                 let angles = angles.expect("parallactic angle geometry");
-                let (phases, source) = average.finish(angles, legacy_times)?;
+                let (phases, source) = average.finish(angles, legacy_times, control)?;
                 SourceFitMode::Polarization.report(source, location);
                 let gain_phase = request.kind.gain_phase();
                 let values = phases
@@ -299,10 +305,10 @@ impl IntervalFits {
                         Ok::<_, GainSolveError>(multiplier)
                     })
                     .transpose()?;
-                Ok(
-                    iterative(samples, antennas, request, multiplier, algebra, stages)?
-                        .map(|values| (-1, values, None)),
-                )
+                Ok(iterative(
+                    samples, antennas, request, multiplier, algebra, stages, control,
+                )?
+                .map(|values| (-1, values, None)))
             }
         }
     }
@@ -313,9 +319,10 @@ fn cross_hand(
     measurement: Measurement,
     antennas: usize,
     (field, spw): (i32, i32),
-) -> Option<IntervalEstimates> {
+    control: SolveControl<'_>,
+) -> Result<Option<IntervalEstimates>, GainSolveError> {
     if !fits.iter().any(CrossHandFit::saw_samples) {
-        return None;
+        return Ok(None);
     }
     let mut sum = Complex32::ZERO;
     let mut channels = 0;
@@ -326,6 +333,7 @@ fn cross_hand(
     let values = fits
         .into_iter()
         .map(|fit| {
+            control.check()?;
             let phase = fit.phase();
             if let Some(phase) = phase {
                 sum += phase;
@@ -341,9 +349,9 @@ fn cross_hand(
                 valid: [phase.is_some(), false],
                 ..LeakageEstimate::default()
             };
-            vec![estimate; antennas]
+            Ok(vec![estimate; antennas])
         })
-        .collect();
+        .collect::<Result<Vec<_>, GainSolveError>>()?;
     if channels > 0 && position_angle {
         tracing::info!(
             field,
@@ -359,7 +367,7 @@ fn cross_hand(
             "Mean cross-hand phase solution"
         );
     }
-    Some((-1, values, None))
+    Ok(Some((-1, values, None)))
 }
 
 fn least_squares(
@@ -368,7 +376,8 @@ fn least_squares(
     references: &[i32],
     previous: Option<&LeakageSolution>,
     keep_flagged: bool,
-) -> Option<IntervalEstimates> {
+    control: SolveControl<'_>,
+) -> Result<Option<IntervalEstimates>, GainSolveError> {
     let reference = choose_reference(references, previous, |antenna| {
         fits.iter().any(|fit| fit.has_antenna(antenna))
     });
@@ -377,12 +386,13 @@ fn least_squares(
         .into_iter()
         .enumerate()
         .map(|(channel, fit)| {
+            control.check()?;
             let target = previous_reference(previous, channel, reference);
             let Some(fitted) = fit.solve(reference, target) else {
-                return vec![LeakageEstimate::default(); antennas];
+                return Ok(vec![LeakageEstimate::default(); antennas]);
             };
             nonempty |= fitted.iter().any(Option::is_some);
-            fitted
+            Ok(fitted
                 .into_iter()
                 .map(|pair| {
                     pair.filter(|_| references.is_empty() || reference >= 0)
@@ -392,12 +402,12 @@ fn least_squares(
                             ..LeakageEstimate::default()
                         })
                 })
-                .collect()
+                .collect())
         })
-        .collect();
+        .collect::<Result<Vec<_>, GainSolveError>>()?;
     // Direct generic gather retains an attempted self-directed solve even
     // when its individual fits could only write flagged parameters.
-    (nonempty || keep_flagged).then_some((reference, values, None))
+    Ok((nonempty || keep_flagged).then_some((reference, values, None)))
 }
 
 fn iterative(
@@ -407,6 +417,7 @@ fn iterative(
     multiplier: Option<Complex32>,
     algebra: LeakageAlgebra,
     mut stages: Option<&mut LeakageFitStages>,
+    control: SolveControl<'_>,
 ) -> Result<Option<Vec<ChannelEstimates>>, GainSolveError> {
     let mut gains = vec![[Complex32::ZERO; 2]; antennas];
     let mut diagnostics = vec![LeakageEstimate::default(); antennas];
@@ -416,16 +427,19 @@ fn iterative(
         stages.passed.resize(antennas, [false; 2]);
     }
     for channel in (0..samples.len()).rev() {
-        let mut channel_samples = samples
-            .take(channel)
-            .map_err(GainSolveError::PolarizationScratch)?;
+        control.check()?;
+        let mut channel_samples = samples.take(channel, control)?;
         if let Some(multiplier) = multiplier {
-            for sample in &mut channel_samples {
-                sample.model[1] *= multiplier;
-                sample.model[2] *= multiplier.conj();
+            for block in channel_samples.chunks_mut(GATHER_ROWS) {
+                control.check()?;
+                for sample in block {
+                    sample.model[1] *= multiplier;
+                    sample.model[2] *= multiplier.conj();
+                }
             }
         }
-        let eligible = eligible_antennas(&channel_samples, antennas, request.min_baselines);
+        let eligible =
+            eligible_antennas(&channel_samples, antennas, request.min_baselines, control)?;
         if let Some(stages) = &mut stages {
             stages.constrained.extend(
                 eligible
@@ -441,7 +455,8 @@ fn iterative(
                 &eligible,
                 request.min_snr,
                 algebra,
-            ) {
+                control,
+            )? {
                 Ok(result) => {
                     if let Some(stages) = &mut stages {
                         for (passed, estimate) in stages.passed.iter_mut().zip(&result) {

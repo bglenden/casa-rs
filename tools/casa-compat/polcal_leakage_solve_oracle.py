@@ -17,9 +17,9 @@ from gaincal_delay_oracle import duplicate_rows
 from record_casa_returns import make_cal_ms
 
 
-def plant(root, basis, *, circular_stokes_v=0.):
+def plant(root, basis, *, circular_stokes_v=0., integration_seconds=600):
     vis = root/'polarization.ms'
-    make_cal_ms(str(vis), stokes=basis, scan_seconds=7200, integration_seconds=600)
+    make_cal_ms(str(vis), stokes=basis, scan_seconds=7200, integration_seconds=integration_seconds)
     model_tool = calibrater()
     assert model_tool.open(str(vis), addcorr=False, addmodel=True)
     assert model_tool.close()
