@@ -34,6 +34,10 @@ pub enum Checkpoint {
     PriorBatchStarted(usize),
     /// One batch of read-only prior-calibration rows has been processed.
     PriorBatchFinished(usize),
+    /// Start indexing selected rows for deferred prior calibration.
+    DeferredPriorBatchStarted(usize),
+    /// A batch of deferred prior row indices is prepared.
+    DeferredPriorBatchPrepared(usize),
     /// The legacy solver is about to start its input reader thread.
     LegacyPipelineStarted,
     /// A cross-hand delay buffer has been transformed.

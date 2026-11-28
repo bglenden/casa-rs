@@ -20,7 +20,7 @@ from polcal_standard_leakage_oracle import compare
 CASES = {
     'xy-gather': ('XY+QU', 'polarization-batch', 'create'),
     'xyf-gather': ('XYf+QU', 'polarization-batch', 'replace'),
-    'polcal-prior': ('D', 'prior-batch', 'create'),
+    'polcal-prior': ('D', 'polarization-prior', 'create'),
     'polcal-iteration': ('Df', 'leakage-iteration', 'replace'),
     'polcal-replace': ('Df', 'before-publication', 'replace'),
     'xyf-append': ('XYf+QU', 'before-publication', 'append'),
@@ -30,7 +30,8 @@ CASES = {
 CHECKPOINTS = {
     'polarization-batch': ('PolarizationBatch', ['PolarizationBatchRead(0, 256)',
                                                 'PolarizationBatchFinished(0)']),
-    'prior-batch': ('PriorBatch', ['PriorBatchStarted(0)', 'PriorBatchFinished(0)']),
+    'polarization-prior': ('DeferredPriorBatch', ['DeferredPriorBatchStarted(0)',
+                                                 'DeferredPriorBatchPrepared(0)']),
     'leakage-iteration': ('LeakageIteration', ['LeakageIterationEvaluated(0)',
                                               'LeakageIterationFinished(0)']),
 }
@@ -62,7 +63,7 @@ def prepare(root, mode, stage):
         options.update(gaintype=mode, refant='A3', smodel=[1.6, 0., 0., 0.], preavg=300.)
     else:
         injected = [leak]
-        if stage == 'prior-batch':
+        if stage == 'polarization-prior':
             injected.insert(0, gains)
             options['gaintable'] = [str(gains)]
             prior = gains

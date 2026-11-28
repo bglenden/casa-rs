@@ -28,6 +28,7 @@ pub(crate) fn _arm_solve_test(stage: &str, channel: usize) -> PyResult<()> {
         "observation-batch" => Checkpoint::ObservationBatchFinished(0),
         "legacy-batch" => Checkpoint::LegacyBatchFinished(0),
         "prior-batch" => Checkpoint::PriorBatchFinished(0),
+        "polarization-prior" => Checkpoint::DeferredPriorBatchPrepared(channel),
         "polynomial-spectra-finished" => Checkpoint::PolynomialSpectraFinished,
         "bandpass-channel" => Checkpoint::BandpassChannelFinished(channel),
         "polynomial-spectrum" => Checkpoint::PolynomialSpectrumFinished(0),
@@ -73,6 +74,7 @@ pub(super) fn run<T>(
             Checkpoint::ObservationBatchFinished(_)
                 | Checkpoint::LegacyBatchFinished(_)
                 | Checkpoint::PriorBatchFinished(_)
+                | Checkpoint::DeferredPriorBatchPrepared(_)
         ),
         run,
     )
