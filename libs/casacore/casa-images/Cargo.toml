@@ -18,6 +18,9 @@ targets = ["x86_64-unknown-linux-gnu"]
 [lints]
 workspace = true
 
+[features]
+image-expr-test-hooks = []
+
 [dependencies]
 casa-coordinates.workspace = true
 casa-lattices.workspace = true
