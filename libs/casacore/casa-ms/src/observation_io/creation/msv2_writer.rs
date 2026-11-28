@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use casa_core::{ArrayValue, ScalarValue};
+use casa_core::{ArrayValue, Complex32, ScalarValue};
 use casa_observation::ObservationError;
 use casa_tables::{
     ColumnOverrides, StreamedScalarValues, streamed_tiled::StreamedTiledShapeValueType,
@@ -65,6 +65,7 @@ pub struct Msv2MainWriter {
     pub(super) session: MeasurementSetWriteSession,
     overrides: ColumnOverrides,
     recycled: Option<VisibilityColumns>,
+    zeroed_visibility_columns: [Option<&'static str>; 2],
 }
 
 impl Msv2MainWriter {
@@ -98,11 +99,18 @@ impl Msv2MainWriter {
         {
             overrides.insert_deferred(&column.name);
         }
+        let zeroed_visibility_columns = ["MODEL_DATA", "CORRECTED_DATA"].map(|name| {
+            plan.columns()
+                .iter()
+                .any(|column| column.name == name)
+                .then_some(name)
+        });
         let session = MeasurementSetWriteSession::start(path, plan).map_err(storage)?;
         Ok(Self {
             session,
             overrides,
             recycled: None,
+            zeroed_visibility_columns,
         })
     }
 
@@ -226,7 +234,8 @@ impl Msv2MainWriter {
     /// Submit a batch of DATA, UVW, flags and per-row weights. The regular
     /// visibility plan queues column batches; a variable plan accepts one
     /// correlation/channel shape per batch. This layout repeats row flags
-    /// and weights over the cells and leaves FLAG_CATEGORY undefined.
+    /// and weights over the cells, leaves FLAG_CATEGORY undefined, and
+    /// initializes any planned MODEL_DATA or CORRECTED_DATA to zero.
     ///
     /// # Errors
     /// If the payload disagrees with the plan or cannot be written.
@@ -258,6 +267,11 @@ impl Msv2MainWriter {
         let shape = [correlations, channels];
         let mut flags = vec![false; samples];
         let mut weights = vec![0.; correlations];
+        let zeros = if self.zeroed_visibility_columns.iter().any(Option::is_some) {
+            vec![Complex32::default(); samples]
+        } else {
+            Vec::new()
+        };
         for row in 0..rows {
             self.session
                 .push_complex32_row(
@@ -266,6 +280,11 @@ impl Msv2MainWriter {
                     &batch.data[row * samples..(row + 1) * samples],
                 )
                 .map_err(storage)?;
+            for name in self.zeroed_visibility_columns.into_iter().flatten() {
+                self.session
+                    .push_complex32_row(name, &shape, &zeros)
+                    .map_err(storage)?;
+            }
             flags.fill(batch.flag_row[row]);
             self.session
                 .push_bool_row("FLAG", &shape, &flags)

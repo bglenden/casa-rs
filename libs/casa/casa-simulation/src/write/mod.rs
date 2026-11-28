@@ -23,7 +23,7 @@ mod components;
 mod data;
 pub(crate) mod geometry;
 mod grids;
-mod mixed;
+pub(crate) mod mixed;
 mod msv4;
 mod observation_patch;
 mod patch;
@@ -81,7 +81,7 @@ fn write_error(what: &str) -> impl Fn(casa_ms::MeasurementSetWriteError) -> Simu
 /// Create the session's MeasurementSet.
 pub(crate) fn write_measurement_set(session: &Simulator) -> SimulatorResult<()> {
     if mixed::needed(session) {
-        return mixed::write(session);
+        return mixed::write(session, [false; 2]);
     }
     let window = ReservationWindow::open();
     let planned = PlannedScan::of_all(session.scans()).ok_or_else(|| {
@@ -465,7 +465,20 @@ impl MainWriter {
     ) -> SimulatorResult<(MeasurementSet, Self)> {
         // The native creation writer creates the descriptor and MAIN row
         // plans together. The simulator then adds its own subtables.
-        let (mut ms, writer) = Msv2MainWriter::create(staging, ms_builder(), plan)
+        let mut builder = ms_builder();
+        for column in [
+            OptionalMainColumn::ModelData,
+            OptionalMainColumn::CorrectedData,
+        ] {
+            if plan
+                .columns()
+                .iter()
+                .any(|planned| planned.name == column.name())
+            {
+                builder = builder.with_main_column(column);
+            }
+        }
+        let (mut ms, writer) = Msv2MainWriter::create(staging, builder, plan)
             .map_err(creation_error("start the MeasurementSet creation"))?;
         prepare_descriptor(simulator, staging, &mut ms)?;
         Ok((ms, Self::from_session(writer)?))

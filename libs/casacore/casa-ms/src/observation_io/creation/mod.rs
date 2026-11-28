@@ -34,6 +34,7 @@ mod inputs;
 pub mod lockstep;
 pub mod losses;
 mod memory;
+mod msv2_append;
 mod msv2_ephemeris;
 mod msv2_feed;
 mod msv2_identity;
@@ -62,6 +63,7 @@ pub use super::msv2::creation_metadata::{
 #[cfg(feature = "msv4")]
 pub(super) use memory::subtables_bytes;
 pub use memory::{MemoryCharges, default_memory_bytes};
+pub use msv2_append::Msv2EncodedAppend;
 pub use msv2_writer::{Msv2CreationRow, Msv2MainWriter, msv2_array_columns, msv2_main_plan};
 pub use plan::CreationPlan;
 #[cfg(feature = "msv4")]

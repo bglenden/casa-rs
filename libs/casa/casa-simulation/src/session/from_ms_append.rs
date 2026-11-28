@@ -4,6 +4,8 @@ use super::*;
 use crate::session::feeds::Feed;
 use crate::session::observe::{PlannedRows, ScanRows, StateSpec};
 use casa_core::ArrayValue;
+use casa_imaging_runtime::{Demand, admit, free_memory};
+use casa_ms::observation_io::{Msv2PackedGeneration, creation::Msv2EncodedAppend};
 
 impl Simulator {
     /// Evaluate cell-dependent selection against the current logical MS.
@@ -137,7 +139,14 @@ impl Simulator {
             },
         )
         .map_err(SimulatorError::admission)?;
-        let ms = MeasurementSet::open(self.path()).map_err(read_error("append metadata"))?;
+        let path = self.path().to_path_buf();
+        let generation = self
+            .packed_generation
+            .as_mut()
+            .and_then(|value| value.as_mut().ok());
+        let held = Msv2PackedGeneration::open_append_metadata(&path, generation)
+            .map_err(|error| SimulatorError::raised(format!("read append metadata: {error}")))?;
+        let ms = held.measurement_set();
         let table = ms.feed().map_err(read_error("FEED"))?;
         let mut feeds = Vec::with_capacity(table.row_count());
         for row in 0..table.row_count() {
@@ -242,6 +251,12 @@ impl Simulator {
             },
         )
         .map_err(SimulatorError::admission)?;
+        if self.data_plan.is_empty()
+            && old_scans + 1 == self.scans.len()
+            && self.append_encoded(scratch.path(), old_scans)?
+        {
+            return Ok(());
+        }
         let mut segment = self.append_segment(&scratch.path().join("segment.ms"), old_scans)?;
         let steps = std::mem::take(&mut segment.data_plan);
         crate::write::write_measurement_set(&segment)?;
@@ -299,6 +314,79 @@ impl Simulator {
             .publish(&output)
             .map_err(|e| SimulatorError::raised(e.to_string()))?;
         Ok(())
+    }
+
+    fn append_encoded(&self, stage: &Path, old_scans: usize) -> SimulatorResult<bool> {
+        let opened = self.opened.as_ref().expect("append opened input");
+        let scratch = [opened.model_data, opened.corrected_data];
+        let Some(generation) = &self.packed_generation else {
+            return Ok(false);
+        };
+        let generation = generation
+            .as_ref()
+            .map_err(|e| SimulatorError::raised(e.to_string()))?;
+        let error =
+            |e: casa_ms::observation_io::ObservationError| SimulatorError::raised(e.to_string());
+        let resources = &self.options.resources;
+        let Some(opening_bytes) = Msv2EncodedAppend::opening_bytes(self.path()).map_err(error)?
+        else {
+            return Ok(false);
+        };
+        let Ok(_opening) = admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: "opening the native simulator append",
+                memory: opening_bytes as u64,
+            },
+        ) else {
+            return Ok(false);
+        };
+        let rows = self.scans[..old_scans].iter().map(Scan::row_count).sum();
+        let Some(append) = Msv2EncodedAppend::open(
+            self.path(),
+            rows,
+            generation,
+            self.observations.len(),
+            self.states.len(),
+            scratch,
+            opening_bytes,
+        )
+        .map_err(error)?
+        else {
+            return Ok(false);
+        };
+        let target_memory = append.target_workspace_bytes().map_err(error)? as u64;
+        let known_donor =
+            Msv2EncodedAppend::minimum_donor_row_bytes(self.scans[old_scans].row_count());
+        if target_memory.saturating_add(known_donor as u64)
+            > free_memory(resources.host(), resources.policy())
+        {
+            // Stage only when the old metadata and the donor records fit.
+            // The streamed append handles larger layouts.
+            return Ok(false);
+        }
+        let path = stage.join("encoded.ms");
+        let segment = self.append_segment(&path, old_scans)?;
+        crate::write::mixed::write(&segment, scratch)?;
+        drop(segment);
+        let donor_memory = append.donor_workspace_bytes(&path).map_err(error)? as u64;
+        let memory = target_memory.saturating_add(donor_memory);
+        let Ok(_staging) = admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: "staging the native simulator append",
+                memory,
+            },
+        ) else {
+            // A donor can make the prepared edit larger than the caller
+            // can hold, even when its old geometry alone fit.
+            return Ok(false);
+        };
+        let used = append.append(&path).map_err(error)?;
+        tracing::debug!(used, "simulation encoded native append");
+        Ok(used)
     }
 
     fn append_context(&self, path: &Path) -> Self {
