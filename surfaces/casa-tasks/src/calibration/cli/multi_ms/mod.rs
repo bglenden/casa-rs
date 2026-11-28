@@ -45,10 +45,12 @@ fn save_backup(
     request: &ExecuteApplyTaskRequest,
     parts: &[PathBuf],
 ) -> Result<Option<String>, TaskFailure> {
-    (request.flagbackup && request.apply_mode.writes_flags())
-        .then(|| save_next_partition_flag_backup(&request.measurement_set, parts, "applycal"))
-        .transpose()
-        .map_err(|error| TaskFailure::execution(error.to_string()))
+    if request.flagbackup && request.apply_mode.writes_flags() {
+        return save_next_partition_flag_backup(&request.measurement_set, parts, "applycal")
+            .map(Some)
+            .map_err(|error| TaskFailure::execution(error.to_string()));
+    }
+    Ok(None)
 }
 
 fn partition_session(

@@ -100,12 +100,12 @@ fn prepare(
         let prepared = match partition_request(&task.with_session(&session)) {
             Ok(member) => match member.prepare_partition(path, &mut scratch, cancellation) {
                 Ok(prepared) => Ok(prepared),
-                Err(
+                Err(error) => match *error {
                     error @ (ApplyExecutionError::OpenMeasurementSet { .. }
                     | ApplyExecutionError::StageSelectedRows(_)
-                    | ApplyExecutionError::Interrupted),
-                ) => return Err(failure(error)),
-                Err(error) => Err(error.to_string()),
+                    | ApplyExecutionError::Interrupted) => return Err(failure(error)),
+                    error => Err(error.to_string()),
+                },
             },
             Err(error) => Err(error),
         };

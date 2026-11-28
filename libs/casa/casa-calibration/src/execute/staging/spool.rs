@@ -3,6 +3,8 @@
 
 use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 
+pub(super) const SPOOL_BUFFER_BYTES: usize = 64 * 1024;
+
 use super::*;
 
 /// Retain the first bounded batch as-is. Larger selections spill only the
@@ -27,7 +29,10 @@ impl StagedRows {
         }
         let writer = match &mut self.spill {
             Some(writer) => writer,
-            slot @ None => slot.insert(BufWriter::with_capacity(64 * 1024, tempfile::tempfile()?)),
+            slot @ None => slot.insert(BufWriter::with_capacity(
+                SPOOL_BUFFER_BYTES,
+                tempfile::tempfile()?,
+            )),
         };
         for column in batch.columns {
             let MeasurementSetMutationColumnValues::Arrays(values) = column.values else {
@@ -46,7 +51,7 @@ impl StagedRows {
             .map(|writer| {
                 let mut file = writer.into_inner().map_err(|error| error.into_error())?;
                 file.rewind()?;
-                Ok::<_, io::Error>(BufReader::with_capacity(64 * 1024, file))
+                Ok::<_, io::Error>(BufReader::with_capacity(SPOOL_BUFFER_BYTES, file))
             })
             .transpose()?;
         Ok(ReplayRows {

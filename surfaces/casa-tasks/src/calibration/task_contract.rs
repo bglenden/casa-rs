@@ -341,7 +341,7 @@ impl ExecuteApplyTaskRequest {
         path: &std::path::Path,
         scratch: &mut ApplyPartitionScratch,
         cancellation: &casa_core::cancellation::Cancellation,
-    ) -> Result<PreparedApplyPartition, casa_calibration::apply::ApplyExecutionError> {
+    ) -> Result<PreparedApplyPartition, Box<casa_calibration::apply::ApplyExecutionError>> {
         casa_calibration::apply::prepare_apply_partition(
             path,
             &self.plan_request(),
@@ -349,6 +349,7 @@ impl ExecuteApplyTaskRequest {
             scratch,
             cancellation,
         )
+        .map_err(Box::new)
     }
 
     fn preparation_error(&self) -> Option<ApplyPreparationError<'_>> {

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Shared scratch admission and prepared application for physical Multi-MS members.
 
+use super::spool::SPOOL_BUFFER_BYTES;
 use super::*;
 use std::io;
 use std::mem::size_of;
-
-const SPOOL_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
 struct Charges {
@@ -191,7 +190,8 @@ impl PreparedApplyPartition {
 }
 
 /// Calculate a physical member without persisting backup, MAIN, or HISTORY.
-/// The caller captures and validates that member's MAIN identity separately.
+/// The caller checks cancellation before dispatch and validates the member's
+/// MAIN identity separately.
 /// Interruption and scratch errors abort the aggregate. Scientific, input
 /// and planning refusals are deferred to the accepted per-member report.
 pub fn prepare_apply_partition(
@@ -201,7 +201,6 @@ pub fn prepare_apply_partition(
     scratch: &mut ApplyPartitionScratch,
     cancellation: &Cancellation,
 ) -> Result<PreparedApplyPartition, ApplyExecutionError> {
-    check(Some(cancellation))?;
     let started = Instant::now();
     let ms = open(path)?;
     let observed = apply_observed_column(&ms, true);
@@ -287,4 +286,41 @@ fn open(path: &Path) -> Result<MeasurementSet, ApplyExecutionError> {
         path: path.display().to_string(),
         source,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_ms::MeasurementSetWriteColumnPlan;
+
+    #[test]
+    fn scratch_admission_counts_first_batches_from_previous_members() {
+        let resources = MeasurementSetWriteResources {
+            available_bytes: 1024 * 1024,
+            maximum_live_batches: 2,
+            tiled_column_buffer_bytes: 0,
+        };
+        let plan = MeasurementSetWritePlan::selected_row_mutation(
+            (0..8).collect(),
+            vec![MeasurementSetWriteColumnPlan::visibility_array(
+                "FLAG",
+                8,
+                MeasurementSetColumnWriteMode::Replace,
+                2,
+                4,
+                "",
+            )],
+            resources,
+        )
+        .unwrap();
+        let mut scratch = ApplyPartitionScratch::from_system_memory().unwrap();
+        // Every row fits into each member's first retained batch.
+        scratch.reserve(&plan, 8).unwrap();
+        assert_eq!(scratch.charges.spill, 0);
+        assert!(scratch.charges.retained >= 8 * (8 + size_of::<usize>()));
+        scratch.resident_limit = scratch.charges.active + scratch.charges.retained;
+        let error = scratch.reserve(&plan, 8).unwrap_err();
+        assert!(matches!(error, ApplyExecutionError::StageSelectedRows(_)));
+        assert!(error.to_string().contains("resident bytes"));
+    }
 }

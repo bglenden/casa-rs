@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 
 import casatasks
 from casatools import table
@@ -70,15 +71,32 @@ def signal_case(root, source, gain, native, expected, name, stage, member):
     trace = set_trace(root, name)
     accepted = stage == 'apply-mms-main-committed'
     trial = name == 'mms-trial'
+    existing = name == 'mms-final-member'
+    expected_backup = store(root/'default-casa.mms')/'flags.applycal_1'
+    if existing:
+        store(path).mkdir()
+        shutil.copytree(expected_backup, store(path)/'flags.applycal_1')
+        (store(path)/'FLAG_VERSION_LIST').write_text('applycal_1 : earlier flag version\n')
+    backup_before = snapshot(store(path)) if existing else None
     arguments = dict(vis=str(path), gaintable=[str(gain)],
                      applymode='trial' if trial else 'calflag')
+    sent = []
+
+    def interrupt(signum, frame):
+        sent.append(time.perf_counter())
+        signal.default_int_handler(signum, frame)
+
     _core._arm_solve_test(stage, member)
+    previous = signal.signal(signal.SIGINT, interrupt)
     try:
         native.applycal(**arguments)
     except KeyboardInterrupt:
-        pass
+        assert len(sent) == 1
+        interrupt_ms = (time.perf_counter() - sent[0]) * 1000
     else:
         raise AssertionError(f'{name} did not report KeyboardInterrupt')
+    finally:
+        signal.signal(signal.SIGINT, previous)
     log = log_messages(trace)
     events = [line.removeprefix('solve test checkpoint ') for line in log
               if line.startswith('solve test checkpoint Mms')]
@@ -87,7 +105,7 @@ def signal_case(root, source, gain, native, expected, name, stage, member):
         assert 'applycal completed task=applycal' in log
         assert history_counts(parts) == [count+1 for count in histories]
         applied(parts, expected)
-        backup(path, store(root/'default-casa.mms')/'flags.applycal_1', 1)
+        backup(path, expected_backup, 1)
         # A second accepted invocation records history in both members again.
         prior = contents(path)
         assert native.applycal(**arguments) is None
@@ -99,25 +117,34 @@ def signal_case(root, source, gain, native, expected, name, stage, member):
         if stage == 'apply-mms-partition':
             expected_events = [event for index in range(member+1) for event in
                                (f'MmsPartitionStarted({index})', f'MmsPartitionPrepared({index})')]
+            if member:
+                expected_events.append('MmsBeforeCommit')
             assert events == expected_events, events
+            calculated = 'ApplyTrialBatchFinished(0)' if trial else 'ApplyBatchFinished(0, 0)'
+            assert log.index('solve test checkpoint '+calculated) < log.index(
+                f'solve test checkpoint MmsPartitionPrepared({member})'
+            )
         else:
             assert events[-1] == 'MmsBeforeCommit', events
         assert [snapshot(part) for part in parts] == before
         assert history_counts(parts) == histories
-        assert not store(path).exists()
+        assert (snapshot(store(path)) if store(path).exists() else None) == backup_before
         assert native.applycal(**arguments) is None
         if trial:
             assert all('CORRECTED_DATA' not in contents(part) for part in parts)
             assert not store(path).exists()
         else:
-            backup(path, store(root/'default-casa.mms')/'flags.applycal_1', 1)
+            backup(path, expected_backup, 2 if existing else 1)
     assert history_counts(parts) == [count+1+int(accepted) for count in histories]
     if not trial:
         applied(parts, expected)
-    return dict(checkpoints=events, accepted=accepted, trial=trial, retried=True)
+    return dict(checkpoints=events, accepted=accepted, trial=trial, retried=True,
+                interrupt_to_return_ms=interrupt_ms)
 
 
 def interrupted_lock(root, source, gain, native, expected):
+    import casars
+
     name = 'mms-lock-wait'
     path, parts = create(root, source, name)
     before = [snapshot(part) for part in parts]
@@ -125,7 +152,7 @@ def interrupted_lock(root, source, gain, native, expected):
     trace = set_trace(root, name)
     env = os.environ | {
         'CASA_RS_LOG_STDERR_PRIORITY': 'WARN',
-        'PYTHONPATH': str(Path(native.__file__).resolve().parents[1]),
+        'PYTHONPATH': str(Path(casars.__file__).resolve().parents[1]),
     }
     hold = '''
 import sys
