@@ -116,6 +116,8 @@ def checkpoints(log):
                      id="expression-no-second-tile"),
         pytest.param("reduction-tile", "reduction", False, "Expression(ReductionTile)",
                      id="reduction-no-second-tile"),
+        pytest.param("conversion-tile", "polarization", True, "ConversionTile",
+                     id="conversion-no-second-tile"),
         pytest.param("polarization-tile", "polarization", True, "PolarizationTile",
                      id="polarization-no-second-tile"),
         pytest.param("before-publication", "expression", False, "BeforePublication",
@@ -129,6 +131,10 @@ def checkpoints(log):
 def test_immath_sigint_respects_tiles_and_publication(
     cube, capture_checkpoints, stage, mode, existing, last
 ):
+    if stage == "conversion-tile":
+        converted = cube.parent / "double.im"
+        assert tasks.immath(imagename=str(cube), outfile=str(converted), expr="IM0", prec="double")
+        cube = converted
     source_bytes = image_contents(cube)
     output = cube.parent / "output.im"
     if stage == "before-publication" and not existing:

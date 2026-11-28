@@ -401,3 +401,30 @@ print("CASA_READBACK_OK")
     )
     assert proc.returncode == 0, f"CASA readback failed:\n{proc.stdout}\n{proc.stderr}"
     assert "CASA_READBACK_OK" in proc.stdout
+
+
+def test_immath_mask_alias_is_not_a_path(tmp_path, monkeypatch):
+    _stage_immath_fixtures(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "IM0").mkdir()
+    assert tasks.immath(imagename="map2d.im", outfile="IM0/output.im", expr="IM0 + 1",
+                       mask="IM0 > 4")
+    output = NativeImageView.open(tmp_path / "IM0" / "output.im")
+    source = NativeImageView.open(tmp_path / "map2d.im")
+    valid = np.asarray(source.get_slice((0, 0), source.shape)) > 4
+    valid &= np.asarray(source.get_mask_slice((0, 0), source.shape))
+    np.testing.assert_array_equal(output.get_mask_slice((0, 0), output.shape), valid)
+
+
+def test_immath_forbids_overwriting_external_metadata_input(tmp_path, monkeypatch):
+    _stage_immath_fixtures(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    metadata = tmp_path / "deg4d.im"
+    original = (metadata / "table.dat").read_bytes()
+    with pytest.raises(RuntimeError, match="matches input image"):
+        tasks.immath(imagename="spix_lo.im", outfile=str(metadata), imagemd=str(metadata),
+                     expr="IM0 + 1", overwrite=True)
+    assert (metadata / "table.dat").read_bytes() == original
+    assert tasks.immath(imagename="spix_lo.im", outfile="with-metadata.im",
+                       imagemd=str(metadata), expr="IM0 + 1")
+    assert NativeImageView.open(tmp_path / "with-metadata.im").units == "K"

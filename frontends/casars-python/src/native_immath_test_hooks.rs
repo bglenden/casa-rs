@@ -19,6 +19,7 @@ pub(crate) fn _arm_immath_test(stage: &str) -> PyResult<()> {
     NEXT_IMMATH.set(Some(match stage {
         "expression-tile" => Checkpoint::Expression(ExpressionCheckpoint::ExpressionTile),
         "reduction-tile" => Checkpoint::Expression(ExpressionCheckpoint::ReductionTile),
+        "conversion-tile" => Checkpoint::ConversionTile,
         "polarization-tile" => Checkpoint::PolarizationTile,
         "before-publication" => Checkpoint::BeforePublication,
         "publication-accepted" => Checkpoint::PublicationAccepted,

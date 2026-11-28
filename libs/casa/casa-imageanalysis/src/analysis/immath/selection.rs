@@ -76,9 +76,14 @@ impl<T: RealMathPixel> RawImage<T> {
     }
 }
 
-pub(super) fn open_raw_image<T: RealMathPixel>(path: &Path) -> Result<RawImage<T>, ImageError> {
+pub(super) fn open_raw_image<T: RealMathPixel>(
+    path: &Path,
+    cancellation: Option<&Cancellation>,
+) -> Result<RawImage<T>, ImageError> {
+    check(cancellation)?;
     if path.is_file() {
         let fits = read_fits_image(path)?;
+        check(cancellation)?;
         let pixels = fits.pixels.mapv(|v| T::from_f64_pixel(f64::from(v)));
         let has_nan = fits.pixels.iter().any(|v| v.is_nan());
         let mut temp = TempImage::new(fits.shape, fits.coordinates, TempStoragePolicy::Memory)?;
@@ -94,8 +99,8 @@ pub(super) fn open_raw_image<T: RealMathPixel>(path: &Path) -> Result<RawImage<T
     }
 
     match AnyPagedImage::open(path)? {
-        AnyPagedImage::Float32(img) => cast_or_wrap_paged::<f32, T>(img, f64::from),
-        AnyPagedImage::Float64(img) => cast_or_wrap_paged::<f64, T>(img, |v| v),
+        AnyPagedImage::Float32(img) => cast_or_wrap_paged::<f32, T>(img, f64::from, cancellation),
+        AnyPagedImage::Float64(img) => cast_or_wrap_paged::<f64, T>(img, |v| v, cancellation),
         AnyPagedImage::Complex32(_) | AnyPagedImage::Complex64(_) => Err(
             ImageError::InvalidMetadata("immath requires real-valued input images".into()),
         ),
@@ -105,6 +110,7 @@ pub(super) fn open_raw_image<T: RealMathPixel>(path: &Path) -> Result<RawImage<T
 fn cast_or_wrap_paged<S: ImagePixel + 'static, T: RealMathPixel>(
     img: PagedImage<S>,
     to_f64: impl Fn(S) -> f64,
+    cancellation: Option<&Cancellation>,
 ) -> Result<RawImage<T>, ImageError> {
     let legacy_coords = img
         .table()
@@ -123,20 +129,36 @@ fn cast_or_wrap_paged<S: ImagePixel + 'static, T: RealMathPixel>(
         }),
         Err(original) => {
             let img = *original.downcast::<PagedImage<S>>().expect("original type");
-            let data = img.get()?;
-            let converted = data.mapv(|v| T::from_f64_pixel(to_f64(v)));
-            let mask = img.default_mask()?;
+            let shape = img.shape();
+            let tile = work_tiles(shape, cancellation)?;
+            let stride = vec![1; img.ndim()];
             let mut temp = TempImage::new(
-                img.shape().to_vec(),
+                shape.to_vec(),
                 img.coordinates().clone(),
                 TempStoragePolicy::Memory,
             )?;
             temp.set_units(img.units())?;
             temp.set_image_info(&img.image_info()?)?;
             temp.set_misc_info(img.misc_info())?;
-            temp.put_slice(&converted, &vec![0; temp.ndim()])?;
-            if let Some(m) = mask {
-                temp.put_mask("mask0", &m)?;
+            let mut has_mask = false;
+            for cursor in
+                TraversalCursorIter::new(shape.to_vec(), tile.clone(), TraversalSpec::chunks(tile))
+            {
+                check(cancellation)?;
+                let cursor = cursor?;
+                let data = img.get_slice(&cursor.position, &cursor.shape)?;
+                let converted = data.mapv(|v| T::from_f64_pixel(to_f64(v)));
+                temp.put_slice(&converted, &cursor.position)?;
+                if let Some(mask) = img.get_mask_slice(&cursor.position, &cursor.shape, &stride)? {
+                    temp.put_mask_slice("mask0", &mask, &cursor.position)?;
+                    has_mask = true;
+                }
+                #[cfg(feature = "immath-test-hooks")]
+                crate::immath_test_hooks::observe(
+                    crate::immath_test_hooks::Checkpoint::ConversionTile,
+                );
+            }
+            if has_mask {
                 temp.set_default_mask("mask0")?;
             }
             Ok(RawImage::Memory(Box::new(temp)))
@@ -754,10 +776,11 @@ pub(super) fn evaluate_immath_mask<T: RealMathPixel>(
             continue;
         }
         check(cancellation)?;
-        let opened = open_raw_image::<T>(&super::operand_path(name)).map_err(|_| {
-            ImageError::CasaSelection(format!(
+        let opened = open_raw_image::<T>(&super::operand_path(name), cancellation).map_err(|error| match error {
+            ImageError::Interrupted => error,
+            _ => ImageError::CasaSelection(format!(
                 "Input mask specification is incorrect: ImageExprParse: '{name}' is an unknown lattice or image or it is an unqualified region"
-            ))
+            )),
         })?;
         extra_images.push((name.clone(), opened));
     }

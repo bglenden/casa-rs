@@ -9,6 +9,8 @@ use std::rc::Rc;
 pub enum Checkpoint {
     /// A compiled expression tile completed.
     Expression(casa_images::image_expr_test_hooks::Checkpoint),
+    /// A paged input tile was converted to the requested pixel type.
+    ConversionTile,
     /// A polarization tile's kernel completed.
     PolarizationTile,
     /// The staged image and HISTORY are ready for the final cancellation check.

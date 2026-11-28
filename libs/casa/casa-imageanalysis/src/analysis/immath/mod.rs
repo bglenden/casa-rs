@@ -44,6 +44,15 @@ pub(super) fn run(
     let all_filenames = inputs.all_paths();
     let destination = output::Destination::inspect(&outfile, request.overwrite)?;
     ensure_outfile_does_not_alias_inputs(destination.path(), &all_filenames)?;
+    if matches!(mode.as_str(), "evalexpr" | "spix")
+        && let Some(metadata) = request
+            .imagemd
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+    {
+        let metadata = evalexpr::translate_imagemd(&inputs.imagename_paths, metadata);
+        ensure_outfile_does_not_alias_inputs(destination.path(), &[metadata])?;
+    }
     if let Some(mask) = request
         .mask
         .as_deref()
@@ -53,6 +62,7 @@ pub(super) fn run(
         let mask_paths = referenced_images(&mask)
             .map_err(|error| ImageError::CasaSelection(format!("Invalid image mask: {error}")))?
             .into_iter()
+            .filter(|name| !varnames.contains(name))
             .map(operand_path)
             .filter(|path| path.exists())
             .collect::<Vec<_>>();
@@ -122,7 +132,7 @@ pub(super) fn run(
     check(cancellation)?;
     #[cfg(feature = "immath-test-hooks")]
     crate::immath_test_hooks::observe(crate::immath_test_hooks::Checkpoint::PublicationAccepted);
-    destination.publish(&product)?;
+    destination.publish(stage, &product)?;
     summary.outfile = outfile.display().to_string();
     Ok(summary)
 }

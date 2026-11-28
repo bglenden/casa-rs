@@ -72,7 +72,11 @@ impl Destination {
             .map_err(output_error)
     }
 
-    pub(super) fn publish(&self, product: &Path) -> Result<(), ImageError> {
+    pub(super) fn publish(
+        &self,
+        stage: tempfile::TempDir,
+        product: &Path,
+    ) -> Result<(), ImageError> {
         let Some(existing) = &self.existing else {
             // Existing callers can name an image below a new directory hierarchy.
             // Keep parent creation on the accepted side of the final guard.
@@ -93,15 +97,38 @@ impl Destination {
         {
             return Err(changed(&self.path));
         }
-        exchange_directories(product, &self.path).map_err(output_error)
+        self.exchange_overwrite(stage, product, existing)
+    }
+
+    fn exchange_overwrite(
+        &self,
+        stage: tempfile::TempDir,
+        product: &Path,
+        expected: &Metadata,
+    ) -> Result<(), ImageError> {
+        let product_identity = product.symlink_metadata().map_err(output_error)?;
+        exchange_directories(product, &self.path).map_err(output_error)?;
+        if matches_entry(expected, product) {
+            return Ok(());
+        }
+        // Directory locks protect writes to the old table. An ordinary OS rename
+        // can still change which entry is exchanged, after the preceding checks.
+        if matches_entry(&product_identity, &self.path)
+            && exchange_directories(product, &self.path).is_ok()
+            && matches_entry(&product_identity, product)
+        {
+            return Err(changed(&self.path));
+        }
+        let recovery = stage.keep();
+        Err(ImageError::Io(format!(
+            "{}; displaced image retained in {}",
+            changed(&self.path),
+            recovery.display()
+        )))
     }
 
     fn verify(&self, expected: &Metadata) -> Result<(), ImageError> {
-        if self
-            .path
-            .symlink_metadata()
-            .is_ok_and(|current| same_entry(expected, &current))
-        {
+        if matches_entry(expected, &self.path) {
             Ok(())
         } else {
             Err(changed(&self.path))
@@ -118,6 +145,11 @@ fn nearest_existing_directory(path: &Path) -> Result<(&Path, PathBuf), ImageErro
         }
     }
     Err(ImageError::NotPersistent)
+}
+
+fn matches_entry(expected: &Metadata, path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|current| same_entry(expected, &current))
 }
 
 #[cfg(unix)]
@@ -142,4 +174,42 @@ fn changed(path: &Path) -> ImageError {
 
 fn output_error(error: io::Error) -> ImageError {
     ImageError::Io(error.to_string())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_last_moment_overwrite_competitor_is_restored() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("output");
+        let previous = directory.path().join("previous");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("original"), b"old image").unwrap();
+        let destination = Destination::inspect(&target, true).unwrap();
+        let expected = destination.existing.as_ref().unwrap();
+        let stage = destination.stage().unwrap();
+        let staged_path = stage.path().to_owned();
+        let product = staged_path.join("image");
+        fs::create_dir(&product).unwrap();
+        fs::write(product.join("computed"), b"staged image").unwrap();
+        destination.verify(expected).unwrap();
+
+        // Replace the name after verification, immediately before the exchange.
+        fs::rename(&target, &previous).unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("competing"), b"competing image").unwrap();
+
+        let error = destination
+            .exchange_overwrite(stage, &product, expected)
+            .unwrap_err();
+        assert!(error.to_string().contains("changed during calculation"));
+        assert_eq!(
+            fs::read(target.join("competing")).unwrap(),
+            b"competing image"
+        );
+        assert_eq!(fs::read(previous.join("original")).unwrap(), b"old image");
+        assert!(!staged_path.exists());
+    }
 }

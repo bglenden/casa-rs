@@ -779,7 +779,7 @@ fn gather_pol_inputs(
     let mut raws: Vec<RawImage<f32>> = Vec::with_capacity(filenames.len());
     for p in filenames {
         check(cancellation)?;
-        raws.push(open_raw_image::<f32>(p)?);
+        raws.push(open_raw_image::<f32>(p, cancellation)?);
     }
     let first = raws[0].as_interface();
     let bunit = first.units().to_string();

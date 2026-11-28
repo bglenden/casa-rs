@@ -91,7 +91,7 @@ fn run_evalexpr_typed<T: RealMathPixel>(
             || varnames.get(index).is_some_and(|name| names.contains(name))
         {
             check(cancellation)?;
-            raws.push((index, open_raw_image::<T>(path)?));
+            raws.push((index, open_raw_image::<T>(path, cancellation)?));
         }
     }
 
@@ -176,8 +176,13 @@ fn run_evalexpr_typed<T: RealMathPixel>(
     }
 
     let out_shape = compiled.shape().to_vec();
-    let (coords, units, image_info, misc_info, legacy_coords) =
-        resolve_output_metadata(request, imagename_paths, &compiled, clear_units)?;
+    let (coords, units, image_info, misc_info, legacy_coords) = resolve_output_metadata(
+        request,
+        imagename_paths,
+        &compiled,
+        clear_units,
+        cancellation,
+    )?;
 
     check(cancellation)?;
 
@@ -265,6 +270,7 @@ fn resolve_output_metadata<T: RealMathPixel>(
     filenames: &[PathBuf],
     compiled: &casa_images::ImageExpression<T>,
     clear_units: bool,
+    cancellation: Option<&Cancellation>,
 ) -> Result<
     (
         CoordinateSystem,
@@ -278,10 +284,11 @@ fn resolve_output_metadata<T: RealMathPixel>(
     let out_shape = compiled.shape();
     if let Some(raw_md) = request.imagemd.as_deref().filter(|s| !s.trim().is_empty()) {
         let md_path = translate_imagemd(filenames, raw_md);
-        let md_raw = open_raw_image::<T>(&md_path).map_err(|_| {
-            ImageError::InvalidMetadata(format!(
+        let md_raw = open_raw_image::<T>(&md_path, cancellation).map_err(|error| match error {
+            ImageError::Interrupted => error,
+            _ => ImageError::InvalidMetadata(format!(
                 "Cannot access {raw_md} so cannot copy its metadata to output image."
-            ))
+            )),
         })?;
         let md = md_raw.as_interface();
         let coords = if md.coordinates().n_pixel_axes() == out_shape.len() {
@@ -320,7 +327,7 @@ fn resolve_output_metadata<T: RealMathPixel>(
     Ok((coords, units, image_info, misc_info, legacy_coords))
 }
 
-fn translate_imagemd(filenames: &[PathBuf], raw_md: &str) -> PathBuf {
+pub(super) fn translate_imagemd(filenames: &[PathBuf], raw_md: &str) -> PathBuf {
     let p = Path::new(raw_md);
     if p.exists() {
         return p.to_path_buf();
