@@ -11,9 +11,10 @@
 //! counts of chunk objects, and the directories it synchronizes when it
 //! finishes are those its own renames changed.
 
-use std::collections::HashMap;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(unix))]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -37,6 +38,7 @@ use crate::observation_io::update::{Claim, Unit, request_error};
 /// [`ReplacingStore`] of its own.
 pub(in crate::observation_io) struct Msv4Update {
     observation: Msv4Observation,
+    #[cfg(not(unix))]
     root: PathBuf,
     /// The failure the next updater's store injects (failure laws).
     #[cfg(test)]
@@ -54,7 +56,6 @@ enum Target {
 /// targets' windows.
 struct Partition {
     id: PartitionId,
-    times: HashMap<u64, usize>,
     /// The dataset times the traversal selects.
     selected: TimeRuns,
     targets: Vec<Target>,
@@ -82,6 +83,7 @@ impl Msv4Update {
     ) -> Result<Self, ObservationError> {
         Ok(Self {
             observation: Msv4Observation::open_with(path, options)?,
+            #[cfg(not(unix))]
             root: path.to_path_buf(),
             #[cfg(test)]
             failure: std::sync::Mutex::new(None),
@@ -91,6 +93,7 @@ impl Msv4Update {
     /// An update over `observation`, opened already.
     pub(in crate::observation_io) fn over(observation: Msv4Observation) -> Self {
         Self {
+            #[cfg(not(unix))]
             root: observation.path().to_path_buf(),
             observation,
             #[cfg(test)]
@@ -122,7 +125,15 @@ impl Msv4Update {
         targets: &[&ResolvedTarget],
         claim: impl FnOnce(Vec<Unit>) -> Result<Claim<'s>, ObservationError>,
     ) -> Result<Box<dyn Updater + 's>, ObservationError> {
-        let store = Arc::new(ReplacingStore::new(&self.root).map_err(storage)?);
+        let store = Arc::new(
+            ReplacingStore::new(
+                #[cfg(not(unix))]
+                &self.root,
+                #[cfg(unix)]
+                Arc::clone(&self.observation.directory),
+            )
+            .map_err(storage)?,
+        );
         #[cfg(test)]
         if let Some((replacements, point)) = self.failure.lock().expect("failure hook").take() {
             store.fail_after(replacements, point);
@@ -166,7 +177,15 @@ impl Msv4Update {
         request: &AccessRequest,
         targets: &[&ResolvedTarget],
     ) -> Result<usize, ObservationError> {
-        let store = Arc::new(ReplacingStore::new(&self.root).map_err(storage)?);
+        let store = Arc::new(
+            ReplacingStore::new(
+                #[cfg(not(unix))]
+                &self.root,
+                #[cfg(unix)]
+                Arc::clone(&self.observation.directory),
+            )
+            .map_err(storage)?,
+        );
         Ok(self
             .partitions(&store, request, targets)?
             .iter()
@@ -228,12 +247,6 @@ impl Msv4Update {
             }
             partitions.push(Partition {
                 id: *id,
-                times: dataset
-                    .times
-                    .iter()
-                    .enumerate()
-                    .map(|(index, time)| (time.to_bits(), index))
-                    .collect(),
                 selected: selection.time_runs.clone(),
                 targets: windows,
             });
@@ -367,7 +380,8 @@ impl Msv4Updater<'_> {
             .position(|partition| partition.id == address.partition())
             .ok_or_else(|| request_error("the batch's partition is not the traversal's"))?;
         let entry = address.catalogue().partition(address.partition());
-        let times = dataset_times(address, entry, &self.partitions[index].times)?;
+        let (dataset, _) = self.update.observation.dataset(address.partition())?;
+        let times = dataset_times(address, entry, &dataset.times)?;
         if !self.partitions[index].selected.holds(times.clone()) {
             return Err(request_error(
                 "the batch's times are outside the traversal's time and field selection",
@@ -472,24 +486,26 @@ fn assign(
 fn dataset_times(
     address: &BatchAddress,
     entry: &PartitionEntry,
-    known: &HashMap<u64, usize>,
+    known: &[f64],
 ) -> Result<Range<usize>, ObservationError> {
     let time = address.time();
-    let index = |t: usize| {
-        known
-            .get(&time.seconds_since(t, entry.time_origin).to_bits())
-            .copied()
-            .ok_or_else(|| request_error("a batch time is not one of the dataset's"))
-    };
-    let first = index(0)?;
-    for t in 1..address.times() {
-        if index(t)? != first + t {
-            return Err(request_error(
-                "the batch's times are not contiguous in the dataset",
-            ));
-        }
+    let first_offset = time.seconds_since(0, entry.time_origin);
+    // The held axis is strictly increasing. total_cmp preserves the exact
+    // float identity of the old bit-key lookup, including signed zero.
+    let first = known
+        .binary_search_by(|stored| stored.total_cmp(&first_offset))
+        .map_err(|_| request_error("a batch time is not one of the dataset's"))?;
+    let range = first..first.saturating_add(address.times());
+    if !known.get(range.clone()).is_some_and(|offsets| {
+        offsets.iter().enumerate().all(|(index, stored)| {
+            stored.to_bits() == time.seconds_since(index, entry.time_origin).to_bits()
+        })
+    }) {
+        return Err(request_error(
+            "the batch's times are not contiguous in the dataset",
+        ));
     }
-    Ok(first..first + address.times())
+    Ok(range)
 }
 
 /// The delivered products' positions among the partition's.

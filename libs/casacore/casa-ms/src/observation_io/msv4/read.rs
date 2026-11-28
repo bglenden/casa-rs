@@ -105,6 +105,8 @@ pub(super) struct Dataset {
 pub struct Msv4Observation {
     /// The processing set's directory.
     pub(super) root: PathBuf,
+    #[cfg(unix)]
+    pub(super) directory: Arc<std::fs::File>,
     pub(super) store: Arc<FilesystemStore>,
     pub(super) catalogue: Arc<Catalogue>,
     pub(super) datasets: Vec<Dataset>,
@@ -157,6 +159,8 @@ impl Msv4Observation {
         options: &OpenOptions,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<Self, ObservationError> {
+        #[cfg(unix)]
+        let directory = Arc::new(std::fs::File::open(path.as_ref()).map_err(storage)?);
         let metadata = held::metadata_bytes(path.as_ref());
         grant(metadata)?;
         let (store, names) = open_processing_set(path.as_ref())?;
@@ -171,6 +175,8 @@ impl Msv4Observation {
         grant(metadata.saturating_add(opening::opening_bytes(&projections).max(decoded)))?;
         let mut observation = Self {
             root: path.as_ref().to_path_buf(),
+            #[cfg(unix)]
+            directory,
             store: store.clone(),
             catalogue: Arc::new(Catalogue::default()),
             datasets: Vec::new(),
