@@ -5,7 +5,7 @@ use crate::session::feeds::Feed;
 use crate::session::observe::{PlannedRows, ScanRows, StateSpec};
 use casa_core::ArrayValue;
 use casa_imaging_runtime::{Demand, admit, free_memory};
-use casa_ms::observation_io::creation::Msv2EncodedAppend;
+use casa_ms::observation_io::{Msv2PackedGeneration, creation::Msv2EncodedAppend};
 
 impl Simulator {
     /// Evaluate cell-dependent selection against the current logical MS.
@@ -139,12 +139,14 @@ impl Simulator {
             },
         )
         .map_err(SimulatorError::admission)?;
-        let ms = MeasurementSet::open(self.path()).map_err(read_error("append metadata"))?;
-        if let Some(Ok(generation)) = self.packed_generation.as_mut()
-            && let Err(error) = generation.retain_append_geometry(&ms)
-        {
-            self.packed_generation = Some(Err(error));
-        }
+        let path = self.path().to_path_buf();
+        let generation = self
+            .packed_generation
+            .as_mut()
+            .and_then(|value| value.as_mut().ok());
+        let held = Msv2PackedGeneration::open_append_metadata(&path, generation)
+            .map_err(|error| SimulatorError::raised(format!("read append metadata: {error}")))?;
+        let ms = held.measurement_set();
         let table = ms.feed().map_err(read_error("FEED"))?;
         let mut feeds = Vec::with_capacity(table.row_count());
         for row in 0..table.row_count() {
@@ -326,15 +328,20 @@ impl Simulator {
         let error =
             |e: casa_ms::observation_io::ObservationError| SimulatorError::raised(e.to_string());
         let resources = &self.options.resources;
-        let _opening = admit(
+        let Some(opening_bytes) = Msv2EncodedAppend::opening_bytes(self.path()).map_err(error)?
+        else {
+            return Ok(false);
+        };
+        let Ok(_opening) = admit(
             resources.host(),
             resources.policy(),
             &Demand {
                 phase: "opening the native simulator append",
-                memory: Msv2EncodedAppend::opening_bytes(self.path()) as u64,
+                memory: opening_bytes as u64,
             },
-        )
-        .map_err(SimulatorError::admission)?;
+        ) else {
+            return Ok(false);
+        };
         let rows = self.scans[..old_scans].iter().map(Scan::row_count).sum();
         let Some(append) = Msv2EncodedAppend::open(
             self.path(),
@@ -343,15 +350,20 @@ impl Simulator {
             self.observations.len(),
             self.states.len(),
             scratch,
+            opening_bytes,
         )
         .map_err(error)?
         else {
             return Ok(false);
         };
         let target_memory = append.target_workspace_bytes().map_err(error)? as u64;
-        if target_memory > free_memory(resources.host(), resources.policy()) {
-            // The native edit stages all old non-encoded metadata. The
-            // existing streamed append handles larger metadata footprints.
+        let known_donor =
+            Msv2EncodedAppend::minimum_donor_row_bytes(self.scans[old_scans].row_count());
+        if target_memory.saturating_add(known_donor as u64)
+            > free_memory(resources.host(), resources.policy())
+        {
+            // Stage only when the old metadata and the donor records fit.
+            // The streamed append handles larger layouts.
             return Ok(false);
         }
         let path = stage.join("encoded.ms");
@@ -360,15 +372,18 @@ impl Simulator {
         drop(segment);
         let donor_memory = append.donor_workspace_bytes(&path).map_err(error)? as u64;
         let memory = target_memory.saturating_add(donor_memory);
-        let _staging = admit(
+        let Ok(_staging) = admit(
             resources.host(),
             resources.policy(),
             &Demand {
                 phase: "staging the native simulator append",
                 memory,
             },
-        )
-        .map_err(SimulatorError::admission)?;
+        ) else {
+            // A donor can make the prepared edit larger than the caller
+            // can hold, even when its old geometry alone fit.
+            return Ok(false);
+        };
         let used = append.append(&path).map_err(error)?;
         tracing::debug!(used, "simulation encoded native append");
         Ok(used)

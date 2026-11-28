@@ -8,6 +8,7 @@ use casa_observation::ObservationError;
 use casa_tables::{
     ArrayShapeContract, ColumnType, PreparedTableEdit, RecordAppendOptions, Table, TableOptions,
     TableUseLock, TableWriteLock,
+    publication::{private_table_file_metadata, table_manager_file_sequence},
 };
 
 use super::super::msv2::held::{loaded_bytes, table_opening_bytes};
@@ -27,17 +28,30 @@ pub struct Msv2EncodedAppend {
 }
 
 impl Msv2EncodedAppend {
-    /// Reservation for holding MAIN and its local POINTING table.
-    pub fn opening_bytes(path: &Path) -> usize {
-        ["POINTING", "OBSERVATION", "STATE"]
-            .into_iter()
-            .fold(table_opening_bytes(path), |bytes, table| {
-                bytes.saturating_add(table_opening_bytes(&path.join(table)))
-            })
+    /// Reserve the target's ordinary, private MAIN and POINTING
+    /// descriptors and manager headers before opening them.
+    /// A missing, packed or aliased layout takes the streamed route.
+    ///
+    /// # Errors
+    /// A storage entry cannot be inspected.
+    pub fn opening_bytes(path: &Path) -> Result<Option<usize>, ObservationError> {
+        let pointing = path.join("POINTING");
+        let Some(main_managers) = private_manager_opening(path)? else {
+            return Ok(None);
+        };
+        let Some(pointing_managers) = private_manager_opening(&pointing)? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            description_bytes(path)
+                .saturating_add(main_managers)
+                .saturating_add(pointing_managers),
+        ))
     }
 
     /// Bind to the openfromms metadata generation. A layout outside this
-    /// encoded profile returns `None` before making changes.
+    /// encoded profile, or a layout that grew beyond the caller's opening
+    /// reservation before the locks were taken, returns `None`.
     ///
     /// # Errors
     /// A referenced table disappeared, changed generation or cannot be locked.
@@ -48,11 +62,15 @@ impl Msv2EncodedAppend {
         observations: usize,
         states: usize,
         scratch: [bool; 2],
+        opening_bytes: usize,
     ) -> Result<Option<Self>, ObservationError> {
-        if path.is_symlink() {
+        let main_lock = TableWriteLock::acquire(path, 1).map_err(storage)?;
+        let pointing_lock = main_lock
+            .acquire_related_to_reread(&path.join("POINTING"), 1)
+            .map_err(storage)?;
+        if Self::opening_bytes(path)?.is_none_or(|bytes| bytes > opening_bytes) {
             return Ok(None);
         }
-        let main_lock = TableWriteLock::acquire(path, 1).map_err(storage)?;
         let (main, geometry) =
             Msv2PackedGeneration::lock_main(&main_lock, rows, Some(generation)).map_err(storage)?;
         let mut encoded = vec!["DATA", "FLAG", "FLAG_CATEGORY", "WEIGHT", "SIGMA"];
@@ -84,8 +102,6 @@ impl Msv2EncodedAppend {
         if pointing_path != path.join("POINTING") || pointing_path.is_symlink() {
             return Ok(None);
         }
-        let pointing_lock =
-            TableWriteLock::acquire_to_reread(&pointing_path, 1).map_err(storage)?;
         let pointing = Table::open(TableOptions::new(pointing_path)).map_err(storage)?;
         if pointing.data_manager_info().iter().any(|manager| {
             !matches!(
@@ -122,6 +138,13 @@ impl Msv2EncodedAppend {
             .saturating_add(layout))
     }
 
+    /// The donor's staged scalar and UVW records are known from its row
+    /// count before it is rendered. Use this with the target workspace to
+    /// discard too-large prepared edits early.
+    pub fn minimum_donor_row_bytes(donor_rows: usize) -> usize {
+        record_bytes(donor_rows, 17)
+    }
+
     /// Additional workspace for holding the donor descriptions, selected
     /// cells and staged changes. Visibility payloads are copied in storage.
     ///
@@ -134,8 +157,8 @@ impl Msv2EncodedAppend {
             .pointing
             .schema()
             .map_or(0, |schema| schema.columns().len());
-        Ok(Self::opening_bytes(donor)
-            .saturating_add(record_bytes(donor_rows, 17))
+        Ok(description_bytes(donor)
+            .saturating_add(Self::minimum_donor_row_bytes(donor_rows))
             .saturating_add(record_bytes(pointing, pointing_columns))
             .saturating_add(manager_workspace(donor)?))
     }
@@ -172,6 +195,11 @@ impl Msv2EncodedAppend {
         {
             return Ok(false);
         }
+        if private_manager_opening(self.main_lock.path())?.is_none()
+            || private_manager_opening(self.pointing_lock.path())?.is_none()
+        {
+            return Ok(false);
+        }
         let main = remaining_records(&main, &self.encoded).map_err(storage)?;
         let mut edits = Vec::with_capacity(2);
         if pointing.row_count() != 0 {
@@ -199,6 +227,56 @@ impl Msv2EncodedAppend {
         publish(edits)?;
         Ok(true)
     }
+}
+
+fn description_bytes(path: &Path) -> usize {
+    ["POINTING", "OBSERVATION", "STATE"]
+        .into_iter()
+        .fold(table_opening_bytes(path), |bytes, table| {
+            bytes.saturating_add(table_opening_bytes(&path.join(table)))
+        })
+}
+
+fn private_manager_opening(path: &Path) -> Result<Option<usize>, ObservationError> {
+    if path.is_symlink() || !path.join("table.dat").is_file() {
+        return Ok(None);
+    }
+    let mut bytes = 0usize;
+    for entry in fs::read_dir(path).map_err(storage)? {
+        let entry = entry.map_err(storage)?;
+        let name = entry.file_name();
+        if name == "table.mf" {
+            // The valid MultiFile layout shares one packed backing store
+            // even though the descriptor reports ordinary manager kinds.
+            return Ok(None);
+        }
+        if table_manager_file_sequence(&name).is_some()
+            || name == "table.dat"
+            || name == "table.lock"
+        {
+            let metadata = match private_table_file_metadata(&entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => return Ok(None),
+                Err(error) => return Err(storage(error)),
+            };
+            // The manager's primary file holds the tiled shapes and row
+            // mapping. The payloads use a suffix and stay on disk.
+            if primary_manager_file(&name) {
+                bytes = bytes.saturating_add(
+                    usize::try_from(metadata.len())
+                        .unwrap_or(usize::MAX)
+                        .saturating_mul(8),
+                );
+            }
+        }
+    }
+    Ok(Some(bytes))
+}
+
+fn primary_manager_file(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_prefix("table.f"))
+        .is_some_and(|seq| !seq.is_empty() && seq.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 // Three copies cover the selected records, projection with edits, and
@@ -248,11 +326,7 @@ fn manager_workspace(path: &Path) -> Result<usize, ObservationError> {
         // The tiled planner holds the directory's payload names while
         // splicing new cube headers rather than opening old payload files.
         bytes = bytes.saturating_add(name.len() + 128);
-        if name
-            .to_str()
-            .and_then(|name| name.strip_prefix("table.f"))
-            .is_some_and(|seq| !seq.is_empty() && seq.bytes().all(|byte| byte.is_ascii_digit()))
-        {
+        if primary_manager_file(&name) {
             bytes = bytes.saturating_add(size_if_present(&entry.path())?.saturating_mul(8));
         }
     }
@@ -373,4 +447,84 @@ fn publish(mut edits: Vec<PreparedTableEdit<'_>>) -> Result<(), ObservationError
         };
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use casa_core::{ArrayValue, Complex32, PrimitiveType};
+    use casa_tables::{ColumnBinding, ColumnSchema, DataManagerKind, TableSchema};
+    use ndarray::{ArrayD, IxDyn};
+
+    use super::*;
+
+    fn shape_map(path: &Path, varying: bool) {
+        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+            "DATA",
+            PrimitiveType::Complex32,
+            Some(2),
+        )])
+        .unwrap();
+        let mut main = Table::with_schema(schema);
+        for row in 0..4096 {
+            let channels = if varying { 1 + row % 16 } else { 1 };
+            main.add_row(RecordValue::new(vec![RecordField::new(
+                "DATA",
+                Value::Array(ArrayValue::Complex32(ArrayD::from_elem(
+                    IxDyn(&[1, channels]),
+                    Complex32::default(),
+                ))),
+            )]))
+            .unwrap();
+        }
+        let bindings = HashMap::from([(
+            "DATA".into(),
+            ColumnBinding {
+                data_manager: DataManagerKind::TiledShapeStMan,
+                tile_shape: None,
+            },
+        )]);
+        main.save_with_bindings(TableOptions::new(path), &bindings)
+            .unwrap();
+        let pointing = Table::with_schema(TableSchema::new(Vec::new()).unwrap());
+        pointing
+            .save(TableOptions::new(path.join("POINTING")))
+            .unwrap();
+    }
+
+    #[test]
+    fn opening_uses_cube_map_bytes_even_with_identical_descriptors() {
+        let root = tempfile::tempdir().unwrap();
+        let constant = root.path().join("single");
+        let varying = root.path().join("mapped");
+        shape_map(&constant, false);
+        shape_map(&varying, true);
+        let limit_before_headers = description_bytes(&varying);
+        assert_eq!(description_bytes(&constant), limit_before_headers);
+        let old_bytes = Msv2EncodedAppend::opening_bytes(&constant)
+            .unwrap()
+            .unwrap();
+        let new_bytes = Msv2EncodedAppend::opening_bytes(&varying).unwrap().unwrap();
+        let header_len = |path: &Path| {
+            fs::read_dir(path)
+                .unwrap()
+                .map(Result::unwrap)
+                .filter(|entry| primary_manager_file(&entry.file_name()))
+                .map(|entry| entry.metadata().unwrap().len() as usize)
+                .sum::<usize>()
+        };
+        let constant_header = header_len(&constant);
+        let varying_header = header_len(&varying);
+        assert!(varying_header > 32 << 10, "{varying_header}");
+        assert_eq!(
+            new_bytes - old_bytes,
+            8 * (varying_header - constant_header)
+        );
+        assert!(new_bytes > limit_before_headers + (256 << 10));
+        assert_eq!(
+            Table::open(TableOptions::new(varying)).unwrap().row_count(),
+            4096
+        );
+    }
 }

@@ -118,6 +118,20 @@ pub struct Msv2PackedGeneration {
     subtables: Vec<(SubtableId, TableGeneration)>,
 }
 
+/// Read view of the FEED and STATE metadata used to plan an existing
+/// simulator append. Its leases also cover the physical MAIN rows.
+pub struct Msv2AppendMetadata {
+    ms: MeasurementSet,
+    _guards: Vec<TableUseLock>,
+}
+
+impl Msv2AppendMetadata {
+    /// The MeasurementSet backed by these held metadata tables.
+    pub fn measurement_set(&self) -> &MeasurementSet {
+        &self.ms
+    }
+}
+
 #[derive(Debug)]
 struct TableGeneration {
     path: std::path::PathBuf,
@@ -128,11 +142,17 @@ struct TableGeneration {
 
 impl TableGeneration {
     fn capture(path: &Path) -> Result<Self, Msv2PackedError> {
+        let mut generation = Self::capture_at(path, None)?;
+        generation.counter = TableWriteLock::read_modify_counter(path)?;
+        Ok(generation)
+    }
+
+    fn capture_at(path: &Path, counter: Option<u32>) -> Result<Self, Msv2PackedError> {
         Ok(Self {
             path: path.to_path_buf(),
             #[cfg(unix)]
             directory: casa_tables::publication::open_directory_identity(path)?,
-            counter: TableWriteLock::read_modify_counter(path)?,
+            counter,
         })
     }
 
@@ -197,18 +217,52 @@ impl Msv2PackedGeneration {
         Ok(self)
     }
 
-    /// Record independently editable tables before interpreting the stored
-    /// FEED offsets and STATE IDs for an append.
+    /// Hold MAIN and the append's FEED and STATE before opening their
+    /// descriptors, and retain the generation of the exact geometry read.
     ///
     /// # Errors
-    /// A referenced table's directory or synchronization state is unreadable.
-    pub fn retain_append_geometry(&mut self, ms: &MeasurementSet) -> Result<(), Msv2PackedError> {
+    /// MAIN changed since openfromms, or a required table cannot be held.
+    pub fn open_append_metadata(
+        path: &Path,
+        generation: Option<&mut Self>,
+    ) -> Result<Msv2AppendMetadata, Msv2PackedError> {
+        let main = TableUseLock::hold_read(path)?;
+        if let Some(generation) = generation.as_ref()
+            && !generation.main.matches(path, main.modify_counter(path)?)?
+        {
+            return Err(Msv2PackedError::Changed);
+        }
+        let table = Table::open(TableOptions::new(path))?;
+        let mut links = HashMap::new();
+        let mut snapshots = Vec::new();
+        let mut guards = vec![main];
         for id in [SubtableId::Feed, SubtableId::State] {
-            if let Some(path) = ms.subtable(id).and_then(Table::path) {
-                self.subtables.push((id, TableGeneration::capture(path)?));
+            let subtable = crate::ms::subtable_path_from_main(&table, path, id)
+                .ok_or(Msv2PackedError::GeometryChanged(id))?;
+            let held = TableUseLock::hold_read(&subtable)?;
+            let snapshot = TableGeneration::capture_at(&subtable, held.modify_counter(&subtable)?)?;
+            links.insert(id, subtable);
+            snapshots.push((id, snapshot));
+            guards.push(held);
+        }
+        let ms = MeasurementSet::with_open_main(table, path.to_path_buf(), &links)?;
+        if !guards[0].matches_directory(path) {
+            return Err(Msv2PackedError::Changed);
+        }
+        for ((id, snapshot), guard) in snapshots.iter().zip(&guards[1..]) {
+            if !guard.matches_directory(&snapshot.path)
+                || !snapshot.matches(&snapshot.path, guard.modify_counter(&snapshot.path)?)?
+            {
+                return Err(Msv2PackedError::GeometryChanged(*id));
             }
         }
-        Ok(())
+        if let Some(generation) = generation {
+            generation.subtables.extend(snapshots);
+        }
+        Ok(Msv2AppendMetadata {
+            ms,
+            _guards: guards,
+        })
     }
 
     pub(in crate::observation_io) fn lock_main(

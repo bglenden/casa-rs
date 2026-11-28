@@ -419,11 +419,7 @@ fn encoded_append_refuses_staging_memory_and_changed_geometry_before_publication
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/sm_existing_append/base.ms");
     for (name, budget, error) in [
-        (
-            "insufficient-staging",
-            8 << 20,
-            "staging the native simulator append",
-        ),
+        ("insufficient-staging", 8 << 20, "resource policy"),
         ("replaced-feed", 64 << 20, "Feed changed"),
     ] {
         let path = directory.path().join(format!("{name}.ms"));
@@ -467,4 +463,205 @@ fn encoded_append_refuses_staging_memory_and_changed_geometry_before_publication
                 .starts_with(".simulation-append-")
         }));
     }
+}
+
+fn ordinary_append(path: &Path, memory: u64) -> Simulator {
+    let mut sm = Simulator::open_from_ms(
+        path,
+        SimulatorOptions {
+            measures: casa_test_support::deterministic_measures_provider(),
+            resources: predict_support::resources(1, memory),
+            now: MEpoch::from_mjd(predict_support::REFERENCE_MJD, EpochRef::UTC),
+        },
+    )
+    .unwrap();
+    sm.set_times(
+        10.,
+        false,
+        MEpoch::from_mjd(predict_support::REFERENCE_MJD, EpochRef::UTC),
+    )
+    .unwrap();
+    sm
+}
+
+fn casa_append_fixture() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/sm_existing_append/base.ms")
+}
+
+fn casa_one_result() -> Value {
+    let fixture: Value = serde_json::from_reader(GzDecoder::new(
+        &include_bytes!("data/sm_existing_append_casa.json.gz")[..],
+    ))
+    .unwrap();
+    fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "one")
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn append_does_not_modify_a_siblings_shared_managers() {
+    use casa_test_support::ms_digest::measurement_set_manifest;
+
+    let root = tempfile::tempdir().unwrap();
+    let fixture = casa_append_fixture();
+    let expected = casa_one_result();
+    for manager in ["table.f2", "POINTING/table.f0"] {
+        for soft_link in [false, true] {
+            let test = tempfile::tempdir_in(root.path()).unwrap();
+            let sibling = test.path().join("sibling.ms");
+            let target = test.path().join("target.ms");
+            copy(&fixture, &sibling);
+            copy(&fixture, &target);
+            let before = measurement_set_manifest(&sibling);
+            std::fs::remove_file(target.join(manager)).unwrap();
+            if soft_link {
+                std::os::unix::fs::symlink(sibling.join(manager), target.join(manager)).unwrap();
+            } else {
+                std::fs::hard_link(sibling.join(manager), target.join(manager)).unwrap();
+            }
+            let mut sm = ordinary_append(&target, 512 << 20);
+            sm.observe(&predict_support::scan("target", 40., 60.))
+                .unwrap();
+            sm.close().unwrap();
+            assert_eq!(measurement_set_manifest(&sibling), before, "{manager}");
+            let neighbor = Table::open(TableOptions::new(&sibling)).unwrap();
+            assert_eq!(neighbor.row_count(), 144);
+            compare(&target, &expected);
+        }
+    }
+}
+
+#[test]
+fn append_preserves_supported_multifile_input() {
+    use casa_test_support::ms_digest::measurement_set_manifest;
+
+    let root = tempfile::tempdir().unwrap();
+    let fixture = casa_append_fixture();
+    let expected = casa_one_result();
+    for (name, table) in [("main", ""), ("pointing", "POINTING")] {
+        let target = root.path().join(format!("{name}.ms"));
+        copy(&fixture, &target);
+        Table::pack_staged_multifile(&target.join(table), 4096).unwrap();
+        assert!(target.join(table).join("table.mf").is_file());
+        let input = Table::open(TableOptions::new(&target)).unwrap();
+        assert_eq!(input.row_count(), 144);
+        let before = measurement_set_manifest(&target);
+        let mut sm = ordinary_append(&target, 512 << 20);
+        sm.observe(&predict_support::scan("target", 40., 60.))
+            .unwrap();
+        if name == "main" {
+            sm.close().unwrap();
+            compare(&target, &expected);
+        } else {
+            let refused = sm.close().unwrap_err();
+            assert!(refused.message().contains(
+                "append simulated observations: storage error: format mismatch: this write would change the MultiFile storage layout"
+            ), "{refused}");
+            assert_eq!(measurement_set_manifest(&target), before);
+        }
+    }
+}
+
+#[test]
+fn append_remains_admitted_with_a_long_donor() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("long.ms");
+    copy(&casa_append_fixture(), &target);
+    let mut sm = ordinary_append(&target, 128 << 20);
+    sm.observe(&predict_support::scan("target", 80., 6080.))
+        .unwrap();
+    sm.close().unwrap();
+    let main = Table::open(TableOptions::new(&target)).unwrap();
+    assert_eq!(main.row_count(), 144 + 600 * 36);
+    let pointing = Table::open(TableOptions::new(target.join("POINTING"))).unwrap();
+    assert_eq!(pointing.row_count(), 32 + 600 * 8);
+    for row in [144, main.row_count() - 1] {
+        assert_eq!(
+            main.cell_accessor(row, "SCAN_NUMBER")
+                .unwrap()
+                .scalar()
+                .unwrap(),
+            &ScalarValue::Int32(3)
+        );
+        assert_eq!(
+            main.cell_accessor(row, "DATA_DESC_ID")
+                .unwrap()
+                .scalar()
+                .unwrap(),
+            &ScalarValue::Int32(0)
+        );
+    }
+}
+
+#[test]
+fn append_waits_for_a_coherent_feed_descriptor() {
+    use casa_core::Value as TableValue;
+    use casa_tables::TableWriteLock;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "CASA_RS_SIM_APPEND_FEED_TEST";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let path = Path::new(&path);
+        let mut lock = TableWriteLock::acquire_to_reread(path, 1).unwrap();
+        let table = Table::open(TableOptions::new(path)).unwrap();
+        let mut rows = table.rows().unwrap().to_vec();
+        for row in &mut rows {
+            row.upsert("FEED_ID", TableValue::Scalar(ScalarValue::Int32(1)));
+        }
+        let mut edit = table.prepare_record_append(&rows, &mut lock).unwrap();
+        println!("feed write ready");
+        std::io::stdout().flush().unwrap();
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "publish");
+        edit.publish().unwrap();
+        edit.synchronize().unwrap();
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("feed.ms");
+    copy(&casa_append_fixture(), &target);
+    let mut sm = ordinary_append(&target, 512 << 20);
+    let feed = target.join("FEED");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "existing_append::append_waits_for_a_coherent_feed_descriptor",
+            "--nocapture",
+        ])
+        .env(CHILD, &feed)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let ready = std::io::Read::by_ref(&mut output)
+        .lines()
+        .any(|line| line.unwrap().contains("feed write ready"));
+    assert!(ready, "FEED writer did not acquire its lock");
+    let spec = predict_support::scan("target", 40., 60.);
+    let held = sm.observe(&spec);
+    child.stdin.take().unwrap().write_all(b"publish\n").unwrap();
+    std::io::copy(&mut output, &mut std::io::sink()).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(
+        held.expect_err("observe opened a FEED descriptor while a writer held it")
+            .message()
+            .contains("FEED")
+    );
+    sm.observe(&spec).unwrap();
+    sm.close().unwrap();
+    let table = Table::open(TableOptions::new(&target)).unwrap();
+    let ids = table
+        .column_accessor("FEED1")
+        .unwrap()
+        .scalar_cells_owned()
+        .unwrap();
+    assert!(ids[144..].contains(&Some(ScalarValue::Int32(1))));
 }
