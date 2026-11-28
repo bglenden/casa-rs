@@ -90,8 +90,10 @@ sm.close()
 
 `openfromms` detects the store's format. Select field and spectral window
 indices in that store. For MSv4, component-list prediction supports fixed
-J2000 fields, J2000 UVW, UTC times and a shared geometry for every existing
-scratch group. Prediction updates the selected acquisitions, including
+J2000 fields, J2000 UVW, UTC times, and matching geometry and declared Jy
+units for every group it updates. Earlier stores with the `unkown` units
+attribute still open. Component writes refuse an unsupported unit before
+changing any group. Prediction updates the selected acquisitions, including
 flagged samples, and keeps any existing corrected and model groups in step
 with the base group. Use MSv2 for TaQL, image or beam prediction, single-dish
 sampling, corruption or appending with `observe` and `observemany`.

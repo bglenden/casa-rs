@@ -11,11 +11,38 @@ use crate::MeasurementSet;
 pub const INTEGRATION_SCAN_BYTES: usize = 256 << 10;
 const ROWS_PER_BLOCK: usize = 1024;
 
+/// Contiguous acquisitions in one held MSv2 generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Msv2Acquisitions(pub(super) Range<usize>);
+
+impl Msv2Acquisitions {
+    /// Number of acquisitions in this span.
+    #[must_use]
+    pub fn row_count(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Join the immediately following span without filling a gap.
+    pub fn join(&mut self, next: &Self) -> bool {
+        if self.0.end != next.0.start {
+            return false;
+        }
+        self.0.end = next.0.end;
+        true
+    }
+
+    /// Native ordinals for the remaining legacy query and append APIs.
+    #[doc(hidden)]
+    pub fn legacy_rows(&self) -> Range<usize> {
+        self.0.clone()
+    }
+}
+
 /// An integration in native acquisition order, with all its rows contiguous.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Msv2Integration {
-    /// Archive acquisition ordinals, local to this MAIN generation.
-    pub acquisitions: Range<usize>,
+    /// Acquisitions in this integration.
+    pub acquisitions: Msv2Acquisitions,
     /// The array setup used in the integration.
     pub array: i32,
     /// The observation that contains the integration.
@@ -54,7 +81,7 @@ impl Msv2Integration {
             .ok_or_else(|| {
                 format!(
                     "MAIN row {} has {column} {value}, which does not exist",
-                    self.acquisitions.start
+                    self.acquisitions.0.start
                 )
             })
     }
@@ -80,7 +107,7 @@ pub fn visit_msv2_integrations(
     let mut emit = |(identity, time_s, acquisitions): ([i32; 5], _, _)| {
         let [array, observation, scan, field, description] = identity;
         visit(Msv2Integration {
-            acquisitions,
+            acquisitions: Msv2Acquisitions(acquisitions),
             array,
             observation,
             scan,

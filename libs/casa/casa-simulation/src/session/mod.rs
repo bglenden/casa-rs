@@ -772,7 +772,7 @@ impl Simulator {
         Arc::clone(&self.data_descriptions)
     }
     pub(crate) fn correlations_for_scan(&self, scan: &Scan) -> &[i32] {
-        &self.polarizations[self.data_descriptions[scan.data_description_id].polarization]
+        &self.polarizations[scan.polarization_id]
     }
 
     pub(crate) fn fields(&self) -> &[Field] {

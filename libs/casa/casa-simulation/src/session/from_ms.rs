@@ -37,7 +37,8 @@ use casa_core::ArrayValue;
 use casa_ms::MeasurementSet;
 use casa_ms::derived::engine::raw_field_phase_direction;
 use casa_ms::observation_io::{
-    INTEGRATION_SCAN_BYTES, Msv2Integration, Msv2PackedGeneration, visit_msv2_integrations,
+    INTEGRATION_SCAN_BYTES, Msv2Acquisitions, Msv2Integration, Msv2PackedGeneration,
+    visit_msv2_integrations,
 };
 use casa_tables::{
     RequiredScalarColumnDestination, RequiredScalarColumnValuesMut, Table, TableOptions,
@@ -68,6 +69,7 @@ const SAME_DIRECTION_RAD: f64 = 1e-9;
 /// The MeasurementSet a session opened with `openfromms`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct OpenedMs {
+    pub(crate) acquisitions: std::sync::Arc<Vec<Msv2Acquisitions>>,
     /// Whether MAIN has MODEL_DATA, which CASA's `predict` sets to 1.
     pub(crate) model_data: bool,
     /// Whether MAIN has CORRECTED_DATA, which CASA's `predict` and
@@ -118,7 +120,8 @@ impl Simulator {
         let generation = Msv2PackedGeneration::capture(&path);
         let ms = MeasurementSet::open(&path).map_err(|error| raised(&error))?;
         let mut session = Self::open(&path, options);
-        session.packed_generation = Some(generation);
+        session.packed_generation =
+            Some(generation.and_then(|snapshot| snapshot.with_prediction_geometry(&ms)));
         session.antennas = read_antennas(&ms)?;
         session.observations = read_observations(&ms)?;
         let mappings = descriptions::read(&ms, &session.options.resources)?;
@@ -139,6 +142,7 @@ impl Simulator {
             scans,
             times_s: scan_times_s,
             integrations,
+            acquisitions,
             memory,
         } = read_scans(&ms, &session)?;
         session.scans = scans;
@@ -149,6 +153,7 @@ impl Simulator {
                 .is_some_and(|schema| schema.contains_column(column))
         };
         session.opened = Some(OpenedMs {
+            acquisitions: std::sync::Arc::new(acquisitions),
             model_data: has("MODEL_DATA"),
             corrected_data: has("CORRECTED_DATA"),
             scan_times_s,
@@ -367,7 +372,11 @@ fn read_scans(ms: &MeasurementSet, session: &Simulator) -> SimulatorResult<ReadS
             phase: "reading stored simulation integrations",
             memory: (count as u64)
                 .saturating_mul(
-                    (size_of::<Scan>() + size_of::<[f64; 2]>() + size_of::<Vec<f64>>() + 8) as u64,
+                    (size_of::<Scan>()
+                        + size_of::<[f64; 2]>()
+                        + size_of::<Vec<f64>>()
+                        + size_of::<Msv2Acquisitions>()
+                        + 8) as u64,
                 )
                 .saturating_add(INTEGRATION_SCAN_BYTES as u64 + (256 << 10)),
         },
@@ -376,6 +385,7 @@ fn read_scans(ms: &MeasurementSet, session: &Simulator) -> SimulatorResult<ReadS
     let mut scans: Vec<Scan> = Vec::with_capacity(count);
     let mut times_s: Vec<[f64; 2]> = Vec::with_capacity(count);
     let mut integrations: Vec<Vec<f64>> = Vec::with_capacity(count);
+    let mut acquisitions = Vec::with_capacity(count);
     let mut failure = None;
     visit_msv2_integrations(ms, |integration| {
         if failure.is_some() {
@@ -387,8 +397,9 @@ fn read_scans(ms: &MeasurementSet, session: &Simulator) -> SimulatorResult<ReadS
             ));
             return;
         }
-        match scan_of(integration, fields, mappings) {
+        match scan_of(&integration, fields, mappings) {
             Ok((scan, time_s)) => {
+                acquisitions.push(integration.acquisitions.clone());
                 scans.push(scan);
                 times_s.push([time_s, time_s]);
                 integrations.push(vec![time_s]);
@@ -405,6 +416,7 @@ fn read_scans(ms: &MeasurementSet, session: &Simulator) -> SimulatorResult<ReadS
         (scans.capacity() * size_of::<Scan>()
             + times_s.capacity() * size_of::<[f64; 2]>()
             + integrations.capacity() * size_of::<Vec<f64>>()
+            + acquisitions.capacity() * size_of::<Msv2Acquisitions>()
             + integrations
                 .iter()
                 .map(|times| times.capacity() * 8)
@@ -414,6 +426,7 @@ fn read_scans(ms: &MeasurementSet, session: &Simulator) -> SimulatorResult<ReadS
         scans,
         times_s,
         integrations,
+        acquisitions,
         memory,
     })
 }
@@ -425,11 +438,12 @@ struct ReadScans {
     times_s: Vec<[f64; 2]>,
     /// Each scan's distinct TIMEs in order.
     integrations: Vec<Vec<f64>>,
+    acquisitions: Vec<Msv2Acquisitions>,
     memory: casa_imaging_runtime::Reservation,
 }
 
 fn scan_of(
-    integration: Msv2Integration,
+    integration: &Msv2Integration,
     fields: &[Field],
     mappings: &[DataDescription],
 ) -> SimulatorResult<(Scan, f64)> {
@@ -445,11 +459,12 @@ fn scan_of(
             observation_id: integration.observation,
             field_id,
             spectral_window_id: mappings[data_description_id].window,
+            polarization_id: mappings[data_description_id].polarization,
             data_description_id,
             phase_center_rad: fields[field_id].direction_rad,
             // A beam or total-power step reads stored POINTING lazily.
             pointing_rad: fields[field_id].direction_rad,
-            rows: ScanRows::OnDisk(integration.acquisitions),
+            rows: ScanRows::OnDisk(integration.acquisitions.legacy_rows()),
         },
         integration.time_s,
     ))

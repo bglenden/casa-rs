@@ -7,9 +7,9 @@ use casa_imaging_runtime::{Demand, Reservation, admit, free_memory};
 use casa_ms::TARGET_BATCH_BYTES;
 use casa_ms::observation_io::UpdateSession;
 use casa_observation::{
-    AccessRequest, BatchBuffers, CorrelationRequest, FieldSelection, Grouping, PartitionId,
-    PatchValues, ReadEvent, Roles, TimeRange, TimeSelection, UpdateTarget, WeightRequest,
-    WritableRole,
+    AccessRequest, BatchBuffers, CorrelationRequest, FieldSelection, Grouping, PartitionEntry,
+    PartitionId, PatchValues, ReadEvent, Roles, TimeRange, TimeSelection, UpdateTarget,
+    VisibilityUnits, WeightRequest, WritableRole,
 };
 use ndarray::{ArrayView3, Axis};
 
@@ -17,7 +17,7 @@ use super::data::{DataBatch, DataStage};
 use super::{RowGeometry, resources::NoiseScales};
 use crate::Simulator;
 use crate::session::error::{SimulatorError, SimulatorResult};
-use crate::session::from_observation::OpenedObservation;
+use crate::session::from_observation::{OpenedObservation, verify_directory};
 
 pub(crate) fn patch_observation(
     session: &Simulator,
@@ -55,21 +55,25 @@ pub(crate) fn patch_observation(
     let mut decode = 0;
     for (index, &(partition, times)) in opened.stored_scans.iter().enumerate() {
         if active(index) {
-            let channels = opened
-                .source
-                .catalogue()
-                .partition(partition)
-                .frequencies_hz
-                .len();
+            let entry = opened.source.catalogue().partition(partition);
+            for target in &targets {
+                let (_, group) = entry.data_group(&target.data_group).expect("opened group");
+                if group.units != VisibilityUnits::Jansky {
+                    return Err(SimulatorError::not_yet_implemented(format!(
+                        "MSv4 simulator component prediction requires Jy in data group {} of partition {:?}; the stored unit is {:?} (#1055)",
+                        group.name, partition, group.units
+                    )));
+                }
+            }
             decode = decode.max(
                 opened
                     .source
-                    .payload_decode_bytes(&request(partition, times, channels, batch_budget))
+                    .payload_decode_bytes(&request(partition, times, entry, batch_budget))
                     .map_err(storage)?,
             );
         }
     }
-    opened.verify_directory()?;
+    verify_directory(session.path(), &opened.directory)?;
     let update = UpdateSession::over_msv4(opened.source, &targets).map_err(storage)?;
     for index in 0..opened.stored_scans.len() {
         if active(index) {
@@ -96,7 +100,7 @@ pub(crate) fn patch_observation(
                 &indices,
                 decode,
             )?
-            .write(session, &update, &indices, &team)?;
+            .write(session, &update, &indices, &team, &opened.directory)?;
         }
     }
     Ok(())
@@ -126,7 +130,7 @@ impl<'a> ScanPatch<'a> {
         let entry = update.observation().catalogue().partition(partition);
         let channels = entry.frequencies_hz.len();
         let correlations = entry.correlations.len();
-        let request = request(partition, times, channels, batch_budget);
+        let request = request(partition, times, entry, batch_budget);
         let estimate = update.observation().estimate(&request).map_err(storage)?;
         let buffer_bytes = estimate.peak_buffer_bytes();
         let rows = estimate.partitions[0].samples_per_batch();
@@ -172,6 +176,7 @@ impl<'a> ScanPatch<'a> {
         update: &UpdateSession,
         targets: &[usize],
         team: &WorkerTeam,
+        directory: &std::fs::File,
     ) -> SimulatorResult<()> {
         let workers = session
             .options()
@@ -184,6 +189,7 @@ impl<'a> ScanPatch<'a> {
             self.stage.minimum_grid_bytes(),
             self.rows,
         );
+        verify_directory(session.path(), directory)?;
         let mut traversal = update
             .observation()
             .bind_read(&self.request)
@@ -192,14 +198,11 @@ impl<'a> ScanPatch<'a> {
         let mut buffers = BatchBuffers::with_envelope(self.buffer_bytes);
         let mut work = Samples::default();
         let scales = NoiseScales::of(session.data_plan(), self.request.channels.len(), None);
-        let mut row = session.scans()[self.index]
-            .on_disk()
-            .expect("stored scan")
-            .start;
         while let Some(event) = traversal.next(&mut buffers).map_err(storage)? {
             let ReadEvent::Batch(batch) = event else {
                 continue;
             };
+            verify_directory(session.path(), directory)?;
             work.prepare(&batch);
             let [rows, channels, correlations] = batch.shape();
             let runs = [(self.index, 0, rows)];
@@ -208,7 +211,7 @@ impl<'a> ScanPatch<'a> {
                 DataBatch {
                     rows: &work.geometry,
                     runs: &runs,
-                    first_row: row as u64,
+                    first_row: 0,
                     flags: None,
                     stored: batch
                         .group
@@ -220,7 +223,6 @@ impl<'a> ScanPatch<'a> {
                 &scales,
                 false,
             )?;
-            row += rows;
             let shape = (rows, channels, correlations);
             let mask = ArrayView3::from_shape(shape, &work.mask).expect("the batch's mask");
             let data = ArrayView3::from_shape(shape, &work.values).expect("the batch's values");
@@ -242,6 +244,7 @@ impl<'a> ScanPatch<'a> {
             }
             updater.write(&batch, &values).map_err(storage)?;
         }
+        verify_directory(session.path(), directory)?;
         updater.finish().map_err(storage)?;
         Ok(())
     }
@@ -294,29 +297,39 @@ impl Samples {
 fn request(
     partition: PartitionId,
     time: TimeRange,
-    channels: usize,
-    batch_bytes: usize,
+    entry: &PartitionEntry,
+    batch_target: usize,
 ) -> AccessRequest {
+    let roles = Roles {
+        values: true,
+        flags: false,
+        weights: true,
+        uvw: true,
+        time_centroid: false,
+        interval: false,
+        exposure: false,
+        scan: false,
+    };
+    let channels = entry.frequencies_hz.len();
+    // This request takes all products and has no gather scratch. Its store
+    // must be able to deliver one whole integration before admission can
+    // charge that integration, its decode, prediction, and write buffers.
+    let one_time = entry
+        .baselines
+        .len()
+        .saturating_mul(roles.sample_bytes(channels, entry.correlations.len(), true, 0))
+        .saturating_add(roles.time_bytes(0));
     AccessRequest {
         partitions: vec![partition],
         data_group: "base".into(),
-        roles: Roles {
-            values: true,
-            flags: false,
-            weights: true,
-            uvw: true,
-            time_centroid: false,
-            interval: false,
-            exposure: false,
-            scan: false,
-        },
+        roles,
         weights: WeightRequest::Stored,
         channels: 0..channels,
         times: TimeSelection::Within(time),
         fields: FieldSelection::All,
         correlations: CorrelationRequest::ALL,
         grouping: Grouping::None,
-        batch_bytes,
+        batch_bytes: batch_target.max(one_time),
     }
 }
 

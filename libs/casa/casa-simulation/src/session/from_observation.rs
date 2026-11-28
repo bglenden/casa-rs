@@ -26,21 +26,19 @@ use super::{Simulator, SimulatorFormat, SimulatorOptions, array::Antenna};
 pub(crate) struct OpenedObservation {
     pub(crate) source: Msv4Observation,
     pub(crate) stored_scans: Vec<(PartitionId, TimeRange)>,
-    directory: std::fs::File,
+    pub(crate) directory: std::fs::File,
     _opening: Reservation,
 }
 
-impl OpenedObservation {
-    pub(crate) fn verify_directory(&self) -> SimulatorResult<()> {
-        let captured = self.directory.metadata().map_err(storage)?;
-        let current = std::fs::metadata(self.source.path()).map_err(storage)?;
-        if (captured.dev(), captured.ino()) != (current.dev(), current.ino()) {
-            return Err(SimulatorError::raised(
-                "MSv4 changed since the stored scans were read",
-            ));
-        }
-        Ok(())
+pub(crate) fn verify_directory(path: &Path, directory: &std::fs::File) -> SimulatorResult<()> {
+    let captured = directory.metadata().map_err(storage)?;
+    let current = std::fs::metadata(path).map_err(storage)?;
+    if (captured.dev(), captured.ino()) != (current.dev(), current.ino()) {
+        return Err(SimulatorError::raised(
+            "MSv4 changed since the stored scans were read",
+        ));
     }
+    Ok(())
 }
 
 pub(super) fn open(path: &Path, options: SimulatorOptions) -> SimulatorResult<Simulator> {
@@ -94,6 +92,7 @@ pub(super) fn open(path: &Path, options: SimulatorOptions) -> SimulatorResult<Si
     opening.retain(retained);
     let mut session = Simulator::open_with_format(path, options, SimulatorFormat::Msv4);
     let stored_scans = restore(&mut session, &source)?;
+    verify_directory(path, &directory)?;
     session.opened_observation = Some(OpenedObservation {
         source,
         stored_scans,
@@ -156,6 +155,7 @@ fn restore(
             .all(|p| p.data_group(name).is_some())
     };
     let mut opened = OpenedMs {
+        acquisitions: Default::default(),
         model_data: scratch("model"),
         corrected_data: scratch("corrected"),
         scan_times_s: Vec::with_capacity(integrations),
@@ -225,6 +225,7 @@ fn restore(
                 observation_id: entry.observation.0 as i32,
                 field_id: field,
                 spectral_window_id: entry.window.0 as usize,
+                polarization_id: entry.window.0 as usize,
                 data_description_id: entry.window.0 as usize,
                 phase_center_rad: phase,
                 pointing_rad: phase,

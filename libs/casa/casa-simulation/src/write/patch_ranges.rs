@@ -6,7 +6,7 @@ use std::ops::Range;
 pub(super) type Run = (Range<usize>, (usize, usize));
 
 pub(super) fn plan(
-    rows: impl ExactSizeIterator<Item = impl Into<Option<Run>>>,
+    rows: impl ExactSizeIterator<Item = Run>,
     host: &HostResources,
     policy: &ResourcePolicy,
 ) -> Result<Admitted<Vec<Run>>, Admission> {
@@ -19,7 +19,7 @@ pub(super) fn plan(
         },
     )?;
     let mut value = Vec::<Run>::with_capacity(rows.len());
-    for (range, cell) in rows.filter_map(Into::into) {
+    for (range, cell) in rows {
         if let Some((last, shape)) = value.last_mut()
             && *shape == cell
             && last.end == range.start

@@ -260,6 +260,7 @@ impl Simulator {
             first += count;
         }
         segment.opened = Some(OpenedMs {
+            acquisitions: Default::default(),
             model_data: self.opened.as_ref().expect("opened").model_data,
             corrected_data: self.opened.as_ref().expect("opened").corrected_data,
             scan_times_s: times

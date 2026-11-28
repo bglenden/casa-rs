@@ -38,6 +38,7 @@
 //! sessions' steps, bit for bit; an incremental `predict` adds to the DATA
 //! on disk rather than within the predictor, which rounds apart.
 
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use casa_core::measures::MPosition;
@@ -47,7 +48,9 @@ use casa_imaging_runtime::{
     CoreAllocation, Demand, Reservation, ReservationWindow, admit, charge_process_caches,
     free_memory,
 };
-use casa_ms::observation_io::{Msv2PackedPatch, Msv2PackedRows};
+use casa_ms::observation_io::{
+    Msv2Acquisitions, Msv2ComponentBatch, Msv2ComponentLayout, Msv2PackedPatch, Msv2PackedRows,
+};
 use casa_ms::{
     MeasurementSetColumnStorage, MeasurementSetColumnWriteMode, MeasurementSetMutationColumnBatch,
     MeasurementSetMutationColumnValues, MeasurementSetWriteColumnPlan, MeasurementSetWritePlan,
@@ -136,7 +139,7 @@ fn lock_error(error: impl std::fmt::Display) -> SimulatorError {
 /// Patch the session's opened MeasurementSet with its DATA steps.
 pub(crate) fn patch_measurement_set(session: &Simulator) -> SimulatorResult<()> {
     let plan = session.data_plan();
-    let Some(_) = session.opened() else {
+    let Some(opened) = session.opened() else {
         return Err(SimulatorError::raised(
             "only a MeasurementSet openfromms opened is patched",
         ));
@@ -145,7 +148,7 @@ pub(crate) fn patch_measurement_set(session: &Simulator) -> SimulatorResult<()> 
         tracing::info!("No DATA step after openfromms: the MeasurementSet is unchanged");
         return Ok(());
     }
-    if session.scans().iter().any(|scan| scan.on_disk().is_none()) {
+    if session.scans().iter().any(|scan| scan.planned().is_some()) {
         return Err(SimulatorError::raised(
             "a scan observed after openfromms cannot be patched",
         ));
@@ -154,9 +157,9 @@ pub(crate) fn patch_measurement_set(session: &Simulator) -> SimulatorResult<()> 
     if rows == 0 {
         return Ok(());
     }
-    let selected_components = plan.components_only() && !plan.has_query();
-    let active = |index| plan.predicts_acquisition(index, &session.scans()[index]);
-    let all_rows = !selected_components || (0..session.scans().len()).all(active);
+    let selected_components = plan.components_only()
+        && !plan.has_query()
+        && opened.acquisitions.len() == session.scans().len();
     let resources = &session.options().resources;
     let reservation = admit(
         resources.host(),
@@ -183,14 +186,13 @@ pub(crate) fn patch_measurement_set(session: &Simulator) -> SimulatorResult<()> 
         partial_rows: !selected_components && plan.has_partial_rows(session.scans()),
         _opening: reservation,
     };
-    let uniform = cell_shape(session).ok().flatten();
-    if let (true, Some(cell)) = (all_rows, uniform) {
-        patch_range(&mut context, 0..rows, cell, false)?;
-        return context.packed.finish().map_err(lock_error);
-    }
-    let ranges = super::patch_ranges::plan(
-        session.scans().iter().enumerate().map(|(index, scan)| {
-            (all_rows || active(index)).then(|| {
+    if selected_components {
+        patch_components(&mut context, &opened.acquisitions)?;
+    } else if let Ok(Some(cell)) = cell_shape(session) {
+        patch_range(&mut context, &PatchRows::Legacy(0..rows), cell, false)?;
+    } else {
+        let ranges = super::patch_ranges::plan(
+            session.scans().iter().map(|scan| {
                 (
                     scan.on_disk().expect("checked stored rows"),
                     (
@@ -198,37 +200,123 @@ pub(crate) fn patch_measurement_set(session: &Simulator) -> SimulatorResult<()> 
                         session.spectral_windows()[scan.spectral_window_id].channel_count,
                     ),
                 )
-            })
-        }),
-        resources.host(),
-        resources.policy(),
-    )
-    .map_err(SimulatorError::admission)?;
-    // Establish every run's admission before changing any original cells.
-    // Each run uses the same bounded patcher and MAIN lock.
-    if ranges.value.len() > 1 {
+            }),
+            resources.host(),
+            resources.policy(),
+        )
+        .map_err(SimulatorError::admission)?;
         for (range, cell) in &ranges.value {
-            patch_range(&mut context, range.clone(), *cell, true)?;
+            patch_range(&mut context, &PatchRows::Legacy(range.clone()), *cell, true)?;
         }
-    }
-    for (range, cell) in &ranges.value {
-        patch_range(&mut context, range.clone(), *cell, false)?;
+        for (range, cell) in &ranges.value {
+            patch_range(
+                &mut context,
+                &PatchRows::Legacy(range.clone()),
+                *cell,
+                false,
+            )?;
+        }
     }
     context.packed.finish().map_err(lock_error)
 }
 
+enum PatchRows {
+    Legacy(Range<usize>),
+    Components {
+        acquisitions: Msv2Acquisitions,
+        scans: Range<usize>,
+    },
+}
+
+impl PatchRows {
+    fn len(&self) -> usize {
+        match self {
+            Self::Legacy(rows) => rows.len(),
+            Self::Components { acquisitions, .. } => acquisitions.row_count(),
+        }
+    }
+
+    fn scans(&self, scans: &[Scan]) -> Range<usize> {
+        match self {
+            Self::Legacy(rows) => {
+                scans.partition_point(|scan| scan.on_disk().expect("stored rows").end <= rows.start)
+                    ..scans.partition_point(|scan| {
+                        scan.on_disk().expect("stored rows").start < rows.end
+                    })
+            }
+            Self::Components { scans, .. } => scans.clone(),
+        }
+    }
+}
+
+fn patch_components(
+    context: &mut PatchContext<'_>,
+    spans: &[Msv2Acquisitions],
+) -> SimulatorResult<()> {
+    let session = context.session;
+    let resources = &session.options().resources;
+    let _memory = admit(
+        resources.host(),
+        resources.policy(),
+        &Demand {
+            phase: "selecting stored simulation acquisitions",
+            memory: (spans.len() as u64)
+                .saturating_mul(size_of::<(PatchRows, (usize, usize))>() as u64),
+        },
+    )
+    .map_err(SimulatorError::admission)?;
+    let mut selected = Vec::<(PatchRows, (usize, usize))>::with_capacity(spans.len());
+    for (index, (scan, span)) in session.scans().iter().zip(spans).enumerate() {
+        if !session.data_plan().predicts_acquisition(index, scan) {
+            continue;
+        }
+        let cell = (
+            session.correlations_for_scan(scan).len(),
+            session.spectral_windows()[scan.spectral_window_id].channel_count,
+        );
+        if let Some((
+            PatchRows::Components {
+                acquisitions,
+                scans,
+            },
+            previous,
+        )) = selected.last_mut()
+            && *previous == cell
+            && scans.end == index
+            && acquisitions.join(span)
+        {
+            scans.end += 1;
+        } else {
+            selected.push((
+                PatchRows::Components {
+                    acquisitions: span.clone(),
+                    scans: index..index + 1,
+                },
+                cell,
+            ));
+        }
+    }
+    if selected.len() > 1 {
+        for (rows, cell) in &selected {
+            patch_range(context, rows, *cell, true)?;
+        }
+    }
+    for (rows, cell) in &selected {
+        patch_range(context, rows, *cell, false)?;
+    }
+    Ok(())
+}
+
 fn patch_range(
     context: &mut PatchContext<'_>,
-    rows: std::ops::Range<usize>,
+    rows: &PatchRows,
     (correlations, channels): (usize, usize),
     preflight: bool,
 ) -> SimulatorResult<()> {
     let session = context.session;
     let plan = session.data_plan();
     let scans = session.scans();
-    let scan_scope = scans
-        .partition_point(|scan| scan.on_disk().expect("stored rows").end <= rows.start)
-        ..scans.partition_point(|scan| scan.on_disk().expect("stored rows").start < rows.end);
+    let scan_scope = rows.scans(scans);
     let opened = session.opened().expect("checked stored MS");
     let window = ReservationWindow::open();
     let started = Instant::now();
@@ -240,12 +328,16 @@ fn patch_range(
         scan_scope.clone(),
         context.partial_rows,
     )?;
-    let mut columns = vec!["DATA"];
-    if opened.corrected_data {
-        columns.push("CORRECTED_DATA");
-    }
-    if opened.model_data && plan.predicts() {
-        columns.push("MODEL_DATA");
+    let writes_model = opened.model_data && plan.predicts();
+    let mut columns = Vec::new();
+    if matches!(rows, PatchRows::Legacy(_)) {
+        columns.push("DATA");
+        if opened.corrected_data {
+            columns.push("CORRECTED_DATA");
+        }
+        if writes_model {
+            columns.push("MODEL_DATA");
+        }
     }
     let shape = PatchShape {
         scans: session.scans().len(),
@@ -257,7 +349,7 @@ fn patch_range(
             context.partial_rows && opened.model_data && plan.predicts(),
             context.partial_rows && opened.corrected_data,
         ],
-        columns: columns.len(),
+        columns: 1 + usize::from(opened.corrected_data) + usize::from(writes_model),
         antennas: session.antennas().len(),
         airmass: noise_varies_by_row(plan),
         times: plan
@@ -288,7 +380,25 @@ fn patch_range(
                 .any(crate::predict::ComponentPrediction::needs_epoch),
         noise_scales: NoiseScales::of(plan, channels, None),
     };
-    let admission = admit_patch(resources, &shape, &columns, prediction.as_ref(), &rows)?;
+    let layout = Msv2ComponentLayout {
+        cell: (correlations, channels),
+        incremental: shape.reads_data,
+        timed: shape.times,
+        corrected: opened.corrected_data,
+        model: writes_model,
+    };
+    let admission = admit_patch(
+        resources,
+        &shape,
+        prediction.as_ref(),
+        rows.len(),
+        |budget| match rows {
+            PatchRows::Legacy(rows) => patch_plan(&shape, &columns, budget, rows),
+            PatchRows::Components { acquisitions, .. } => {
+                Msv2PackedPatch::plan_components(acquisitions, layout, budget)
+            }
+        },
+    )?;
     if preflight {
         return Ok(());
     }
@@ -325,20 +435,32 @@ fn patch_range(
         // As many runs as a batch can have, as admitted.
         runs: Vec::with_capacity(most_runs(shape.scans, batch_rows)),
         cursor: scan_scope.start,
+        component_start: 0,
+        component_end: scan_scope.end,
         batches: 0,
     };
-    let written = context
-        .packed
-        .apply(admission.plan, write_error("the MAIN patch"), |batch| {
-            patch.batch(&batch)
-        })?;
+    let written = match rows {
+        PatchRows::Legacy(_) => {
+            context
+                .packed
+                .apply(admission.plan, write_error("the MAIN patch"), |batch| {
+                    patch.batch(&batch)
+                })?
+        }
+        PatchRows::Components { .. } => context.packed.apply_components(
+            admission.plan,
+            layout,
+            write_error("the component patch"),
+            |batch, values| patch.component_batch(batch, values),
+        )?,
+    };
     let (grid_preparations, grid_prepare) = patch
         .prediction
         .as_ref()
         .map_or((0, Duration::ZERO), DataStage::grid_preparations);
     tracing::info!(
         rows = rows.len(),
-        columns = ?columns,
+        columns = shape.columns,
         reads_data = shape.reads_data,
         batches = patch.batches,
         backend = ?patch.prediction.as_ref().map(DataStage::backend),
@@ -383,6 +505,8 @@ struct Patch<'s> {
     runs: Vec<Run>,
     /// The first scan the next batch can reach.
     cursor: usize,
+    component_start: usize,
+    component_end: usize,
     batches: usize,
 }
 
@@ -432,6 +556,66 @@ impl Patch<'_> {
         }
         self.batches += 1;
         Ok(self.mutation(count))
+    }
+
+    fn component_batch(
+        &mut self,
+        batch: Msv2ComponentBatch<'_>,
+        output: &mut [Complex32],
+    ) -> SimulatorResult<()> {
+        let geometry = &mut self.reader.geometry;
+        geometry.clear();
+        geometry.extend(
+            batch
+                .uvw_m
+                .iter()
+                .enumerate()
+                .map(|(index, &uvw_m)| RowGeometry {
+                    uvw_m,
+                    time_s: batch.time_s.get(index).copied().unwrap_or(0.0),
+                    ..RowGeometry::default()
+                }),
+        );
+        let end = batch.offset + geometry.len();
+        let scans = self.session.scans();
+        self.runs.clear();
+        for (index, scan) in scans
+            .iter()
+            .enumerate()
+            .take(self.component_end)
+            .skip(self.cursor)
+        {
+            let first = self.component_start;
+            let next = first + scan.row_count();
+            let from = first.max(batch.offset);
+            let to = next.min(end);
+            if from < to {
+                self.runs.push((index, from - batch.offset, to - from));
+            }
+            if next > end {
+                break;
+            }
+            self.cursor = index + 1;
+            self.component_start = next;
+        }
+        self.prediction
+            .as_mut()
+            .expect("component prediction")
+            .apply(
+                self.team,
+                DataBatch {
+                    rows: geometry,
+                    runs: &self.runs,
+                    first_row: 0,
+                    flags: None,
+                    stored: batch.stored,
+                },
+                output,
+                &self.shape.noise_scales,
+                false,
+            )?;
+        self.batches += 1;
+        Ok(())
     }
 
     /// The batch's runs of one scan from MAIN row `first`, `count` rows,
@@ -716,9 +900,9 @@ impl BatchReader {
 fn admit_patch(
     resources: &SessionResources,
     shape: &PatchShape,
-    columns: &[&str],
     prediction: Option<&DataStage<'_>>,
-    rows: &std::ops::Range<usize>,
+    rows: usize,
+    plan: impl Fn(usize) -> Result<MeasurementSetWritePlan, casa_ms::MeasurementSetWriteError>,
 ) -> SimulatorResult<PatchAdmission> {
     let (host, policy) = (resources.host(), resources.policy());
     // The patch reads the MeasurementSet through the process's table cache.
@@ -727,7 +911,7 @@ fn admit_patch(
     // The plan holds the selected rows, and copies them once to check them.
     // Its batches aim at casa-ms's batch size, whatever the budget allows,
     // as a new MeasurementSet's tile bands do.
-    let index_bytes = (rows.len() as u64).saturating_mul(2 * size_of::<usize>() as u64);
+    let index_bytes = (rows as u64).saturating_mul(2 * size_of::<usize>() as u64);
     let index_memory = admit(
         host,
         policy,
@@ -741,7 +925,7 @@ fn admit_patch(
         .unwrap_or(usize::MAX)
         .min(TARGET_BATCH_BYTES);
     loop {
-        let plan = patch_plan(shape, columns, writer_bytes, rows).map_err(|_| {
+        let plan = plan(writer_bytes).map_err(|_| {
             SimulatorError::admission(casa_imaging_runtime::Admission {
                 phase: WRITER_PHASE,
                 required: index_bytes
@@ -763,7 +947,7 @@ fn admit_patch(
         let free = free_memory(host, policy);
         let batch_rows = plan.batch_rows().max(1);
         let demand = |cores: CoreAllocation, block_rows: usize| {
-            pipeline_bytes(shape, columns.len(), batch_rows)
+            pipeline_bytes(shape, shape.columns, batch_rows)
                 + shape
                     .noise_scales
                     .bytes(batch_rows, cores.streaming_workers)
@@ -986,7 +1170,10 @@ mod tests {
             noise_scales: NoiseScales::of(&DataPlan::default(), 1, None),
         };
         LARGEST.with(|seen| seen.set(0));
-        let error = admit_patch(&resources, &shape, &["DATA"], None, &rows).unwrap_err();
+        let error = admit_patch(&resources, &shape, None, rows.len(), |budget| {
+            patch_plan(&shape, &["DATA"], budget, &rows)
+        })
+        .unwrap_err();
         let largest = LARGEST.with(Cell::get);
         eprintln!("largest allocation {largest} B, residual cap {budget} B");
         let refused = error.admission_refused().expect("typed refusal");

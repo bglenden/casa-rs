@@ -808,14 +808,25 @@ mod tests {
         };
         std::fs::rename(&path, &relocated).unwrap();
         std::fs::rename(&replacement, &path).unwrap();
-        let result = updater
-            .write(&batch, &[doubled(&batch).view()])
-            .and_then(|()| updater.finish());
-        assert_eq!(
-            contents(&path),
-            before,
-            "replacement store changed after a bound update: {result:?}"
+        let patched = batch.shape().iter().product::<usize>();
+        updater.write(&batch, &[doubled(&batch).view()]).unwrap();
+        updater
+            .finish()
+            .expect("the captured store stays addressable");
+        assert!(
+            contents(&path) == before,
+            "the replacement store must stay unchanged"
         );
+        let (values, flags) = contents(&relocated);
+        assert_eq!(flags, before.1);
+        for (index, (&actual, &original)) in values.iter().zip(&before.0).enumerate() {
+            let expected = if index < patched {
+                original * 2.0
+            } else {
+                original
+            };
+            assert_eq!(actual, expected, "element {index} of the captured store");
+        }
     }
 
     /// An absent chunk (one equal to the fill value is never stored) is
