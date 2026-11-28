@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use casa_observation::{Catalogue, ObservationError, PartitionId, TimeBaselineGrid};
 use serde_json::json;
 use zarrs::filesystem::FilesystemStore;
+use zarrs::group::Group;
+use zarrs::metadata::GroupMetadata;
 
 use super::{Msv4StorageOptions, Msv4Writer, create_group, request_error};
 use crate::observation_io::msv4::metadata::{WindowMetadata, storage};
@@ -149,6 +151,77 @@ impl Msv4ProcessingSetWriter {
             grid,
             options,
         )
+    }
+
+    /// Bound the metadata workspace for inheriting a stored observing session
+    /// in two private, staged datasets.
+    ///
+    /// # Errors
+    /// Either dataset's Zarr v3 group metadata cannot be inspected.
+    pub fn session_metadata_bytes(
+        processing_set: &Path,
+        source: &Path,
+        continuation: &Path,
+    ) -> Result<usize, ObservationError> {
+        [processing_set, source, continuation].into_iter().try_fold(
+            64_usize << 10,
+            |total, dataset| {
+                let bytes = std::fs::metadata(dataset.join("zarr.json"))
+                    .map_err(storage)?
+                    .len();
+                // Both parsed JSON documents and a serialized output can be
+                // live. Compact JSON arrays can hold much more heap than disk.
+                Ok(total.saturating_add(
+                    usize::try_from(bytes)
+                        .unwrap_or(usize::MAX)
+                        .saturating_mul(64),
+                ))
+            },
+        )
+    }
+
+    /// Carry the existing session's exact standard observation and processor
+    /// metadata to a completed continuation dataset in private staging. Its
+    /// creation time, axes, visibility roles and payload still describe the
+    /// new dataset. The caller holds the workspace for both group documents.
+    ///
+    /// # Errors
+    /// Either group cannot be opened or written, or the source has no valid
+    /// observation information to preserve.
+    pub fn inherit_staged_session(
+        processing_set: &Path,
+        source: &Path,
+        continuation: &Path,
+    ) -> Result<(), ObservationError> {
+        let open = |path: &Path| -> Result<Group<FilesystemStore>, ObservationError> {
+            let store = Arc::new(FilesystemStore::new(path).map_err(storage)?);
+            Group::open(store, "/").map_err(storage)
+        };
+        if !matches!(open(processing_set)?.metadata(), GroupMetadata::V3(root)
+            if !root.additional_fields.contains_key("consolidated_metadata"))
+        {
+            return Err(ObservationError::Unsupported {
+                what: "appending to a processing set with consolidated metadata",
+            });
+        }
+        let mut source = open(source)?;
+        let mut continuation = open(continuation)?;
+        let observation = source
+            .attributes_mut()
+            .remove("observation_info")
+            .filter(|info| info.is_object() && info["release_date"].is_string())
+            .ok_or_else(|| {
+                request_error("a continuation needs the stored observation and release date")
+            })?;
+        continuation
+            .attributes_mut()
+            .insert("observation_info".into(), observation);
+        if let Some(processor) = source.attributes_mut().remove("processor_info") {
+            continuation
+                .attributes_mut()
+                .insert("processor_info".into(), processor);
+        }
+        continuation.store_metadata().map_err(storage)
     }
 
     /// Publish the processing set: every declared dataset must be complete

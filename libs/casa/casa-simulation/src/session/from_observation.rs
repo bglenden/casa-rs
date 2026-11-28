@@ -11,14 +11,16 @@ use casa_core::quanta::Unit;
 use casa_imaging_runtime::{Admitted, Demand, Reservation, admit};
 use casa_ms::observation_io::{Msv4Observation, OpenOptions};
 use casa_observation::{
-    AccessRequest, CorrelationRequest, FieldSelection, Grouping, Observation as StoredObservation,
-    ObservationError, PartitionId, Roles, TimeRange, TimeSelection, WeightRequest,
+    AccessRequest, AntennaId, CorrelationRequest, FieldSelection, Grouping,
+    Observation as StoredObservation, ObservationError, PartitionId, Roles, TimeRange,
+    TimeSelection, VisibilityUnits, WeightRequest,
 };
 
 use super::error::{SimulatorError, SimulatorResult};
+use super::feeds::perfect_feeds;
 use super::fields::Field;
 use super::from_ms::OpenedMs;
-use super::observe::{Observation, Scan, ScanRows};
+use super::observe::{Observation, ObserveManySpec, Scan, ScanRows};
 use super::spectral::{DataDescription, SpectralWindow};
 use super::{Simulator, SimulatorFormat, SimulatorOptions, array::Antenna};
 
@@ -110,6 +112,127 @@ pub(super) fn open(path: &Path, options: SimulatorOptions) -> SimulatorResult<Si
         _opening: opening,
     });
     Ok(session)
+}
+
+impl Simulator {
+    /// Restore the perfect feed consumed by the simulation geometry for an
+    /// ordinary append to one existing base-Jy observing session.
+    pub(super) fn prepare_observation_append(
+        &mut self,
+        spec: &ObserveManySpec,
+    ) -> SimulatorResult<()> {
+        let opened = self
+            .opened_observation
+            .as_ref()
+            .expect("held processing set");
+        let catalogue = opened.source.catalogue();
+        if spec.pointings.len() != 1
+            || spec.add_observation
+            || !self.data_plan.is_empty()
+            || self.scans.iter().any(|scan| scan.planned().is_some())
+        {
+            return Err(append_refusal(
+                "one plain scan in the stored observation is supported",
+            ));
+        }
+        if catalogue.observations.len() != 1
+            || catalogue.partitions.iter().any(|part| {
+                part.data_groups.len() != 1
+                    || part
+                        .data_group("base")
+                        .is_none_or(|(_, group)| group.units != VisibilityUnits::Jansky)
+            })
+        {
+            return Err(append_refusal(
+                "the stored observation needs one session and its base Jy group",
+            ));
+        }
+        let state = &spec.state;
+        if !state.sig
+            || state.reference
+            || state.cal != 0.0
+            || state.load != 0.0
+            || state.sub_scan != 0
+        {
+            return Err(append_refusal(
+                "nondefault STATE values cannot be represented",
+            ));
+        }
+        let partition = catalogue
+            .partitions
+            .iter()
+            .find(|part| part.spectral_window == spec.spectral_window)
+            .ok_or_else(|| {
+                SimulatorError::refused(format!(
+                    "Spectral window named {} not yet defined",
+                    spec.spectral_window,
+                ))
+            })?;
+        let mode = match partition
+            .receptors
+            .get(&AntennaId(0))
+            .map(|r| r.types.as_slice())
+        {
+            Some(types) if types == ["X", "Y"] => "perfect X Y",
+            Some(types) if types == ["R", "L"] => "perfect R L",
+            _ => {
+                return Err(append_refusal(
+                    "the window needs a uniform two-receptor feed",
+                ));
+            }
+        };
+        let expected = if mode == "perfect X Y" {
+            ["X", "Y"]
+        } else {
+            ["R", "L"]
+        };
+        if (0..self.antennas.len()).any(|id| {
+            partition
+                .receptors
+                .get(&AntennaId(id as u32))
+                .is_none_or(|r| r.types != expected)
+        }) {
+            return Err(append_refusal(
+                "the window needs a uniform two-receptor feed",
+            ));
+        }
+        self.feeds = perfect_feeds(mode, self.antennas.len());
+        Ok(())
+    }
+
+    pub(super) fn write_observation_append(
+        &self,
+        source: OpenedObservation,
+    ) -> SimulatorResult<Vec<casa_ms::observation_io::creation::Loss>> {
+        if !self.data_plan.is_empty() {
+            return Err(append_refusal(
+                "prediction or corruption combined with append",
+            ));
+        }
+        let resources = self.options.resources;
+        let _metadata = admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: "the MSv4 append's copied simulation metadata",
+                memory: self.copied_metadata_bytes(),
+            },
+        )
+        .map_err(SimulatorError::admission)?;
+        let mut segment = self.append_context(self.path());
+        segment.format = self.format;
+        segment.scans.extend(
+            self.scans
+                .iter()
+                .filter(|scan| scan.planned().is_some())
+                .cloned(),
+        );
+        crate::write::append_processing_set(&segment, &source)
+    }
+}
+
+fn append_refusal(reason: &str) -> SimulatorError {
+    SimulatorError::not_yet_implemented(format!("append to an existing MSv4: {reason} (#1055)"))
 }
 
 fn restore(

@@ -10,10 +10,11 @@ use casa_core::measures::direction::DirectionRef;
 use casa_core::measures::{EpochRef, MjdHighPrec};
 use casa_imaging_runtime::{Demand, Reservation, admit, free_memory};
 use casa_ms::observation_io::creation::{
-    Loss, Msv2CreationPartition, catalogue_for_creation, losses,
+    Loss, Msv2CreationPartition, Msv4Replacement, Stage, catalogue_for_creation, losses,
 };
 use casa_ms::observation_io::{
     Msv4Codec, Msv4ProcessingSetWriter, Msv4StorageOptions, Msv4WriteScratch, Msv4Writer,
+    copy_held_msv4,
 };
 use casa_observation::{
     AntennaId, AntennaPointing, BatchBuffers, BatchHeader, Catalogue, CorrelationAxis, FieldId,
@@ -23,6 +24,7 @@ use casa_observation::{
 
 use super::*;
 use crate::session::SessionResources;
+use crate::session::from_observation::{OpenedObservation, verify_directory};
 
 const UNIX_EPOCH_MJD: f64 = 40_587.0;
 const UNIX_EPOCH_S: f64 = UNIX_EPOCH_MJD * 86_400.0;
@@ -85,6 +87,163 @@ pub(crate) fn write_processing_set(session: &Simulator) -> SimulatorResult<Vec<L
         report.push(Loss::RowFlags);
     }
     Ok(report)
+}
+
+pub(crate) fn append_processing_set(
+    session: &Simulator,
+    source: &OpenedObservation,
+) -> SimulatorResult<Vec<Loss>> {
+    let resources = &session.options().resources;
+    let old = source.source.catalogue();
+    let _catalogue = admit(
+        resources.host(),
+        resources.policy(),
+        &Demand {
+            phase: "the appended MSv4 dataset catalogue",
+            memory: old.held_bytes() as u64,
+        },
+    )
+    .map_err(SimulatorError::admission)?;
+    let _metadata = admit_metadata(session, resources)?;
+    let planned = PlannedScan::of_all(session.scans())
+        .ok_or_else(|| unsupported("append requires one planned scan"))?;
+    let [scan] = planned.as_slice() else {
+        return Err(unsupported("append requires one planned scan"));
+    };
+    let mut plans = dataset_plans(&planned)?;
+    let plan = &mut plans[0];
+    let (catalogue, template) = append_catalogue(old, session, *scan, plan)?;
+    let source_name = (0..old.partitions.len())
+        .map(|id| source.source.dataset_name(PartitionId(id as u32)))
+        .max()
+        .ok_or_else(|| unsupported("append requires a stored base dataset"))?;
+    let name = format!("{source_name}_append");
+    let path = session.path();
+    verify_directory(path, &source.directory)?;
+    let error = msv4_error("publish the appended MSv4 dataset");
+    let replacement = Msv4Replacement::hold(path).map_err(&error)?;
+    let stage = Stage::reserve(path, "simulation-append").map_err(&error)?;
+    let rendered = render_appended_dataset(
+        session,
+        (&planned, *scan),
+        plan,
+        &catalogue,
+        source,
+        stage.path(),
+        (source.source.dataset_name(template), &name),
+    );
+    let flagged = match rendered
+        .and_then(|flagged| verify_directory(path, &source.directory).map(|()| flagged))
+    {
+        Ok(flagged) => flagged,
+        Err(failure) => {
+            stage.remove();
+            return Err(failure);
+        }
+    };
+    if let Some(leftover) = replacement.publish(stage).map_err(error)? {
+        tracing::warn!(path = %leftover.display(), "the replaced processing set could not be removed");
+    }
+    Ok(if flagged {
+        vec![Loss::RowFlags]
+    } else {
+        Vec::new()
+    })
+}
+
+fn append_catalogue(
+    original: &Catalogue,
+    session: &Simulator,
+    scan: PlannedScan<'_>,
+    plan: &mut DatasetPlan,
+) -> SimulatorResult<(Arc<Catalogue>, PartitionId)> {
+    let number = scan.scan.scan_number;
+    if original
+        .scans
+        .iter()
+        .any(|known| known.number.is_some_and(|known| known >= number))
+    {
+        return Err(unsupported(
+            "the append scan number does not follow the stored scans",
+        ));
+    }
+    let index = original
+        .partitions
+        .iter()
+        .position(|entry| entry.window.0 as usize == scan.scan.spectral_window_id)
+        .ok_or_else(|| unsupported("the append window has no stored dataset"))?;
+    let mut partition = original.partitions[index].clone();
+    if partition.observation.0 as i32 != scan.rows.observation_id {
+        return Err(unsupported(
+            "the append must reuse the window's observing session",
+        ));
+    }
+    let mut catalogue = original.clone();
+    let scan_id = ScanId(catalogue.scans.len() as u32);
+    let intents: Vec<_> = state_intents(session, scan).map(str::to_owned).collect();
+    catalogue.scans.push(ScanEntry {
+        name: number.to_string(),
+        number: Some(number),
+        intents: intents.clone(),
+    });
+    plan.grid.scan_per_time.fill(scan_id);
+    partition.scans = vec![scan_id];
+    partition.intents = intents;
+    partition.fields = vec![FieldId(scan.scan.field_id as u32)];
+    partition.baselines.clone_from(&plan.grid.baselines);
+    partition.time_origin = plan.grid.time_origin;
+    partition.time_scale = plan.grid.time_scale;
+    catalogue.partitions = vec![partition];
+    Ok((Arc::new(catalogue), PartitionId(index as u32)))
+}
+
+fn render_appended_dataset<'s>(
+    session: &'s Simulator,
+    scans: (&[PlannedScan<'s>], PlannedScan<'s>),
+    plan: &DatasetPlan,
+    catalogue: &Arc<Catalogue>,
+    source: &OpenedObservation,
+    stage: &std::path::Path,
+    (observed, name): (&str, &str),
+) -> SimulatorResult<bool> {
+    let storage = |e: std::io::Error| SimulatorError::raised(format!("stage the MSv4 append: {e}"));
+    use std::os::unix::fs::PermissionsExt;
+
+    let parent = stage.parent().expect("private stage parent");
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).map_err(storage)?;
+    let donor = tempfile::tempdir_in(parent).map_err(storage)?;
+    let path = donor.path().join("dataset.ps.zarr");
+    let error = msv4_error("stage the appended MSv4 dataset");
+    let set = Msv4ProcessingSetWriter::create(&path).map_err(&error)?;
+    let date = casa_core::quanta::time::utc_now_iso8601();
+    let flagged = write_dataset(
+        session,
+        scans,
+        plan,
+        (&set, catalogue, PartitionId(0)),
+        (name.to_string(), &date),
+    )?;
+    set.finish().map_err(&error)?;
+    copy_held_msv4(&source.directory, stage, true).map_err(&error)?;
+    let inherited = stage.join(observed);
+    let continued = path.join(name);
+    let bytes = Msv4ProcessingSetWriter::session_metadata_bytes(stage, &inherited, &continued)
+        .map_err(&error)?;
+    let resources = &session.options().resources;
+    let _attributes = admit(
+        resources.host(),
+        resources.policy(),
+        &Demand {
+            phase: "the continued MSv4 observing session",
+            memory: bytes as u64,
+        },
+    )
+    .map_err(SimulatorError::admission)?;
+    Msv4ProcessingSetWriter::inherit_staged_session(stage, &inherited, &continued)
+        .map_err(&error)?;
+    casa_tables::publication::rename_without_replacing(&continued, &stage.join(name))
+        .map_err(storage)?;
+    Ok(flagged)
 }
 
 fn unsupported(reason: &str) -> SimulatorError {

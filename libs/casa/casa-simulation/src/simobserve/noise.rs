@@ -155,7 +155,7 @@ fn stage_msv4_noise(
         return Err(refuse().into());
     }
     super::observe::publish_msv4(destination, overwrite, |stage| {
-        copy_held_msv4(&held, stage).map_err(|error| SimobserveError::Table {
+        copy_held_msv4(&held, stage, false).map_err(|error| SimobserveError::Table {
             table: source.to_path_buf(),
             reason: error.to_string(),
         })?;

@@ -56,7 +56,7 @@ use crate::session::plan::DataPlan;
 use data::DataStage;
 pub(crate) use geometry::ArrayGeometry;
 use geometry::RowGeometry;
-pub(crate) use msv4::write_processing_set;
+pub(crate) use msv4::{append_processing_set, write_processing_set};
 pub(crate) use observation_patch::patch_observation;
 pub(crate) use patch::patch_measurement_set;
 use pipeline::{NoiseContext, Pipeline};

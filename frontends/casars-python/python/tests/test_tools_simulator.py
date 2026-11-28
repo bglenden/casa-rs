@@ -15,6 +15,7 @@ import inspect
 import json
 import logging
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import threading
@@ -249,6 +250,113 @@ def test_explicit_msv4_session_reopens_as_msv4(
         assert np.count_nonzero(np.equal(*baseline)) == auto_rows
         np.testing.assert_array_equal(np.unique(read_column(table, "TIME")),
                                       58849.0 * 86400.0 + np.array([5.0, 15.0]))
+
+
+def _msv4_append_fixture(path: Path) -> None:
+    sm = simulator(backend="cpu")
+    assert sm.open(str(path), outformat="msv4")
+    configure(sm)
+    assert sm.observe("F", "L", starttime="0s", stoptime="20s")
+    assert sm.close()
+
+
+def _msv4_append_session(path: Path, budget: int = 512 << 20) -> simulator:
+    sm = simulator(backend="cpu", memory_budget=budget)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False, referencetime=REFERENCE)
+    return sm
+
+
+def _stored_msv4_files(path: Path) -> dict[Path, bytes]:
+    return {file.relative_to(path): file.read_bytes()
+            for file in path.rglob("*") if file.is_file()}
+
+
+@needs_measures
+def test_msv4_append_keeps_old_datasets_and_observation_identity(tmp_path: Path) -> None:
+    path = tmp_path / "append.ps.zarr"
+    _msv4_append_fixture(path)
+    original = next(child for child in path.iterdir() if child.is_dir())
+    info = original / "zarr.json"
+    original_group = json.loads(info.read_text())
+    original_group["attributes"]["observation_info"].update(
+        release_date="2020-01-01T01:02:03.123456+00:00",
+        observing_log="Preserve the original session's log.",
+    )
+    info.write_text(json.dumps(original_group))
+    private = original / "VISIBILITY" / "zarr.json"
+    private.chmod(0o600)
+    previous = _stored_msv4_files(path)
+
+    sm = _msv4_append_session(path)
+    assert sm.observe("F_0", "L_0", starttime="20s", stoptime="40s")
+    assert _stored_msv4_files(path) == previous
+    assert sm.close()
+    appended = next(child for child in path.iterdir() if child.is_dir() and child != original)
+    actual = _stored_msv4_files(path)
+    assert {key: actual[key] for key in previous} == previous
+    new_group = json.loads((appended / "zarr.json").read_text())["attributes"]
+    assert private.stat().st_mode & 0o777 == 0o600
+    assert new_group["observation_info"] == original_group["attributes"]["observation_info"]
+    assert new_group["creation_date"] != new_group["observation_info"]["release_date"]
+
+    vis = tmp_path / "reopened.ms"
+    report = casars.tasks.msconvert(
+        vis=str(path), outputvis=str(vis), outformat="msv2", padding="omitted"
+    )
+    assert report.successful, report.describe()
+    with closing(open_table(vis)) as table:
+        assert table.nrows() == 40
+        np.testing.assert_array_equal(read_column(table, "OBSERVATION_ID"), np.zeros(40))
+        np.testing.assert_array_equal(np.unique(read_column(table, "TIME")),
+                                      58849.0 * 86400.0 + np.array([5, 15, 25, 35]))
+        np.testing.assert_array_equal(np.unique(read_column(table, "SCAN_NUMBER")), [1, 2])
+    with closing(open_table(vis / "OBSERVATION")) as table:
+        assert table.nrows() == 1
+
+
+@needs_measures
+@pytest.mark.parametrize("profile", ["unit", "consolidated", "replacement", "budget"])
+def test_msv4_append_refusal_preserves_the_store(tmp_path: Path, profile: str) -> None:
+    path = tmp_path / "kept.ps.zarr"
+    _msv4_append_fixture(path)
+    if profile == "unit":
+        unit = next(path.glob("*/VISIBILITY/zarr.json"))
+        metadata = json.loads(unit.read_text())
+        metadata["attributes"]["units"] = "mJy"
+        unit.write_text(json.dumps(metadata))
+    if profile == "consolidated":
+        root = path / "zarr.json"
+        metadata = json.loads(root.read_text())
+        metadata["consolidated_metadata"] = {
+            "kind": "inline", "must_understand": False, "metadata": {},
+        }
+        root.write_text(json.dumps(metadata))
+    sm = _msv4_append_session(path, 4 << 20 if profile == "budget" else 512 << 20)
+    previous = _stored_msv4_files(path)
+    if profile == "unit":
+        with pytest.raises(NotImplementedError, match="base Jy group"):
+            sm.observe("F_0", "L_0", starttime="20s", stoptime="40s")
+    else:
+        stop = "1000000s" if profile == "budget" else "40s"
+        assert sm.observe("F_0", "L_0", starttime="20s", stoptime=stop)
+        if profile == "replacement":
+            displaced = tmp_path / "displaced.ps.zarr"
+            path.rename(displaced)
+            shutil.copytree(displaced, path)
+            (path / "replacement-marker").write_bytes(b"foreign")
+            assert _stored_msv4_files(displaced) == previous
+            previous = _stored_msv4_files(path)
+        expected = {
+            "consolidated": (NotImplementedError, "consolidated metadata"),
+            "replacement": (RuntimeError, "changed since the stored scans"),
+            "budget": (RuntimeError, "resource policy"),
+        }
+        kind, message = expected[profile]
+        with pytest.raises(kind, match=message):
+            sm.close()
+    assert _stored_msv4_files(path) == previous
+    assert all(not entry.name.startswith(".kept.ps.zarr") for entry in tmp_path.iterdir())
 
 
 @needs_measures

@@ -10,19 +10,25 @@ use super::super::ObservationError;
 /// Relative file and directory lookups use the held directory, including
 /// when someone renames the original processing-set path. Symbolic links
 /// inside the set are refused. The caller owns staging and publication.
+/// A replacement preserves permissions, while a separate derived product
+/// uses permissions from its normal creation environment.
 ///
 /// # Errors
 /// A directory or object cannot be read or copied, its type differs from
 /// the local Zarr profile, or the host lacks descriptor-relative copying.
-pub fn copy_held_msv4(source: &File, destination: &Path) -> Result<(), ObservationError> {
+pub fn copy_held_msv4(
+    source: &File,
+    destination: &Path,
+    preserve_permissions: bool,
+) -> Result<(), ObservationError> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        traversal::copy(source, destination)
+        traversal::copy(source, destination, preserve_permissions)
             .map_err(|error| ObservationError::Storage(Box::new(error)))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (source, destination);
+        let _ = (source, destination, preserve_permissions);
         Err(ObservationError::Unsupported {
             what: "copying a held MSv4 directory on this host",
         })
@@ -41,22 +47,33 @@ mod traversal {
 
     use super::super::bound_root;
 
-    pub(super) fn copy(source: &File, destination: &Path) -> io::Result<()> {
+    pub(super) fn copy(
+        source: &File,
+        destination: &Path,
+        preserve_permissions: bool,
+    ) -> io::Result<()> {
         let mut entries = Entries::open(source)?;
         fs::create_dir(destination)?;
         while let Some(name) = entries.next_name()? {
             let mut object = bound_root::open_at(source, name, libc::O_RDONLY)?;
-            let destination = destination.join(OsStr::from_bytes(name.to_bytes()));
-            let kind = object.metadata()?.file_type();
-            if kind.is_dir() {
-                copy(&object, &destination)?;
-            } else if kind.is_file() {
-                io::copy(&mut object, &mut File::create_new(destination)?)?;
+            let path = destination.join(OsStr::from_bytes(name.to_bytes()));
+            let metadata = object.metadata()?;
+            if metadata.is_dir() {
+                copy(&object, &path, preserve_permissions)?;
+            } else if metadata.is_file() {
+                let mut output = File::create_new(path)?;
+                io::copy(&mut object, &mut output)?;
+                if preserve_permissions {
+                    output.set_permissions(metadata.permissions())?;
+                }
             } else {
                 return Err(io::Error::other(
                     "a processing set object must be a file or directory",
                 ));
             }
+        }
+        if preserve_permissions {
+            fs::set_permissions(destination, source.metadata()?.permissions())?;
         }
         Ok(())
     }
@@ -135,7 +152,7 @@ mod traversal {
             fs::write(source.join("array/c/0"), b"foreign")?;
 
             let stage = scratch.path().join("stage");
-            copy(&held, &stage)?;
+            copy(&held, &stage, false)?;
             assert_eq!(fs::read(stage.join("array/c/0"))?, b"original");
             assert_eq!(fs::read(source.join("array/c/0"))?, b"foreign");
             Ok(())
