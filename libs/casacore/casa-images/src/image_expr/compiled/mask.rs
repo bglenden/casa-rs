@@ -253,22 +253,34 @@ impl<T: ImageExprValue> CompiledMaskExprNode<T> {
             Self::ConstantMask { mask } => slice_array_owned(mask.as_ref(), start, shape, stride),
             Self::AllReduce { child, child_shape } => {
                 let mut result = true;
-                for_each_compiled_mask_chunk(child, child_shape, arena, |chunk| {
-                    if !chunk.iter().all(|&value| value) {
-                        result = false;
-                    }
-                    Ok(())
-                })?;
+                for_each_compiled_mask_chunk(
+                    child,
+                    child_shape,
+                    arena,
+                    ctx.cancellation.as_ref(),
+                    |chunk| {
+                        if !chunk.iter().all(|&value| value) {
+                            result = false;
+                        }
+                        Ok(())
+                    },
+                )?;
                 Ok(ArrayD::from_elem(IxDyn(shape), result))
             }
             Self::AnyReduce { child, child_shape } => {
                 let mut result = false;
-                for_each_compiled_mask_chunk(child, child_shape, arena, |chunk| {
-                    if chunk.iter().any(|&value| value) {
-                        result = true;
-                    }
-                    Ok(())
-                })?;
+                for_each_compiled_mask_chunk(
+                    child,
+                    child_shape,
+                    arena,
+                    ctx.cancellation.as_ref(),
+                    |chunk| {
+                        if chunk.iter().any(|&value| value) {
+                            result = true;
+                        }
+                        Ok(())
+                    },
+                )?;
                 Ok(ArrayD::from_elem(IxDyn(shape), result))
             }
             Self::IndexIn { axis, indices } => eval_indexin(*axis, indices, start, shape, stride),

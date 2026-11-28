@@ -343,7 +343,16 @@ pub fn imsubimage(request: &ImsubimageRequest) -> Result<ImageSubimageSummary, I
 
 /// Evaluate CASA `immath` across `evalexpr`, `spix`, `pola`, `poli`, `lpoli`, and `tpoli` modes.
 pub fn immath(request: &ImmathRequest) -> Result<ImageMathSummary, ImageError> {
-    immath::run(request)
+    immath_with_cancellation(request, None)
+}
+
+/// Evaluate and stage `immath` cooperatively until the image is accepted for publication.
+/// Cancellation before acceptance returns [`ImageError::Interrupted`].
+pub fn immath_with_cancellation(
+    request: &ImmathRequest,
+    cancellation: Option<&casa_core::cancellation::Cancellation>,
+) -> Result<ImageMathSummary, ImageError> {
+    immath::run(request, cancellation)
 }
 
 /// Apply primary-beam correction to a CASA or FITS image selected by region,

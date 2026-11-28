@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use casa_coordinates::CoordinateSystem;
+use casa_core::cancellation::Cancellation;
 use casa_core::{ArrayD, RecordValue};
 use casa_lattices::execution::{
     CursorMapWriteConfig, ExecutionInputs, ExecutionMode, ExecutionResources,
@@ -88,6 +89,7 @@ impl<T: ImageExprValue> CompiledImageArena<T> {
 }
 
 struct CompiledEvalContext<T: ImageExprValue> {
+    cancellation: Option<Cancellation>,
     opened_sources: Vec<Option<PagedImage<T>>>,
     opened_tiled_sources: Vec<Option<TiledArrayStorage>>,
     cached_source_slices: Vec<Option<CachedSourceSlice<T>>>,
@@ -103,14 +105,19 @@ struct CachedSourceSlice<T: ImageExprValue> {
 }
 
 impl<T: ImageExprValue> CompiledEvalContext<T> {
-    fn new(source_count: usize) -> Self {
+    fn new(source_count: usize, cancellation: Option<&Cancellation>) -> Self {
         Self {
+            cancellation: cancellation.cloned(),
             opened_sources: std::iter::repeat_with(|| None).take(source_count).collect(),
             opened_tiled_sources: std::iter::repeat_with(|| None).take(source_count).collect(),
             cached_source_slices: std::iter::repeat_with(|| None).take(source_count).collect(),
             numeric_scalars: Default::default(),
             boolean_scalars: Default::default(),
         }
+    }
+
+    fn check(&self) -> Result<(), LatticeError> {
+        check_cancellation(self.cancellation.as_ref())
     }
 
     fn source_tiled_io_mut<'a>(
@@ -539,6 +546,7 @@ pub struct ImageExpression<T: ImageExprValue> {
     execution_policy: ExecutionPolicy,
     execution_resources: ExecutionResources,
     expr_string: Option<Arc<str>>,
+    cancellation: Option<Cancellation>,
 }
 
 /// Owned, compiled boolean mask expression sharing the same compiled source arena.
@@ -549,6 +557,14 @@ pub struct MaskExpression<T: ImageExprValue> {
     shape: Vec<usize>,
     execution_policy: ExecutionPolicy,
     execution_resources: ExecutionResources,
+    cancellation: Option<Cancellation>,
+}
+
+fn check_cancellation(cancellation: Option<&Cancellation>) -> Result<(), LatticeError> {
+    if cancellation.is_some_and(Cancellation::is_cancelled) {
+        return Err(LatticeError::Interrupted);
+    }
+    Ok(())
 }
 
 fn eval_child_slice_broadcast<T: ImageExprValue>(
@@ -738,7 +754,8 @@ impl<T: ImageExprValue> ImageInterface<T> for ImageExpression<T> {
         if !self.node.may_have_mask(&self.arena) {
             return Ok(None);
         }
-        let mut ctx = CompiledEvalContext::new(self.arena.sources.len());
+        let mut ctx =
+            CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref());
         self.node
             .eval_mask_slice(&self.arena, &mut ctx, start, shape, stride)
             .map_err(Into::into)
@@ -769,7 +786,8 @@ impl<T: ImageExprValue> Lattice<bool> for MaskExpression<T> {
                 .map_err(|e| LatticeError::Table(e.to_string()))
         } else {
             validate_slice_request(&self.shape, start, shape, stride)?;
-            let mut ctx = CompiledEvalContext::new(self.arena.sources.len());
+            let mut ctx =
+                CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref());
             self.node
                 .eval_slice(&self.arena, &mut ctx, start, shape, stride)
         }

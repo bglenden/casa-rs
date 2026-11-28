@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 use crate::{CasaValue, TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
-use casa_imageanalysis::{ImmathRequest, immath};
+use casa_imageanalysis::{ImmathRequest, immath_with_cancellation};
+use casa_images::ImageError;
 
 use super::front_end::{image_task_front_end, image_task_returning};
 use super::task_contract::ImageAnalysisTaskResult;
@@ -77,7 +78,10 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
     }
 
     // CASA's immath returns True.
-    let mut result = immath(&request);
+    let mut result = immath_with_cancellation(&request, task.cancellation());
+    if matches!(result, Err(ImageError::Interrupted)) {
+        return Err(TaskFailure::interrupted("immath interrupted"));
+    }
     let warnings = result
         .as_mut()
         .map(|summary| std::mem::take(&mut summary.beam_warnings))

@@ -260,7 +260,7 @@ fn compiled_locked_source_reacquires_read_lock_for_pixel_sections() {
     for expression in expressions {
         let arena = &expression.arena;
         assert_eq!(arena.sources.len(), 1);
-        let mut context = CompiledEvalContext::new(arena.sources.len());
+        let mut context = CompiledEvalContext::new(arena.sources.len(), None);
         let pixels = arena.sources[0]
             .read_slice_uncached(arena, &mut context, 0, &[0, 0], &[2, 2], &[1, 1])
             .unwrap();

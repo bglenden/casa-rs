@@ -3,6 +3,8 @@
 mod convert;
 #[cfg(all(unix, feature = "flagdata-test-hooks"))]
 mod native_flagdata_test_hooks;
+#[cfg(all(unix, feature = "immath-test-hooks"))]
+mod native_immath_test_hooks;
 #[cfg(all(unix, feature = "immoments-test-hooks"))]
 mod native_immoments_test_hooks;
 #[cfg(all(unix, feature = "imregrid-test-hooks"))]
@@ -118,6 +120,11 @@ fn _core(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(all(unix, feature = "immoments-test-hooks"))]
     module.add_function(wrap_pyfunction!(
         native_immoments_test_hooks::_arm_immoments_test,
+        module
+    )?)?;
+    #[cfg(all(unix, feature = "immath-test-hooks"))]
+    module.add_function(wrap_pyfunction!(
+        native_immath_test_hooks::_arm_immath_test,
         module
     )?)?;
     #[cfg(all(unix, feature = "imregrid-test-hooks"))]
