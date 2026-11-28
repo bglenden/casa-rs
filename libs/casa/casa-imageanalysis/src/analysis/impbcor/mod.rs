@@ -19,8 +19,7 @@ use super::imsubimage::{
     SubimagePlan, SubimageRegion, read_window::PixelSections, region::SubimageSelection,
 };
 use super::is_fits_file;
-use super::lel_mask::PreparedMask;
-use super::selected_image::{SelectedMask, check, publish};
+use super::selected_image::{SelectedMask, check, merge_mask_tile, prepare_mask, publish};
 use crate::{ImpbcorRequest, ImportFitsRequest, PbcorBeam, PbcorRegion, PbcorSummary, importfits};
 use beam::BeamLayout;
 use casa_images::{AnyPagedImage, ImageError, ImagePixel, PagedImage};
@@ -151,16 +150,6 @@ where
             "Only a single n-dimensional rectangular region is supported".into(),
         ));
     }
-    let mut mask = PreparedMask::new_for_output(
-        request.mask.as_deref(),
-        image.shape(),
-        image.coordinates(),
-        request.stretch,
-        Some(destination.path()),
-    )?;
-    if let Some(mask) = &mut mask {
-        mask.set_cancellation(cancellation);
-    }
     let (beam, layout, pb_label) = match (&request.pbimage, pb) {
         (PbcorBeam::Pixels(values), _) => (
             Beam::Pixels(values),
@@ -179,6 +168,20 @@ where
         _ => None,
     };
     let plan = SubimagePlan::from_selection(image, coords, selection, false, &[], None)?;
+    let stride = vec![1; image.ndim()];
+    let selected = StridedSection {
+        start: &plan.selection.start,
+        shape: &plan.selection.shape,
+        stride: &stride,
+    };
+    let mask = prepare_mask(
+        image,
+        &selected,
+        request.mask.as_deref(),
+        request.stretch,
+        Some(destination.path()),
+        cancellation,
+    )?;
     let stage = destination.stage(".casa-rs-selected-image-")?;
     let product = stage.path().join("image");
     let mut output = PagedImage::<T>::create(plan.shape.clone(), plan.coordinates, &product)?;
@@ -191,13 +194,13 @@ where
     let reader = PixelSections {
         image,
         selection: &plan.selection,
-        mask,
+        mask: None,
     };
     let valid_pixels = correct_tiles(
         reader,
         (beam, layout),
-        correction,
-        request.cutoff as f32,
+        (correction, request.cutoff as f32),
+        (&selected, mask.as_ref()),
         &mut output,
         cancellation,
     )?;
@@ -205,7 +208,9 @@ where
     write_history(&mut output, request, &pb_label)?;
     output.save()?;
     drop(output);
-    publish(destination, stage, &product, cancellation)?;
+    publish(destination, stage, &product, cancellation, |existing| {
+        require_image_or_empty(existing, destination.path())
+    })?;
     Ok(PbcorSummary {
         imagename: request.imagename.display().to_string(),
         pbimage: pb_label,
@@ -226,20 +231,14 @@ enum Beam<'a, T: ImagePixel> {
 fn correct_tiles<T>(
     reader: PixelSections<'_, T>,
     (beam, layout): (Beam<'_, T>, BeamLayout),
-    correction: Correction,
-    cutoff: f32,
+    (correction, cutoff): (Correction, f32),
+    (selected, explicit): (&StridedSection<'_>, Option<&ArrayD<bool>>),
     output: &mut PagedImage<T>,
     cancellation: Option<&Cancellation>,
 ) -> Result<usize, ImageError>
 where
     T: ImagePixel + Into<f64> + From<f32> + Copy + Mul<Output = T> + Div<Output = T>,
 {
-    let stride = vec![1; reader.image.ndim()];
-    let selected = StridedSection {
-        start: &reader.selection.start,
-        shape: &reader.selection.shape,
-        stride: &stride,
-    };
     let cursor_shape = casa_images::bounded_read_cursor(reader.image.nice_cursor_shape())?;
     let mut validity = SelectedMask::new(selected.shape);
     for cursor in selected.cursors(cursor_shape) {
@@ -249,9 +248,10 @@ where
         let section = StridedSection {
             start: &start,
             shape: &cursor.shape,
-            stride: &stride,
+            stride: selected.stride,
         };
-        let (mut pixels, valid) = reader.read(section.start, section.shape, section.stride)?;
+        let (mut pixels, mut valid) = reader.read(section.start, section.shape, section.stride)?;
+        merge_mask_tile(&mut valid, explicit, &cursor.position, &cursor.shape);
         let (weights, beam_mask) = match beam {
             Beam::Pixels(values) => (
                 layout
@@ -465,8 +465,8 @@ fn check_destination(destination: &Path, request: &ImpbcorRequest) -> Result<(),
             ));
         }
     }
-    let metadata = match destination.symlink_metadata() {
-        Ok(metadata) => metadata,
+    match destination.symlink_metadata() {
+        Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(output_error(error)),
     };
@@ -476,10 +476,14 @@ fn check_destination(destination: &Path, request: &ImpbcorRequest) -> Result<(),
             destination.display()
         )));
     }
-    if !metadata.is_dir()
-        || !(Table::open_metadata_only(TableOptions::new(destination))
+    require_image_or_empty(destination, destination)
+}
+
+fn require_image_or_empty(path: &Path, destination: &Path) -> Result<(), ImageError> {
+    if !path.symlink_metadata().map_err(output_error)?.is_dir()
+        || !(Table::open_metadata_only(TableOptions::new(path))
             .is_ok_and(|table| table.info().table_type == "Image")
-            || fs::read_dir(destination).is_ok_and(|mut entries| entries.next().is_none()))
+            || fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none()))
     {
         return Err(ImageError::CasaSelection(format!(
             "{} is not a CASA image or an empty directory",

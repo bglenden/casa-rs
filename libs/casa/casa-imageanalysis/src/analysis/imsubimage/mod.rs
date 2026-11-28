@@ -99,8 +99,7 @@ use self::region::SubimageSelection;
 use super::axes::StridedSection;
 use super::axes::stokes_for_axis;
 use super::image_output::Destination;
-use super::lel_mask::PreparedMask;
-use super::selected_image::{SelectedMask, check, publish};
+use super::selected_image::{SelectedMask, check, merge_mask_tile, prepare_mask, publish};
 
 /// A region as CASA text, a region filename, or a casacore region record.
 #[derive(Clone, Copy)]
@@ -426,36 +425,25 @@ impl SubimagePlan {
     ) -> Result<(), ImageError> {
         check(cancellation)?;
         self.copy_metadata(image, output)?;
-        let selection = &self.selection;
-        let mut mask = PreparedMask::new_for_output(
-            mask_expression,
-            image.shape(),
-            image.coordinates(),
-            stretch,
-            destination,
-        )?;
-        if let Some(mask) = &mut mask {
-            mask.set_cancellation(cancellation);
-        }
         self.copy_selected_tiles(
-            read_window::PixelSections {
-                image,
-                selection,
-                mask,
-            },
+            image,
             output,
+            (mask_expression, stretch),
+            destination,
             cancellation,
         )
     }
 
     fn copy_selected_tiles<T: ImagePixel + Copy>(
         &self,
-        reader: read_window::PixelSections<'_, T>,
+        image: &dyn ImageInterface<T>,
         output: &mut dyn MutableImageInterface<T>,
+        (mask_expression, stretch): (Option<&str>, bool),
+        destination: Option<&Path>,
         cancellation: Option<&Cancellation>,
     ) -> Result<(), ImageError> {
         let selection = &self.selection;
-        let ones = vec![1; reader.image.ndim()];
+        let ones = vec![1; image.ndim()];
         let stride = selection.stride.as_deref().unwrap_or(&ones);
         let packed_shape = selection.packed_shape();
         let section = StridedSection {
@@ -463,13 +451,32 @@ impl SubimagePlan {
             shape: &packed_shape,
             stride,
         };
-        let cursor_shape = casa_images::bounded_read_cursor(reader.image.nice_cursor_shape())?;
+        let explicit = prepare_mask(
+            image,
+            &section,
+            mask_expression,
+            stretch,
+            destination,
+            cancellation,
+        )?;
+        let reader = read_window::PixelSections {
+            image,
+            selection,
+            mask: None,
+        };
+        let cursor_shape = casa_images::bounded_read_cursor(image.nice_cursor_shape())?;
         let mut validity = SelectedMask::new(&self.shape);
         for cursor in section.cursors(cursor_shape) {
             check(cancellation)?;
             let cursor = cursor?;
             let origin = section.source_start(&cursor.position);
-            let (values, mask) = reader.read(&origin, &cursor.shape, stride)?;
+            let (values, mut mask) = reader.read(&origin, &cursor.shape, stride)?;
+            merge_mask_tile(
+                &mut mask,
+                explicit.as_ref(),
+                &cursor.position,
+                &cursor.shape,
+            );
             let destination = self
                 .kept_axes
                 .iter()
@@ -938,7 +945,7 @@ fn run_typed<T: ImagePixel + Copy>(
     drop(output);
     write_output_history(&product, source.history(), request)?;
 
-    publish(destination, stage, &product, cancellation)?;
+    publish(destination, stage, &product, cancellation, |_| Ok(()))?;
 
     let (blc, trc) = plan.bounds();
     Ok(ImageSubimageSummary {

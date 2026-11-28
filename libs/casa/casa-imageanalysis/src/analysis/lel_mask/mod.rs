@@ -749,7 +749,11 @@ impl<'a> PreparedMask<'a> {
         self.expression.set_cancellation(cancellation.cloned());
     }
 
-    fn window(&self, origin: &[usize], extent: &[usize]) -> Result<ArrayD<bool>, ImageError> {
+    pub(super) fn window(
+        &self,
+        origin: &[usize],
+        extent: &[usize],
+    ) -> Result<ArrayD<bool>, ImageError> {
         let Some(axes) = &self.mapped_axes else {
             return self
                 .expression

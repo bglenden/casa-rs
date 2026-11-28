@@ -77,6 +77,15 @@ impl Destination {
         stage: tempfile::TempDir,
         product: &Path,
     ) -> Result<(), ImageError> {
+        self.publish_validated(stage, product, |_| Ok(()))
+    }
+
+    pub(super) fn publish_validated(
+        &self,
+        stage: tempfile::TempDir,
+        product: &Path,
+        validate: impl Fn(&Path) -> Result<(), ImageError>,
+    ) -> Result<(), ImageError> {
         let Some(existing) = &self.existing else {
             // Existing callers can name an image below a new directory hierarchy.
             // Keep parent creation on the accepted side of the final guard.
@@ -97,7 +106,8 @@ impl Destination {
         {
             return Err(changed(&self.path));
         }
-        self.exchange_overwrite(stage, product, existing)
+        validate(&self.path)?;
+        self.exchange_overwrite(stage, product, existing, validate)
     }
 
     fn exchange_overwrite(
@@ -105,24 +115,30 @@ impl Destination {
         stage: tempfile::TempDir,
         product: &Path,
         expected: &Metadata,
+        validate: impl FnOnce(&Path) -> Result<(), ImageError>,
     ) -> Result<(), ImageError> {
         let product_identity = product.symlink_metadata().map_err(output_error)?;
         exchange_directories(product, &self.path).map_err(output_error)?;
-        if matches_entry(expected, product) {
-            return Ok(());
-        }
+        let error = if matches_entry(expected, product) {
+            match validate(product) {
+                Ok(()) => return Ok(()),
+                Err(error) => error,
+            }
+        } else {
+            changed(&self.path)
+        };
         // Directory locks protect writes to the old table. An ordinary OS rename
         // can still change which entry is exchanged, after the preceding checks.
         if matches_entry(&product_identity, &self.path)
             && exchange_directories(product, &self.path).is_ok()
             && matches_entry(&product_identity, product)
         {
-            return Err(changed(&self.path));
+            return Err(error);
         }
         let recovery = stage.keep();
         Err(ImageError::Io(format!(
             "{}; displaced image retained in {}",
-            changed(&self.path),
+            error,
             recovery.display()
         )))
     }
@@ -202,7 +218,7 @@ mod tests {
         fs::write(target.join("competing"), b"competing image").unwrap();
 
         let error = destination
-            .exchange_overwrite(stage, &product, expected)
+            .exchange_overwrite(stage, &product, expected, |_| Ok(()))
             .unwrap_err();
         assert!(error.to_string().contains("changed during calculation"));
         assert_eq!(
@@ -210,6 +226,35 @@ mod tests {
             b"competing image"
         );
         assert_eq!(fs::read(previous.join("original")).unwrap(), b"old image");
+        assert!(!staged_path.exists());
+    }
+
+    #[test]
+    fn an_overwrite_that_fails_displaced_validation_is_restored() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("output");
+        fs::create_dir(&target).unwrap();
+        let destination = Destination::inspect(&target, true).unwrap();
+        let stage = destination.stage(".test-").unwrap();
+        let staged_path = stage.path().to_owned();
+        let product = staged_path.join("image");
+        fs::create_dir(&product).unwrap();
+
+        let error = destination
+            .publish_validated(stage, &product, |entry| {
+                if fs::read_dir(entry).unwrap().next().is_some() {
+                    return Err(ImageError::Io("expected empty directory".into()));
+                }
+                // Simulate a competing write just after the live-path check.
+                fs::write(entry.join("competing"), b"unrelated data").unwrap();
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("expected empty directory"));
+        assert_eq!(
+            fs::read(target.join("competing")).unwrap(),
+            b"unrelated data"
+        );
         assert!(!staged_path.exists());
     }
 }

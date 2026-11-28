@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import shutil
+import signal
 
 import numpy as np
 import pytest
@@ -17,6 +18,7 @@ pytestmark = pytest.mark.skipif(
     not hasattr(_core, "_arm_selected_image_test"),
     reason="requires selected-image-test-hooks on POSIX",
 )
+
 
 @pytest.fixture
 def fixture(tmp_path, monkeypatch):
@@ -131,3 +133,33 @@ def test_selected_image_sigint(fixture, tmp_path, monkeypatch, case, stage, even
     for name, prior in inputs.items():
         assert image_contents(tmp_path / name) == prior
     assert not list(tmp_path.glob(".casa-rs-selected-image-*"))
+
+
+def test_pbcor_preserves_new_content_in_empty_destination(fixture, tmp_path):
+    output = tmp_path / "output.im"
+    output.mkdir()
+    competing = output / "unrelated-file"
+
+    def fill_directory(_signum, _frame):
+        competing.write_bytes(b"competing data")
+
+    previous = signal.signal(signal.SIGINT, fill_directory)
+    try:
+        _core._arm_selected_image_test("impbcor", "before-publication")
+        with pytest.raises(tasks.TaskExecutionError, match="not a CASA image or an empty directory"):
+            tasks.impbcor(**case_parameters("pbcor"), outfile=str(output), overwrite=True)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    assert competing.read_bytes() == b"competing data"
+    assert not list(tmp_path.glob(".casa-rs-selected-image-*"))
+
+
+@pytest.mark.parametrize("case", ["pbcor", "contiguous"])
+def test_selected_mask_with_global_reduction(fixture, tmp_path, case):
+    surface = "impbcor" if case == "pbcor" else "imsubimage"
+    request = case_parameters(case)
+    # Use a full-image reduction while retaining the independently checked > 4 mask.
+    request["mask"] = '"cube.im" > 4 + (mean("cube.im") - mean("cube.im"))'
+    output = tmp_path / "output.im"
+    assert getattr(tasks, surface)(**request, outfile=str(output)) is None
+    assert_product(case, output, fixture)
