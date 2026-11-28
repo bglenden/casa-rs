@@ -463,14 +463,14 @@ fn check_baselines(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::fs::{self, File};
 
     use casa_ms::observation_io::{is_measurement_set, is_msv4_store};
 
     use super::*;
 
-    fn install_fixture(destination: &Path, name: &str) {
+    pub(in crate::simobserve) fn install_fixture(destination: &Path, name: &str) {
         let scratch = tempfile::tempdir().unwrap();
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../casacore/casa-ms/tests/fixtures/ms_trial")

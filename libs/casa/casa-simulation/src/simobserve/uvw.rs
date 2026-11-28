@@ -28,7 +28,7 @@ pub(super) fn has_nonzero_uvw(
 ) -> Result<bool, SimobserveError> {
     let mut nonzero = false;
     survey(path, resources, &mut |uvw| {
-        nonzero |= uvw.into_iter().any(|value| value != 0.0);
+        nonzero |= uvw.into_iter().all(f64::is_finite) && uvw.into_iter().any(|value| value != 0.0);
     })?;
     Ok(nonzero)
 }

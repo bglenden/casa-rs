@@ -258,9 +258,7 @@ pub fn simobserve_with_controls<'a, 'b>(
                 ms.display()
             )));
         }
-        if run.parameters.outformat == crate::SimulatorFormat::Msv4 {
-            noise::require_interferometric_msv4(&ms, &request.options.resources)?;
-        } else {
+        if run.parameters.outformat == crate::SimulatorFormat::Msv2 {
             run.uvmode = !noise::is_total_power(&ms)?;
         }
     }

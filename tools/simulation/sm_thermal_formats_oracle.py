@@ -5,7 +5,8 @@
 Use the sparse CASA/XRADIO fixture from sm_reopen_formats_oracle.py. Run
 `reference` with CASA 6.7.6.14, `corrupt` with the installed wheel, and
 `compare` with arcae and XRADIO. Run separate `corrupt` roots for each
-worker count or wheel under comparison.
+worker count or wheel under comparison. Pass the reference directory to
+`corrupt --reference` to include the varying-exposure profile.
 """
 
 import argparse
@@ -59,12 +60,22 @@ def reference(source, out, atmosphere):
                  else tsys_sigmas(term, geometry, str(atmosphere)))
         np.savez(out / f"{mode}.npz", **sigma)
 
+    variable = out / "variable-exposure.ms"
+    shutil.copytree(raw, variable)
+    tool = table()
+    assert tool.open(str(variable), nomodify=False)
+    try:
+        exposures = tool.getcol("EXPOSURE")
+        assert tool.putcol("EXPOSURE", exposures * np.linspace(0.45, 2.2, len(exposures)))
+    finally:
+        assert tool.close()
+
 
 def stem(mode, profile, selected):
     return f"{mode}-{profile}-{'selected' if selected else 'default'}"
 
 
-def corrupt(source, out, workers, formats):
+def corrupt(source, out, workers, formats, reference=None):
     from casars.tools import simulator
 
     out.mkdir()
@@ -77,6 +88,9 @@ def corrupt(source, out, workers, formats):
             assert sm.close()
     if "ps.zarr" not in formats:
         return
+    mixed_noise_modes(source, out, workers)
+    if reference:
+        variable_exposure(reference, out, workers)
     for missing in ("jy", "exposure", "query"):
         target = out / f"refusal-{missing}.ps.zarr"
         shutil.copytree(source / "source-full.ps.zarr", target)
@@ -106,6 +120,60 @@ def corrupt(source, out, workers, formats):
         noise(sm, target, "tsys-manual", False)
         diagnostic = {"jy": "requires Jy in data group", "exposure": "requires EFFECTIVE_INTEGRATION_TIME"}
         unchanged_refusal(sm, target, NotImplementedError, diagnostic[missing])
+
+
+def mixed_noise_modes(source, out, workers):
+    from casars.tools import simulator
+
+    combined, split = [out / f"{mode}-phases.ps.zarr" for mode in ("combined", "split")]
+    shutil.copytree(source / "source-full.ps.zarr", combined)
+    exposures = list(combined.glob("*/EFFECTIVE_INTEGRATION_TIME"))
+    for path in exposures:
+        coordinate = json.loads((path.parent / "frequency/zarr.json").read_text())
+        if coordinate["attributes"]["spectral_window_name"].endswith("_0"):
+            shutil.rmtree(path)
+    assert 0 < len(list(combined.glob("*/EFFECTIVE_INTEGRATION_TIME"))) < len(exposures)
+    shutil.copytree(combined, split)
+
+    def opened(path):
+        sm = simulator(backend="cpu", workers=workers, memory_budget=512 << 20)
+        assert sm.openfromms(str(path))
+        return sm
+
+    def apply(sm, window, mode):
+        assert sm.setdata(spwid=[window])
+        assert sm.setseed(617)
+        assert sm.setnoise(mode=mode, **TERMS[mode])
+        assert sm.corrupt()
+
+    both = opened(combined)
+    for window, mode in enumerate(("simplenoise", "tsys-manual")):
+        separate = opened(split)
+        apply(separate, window, mode)
+        assert separate.close()
+        assert both.reset()
+        apply(both, window, mode)
+    assert both.close()
+    assert persisted(combined) == persisted(split)
+
+
+def variable_exposure(reference, out, workers):
+    from casars import tasks
+    from casars.tools import simulator
+
+    source = out / "variable-exposure-source.ps.zarr"
+    result = tasks.msconvert(vis=str(reference / "variable-exposure.ms"),
+                             outputvis=str(source), outformat="msv4")
+    assert result.successful
+    for path in source.glob("*/VISIBILITY*/zarr.json"):
+        attrs = json.loads(path.read_text())
+        attrs["attributes"]["units"] = "Jy"
+        path.write_text(json.dumps(attrs))
+    target = out / "variable-exposure.ps.zarr"
+    shutil.copytree(source, target)
+    sm = simulator(backend="cpu", workers=workers, memory_budget=512 << 20)
+    noise(sm, target, "tsys-atm", False)
+    assert sm.close()
 
 
 def statistic(noise, sigma, usable, auto):
@@ -227,6 +295,22 @@ def compare(source, reference, out, other):
                     np.testing.assert_array_equal(native.getcol(column), expected.getcol(column), err_msg=column)
             if (peer := other / f"{name}.ps.zarr").exists():
                 assert persisted(peer) == persisted(v4)
+    variable = out / "variable-exposure.ps.zarr"
+    if variable.exists():
+        normal_rows = Table.from_filename(str(source / "source-full.ms"))
+        variable_rows = reference / "variable-exposure.ms"
+        exposure = Table.from_filename(str(variable_rows)).getcol("EXPOSURE")
+        normal = normal_rows.getcol("EXPOSURE")
+        chosen = np.ones(len(normal), dtype=bool)
+        base = normal_rows.getcol("DATA").transpose(0, 2, 1)
+        regular = packed_v4_rows(source / "source-full.ms", source / "source-full.ps.zarr",
+                                 out / "tsys-atm-full-default.ps.zarr", chosen)
+        changed = packed_v4_rows(variable_rows, out / "variable-exposure-source.ps.zarr",
+                                 variable, chosen)
+        assert len(np.unique(exposure)) == len(normal)
+        expected = (regular - base) * np.sqrt(normal / exposure)[:, None, None]
+        np.testing.assert_allclose(changed - base, expected, rtol=1e-4, atol=1.4e-6)
+        print("independent exposure scaling passed for", len(normal), "distinct acquisitions")
 
 
 if __name__ == "__main__":
@@ -243,6 +327,6 @@ if __name__ == "__main__":
     if args.operation == "reference":
         reference(args.source.resolve(), args.out.resolve(), args.atmosphere.resolve())
     elif args.operation == "corrupt":
-        corrupt(args.source.resolve(), args.out.resolve(), args.workers, args.formats)
+        corrupt(args.source.resolve(), args.out.resolve(), args.workers, args.formats, args.reference)
     else:
         compare(args.source.resolve(), args.reference.resolve(), args.out.resolve(), args.other)

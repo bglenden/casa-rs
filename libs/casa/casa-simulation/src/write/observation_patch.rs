@@ -14,7 +14,7 @@ use casa_observation::{
 use ndarray::{ArrayView3, Axis};
 
 use super::data::{DataBatch, DataStage};
-use super::{ArrayGeometry, RowGeometry, noise_varies_by_row, resources::NoiseScales};
+use super::{ArrayGeometry, RowGeometry, resources::NoiseScales};
 use crate::Simulator;
 use crate::session::error::{SimulatorError, SimulatorResult};
 use crate::session::from_observation::{OpenedObservation, StoredScan, verify_directory};
@@ -52,11 +52,11 @@ pub(crate) fn patch_observation(
     let batch_budget =
         (free_memory(resources.host(), resources.policy()) as usize / 4).min(TARGET_BATCH_BYTES);
     let active = |index| plan.updates_acquisition(index, &session.scans()[index]);
-    let airmass = noise_varies_by_row(plan);
     let mut decode = 0;
     for (index, scan) in opened.stored_scans.iter().enumerate() {
         let partition = scan.partition;
         if active(index) {
+            let airmass = needs_exposure(session, index);
             let entry = opened.source.catalogue().partition(partition);
             if airmass && !opened.source.has_exposure(partition) {
                 return Err(SimulatorError::not_yet_implemented(format!(
@@ -113,6 +113,20 @@ pub(crate) fn patch_observation(
     Ok(())
 }
 
+/// Only selected thermal applications on this scan and window can ask
+/// for exposure. Another phase can use a different window or noise mode.
+fn needs_exposure(session: &Simulator, index: usize) -> bool {
+    let scan = &session.scans()[index];
+    session
+        .data_plan()
+        .phases()
+        .iter()
+        .filter(|phase| phase.selection.contains_scan(scan))
+        .flat_map(|phase| phase.corruptions_for_window(index, scan.spectral_window_id))
+        .flat_map(|(terms, _)| terms)
+        .any(crate::corrupt::NoiseApplication::varies_by_row)
+}
+
 struct ScanPatch<'a> {
     index: usize,
     request: AccessRequest,
@@ -139,14 +153,12 @@ impl<'a> ScanPatch<'a> {
         let entry = update.observation().catalogue().partition(scan.partition);
         let channels = entry.frequencies_hz.len();
         let correlations = entry.correlations.len();
-        let airmass = noise_varies_by_row(session.data_plan());
+        let airmass = needs_exposure(session, index);
         let request = request(scan, entry, batch_budget, airmass);
         let antennas = session.antennas().len();
-        let scales = NoiseScales::of(
-            session.data_plan(),
-            channels,
-            Some((entry.baselines.len(), antennas)),
-        );
+        // EXPOSURE is [time, baseline]; one integration can give the
+        // same antenna a different Tsys scale on each baseline.
+        let scales = NoiseScales::of(session.data_plan(), channels, None);
         let estimate = update.observation().estimate(&request).map_err(storage)?;
         let buffer_bytes = estimate.peak_buffer_bytes();
         let rows = estimate.partitions[0].samples_per_batch();

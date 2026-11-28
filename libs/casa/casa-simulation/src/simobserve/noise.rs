@@ -7,12 +7,13 @@
 use std::path::{Path, PathBuf};
 
 use casa_imaging::Cancel;
-use casa_ms::observation_io::is_msv4_store;
+use casa_ms::observation_io::{copy_held_msv4, is_msv4_store};
 
 use super::antennas::Array;
 use super::sky::Sky;
 use super::{Run, SimobserveError, check_cancel, copy_tree, make_way, python, remove};
 use crate::session::Simulator;
+use crate::session::from_observation::verify_directory;
 use crate::simutil::analysis::{self, AnalysisError};
 use crate::simutil::receivers::noise_temperature;
 use crate::{
@@ -114,14 +115,20 @@ fn add_noise(
         noisy.display()
     );
     if msv4 {
-        super::observe::publish_msv4(&noisy, run.parameters.overwrite, |destination| {
-            copy_and_add_noise(run, sky, array, &source, destination, &noisy)?;
-            check_cancel(cancel)?;
-            Ok(Vec::new())
-        })?;
+        stage_msv4_noise(
+            &source,
+            &noisy,
+            run.parameters.overwrite,
+            &run.request.options.resources,
+            |destination| {
+                apply_noise(run, sky, array, destination, &noisy)?;
+                check_cancel(cancel)
+            },
+        )?;
     } else {
         remove(&noisy)?;
-        copy_and_add_noise(run, sky, array, &source, &noisy, &noisy)?;
+        copy_tree(&source, &noisy)?;
+        apply_noise(run, sky, array, &noisy, &noisy)?;
     }
     run.wrote(&noisy);
     if run.parameters.verbose {
@@ -130,15 +137,45 @@ fn add_noise(
     Ok(())
 }
 
-fn copy_and_add_noise(
+fn stage_msv4_noise(
+    source: &Path,
+    destination: &Path,
+    overwrite: bool,
+    resources: &SessionResources,
+    apply: impl FnOnce(&Path) -> Result<(), SimobserveError>,
+) -> Result<(), SimobserveError> {
+    let held = casa_tables::publication::open_directory_identity(source)
+        .map_err(SimobserveError::io(source))?;
+    let refuse = || {
+        SimulatorError::not_yet_implemented(
+            "MSv4 simobserve thermal noise requires an existing interferometric processing set (#1055)",
+        )
+    };
+    if !is_msv4_store(source) {
+        return Err(refuse().into());
+    }
+    super::observe::publish_msv4(destination, overwrite, |stage| {
+        copy_held_msv4(&held, stage).map_err(|error| SimobserveError::Table {
+            table: source.to_path_buf(),
+            reason: error.to_string(),
+        })?;
+        if !is_msv4_store(stage) || !super::uvw::has_nonzero_uvw(stage, resources)? {
+            return Err(refuse().into());
+        }
+        apply(stage)?;
+        verify_directory(source, &held)?;
+        Ok(Vec::new())
+    })?;
+    Ok(())
+}
+
+fn apply_noise(
     run: &Run<'_>,
     sky: &Sky,
     array: &Array,
-    source: &Path,
     destination: &Path,
     product: &Path,
 ) -> Result<(), SimobserveError> {
-    copy_tree(source, destination)?;
     let mut sm = Simulator::open_from_ms(destination, run.request.options.clone())?;
     let telescope = if run.predict {
         array.config.telescope.as_str()
@@ -216,20 +253,6 @@ fn copy_and_add_noise(
     Ok(())
 }
 
-/// Refuse a continuation outside the supported interferometric profile.
-pub(super) fn require_interferometric_msv4(
-    path: &Path,
-    resources: &SessionResources,
-) -> Result<(), SimobserveError> {
-    if !is_msv4_store(path) || !super::uvw::has_nonzero_uvw(path, resources)? {
-        return Err(SimulatorError::not_yet_implemented(
-            "MSv4 simobserve thermal noise requires an existing interferometric processing set (#1055)",
-        )
-        .into());
-    }
-    Ok(())
-}
-
 /// `simutil.ismstp` ([`analysis::is_total_power`]).
 pub(super) fn is_total_power(ms: &Path) -> Result<bool, SimobserveError> {
     analysis::is_total_power(ms).map_err(|error| match error {
@@ -239,4 +262,51 @@ pub(super) fn is_total_power(ms: &Path) -> Result<bool, SimobserveError> {
             reason: other.to_string(),
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::super::observe::tests::install_fixture;
+    use super::*;
+    use crate::ExecutionControls;
+
+    #[test]
+    fn noisy_publication_refuses_a_source_replaced_after_survey() {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(format!("{name}.ps.zarr"));
+        let source = path("original");
+        let noisy = path("noisy");
+        let foreign = path("foreign");
+        let displaced = path("displaced");
+        for (path, marker) in [
+            (&source, "original"),
+            (&noisy, "previous"),
+            (&foreign, "foreign"),
+        ] {
+            install_fixture(path, "ms_trial.ps.zarr");
+            fs::write(path.join("sentinel"), marker).unwrap();
+        }
+        let resources = SessionResources::from_controls(&ExecutionControls::default()).unwrap();
+        let failure = stage_msv4_noise(&source, &noisy, true, &resources, |stage| {
+            assert_eq!(
+                fs::read_to_string(stage.join("sentinel")).unwrap(),
+                "original"
+            );
+            fs::rename(&source, &displaced).unwrap();
+            fs::rename(&foreign, &source).unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(failure.to_string().contains("MSv4 changed"));
+        for (path, marker) in [
+            (&source, "foreign"),
+            (&noisy, "previous"),
+            (&displaced, "original"),
+        ] {
+            assert_eq!(fs::read_to_string(path.join("sentinel")).unwrap(), marker);
+        }
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+    }
 }

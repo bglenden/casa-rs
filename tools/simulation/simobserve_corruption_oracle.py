@@ -10,6 +10,8 @@ Use CASA 6.7.6.14 for `reference ROOT`, the installed wheel for
 import argparse
 import json
 from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
@@ -57,6 +59,26 @@ def reference(root, case, atmosphere):
     native_seed = parity.casars_params(t, seed)
     native_final = parity.casars_params(t, final)
     (root / "parameters.json").write_text(json.dumps([native_seed, native_final]))
+    if case["name"] == "continue_manual":
+        sparse_total_power(t["tb"], source, root / "sparse-total-power.ms")
+
+
+def sparse_total_power(table, source, output):
+    assert table.open(str(source))
+    try:
+        selected = table.selectrows(np.arange(1, table.nrows()))
+        try:
+            copied = selected.copy(str(output), deep=True, valuecopy=True)
+            copied.close()
+        finally:
+            selected.close()
+    finally:
+        table.close()
+    assert table.open(str(output), nomodify=False)
+    try:
+        assert table.putcol("UVW", np.zeros_like(table.getcol("UVW")))
+    finally:
+        table.close()
 
 
 def continue_project(root, case):
@@ -96,6 +118,37 @@ def continue_project(root, case):
             assert not list(folder.glob(".*simobserve*"))
         if fmt == "msv4":
             refuse_bad_continuation(root, source, noisy)
+            absent = root / "sparse-total-power.ms"
+            if absent.is_dir():
+                refuse_sparse_total_power(root, absent, folder, continuation)
+
+
+def refuse_sparse_total_power(root, sparse, original, parameters):
+    from casars import tasks
+
+    with TemporaryDirectory(dir=root) as scratch:
+        workspace = Path(scratch)
+        project = workspace / "casa"
+        shutil.copytree(original, project)
+        source, noisy = stores(project, "ps.zarr")
+        shutil.rmtree(source)
+        converted = tasks.msconvert(vis=str(sparse), outputvis=str(source), outformat="msv4")
+        assert converted.successful
+        for path in source.glob("*/VISIBILITY*/zarr.json"):
+            attrs = json.loads(path.read_text())
+            attrs["attributes"]["units"] = "Jy"
+            path.write_text(json.dumps(attrs))
+        (noisy / ".previous-product").write_text("existing")
+        before = {path: persisted(path) for path in (source, noisy)}
+        with directory(workspace):
+            try:
+                tasks.simobserve(**parameters)
+            except tasks.TaskExecutionError as error:
+                assert "requires an existing interferometric processing set" in str(error), error
+            else:
+                raise AssertionError("all-zero acquired UVW with one absent grid sample passed")
+        assert {path: persisted(path) for path in (source, noisy)} == before
+        assert not list(project.glob(".*simobserve*"))
 
 
 def refuse_bad_continuation(root, source, noisy):

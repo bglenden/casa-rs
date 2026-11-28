@@ -12,7 +12,7 @@ fn name(value: &OsStr) -> io::Result<CString> {
     CString::new(value.as_bytes()).map_err(|_| io::Error::other("invalid Zarr object name"))
 }
 
-fn open_at(directory: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+pub(super) fn open_at(directory: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     // SAFETY: the directory and name outlive openat. mode is promoted as
     // required for variadic calls and is used only with O_CREAT.
     let fd = unsafe {
