@@ -64,6 +64,8 @@ pub enum Checkpoint {
     LeakageIterationEvaluated(usize),
     /// The iterative leakage step updated its candidate parameters.
     LeakageIterationFinished(usize),
+    /// One input block of the circular-feed source polarization fit was scanned.
+    CircularSourceBatchFinished(usize),
     /// The fully staged product is about to be accepted or discarded.
     BeforePublication,
     /// The final guard accepted publication.

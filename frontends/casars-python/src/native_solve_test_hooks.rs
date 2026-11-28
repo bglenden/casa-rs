@@ -34,6 +34,7 @@ pub(crate) fn _arm_solve_test(stage: &str, channel: usize) -> PyResult<()> {
         "polynomial-spectrum" => Checkpoint::PolynomialSpectrumFinished(0),
         "polarization-batch" => Checkpoint::PolarizationBatchFinished(channel),
         "leakage-iteration" => Checkpoint::LeakageIterationFinished(channel),
+        "circular-source" => Checkpoint::CircularSourceBatchFinished(channel),
         "before-publication" => Checkpoint::BeforePublication,
         "publication-accepted" => Checkpoint::PublicationAccepted,
         _ => {

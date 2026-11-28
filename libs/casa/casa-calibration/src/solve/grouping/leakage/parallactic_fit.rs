@@ -81,11 +81,11 @@ pub(super) fn solve(
         let mut phase = if circular {
             let slope = fit_complex(
                 rows.clone().map(|row| {
-                    (
+                    Ok(Some((
                         row.weight,
                         row.model / row.weight,
                         row.corrected / row.weight,
-                    )
+                    )))
                 }),
                 control,
             )?;
@@ -121,26 +121,10 @@ pub(super) fn solve(
             .for_each(|phase| *phase = -*phase);
     }
     let qu = if circular {
-        let rows = segments.iter().filter_map(|segment| {
-            let (weight, model, corrected) = segment.channels.iter().zip(&phases).fold(
-                (0.0, Complex64::ZERO, Complex64::ZERO),
-                |(weight, model, corrected), (row, phase)| {
-                    let Some(phase) = phase.filter(|_| row.weight > 0.0) else {
-                        return (weight, model, corrected);
-                    };
-                    let amplitude = row.model.norm();
-                    if amplitude == 0.0 || !amplitude.is_finite() {
-                        return (weight, model, corrected);
-                    }
-                    (
-                        weight + row.weight,
-                        model + row.weight * row.model / amplitude,
-                        corrected + row.corrected / phase,
-                    )
-                },
-            );
-            (weight > 0.0).then(|| (weight, model / weight, corrected / weight))
-        });
+        let rows = segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| circular_source_row(segment, &phases, index, control));
         fit_complex(rows, control)?
     } else {
         fit_linear(segments, &phases, control)?
@@ -152,6 +136,45 @@ pub(super) fn solve(
             .collect(),
         to_complex32(qu),
     ))
+}
+
+type ComplexFitRow = (f64, Complex64, Complex64);
+
+fn circular_source_row(
+    segment: &Segment,
+    phases: &[Option<Complex64>],
+    segment_index: usize,
+    control: SolveControl<'_>,
+) -> Result<Option<ComplexFitRow>, GainSolveError> {
+    let (mut weight, mut model, mut corrected) = (0.0, Complex64::ZERO, Complex64::ZERO);
+    for (block_index, (channels, phases)) in segment
+        .channels
+        .chunks(GATHER_ROWS)
+        .zip(phases.chunks(GATHER_ROWS))
+        .enumerate()
+    {
+        control.check()?;
+        for (row, phase) in channels.iter().zip(phases) {
+            let Some(phase) = phase.filter(|_| row.weight > 0.0) else {
+                continue;
+            };
+            let amplitude = row.model.norm();
+            if amplitude == 0.0 || !amplitude.is_finite() {
+                continue;
+            }
+            weight += row.weight;
+            model += row.weight * row.model / amplitude;
+            corrected += row.corrected / phase;
+        }
+        #[cfg(feature = "solve-test-hooks")]
+        control.observe(
+            crate::solve_test_hooks::Checkpoint::CircularSourceBatchFinished(
+                segment_index * segment.channels.len().div_ceil(GATHER_ROWS) + block_index,
+            ),
+        );
+        let _ = (segment_index, block_index);
+    }
+    Ok((weight > 0.0).then(|| (weight, model / weight, corrected / weight)))
 }
 
 fn fit_phase<'a>(
@@ -187,27 +210,31 @@ fn fit_phase<'a>(
 }
 
 fn fit_complex(
-    rows: impl Iterator<Item = (f64, Complex64, Complex64)>,
+    rows: impl Iterator<Item = Result<Option<ComplexFitRow>, GainSolveError>>,
     control: SolveControl<'_>,
 ) -> Result<Complex64, GainSolveError> {
+    control.check()?;
     let (mut weight, mut power) = (0.0, 0.0);
     let (mut model, mut corrected, mut product) =
         (Complex64::ZERO, Complex64::ZERO, Complex64::ZERO);
-    for (index, (w, m, d)) in rows.enumerate() {
-        if index % GATHER_ROWS == 0 {
+    for (index, row) in rows.enumerate() {
+        if index > 0 && index % GATHER_ROWS == 0 {
             control.check()?;
         }
+        let Some((w, m, d)) = row? else { continue };
         weight += w;
         power += w * m.norm_sqr();
         model += w * m;
         corrected += w * d;
         product += w * m.conj() * d;
     }
-    let (values, rank) = casa_numerics::solve_complex_normal_equations(
+    control.check()?;
+    let solution = casa_numerics::solve_complex_normal_equations(
         vec![weight.into(), model, model.conj(), power.into()],
         vec![corrected, product],
-    )
-    .ok_or(GainSolveError::SingularSourcePolarization)?;
+    );
+    control.check()?;
+    let (values, rank) = solution.ok_or(GainSolveError::SingularSourcePolarization)?;
     if rank < 2 {
         return Err(GainSolveError::SingularSourcePolarization);
     }

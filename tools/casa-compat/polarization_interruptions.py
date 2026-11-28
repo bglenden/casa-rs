@@ -14,6 +14,7 @@ from calibration_smoothcal_oracle import opened
 from gaincal_cross_hand_oracle import compare_record
 from polcal_cross_hand_oracle import plant_cross_hand
 from polcal_leakage_solve_oracle import plant, put_observations
+from polcal_parallactic_oracle import compare_stokes_result
 from polcal_standard_leakage_oracle import compare
 
 
@@ -22,6 +23,7 @@ CASES = {
     'xyf-gather': ('XYf+QU', 'polarization-batch', 'replace'),
     'polcal-prior': ('D', 'polarization-prior', 'create'),
     'polcal-iteration': ('Df', 'leakage-iteration', 'replace'),
+    'polcal-circular-source': ('Xfparang+QU', 'circular-source', 'replace'),
     'polcal-replace': ('Df', 'before-publication', 'replace'),
     'xyf-append': ('XYf+QU', 'before-publication', 'append'),
     'polcal-accepted': ('Df', 'publication-accepted', 'append'),
@@ -34,6 +36,7 @@ CHECKPOINTS = {
                                                  'DeferredPriorBatchPrepared(0)']),
     'leakage-iteration': ('LeakageIteration', ['LeakageIterationEvaluated(0)',
                                               'LeakageIterationFinished(0)']),
+    'circular-source': ('CircularSourceBatch', ['CircularSourceBatchFinished(0)']),
 }
 
 
@@ -44,23 +47,29 @@ def snapshot(path):
 
 def prepare(root, mode, stage):
     cross_hand = mode.startswith('XY')
+    circular = mode == 'Xfparang+QU'
     vis, leak, gains, stokes, sky = plant(
-        root, 'XX XY YX YY', integration_seconds=100 if cross_hand else 600,
+        root, 'RR RL LR LL' if circular else 'XX XY YX YY',
+        integration_seconds=100 if cross_hand else 600,
     )
     options = dict(field='0', refant='A0', solint='inf')
     prior = None
-    if cross_hand:
+    if cross_hand or circular:
         with opened(vis) as table:
-            fields = table.getcol('FIELD_ID')
-            chosen = (fields == 0) & (table.getcol('ANTENNA1') != table.getcol('ANTENNA2'))
-            assert np.count_nonzero(chosen) == 720
-            assert len(set(table.getcol('SCAN_NUMBER')[chosen])) == 1
-            assert len(set(table.getcol('DATA_DESC_ID')[chosen])) == 1
+            if cross_hand:
+                fields = table.getcol('FIELD_ID')
+                chosen = (fields == 0) & (table.getcol('ANTENNA1') != table.getcol('ANTENNA2'))
+                assert np.count_nonzero(chosen) == 720
+                assert len(set(table.getcol('SCAN_NUMBER')[chosen])) == 1
+                assert len(set(table.getcol('DATA_DESC_ID')[chosen])) == 1
             epoch = table.getcol('TIME').min()
         phase = root/'phase.cal'
         plant_cross_hand(vis, phase, 5, epoch)
         put_observations(vis, sky, [phase])
-        options.update(gaintype=mode, refant='A3', smodel=[1.6, 0., 0., 0.], preavg=300.)
+        if cross_hand:
+            options.update(gaintype=mode, refant='A3', smodel=[1.6, 0., 0., 0.], preavg=300.)
+        else:
+            options.update(poltype=mode, refant='A2', smodel=stokes)
     else:
         injected = [leak]
         if stage == 'polarization-prior':
@@ -86,6 +95,30 @@ def compare_product(reference, destination, cross_hand):
     return error
 
 
+def omit_cross_hand_weights(vis):
+    with opened(vis, True) as table:
+        assert 'SIGMA_SPECTRUM' not in table.colnames() or not table.iscelldefined('SIGMA_SPECTRUM', 0)
+        assert not table.getcol('FLAG').any()
+        original = table.getcol('SIGMA')
+        sigma = original.copy()
+        sigma[1:3] = 0.
+        table.putcol('SIGMA', sigma)
+        return original
+
+
+def check_singular_retry(solve, task, vis, destination, old, source, sigma):
+    try:
+        solve(task, destination)
+    except RuntimeError as error:
+        assert 'Source polarization solution is singular' in str(error), error
+    else:
+        raise AssertionError('zero cross-hand weights did not produce a singular fit')
+    assert snapshot(destination) == old
+    assert snapshot(vis) == source
+    with opened(vis, True) as table:
+        table.putcol('SIGMA', sigma)
+
+
 def run_case(root, case, native, arm):
     root.mkdir()
     mode, stage, policy = CASES[case]
@@ -103,6 +136,7 @@ def run_case(root, case, native, arm):
     if policy != 'create':
         shutil.copytree(reference, destination, ignore=shutil.ignore_patterns('table.lock'))
         old = snapshot(destination)
+    sigma = omit_cross_hand_weights(vis) if stage == 'circular-source' else None
     source = snapshot(vis)
     prior_state = snapshot(prior) if prior else None
     log = root/'signal.logtable'
@@ -144,12 +178,17 @@ def run_case(root, case, native, arm):
         else:
             assert snapshot(destination) == old
 
+    if sigma is not None:
+        check_singular_retry(solve, task, vis, destination, old, source, sigma)
+        source = snapshot(vis)
     retry = solve(task, destination, append=policy == 'append')
     if policy == 'append':
         result = solve(casa_task, reference, append=True)
     if cross_hand:
         compare_record(result, retry)
-    error = compare_product(reference, destination, cross_hand)
+    if mode == 'Xfparang+QU':
+        compare_stokes_result({'casa': result, 'native': retry})
+    error = compare_product(reference, destination, cross_hand or mode == 'Xfparang+QU')
     assert not list(root.glob('.output.cal.casa-rs-*'))
     assert snapshot(vis) == source
     print(case, 'SIGINT and independent CASA retry', error, flush=True)
