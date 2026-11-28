@@ -457,6 +457,7 @@ pub(super) fn projected_times(
     ddid_to_spw: &BTreeMap<i32, i32>,
     correlations: Option<&CorrelationSelection>,
     input_view: Option<&dyn PreparedTransformInputView>,
+    work: super::TimeWork<'_>,
 ) -> Result<Vec<f64>, MsTransformError> {
     let table_error = |source: TableError| MsTransformError::MutateMeasurementSet {
         path: input
@@ -475,6 +476,7 @@ pub(super) fn projected_times(
     groups
         .iter()
         .map(|group| {
+            work.check()?;
             let first = group.first.time;
             let mut last = group.rows.last().expect("time groups have rows").physical;
             if group.rows.len() > 1 {
@@ -485,6 +487,7 @@ pub(super) fn projected_times(
                 // selected sample unflagged, or the last input when all are flagged.
                 // Walk backwards so an ordinary group reads only one FLAG cell.
                 for member in group.rows.iter().rev() {
+                    work.check()?;
                     let indices = [member.physical];
                     let mut computed = input_view
                         .map(|view| view.read(table, &indices, &["FLAG"]))

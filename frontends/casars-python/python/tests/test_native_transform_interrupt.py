@@ -2,6 +2,7 @@
 """Interrupt public transform tasks at their opt-in test checkpoints."""
 
 import shutil
+import signal
 
 import numpy as np
 import pytest
@@ -22,6 +23,11 @@ def messages(path):
 def checkpoints(log, stage):
     prefix = f"transform test checkpoint {stage}"
     return [message.removeprefix(prefix) for message in log if message.startswith(prefix)]
+
+
+def dataset_bytes(path):
+    return {file.relative_to(path): file.read_bytes() for file in path.rglob("*")
+            if file.is_file() and file.name != "table.lock"}
 
 
 @pytest.mark.skipif(
@@ -103,3 +109,144 @@ def test_sigint_discards_staged_transform_and_allows_retry(
     assert metadata.open(str(output))
     assert metadata.nchan(0) == 2
     assert metadata.done()
+
+
+@pytest.fixture
+def averaging_source(native_dataset, tmp_path):
+    path = tmp_path / "averaging.ms"
+    shutil.copytree(native_dataset, path)
+    table = tools.table()
+    assert table.open(str(path), nomodify=False)
+    try:
+        times, integrations = np.unique(table.getcol("TIME"), return_inverse=True)
+        assert len(times) >= 3
+        shape = table.getcol("DATA").shape
+        assert shape[:2] == (2, 4)
+        samples = (integrations + 1) * 10 + np.arange(4)[None, :, None] + np.arange(2)[:, None, None]
+        data = (samples + 1j * samples).astype(np.complex64)
+        flags = np.zeros(shape, dtype=bool)
+        flags[0, 1, integrations == 0] = True
+        assert table.putcol("DATA", data)
+        assert table.putcol("FLAG", flags)
+        assert table.putcol("FLAG_ROW", np.zeros(shape[-1], dtype=bool))
+        for column in ("WEIGHT", "SIGMA"):
+            assert table.putcol(column, np.ones((shape[0], shape[-1]), dtype=np.float32))
+        baselines = tuple(zip(table.getcol("ANTENNA1"), table.getcol("ANTENNA2"), strict=True))
+    finally:
+        assert table.done()
+    expected = {}
+    for pair in set(baselines):
+        rows = np.array([value == pair for value in baselines])
+        assert rows.sum() >= 3
+        selected = data[:, 1:3, rows]
+        valid = ~flags[:, 1:3, rows]
+        expected[pair] = np.where(valid, selected, 0).sum(axis=2) / valid.sum(axis=2)
+    return path, expected
+
+
+@pytest.mark.skipif(
+    not hasattr(_core, "_arm_transform_test"), reason="requires transform-test-hooks on POSIX"
+)
+@pytest.mark.parametrize("surface", ["mstransform", "split", "ms.split"])
+@pytest.mark.parametrize(
+    ("mode", "started", "finished"),
+    [
+        ("time-flags", "FlagReadStarted", "FlagReadFinished"),
+        ("time-metadata", "TimeMetadataStarted", "TimeMetadataFinished"),
+        ("time-input", "TimeInputStarted", "TimeInputAccumulated"),
+        ("before-publication", None, None),
+    ],
+)
+def test_sigint_stops_time_average_and_preserves_output(
+    surface, mode, started, finished, averaging_source, native_dataset, tmp_path, monkeypatch, request,
+):
+    source, expected = averaging_source
+    output = tmp_path / "average.ms"
+    logfile = tmp_path / "time-interrupted.logtable"
+    source_bytes = dataset_bytes(source)
+    legacy = surface == "ms.split"
+    if legacy:
+        ms = tools.ms()
+        assert ms.open(str(source))
+        request.addfinalizer(ms.done)
+
+        def run():
+            assert ms.split(str(output), spw="0:1~2", timebin="100s")
+    else:
+        task = getattr(tasks, surface)
+        parameters = dict(vis=str(source), outputvis=str(output), datacolumn="data",
+                          spw="0:1~2", timebin="100s", keepflags=False)
+        if surface == "mstransform":
+            parameters.update(timeaverage=True)
+
+        def run():
+            assert task(**parameters) is None
+
+    monkeypatch.setenv("CASA_RS_LOG_STDERR_PRIORITY", "off")
+    monkeypatch.setenv("CASA_RS_LOG_TABLE", str(logfile))
+    monkeypatch.setenv("CASA_RS_LOG_TABLE_PRIORITY", "DEBUG")
+    if mode == "before-publication":
+        # An output already present at dispatch is refused. Simulate another
+        # producer publishing while this invocation still holds private staging.
+        other = tmp_path / "other.ms"
+        shutil.copytree(native_dataset, other)
+        old_bytes = dataset_bytes(other)
+
+        def publish_other(signum, frame):
+            if legacy:
+                assert ms.name() == str(source)
+            other.rename(output)
+            signal.default_int_handler(signum, frame)
+
+        previous = signal.signal(signal.SIGINT, publish_other)
+    _core._arm_transform_test(
+        "before-tool-publication" if legacy and mode == "before-publication" else mode
+    )
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            run()
+    finally:
+        if mode == "before-publication":
+            signal.signal(signal.SIGINT, previous)
+
+    log = messages(logfile)
+    assert any(message.startswith(f"{surface} interrupted") for message in log)
+    assert dataset_bytes(source) == source_bytes
+    assert not list(tmp_path.glob(".average.ms.casa-rs-incomplete-*"))
+    assert not list(tmp_path.glob(".tmp*"))
+    if mode == "before-publication":
+        assert checkpoints(log, "BeforeToolPublication" if legacy else "BeforePublication") == [""]
+        assert dataset_bytes(output) == old_bytes
+        if not legacy:
+            output.rename(other)
+    else:
+        assert checkpoints(log, started) == ["(2)"]
+        assert checkpoints(log, finished) == ["(2)"]
+        if mode == "time-input":
+            assert checkpoints(log, "TimeInputRead") == ["(2)"]
+        assert not checkpoints(log, "BeforePublication")
+        assert not checkpoints(log, "BeforeToolPublication")
+        assert not checkpoints(log, "VisibilityBatchStaged")
+        assert not output.exists()
+
+    retry_log = tmp_path / "time-retry.logtable"
+    monkeypatch.setenv("CASA_RS_LOG_TABLE", str(retry_log))
+    if legacy and mode == "before-publication":
+        # The real replacement path holds the destination's table locks.
+        run()
+    else:
+        _core._arm_transform_test("observe")
+        run()
+        retry = messages(retry_log)
+        assert checkpoints(retry, "TimeInputAccumulated")[:2] == ["(2)", "(1)"]
+    assert not list(tmp_path.glob(".average.ms.casa-rs-incomplete-*"))
+    table = open_table(output)
+    try:
+        pairs = tuple(zip(table.getcol("ANTENNA1"), table.getcol("ANTENNA2"), strict=True))
+        assert len(pairs) == len(expected) and set(pairs) == expected.keys()
+        np.testing.assert_allclose(table.getcol("DATA"),
+                                   np.stack([expected[pair] for pair in pairs], axis=-1))
+        np.testing.assert_array_equal(table.getcol("FLAG"), False)
+        np.testing.assert_array_equal(table.getcol("FLAG_ROW"), False)
+    finally:
+        assert table.done()

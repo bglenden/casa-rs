@@ -49,6 +49,7 @@ pub(super) fn order_rows(
     let legacy = legacy_time.is_some();
     let splitting = matches!(options.legacy_tool, Some(LegacyMsTool::Split(_)));
     let spw = request.spw.trim();
+    let work = TimeWork(options.cancel.as_ref());
     let time_groups = options
         .time_averaging
         .map(|time| {
@@ -61,8 +62,9 @@ pub(super) fn order_rows(
                     correlations,
                     None,
                 )?;
-                let per_block = flag_filter_read_plan(rows.len(), budget, dimensions.values())
-                    .map_err(selection_error)?;
+                let per_block =
+                    flag_filter_read_plan(rows.len(), budget, dimensions.values(), work)
+                        .map_err(selection_error)?;
                 let flag_axes = (splitting && (spw.contains(':') || correlations.is_some()))
                     .then_some(SelectedFlagAxes {
                         channels: channel_selection,
@@ -75,8 +77,9 @@ pub(super) fn order_rows(
                     &selected_ddids,
                     per_block,
                     flag_axes.as_ref(),
+                    work,
                 )?;
-                let groups = legacy_time::plan(input, &rows, valid, time, legacy)?;
+                let groups = legacy_time::plan(input, &rows, valid, time, legacy, work)?;
                 if groups.is_empty() {
                     return Err(MsTransformError::EmptySelection {
                         path: request.input_ms.display().to_string(),
@@ -84,7 +87,7 @@ pub(super) fn order_rows(
                 }
                 Ok(groups)
             } else {
-                time_average::plan(input, &rows, time, order, None)
+                time_average::plan(input, &rows, time, order, None, work)
             }
         })
         .transpose()?;

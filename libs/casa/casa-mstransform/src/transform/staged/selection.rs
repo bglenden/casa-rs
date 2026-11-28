@@ -332,10 +332,18 @@ pub(super) fn filter_selected_rows(
             correlations.as_ref(),
             None,
         )?;
-        let flag_rows = flag_filter_read_plan(selected_rows.len(), budget, dimensions.values())
-            .map_err(selection_error)?;
-        (selected_rows, selected_ddids) =
-            keep_unflagged_rows(input, &selected_rows, &selected_ddids, flag_rows, None)?;
+        let work = TimeWork(options.cancel.as_ref());
+        let flag_rows =
+            flag_filter_read_plan(selected_rows.len(), budget, dimensions.values(), work)
+                .map_err(selection_error)?;
+        (selected_rows, selected_ddids) = keep_unflagged_rows(
+            input,
+            &selected_rows,
+            &selected_ddids,
+            flag_rows,
+            None,
+            work,
+        )?;
         if options.time_averaging.is_some() || view_factory.is_some() {
             let kept = selected_rows.iter().copied().collect::<BTreeSet<_>>();
             rows.retain(|row| kept.contains(&row.row_index));

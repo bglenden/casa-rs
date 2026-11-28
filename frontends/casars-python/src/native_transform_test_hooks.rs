@@ -26,6 +26,11 @@ pub(crate) fn _arm_transform_test(mode: &str) -> PyResult<()> {
         "observe" => Control::Observe,
         "scalar" => Control::Interrupt(Checkpoint::ScalarChunkStaged),
         "visibility" => Control::Interrupt(Checkpoint::VisibilityBatchStaged(0)),
+        "time-flags" => Control::Interrupt(Checkpoint::FlagReadFinished(2)),
+        "time-metadata" => Control::Interrupt(Checkpoint::TimeMetadataFinished(2)),
+        "time-input" => Control::Interrupt(Checkpoint::TimeInputAccumulated(2)),
+        "before-publication" => Control::Interrupt(Checkpoint::BeforePublication),
+        "before-tool-publication" => Control::Interrupt(Checkpoint::BeforeToolPublication),
         _ => return Err(PyValueError::new_err("unknown transform test checkpoint")),
     };
     NEXT_TRANSFORM.set(Some(control));

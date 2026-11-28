@@ -18,8 +18,24 @@ pub enum Checkpoint {
     VisibilityBatchStarted(usize),
     /// The visibility batch starting at this output row was staged.
     VisibilityBatchStaged(usize),
+    /// Starting a FLAG filter read of this many selected input rows.
+    FlagReadStarted(usize),
+    /// Finished reading and checking this many input rows' flags.
+    FlagReadFinished(usize),
+    /// Starting a time-group metadata read of this many rows.
+    TimeMetadataStarted(usize),
+    /// The grouping keys for this block have been read.
+    TimeMetadataFinished(usize),
+    /// Starting a read of the inputs to a time accumulator.
+    TimeInputStarted(usize),
+    /// Visibility and scalar input cells for this block have been read.
+    TimeInputRead(usize),
+    /// This many input rows have contributed to the time accumulator.
+    TimeInputAccumulated(usize),
     /// All writes to private staging finished, before the final rename.
     BeforePublication,
+    /// Tool staging and private HISTORY are complete, before replacing its destination.
+    BeforeToolPublication,
 }
 
 struct Restore(Option<Observer>);
@@ -43,10 +59,25 @@ pub(super) fn limit_batch_rows(planned: usize) -> usize {
     CONTROLS.with_borrow(|observer| if observer.is_some() { 1 } else { planned })
 }
 
+pub(super) fn limit_time_rows(planned: usize) -> usize {
+    CONTROLS.with_borrow(|observer| {
+        if observer.is_some() {
+            planned.min(2)
+        } else {
+            planned
+        }
+    })
+}
+
 pub(super) fn notify(checkpoint: Checkpoint) {
     CONTROLS.with_borrow(|observer| {
         if let Some(observe) = observer {
             observe(checkpoint);
         }
     });
+}
+
+/// Observe legacy tool publication from a lock-free test invocation.
+pub fn before_tool_publication() {
+    notify(Checkpoint::BeforeToolPublication);
 }

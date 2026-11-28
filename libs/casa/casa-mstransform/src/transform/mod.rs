@@ -69,6 +69,8 @@ mod subtable_copy;
 pub(crate) mod task_history;
 pub mod time_average;
 mod time_projection;
+mod time_work;
+use time_work::TimeWork;
 mod visibility_columns;
 
 pub use baseline::{SpectrumBaseline, SpectrumRow, SpectrumWeights};
