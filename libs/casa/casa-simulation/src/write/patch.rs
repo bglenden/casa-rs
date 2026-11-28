@@ -77,7 +77,6 @@ const PIPELINE_PHASE: &str = "the simulator's reads, prediction and noise for th
 /// What the patch rewrites.
 #[derive(Debug, Clone, Copy)]
 struct PatchShape {
-    rows: usize,
     scans: usize,
     correlations: usize,
     channels: usize,
@@ -127,7 +126,6 @@ struct PatchContext<'s> {
     session: &'s Simulator,
     packed: Msv2PackedPatch,
     _opening: Reservation,
-    rows: usize,
     partial_rows: bool,
 }
 
@@ -182,7 +180,6 @@ pub(crate) fn patch_measurement_set(session: &Simulator) -> SimulatorResult<()> 
     let mut context = PatchContext {
         session,
         packed: Msv2PackedPatch::open(session.path(), rows, generation).map_err(lock_error)?,
-        rows,
         partial_rows: !selected_components && plan.has_partial_rows(session.scans()),
         _opening: reservation,
     };
@@ -251,7 +248,6 @@ fn patch_range(
         columns.push("MODEL_DATA");
     }
     let shape = PatchShape {
-        rows: context.rows,
         scans: session.scans().len(),
         correlations,
         channels,
@@ -341,7 +337,7 @@ fn patch_range(
         .as_ref()
         .map_or((0, Duration::ZERO), DataStage::grid_preparations);
     tracing::info!(
-        rows = shape.rows,
+        rows = rows.len(),
         columns = ?columns,
         reads_data = shape.reads_data,
         batches = patch.batches,
@@ -731,7 +727,16 @@ fn admit_patch(
     // The plan holds the selected rows, and copies them once to check them.
     // Its batches aim at casa-ms's batch size, whatever the budget allows,
     // as a new MeasurementSet's tile bands do.
-    let index_bytes = 2 * (shape.rows * size_of::<usize>()) as u64;
+    let index_bytes = (rows.len() as u64).saturating_mul(2 * size_of::<usize>() as u64);
+    let index_memory = admit(
+        host,
+        policy,
+        &Demand {
+            phase: WRITER_PHASE,
+            memory: index_bytes,
+        },
+    )
+    .map_err(SimulatorError::admission)?;
     let mut writer_bytes = usize::try_from((free / 2).saturating_sub(index_bytes))
         .unwrap_or(usize::MAX)
         .min(TARGET_BATCH_BYTES);
@@ -749,7 +754,7 @@ fn admit_patch(
             policy,
             &Demand {
                 phase: WRITER_PHASE,
-                memory: plan.maximum_resident_bytes() as u64 + index_bytes,
+                memory: plan.maximum_resident_bytes() as u64,
             },
         )
         .map_err(SimulatorError::admission)?;
@@ -799,6 +804,7 @@ fn admit_patch(
         .map_err(SimulatorError::admission)?;
         reservation.join(pipeline);
         let grid_bytes = admit_field_grids(resources, prediction, &mut reservation)?;
+        reservation.join(index_memory);
         return Ok(PatchAdmission {
             plan,
             cores,
@@ -912,4 +918,83 @@ fn run_bytes(scans: usize, batch_rows: usize) -> u64 {
     (runs * size_of::<Run>()
         + noise_jobs * size_of::<NoiseJob<'static>>()
         + component_jobs * components::JOB_BYTES) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    use casa_imaging_runtime::{HostResources, ResourcePolicy, process_cache_bytes};
+
+    use super::*;
+    use crate::{BackendRequest, session::plan::DataPlan};
+
+    struct LargestAllocation;
+
+    thread_local! {
+        static LARGEST: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: LargestAllocation = LargestAllocation;
+
+    // SAFETY: requests and matching deallocations are forwarded unchanged
+    // to System. The counter allocates no memory and is local to the caller.
+    unsafe impl GlobalAlloc for LargestAllocation {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let _ = LARGEST.try_with(|seen| seen.set(seen.get().max(layout.size())));
+            // SAFETY: the caller supplied the allocator's layout.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: this pointer and layout came from System.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[test]
+    fn refuses_the_row_index_before_allocating_it() {
+        let budget = 1 << 20;
+        let resources = SessionResources::pinned(
+            HostResources {
+                threads: 1,
+                performance_cores: 1,
+                available_memory: 1 << 30,
+                metal: false,
+            },
+            ResourcePolicy::Explicit {
+                workers: 1,
+                memory: process_cache_bytes() + budget,
+            },
+            BackendRequest::Cpu,
+        )
+        .unwrap();
+        let rows = 0..1_048_576;
+        let shape = PatchShape {
+            scans: 1,
+            correlations: 1,
+            channels: 1,
+            reads_data: false,
+            reads_flags: false,
+            reads_scratch: [false; 2],
+            columns: 1,
+            antennas: 1,
+            airmass: false,
+            times: false,
+            noise_scales: NoiseScales::of(&DataPlan::default(), 1, None),
+        };
+        LARGEST.with(|seen| seen.set(0));
+        let error = admit_patch(&resources, &shape, &["DATA"], None, &rows).unwrap_err();
+        let largest = LARGEST.with(Cell::get);
+        eprintln!("largest allocation {largest} B, residual cap {budget} B");
+        let refused = error.admission_refused().expect("typed refusal");
+        assert_eq!(refused.phase, WRITER_PHASE);
+        assert!(refused.required > refused.available);
+        assert!(
+            largest < budget as usize,
+            "largest allocation {largest} B exceeds {budget} B residual cap"
+        );
+    }
 }
