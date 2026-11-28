@@ -9,19 +9,29 @@ use std::ops::{Div, Mul};
 use std::path::{Path, PathBuf};
 
 use casa_coordinates::CoordinateType;
-use casa_core::{ArrayD, RecordValue, Value};
-use casa_tables::publication::{exchange_directories, rename_without_replacing};
+use casa_core::{ArrayD, RecordValue, Value, cancellation::Cancellation};
 use casa_tables::{Table, TableOptions};
 use ndarray::{IxDyn, Zip};
 
-use super::imsubimage::{SubimagePlan, SubimageRegion, region::SubimageSelection};
-use super::{combined_selection_mask, is_fits_file};
+use super::axes::StridedSection;
+use super::image_output::Destination;
+use super::imsubimage::{
+    SubimagePlan, SubimageRegion, read_window::PixelSections, region::SubimageSelection,
+};
+use super::is_fits_file;
+use super::lel_mask::PreparedMask;
+use super::selected_image::{SelectedMask, check, publish};
 use crate::{ImpbcorRequest, ImportFitsRequest, PbcorBeam, PbcorRegion, PbcorSummary, importfits};
+use beam::BeamLayout;
 use casa_images::{AnyPagedImage, ImageError, ImagePixel, PagedImage};
 
-pub(super) fn run(request: &ImpbcorRequest) -> Result<PbcorSummary, ImageError> {
+pub(super) fn run(
+    request: &ImpbcorRequest,
+    cancellation: Option<&Cancellation>,
+) -> Result<PbcorSummary, ImageError> {
+    check(cancellation)?;
     let correction = Correction::parse(&request.mode)?;
-    let destination = destination(request)?;
+    let destination = Destination::inspect(&destination(request)?, request.overwrite)?;
     let input = import_fits_for_reading(&request.imagename)?;
     let image = AnyPagedImage::open(
         input
@@ -32,6 +42,7 @@ pub(super) fn run(request: &ImpbcorRequest) -> Result<PbcorSummary, ImageError> 
         PbcorBeam::Image(path) => Some(path.as_path()),
         PbcorBeam::Pixels(_) => None,
     };
+    check(cancellation)?;
     let converted = beam_path
         .map(import_fits_for_reading)
         .transpose()?
@@ -40,17 +51,27 @@ pub(super) fn run(request: &ImpbcorRequest) -> Result<PbcorSummary, ImageError> 
         .map(|path| AnyPagedImage::open(converted.as_ref().map_or(path, |(_, path)| path)))
         .transpose()?;
     match (&image, &beam) {
-        (AnyPagedImage::Float32(image), Some(AnyPagedImage::Float32(beam))) => {
-            run_typed(image, Some(beam), request, correction, &destination)
-        }
-        (AnyPagedImage::Float64(image), Some(AnyPagedImage::Float64(beam))) => {
-            run_typed(image, Some(beam), request, correction, &destination)
-        }
+        (AnyPagedImage::Float32(image), Some(AnyPagedImage::Float32(beam))) => run_typed(
+            image,
+            Some(beam),
+            request,
+            correction,
+            &destination,
+            cancellation,
+        ),
+        (AnyPagedImage::Float64(image), Some(AnyPagedImage::Float64(beam))) => run_typed(
+            image,
+            Some(beam),
+            request,
+            correction,
+            &destination,
+            cancellation,
+        ),
         (AnyPagedImage::Float32(image), None) => {
-            run_typed(image, None, request, correction, &destination)
+            run_typed(image, None, request, correction, &destination, cancellation)
         }
         (AnyPagedImage::Float64(image), None) => {
-            run_typed(image, None, request, correction, &destination)
+            run_typed(image, None, request, correction, &destination, cancellation)
         }
         _ => Err(ImageError::InvalidMetadata(
             "impbcor requires matching real-valued image pixel types".into(),
@@ -80,11 +101,13 @@ fn run_typed<T>(
     pb: Option<&PagedImage<T>>,
     request: &ImpbcorRequest,
     correction: Correction,
-    destination: &Path,
+    destination: &Destination,
+    cancellation: Option<&Cancellation>,
 ) -> Result<PbcorSummary, ImageError>
 where
     T: ImagePixel + Into<f64> + From<f32> + Copy + Mul<Output = T> + Div<Output = T>,
 {
+    check(cancellation)?;
     let record = region_record(image, request.region.as_ref())?;
     let region = match request.region.as_ref() {
         Some(PbcorRegion::Text(text)) if record.is_none() && !text.trim().is_empty() => {
@@ -128,31 +151,35 @@ where
             "Only a single n-dimensional rectangular region is supported".into(),
         ));
     }
-    let mut data = image.get_slice(&selection.start, &selection.shape)?;
-    let mut mask =
-        combined_selection_mask(image, &selection, request.mask.as_deref(), request.stretch)?;
-    selection.apply_selection_masks(&mut mask);
-    let beam = match (&request.pbimage, pb) {
-        (PbcorBeam::Pixels(values), _) => beam::array(image, values, &selection)?,
-        (PbcorBeam::Image(_), Some(beam)) => beam::image(image, beam, &selection)?,
+    let mut mask = PreparedMask::new_for_output(
+        request.mask.as_deref(),
+        image.shape(),
+        image.coordinates(),
+        request.stretch,
+        Some(destination.path()),
+    )?;
+    if let Some(mask) = &mut mask {
+        mask.set_cancellation(cancellation);
+    }
+    let (beam, layout, pb_label) = match (&request.pbimage, pb) {
+        (PbcorBeam::Pixels(values), _) => (
+            Beam::Pixels(values),
+            BeamLayout::for_array(image, values.shape())?,
+            format!("floating-point beam array {:?}", values.shape()),
+        ),
+        (PbcorBeam::Image(path), Some(beam)) => (
+            Beam::Image(beam),
+            BeamLayout::for_image(image, beam)?,
+            path.display().to_string(),
+        ),
         _ => unreachable!("a named primary beam was opened before execution"),
     };
-    let mut valid = mask.unwrap_or_else(|| ArrayD::from_elem(IxDyn(&selection.shape), true));
-    correction.apply_to_window(
-        &mut data,
-        &mut valid,
-        &beam.pixels,
-        beam.mask.as_ref(),
-        request.cutoff as f32,
-    )?;
     let coords = match image.table().keywords().get("coords") {
         Some(Value::Record(record)) => Some(record.clone()),
         _ => None,
     };
     let plan = SubimagePlan::from_selection(image, coords, selection, false, &[], None)?;
-    let valid_pixels = valid.iter().filter(|&&good| good).count();
-    let parent = destination.parent().ok_or(ImageError::NotPersistent)?;
-    let stage = tempfile::tempdir_in(parent).map_err(output_error)?;
+    let stage = destination.stage(".casa-rs-selected-image-")?;
     let product = stage.path().join("image");
     let mut output = PagedImage::<T>::create(plan.shape.clone(), plan.coordinates, &product)?;
     if let Some(record) = plan.coordinate_record {
@@ -161,25 +188,24 @@ where
     output.set_units(image.units())?;
     output.set_image_info(&plan.image_info)?;
     output.set_misc_info(image.misc_info())?;
-    output.put_slice(&data, &vec![0; plan.shape.len()])?;
-    if valid_pixels != valid.len() {
-        output.put_mask("mask0", &valid)?;
-        output.set_default_mask("mask0")?;
-    }
-    let pb_label = match &request.pbimage {
-        PbcorBeam::Image(path) => path.display().to_string(),
-        PbcorBeam::Pixels(_) => format!("floating-point beam array {:?}", beam.input_shape),
+    let reader = PixelSections {
+        image,
+        selection: &plan.selection,
+        mask,
     };
+    let valid_pixels = correct_tiles(
+        reader,
+        (beam, layout),
+        correction,
+        request.cutoff as f32,
+        &mut output,
+        cancellation,
+    )?;
+    check(cancellation)?;
     write_history(&mut output, request, &pb_label)?;
     output.save()?;
     drop(output);
-    match rename_without_replacing(&product, destination) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && request.overwrite => {
-            check_destination(destination, request)?;
-            exchange_directories(&product, destination).map_err(output_error)?;
-        }
-        result => result.map_err(output_error)?,
-    }
+    publish(destination, stage, &product, cancellation)?;
     Ok(PbcorSummary {
         imagename: request.imagename.display().to_string(),
         pbimage: pb_label,
@@ -190,6 +216,67 @@ where
         units: image.units().to_owned(),
         valid_pixels,
     })
+}
+
+enum Beam<'a, T: ImagePixel> {
+    Pixels(&'a ArrayD<f64>),
+    Image(&'a PagedImage<T>),
+}
+
+fn correct_tiles<T>(
+    reader: PixelSections<'_, T>,
+    (beam, layout): (Beam<'_, T>, BeamLayout),
+    correction: Correction,
+    cutoff: f32,
+    output: &mut PagedImage<T>,
+    cancellation: Option<&Cancellation>,
+) -> Result<usize, ImageError>
+where
+    T: ImagePixel + Into<f64> + From<f32> + Copy + Mul<Output = T> + Div<Output = T>,
+{
+    let stride = vec![1; reader.image.ndim()];
+    let selected = StridedSection {
+        start: &reader.selection.start,
+        shape: &reader.selection.shape,
+        stride: &stride,
+    };
+    let cursor_shape = casa_images::bounded_read_cursor(reader.image.nice_cursor_shape())?;
+    let mut validity = SelectedMask::new(selected.shape);
+    for cursor in selected.cursors(cursor_shape) {
+        check(cancellation)?;
+        let cursor = cursor?;
+        let start = selected.source_start(&cursor.position);
+        let section = StridedSection {
+            start: &start,
+            shape: &cursor.shape,
+            stride: &stride,
+        };
+        let (mut pixels, valid) = reader.read(section.start, section.shape, section.stride)?;
+        let (weights, beam_mask) = match beam {
+            Beam::Pixels(values) => (
+                layout
+                    .read_array(values, &section)
+                    .mapv(|v| T::from(v as f32)),
+                None,
+            ),
+            Beam::Image(image) => layout.read_image(image, &section)?,
+        };
+        let mut valid = valid.unwrap_or_else(|| ArrayD::from_elem(IxDyn(&cursor.shape), true));
+        correction.apply_to_window(
+            &mut pixels,
+            &mut valid,
+            &weights,
+            beam_mask.as_ref(),
+            cutoff,
+        )?;
+        output.put_slice(&pixels, &cursor.position)?;
+        validity.record(&cursor.position, Some(&valid));
+        #[cfg(feature = "selected-image-test-hooks")]
+        crate::selected_image_test_hooks::observe(
+            crate::selected_image_test_hooks::Checkpoint::PbcorTile,
+        );
+    }
+    validity.finish(output, cancellation)
 }
 
 pub(super) fn normalize_stokes<T: ImagePixel>(

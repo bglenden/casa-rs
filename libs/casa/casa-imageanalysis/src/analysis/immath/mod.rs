@@ -3,7 +3,6 @@
 //! `poli`, `lpoli`, and `tpoli`).
 
 mod evalexpr;
-mod output;
 mod pol;
 mod selection;
 
@@ -11,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::expression_workspace::operand_path;
+use super::image_output::Destination;
 use crate::{ImageMathSummary, ImmathRequest};
 use casa_core::cancellation::Cancellation;
 use casa_images::add_image_history;
@@ -42,7 +42,7 @@ pub(super) fn run(
     let varnames = effective_varnames(request);
     let inputs = resolve_inputs(request, &mode, &varnames)?;
     let all_filenames = inputs.all_paths();
-    let destination = output::Destination::inspect(&outfile, request.overwrite)?;
+    let destination = Destination::inspect(&outfile, request.overwrite)?;
     ensure_outfile_does_not_alias_inputs(destination.path(), &all_filenames)?;
     if matches!(mode.as_str(), "evalexpr" | "spix")
         && let Some(metadata) = request
@@ -69,7 +69,7 @@ pub(super) fn run(
         ensure_outfile_does_not_alias_inputs(destination.path(), &mask_paths)?;
     }
 
-    let stage = destination.stage()?;
+    let stage = destination.stage(".casa-rs-immath-")?;
     let product = stage.path().join("image");
     let mut summary = match mode.as_str() {
         "evalexpr" => {

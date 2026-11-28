@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! A private immath product and its final, identity-checked destination.
+//! Private image products and identity-checked publication.
 
 use std::fs::{self, Metadata};
 use std::io;
@@ -33,7 +33,7 @@ impl Destination {
             Ok(metadata) if overwrite => Some(metadata),
             Ok(_) => {
                 return Err(ImageError::Io(format!(
-                    "Output file {} already exists; immath can not proceed, please remove it or change the output file name.",
+                    "Output file {} already exists; the task cannot proceed, please remove it or change the output file name.",
                     path.display()
                 )));
             }
@@ -65,9 +65,9 @@ impl Destination {
         &self.path
     }
 
-    pub(super) fn stage(&self) -> Result<tempfile::TempDir, ImageError> {
+    pub(super) fn stage(&self, prefix: &str) -> Result<tempfile::TempDir, ImageError> {
         tempfile::Builder::new()
-            .prefix(".casa-rs-immath-")
+            .prefix(prefix)
             .tempdir_in(&self.stage_parent)
             .map_err(output_error)
     }
@@ -167,7 +167,7 @@ fn same_entry(expected: &Metadata, current: &Metadata) -> bool {
 
 fn changed(path: &Path) -> ImageError {
     ImageError::Io(format!(
-        "immath output changed during calculation: {}",
+        "image output changed during calculation: {}",
         path.display()
     ))
 }
@@ -189,7 +189,7 @@ mod tests {
         fs::write(target.join("original"), b"old image").unwrap();
         let destination = Destination::inspect(&target, true).unwrap();
         let expected = destination.existing.as_ref().unwrap();
-        let stage = destination.stage().unwrap();
+        let stage = destination.stage(".casa-rs-immath-").unwrap();
         let staged_path = stage.path().to_owned();
         let product = staged_path.join("image");
         fs::create_dir(&product).unwrap();

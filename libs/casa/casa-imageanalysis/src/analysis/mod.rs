@@ -30,12 +30,14 @@ mod extrema;
 pub use expression_workspace::with_image_expression_workspace;
 mod feather;
 pub use feather::feather;
+mod image_output;
 mod imhead_fits;
 mod imhead_masks;
 mod immath;
 mod importfits;
 pub(crate) mod imregrid;
 pub(crate) mod imsubimage;
+mod selected_image;
 pub use imsubimage::ImageRegionSection;
 pub use imsubimage::{
     ChannelLineFit, ChannelLineShape, ImageProfileFit, ImageProfileFitResult, ProfileDivisor,
@@ -338,7 +340,16 @@ pub fn impv(request: &ImpvRequest) -> Result<PvImageSummary, ImageError> {
 /// Extract a CASA `imsubimage` section across pixel/world boxes, CRTF and
 /// saved regions, channel/Stokes selections, LEL masks, and `dropdeg`/`keepaxes`.
 pub fn imsubimage(request: &ImsubimageRequest) -> Result<ImageSubimageSummary, ImageError> {
-    imsubimage::run(request)
+    imsubimage_with_cancellation(request, None)
+}
+
+/// Extract and publish a subimage, observing cancellation while preparing its tiles.
+/// An interrupted task leaves the destination unchanged before acceptance.
+pub fn imsubimage_with_cancellation(
+    request: &ImsubimageRequest,
+    cancellation: Option<&casa_core::cancellation::Cancellation>,
+) -> Result<ImageSubimageSummary, ImageError> {
+    imsubimage::run(request, cancellation)
 }
 
 /// Evaluate CASA `immath` across `evalexpr`, `spix`, `pola`, `poli`, `lpoli`, and `tpoli` modes.
@@ -362,7 +373,16 @@ pub fn immath_with_cancellation(
 /// Returns an error for incompatible beam geometry, invalid selections,
 /// unsupported pixel types, or failed output publication.
 pub fn impbcor(request: &ImpbcorRequest) -> Result<PbcorSummary, ImageError> {
-    impbcor::run(request)
+    impbcor_with_cancellation(request, None)
+}
+
+/// Apply primary-beam correction in bounded tiles, then publish the finished image.
+/// An interrupted task leaves the destination unchanged before acceptance.
+pub fn impbcor_with_cancellation(
+    request: &ImpbcorRequest,
+    cancellation: Option<&casa_core::cancellation::Cancellation>,
+) -> Result<PbcorSummary, ImageError> {
+    impbcor::run(request, cancellation)
 }
 
 pub use self::imregrid::{
