@@ -128,7 +128,7 @@ pub(super) fn transform_array_write_plan(
     ),
     (visibility, spectra, view_bytes): (&VisibilityColumns, &SpectrumProjection, usize),
     resources: MeasurementSetWriteResources,
-) -> Result<(MeasurementSetWritePlan, usize), MsTransformError> {
+) -> Result<(MeasurementSetWritePlan, TransformInputBatches), MsTransformError> {
     let input_path = input.path().unwrap_or_else(|| Path::new("<memory>"));
     let mut dimensions = transform_array_dimensions(
         input,
@@ -554,6 +554,44 @@ pub(super) fn keep_unflagged_rows(
     Ok((kept_rows, kept_descriptions))
 }
 
+pub(super) struct TransformInputBatches {
+    pub(super) admitted: usize,
+    pub(super) cancellable: usize,
+}
+
+impl TransformInputBatches {
+    pub(super) fn output_batches(
+        &self,
+        writer: &MeasurementSetWritePlan,
+        combined: Option<&[combine::Group]>,
+        writes_rows: bool,
+        averaging_time: bool,
+    ) -> (usize, usize) {
+        let per_output = combined
+            .and_then(|groups| groups.iter().map(|group| group.members.len()).max())
+            .unwrap_or(1);
+        let output_rows = |input_rows: usize| {
+            let rows = if writes_rows {
+                writer.batch_rows().min((input_rows / per_output).max(1))
+            } else {
+                input_rows
+            };
+            #[cfg(feature = "transform-test-hooks")]
+            let rows = test_hooks::limit_batch_rows(rows);
+            rows
+        };
+        let visibility = output_rows(self.cancellable);
+        // Scalar streaming checks each column and admitted chunk. Keep its
+        // bulk read size when only visibility processing needs shorter batches.
+        let scalar = if averaging_time {
+            visibility
+        } else {
+            output_rows(self.admitted)
+        };
+        (visibility, scalar)
+    }
+}
+
 pub(super) fn transform_input_batch_rows<'a>(
     rows: usize,
     resources: MeasurementSetWriteResources,
@@ -562,7 +600,7 @@ pub(super) fn transform_input_batch_rows<'a>(
     visibility_bytes_per_sample: usize,
     extra_array_bytes: usize,
     work: TimeWork<'_>,
-) -> Result<usize, MsSelectionError> {
+) -> Result<TransformInputBatches, MsSelectionError> {
     // The input arrays are loaded before slicing, so a small output cell
     // does not imply a small source block. Allow space for array headers too.
     let elements = dimensions
@@ -590,9 +628,12 @@ pub(super) fn transform_input_batch_rows<'a>(
         },
     )?;
     // Preserve the planner's zero-row result.
-    Ok(work
-        .read_rows(plan.rows_per_block, bytes_per_row)
-        .min(plan.rows_per_block))
+    Ok(TransformInputBatches {
+        admitted: plan.rows_per_block,
+        cancellable: work
+            .read_rows(plan.rows_per_block, bytes_per_row)
+            .min(plan.rows_per_block),
+    })
 }
 
 pub(super) fn plan_flag_category_shapes(

@@ -7,8 +7,8 @@ use casa_tables::taql::RecordExpressionType;
 use super::antenna_expr::AntennaSelectionIndices;
 use super::syntax::{row_id_interval, trim_row_id_space};
 use super::{
-    CompiledMsSelection, MsSelection, RowGrammar, default_selection_budget, int_list,
-    rows_per_block_for_budget,
+    CompiledMsSelection, MsSelection, RowGrammar, SelectionWork, default_selection_budget,
+    int_list, rows_per_block_for_budget,
 };
 use crate::{MeasurementSet, MsError, MsResult};
 
@@ -116,8 +116,12 @@ impl ParsedMsToolSelection {
                 Vec::new()
             });
         }
-        self.compiled
-            .apply_internal(ms, Some(self.rows_per_block), false, None)
+        self.compiled.apply_internal(
+            ms,
+            Some(self.rows_per_block),
+            false,
+            SelectionWork::default(),
+        )
     }
 }
 

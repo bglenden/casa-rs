@@ -9,7 +9,7 @@ pub(super) fn apply_structured_selection(
     rows_per_block: Option<usize>,
     exclude_autocorrelations: bool,
     first_only: bool,
-    cancel: Option<&Cancellation>,
+    work: SelectionWork<'_>,
 ) -> MsResult<Vec<usize>> {
     let setup_started_at = Instant::now();
     if sel.field_ids.as_ref().is_some_and(Vec::is_empty) {
@@ -75,7 +75,7 @@ pub(super) fn apply_structured_selection(
     let mut filter_rows_ns = 0u64;
     let mut rows = Vec::new();
     for start_row in (0..table.row_count()).step_by(rows_per_block) {
-        check_selection_cancel(cancel)?;
+        work.check()?;
         let end_row = start_row
             .saturating_add(rows_per_block)
             .min(table.row_count());
@@ -115,12 +115,15 @@ pub(super) fn apply_structured_selection(
         }
         filter_rows_ns =
             filter_rows_ns.saturating_add(filter_rows_started_at.elapsed().as_nanos() as u64);
-        if first_only && !rows.is_empty() {
-            break;
+        if first_only {
+            work.finished(MsSelectionReadBlock::TimeDefault(end_row - start_row));
+            if !rows.is_empty() {
+                break;
+            }
         }
     }
 
-    check_selection_cancel(cancel)?;
+    work.check()?;
     log_selection_profile(
         "structured_selection",
         setup_started_at.elapsed().as_nanos() as u64,

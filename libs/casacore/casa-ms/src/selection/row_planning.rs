@@ -49,15 +49,19 @@ pub fn resolve_selected_row_facts(
     selected_row_indices: &[usize],
     row_blocks: &[MsSelectionRowBlock],
 ) -> Result<Vec<ResolvedMsSelectionRow>, MsSelectionError> {
-    resolve_selected_row_facts_checked(ms, selected_row_indices, row_blocks, None, |_| {})
+    resolve_selected_row_facts_checked(
+        ms,
+        selected_row_indices,
+        row_blocks,
+        SelectionWork::default(),
+    )
 }
 
 pub(super) fn resolve_selected_row_facts_checked(
     ms: &MeasurementSet,
     selected_row_indices: &[usize],
     row_blocks: &[MsSelectionRowBlock],
-    cancel: Option<&Cancellation>,
-    mut after_facts: impl FnMut(usize),
+    work: SelectionWork<'_>,
 ) -> Result<Vec<ResolvedMsSelectionRow>, MsSelectionError> {
     let data_description = ms.data_description()?;
     let mut ddid_to_spw_pol = Vec::with_capacity(data_description.row_count());
@@ -71,7 +75,7 @@ pub(super) fn resolve_selected_row_facts_checked(
     let table = ms.main_table();
     let mut resolved = Vec::with_capacity(selected_row_indices.len());
     for block in row_blocks {
-        check_selection_cancel(cancel)?;
+        work.check()?;
         let end = block
             .selected_row_start
             .checked_add(block.selected_row_count)
@@ -115,9 +119,9 @@ pub(super) fn resolve_selected_row_facts_checked(
                 time_mjd_seconds: times[slot],
             });
         }
-        after_facts(rows.len());
+        work.finished(MsSelectionReadBlock::RowFacts(rows.len()));
     }
-    check_selection_cancel(cancel)?;
+    work.check()?;
     Ok(resolved)
 }
 

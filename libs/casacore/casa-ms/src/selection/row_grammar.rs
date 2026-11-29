@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::spw_expr::SpwSelection;
 use super::{
-    BaselineSelection, CompiledMsSelection, TimeCondition, TimeDefaults, TimeSelectorDefaults,
-    default_selection_budget, int_list, resolve_time_selector, rows_per_block_for_budget,
+    BaselineSelection, CompiledMsSelection, MsSelectionReadBlock, SelectionWork, TimeCondition,
+    TimeDefaults, TimeSelectorDefaults, default_selection_budget, int_list, resolve_time_selector,
+    rows_per_block_for_budget,
 };
 use crate::subtables::has_column;
 use crate::{ListObsOptions, MeasurementSet, MsError, MsResult};
@@ -242,17 +243,21 @@ pub(super) fn with_time(
     text: &str,
     rows_per_block: Option<usize>,
     agent_time_default_row: Option<usize>,
+    work: SelectionWork<'_>,
 ) -> MsResult<CompiledMsSelection> {
     if text.is_empty() {
         return Ok(selection);
     }
     let first = if let Some(original_first) = agent_time_default_row {
-        flagdata_agent_time_row(ms, &selection, rows_per_block, original_first)?
+        flagdata_agent_time_row(ms, &selection, rows_per_block, original_first, work)?
     } else if selection.where_clauses().is_empty() {
-        first_unflagged_time_row(ms)?
+        first_unflagged_time_row_checked(ms, rows_per_block, work)?
     } else {
-        selection.first_match(ms, rows_per_block)?.unwrap_or(0)
+        selection
+            .first_match(ms, rows_per_block, work)?
+            .unwrap_or(0)
     };
+    work.check()?;
     let mut time = resolve_time_selector(text, time_defaults(ms.main_table(), first)?)?;
     // AgentFlagger tests the closed endpoints of getTimeList().
     if agent_time_default_row.is_some() {
@@ -310,6 +315,14 @@ fn time_defaults(table: &Table, first: usize) -> MsResult<TimeSelectorDefaults> 
 
 /// Find the first MAIN row available for the flag agent’s default epoch.
 pub fn first_unflagged_time_row(ms: &MeasurementSet) -> MsResult<usize> {
+    first_unflagged_time_row_checked(ms, None, SelectionWork::default())
+}
+
+fn first_unflagged_time_row_checked(
+    ms: &MeasurementSet,
+    rows_per_block: Option<usize>,
+    work: SelectionWork<'_>,
+) -> MsResult<usize> {
     let table = ms.main_table();
     if !has_column(table, "FLAG_ROW") {
         return Ok(0);
@@ -317,10 +330,16 @@ pub fn first_unflagged_time_row(ms: &MeasurementSet) -> MsResult<usize> {
     let budget = default_selection_budget()?;
     let limit = rows_per_block_for_budget(budget)
         .map_err(|error| MsError::InvalidInput(error.to_string()))?;
+    let limit = if work.cancellation.is_some() {
+        limit.min(rows_per_block.unwrap_or(usize::MAX))
+    } else {
+        limit
+    };
     let flags = table.column_accessor("FLAG_ROW")?;
     let mut start = 0_usize;
     let mut block = 1_usize;
     while start < table.row_count() {
+        work.check()?;
         let end = start.saturating_add(block).min(table.row_count());
         let rows = (start..end).collect::<Vec<_>>();
         for (row, flag) in rows
@@ -338,6 +357,7 @@ pub fn first_unflagged_time_row(ms: &MeasurementSet) -> MsResult<usize> {
                 }
             }
         }
+        work.finished(MsSelectionReadBlock::TimeDefault(rows.len()));
         start = end;
         block = block.saturating_mul(2).min(limit);
     }
@@ -349,6 +369,7 @@ fn flagdata_agent_time_row(
     selection: &CompiledMsSelection,
     rows_per_block: Option<usize>,
     original_first: usize,
+    work: SelectionWork<'_>,
 ) -> MsResult<usize> {
     // FlagAgentBase adds array, field, and scan to MSSelection before parsing
     // timerange. The remaining agent selectors are added afterwards.
@@ -364,7 +385,7 @@ fn flagdata_agent_time_row(
         casa_scan_ranges: selection.casa_scan_ranges.clone(),
         ..CompiledMsSelection::default()
     };
-    Ok(prefix.first_match(ms, rows_per_block)?.unwrap_or(0))
+    Ok(prefix.first_match(ms, rows_per_block, work)?.unwrap_or(0))
 }
 
 fn disjunction(terms: Vec<String>) -> String {

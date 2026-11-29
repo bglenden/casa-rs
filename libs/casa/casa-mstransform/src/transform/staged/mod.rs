@@ -485,7 +485,7 @@ pub(super) fn mstransform_staged(
             &selected_ddids,
         )?);
     }
-    let (write_plan, input_batch_rows) = transform_array_write_plan(
+    let (write_plan, input_batches) = transform_array_write_plan(
         &input,
         TransformArrayRows {
             selected_rows: output_input_rows,
@@ -527,19 +527,13 @@ pub(super) fn mstransform_staged(
         ),
         write_resources,
     )?;
-    let batch_rows = if writes_rows {
-        let per_output = combination
-            .as_ref()
-            .and_then(|groups| groups.iter().map(|group| group.members.len()).max())
-            .unwrap_or(1);
-        write_plan
-            .batch_rows()
-            .min((input_batch_rows / per_output).max(1))
-    } else {
-        input_batch_rows
-    };
-    #[cfg(feature = "transform-test-hooks")]
-    let batch_rows = test_hooks::limit_batch_rows(batch_rows);
+    let (batch_rows, scalar_batch_rows) = input_batches.output_batches(
+        &write_plan,
+        combination.as_deref(),
+        writes_rows,
+        averaging_time,
+    );
+    let input_batch_rows = input_batches.cancellable;
     let mut write_session = MeasurementSetWriteSession::start(&request.output_ms, write_plan)
         .map_err(|error| MsTransformError::WriteMeasurementSet {
             path: request.output_ms.display().to_string(),
@@ -560,7 +554,7 @@ pub(super) fn mstransform_staged(
         (input.main_table(), &output_main),
         scalar_input_rows,
         (&request.output_ms, options),
-        batch_rows,
+        scalar_batch_rows,
         &mut write_session,
         &row_id_maps,
         (

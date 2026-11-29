@@ -72,27 +72,21 @@ pub(super) fn sort_selected_rows(
         MainRowOrder::Atmosphere => &["OBSERVATION_ID", "ARRAY_ID", "FEED1"],
     };
     for (slot, &name) in columns.iter().enumerate() {
-        work.visit_output_keys(table, name, &rows, error, |index, key| {
-            groups[index][slot] = key
+        project_order_column(table, name, &rows, work, error, |index, row, value| {
+            groups[index][slot] = scalar_i32(value, name, row)?;
+            Ok(())
         })?;
     }
-    let time = table.column_accessor("TIME").map_err(&error)?;
     let mut ordering = Vec::with_capacity(rows.len());
-    let block_size = work.read_rows(rows.len(), size_of::<f64>());
-    for (batch, block) in rows.chunks(block_size).enumerate() {
-        work.check()?;
-        let times = time.scalar_cells_owned_for_rows(block).map_err(&error)?;
-        let first = batch * block_size;
-        for (offset, (&row, time)) in block.iter().zip(times).enumerate() {
-            let index = first + offset;
-            ordering.push((
-                groups[index],
-                descriptions[index],
-                scalar_f64(time.as_ref(), "TIME", row)?,
-                row,
-            ));
-        }
-    }
+    project_order_column(table, "TIME", &rows, work, error, |index, row, value| {
+        ordering.push((
+            groups[index],
+            descriptions[index],
+            scalar_f64(value, "TIME", row)?,
+            row,
+        ));
+        Ok(())
+    })?;
     drop(groups);
     work.check()?;
     let sorting_started = Instant::now();
@@ -139,6 +133,43 @@ pub(super) fn sort_selected_rows(
         starts_visibility_buffer,
         phase_reference_rows,
     })
+}
+
+// Keep the storage manager's bulk column read, including for noncontiguous
+// selections. Cancellation checkpoints bound the key projection that follows it.
+fn project_order_column(
+    table: &Table,
+    name: &'static str,
+    rows: &[usize],
+    work: TimeWork<'_>,
+    error: impl Fn(TableError) -> MsTransformError,
+    mut project: impl FnMut(usize, usize, Option<&ScalarValue>) -> Result<(), MsTransformError>,
+) -> Result<(), MsTransformError> {
+    work.check()?;
+    let values = table
+        .column_accessor(name)
+        .and_then(|column| column.scalar_cells_owned_for_rows(rows))
+        .map_err(error)?;
+    let block_rows = work.read_rows(rows.len(), size_of::<ScalarValue>());
+    let mut index = 0;
+    for (row_block, value_block) in rows.chunks(block_rows).zip(values.chunks(block_rows)) {
+        work.check()?;
+        #[cfg(feature = "transform-test-hooks")]
+        super::test_hooks::notify(super::test_hooks::Checkpoint::OrderKeysStarted(
+            name,
+            row_block.len(),
+        ));
+        for (&row, value) in row_block.iter().zip(value_block) {
+            project(index, row, value.as_ref())?;
+            index += 1;
+        }
+        #[cfg(feature = "transform-test-hooks")]
+        super::test_hooks::notify(super::test_hooks::Checkpoint::OrderKeysProjected(
+            name,
+            row_block.len(),
+        ));
+    }
+    work.check()
 }
 
 type SortedMainRow = ([i32; 5], i32, f64, usize);

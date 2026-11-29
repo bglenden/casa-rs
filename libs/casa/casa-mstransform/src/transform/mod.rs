@@ -799,9 +799,20 @@ fn resolve_transform_selection(
             grammar,
             cancel,
             block,
-            |_rows| {
+            |_block| {
                 #[cfg(feature = "transform-test-hooks")]
-                test_hooks::notify(test_hooks::Checkpoint::SelectionFactsFinished(_rows));
+                {
+                    use casa_ms::selection::MsSelectionReadBlock;
+                    use test_hooks::Checkpoint;
+                    test_hooks::notify(match _block {
+                        MsSelectionReadBlock::TimeDefault(rows) => {
+                            Checkpoint::TimeDefaultFinished(rows)
+                        }
+                        MsSelectionReadBlock::RowFacts(rows) => {
+                            Checkpoint::SelectionFactsFinished(rows)
+                        }
+                    });
+                }
             },
         )
     } else {
@@ -971,7 +982,8 @@ mod array_budget_tests {
             TimeWork(None),
         )
         .expect("a full input row fits in the read budget");
-        assert_eq!(rows, 1);
+        assert_eq!(rows.admitted, 1);
+        assert_eq!(rows.cancellable, 1);
     }
 
     #[test]
@@ -994,10 +1006,9 @@ mod array_budget_tests {
             transform_input_batch_rows(rows, resources, dimensions.iter(), 0, 8, 0, work)
                 .expect("the ordinary visibility batch fits")
         };
-        assert_eq!(batch(TimeWork(None)), rows);
-        assert_eq!(
-            batch(TimeWork(Some(&cancellation))),
-            time_work::METADATA_ROWS
-        );
+        assert_eq!(batch(TimeWork(None)).cancellable, rows);
+        let controlled = batch(TimeWork(Some(&cancellation)));
+        assert_eq!(controlled.admitted, rows);
+        assert_eq!(controlled.cancellable, time_work::METADATA_ROWS);
     }
 }

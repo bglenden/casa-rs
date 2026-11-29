@@ -20,6 +20,12 @@ pub enum Checkpoint {
     VisibilityBatchStaged(usize),
     /// Finished projecting a block of selected MAIN row facts.
     SelectionFactsFinished(usize),
+    /// Finished scanning a block for the timerange default epoch.
+    TimeDefaultFinished(usize),
+    /// Starting bounded key projection after a bulk ordering-column read.
+    OrderKeysStarted(&'static str, usize),
+    /// Finished projecting this many row ordering keys.
+    OrderKeysProjected(&'static str, usize),
     /// Starting a FLAG filter read of this many selected input rows.
     FlagReadStarted(usize),
     /// Finished reading and checking this many input rows' flags.
