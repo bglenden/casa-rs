@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Bounded block reads for the append writer's generated column sources.
-use crate::session::SessionResources;
-use crate::session::error::{SimulatorError, SimulatorResult};
 use casa_core::{ArrayValue, PrimitiveType, ScalarValue};
-use casa_imaging_runtime::{Demand, Reservation, admit};
+use casa_observation::ObservationError;
 use casa_tables::{Table, TableError};
 use std::sync::Mutex;
 
@@ -12,7 +10,7 @@ pub(super) const ARRAY_BYTES: usize = 256 * 1024;
 
 /// Encoded files bound strings when their manager cannot report header-only
 /// lengths. This is conservative for a table mixing strings with science data.
-pub(super) fn text_bound(path: &std::path::Path) -> SimulatorResult<usize> {
+pub(super) fn text_bound(path: &std::path::Path) -> Result<usize, ObservationError> {
     std::fs::read_dir(path)
         .map_err(super::error)?
         .try_fold(0usize, |total, entry| {
@@ -34,17 +32,17 @@ pub(super) fn text_bound(path: &std::path::Path) -> SimulatorResult<usize> {
 /// Tiled reads can stage two tiles; scalar save's bound also covers its index
 /// and encoding buffers. Source bucket indices use at most two usize pairs per
 /// row; they are metadata, rather than copies of the old science arrays.
-pub(super) fn admit_copy(
+pub(super) fn admit_copy<R>(
     template: &Table,
     left: &Table,
     right: &Table,
     text_bound: usize,
-    resources: &SessionResources,
-) -> SimulatorResult<Reservation> {
-    let error = |e: casa_tables::TableError| SimulatorError::raised(e.to_string());
+    reserve: &impl Fn(&'static str, usize) -> Result<R, ObservationError>,
+) -> Result<R, ObservationError> {
+    let error = |e: TableError| ObservationError::Storage(Box::new(e));
     let metadata = |bytes: Option<usize>| {
         bytes.ok_or_else(|| {
-            SimulatorError::raised("append source has unmodeled retained table state")
+            ObservationError::Storage("append source has unmodeled retained table state".into())
         })
     };
     let template_bytes = metadata(template.retained_owned_metadata_bytes())?;
@@ -68,7 +66,7 @@ pub(super) fn admit_copy(
         .checked_mul(text_factor)
         .ok_or_else(|| super::error("append text memory overflows usize"))?;
     bytes += casa_tables::streamed_scalar_columns_resident_bytes(columns.len())
-        .ok_or_else(|| SimulatorError::raised("append copy memory overflows usize"))?;
+        .ok_or_else(|| ObservationError::Storage("append copy memory overflows usize".into()))?;
     bytes += left.row_count().max(right.row_count()) * 4 * size_of::<usize>();
     for column in columns {
         bytes += match column.column_type() {
@@ -90,36 +88,28 @@ pub(super) fn admit_copy(
     }
     // Save clones table descriptors while binding generated columns.
     bytes += 2 * template_bytes;
-    admit(
-        resources.host(),
-        resources.policy(),
-        &Demand {
-            phase: "copying existing simulated observations",
-            memory: bytes as u64,
-        },
-    )
-    .map_err(SimulatorError::admission)
+    reserve("copying existing simulated observations", bytes)
 }
 
-pub(super) struct Block<T> {
+pub(super) struct Block<T, R = ()> {
     owner: usize,
     first: usize,
     values: Vec<Option<T>>,
-    extra: Reservation,
+    extra: Option<R>,
 }
 
-impl<T> Default for Block<T> {
+impl<T, R> Default for Block<T, R> {
     fn default() -> Self {
         Self {
             owner: 0,
             first: 0,
             values: Vec::new(),
-            extra: Reservation::none(),
+            extra: None,
         }
     }
 }
 
-impl<T: Clone> Block<T> {
+impl<T: Clone, R> Block<T, R> {
     fn contains(&self, table: &Table, row: usize) -> bool {
         self.owner == std::ptr::from_ref(table) as usize
             && row >= self.first
@@ -155,13 +145,13 @@ pub(super) fn scalar(
     Ok(cache.value(row))
 }
 
-pub(super) fn array(
+pub(super) fn array<R>(
     table: &Table,
     key: &str,
     row: usize,
-    cache: &Mutex<Block<ArrayValue>>,
-    resources: &SessionResources,
-) -> SimulatorResult<Option<ArrayValue>> {
+    cache: &Mutex<Block<ArrayValue, R>>,
+    reserve: &impl Fn(&'static str, usize) -> Result<R, ObservationError>,
+) -> Result<Option<ArrayValue>, ObservationError> {
     let mut cache = cache.lock().expect("append array block");
     if !cache.contains(table, row) {
         let column = table.column_accessor(key).map_err(super::error)?;
@@ -171,7 +161,7 @@ pub(super) fn array(
             .and_then(|schema| schema.column(key))
             .and_then(|column| column.data_type())
             == Some(PrimitiveType::String);
-        let mut extra = Reservation::none();
+        let mut extra = None;
         let count = if text {
             1
         } else {
@@ -191,15 +181,7 @@ pub(super) fn array(
                 .ok_or_else(|| super::error("append cell size overflows usize"))?
                 .saturating_sub(2 * ARRAY_BYTES);
             if bytes != 0 {
-                extra = admit(
-                    resources.host(),
-                    resources.policy(),
-                    &Demand {
-                        phase: "copying an oversized simulated cell",
-                        memory: bytes as u64,
-                    },
-                )
-                .map_err(SimulatorError::admission)?;
+                extra = Some(reserve("copying an oversized simulated cell", bytes)?);
             }
             (ARRAY_BYTES / size).clamp(1, candidates.len())
         };
@@ -210,7 +192,92 @@ pub(super) fn array(
                 .array_cells_owned_uncached(&candidates[..count])
                 .map_err(super::error)?,
         );
+        // Keep the previous grant through the new read and replacement.
         cache.extra = extra;
     }
     Ok(cache.value(row))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::io;
+
+    use casa_core::{RecordField, RecordValue, Value};
+    use casa_tables::{ColumnSchema, DataManagerKind, TableOptions, TableSchema};
+    use ndarray::{ArrayD, IxDyn};
+
+    use super::*;
+
+    struct Charge<'a>(&'a Cell<usize>);
+
+    impl Drop for Charge<'_> {
+        fn drop(&mut self) {
+            self.0.set(0);
+        }
+    }
+
+    #[test]
+    fn oversized_block_holds_its_grant_when_the_next_block_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("source");
+        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+            "EXTRA",
+            PrimitiveType::Float64,
+            Some(1),
+        )])
+        .unwrap();
+        let mut source = Table::with_schema(schema);
+        for value in [1.0, 2.0] {
+            source
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "EXTRA",
+                    Value::Array(ArrayValue::Float64(ArrayD::from_elem(
+                        IxDyn(&[16_384]),
+                        value,
+                    ))),
+                )]))
+                .unwrap();
+        }
+        source
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        let source = Table::open(TableOptions::new(&path)).unwrap();
+        let held = Cell::new(0);
+        let reserve = |phase, bytes| {
+            assert_eq!(phase, "copying an oversized simulated cell");
+            assert_eq!(bytes, ARRAY_BYTES);
+            if held.get() != 0 {
+                return Err(ObservationError::Storage(Box::new(io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    "one oversized block fits",
+                ))));
+            }
+            held.set(bytes);
+            Ok(Charge(&held))
+        };
+        let cache = Mutex::new(Block::default());
+        assert!(
+            array(&source, "EXTRA", 0, &cache, &reserve)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(held.get(), ARRAY_BYTES);
+        let refusal = array(&source, "EXTRA", 1, &cache, &reserve).unwrap_err();
+        let ObservationError::Storage(error) = refusal else {
+            panic!("expected the caller's memory refusal");
+        };
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::OutOfMemory,
+        );
+        assert_eq!(held.get(), ARRAY_BYTES);
+        assert!(
+            array(&source, "EXTRA", 0, &cache, &reserve)
+                .unwrap()
+                .is_some()
+        );
+        drop(cache);
+        assert_eq!(held.get(), 0);
+    }
 }

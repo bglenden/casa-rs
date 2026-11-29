@@ -41,6 +41,7 @@ mod msv2_identity;
 mod msv2_pointing;
 mod msv2_rows;
 mod msv2_sources;
+pub mod msv2_streamed_append;
 mod msv2_tables;
 mod msv2_writer;
 mod occupancy;

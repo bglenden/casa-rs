@@ -1,11 +1,42 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Reconstruct append bookkeeping from an opened MS; keep its stored cells.
 use super::*;
+use crate::SessionResources;
 use crate::session::feeds::Feed;
 use crate::session::observe::{PlannedRows, ScanRows, StateSpec};
 use casa_core::ArrayValue;
-use casa_imaging_runtime::{Demand, admit, free_memory};
-use casa_ms::observation_io::{Msv2PackedGeneration, creation::Msv2EncodedAppend};
+use casa_imaging_runtime::{Admission, Demand, Reservation, admit, free_memory};
+use casa_ms::observation_io::{
+    Msv2PackedGeneration, ObservationError,
+    creation::{Msv2EncodedAppend, msv2_streamed_append},
+};
+
+fn reserve_append(
+    resources: SessionResources,
+) -> impl Fn(&'static str, usize) -> Result<Reservation, ObservationError> + Clone + Send + Sync + 'static
+{
+    move |phase, bytes| {
+        admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase,
+                memory: bytes as u64,
+            },
+        )
+        .map_err(|error| ObservationError::Storage(Box::new(error)))
+    }
+}
+
+fn append_storage_error(error: ObservationError) -> SimulatorError {
+    match error {
+        ObservationError::Storage(source) => match source.downcast::<Admission>() {
+            Ok(admission) => SimulatorError::admission(*admission),
+            Err(source) => SimulatorError::raised(source.to_string()),
+        },
+        other => SimulatorError::raised(other.to_string()),
+    }
+}
 
 impl Simulator {
     /// Evaluate cell-dependent selection against the current logical MS.
@@ -57,7 +88,7 @@ impl Simulator {
         preview.noise_row_offset = self.noise_row_offset;
         preview.scan_memory = Some(memory);
         if self.opened.is_some() {
-            crate::write::append::copy_tree(self.path(), &path)?;
+            msv2_streamed_append::copy_tree(self.path(), &path).map_err(append_storage_error)?;
             if planned {
                 preview.append_existing()?;
             } else {
@@ -295,7 +326,7 @@ impl Simulator {
             self.path().to_path_buf()
         } else {
             let copied = scratch.path().join("old.ms");
-            crate::write::append::copy_tree(self.path(), &copied)?;
+            msv2_streamed_append::copy_tree(self.path(), &copied).map_err(append_storage_error)?;
             let mut old = self.append_context(&copied);
             old.scans = self.scans[..old_scans].to_vec();
             old.opened = self.opened.clone();
@@ -304,7 +335,13 @@ impl Simulator {
             copied
         };
         let output = scratch.path().join("merged.ms");
-        crate::write::append::merge(&stored, &segment_path, &output, &self.options.resources)?;
+        msv2_streamed_append::merge(
+            &stored,
+            &segment_path,
+            &output,
+            reserve_append(self.options.resources),
+        )
+        .map_err(append_storage_error)?;
         replacement
             .publish(&output)
             .map_err(|e| SimulatorError::raised(e.to_string()))?;
@@ -448,11 +485,12 @@ impl Simulator {
                 ]
             })
             .ok_or_else(|| SimulatorError::raised("appended MS has no shape"))?;
-        crate::write::append::scratch(
+        msv2_streamed_append::initialize_scratch(
             self.path(),
             [original.model_data, original.corrected_data],
             &shape,
-            &self.options.resources,
+            reserve_append(self.options.resources),
         )
+        .map_err(append_storage_error)
     }
 }

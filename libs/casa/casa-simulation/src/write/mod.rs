@@ -18,7 +18,6 @@
 //!
 //! A session `openfromms` opened is patched in place instead ([`patch`]).
 
-pub(crate) mod append;
 mod components;
 mod data;
 pub(crate) mod geometry;
