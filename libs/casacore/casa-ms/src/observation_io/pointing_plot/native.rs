@@ -10,6 +10,7 @@ use casa_tables::{
 use super::{Acquisition, PointingPlot, grant, single_track};
 use crate::observation_io::{ObservationError, update::storage};
 use crate::selection::{MsSelection, resolve_casa_row_indices};
+use crate::subtables::direction_radians;
 use crate::{
     MeasurementSet, PointingDirectionColumn, PointingReadPlan, SelectedPointingQueryDomain,
 };
@@ -86,15 +87,11 @@ pub(super) fn read(
     let retained = retained
         .saturating_add(frequencies.capacity().saturating_mul(size_of::<f64>()))
         .saturating_add(correlations.capacity().saturating_mul(size_of::<i32>()));
-    let Some(pointing) = track(ms, antenna, budget.saturating_sub(retained))? else {
+    let Some((pointing, pointing_bytes)) = track(ms, antenna, budget.saturating_sub(retained))?
+    else {
         return Ok(None);
     };
-    let retained = retained.saturating_add(
-        pointing
-            .times_s()
-            .len()
-            .saturating_mul(5 * size_of::<f64>()),
-    );
+    let retained = retained.saturating_add(pointing_bytes);
     let Some(usable) = display_rows(
         main,
         &rows,
@@ -173,7 +170,7 @@ fn track(
     ms: &MeasurementSet,
     antenna: AntennaId,
     budget: usize,
-) -> Result<Option<AntennaPointing>, ObservationError> {
+) -> Result<Option<(AntennaPointing, usize)>, ObservationError> {
     let observation = ms.observation().map_err(storage)?;
     if observation.row_count() == 0 {
         return Ok(None);
@@ -184,6 +181,12 @@ fn track(
             return Ok(None);
         }
     }
+    let Ok(scales) = ms
+        .pointing()
+        .and_then(|pointing| direction_radians(pointing.table(), "DIRECTION"))
+    else {
+        return Ok(None);
+    };
     let mut domain = SelectedPointingQueryDomain::builder();
     for time in [-f64::MAX, f64::MAX] {
         domain
@@ -219,7 +222,7 @@ fn track(
         // normal PlotMS iterator and keep its own diagnostics.
         Err(_) => return Ok(None),
     };
-    let Ok(mut series) = catalogue.series(false) else {
+    let Ok(mut series) = catalogue.series(false, scales) else {
         return Ok(None);
     };
     series.store_has_pointing = true;

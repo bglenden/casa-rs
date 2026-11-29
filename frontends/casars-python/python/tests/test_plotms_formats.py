@@ -53,6 +53,12 @@ def pointing_source(tmp_path):
     return path, times, int(selected[4])
 
 
+def pointing_arguments(source, antenna, output):
+    return dict(vis=str(source), antenna=f"{antenna}&&&", xaxis="time", yaxis="ant-dec",
+                yframe=["j2000"], yinterp=["nearest"], showgui=False,
+                plotfile=str(output), expformat="txt", overwrite=True)
+
+
 def test_plotms_nearest_declination_txt_in_both_formats(tmp_path):
     native, times, row_only_flag = pointing_source(tmp_path)
     msv4 = tmp_path / "pointing.ps.zarr"
@@ -70,13 +76,11 @@ def test_plotms_nearest_declination_txt_in_both_formats(tmp_path):
     expected_declinations = np.delete([-28] * 3 + [-25] * 4 + [-32] * 5, 5)
     expected_times = np.delete(times, 5)
     expected_header = "# x y chan scan field ant1 ant2 ant1name ant2name time freq spw poln obs"
-    options = dict(xaxis="time", yaxis="ant-dec", yframe=["j2000"], yinterp=["nearest"],
-                   showgui=False, plotfile=str(output), expformat="txt", overwrite=True)
     for source, antenna, label in [
         (native, "W08", "W08@W08"),
         (msv4, "W08_W08", "W08_W08@W08"),
     ]:
-        args = dict(vis=str(source), antenna=f"{antenna}&&&", **options)
+        args = pointing_arguments(source, antenna, output)
         assert tasks.plotms(**args) is None
         written = output.read_text()
         assert expected_header in written
@@ -87,6 +91,10 @@ def test_plotms_nearest_declination_txt_in_both_formats(tmp_path):
         assert all(len(point) == 14 and point[0] == point[9] and point[2] == "0" for point in points)
         assert all(point[5:9] == ["0", "0", label, label] for point in points)
         assert all(point[11:] == ["0", "XX", "0"] for point in points)
+        with pytest.raises(tasks.TaskParameterError, match="unsupported --headeritems value.*bogus"):
+            tasks.plotms(**args, headeritems="bogus")
+        assert output.read_text() == written
+
         if source == msv4:
             for controls in (
                 {"yinterp": ["spline"]},
@@ -96,3 +104,34 @@ def test_plotms_nearest_declination_txt_in_both_formats(tmp_path):
                 with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'"):
                     tasks.plotms(**(args | controls))
                 assert output.read_text() == written
+
+            dataset, = {item.parent for item in msv4.glob("*/zarr.json")}
+            alias = tmp_path / "dataset-alias"
+            alias.symlink_to(dataset, target_is_directory=True)
+            root_document = msv4 / "zarr.json"
+            dataset_document = dataset / "zarr.json"
+            saved_root = root_document.read_bytes()
+            saved_dataset = dataset_document.read_bytes()
+            for destination in (root_document, alias / "zarr.json"):
+                with pytest.raises(tasks.TaskParameterError, match="parameter 'plotfile'.*outside"):
+                    tasks.plotms(**(args | {"plotfile": str(destination)}))
+                assert root_document.read_bytes() == saved_root
+                assert dataset_document.read_bytes() == saved_dataset
+                assert output.read_text() == written
+
+
+def test_plotms_native_pointing_honors_degree_direction_units(tmp_path):
+    source, _, _ = pointing_source(tmp_path)
+    reader = table()
+    assert reader.open(str(source / "POINTING"), nomodify=False)
+    for row in range(reader.nrows()):
+        direction = reader.getcell("DIRECTION", row)
+        direction[1] = np.rad2deg(direction[1])
+        assert reader.putcell("DIRECTION", row, direction)
+    assert reader.putcolkeyword("DIRECTION", "QuantumUnits", ["rad", "deg"])
+    reader.close()
+
+    output = tmp_path / "degrees.txt"
+    assert tasks.plotms(**pointing_arguments(source, "W08", output)) is None
+    rows = [line.split() for line in output.read_text().splitlines() if not line.startswith("#")]
+    assert [float(row[1]) for row in rows] == [-28] * 3 + [-25] * 3 + [-32] * 5

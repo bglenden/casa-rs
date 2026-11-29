@@ -82,13 +82,15 @@ pub fn read_msv4(path: &Path, name: &str) -> Result<PointingPlot, ObservationErr
 fn single_track(
     mut series: casa_observation::PointingSeries,
     antenna: AntennaId,
-) -> Option<AntennaPointing> {
+) -> Option<(AntennaPointing, usize)> {
     if !series.store_has_pointing || series.frame != DirectionRef::J2000 || series.terms != 1 {
         return None;
     }
+    // Sparse antenna tracks can retain capacity for the entire pointing axis.
+    let bytes = series.held_bytes();
     let track = series.antennas.remove(&antenna)?;
     (track.times_s().len() >= 4 && track.times_s().windows(2).all(|pair| pair[0] < pair[1]))
-        .then_some(track)
+        .then_some((track, bytes))
 }
 
 fn grant(required: usize, budget: usize) -> Result<(), ObservationError> {
@@ -105,4 +107,46 @@ fn grant(required: usize, budget: usize) -> Result<(), ObservationError> {
 
 fn unavailable(what: &'static str) -> ObservationError {
     ObservationError::Unsupported { what }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_observation::PointingSeries;
+
+    #[test]
+    fn sparse_track_retention_counts_the_reserved_pointing_axis() {
+        let antenna = AntennaId(0);
+        // MSv4 reserves the physical pointing time span and fills only the
+        // samples for this antenna. Very few of its directions may exist.
+        let mut times = Vec::with_capacity(65_536);
+        times.extend([0.0, 1.0, 2.0, 3.0]);
+        let mut angles = Vec::with_capacity(2 * times.capacity());
+        angles.extend([0.0; 8]);
+        let reserved_bytes = (times.capacity() + angles.capacity()) * size_of::<f64>();
+        let track = AntennaPointing::new(times.clone(), None, times, 1, angles)
+            .expect("valid sparse pointing");
+        let mut series = PointingSeries {
+            store_has_pointing: true,
+            ..PointingSeries::empty(DirectionRef::J2000)
+        };
+        series.antennas.insert(antenna, track);
+        let (track, retained) = single_track(series, antenna).expect("selected antenna");
+        assert_eq!(track.times_s().len(), 4);
+        assert!(retained >= reserved_bytes);
+
+        let other_held = 4096;
+        let budget = 65_536;
+        assert!(
+            grant(
+                other_held + 4 * track.times_s().len() * size_of::<f64>(),
+                budget
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            grant(other_held + retained, budget),
+            Err(ObservationError::OverBudget { required, .. }) if required >= other_held + reserved_bytes
+        ));
+    }
 }

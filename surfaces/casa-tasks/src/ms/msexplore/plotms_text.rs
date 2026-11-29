@@ -4,6 +4,8 @@
 use std::collections::{HashMap, hash_map::Entry};
 use std::io::{BufWriter, Write};
 use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::{TaskFailure, TaskInvocation};
@@ -129,10 +131,7 @@ fn write_atomically(
         &dyn Fn(std::io::Error) -> TaskFailure,
     ) -> Result<(), TaskFailure>,
 ) -> Result<(), TaskFailure> {
-    let parent = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let parent = output_parent(output);
     let io = |error: std::io::Error| {
         TaskFailure::execution(format!("write PlotMS export {}: {error}", output.display()))
     };
@@ -148,6 +147,55 @@ fn write_atomically(
             .map_err(|error| io(error.error))?;
     }
     Ok(())
+}
+
+fn output_parent(output: &Path) -> &Path {
+    output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// Bind the destination's physical parent and refuse to publish inside
+/// the processing set, even through a filesystem alias to its directories.
+#[cfg(unix)]
+pub(super) fn msv4_pointing_destination(
+    source: &Path,
+    output: &Path,
+) -> Result<PathBuf, TaskFailure> {
+    use std::os::unix::fs::MetadataExt;
+
+    let source = source
+        .metadata()
+        .map_err(|error| TaskFailure::execution(format!("read MSv4 input directory: {error}")))?;
+    let path_error = |error| {
+        TaskFailure::execution(format!(
+            "resolve PlotMS output {}: {error}",
+            output.display()
+        ))
+    };
+    let parent = output_parent(output).canonicalize().map_err(path_error)?;
+    let same_source =
+        |dir: &std::fs::Metadata| (dir.dev(), dir.ino()) == (source.dev(), source.ino());
+    let refused = || {
+        TaskFailure::validation("PlotMS plotfile must be outside the input MSv4 store")
+            .at("plotfile")
+    };
+    for ancestor in parent.ancestors() {
+        if same_source(&ancestor.metadata().map_err(path_error)?) {
+            return Err(refused());
+        }
+    }
+    if output
+        .metadata()
+        .is_ok_and(|metadata| same_source(&metadata))
+    {
+        return Err(refused());
+    }
+    let filename = output.file_name().ok_or_else(|| {
+        TaskFailure::validation("PlotMS plotfile must name a file").at("plotfile")
+    })?;
+    Ok(parent.join(filename))
 }
 
 #[cfg(unix)]

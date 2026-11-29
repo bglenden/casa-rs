@@ -42,8 +42,10 @@ pub(super) fn open_for_plot(
                 && raw_symbol_visibility(task).unflagged
                 && !task.flag("showgui")?;
             if let Some((output, name)) = input.filter(|_| supported) {
-                let write = |plot: &pointing_plot::PointingPlot| {
-                    super::super::plotms_text::write_pointing(task, output, plot)?;
+                let write = |plot: &pointing_plot::PointingPlot, destination: &std::path::Path| {
+                    super::build_explore_spec(options, true, true)
+                        .map_err(TaskFailure::validation)?;
+                    super::super::plotms_text::write_pointing(task, destination, plot)?;
                     TaskSuccess::new(
                         casa_contracts::CasaValue::None,
                         &serde_json::json!({"text_file": output, "plots": []}),
@@ -58,13 +60,15 @@ pub(super) fn open_for_plot(
                             TaskFailure::execution(error.to_string())
                         }
                     })?;
-                    return write(&plot);
+                    let destination =
+                        super::super::plotms_text::msv4_pointing_destination(path, output)?;
+                    return write(&plot, &destination);
                 }
                 let ms = open_native_for_plot(options)?;
                 return match pointing_plot::read_native(&ms, selection, name)
                     .map_err(|error| TaskFailure::execution(error.to_string()))?
                 {
-                    Some(plot) => write(&plot),
+                    Some(plot) => write(&plot, output),
                     None => Ok(ControlFlow::Continue(ms)),
                 };
             }

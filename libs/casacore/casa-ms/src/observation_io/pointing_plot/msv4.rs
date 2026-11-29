@@ -106,7 +106,7 @@ pub(super) fn read(
         direction: PointingDirection::Beam,
         budget_bytes: budget.saturating_sub(retained),
     })?;
-    let pointing = single_track(track, antenna_id).ok_or_else(|| {
+    let (pointing, pointing_bytes) = single_track(track, antenna_id).ok_or_else(|| {
         unavailable("PlotMS antenna pointing requires four distinct J2000 beam samples for the selected MSv4 antenna")
     })?;
     let antenna_label = format!("{}@{}", antenna.name, antenna.station);
@@ -119,12 +119,7 @@ pub(super) fn read(
                 .sum(),
         )
         .saturating_add(antenna_label.capacity())
-        .saturating_add(
-            pointing
-                .times_s()
-                .len()
-                .saturating_mul(4 * size_of::<f64>()),
-        )
+        .saturating_add(pointing_bytes)
         .saturating_add(times.saturating_mul(size_of::<Acquisition>()));
     let acquisitions = acquisitions(&observation, id, baseline, times, retained, budget)?;
     verify(&physical)?;
