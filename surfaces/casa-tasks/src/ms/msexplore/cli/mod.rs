@@ -587,7 +587,7 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
         }
         if is_msv4_store(&options.ms_path) {
             return Err(TaskFailure::validation(
-                "msexplore supports MSv4 summaries with only field, scan and timerange selectors, preset='none', and no plots, edits or output files",
+                "msexplore supports MSv4 summaries with only field, scan, timerange and spw selectors, preset='none', and no plots, edits or output files",
             )
             .at("vis"));
         }

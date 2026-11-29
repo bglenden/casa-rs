@@ -115,8 +115,8 @@ def test_plain_msexplore_counts_sparse_msv4_acquisitions(tmp_path):
     assert summary["observations"][0]["start_mjd_seconds"] is None
     assert all(field["source_id"] == -1 for field in summary["fields"])
     assert plain_summary(path, selectdata=True, field="0")["measurement_set"]["row_count"] == 119
-    with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*only field, scan and timerange"):
-        tasks.msexplore(vis=path, preset="none", spw="0")
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*only field, scan, timerange and spw"):
+        tasks.msexplore(vis=path, preset="none", antenna="0")
 
 
 @pytest.mark.parametrize(
@@ -224,6 +224,61 @@ def test_msexplore_refuses_other_msv4_time_selector_forms(tmp_path):
             plain_summary(path, selectdata=True, timerange=timerange)
 
 
+@pytest.mark.parametrize(("suffix", "full", "average"), [("ms", 1, 2), ("ps.zarr", 0, 1)])
+def test_msexplore_uses_each_formats_reported_spectral_window_ids(tmp_path, suffix, full, average):
+    fixtures = FIXTURES if suffix == "ms" else TRIAL
+    path = trial_store(tmp_path, f"mssel_test_small.{suffix}", fixtures=fixtures)
+    unselected = plain_summary(path)
+    windows = {item["spectral_window_id"]: item for item in unselected["spectral_windows"]}
+    assert set(windows) == {full, average}
+
+    # CASA 6.7.6.14 and independent XRADIO occupancy agree by physical
+    # spectral window. The compact catalogue IDs differ between formats.
+    for window_id, label, channels in [(full, "FULL_RES", 64), (average, "CH_AVG", 1)]:
+        report = plain_summary(path, selectdata=True, spw=str(window_id))
+        assert report["measurement_set"]["row_count"] == 529
+        window, = report["spectral_windows"]
+        assert window == windows[window_id]
+        assert label in window["name"] and window["num_channels"] == channels
+        scans = {}
+        for scan in report["scans"]:
+            assert scan["spectral_window_ids"] == [window_id]
+            number = scan["scan_number"]
+            scans[number] = scans.get(number, 0) + scan["row_count"]
+        assert scans == {1: 161, 3: 368}
+
+    for selector in (f"{average},{full},{average}", f"{full}~{average}"):
+        union = plain_summary(path, selectdata=True, spw=selector)
+        assert union["measurement_set"]["row_count"] == 1058
+        assert union["spectral_windows"] == unselected["spectral_windows"]
+
+    selected = plain_summary(
+        path,
+        selectdata=True,
+        spw=str(full),
+        field="J1617-7717",
+        scan="1",
+        timerange="<2014/09/20/10:37:40.800000",
+    )
+    assert selected["measurement_set"]["row_count"] == 161
+    assert {scan["scan_number"] for scan in selected["scans"]} == {1}
+    window, = selected["spectral_windows"]
+    assert window["spectral_window_id"] == full and window["num_channels"] == 64
+
+    if suffix == "ms":
+        qualified = plain_summary(path, selectdata=True, spw="1:8~15")
+        assert qualified["measurement_set"]["row_count"] == 529
+        assert qualified["spectral_windows"] == [windows[full]]
+    else:
+        with pytest.raises(tasks.TaskParameterError, match="parameter 'spw'.*channel qualifiers"):
+            plain_summary(path, selectdata=True, spw="0:8~15")
+        with pytest.raises(tasks.TaskParameterError, match="parameter 'spw'.*numeric id or range"):
+            plain_summary(path, selectdata=True, spw="FULL_RES")
+        empty = plain_summary(path, selectdata=True, spw="2")
+        assert empty["measurement_set"]["row_count"] == 0
+        assert empty["spectral_windows"] == empty["scans"] == []
+
+
 def duplicate_trial_partition(path):
     weight, = path.glob("*/WEIGHT")
     dataset = weight.parent
@@ -234,6 +289,24 @@ def duplicate_trial_partition(path):
     layout["attributes"]["spectral_window_name"] = "second_window"
     put_zarr_metadata(frequency, layout)
     return dataset, second
+
+
+def test_msexplore_skips_weight_chunks_in_an_excluded_spectral_window(tmp_path):
+    path = uncompressed_trial_msv4(tmp_path)
+    original, _ = duplicate_trial_partition(path)
+    original_window, second_window = plain_summary(path)["spectral_windows"]
+    assert original_window["spectral_window_id"] == 0
+    assert second_window["spectral_window_id"] == 1 and second_window["name"] == "second_window"
+    expected = plain_summary(path, selectdata=True, spw="1")
+    assert expected["measurement_set"]["row_count"] == 120
+    assert expected["spectral_windows"] == [second_window]
+
+    chunk = original / "WEIGHT/c/0/0/0/0"
+    assert chunk.stat().st_size == 12 * 10 * 8 * 4 * 4
+    chunk.write_bytes(b"bad")
+    assert plain_summary(path, selectdata=True, spw="1") == expected
+    with pytest.raises(tasks.TaskExecutionError, match="decoded chunk is 3, expected 15360"):
+        plain_summary(path, selectdata=True, spw="0")
 
 
 def write_field_name(dataset, name):

@@ -119,14 +119,25 @@ impl Msv4SummarySource {
             0
         });
         let selection_bytes = if options.has_selection() {
-            let scan = options.scan.as_deref().unwrap_or("");
-            // The compact scan ranges, and the worst alternating time mask.
-            // The latter is held by the traversal and its estimates and may
-            // coexist with the temporary list of blocks computed at bind.
-            let terms = scan.bytes().filter(|&byte| byte == b',').count() + 1;
-            terms
-                .saturating_mul(4 * size_of::<(i32, i32)>())
-                .saturating_add(scan.len().saturating_mul(2))
+            let ranges = [options.scan.as_deref(), options.spw.as_deref()]
+                .into_iter()
+                .flatten()
+                .fold(0_usize, |bytes, selector| {
+                    let terms = selector.bytes().filter(|&byte| byte == b',').count() + 1;
+                    bytes
+                        .saturating_add(terms.saturating_mul(4 * size_of::<(i32, i32)>()))
+                        .saturating_add(selector.len().saturating_mul(2))
+                });
+            // Time runs may alternate and coexist with the estimates and
+            // the temporary list of blocks computed at bind.
+            let time_runs =
+                if options.field.is_some() || options.scan.is_some() || options.timerange.is_some()
+                {
+                    integrations.saturating_mul(6 * size_of::<Range<usize>>())
+                } else {
+                    0
+                };
+            ranges
                 .saturating_add(
                     options
                         .timerange
@@ -141,7 +152,7 @@ impl Msv4SummarySource {
                         .map_or(0, String::len)
                         .saturating_mul(2),
                 )
-                .saturating_add(integrations.saturating_mul(6 * size_of::<Range<usize>>()))
+                .saturating_add(time_runs)
         } else {
             0
         };
@@ -201,9 +212,16 @@ impl Msv4SummarySource {
             ..MainUsage::default()
         };
         let mut rows = ScanRows::with_capacity(integrations);
-        for (partition, (_, description)) in indices.into_iter().enumerate() {
+        let integration_selection = selection.filter(|selection| selection.filters_integrations());
+        for (partition, (window, description)) in indices.into_iter().enumerate() {
+            // Keep the full-catalogue IDs and skip payload reads for
+            // excluded windows.
+            if selection.is_some_and(|selection| !matches_number(&selection.windows, window)) {
+                continue;
+            }
             let id = PartitionId(partition as u32);
-            let selected_times = selection.map(|selection| selection.times(observation, id));
+            let selected_times =
+                integration_selection.map(|selection| selection.times(observation, id));
             if selected_times.as_ref().is_some_and(TimeRuns::is_empty) {
                 continue;
             }
@@ -240,6 +258,7 @@ enum Field<'a> {
 struct SummarySelection<'a> {
     field: Field<'a>,
     scans: Vec<(i32, i32)>,
+    windows: Vec<(i32, i32)>,
     time: Option<AbsoluteTimeComparison>,
 }
 
@@ -317,13 +336,38 @@ impl<'a> SummarySelection<'a> {
         };
         let scans = parse_numeric_id_ranges(options.scan.as_deref().unwrap_or(""), "scan")
             .map_err(|source| error("scan", source.to_string()))?;
+        let windows = if let Some(text) = options.spw.as_deref() {
+            if text.contains(':') {
+                return Err(error(
+                    "spw",
+                    "channel qualifiers are unavailable in an MSv4 summary; use whole spectral-window IDs".into(),
+                ));
+            }
+            let ranges = parse_numeric_id_ranges(text, "spw")
+                .map_err(|source| error("spw", source.to_string()))?;
+            if ranges.is_empty() {
+                return Err(error("spw", "spw selector was empty".into()));
+            }
+            ranges
+        } else {
+            Vec::new()
+        };
         let time = options
             .timerange
             .as_deref()
             .map(resolve_absolute_time_comparison)
             .transpose()
             .map_err(|source| error("timerange", source.to_string()))?;
-        Ok(Self { field, scans, time })
+        Ok(Self {
+            field,
+            scans,
+            windows,
+            time,
+        })
+    }
+
+    fn filters_integrations(&self) -> bool {
+        !matches!(self.field, Field::All) || !self.scans.is_empty() || self.time.is_some()
     }
 
     fn times(&self, observation: &Msv4Observation, partition: PartitionId) -> TimeRuns {
@@ -349,7 +393,8 @@ impl<'a> SummarySelection<'a> {
                 Field::Name(text) => catalogue.fields[field.0 as usize].name.trim() == text,
             };
             field_matches
-                && self.scan_matches(
+                && matches_number(
+                    &self.scans,
                     catalogue.scans[scans[time].0 as usize]
                         .number
                         .expect("scan numbers checked by planning"),
@@ -359,14 +404,15 @@ impl<'a> SummarySelection<'a> {
                 })
         })
     }
+}
 
-    fn scan_matches(&self, number: i32) -> bool {
-        self.scans.is_empty()
-            || self
-                .scans
-                .get(self.scans.partition_point(|&(_, end)| end < number))
-                .is_some_and(|&(start, _)| start <= number)
-    }
+/// The numeric parser returns sorted, disjoint inclusive ranges. Empty
+/// ranges leave this axis unfiltered.
+fn matches_number(ranges: &[(i32, i32)], number: i32) -> bool {
+    ranges.is_empty()
+        || ranges
+            .get(ranges.partition_point(|&(_, end)| end < number))
+            .is_some_and(|&(start, _)| start <= number)
 }
 
 /// XRADIO's MSv2 converter appends the FIELD_ID in canonical decimal form.
