@@ -11233,6 +11233,24 @@ paired fixture checks the selected bins and metadata in both modes (#1032).
 [Pinned transform setup](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/code/mstransform/MSTransform/MSTransformManager.cc?at=9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2)
 [Pinned time averager](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/code/msvis/MSVis/AveragingTvi2.cc?at=9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2)
 
+## PlotMS UV coverage can include a row flagged in FLAG_ROW
+
+In CASA 6.7.6.14, average a whole window in ten-second bins for three
+acquisitions at 0, 6 and 11 seconds in one scan, field and ordered
+baseline. Their U/V pairs in metres are `(100, 30)`, `(200, 60)` and
+`(300, 90)`. Setting every element of the first acquisition's `FLAG`
+cell makes PlotMS return `(200, 60)` and `(300, 90)`. Setting only its
+`FLAG_ROW` leaves clear elements and produces `(150, 45)` and
+`(300, 90)`, the same result as with no flags.
+
+The MSv2 specification applies `FLAG_ROW` to all data in the row.
+casa-rs honours that mask as well as the element flags. In either flag
+case, its whole-window UV coverage returns `(200, 60)` and
+`(300, 90)`. The first occupied acquisition still anchors the time bins
+at zero seconds (#1055).
+[casacore MAIN columns](https://casacore.github.io/casacore/classcasacore_1_1MSMainEnums.html)
+[CASA plotting documentation](https://casadocs.readthedocs.io/en/v6.7.4/notebooks/data_examination.html)
+
 ## PlotMS can terminate while exporting Real from FLOAT_DATA
 
 With CASA 6.7.6.14 and casaplotms 2.9.1, select XX and channels 1 through

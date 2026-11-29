@@ -118,8 +118,6 @@ fn msv2_uvw(
     grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     visit: &mut dyn FnMut([f64; 3]) -> ControlFlow<()>,
 ) -> Result<(), ObservationError> {
-    const COLUMN: &str = "UVW";
-    const CELL: usize = size_of::<[f64; 3]>();
     let table_error = |error: casa_tables::TableError| ObservationError::Storage(Box::new(error));
     let opening = table_opening_bytes(path);
     grant(opening)?;
@@ -129,6 +127,30 @@ fn msv2_uvw(
         1,
     )
     .map_err(table_error)?;
+    msv2_uvw_batches(&table, budget, opening, 0, grant, |_, uvw| {
+        for &triple in uvw {
+            if visit(triple).is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    })
+}
+
+/// Read a held MAIN in bounded blocks of row numbers and packed triples.
+/// The caller supplies the admitted opening and other fixed bytes and any
+/// buffers that must coexist with each delivered row.
+pub(super) fn msv2_uvw_batches(
+    table: &Table,
+    budget: usize,
+    held: usize,
+    additional_per_row: usize,
+    grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+    mut visit: impl FnMut(&[usize], &[[f64; 3]]) -> Result<ControlFlow<()>, ObservationError>,
+) -> Result<(), ObservationError> {
+    const COLUMN: &str = "UVW";
+    const CELL: usize = size_of::<[f64; 3]>();
+    let table_error = |error: casa_tables::TableError| ObservationError::Storage(Box::new(error));
     if table.row_count() == 0 {
         return Ok(());
     }
@@ -145,7 +167,7 @@ fn msv2_uvw(
         _ => return Err(invalid_uvw()),
     };
     let column = table.column_accessor(COLUMN).map_err(table_error)?;
-    require_units(&table, COLUMN, "m")?;
+    require_units(table, COLUMN, "m")?;
     let (footprint, workspace) = if fixed_triples {
         let tiles = table.array_column_tile_bytes(COLUMN).map_err(table_error)?;
         (
@@ -158,14 +180,16 @@ fn msv2_uvw(
             column.array_cell_read_buffer_bytes().map_err(table_error)?,
         )
     };
-    let fixed = opening
+    let fixed = held
         .saturating_add(workspace)
         .saturating_add(footprint.staging_fixed_bytes(CELL).unwrap_or(usize::MAX));
     let output_bytes = CELL + size_of::<usize>();
     let payload_bytes = footprint.staging_bytes_per_row(CELL).unwrap_or(usize::MAX);
     // The header pass drains before reading payloads. One selected shape
     // and its row bookkeeping fit within the charged whole-cell slot.
-    let per_row = output_bytes.saturating_add(payload_bytes);
+    let per_row = output_bytes
+        .saturating_add(payload_bytes)
+        .saturating_add(additional_per_row);
     let batch = budget
         .saturating_sub(fixed)
         .min(TARGET_BATCH_BYTES.max(per_row));
@@ -213,10 +237,8 @@ fn msv2_uvw(
                 uvw.extend(cell.iter().copied());
             }
         }
-        for &[u, v, w] in uvw.as_chunks::<3>().0 {
-            if visit([u, v, w]).is_break() {
-                return Ok(());
-            }
+        if visit(&row_ids, uvw.as_chunks::<3>().0)?.is_break() {
+            return Ok(());
         }
     }
     Ok(())

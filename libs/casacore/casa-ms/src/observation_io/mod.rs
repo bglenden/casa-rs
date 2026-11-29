@@ -71,6 +71,8 @@ pub use namespace::{
 #[cfg(all(unix, feature = "msv4"))]
 pub use summary::Msv4SummarySource;
 pub use summary::{PlainSummaryError, summarize_plain};
+#[cfg(unix)]
+pub use summary::{UvCoverageSample, UvCoverageSource, summarize_uv_coverage};
 pub use update::UpdateSession;
 #[cfg(unix)]
 pub use update::open_update;

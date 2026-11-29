@@ -16,6 +16,10 @@ use crate::{MeasurementSet, MsError, MsReadPlan, MsResult, MsSelectionIoBudget};
 mod msv4;
 #[cfg(all(unix, feature = "msv4"))]
 pub use msv4::Msv4SummarySource;
+#[cfg(unix)]
+mod uv_coverage;
+#[cfg(unix)]
+pub use uv_coverage::{UvCoverageSample, UvCoverageSource, summarize_uv_coverage};
 
 /// A plain observation summary could not be read.
 #[derive(Debug, thiserror::Error)]

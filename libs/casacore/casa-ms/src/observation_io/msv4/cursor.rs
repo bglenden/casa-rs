@@ -121,8 +121,15 @@ impl Msv4Observation {
             estimate_with_times(self, request, request.partitions[0], selected_times)?;
         let mut cursor = Msv4Cursor::bind(self, request, estimate.clone(), resolved)?;
         let storage = Arc::new(ReplacingStore::new(self.directory.clone()).map_err(storage)?);
+        if request.roles.uvw {
+            cursor.held_uvw = Some(Box::new(cursor.arrays.uvw.with_storage(storage.clone())));
+        }
         cursor.held_summary = Some(Box::new(HeldSummaryArrays {
             weights: cursor.arrays.weights.with_storage(storage.clone()),
+            flags: request
+                .roles
+                .flags
+                .then(|| cursor.arrays.flags.with_storage(storage.clone())),
             exposure: cursor
                 .dataset
                 .exposure
@@ -142,6 +149,7 @@ impl Msv4Observation {
 #[cfg(unix)]
 struct HeldSummaryArrays {
     weights: Array<ReplacingStore>,
+    flags: Option<Array<ReplacingStore>>,
     exposure: Option<Array<ReplacingStore>>,
 }
 
@@ -668,13 +676,25 @@ impl Msv4Cursor<'_> {
         }
         if let Some(subset) = prepare(roles.flags, Some(&arrays.flags), Extent::Cube)? {
             scratch.flag_bytes.resize(subset.num_elements_usize(), 0);
-            decode_into(
-                &arrays.flags,
-                "bool",
-                &subset,
-                &mut scratch.flag_bytes,
-                options,
-            )?;
+            #[cfg(unix)]
+            let held = self
+                .held_summary
+                .as_ref()
+                .and_then(|held| held.flags.as_ref());
+            #[cfg(not(unix))]
+            let held = None::<&Array<FilesystemStore>>;
+            match held {
+                Some(array) => {
+                    decode_into(array, "bool", &subset, &mut scratch.flag_bytes, options)?
+                }
+                None => decode_into(
+                    &arrays.flags,
+                    "bool",
+                    &subset,
+                    &mut scratch.flag_bytes,
+                    options,
+                )?,
+            }
             let weights: &[f32] = if weights_in_place {
                 &batch.weights
             } else {
