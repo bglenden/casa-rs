@@ -10,6 +10,7 @@ use casa_ms::MsSelectionIoBudget;
 
 use super::{FringeParameters, FringeSample};
 use crate::solve::GainSolveError;
+use crate::solve::control::SolveControl;
 
 #[derive(Clone, Copy)]
 pub(super) struct GridSpec {
@@ -86,6 +87,7 @@ impl FringeSearch {
         sign: f64,
         delay_window: [f64; 2],
         rate_window: [f64; 2],
+        control: SolveControl<'_>,
     ) -> Result<Option<FringePeak>, GainSolveError> {
         let [channels, times] = self.fft.shape();
         let bandwidth_ghz = channels as f64 * self.grid.channel_spacing_hz * 1e-9;
@@ -99,14 +101,18 @@ impl FringeSearch {
 
         self.plane.fill(Complex32::default());
         let mut weights = NoiseWeights::default();
-        for sample in samples {
-            self.plane[sample.channel * times + sample.integration] =
-                sample.weighted_unit_visibility();
-            weights.add(sample.weight);
+        for batch in samples.chunks(256) {
+            control.check()?;
+            for sample in batch {
+                self.plane[sample.channel * times + sample.integration] =
+                    sample.weighted_unit_visibility();
+                weights.add(sample.weight);
+            }
         }
         if weights.count == 0 {
             return Ok(None);
         }
+        control.check()?;
         self.fft.transform(&mut self.plane, false).map_err(error)?;
         let coefficient = |delay: isize, rate: isize| {
             let delay = delay.rem_euclid(channels as isize) as usize;
@@ -114,13 +120,30 @@ impl FringeSearch {
             self.plane[delay * times + rate]
         };
         let (mut best_delay, mut best_rate, mut maximum) = (0, 0, -1.);
-        for rate in rates {
-            for delay in delays.clone() {
+        #[cfg_attr(
+            not(feature = "solve-test-hooks"),
+            allow(
+                clippy::unused_enumerate_index,
+                reason = "rate row indices identify opt-in checkpoints"
+            )
+        )]
+        for (_row, rate) in rates.enumerate() {
+            control.check()?;
+            #[cfg(feature = "solve-test-hooks")]
+            control.observe(crate::solve_test_hooks::Checkpoint::FringeSearchRowStarted(
+                _row,
+            ));
+            for (index, delay) in delays.clone().enumerate() {
+                if index != 0 && index.is_multiple_of(256) {
+                    control.check()?;
+                }
                 let amplitude = coefficient(delay, rate).norm();
                 if amplitude > maximum {
                     (best_delay, best_rate, maximum) = (delay, rate, amplitude);
                 }
             }
+            #[cfg(feature = "solve-test-hooks")]
+            control.observe(crate::solve_test_hooks::Checkpoint::FringeSearchRowFinished(_row));
         }
         let valid_peak = |left: f32, right: f32| {
             maximum > 0.

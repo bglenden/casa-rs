@@ -46,6 +46,30 @@ pub enum Checkpoint {
     LegacyBatchStarted(usize),
     /// One legacy row batch has been accumulated.
     LegacyBatchFinished(usize),
+    /// Begin accumulating a spectrum's time weight for sampler normalization.
+    AccorSpectrumStarted(usize),
+    /// Finish accumulating a sampler-normalization spectrum's time weight.
+    AccorSpectrumFinished(usize),
+    /// Begin accumulating one baseline response spectrum.
+    BaselineSpectrumStarted(usize),
+    /// Finish accumulating one baseline response spectrum.
+    BaselineSpectrumFinished(usize),
+    /// Start a rate row of the concatenated fringe peak scan.
+    FringeSearchRowStarted(usize),
+    /// Finish a rate row of the concatenated fringe peak scan.
+    FringeSearchRowFinished(usize),
+    /// Begin a block of input samples in the fringe hand-combination map.
+    FringeCombineInputStarted(usize),
+    /// A full input block has been entered into the fringe hand-combination map.
+    FringeCombineInputFinished(usize),
+    /// Begin a block of output samples from the fringe hand-combination map.
+    FringeCombineOutputStarted(usize),
+    /// The fringe hand-combination loop has consumed a full output block.
+    FringeCombineOutputFinished(usize),
+    /// Begin factoring a normal-matrix row during global fringe refinement.
+    FringeNormalRowStarted(usize),
+    /// The global fringe refinement has factored a normal-matrix row.
+    FringeNormalRowFinished(usize),
     /// The bandpass solver is about to fit this channel.
     BandpassChannelStarted(usize),
     /// The bandpass solver has fitted this channel.

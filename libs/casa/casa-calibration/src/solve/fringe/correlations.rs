@@ -4,6 +4,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::{FringeBaseline, FringeCorrelation, FringeSample, SolveAccumulator, Window};
+use crate::solve::{GainSolveError, control::SolveControl};
+
+const COMBINE_ROWS: usize = 256;
 
 pub(super) fn has_stokes_data(group: &SolveAccumulator, windows: &BTreeMap<i32, Window>) -> bool {
     let mut first = HashMap::new();
@@ -35,29 +38,66 @@ pub(super) fn has_stokes_data(group: &SolveAccumulator, windows: &BTreeMap<i32, 
 pub(super) fn combine(
     hands: [Vec<FringeBaseline>; 2],
     combination: FringeCorrelation,
-) -> Vec<FringeBaseline> {
+    control: SolveControl<'_>,
+) -> Result<Vec<FringeBaseline>, GainSolveError> {
     let mut by_baseline = BTreeMap::<_, BTreeMap<_, [Option<FringeSample>; 2]>>::new();
     for (hand, baselines) in hands.into_iter().enumerate() {
         for baseline in baselines {
             let by_channel = by_baseline.entry(baseline.antennas).or_default();
-            for sample in baseline.samples {
+            for (index, sample) in baseline.samples.into_iter().enumerate() {
+                if index.is_multiple_of(COMBINE_ROWS) {
+                    control.check()?;
+                    #[cfg(feature = "solve-test-hooks")]
+                    control.observe(
+                        crate::solve_test_hooks::Checkpoint::FringeCombineInputStarted(
+                            index / COMBINE_ROWS,
+                        ),
+                    );
+                }
                 by_channel.entry(sample.buffer_channel_key()).or_default()[hand] = Some(sample);
+                #[cfg(feature = "solve-test-hooks")]
+                if (index + 1).is_multiple_of(COMBINE_ROWS) {
+                    control.observe(
+                        crate::solve_test_hooks::Checkpoint::FringeCombineInputFinished(
+                            index / COMBINE_ROWS,
+                        ),
+                    );
+                }
             }
         }
     }
-    by_baseline
-        .into_iter()
-        .filter_map(|(antennas, channels)| {
-            let samples = channels
-                .into_values()
-                .filter_map(|hands| combine_sample(hands, combination))
-                .collect::<Vec<_>>();
-            samples
-                .iter()
-                .any(|sample| sample.weight > 0.)
-                .then_some(FringeBaseline { antennas, samples })
-        })
-        .collect()
+    let mut baselines = Vec::new();
+    for (antennas, channels) in by_baseline {
+        let mut samples = Vec::new();
+        let mut has_data = false;
+        for (index, hands) in channels.into_values().enumerate() {
+            if index.is_multiple_of(COMBINE_ROWS) {
+                control.check()?;
+                #[cfg(feature = "solve-test-hooks")]
+                control.observe(
+                    crate::solve_test_hooks::Checkpoint::FringeCombineOutputStarted(
+                        index / COMBINE_ROWS,
+                    ),
+                );
+            }
+            if let Some(sample) = combine_sample(hands, combination) {
+                has_data |= sample.weight > 0.;
+                samples.push(sample);
+            }
+            #[cfg(feature = "solve-test-hooks")]
+            if (index + 1).is_multiple_of(COMBINE_ROWS) {
+                control.observe(
+                    crate::solve_test_hooks::Checkpoint::FringeCombineOutputFinished(
+                        index / COMBINE_ROWS,
+                    ),
+                );
+            }
+        }
+        if has_data {
+            baselines.push(FringeBaseline { antennas, samples });
+        }
+    }
+    Ok(baselines)
 }
 
 fn combine_sample(

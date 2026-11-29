@@ -653,6 +653,12 @@ impl CalibrationTaskRequest {
                     }
                     _ => CalibrationSolveRequest::Gain(gain),
                 };
+                let interruption = match &solve {
+                    CalibrationSolveRequest::Accor(_) => "accor interrupted",
+                    CalibrationSolveRequest::Fringe { .. } => "fringefit interrupted",
+                    CalibrationSolveRequest::Baseline { .. } => "blcal interrupted",
+                    _ => "gaincal interrupted",
+                };
                 casa_calibration::solve::solve_calibration_with_cancellation(
                     CalibrationDataset::path(&request.measurement_set),
                     solve,
@@ -664,7 +670,7 @@ impl CalibrationTaskRequest {
                     _ => unreachable!("gain request result"),
                 })
                 .map(CalibrationTaskResult::SolveGain)
-                .map_err(gain_failure)
+                .map_err(|error| gain_failure(error, interruption))
             }
             Self::SolveBandpass(request) => {
                 casa_calibration::solve::solve_calibration_with_cancellation(
@@ -716,9 +722,9 @@ impl CalibrationTaskRequest {
     }
 }
 
-fn gain_failure(error: CalibrationError) -> TaskFailure {
+fn gain_failure(error: CalibrationError, interruption: &'static str) -> TaskFailure {
     if matches!(error, CalibrationError::Interrupted) {
-        return TaskFailure::interrupted("gaincal interrupted");
+        return TaskFailure::interrupted(interruption);
     }
     if matches!(
         &error,

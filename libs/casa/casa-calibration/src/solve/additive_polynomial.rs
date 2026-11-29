@@ -179,7 +179,12 @@ pub(crate) fn solve(
         ));
     }
     if request.normalize_average_amplitude {
-        super::baseline::normalize(&mut solved.rows, false, request.normalization_type);
+        super::baseline::normalize(
+            &mut solved.rows,
+            false,
+            request.normalization_type,
+            Default::default(),
+        )?;
     }
     super::writer::write_additive_polynomial_caltable(ms, request, &solved, mode, &grid)
 }

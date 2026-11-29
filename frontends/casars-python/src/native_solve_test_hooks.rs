@@ -27,6 +27,12 @@ pub(crate) fn _arm_solve_test(stage: &str, channel: usize) -> PyResult<()> {
         "apply-mms-main-committed" => Checkpoint::MmsMainCommitted,
         "observation-batch" => Checkpoint::ObservationBatchFinished(0),
         "legacy-batch" => Checkpoint::LegacyBatchFinished(0),
+        "accor-spectrum" => Checkpoint::AccorSpectrumFinished(channel),
+        "baseline-spectrum" => Checkpoint::BaselineSpectrumFinished(channel),
+        "fringe-search-row" => Checkpoint::FringeSearchRowFinished(channel),
+        "fringe-combine-input" => Checkpoint::FringeCombineInputFinished(channel),
+        "fringe-combine-output" => Checkpoint::FringeCombineOutputFinished(channel),
+        "fringe-normal-row" => Checkpoint::FringeNormalRowFinished(channel),
         "prior-batch" => Checkpoint::PriorBatchFinished(0),
         "polarization-prior" => Checkpoint::DeferredPriorBatchPrepared(channel),
         "polynomial-spectra-finished" => Checkpoint::PolynomialSpectraFinished,
@@ -47,7 +53,10 @@ pub(crate) fn _arm_solve_test(stage: &str, channel: usize) -> PyResult<()> {
 }
 
 pub(super) fn take(surface: &str) -> Option<Checkpoint> {
-    if matches!(surface, "applycal" | "gaincal" | "bandpass" | "polcal") {
+    if matches!(
+        surface,
+        "applycal" | "gaincal" | "bandpass" | "polcal" | "accor" | "fringefit" | "blcal"
+    ) {
         NEXT_SOLVE.take()
     } else {
         None

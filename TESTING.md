@@ -222,6 +222,23 @@ checks public SIGINT, retry, aggregate backups and per-partition HISTORY.
     --work target/mms-applycal --native-bin target/debug/calibrate --interruptions
 ```
 
+The legacy solver SIGINT tests use fresh independent CASA 6.7.6.14 products.
+From the repo root, generate them and run the tests with an installed
+hook-enabled wheel. The CASA baseline oracle uses the system `cp` command
+to stage its consumer MeasurementSets.
+
+```sh
+mkdir -p target/legacy-solve-oracles
+"$CASA_RS_CASA_PYTHON" tools/casa-compat/accor_oracle.py \
+    target/legacy-solve-oracles/accor-reference --reference-only
+"$CASA_RS_CASA_PYTHON" tools/casa-compat/fringefit_oracle.py \
+    target/legacy-solve-oracles/fringefit-reference --reference-only --controls
+"$CASA_RS_CASA_PYTHON" tools/casa-compat/blcal_oracle.py \
+    target/legacy-solve-oracles/blcal-reference --casa-only
+CASA_RS_LEGACY_SOLVE_FIXTURES="$PWD/target/legacy-solve-oracles" \
+    python -m pytest frontends/casars-python/python/tests/test_native_legacy_solve_interrupt.py
+```
+
 **ATM.** A crate that ports a self-contained CASA C++ library is tested
 against that library compiled locally, not only through CASA.
 `casa-atmosphere` commits compact fixtures that
