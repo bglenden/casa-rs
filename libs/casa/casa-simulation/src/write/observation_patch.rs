@@ -69,7 +69,13 @@ pub(super) fn patch_append(
             .antennas
             .iter()
             .zip(&old.antennas)
-            .any(|(new, previous)| new.name != previous.name || new.station != previous.station)
+            .any(|(new, previous)| {
+                new.name != previous.name
+                    || new.station != previous.station
+                    || new.mount != previous.mount
+                    || new.position.as_itrf() != previous.position.as_itrf()
+                    || new.dish_diameter != previous.dish_diameter
+            })
     {
         return Err(SimulatorError::not_yet_implemented(
             "MSv4 append prediction requires unchanged antenna identities and order (#1055)",
@@ -104,6 +110,29 @@ pub(super) fn patch_append(
             .copied()
             .ok_or_else(|| storage(format!("dataset {name} is missing from the private append")))
     };
+    for (index, entry) in old.partitions.iter().enumerate() {
+        let old_id = PartitionId(index as u32);
+        let name = original.source.dataset_name(old_id);
+        let staged_id = partition(name)?;
+        let copied = staged.partition(staged_id);
+        if copied.data_groups.len() != entry.data_groups.len()
+            || entry
+                .data_groups
+                .iter()
+                .any(|group| copied.data_group(&group.name).is_none())
+        {
+            return Err(changed_groups(name));
+        }
+        if !original
+            .source
+            .same_fixed_visibility_coordinates(old_id, &source, staged_id)
+            .map_err(storage)?
+        {
+            return Err(SimulatorError::not_yet_implemented(format!(
+                "MSv4 append prediction coordinates changed in dataset {name} (#1055)"
+            )));
+        }
+    }
     for (index, mut scan) in original.stored_scans.iter().copied().enumerate() {
         scan.partition = partition(original.source.dataset_name(scan.partition))?;
         scans.push((index, scan));
@@ -163,7 +192,9 @@ fn patch_scans(
                 )));
             }
             for target in &targets {
-                let (_, group) = entry.data_group(&target.data_group).expect("opened group");
+                let (_, group) = entry
+                    .data_group(&target.data_group)
+                    .ok_or_else(|| changed_groups(source.dataset_name(partition)))?;
                 if group.units != VisibilityUnits::Jansky {
                     return Err(SimulatorError::not_yet_implemented(format!(
                         "an MSv4 simulator DATA update requires Jy in data group {} of partition {:?}; the stored unit is {:?} (#1055)",
@@ -209,6 +240,12 @@ fn patch_scans(
         }
     }
     Ok(())
+}
+
+fn changed_groups(name: &str) -> SimulatorError {
+    SimulatorError::not_yet_implemented(format!(
+        "MSv4 simulator data group layout changed in dataset {name} (#1055)"
+    ))
 }
 
 /// Only selected thermal applications on this scan and window can ask

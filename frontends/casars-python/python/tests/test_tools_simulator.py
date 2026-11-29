@@ -446,8 +446,11 @@ def test_msv4_append_then_increment_selected_field(tmp_path: Path, rename_origin
 
 
 @needs_measures
-def test_msv4_append_prediction_discards_failed_stage(tmp_path: Path) -> None:
+@pytest.mark.parametrize("change", ["unit", "field-order", "missing-model"])
+def test_msv4_append_prediction_discards_failed_stage(tmp_path: Path, change: str) -> None:
     path = _msv4_scratch_append_fixture(tmp_path)
+    sibling = shutil.copytree(path, tmp_path / "sibling.ps.zarr")
+    original_sibling = _stored_msv4_files(sibling)
     fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
     component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
     sm = simulator(backend="cpu")
@@ -455,16 +458,44 @@ def test_msv4_append_prediction_discards_failed_stage(tmp_path: Path) -> None:
     assert sm.settimes(integrationtime="10s", usehourangle=False,
                        referencetime="UTC 2024/06/01/00:00:00")
     assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+    assert sm.setdata(fieldid=[0])
     assert sm.predict(complist=str(component), incremental=True)
-    header, = path.glob("*/VISIBILITY/zarr.json")
-    changed = json.loads(header.read_text())
-    changed["attributes"]["units"] = "mJy"
-    header.write_text(json.dumps(changed))
+    dataset, = (child for child in path.iterdir() if child.is_dir())
+    if change == "field-order":
+        from casars.tools import table as table_tool
+
+        # Encode a valid reordered coordinate through the normal converter.
+        # The existing field/source subgroup already contains both fields.
+        native = tmp_path / "casa.ms"
+        with closing(table_tool()) as table:
+            assert table.open(str(native), nomodify=False)
+            assert table.putcol("FIELD_ID", 1 - read_column(table, "FIELD_ID"))
+        variant = tmp_path / "swapped.ps.zarr"
+        report = casars.tasks.msconvert(vis=str(native), outputvis=str(variant), outformat="msv4")
+        assert report.successful, report.describe()
+        swapped, = variant.glob("*/field_name/c/0")
+        original = dataset / "field_name" / "c" / "0"
+        assert original.read_bytes() != swapped.read_bytes()
+        shutil.copyfile(swapped, original)
+    else:
+        header = dataset / ("VISIBILITY/zarr.json" if change == "unit" else "zarr.json")
+        changed = json.loads(header.read_text())
+        if change == "unit":
+            changed["attributes"]["units"] = "mJy"
+        else:
+            del changed["attributes"]["data_groups"]["model"]
+        header.write_text(json.dumps(changed))
     previous = _stored_msv4_files(path)
     before = set(tmp_path.iterdir())
-    with pytest.raises(NotImplementedError, match="DATA update requires Jy"):
+    message = {
+        "unit": "DATA update requires Jy",
+        "field-order": "prediction coordinates changed",
+        "missing-model": "data group layout changed",
+    }[change]
+    with pytest.raises(NotImplementedError, match=message):
         sm.close()
     assert _stored_msv4_files(path) == previous
+    assert _stored_msv4_files(sibling) == original_sibling
     assert set(tmp_path.iterdir()) == before
 
 
