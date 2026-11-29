@@ -499,6 +499,19 @@ def test_msv4_append_prediction_discards_failed_stage(tmp_path: Path, change: st
     assert set(tmp_path.iterdir()) == before
 
 
+def _plan_append_simple_noise(path: Path, field: str, window: str, workers: int) -> simulator:
+    sm = simulator(backend="cpu", workers=workers)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    assert sm.observe(field, window, starttime="40s", stoptime="60s")
+    assert sm.setdata(fieldid=[0], spwid=[0])
+    assert sm.setseed(617)
+    assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
+    assert sm.corrupt()
+    return sm
+
+
 @needs_measures
 @pytest.mark.parametrize("workers", [1, 4])
 def test_append_then_simple_noise_updates_selected_old_and_new_rows(tmp_path: Path, workers: int) -> None:
@@ -512,20 +525,21 @@ def test_append_then_simple_noise_updates_selected_old_and_new_rows(tmp_path: Pa
         (msv4, "target_0", "band6_0", ".ps.zarr"),
     ):
         noisy = shutil.copytree(source, tmp_path / f"noisy{suffix}")
-        previous = _stored_msv4_files(noisy) if suffix == ".ps.zarr" else None
-        sm = simulator(backend="cpu", workers=workers)
-        assert sm.openfromms(str(noisy))
-        assert sm.settimes(integrationtime="10s", usehourangle=False,
-                           referencetime="UTC 2024/06/01/00:00:00")
-        assert sm.observe(field, window, starttime="40s", stoptime="60s")
-        assert sm.setdata(fieldid=[0], spwid=[0])
-        assert sm.setseed(617)
-        assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
-        assert sm.corrupt()
-        if previous is not None:
+        if suffix == ".ms":
+            # The native append starts a process-wide table and FFT cache.
+            # Keep its persistent charge outside the small-budget MSv4 tests.
+            subprocess.run(
+                [sys.executable, "-c",
+                 "from sys import argv\nfrom test_tools_simulator import _plan_append_simple_noise\n"
+                 "assert _plan_append_simple_noise(*argv[1:4], int(argv[4])).close()",
+                 str(noisy), field, window, str(workers)],
+                cwd=Path(__file__).parent, check=True,
+            )
+        else:
+            previous = _stored_msv4_files(noisy)
+            sm = _plan_append_simple_noise(noisy, field, window, workers)
             assert _stored_msv4_files(noisy) == previous
-        assert sm.close()
-        if previous is not None:
+            assert sm.close()
             current = _stored_msv4_files(noisy)
             dataset = next(key for key in previous if len(key.parts) == 2 and key.name == "zarr.json")
             groups = json.loads(previous[dataset])["attributes"]["data_groups"]
