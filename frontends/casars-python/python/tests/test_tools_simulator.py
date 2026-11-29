@@ -651,10 +651,15 @@ def _apply_ordered_append_steps(output: str, component: str, *steps: str) -> Non
     assert sm.openfromms(output)
     assert sm.settimes(integrationtime="10s", usehourangle=False,
                        referencetime="UTC 2024/06/01/00:00:00")
-    assert sm.observe(field, window, starttime="40s", stoptime="60s")
-    assert sm.setdata(fieldid=[0], spwid=[0])
+    if "append" in steps:
+        assert sm.setdata(fieldid=[0], spwid=[0])
+    else:
+        steps = ("append", *steps)
     for step in steps:
-        if step == "noise":
+        if step == "append":
+            assert sm.observe(field, window, starttime="40s", stoptime="60s")
+            assert sm.setdata(fieldid=[0], spwid=[0])
+        elif step == "noise":
             assert sm.setseed(617)
             assert sm.setnoise(mode="simplenoise", simplenoise="2e-8Jy")
             assert sm.corrupt()
@@ -668,8 +673,9 @@ def _apply_ordered_append_steps(output: str, component: str, *steps: str) -> Non
 
 @needs_measures
 @pytest.mark.parametrize("outformat", ["msv2", "msv4"])
+@pytest.mark.parametrize("noise_position", ["after-append", "before-append"])
 def test_append_applies_selected_simple_noise_before_incremental_prediction(
-    tmp_path: Path, outformat: str,
+    tmp_path: Path, outformat: str, noise_position: str,
 ) -> None:
     from casars.tools import table as table_tool
 
@@ -740,22 +746,26 @@ def test_append_applies_selected_simple_noise_before_incremental_prediction(
         _project_append_groups(native, source)
 
     cancellation = run("cancellation-only", ("predict",))
-    noisy = run("noisy", ("noise",))
+    noise_steps = ("noise", "append") if noise_position == "before-append" else ("noise",)
+    noisy = run("noisy", noise_steps)
     forward = run("forward", ("predict", "noise"))
-    reverse = run("reverse", ("noise", "predict"))
+    reverse = run("reverse", (*noise_steps, "predict"))
     np.testing.assert_array_equal(cancellation["DATA"][selected & ~appended], 0)
     # The table tool promotes reads to complex128; the stored add rounds to f32.
-    sequential = (noisy["DATA"][selected].astype(np.complex64)
-                  + predicted["DATA"][selected].astype(np.complex64))
-    assert np.count_nonzero(sequential - forward["DATA"][selected]) > 500
+    sequential = (noisy["DATA"].astype(np.complex64) + predicted["DATA"].astype(np.complex64))
+    original = selected & ~appended
+    assert np.count_nonzero(sequential[original] - forward["DATA"][original]) > 500
+    if noise_position == "before-append":
+        np.testing.assert_array_equal(noisy["DATA"][appended], 0)
+        np.testing.assert_array_equal(reverse["DATA"][appended], predicted["DATA"][appended])
     for key in columns:
         if key in ("DATA", "CORRECTED_DATA"):
-            np.testing.assert_array_equal(reverse[key][selected], sequential)
+            np.testing.assert_array_equal(reverse[key][selected], sequential[selected])
             np.testing.assert_array_equal(reverse[key][~selected], cancellation[key][~selected])
         else:
             np.testing.assert_array_equal(reverse[key], forward[key], err_msg=key)
     if outformat == "msv2":
-        queried = run("queried", ("noise", "predict", "predict-zero"))
+        queried = run("queried", (*noise_steps, "predict", "predict-zero"))
         visits = selected & ~appended & (reverse["DATA"][:, 0, 0].real == 0)
         assert 0 < np.count_nonzero(visits) < 72
         changed = np.any(queried["DATA"] != reverse["DATA"], axis=(1, 2))
@@ -874,9 +884,10 @@ def test_msv4_prediction_before_append_refuses_other_profiles(tmp_path: Path, pr
 
 
 @needs_measures
-@pytest.mark.parametrize("prediction_field", [0, 1])
-def test_msv4_prediction_before_append_then_selected_noise(
-    tmp_path: Path, prediction_field: int,
+@pytest.mark.parametrize("early_field", [0, 1])
+@pytest.mark.parametrize("early_operation", ["predict", "noise"])
+def test_msv4_prediction_and_noise_across_append(
+    tmp_path: Path, early_field: int, early_operation: str,
 ) -> None:
     source = _msv4_scratch_append_fixture(tmp_path)
     fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
@@ -889,15 +900,19 @@ def test_msv4_prediction_before_append_then_selected_noise(
     ):
         output = shutil.copytree(source, tmp_path / f"{label}.ps.zarr")
         sm = _existing_scratch_append_session(output)
-        if predict:
-            assert sm.setdata(fieldid=[prediction_field], spwid=[0])
-            assert sm.predict(complist=str(component), incremental=True)
-        assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
-        if noise:
-            assert sm.setdata(fieldid=[0], spwid=[0])
-            assert sm.setseed(617)
-            assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
-            assert sm.corrupt()
+        enabled = {"predict": predict, "noise": noise}
+        later_operation = "noise" if early_operation == "predict" else "predict"
+        for step, field in ((early_operation, early_field), ("append", 0), (later_operation, 0)):
+            if step == "append":
+                assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+            elif enabled[step]:
+                assert sm.setdata(fieldid=[field], spwid=[0])
+                if step == "predict":
+                    assert sm.predict(complist=str(component), incremental=True)
+                else:
+                    assert sm.setseed(617)
+                    assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
+                    assert sm.corrupt()
         assert _stored_msv4_files(output) == original
         assert sm.close()
         vis = tmp_path / f"{label}.ms"
@@ -916,11 +931,19 @@ def test_msv4_prediction_before_append_then_selected_noise(
 
     plain, predicted, noisy, combined = products
     appended = plain["SCAN_NUMBER"] == 3
-    model = (plain["FIELD_ID"] == prediction_field) & ~appended
-    noise = plain["FIELD_ID"] == 0
-    assert appended.sum() == model.sum() == 72 and noise.sum() == 144
+    old = (plain["FIELD_ID"] == early_field) & ~appended
+    target = plain["FIELD_ID"] == 0
+    assert appended.sum() == old.sum() == 72 and target.sum() == 144
+    if early_operation == "predict":
+        model, noise = old, target
+        np.testing.assert_array_equal(combined["MODEL_DATA"][appended], 0)
+    else:
+        model, noise = target, old
+        for key in ("DATA", "CORRECTED_DATA", "MODEL_DATA"):
+            np.testing.assert_array_equal(noisy[key][appended], 0, err_msg=key)
+            np.testing.assert_array_equal(combined[key][appended], predicted[key][appended], err_msg=key)
     assert np.all(np.any(predicted["MODEL_DATA"][model] != plain["MODEL_DATA"][model], axis=(1, 2)))
-    np.testing.assert_array_equal(combined["MODEL_DATA"][appended], 0)
+    np.testing.assert_array_equal(noisy["MODEL_DATA"], plain["MODEL_DATA"])
     np.testing.assert_array_equal(combined["MODEL_DATA"], predicted["MODEL_DATA"])
     for key, actual in combined.items():
         if key in ("DATA", "CORRECTED_DATA"):

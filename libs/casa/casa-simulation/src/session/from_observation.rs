@@ -187,13 +187,15 @@ impl Simulator {
                 "one observe or observemany call is supported",
             ));
         }
+        let original_scans = opened.stored_scans.len();
         if !self.data_plan.is_empty()
-            && !self
+            && !(self
                 .data_plan
-                .single_incremental_component_prediction(opened.stored_scans.len())
+                .single_incremental_component_prediction(original_scans)
+                || self.data_plan.single_simple_noise(original_scans))
         {
             return Err(append_refusal(
-                "before observe or observemany, only one incremental component-list prediction with field and window selection is supported",
+                "before observe or observemany, only one incremental component-list prediction or one simple-noise application is supported",
             ));
         }
         check_append_groups(&opened.source)?;
@@ -279,10 +281,12 @@ impl Simulator {
         let patch = (!self.data_plan.is_empty()).then_some(self);
         if plan.has_steps_before_append(original_scans) {
             if !(plan.single_incremental_component_prediction(original_scans)
-                || plan.components_then_simple_noise(original_scans, self.scans.len()))
+                || plan.single_simple_noise(original_scans)
+                || plan.components_then_simple_noise(original_scans, self.scans.len())
+                || plan.simple_noise_then_components(original_scans, self.scans.len()))
             {
                 return Err(append_refusal(
-                    "incremental component-list prediction before append permits only one subsequent simple-noise application",
+                    "incremental component-list prediction before append permits only one subsequent simple-noise application, and simple noise before append permits one subsequent incremental component-list prediction",
                 ));
             }
         } else if patch.is_some()

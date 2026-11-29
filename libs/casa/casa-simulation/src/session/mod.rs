@@ -711,7 +711,7 @@ impl Simulator {
     pub fn close_with_report(
         mut self,
     ) -> SimulatorResult<Vec<casa_ms::observation_io::creation::Loss>> {
-        let appending = self.is_appending();
+        let appending = self.first_appended_scan().is_some();
         let losses = if let Some(source) = self.opened_observation.take() {
             if appending {
                 self.write_observation_append(source)?
@@ -741,9 +741,11 @@ impl Simulator {
         Ok(losses)
     }
 
-    fn is_appending(&self) -> bool {
-        (self.opened_observation.is_some() || self.opened.is_some())
-            && self.scans.iter().any(|scan| scan.planned().is_some())
+    fn first_appended_scan(&self) -> Option<usize> {
+        if self.opened_observation.is_none() && self.opened.is_none() {
+            return None;
+        }
+        self.scans.iter().position(|scan| scan.planned().is_some())
     }
 
     pub(crate) fn noise_row_offset(&self) -> u64 {
