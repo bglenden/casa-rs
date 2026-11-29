@@ -5,7 +5,7 @@
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 use casa_contracts::{ParameterValue, parameter_array_to_casa};
 use casa_core::ArrayValue;
-use casa_imageanalysis::{ImpbcorRequest, PbcorBeam, impbcor};
+use casa_imageanalysis::{ImpbcorRequest, PbcorBeam, impbcor_with_cancellation};
 
 use super::front_end::{image_task_front_end, image_task_success, parse_region_parameter};
 use super::task_contract::ImageAnalysisTaskResult;
@@ -55,7 +55,11 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         stretch,
         overwrite: task.flag("overwrite")?,
     };
-    image_task_success(impbcor(&request).map(ImageAnalysisTaskResult::Impbcor))
+    let result = impbcor_with_cancellation(&request, task.cancellation());
+    if matches!(result, Err(casa_images::ImageError::Interrupted)) {
+        return Err(TaskFailure::interrupted("impbcor interrupted"));
+    }
+    image_task_success(result.map(ImageAnalysisTaskResult::Impbcor))
 }
 
 fn cutoff(value: Option<&ParameterValue>) -> Result<f64, TaskFailure> {
