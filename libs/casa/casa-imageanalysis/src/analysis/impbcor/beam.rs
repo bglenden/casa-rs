@@ -7,60 +7,8 @@ use casa_coordinates::{
 use casa_core::ArrayD;
 use ndarray::{Axis, Slice};
 
-use crate::analysis::{
-    axes::{StridedSection, direction_plane_axes},
-    imsubimage::region::SubimageSelection,
-};
+use crate::analysis::axes::{StridedSection, direction_plane_axes};
 use casa_images::{ImageError, ImageInterface, ImagePixel};
-
-pub(super) struct SelectedBeam<T> {
-    pub(super) pixels: ArrayD<T>,
-    pub(super) mask: Option<ArrayD<bool>>,
-    pub(super) input_shape: Vec<usize>,
-}
-
-pub(super) fn array<T: ImagePixel + From<f32>>(
-    target: &dyn ImageInterface<T>,
-    values: &ArrayD<f64>,
-    selection: &SubimageSelection,
-) -> Result<SelectedBeam<T>, ImageError> {
-    let input_shape = values.shape().to_vec();
-    let layout = BeamLayout::for_array(target, &input_shape)?;
-    let stride = vec![1; target.ndim()];
-    let section = StridedSection {
-        start: &selection.start,
-        shape: &selection.shape,
-        stride: &stride,
-    };
-    let pixels = layout
-        .read_array(values, &section)
-        .mapv(|value| T::from(value as f32));
-    Ok(SelectedBeam {
-        pixels,
-        mask: None,
-        input_shape,
-    })
-}
-
-pub(super) fn image<T: ImagePixel>(
-    target: &dyn ImageInterface<T>,
-    beam: &dyn ImageInterface<T>,
-    selection: &SubimageSelection,
-) -> Result<SelectedBeam<T>, ImageError> {
-    let layout = BeamLayout::for_image(target, beam)?;
-    let stride = vec![1; target.ndim()];
-    let section = StridedSection {
-        start: &selection.start,
-        shape: &selection.shape,
-        stride: &stride,
-    };
-    let (pixels, mask) = layout.read_image(beam, &section)?;
-    Ok(SelectedBeam {
-        pixels,
-        mask,
-        input_shape: beam.shape().to_vec(),
-    })
-}
 
 pub(in crate::analysis) struct BeamLayout {
     plane: Option<([usize; 2], [usize; 2])>,

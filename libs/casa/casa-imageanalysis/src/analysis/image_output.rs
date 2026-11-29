@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! A private immath product and its final, identity-checked destination.
+//! Private image products and identity-checked publication.
 
 use std::fs::{self, Metadata};
 use std::io;
@@ -33,7 +33,7 @@ impl Destination {
             Ok(metadata) if overwrite => Some(metadata),
             Ok(_) => {
                 return Err(ImageError::Io(format!(
-                    "Output file {} already exists; immath can not proceed, please remove it or change the output file name.",
+                    "Output file {} already exists; the task cannot proceed, please remove it or change the output file name.",
                     path.display()
                 )));
             }
@@ -65,9 +65,9 @@ impl Destination {
         &self.path
     }
 
-    pub(super) fn stage(&self) -> Result<tempfile::TempDir, ImageError> {
+    pub(super) fn stage(&self, prefix: &str) -> Result<tempfile::TempDir, ImageError> {
         tempfile::Builder::new()
-            .prefix(".casa-rs-immath-")
+            .prefix(prefix)
             .tempdir_in(&self.stage_parent)
             .map_err(output_error)
     }
@@ -76,6 +76,15 @@ impl Destination {
         &self,
         stage: tempfile::TempDir,
         product: &Path,
+    ) -> Result<(), ImageError> {
+        self.publish_validated(stage, product, |_| Ok(()))
+    }
+
+    pub(super) fn publish_validated(
+        &self,
+        stage: tempfile::TempDir,
+        product: &Path,
+        validate: impl Fn(&Path) -> Result<(), ImageError>,
     ) -> Result<(), ImageError> {
         let Some(existing) = &self.existing else {
             // Existing callers can name an image below a new directory hierarchy.
@@ -97,7 +106,8 @@ impl Destination {
         {
             return Err(changed(&self.path));
         }
-        self.exchange_overwrite(stage, product, existing)
+        validate(&self.path)?;
+        self.exchange_overwrite(stage, product, existing, validate)
     }
 
     fn exchange_overwrite(
@@ -105,24 +115,30 @@ impl Destination {
         stage: tempfile::TempDir,
         product: &Path,
         expected: &Metadata,
+        validate: impl FnOnce(&Path) -> Result<(), ImageError>,
     ) -> Result<(), ImageError> {
         let product_identity = product.symlink_metadata().map_err(output_error)?;
         exchange_directories(product, &self.path).map_err(output_error)?;
-        if matches_entry(expected, product) {
-            return Ok(());
-        }
+        let error = if matches_entry(expected, product) {
+            match validate(product) {
+                Ok(()) => return Ok(()),
+                Err(error) => error,
+            }
+        } else {
+            changed(&self.path)
+        };
         // Directory locks protect writes to the old table. An ordinary OS rename
         // can still change which entry is exchanged, after the preceding checks.
         if matches_entry(&product_identity, &self.path)
             && exchange_directories(product, &self.path).is_ok()
             && matches_entry(&product_identity, product)
         {
-            return Err(changed(&self.path));
+            return Err(error);
         }
         let recovery = stage.keep();
         Err(ImageError::Io(format!(
             "{}; displaced image retained in {}",
-            changed(&self.path),
+            error,
             recovery.display()
         )))
     }
@@ -167,7 +183,7 @@ fn same_entry(expected: &Metadata, current: &Metadata) -> bool {
 
 fn changed(path: &Path) -> ImageError {
     ImageError::Io(format!(
-        "immath output changed during calculation: {}",
+        "image output changed during calculation: {}",
         path.display()
     ))
 }
@@ -189,7 +205,7 @@ mod tests {
         fs::write(target.join("original"), b"old image").unwrap();
         let destination = Destination::inspect(&target, true).unwrap();
         let expected = destination.existing.as_ref().unwrap();
-        let stage = destination.stage().unwrap();
+        let stage = destination.stage(".casa-rs-immath-").unwrap();
         let staged_path = stage.path().to_owned();
         let product = staged_path.join("image");
         fs::create_dir(&product).unwrap();
@@ -202,7 +218,7 @@ mod tests {
         fs::write(target.join("competing"), b"competing image").unwrap();
 
         let error = destination
-            .exchange_overwrite(stage, &product, expected)
+            .exchange_overwrite(stage, &product, expected, |_| Ok(()))
             .unwrap_err();
         assert!(error.to_string().contains("changed during calculation"));
         assert_eq!(
@@ -210,6 +226,35 @@ mod tests {
             b"competing image"
         );
         assert_eq!(fs::read(previous.join("original")).unwrap(), b"old image");
+        assert!(!staged_path.exists());
+    }
+
+    #[test]
+    fn an_overwrite_that_fails_displaced_validation_is_restored() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("output");
+        fs::create_dir(&target).unwrap();
+        let destination = Destination::inspect(&target, true).unwrap();
+        let stage = destination.stage(".test-").unwrap();
+        let staged_path = stage.path().to_owned();
+        let product = staged_path.join("image");
+        fs::create_dir(&product).unwrap();
+
+        let error = destination
+            .publish_validated(stage, &product, |entry| {
+                if fs::read_dir(entry).unwrap().next().is_some() {
+                    return Err(ImageError::Io("expected empty directory".into()));
+                }
+                // Simulate a competing write just after the live-path check.
+                fs::write(entry.join("competing"), b"unrelated data").unwrap();
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("expected empty directory"));
+        assert_eq!(
+            fs::read(target.join("competing")).unwrap(),
+            b"unrelated data"
+        );
         assert!(!staged_path.exists());
     }
 }

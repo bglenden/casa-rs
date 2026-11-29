@@ -33,6 +33,8 @@ use crate::native_immoments_test_hooks as immoments_test_hooks;
 use crate::native_imregrid_test_hooks as imregrid_test_hooks;
 #[cfg(all(unix, feature = "imstat-test-hooks"))]
 use crate::native_imstat_test_hooks as imstat_test_hooks;
+#[cfg(all(unix, feature = "selected-image-test-hooks"))]
+use crate::native_selected_image_test_hooks as selected_image_test_hooks;
 #[cfg(all(unix, feature = "solve-test-hooks"))]
 use crate::native_solve_test_hooks as solve_test_hooks;
 #[cfg(all(unix, feature = "transform-test-hooks"))]
@@ -148,7 +150,8 @@ pub(crate) enum WorkerMessage {
             feature = "immoments-test-hooks",
             feature = "solve-test-hooks",
             feature = "imregrid-test-hooks",
-            feature = "immath-test-hooks"
+            feature = "immath-test-hooks",
+            feature = "selected-image-test-hooks"
         )
     ))]
     TestInterrupt(Sender<()>),
@@ -164,7 +167,8 @@ pub(crate) enum WorkerMessage {
         feature = "immoments-test-hooks",
         feature = "solve-test-hooks",
         feature = "imregrid-test-hooks",
-        feature = "immath-test-hooks"
+        feature = "immath-test-hooks",
+        feature = "selected-image-test-hooks"
     )
 ))]
 pub(crate) fn signal_test_worker(sender: &Sender<WorkerMessage>) {
@@ -288,6 +292,8 @@ pub(crate) fn run_native_task(
     let immoments_test = immoments_test_hooks::take(&surface);
     #[cfg(all(unix, feature = "imregrid-test-hooks"))]
     let imregrid_test = imregrid_test_hooks::take(&surface);
+    #[cfg(all(unix, feature = "selected-image-test-hooks"))]
+    let selected_image_test = selected_image_test_hooks::take(&surface);
     #[cfg(all(unix, feature = "immath-test-hooks"))]
     let immath_test = immath_test_hooks::take(&surface);
     #[cfg(all(unix, feature = "imstat-test-hooks"))]
@@ -319,6 +325,8 @@ pub(crate) fn run_native_task(
             let run = || immoments_test_hooks::run(immoments_test, &sender, run);
             #[cfg(all(unix, feature = "imregrid-test-hooks"))]
             let run = || imregrid_test_hooks::run(imregrid_test, &sender, run);
+            #[cfg(all(unix, feature = "selected-image-test-hooks"))]
+            let run = || selected_image_test_hooks::run(selected_image_test, &sender, run);
             #[cfg(all(unix, feature = "immath-test-hooks"))]
             let run = || immath_test_hooks::run(immath_test, &sender, run);
             #[cfg(all(unix, feature = "imstat-test-hooks"))]
@@ -467,7 +475,8 @@ fn collect_logs(
                     feature = "immoments-test-hooks",
                     feature = "solve-test-hooks",
                     feature = "imregrid-test-hooks",
-                    feature = "immath-test-hooks"
+                    feature = "immath-test-hooks",
+                    feature = "selected-image-test-hooks"
                 )
             ))]
             Ok(WorkerMessage::TestInterrupt(resume)) => {
