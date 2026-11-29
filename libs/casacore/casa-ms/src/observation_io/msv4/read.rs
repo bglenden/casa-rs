@@ -1259,6 +1259,16 @@ impl Msv4Observation {
         Some((&dataset.groups[group].fields, dataset.scans.as_deref()?))
     }
 
+    /// Held integration times in seconds from the partition's stored origin.
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn time_offsets_s(
+        &self,
+        id: PartitionId,
+    ) -> Result<&[f64], ObservationError> {
+        self.dataset(id)
+            .map(|(dataset, _)| dataset.times.as_slice())
+    }
+
     /// What `request` costs ([`Observation::estimate`]), from the chunk
     /// grids alone.
     ///

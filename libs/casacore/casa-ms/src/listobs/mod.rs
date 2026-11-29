@@ -164,13 +164,12 @@ impl ListObsOptions {
             || self.feed.is_some()
     }
 
-    /// Whether the only supplied row selectors, if any, are FIELD and SCAN.
-    pub fn has_only_field_scan_selection(&self) -> bool {
+    /// Whether the only supplied row selectors, if any, are field, scan and time.
+    pub fn has_only_field_scan_time_selection(&self) -> bool {
         self.spw.is_none()
             && self.antenna.is_none()
             && self.observation.is_none()
             && self.array.is_none()
-            && self.timerange.is_none()
             && self.uvrange.is_none()
             && self.correlation.is_none()
             && self.intent.is_none()

@@ -23,6 +23,7 @@ use crate::listobs::{MainUsage, ScanSummary};
 use crate::observation_io::creation::{catalogue_subtables, default_memory_bytes, subtables_bytes};
 use crate::observation_io::update::storage;
 use crate::observation_io::{Msv4Observation, has_finite_weight};
+use crate::selection::parser::{AbsoluteTimeComparison, resolve_absolute_time_comparison};
 use crate::selection::syntax::parse_numeric_id_ranges;
 use crate::subtables::MetadataDirection;
 
@@ -126,6 +127,13 @@ impl Msv4SummarySource {
             terms
                 .saturating_mul(4 * size_of::<(i32, i32)>())
                 .saturating_add(scan.len().saturating_mul(2))
+                .saturating_add(
+                    options
+                        .timerange
+                        .as_ref()
+                        .map_or(0, String::len)
+                        .saturating_mul(2),
+                )
                 .saturating_add(
                     options
                         .field
@@ -232,6 +240,7 @@ enum Field<'a> {
 struct SummarySelection<'a> {
     field: Field<'a>,
     scans: Vec<(i32, i32)>,
+    time: Option<AbsoluteTimeComparison>,
 }
 
 impl<'a> SummarySelection<'a> {
@@ -308,7 +317,13 @@ impl<'a> SummarySelection<'a> {
         };
         let scans = parse_numeric_id_ranges(options.scan.as_deref().unwrap_or(""), "scan")
             .map_err(|source| error("scan", source.to_string()))?;
-        Ok(Self { field, scans })
+        let time = options
+            .timerange
+            .as_deref()
+            .map(resolve_absolute_time_comparison)
+            .transpose()
+            .map_err(|source| error("timerange", source.to_string()))?;
+        Ok(Self { field, scans, time })
     }
 
     fn times(&self, observation: &Msv4Observation, partition: PartitionId) -> TimeRuns {
@@ -316,6 +331,16 @@ impl<'a> SummarySelection<'a> {
         let (fields, scans) = observation
             .calibration_fields_and_scans(partition)
             .expect("base arrays checked by planning");
+        let time_selection = self.time.map(|comparison| {
+            let entry = catalogue.partition(partition);
+            // The base reader admits UTC Unix time only. Use the same UTC
+            // MJD seconds as the reported integration centres.
+            let origin_mjd_s = entry.time_origin.as_mjd() * 86_400.0;
+            let offsets = observation
+                .time_offsets_s(partition)
+                .expect("known partition");
+            (comparison, origin_mjd_s, offsets)
+        });
         TimeRuns::matching(0..fields.len(), |time| {
             let field = fields[time];
             let field_matches = match self.field {
@@ -329,6 +354,9 @@ impl<'a> SummarySelection<'a> {
                         .number
                         .expect("scan numbers checked by planning"),
                 )
+                && time_selection.is_none_or(|(comparison, origin, offsets)| {
+                    comparison.holds(origin + offsets[time])
+                })
         })
     }
 
