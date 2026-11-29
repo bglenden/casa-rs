@@ -10,7 +10,7 @@ in `.ps.zarr`.
 | --- | --- | --- | --- | --- |
 | `tools.simulator.open(ms=…, outformat=…)` | Create a simulated observation at `close()` | Default or `outformat="msv2"` | `outformat="msv4"` with [simulation limits](#simulate-an-observation) | [CASA and XRADIO simulation checks][simulator-tests] |
 | `tools.simulator.openfromms(ms=…)` | Predict or add thermal noise to an existing observation at `close()` | Yes | [Component prediction](#predict-into-an-existing-observation) and [thermal noise](#add-thermal-noise-to-an-existing-observation) | [Prediction][simulator-reopen-tests] and [thermal noise][simulator-thermal-tests] |
-| `tasks.simobserve(project=…, outformat=…)` | Create or continue a simulated observation in the project | Default or `outformat="msv2"` | `outformat="msv4"` for [interferometric projects](#simulate-a-project) | [Creation][simobserve-tests] and [continuation][simobserve-thermal-tests] |
+| `tasks.simobserve(project=…, outformat=…)` | Create or continue a simulated observation in the project | Default or `outformat="msv2"` | `outformat="msv4"` for [interferometric projects](#simulate-a-project), with file graphics on new observations | [Creation][simobserve-tests], [file graphics][simobserve-graphics-tests], and [continuation][simobserve-thermal-tests] |
 | `tasks.importvla(vis=…, outformat=…)` | Create a MeasurementSet from a VLA archive | Default or `outformat="msv2"` | `outformat="msv4"` with [archive limits](#import-vla-archives) | [CASA and XRADIO archive checks][importvla-tests] |
 | `tasks.msconvert(vis=…)` | Read an existing MeasurementSet | Yes | Yes | [All four input/output pairings][format-tests] |
 | `tasks.msconvert(outputvis=…, outformat=…)` | Create a new MeasurementSet | `outformat="msv2"` | `outformat="msv4"` | [All four input/output pairings][format-tests] |
@@ -25,6 +25,7 @@ in `.ps.zarr`.
 [simobserve-thermal-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/simobserve_corruption_oracle.py
 [simulator-reopen-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_reopen_formats_oracle.py
 [simobserve-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/simobserve_format_oracle.py
+[simobserve-graphics-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_simobserve_graphics.py
 [importvla-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/importvla_oracle.py
 [format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msconvert_formats.py
 [rerefant-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_rerefant_formats.py
@@ -125,18 +126,25 @@ within one opened session.
 ## Simulate a project
 
 Set `outformat="msv4"` on `tasks.simobserve` with `obsmode="int"`,
-`thermalnoise=""`, `leakage=0`, and `graphics="none"`. The task writes
+`thermalnoise=""`, and `leakage=0`. Set `graphics="none"` or `graphics="file"`
+explicitly. The task writes
 `<project>.<configuration>.ps.zarr` inside the project and returns `None`.
 It stores the sky model's spectral reference frequency separately from
 the first channel and reports the [MSv4 simulation losses](#simulate-an-observation)
 in the task log.
+
+With `graphics="file"`, install `casa-rs-python[plot]` to render the sky-model
+and observation figures as PNG files. The task also saves the numerical
+quick PSF. MSv4 returns a typed `outformat` error for `graphics="screen"`
+and `graphics="both"`, including when the omitted graphics argument takes
+its default of `"both"`.
 
 To continue an existing MSv4 interferometric project, set
 `obsmode=""`, `sdantlist=""`, `graphics="none"`, and
 `thermalnoise="tsys-manual"` or `"tsys-atm"`. The task writes
 `<project>.<configuration>.noisy.ps.zarr` and preserves the original
 processing set. Use the default `outformat="msv2"` for single-dish
-simulation, noise during creation, leakage, or plotting.
+simulation, noise during creation, leakage, or interactive graphics.
 
 ## Import VLA archives
 
