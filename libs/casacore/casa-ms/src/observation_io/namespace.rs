@@ -291,10 +291,13 @@ pub fn with_calibration_observation<T>(
     grant(described)?;
     let ms = MeasurementSet::open_retained_read(source).map_err(storage)?;
     admit_msv2(&ms)?;
-    let catalogue_rows = super::msv2::held::read_bytes(&ms);
-    grant(described.saturating_add(catalogue_rows.saturating_mul(2)))?;
-    super::msv2::held::prefetch_catalogue_rows(&ms);
-    let observation = Msv2Observation::open_granted_on(ms, &OpenOptions::default(), &mut grant)?;
+    let observation = Msv2Observation::open_described_on(
+        ms,
+        &OpenOptions::default(),
+        described,
+        true,
+        &mut grant,
+    )?;
     let held = observation
         .retained_bytes()
         .saturating_add(calibration_partition_bytes(observation.catalogue()));
@@ -329,12 +332,12 @@ fn validate_calibration_scan_numbers(catalogue: &Catalogue) -> Result<(), Observ
     for scan in &catalogue.scans {
         let Some(number) = scan.number else {
             return Err(ObservationError::Unsupported {
-                what: "MSv4 gaincal requires every scan_name to be a decimal scan number",
+                what: "MSv4 calibration requires every scan_name to be a decimal scan number",
             });
         };
         if !numbers.insert(number) {
             return Err(ObservationError::Unsupported {
-                what: "MSv4 gaincal cannot bind distinct scan_name values to the same CASA scan number",
+                what: "MSv4 calibration cannot bind distinct scan_name values to the same CASA scan number",
             });
         }
     }

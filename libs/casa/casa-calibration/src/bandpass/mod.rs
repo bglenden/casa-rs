@@ -7,6 +7,8 @@
 
 pub(crate) mod bpoly;
 mod metadata;
+#[cfg(unix)]
+pub(crate) mod observation;
 pub(crate) use metadata::{
     GatherFrequencyLayout, bin_widths as solution_frequency_bin_widths, check_gather_frequency,
     write as write_solution_spectral_windows,
@@ -16,7 +18,7 @@ mod postprocess;
 use crate::solve::control::SolveControl;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use casa_core::{ArrayValue, Complex32, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::MeasurementSet;
@@ -492,16 +494,97 @@ pub(crate) fn solve_bandpass(
         );
     }
     let kernel_phase = crate::timing::Phase::start("bandpass_solve");
-    let mut solution_rows = Vec::new();
-    let mut solve_stats = SolveStatsBuilder::new(
-        GainType::G.polarizations(),
-        spectral_window_ids(ms)?,
+    let mut solver = BandpassIntervals::new(
+        ms,
+        request,
+        controls,
         &context.available_antennas,
-    );
-    for mut group in groups.into_values() {
+        context.refant_id,
+        correlation_dependent_flags,
+    )?;
+    for group in groups.into_values() {
+        solver.solve(group, control)?;
+    }
+    control.check()?;
+    solver.stats.track_activity(activity);
+    drop(kernel_phase);
+    let _write_phase = crate::timing::Phase::start("bandpass_write");
+    if solver.rows.is_empty() {
+        return Ok(empty_report(
+            request,
+            context.refant_id,
+            context.selected_data,
+            solver.stats.finish(),
+        ));
+    }
+    let report = match request.band_type {
+        BandpassType::B => {
+            solver.finish_channelized(ms, context.refant_alternates)?;
+            write_bandpass_caltable(
+                (ms, ms.path()),
+                request,
+                context.refant_id,
+                &solver.rows,
+                &channel_bin_widths,
+                &context.rows,
+                (mode, control),
+            )
+        }
+        BandpassType::BPoly => {
+            write_bpoly_caltable(ms, request, context.refant_id, &solver.rows, mode, control)
+        }
+    }?;
+    Ok(BandpassSolveReport {
+        selected_data: context.selected_data,
+        solve_stats: solver.stats.finish(),
+        ..report
+    })
+}
+
+struct BandpassIntervals<'a> {
+    request: &'a BandpassSolveRequest,
+    controls: BandpassSolveControls,
+    available_antennas: &'a BTreeSet<i32>,
+    refant_id: i32,
+    correlation_dependent_flags: bool,
+    rows: Vec<BandpassSolutionRow>,
+    stats: SolveStatsBuilder,
+}
+
+impl<'a> BandpassIntervals<'a> {
+    fn new(
+        ms: &MeasurementSet,
+        request: &'a BandpassSolveRequest,
+        controls: BandpassSolveControls,
+        available_antennas: &'a BTreeSet<i32>,
+        refant_id: i32,
+        correlation_dependent_flags: bool,
+    ) -> Result<Self, BandpassSolveError> {
+        let stats = SolveStatsBuilder::new(
+            GainType::G.polarizations(),
+            spectral_window_ids(ms)?,
+            available_antennas,
+        );
+        Ok(Self {
+            request,
+            controls,
+            available_antennas,
+            refant_id,
+            correlation_dependent_flags,
+            rows: Vec::new(),
+            stats,
+        })
+    }
+
+    fn solve(
+        &mut self,
+        mut group: SolveAccumulator,
+        control: SolveControl<'_>,
+    ) -> Result<(), BandpassSolveError> {
         control.check()?;
+        let request = self.request;
         match request.band_type {
-            BandpassType::B => group.finalize(controls.solve_mode, false, true, control)?,
+            BandpassType::B => group.finalize(self.controls.solve_mode, false, true, control)?,
             BandpassType::BPoly => {
                 group.finalize(GainSolveMode::AmplitudePhase, false, false, control)?
             }
@@ -515,15 +598,15 @@ pub(crate) fn solve_bandpass(
         if group.single_parallel_hand && request.band_type == BandpassType::B {
             stages.with_data[1] = stages.with_data[0].clone();
         }
-        solve_stats.interval(&stages);
+        self.stats.interval(&stages);
         let (mut rows, refants) = solve_bandpass_group(
             &group,
-            &context.available_antennas,
-            context.refant_id,
+            self.available_antennas,
+            self.refant_id,
             request,
-            controls.solve_mode,
+            self.controls.solve_mode,
             (
-                correlation_dependent_flags,
+                self.correlation_dependent_flags,
                 request.correlation_dependent_flags,
             ),
             control,
@@ -543,94 +626,43 @@ pub(crate) fn solve_bandpass(
         if request.band_type == BandpassType::BPoly {
             for solution in &solutions {
                 if refants.contains(&solution.antenna_id) && solution.passed.contains(&true) {
-                    solve_stats.used_as_refant(group.spw_id, solution.antenna_id);
+                    self.stats.used_as_refant(group.spw_id, solution.antenna_id);
                 }
             }
         }
-        solve_stats.record_success(group.spw_id, !rows.is_empty());
-        solve_stats.solutions(group.spw_id, solutions);
-        solution_rows.extend(rows);
+        self.stats.record_success(group.spw_id, !rows.is_empty());
+        self.stats.solutions(group.spw_id, solutions);
+        self.rows.extend(rows);
+        Ok(())
     }
-    control.check()?;
-    solve_stats.track_activity(activity);
-    drop(kernel_phase);
-    write_solved_bandpass(
-        ms,
-        request,
-        context,
-        &channel_bin_widths,
-        controls,
-        (solution_rows, solve_stats),
-        (mode, control),
-    )
-}
 
-fn write_solved_bandpass(
-    ms: &MeasurementSet,
-    request: &BandpassSolveRequest,
-    context: crate::session::CalibrationSolveContext,
-    channel_bin_widths: &BTreeMap<i32, usize>,
-    controls: BandpassSolveControls,
-    (mut solution_rows, mut solve_stats): (Vec<BandpassSolutionRow>, SolveStatsBuilder),
-    (mode, control): (crate::output::CalibrationOutputMode, SolveControl<'_>),
-) -> Result<BandpassSolveReport, BandpassSolveError> {
-    control.check()?;
-    let _write_phase = crate::timing::Phase::start("bandpass_write");
-    if solution_rows.is_empty() {
-        return Ok(empty_report(
-            request,
-            context.refant_id,
-            context.selected_data,
-            solve_stats.finish(),
-        ));
-    }
-    let report = match request.band_type {
-        BandpassType::B => {
-            if context.refant_id >= 0 {
-                let strict = matches!(
-                    request.refant,
-                    RefAntSelector::Expression { strict: true, .. }
-                );
-                let mut alternates = context.refant_alternates;
-                if !strict {
-                    let last = alternates.last().copied().unwrap_or(context.refant_id);
-                    let mut nearby = crate::solve::refant_distance_order(ms, last)?;
-                    nearby.retain(|id| *id != context.refant_id && !alternates.contains(id));
-                    alternates.extend(nearby);
-                }
-                reference_bandpass_rows(
-                    &mut solution_rows,
-                    context.refant_id,
-                    &alternates,
-                    strict,
-                    &mut solve_stats,
-                );
+    fn finish_channelized(
+        &mut self,
+        ms: &MeasurementSet,
+        mut alternates: Vec<i32>,
+    ) -> Result<(), BandpassSolveError> {
+        if self.refant_id >= 0 {
+            let strict = matches!(
+                self.request.refant,
+                RefAntSelector::Expression { strict: true, .. }
+            );
+            if !strict {
+                let last = alternates.last().copied().unwrap_or(self.refant_id);
+                let mut nearby = crate::solve::refant_distance_order(ms, last)?;
+                nearby.retain(|id| *id != self.refant_id && !alternates.contains(id));
+                alternates.extend(nearby);
             }
-            postprocess::finish_bandpass_rows(&mut solution_rows, request, controls);
-            write_bandpass_caltable(
-                ms,
-                request,
-                context.refant_id,
-                &solution_rows,
-                channel_bin_widths,
-                &context.rows,
-                (mode, control),
-            )
+            reference_bandpass_rows(
+                &mut self.rows,
+                self.refant_id,
+                &alternates,
+                strict,
+                &mut self.stats,
+            );
         }
-        BandpassType::BPoly => write_bpoly_caltable(
-            ms,
-            request,
-            context.refant_id,
-            &solution_rows,
-            mode,
-            control,
-        ),
-    }?;
-    Ok(BandpassSolveReport {
-        selected_data: context.selected_data,
-        solve_stats: solve_stats.finish(),
-        ..report
-    })
+        postprocess::finish_bandpass_rows(&mut self.rows, self.request, self.controls);
+        Ok(())
+    }
 }
 
 fn empty_report(
@@ -923,7 +955,7 @@ fn solve_bandpass_group(
 }
 
 fn write_bandpass_caltable(
-    ms: &MeasurementSet,
+    (ms, source): (&MeasurementSet, Option<&Path>),
     request: &BandpassSolveRequest,
     refant_id: i32,
     rows: &[BandpassSolutionRow],
@@ -956,8 +988,7 @@ fn write_bandpass_caltable(
             schema,
             subtype: "B Jones",
             parameter_type: Some("Complex"),
-            measurement_set_name: ms
-                .path()
+            measurement_set_name: source
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| "<in-memory>".to_string()),
             include_polarization_basis: true,
@@ -1050,9 +1081,9 @@ fn write_bandpass_caltable(
         (SubtableId::Antenna, "ANTENNA"),
         (SubtableId::Field, "FIELD"),
         (SubtableId::History, "HISTORY"),
-        (SubtableId::SpectralWindow, "SPECTRAL_WINDOW"),
     ])?;
-    metadata::write(
+    metadata::write_from_source(
+        ms,
         &writer.output_path().join("SPECTRAL_WINDOW"),
         &rows.iter().map(|row| row.spw_id).collect(),
         channel_bin_widths,

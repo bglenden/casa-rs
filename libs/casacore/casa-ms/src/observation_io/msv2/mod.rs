@@ -182,7 +182,7 @@ impl Msv2Observation {
         let described = held::opening_bytes(path.as_ref());
         grant(described)?;
         let ms = MeasurementSet::open_retained_read(path).map_err(storage)?;
-        Self::open_described_on(ms, options, described, grant)
+        Self::open_described_on(ms, options, described, false, grant)
     }
 
     /// The entities `ms`'s subtables state, read as opening reads them:
@@ -235,17 +235,22 @@ impl Msv2Observation {
     ) -> Result<Self, ObservationError> {
         let described = ms.path().map_or(0, held::opening_bytes);
         grant(described)?;
-        Self::open_described_on(ms, options, described, grant)
+        Self::open_described_on(ms, options, described, false, grant)
     }
 
-    fn open_described_on(
+    /// Open from table descriptions whose bytes the caller already admitted.
+    /// Optional catalogue prefetch occurs only after the row memory grant.
+    pub(super) fn open_described_on(
         ms: MeasurementSet,
         options: &OpenOptions,
         described: usize,
+        prefetch_catalogue: bool,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<Self, ObservationError> {
         let mut observation =
-            Self::from_measurement_set(ms, options, &mut |total| grant(described + total))?;
+            Self::from_measurement_set(ms, options, prefetch_catalogue, &mut |total| {
+                grant(described.saturating_add(total))
+            })?;
         observation.tables_bytes += described;
         Ok(observation)
     }
@@ -253,6 +258,7 @@ impl Msv2Observation {
     fn from_measurement_set(
         ms: MeasurementSet,
         options: &OpenOptions,
+        prefetch_catalogue: bool,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<Self, ObservationError> {
         // The rows the catalogue's readers load stay loaded while the
@@ -260,6 +266,9 @@ impl Msv2Observation {
         // much again.
         let tables = held::read_bytes(&ms);
         grant(2 * tables)?;
+        if prefetch_catalogue {
+            held::prefetch_catalogue_rows(&ms);
+        }
         let antennas = catalogue::read_antennas(&ms)?;
         let feeds = catalogue::read_feeds(&ms)?;
         let windows = metadata::read_windows(&ms)?;
