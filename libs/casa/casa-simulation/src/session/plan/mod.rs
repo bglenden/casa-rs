@@ -154,6 +154,25 @@ impl DataPlan {
             })
     }
 
+    /// Whether an operation was recorded before the first appended scan.
+    pub(super) fn has_steps_before_append(&self, original_scans: usize) -> bool {
+        self.phases.iter().any(|phase| {
+            phase
+                .steps_for_scan(0)
+                .first()
+                .is_some_and(|step| step.scans() <= original_scans)
+        })
+    }
+
+    pub(super) fn single_incremental_component_prediction(&self, scans: usize) -> bool {
+        let [phase] = self.phases() else {
+            return false;
+        };
+        append_phase(phase)
+            && matches!(phase.steps_for_scan(0), [DataStep::PredictComponents { scans: predicted, .. }]
+                if *predicted == scans)
+    }
+
     /// One incremental component prediction and one simple-noise corruption
     /// over the same selected scans, in either recorded call order.
     pub(super) fn append_simple_noise_and_components(&self, scans: usize) -> bool {
