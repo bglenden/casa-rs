@@ -477,50 +477,53 @@ impl<Error: From<GainSolveError>, Finish: FnMut(SolveAccumulator) -> Result<(), 
         let cell = channels.len() * codes.len();
         let per_time = batch.samples_per_time();
         let zero = MjdHighPrec::new(0.0, 0.0);
+        let control = self.control;
         for start in fragment.samples.clone().step_by(per_time.max(1)) {
-            let mut integration = None;
-            for (offset, baseline) in batch.baselines.iter().enumerate() {
-                let sample = start + offset;
-                let index = sample - fragment.samples.start;
-                if index.is_multiple_of(256) {
-                    self.control.check()?;
-                }
-                let weights = weights.slice(s![sample, .., ..]).reversed_axes();
-                if baseline.is_auto() || weights.iter().all(|weight| weight.is_nan()) {
-                    continue;
-                }
-                // Empty or autocorrelation-only times do not start or advance
-                // an interval. Bind its coordinates at the first usable sample.
-                if integration.is_none() {
-                    let time_index = start / per_time;
-                    let field = batch.field[time_index].0 as i32;
-                    let scan = batch
-                        .scan
-                        .and_then(|scans| {
-                            batch.catalogue.scans[scans[time_index].0 as usize].number
-                        })
-                        .ok_or(ObservationError::Unsupported {
-                            what: "a solve sample without a numeric scan",
-                        })
-                        .map_err(GainSolveError::from)?;
-                    let time = batch.time.seconds_since(time_index, zero);
-                    let interval = advance_group(
-                        &mut self.groups,
-                        fragment.key,
-                        time,
-                        (field, spw, observation),
-                        self.width_s,
-                        &mut self.finish,
-                    )?;
-                    integration = Some((field, scan, time, interval));
-                }
-                let (field, scan, time, interval) = integration
-                    .as_mut()
-                    .expect("a usable sample binds its integration");
+            let mut usable = batch
+                .baselines
+                .iter()
+                .enumerate()
+                .filter_map(|(offset, baseline)| {
+                    let sample = start + offset;
+                    let index = sample - fragment.samples.start;
+                    if index.is_multiple_of(256)
+                        && let Err(error) = control.check()
+                    {
+                        return Some(Err(error));
+                    }
+                    let weights = weights.slice_move(s![sample, .., ..]).reversed_axes();
+                    (!baseline.is_auto() && !weights.iter().all(|weight| weight.is_nan()))
+                        .then_some(Ok((index, sample, baseline, weights)))
+                });
+            // Empty or autocorrelation-only times do not start or advance
+            // an interval. Bind its coordinates at the first usable sample.
+            let Some(first) = usable.next().transpose()? else {
+                continue;
+            };
+            let time_index = start / per_time;
+            let field = batch.field[time_index].0 as i32;
+            let scan = batch
+                .scan
+                .and_then(|scans| batch.catalogue.scans[scans[time_index].0 as usize].number)
+                .ok_or(ObservationError::Unsupported {
+                    what: "a solve sample without a numeric scan",
+                })
+                .map_err(GainSolveError::from)?;
+            let time = batch.time.seconds_since(time_index, zero);
+            let interval = advance_group(
+                &mut self.groups,
+                fragment.key,
+                time,
+                (field, spw, observation),
+                self.width_s,
+                &mut self.finish,
+            )?;
+            for sample in std::iter::once(Ok(first)).chain(usable) {
+                let (index, sample, baseline, weights) = sample?;
                 let antenna1 = baseline.antenna1.0 as i32;
                 let antenna2 = baseline.antenna2.0 as i32;
                 self.selection
-                    .add([antenna1, antenna2], *field, observation, *scan, spw);
+                    .add([antenna1, antenna2], field, observation, scan, spw);
                 let flags_from = index * cell;
                 let flags = ArrayView2::from_shape(
                     (channels.len(), codes.len()),
@@ -530,16 +533,16 @@ impl<Error: From<GainSolveError>, Finish: FnMut(SolveAccumulator) -> Result<(), 
                 .reversed_axes();
                 interval.observe_samples(
                     &SolveSampleRow {
-                        field_id: *field,
+                        field_id: field,
                         data_desc_id: description,
                         antenna1,
                         antenna2,
-                        time_seconds: *time,
+                        time_seconds: time,
                         time_centroid_seconds: centroid.seconds_since(sample, zero),
                         interval_seconds: batch
                             .interval_s(sample)
                             .expect("the solve requests intervals"),
-                        scan_number: *scan,
+                        scan_number: scan,
                     },
                     &SolveSamples {
                         data: values.slice(s![sample, .., ..]).reversed_axes(),
