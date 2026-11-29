@@ -7,6 +7,7 @@
 
 use std::mem::size_of;
 use std::ops::Range;
+use std::sync::Arc;
 
 use casa_core::measures::direction::DirectionRef;
 use casa_observation::{
@@ -14,13 +15,18 @@ use casa_observation::{
     PointingSeries,
 };
 use zarrs::array::{Array, ArraySubset};
-use zarrs::filesystem::FilesystemStore;
+use zarrs::storage::ReadableStorageTraits;
+
+#[cfg(unix)]
+use super::store::ReplacingStore;
 
 use super::metadata::{
     chunk_bytes, has_node, invalid, open_array, require_layout, require_units, storage, text,
     time_reference,
 };
 use super::opening::handle_bytes;
+#[cfg(unix)]
+use super::opening::handle_bytes_from_document;
 use super::read::Msv4Observation;
 
 /// XRADIO's `frame` for a pointing direction: the celestial frames, and
@@ -87,10 +93,10 @@ impl Msv4Observation {
     /// A pointing read's array metadata and string-coordinate workspace.
     /// The opening projector uses the same conservative handle and UTF32
     /// costs; its codec workspace also covers transient Zarr decode buffers.
-    fn pointing_metadata(
-        &self,
+    fn pointing_metadata<S: ReadableStorageTraits + 'static>(
+        store: &Arc<S>,
         path: &str,
-        beam: &Array<FilesystemStore>,
+        beam: &Array<S>,
         time_axis: &str,
     ) -> Result<usize, ObservationError> {
         if beam.shape().len() < 3 {
@@ -98,8 +104,8 @@ impl Msv4Observation {
                 "{path}/POINTING_BEAM has no pointing axes"
             )));
         }
-        let time = open_array(&self.store, &format!("{path}/{time_axis}"))?;
-        let names = open_array(&self.store, &format!("{path}/antenna_name"))?;
+        let time = open_array(store, &format!("{path}/{time_axis}"))?;
+        let names = open_array(store, &format!("{path}/antenna_name"))?;
         if time.shape() != [beam.shape()[0]] || names.shape() != [beam.shape()[1]] {
             return Err(invalid(format!(
                 "{path}/POINTING_BEAM does not span its coordinates"
@@ -142,7 +148,7 @@ impl Msv4Observation {
             } else {
                 "time"
             };
-            let metadata = self.pointing_metadata(&path, &beam, time_axis)?;
+            let metadata = Self::pointing_metadata(&self.store, &path, &beam, time_axis)?;
             let shape = beam.shape();
             let [times, antennas] =
                 [shape[0], shape[1]].map(|extent| usize::try_from(extent).unwrap_or(usize::MAX));
@@ -163,6 +169,48 @@ impl Msv4Observation {
     /// antenna's samples within the span and its nearest one each side.
     pub(super) fn read_pointing(
         &self,
+        request: &PointingRequest,
+    ) -> Result<PointingSeries, ObservationError> {
+        self.read_pointing_from(&self.store, request)
+    }
+
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn read_held_pointing(
+        &self,
+        request: &PointingRequest,
+    ) -> Result<PointingSeries, ObservationError> {
+        let store = Arc::new(ReplacingStore::new(self.directory.clone()).map_err(storage)?);
+        let (dataset, _) = self.dataset(request.partition)?;
+        let path = format!("{}/pointing_xds", dataset.path);
+        let beam = format!("{path}/POINTING_BEAM");
+        if has_node(&store, &beam)? {
+            let time = if has_node(&store, &format!("{path}/time_pointing"))? {
+                "time_pointing"
+            } else {
+                "time"
+            };
+            let mut metadata = ReplacingStore::read_handle_bytes();
+            for array in ["POINTING_BEAM", time, "antenna_name"] {
+                let encoded = super::bound_root::array_metadata_bytes(
+                    &self.directory,
+                    &format!("{path}/{array}"),
+                )?;
+                metadata = metadata.saturating_add(handle_bytes_from_document(encoded));
+            }
+            if metadata > request.budget_bytes {
+                return Err(ObservationError::OverBudget {
+                    what: "an MSv4 pointing query",
+                    required: metadata,
+                    budget: request.budget_bytes,
+                });
+            }
+        }
+        self.read_pointing_from(&store, request)
+    }
+
+    fn read_pointing_from<S: ReadableStorageTraits + 'static>(
+        &self,
+        store: &Arc<S>,
         request: &PointingRequest,
     ) -> Result<PointingSeries, ObservationError> {
         let (dataset, entry) = self.dataset(request.partition)?;
@@ -190,11 +238,11 @@ impl Msv4Observation {
                 });
             }
         }
-        if !has_node(&self.store, &format!("{path}/POINTING_BEAM"))? {
+        if !has_node(store, &format!("{path}/POINTING_BEAM"))? {
             return Ok(PointingSeries::empty(DirectionRef::J2000));
         }
-        let beam = open_array(&self.store, &format!("{path}/POINTING_BEAM"))?;
-        let time_axis = if has_node(&self.store, &format!("{path}/time_pointing"))? {
+        let beam = open_array(store, &format!("{path}/POINTING_BEAM"))?;
+        let time_axis = if has_node(store, &format!("{path}/time_pointing"))? {
             "time_pointing"
         } else {
             "time"
@@ -231,7 +279,7 @@ impl Msv4Observation {
             .ok_or(ObservationError::Unsupported {
                 what: "an MSv4 pointing frame other than fk5, icrs or altaz",
             })?;
-        let metadata = self.pointing_metadata(&path, &beam, time_axis)?;
+        let metadata = Self::pointing_metadata(store, &path, &beam, time_axis)?;
         let minimum = metadata
             .saturating_add(antenna_workspace(request.antennas.len()))
             .saturating_add(
@@ -246,7 +294,7 @@ impl Msv4Observation {
                 budget: request.budget_bytes,
             });
         }
-        let time = open_array(&self.store, &format!("{path}/{time_axis}"))?;
+        let time = open_array(store, &format!("{path}/{time_axis}"))?;
         let times: Vec<f64> = time
             .retrieve_array_subset_opt(
                 &ArraySubset::new_with_shape(time.shape().to_vec()),
@@ -259,7 +307,7 @@ impl Msv4Observation {
                 "{path}'s times are not in its partition's time system"
             )));
         }
-        let names_array = open_array(&self.store, &format!("{path}/antenna_name"))?;
+        let names_array = open_array(store, &format!("{path}/antenna_name"))?;
         let names: Vec<String> = names_array
             .retrieve_array_subset_opt::<Vec<Vec<char>>>(
                 &ArraySubset::new_with_shape(names_array.shape().to_vec()),
@@ -346,9 +394,9 @@ impl Msv4Observation {
 
     /// `POINTING_BEAM`'s directions at `times` for `antennas`, `[time,
     /// antenna, axis]`.
-    fn beam_values(
+    fn beam_values<S: ReadableStorageTraits + 'static>(
         &self,
-        beam: &Array<FilesystemStore>,
+        beam: &Array<S>,
         times: Range<u64>,
         antennas: Range<u64>,
     ) -> Result<Vec<f64>, ObservationError> {
@@ -368,9 +416,9 @@ impl Msv4Observation {
         clippy::cast_possible_truncation,
         reason = "array extents are in-memory element counts"
     )]
-    fn nearest(
+    fn nearest<S: ReadableStorageTraits + 'static>(
         &self,
-        beam: &Array<FilesystemStore>,
+        beam: &Array<S>,
         columns: &[usize],
         from: usize,
         outward: Outward,

@@ -377,9 +377,11 @@ fn run_visibility_plot(
     phasecenter: Option<casa_core::measures::direction::MDirection>,
 ) -> Result<TaskSuccess, TaskFailure> {
     let is_text = super::plotms_text::requests_text(task, options.plot_output.as_deref())?;
-    let offset_grid = calibration.is_none() && atmosphere.is_none();
-    let static_grid =
-        super::plotms_figure::static_grid(task, options.iteraxis.is_some(), offset_grid)?;
+    let static_grid = super::plotms_figure::static_grid(
+        task,
+        options.iteraxis.is_some(),
+        calibration.is_none() && atmosphere.is_none(),
+    )?;
     if static_grid.is_some() {
         // The scatter computation receives a single plot. The grid places it on the page.
         options.gridrows = 1;
@@ -396,12 +398,15 @@ fn run_visibility_plot(
         "set overwrite=True to replace it",
     )
     .map_err(TaskFailure::validation)?;
-    let ms = MeasurementSet::open(&options.ms_path).map_err(|error| {
-        TaskFailure::execution(format!(
-            "open MeasurementSet {}: {error}",
-            options.ms_path.display()
-        ))
-    })?;
+    let ms = match plotms_options::open_for_plot(
+        task,
+        &options,
+        pointing.as_ref(),
+        is_text && static_grid.is_none() && phasecenter.is_none(),
+    )? {
+        std::ops::ControlFlow::Continue(ms) => ms,
+        std::ops::ControlFlow::Break(success) => return Ok(success),
+    };
     let mut axis_columns = options.plotms_axis_columns();
     let extended_derived = calibration.is_none()
         && axis_columns.is_some_and(|columns| options.supports_extended_derived(columns));
@@ -1349,7 +1354,7 @@ fn options_from(task: &TaskInvocation<'_>) -> Result<CliOptions, TaskFailure> {
         ylabel: text("ylabel")?,
         symbol_size: parsed(task, "symbol_size", number::<u32>)?,
         showlegend: flag("showlegend")?,
-        legendposition: required(task, "legendposition", legend_position)?,
+        legendposition: required(task, "legendposition", plotms_options::legend_position)?,
         showmajorgrid: flag("showmajorgrid")?,
         showminorgrid: flag("showminorgrid")?,
         headeritems: text("headeritems")?,
@@ -1467,12 +1472,6 @@ fn count(task: &TaskInvocation<'_>, name: &str) -> Result<usize, TaskFailure> {
     let value = task.integer(name)?;
     usize::try_from(value).map_err(|_| {
         TaskFailure::validation(format!("{name} cannot be negative, found {value}")).at(name)
-    })
-}
-
-fn legend_position(text: &str) -> Result<MsLegendPosition, String> {
-    serde_json::from_value(serde_json::Value::String(text.to_string())).map_err(|_| {
-        "unsupported value for --legendposition; expected one of: upperRight, upperLeft, lowerRight, lowerLeft, exteriorRight, exteriorLeft, exteriorTop, exteriorBottom".to_string()
     })
 }
 

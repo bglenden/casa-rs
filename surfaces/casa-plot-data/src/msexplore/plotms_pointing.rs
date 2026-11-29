@@ -62,6 +62,13 @@ impl PointingAxes {
         (!labels.is_empty()).then(|| labels.join(", "))
     }
 
+    /// Whether this is the single, frame-preserving nearest-declination projection.
+    #[must_use]
+    pub fn is_j2000_nearest_declination(&self) -> bool {
+        matches!(self.pairs.as_slice(), [[None, Some(axis)]]
+            if axis.frame == DirectionRef::J2000 && !axis.spline && !axis.longitude)
+    }
+
     /// Returns the pointing label in degrees for the indexed series and component. Indices must
     /// name an existing pair and its x or y component.
     pub fn label(&self, index: usize, component: usize) -> Option<String> {
@@ -247,14 +254,32 @@ impl<'a> PointingCoordinates<'a> {
     }
 }
 
+/// Evaluate a selected constant J2000 track at an integration time.
+/// The adapter supplies at least four ordered samples and two radians
+/// (longitude, latitude) per sample, all in the integration's time system.
+#[must_use]
+pub fn nearest_declination_deg(times: &[f64], angles_rad: &[f64], time: f64) -> f64 {
+    let sample = nearest_segment(times, time) * 2;
+    MDirection::from_angles(
+        angles_rad[sample],
+        angles_rad[sample + 1],
+        DirectionRef::J2000,
+    )
+    .latitude_rad()
+    .to_degrees()
+}
+
+fn nearest_segment(times: &[f64], time: f64) -> usize {
+    // CASA uses the segment start in nearest mode, including the final segment.
+    times
+        .partition_point(|&epoch| epoch <= time)
+        .saturating_sub(1)
+        .min(times.len() - 2)
+}
+
 impl PointingTrack {
     fn interpolate(&self, time: f64, spline: bool) -> ([f64; 2], f64) {
-        // CASA uses the segment start in nearest mode, including the final segment.
-        let left = self
-            .times
-            .partition_point(|&epoch| epoch <= time)
-            .saturating_sub(1)
-            .min(self.times.len() - 2);
+        let left = nearest_segment(&self.times, time);
         if !spline {
             return (self.angles[left], self.times[left]);
         }

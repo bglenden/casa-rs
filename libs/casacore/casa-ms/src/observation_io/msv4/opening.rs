@@ -399,7 +399,7 @@ fn string_bytes(store: &Arc<FilesystemStore>, path: &str, elements: usize) -> us
 /// What array handle `array` holds: the handle, its metadata as parsed, at
 /// [`METADATA_FACTOR`] times its document's serialized bytes, and its codec
 /// chain.
-pub(super) fn handle_bytes(array: &Array<FilesystemStore>) -> usize {
+pub(super) fn handle_bytes<S>(array: &Array<S>) -> usize {
     handle_bytes_from_document(
         serde_json::to_vec(&array.metadata()).map_or(0, |document| document.len()),
     )

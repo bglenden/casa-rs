@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Public PlotMS text coordinates from native and XRADIO observations."""
+
+import numpy as np
+import pytest
+
+from casars import tasks
+from casars.tools import table
+
+from test_msexplore_formats import trial_store
+
+
+def pointing_source(tmp_path):
+    path = trial_store(tmp_path, "ms_trial.ms")
+    reader = table()
+    assert reader.open(str(path / "OBSERVATION"), nomodify=False)
+    assert reader.putcell("TELESCOPE_NAME", 0, "ALMA")
+    reader.close()
+
+    assert reader.open(str(path), nomodify=False)
+    selected = np.flatnonzero((reader.getcol("ANTENNA1") == 0) & (reader.getcol("ANTENNA2") == 1))
+    times = np.asarray([reader.getcell("TIME", int(row)) for row in selected])
+    selected = selected[np.argsort(times)]
+    times.sort()
+    assert len(selected) == 12 and (np.diff(times) > 0).all()
+    for index, row in enumerate(map(int, selected)):
+        assert reader.putcell("ANTENNA2", row, 0)
+        assert reader.putcell("UVW", row, np.zeros(3))
+        flags = np.full_like(reader.getcell("FLAG", row), index == 5)
+        if index == 2:
+            flags[1, 1] = True
+        assert reader.putcell("FLAG", row, flags)
+        assert reader.putcell("FLAG_ROW", row, False)
+    reader.close()
+
+    assert reader.open(str(path / "POINTING"), nomodify=False)
+    start = reader.nrows()
+    example = {
+        name: reader.getcell(name, 0)
+        for name in reader.colnames()
+        if reader.iscelldefined(name, 0)
+    }
+    assert reader.addrows(3)
+    for row, index, dec in zip([0, start, start + 1, start + 2], [9, 1, 7, 3], [-39, -28, -32, -25]):
+        for name, value in example.items():
+            assert reader.putcell(name, row, value)
+        assert reader.putcell("TIME", row, times[index])
+        assert reader.putcell("TIME_ORIGIN", row, times[index])
+        direction = np.deg2rad([[12.0], [dec]])
+        assert reader.putcell("DIRECTION", row, direction)
+        assert reader.putcell("TARGET", row, direction)
+    reader.close()
+    return path, times, int(selected[4])
+
+
+def test_plotms_nearest_declination_txt_in_both_formats(tmp_path):
+    native, times, row_only_flag = pointing_source(tmp_path)
+    msv4 = tmp_path / "pointing.ps.zarr"
+    result = tasks.msconvert(vis=native, outputvis=msv4, withpointing=True)
+    assert result.successful and result.value["partitions"] == 1
+
+    # The native plot uses raw element flags even when FLAG_ROW is set. Add
+    # the row-only bit after conversion, which would fold it into MSv4 FLAG.
+    reader = table()
+    assert reader.open(str(native), nomodify=False)
+    assert reader.putcell("FLAG_ROW", row_only_flag, True)
+    reader.close()
+
+    output = tmp_path / "pointing.txt"
+    expected_declinations = np.delete([-28] * 3 + [-25] * 4 + [-32] * 5, 5)
+    expected_times = np.delete(times, 5)
+    expected_header = "# x y chan scan field ant1 ant2 ant1name ant2name time freq spw poln obs"
+    options = dict(xaxis="time", yaxis="ant-dec", yframe=["j2000"], yinterp=["nearest"],
+                   showgui=False, plotfile=str(output), expformat="txt", overwrite=True)
+    for source, antenna, label in [
+        (native, "W08", "W08@W08"),
+        (msv4, "W08_W08", "W08_W08@W08"),
+    ]:
+        args = dict(vis=str(source), antenna=f"{antenna}&&&", **options)
+        assert tasks.plotms(**args) is None
+        written = output.read_text()
+        assert expected_header in written
+        points = [line.split() for line in written.splitlines() if line and not line.startswith("#")]
+        assert len(points) == 11
+        assert [float(point[1]) for point in points] == expected_declinations.tolist()
+        assert [point[0] for point in points] == [f"{time:.3f}" for time in expected_times]
+        assert all(len(point) == 14 and point[0] == point[9] and point[2] == "0" for point in points)
+        assert all(point[5:9] == ["0", "0", label, label] for point in points)
+        assert all(point[11:] == ["0", "XX", "0"] for point in points)
+        if source == msv4:
+            with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'"):
+                tasks.plotms(**(args | {"yinterp": ["spline"]}))
+            assert output.read_text() == written

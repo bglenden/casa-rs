@@ -59,6 +59,76 @@ pub(super) fn write_export(
     overlays: &[Vec<Curve>],
     axes: ExportAxes<'_>,
 ) -> Result<(), TaskFailure> {
+    write_atomically(task, output, |writer, io| {
+        write_header(writer, task, &task.path("vis")?, library)?;
+        let index = task.integer("plotindex")?;
+        let verbose = task.flag("verbose")?;
+        let mut metadata = Metadata::new(ms).map_err(io)?;
+        metadata.averaged_baselines = task.flag("averagedata")? && task.flag("avgbaseline")?;
+        match payload {
+            MsPlotPayload::Scatter(plot) => {
+                writeln!(writer, "# From plot {index}").map_err(io)?;
+                write_series(
+                    writer,
+                    &mut metadata,
+                    plot.x_axis,
+                    &plot.series,
+                    axes.ordinates,
+                    verbose,
+                    axes.channel_major,
+                )
+                .map_err(io)?;
+                if let Some(curves) = overlays.first() {
+                    write_curves(writer, &mut metadata, plot.x_axis, curves, verbose)
+                        .map_err(io)?;
+                }
+            }
+            MsPlotPayload::ScatterGrid(grid) => {
+                let axis = super::plotms_figure::iteration_name(grid.iteraxis);
+                writeln!(writer, "# iteraxis: {axis}").map_err(io)?;
+                let [rows, columns] = super::plotms_figure::requested_grid(task)?;
+                let capacity = (rows as usize).saturating_mul(columns as usize);
+                for (panel, plot) in grid.panels.iter().take(capacity).enumerate() {
+                    if panel == 0 {
+                        writeln!(writer, "# From plot {index}").map_err(io)?;
+                    } else {
+                        writeln!(writer, "# From plot {panel} iteration {}", panel + 1)
+                            .map_err(io)?;
+                    }
+                    write_series(
+                        writer,
+                        &mut metadata,
+                        grid.x_axis,
+                        &plot.series,
+                        axes.ordinates,
+                        verbose,
+                        axes.channel_major,
+                    )
+                    .map_err(io)?;
+                    if let Some(curves) = overlays.get(panel) {
+                        write_curves(writer, &mut metadata, grid.x_axis, curves, verbose)
+                            .map_err(io)?;
+                    }
+                }
+            }
+            _ => {
+                return Err(TaskFailure::validation(
+                    "PlotMS calibration export requires scatter data",
+                ));
+            }
+        }
+        Ok(())
+    })
+}
+
+fn write_atomically(
+    task: &TaskInvocation<'_>,
+    output: &Path,
+    write: impl FnOnce(
+        &mut dyn Write,
+        &dyn Fn(std::io::Error) -> TaskFailure,
+    ) -> Result<(), TaskFailure>,
+) -> Result<(), TaskFailure> {
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -68,62 +138,7 @@ pub(super) fn write_export(
     };
     let file = tempfile::NamedTempFile::new_in(parent).map_err(io)?;
     let mut writer = BufWriter::new(file.as_file());
-    write_header(&mut writer, task, &task.path("vis")?, library)?;
-    let index = task.integer("plotindex")?;
-    let verbose = task.flag("verbose")?;
-    let mut metadata = Metadata::new(ms).map_err(io)?;
-    metadata.averaged_baselines = task.flag("averagedata")? && task.flag("avgbaseline")?;
-    match payload {
-        MsPlotPayload::Scatter(plot) => {
-            writeln!(writer, "# From plot {index}").map_err(io)?;
-            write_series(
-                &mut writer,
-                &mut metadata,
-                plot.x_axis,
-                &plot.series,
-                axes.ordinates,
-                verbose,
-                axes.channel_major,
-            )
-            .map_err(io)?;
-            if let Some(curves) = overlays.first() {
-                write_curves(&mut writer, &mut metadata, plot.x_axis, curves, verbose)
-                    .map_err(io)?;
-            }
-        }
-        MsPlotPayload::ScatterGrid(grid) => {
-            let axis = super::plotms_figure::iteration_name(grid.iteraxis);
-            writeln!(writer, "# iteraxis: {axis}").map_err(io)?;
-            let [rows, columns] = super::plotms_figure::requested_grid(task)?;
-            let capacity = (rows as usize).saturating_mul(columns as usize);
-            for (panel, plot) in grid.panels.iter().take(capacity).enumerate() {
-                if panel == 0 {
-                    writeln!(writer, "# From plot {index}").map_err(io)?;
-                } else {
-                    writeln!(writer, "# From plot {panel} iteration {}", panel + 1).map_err(io)?;
-                }
-                write_series(
-                    &mut writer,
-                    &mut metadata,
-                    grid.x_axis,
-                    &plot.series,
-                    axes.ordinates,
-                    verbose,
-                    axes.channel_major,
-                )
-                .map_err(io)?;
-                if let Some(curves) = overlays.get(panel) {
-                    write_curves(&mut writer, &mut metadata, grid.x_axis, curves, verbose)
-                        .map_err(io)?;
-                }
-            }
-        }
-        _ => {
-            return Err(TaskFailure::validation(
-                "PlotMS calibration export requires scatter data",
-            ));
-        }
-    }
+    write(&mut writer, &io)?;
     writer.flush().map_err(io)?;
     drop(writer);
     if task.flag("overwrite")? {
@@ -133,6 +148,59 @@ pub(super) fn write_export(
             .map_err(|error| io(error.error))?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+pub(super) fn write_pointing(
+    task: &TaskInvocation<'_>,
+    output: &Path,
+    plot: &casa_ms::observation_io::pointing_plot::PointingPlot,
+) -> Result<(), TaskFailure> {
+    use casa_plot_data::msexplore::plotms_pointing::nearest_declination_deg;
+
+    write_atomically(task, output, |writer, io| {
+        write_header(writer, task, &task.path("vis")?, &[])?;
+        let index = task.integer("plotindex")?;
+        let verbose = task.flag("verbose")?;
+        writeln!(writer, "# From plot {index}").map_err(io)?;
+        let axes = (name(MsAxis::Time), name(MsAxis::AntDec));
+        if plot.acquisitions.is_empty() {
+            return write_empty_section(writer, axes.0, axes.1, verbose).map_err(io);
+        }
+        write_section(writer, axes.0, axes.1, verbose).map_err(io)?;
+        for sample in &plot.acquisitions {
+            let time_s = plot.time_origin_mjd_s + sample.time_s;
+            let declination = nearest_declination_deg(
+                plot.pointing.times_s(),
+                plot.pointing.coefficients(),
+                sample.time_s,
+            );
+            let x = coordinate(MsAxis::Time, time_s);
+            let y = coordinate(MsAxis::AntDec, declination);
+            if verbose {
+                write_verbose_point(
+                    writer,
+                    (x, y),
+                    VerbosePoint {
+                        channel: 0,
+                        scan: sample.scan,
+                        field: sample.field,
+                        antennas: [plot.antenna as i32; 2],
+                        labels: [&plot.antenna_label; 2],
+                        time_s,
+                        frequency_ghz: plot.frequency_hz / 1e9,
+                        window: plot.window as i32,
+                        pol: casa_ms::stokes_name(plot.correlation),
+                        observation: plot.observation as i32,
+                    },
+                )
+                .map_err(io)?;
+            } else {
+                writeln!(writer, "{x} {y}").map_err(io)?;
+            }
+        }
+        Ok(())
+    })
 }
 
 fn write_header(
@@ -420,19 +488,59 @@ fn write_point(
         .correlations
         .get(point.corr)
         .map_or("?", |&code| casa_ms::stokes_name(code));
+    write_verbose_point(
+        output,
+        (x, y),
+        VerbosePoint {
+            channel: display.map_or(point.chan_start, |point| point.channel),
+            scan,
+            field,
+            antennas: [ant1, ant2],
+            labels: [ant1name, ant2name],
+            time_s: display
+                .and_then(|point| point.average_time)
+                .unwrap_or(row.time),
+            frequency_ghz: frequency,
+            window: spectral_window.map_or(row.spw, |window| window.spectral_window),
+            pol,
+            observation: row.observation,
+        },
+    )
+}
+
+struct VerbosePoint<'a> {
+    channel: usize,
+    scan: i32,
+    field: i32,
+    antennas: [i32; 2],
+    labels: [&'a str; 2],
+    time_s: f64,
+    frequency_ghz: f64,
+    window: i32,
+    pol: &'a str,
+    observation: i32,
+}
+
+fn write_verbose_point(
+    output: &mut dyn Write,
+    (x, y): (String, String),
+    point: VerbosePoint<'_>,
+) -> std::io::Result<()> {
+    let VerbosePoint {
+        channel,
+        scan,
+        field,
+        antennas: [ant1, ant2],
+        labels: [ant1name, ant2name],
+        time_s,
+        frequency_ghz,
+        window,
+        pol,
+        observation,
+    } = point;
     writeln!(
         output,
-        "{x} {y} {} {scan} {field} {} {} {} {} {:.3} {frequency:.9} {} {pol} {}",
-        display.map_or(point.chan_start, |point| point.channel),
-        ant1,
-        ant2,
-        ant1name,
-        ant2name,
-        display
-            .and_then(|point| point.average_time)
-            .unwrap_or(row.time),
-        spectral_window.map_or(row.spw, |window| window.spectral_window),
-        row.observation,
+        "{x} {y} {channel} {scan} {field} {ant1} {ant2} {ant1name} {ant2name} {time_s:.3} {frequency_ghz:.9} {window} {pol} {observation}"
     )
 }
 

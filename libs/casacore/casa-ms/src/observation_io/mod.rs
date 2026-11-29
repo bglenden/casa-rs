@@ -24,6 +24,8 @@ mod msv2;
 #[cfg(feature = "msv4")]
 mod msv4;
 mod namespace;
+#[cfg(unix)]
+pub mod pointing_plot;
 pub(crate) mod summary;
 mod update;
 

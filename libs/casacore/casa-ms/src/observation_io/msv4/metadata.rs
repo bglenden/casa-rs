@@ -330,8 +330,8 @@ pub(crate) fn time_attributes(scale: EpochRef) -> Result<Map<String, Value>, Obs
 /// `dimensions`, as the profile defines the variable at `path`. Anything
 /// else is refused before a byte is decoded: the reader's decode is a raw
 /// byte copy, which would reinterpret a same-width type silently.
-pub(crate) fn require_layout(
-    array: &Array<FilesystemStore>,
+pub(crate) fn require_layout<S>(
+    array: &Array<S>,
     path: &str,
     data_type: &str,
     dimensions: &[&str],
@@ -435,7 +435,10 @@ pub(crate) fn visibility_units(attributes: &Map<String, Value>) -> VisibilityUni
 
 /// Whether the store has node (group or array) `path`: a node absent is
 /// `false`, a store that cannot say an error.
-pub(crate) fn has_node(store: &Arc<FilesystemStore>, path: &str) -> Result<bool, ObservationError> {
+pub(crate) fn has_node<S: ReadableStorageTraits>(
+    store: &Arc<S>,
+    path: &str,
+) -> Result<bool, ObservationError> {
     let key =
         StoreKey::new(format!("{}/zarr.json", path.trim_start_matches('/'))).map_err(storage)?;
     store
@@ -445,17 +448,17 @@ pub(crate) fn has_node(store: &Arc<FilesystemStore>, path: &str) -> Result<bool,
 }
 
 /// Open array `path`.
-pub(crate) fn open_array(
-    store: &Arc<FilesystemStore>,
+pub(crate) fn open_array<S: ReadableStorageTraits + 'static>(
+    store: &Arc<S>,
     path: &str,
-) -> Result<Array<FilesystemStore>, ObservationError> {
+) -> Result<Array<S>, ObservationError> {
     Array::open(store.clone(), path).map_err(storage)
 }
 
 /// Largest decoded physical chunk of `array`. A regular grid has one shape;
 /// varying grids are inspected up to a bounded number of chunks so opening
 /// never understates a chunk extending beyond the logical array extent.
-pub(crate) fn chunk_bytes(array: &Array<FilesystemStore>) -> Result<usize, ObservationError> {
+pub(crate) fn chunk_bytes<S>(array: &Array<S>) -> Result<usize, ObservationError> {
     let grid = array.chunk_grid();
     let metadata = serde_json::to_value(grid.metadata()).map_err(storage)?;
     let size = array.data_type().fixed_size().unwrap_or(0);
