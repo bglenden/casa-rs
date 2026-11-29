@@ -1999,13 +1999,12 @@ def _execute(
     task: str, resolved: SurfaceParameters, workspace: Path, *, value_only: bool = False,
 ) -> TaskCompletion:
     use_payload = task in {"simobserve", "simanalyze", "simalma"} and resolved.get("graphics") in {"file", "screen", "both"}
-    if task == "simobserve" and resolved.get("outformat") == "msv4":
+    if use_payload and task == "simobserve" and resolved.get("outformat") == "msv4":
         # Let the native task report unsupported format combinations before
         # importing an optional renderer.
         leakage = resolved.get("leakage")
         use_payload = (
-            resolved.get("graphics") == "file"
-            and resolved.get("obsmode") == "int"
+            resolved.get("obsmode") == "int"
             and resolved.get("thermalnoise") == ""
             and isinstance(leakage, (int, float))
             and not leakage > 0.0
