@@ -95,17 +95,13 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
     let noisy = p.0["pwv"].as_f64().unwrap() > 0.;
     let outformat = match p.text("outformat") {
         "msv2" => crate::SimulatorFormat::Msv2,
-        "msv4"
-            if !p.flag("image")
-                && (!multiple_outputs || p.text("graphics") == "none")
-                && (tp_antennas <= 1 || !noisy) =>
-        {
+        "msv4" if !p.flag("image") && (!multiple_outputs || p.text("graphics") == "none") => {
             crate::SimulatorFormat::Msv4
         }
         "msv4" => {
             return Err(SimobserveError::Parameter {
                 name: "outformat",
-                reason: "MSv4 simalma requires image=False and graphics='none' for multiple outputs, with at most one total-power dish when pwv is positive (#1055)",
+                reason: "MSv4 simalma requires image=False and graphics='none' for multiple outputs (#1055)",
             });
         }
         _ => {
