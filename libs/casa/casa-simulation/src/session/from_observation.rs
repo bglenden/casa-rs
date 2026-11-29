@@ -268,10 +268,14 @@ impl Simulator {
         let patch = (!self.data_plan.is_empty()).then_some(self);
         if patch.is_some()
             && (self.data_plan.has_query()
-                || !(self.data_plan.components_only() || self.data_plan.direct_thermal_only()))
+                || !(self.data_plan.components_only()
+                    || self.data_plan.direct_thermal_only()
+                    || self
+                        .data_plan
+                        .components_then_simple_noise(self.scans.len())))
         {
             return Err(append_refusal(
-                "append permits either component-list prediction or direct thermal noise with field and window selection",
+                "append permits component-list prediction, direct thermal noise, or one incremental component prediction followed by one simple-noise application with the same field and window selection",
             ));
         }
         let resources = self.options.resources;

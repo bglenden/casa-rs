@@ -118,13 +118,15 @@ the base flag, weight, UVW and field/source datasets. The append can
 continue the current session or add one new session with
 `add_observation=True`.
 
-After scheduling those scans, either a component-list `predict` or direct
+After scheduling those scans, a component-list `predict` or direct
 `setnoise` followed by `corrupt()` can update the selected old and new
-acquisitions. Direct noise supports `simplenoise`, `tsys-manual` and
-`tsys-atm`. Tsys requires stored effective integration times for the selected
+acquisitions. To combine them, use one incremental component-list `predict`
+followed by one `simplenoise` corruption with the same field and window
+selection. Direct noise without prediction also supports `tsys-manual` and
+`tsys-atm`, which require stored effective integration times for the selected
 acquisitions. `close()` publishes the scans and updates together. Use MSv2
-to combine append with calibration corruption, to predict and corrupt in
-the same append session, or to predict before scheduling the added scans.
+for calibration corruption, other prediction/corruption sequences, or
+prediction before scheduling the added scans.
 
 ## Add thermal noise to an existing observation
 
@@ -144,9 +146,10 @@ MSv4 supports direct `simplenoise`, `tsys-manual`, and `tsys-atm` in the
 same `openfromms` session profile as component prediction. The Tsys modes
 require recorded effective integration time. Noise updates the base and
 any existing corrected visibilities, retaining the model, flags and weights.
-The same seed repeats the result within a store format. Use MSv2 for
-calibration corruption, offline noise, or mixed prediction and corruption
-within one opened session.
+The same seed repeats the result within a store format. See the supported
+[prediction and simple-noise sequence after append](#append-to-an-existing-observation).
+Use MSv2 for calibration corruption, offline noise, or other mixed prediction
+and corruption sequences within one opened session.
 
 ## Simulate a project
 

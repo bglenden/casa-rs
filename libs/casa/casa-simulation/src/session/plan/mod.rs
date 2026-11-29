@@ -135,6 +135,36 @@ impl DataPlan {
             })
     }
 
+    /// An append can fuse one incremental component prediction and one
+    /// simple-noise corruption over the same currently observed selection.
+    pub(crate) fn components_then_simple_noise(&self, scans: usize) -> bool {
+        use phase::DataStep::{Corrupt, PredictComponents};
+        let [phase] = self.phases() else {
+            return false;
+        };
+        let [
+            PredictComponents {
+                scans: predicted, ..
+            },
+            Corrupt {
+                scans: corrupted,
+                jones,
+                ..
+            },
+        ] = phase.steps_for_scan(0)
+        else {
+            return false;
+        };
+        let [noise] = phase.noise_for_scan(0) else {
+            return false;
+        };
+        !phase.replace
+            && *predicted == scans
+            && *corrupted == scans
+            && jones.is_empty()
+            && noise.uniform().is_some()
+    }
+
     pub(crate) fn updates_acquisition(&self, index: usize, scan: &super::observe::Scan) -> bool {
         self.phases.iter().any(|phase| {
             phase.selection.contains_scan(scan)
