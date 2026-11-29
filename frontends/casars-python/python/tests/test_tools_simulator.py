@@ -1896,6 +1896,66 @@ def sky_model(tmp_path: Path) -> Path:
 
 
 @needs_measures
+@pytest.mark.parametrize("outformat", ["msv2", "msv4"])
+def test_single_dish_sdgrid_creation_preserves_complex_autocorrelations(tmp_path, outformat):
+    model = sky_model(tmp_path)
+    path = tmp_path / ("dish.ms" if outformat == "msv2" else "dish.ps.zarr")
+    sm = simulator(backend="cpu", workers=1)
+    assert sm.open(str(path), outformat=outformat)
+    assert sm.setconfig(
+        telescopename="VLA", x=X[:1], y=Y[:1], z=Z[:1], dishdiameter=[25.0],
+        mount=["ALT-AZ"], antname=["A1"], padname=["P1"], coordsystem="global",
+    )
+    assert sm.setspwindow(
+        spwname="L", freq="1.4GHz", deltafreq="1MHz", freqresolution="1MHz",
+        nchannels=4, stokes="RR LL",
+    )
+    assert sm.setfeed(mode="perfect R L")
+    assert sm.setfield(sourcename="F", sourcedirection=DIRECTION)
+    assert sm.settimes(integrationtime="10s", usehourangle=False, referencetime=REFERENCE)
+    assert sm.setoptions(ftmachine="sd", gridfunction="BOX")
+    assert sm.setauto(1.0)
+    assert sm.observe("F", "L", starttime="0s", stoptime="20s")
+    assert sm.predict(imagename=str(model), incremental=False)
+    assert not path.exists()
+    assert sm.close()
+
+    if outformat == "msv4":
+        assert (path / "zarr.json").is_file()
+        reopened = tmp_path / "reopened.ms"
+        result = casars.tasks.msconvert(vis=str(path), outputvis=str(reopened), outformat="msv2")
+        assert result.successful and result.value["informat"] == "msv4"
+        path = reopened
+    with closing(open_table(path)) as table:
+        assert table.nrows() == 2
+        data = np.asarray(read_column(table, "DATA"))
+        assert data.dtype.kind == "c" and data.size == 16
+        # CASA 6.7.6.14 returns the one-Jy central pixel in each BOX sample.
+        np.testing.assert_array_equal(data, 1.0 + 0.0j)
+        for column in ("ANTENNA1", "ANTENNA2", "UVW", "FLAG", "FLAG_ROW"):
+            np.testing.assert_array_equal(read_column(table, column), 0)
+        np.testing.assert_array_equal(read_column(table, "WEIGHT"), 1.0)
+        np.testing.assert_array_equal(read_column(table, "EXPOSURE"), 10.0)
+        np.testing.assert_array_equal(read_column(table, "TIME"),
+                                      58849.0 * 86400.0 + np.array([5.0, 15.0]))
+
+
+@needs_measures
+def test_multiple_antenna_sdgrid_creation_refuses_before_publishing_msv4(tmp_path):
+    model = sky_model(tmp_path)
+    path = tmp_path / "multiple.ps.zarr"
+    sm = simulator(backend="cpu", workers=1)
+    assert sm.open(str(path), outformat="msv4")
+    configure(sm)
+    assert sm.setoptions(ftmachine="sd", gridfunction="BOX")
+    assert sm.observe("F", "L", starttime="0s", stoptime="20s")
+    assert sm.predict(imagename=str(model), incremental=False)
+    with pytest.raises(RuntimeError, match="SDGrid prediction requires a single antenna"):
+        sm.close()
+    assert not path.exists()
+
+
+@needs_measures
 def test_auto_predicts_on_the_metal_device_as_the_cpu_does(tmp_path: Path) -> None:
     # 'auto' predicts on the machine's Metal device when it has one, which
     # agrees with the CPU to 1e-4 of the largest visibility.

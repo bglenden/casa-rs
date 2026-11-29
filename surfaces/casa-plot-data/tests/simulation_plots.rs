@@ -103,10 +103,11 @@ fn complete_native_figures_match_casas_independent_plot_data() {
     let oracle = simobserve_fixture();
     for case in oracle["cases"].as_array().expect("cases") {
         let name = case["name"].as_str().expect("name");
-        let mut profiles = vec![(1, SimulatorFormat::Msv2), (3, SimulatorFormat::Msv2)];
-        if name != "sd_image" {
-            profiles.push((1, SimulatorFormat::Msv4));
-        }
+        let profiles = [
+            (1, SimulatorFormat::Msv2),
+            (3, SimulatorFormat::Msv2),
+            (1, SimulatorFormat::Msv4),
+        ];
         for (workers, format) in profiles {
             let directory = tempfile::tempdir().expect("directory");
             let payload = directory.path().join("arrays.bin");

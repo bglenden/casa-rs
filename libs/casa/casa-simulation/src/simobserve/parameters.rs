@@ -120,9 +120,9 @@ impl SimobserveParameters {
         let continuing_thermal_noise = self.obsmode.is_empty()
             && self.sdantlist.is_empty()
             && matches!(self.thermalnoise.as_str(), "tsys-manual" | "tsys-atm");
-        if !continuing_thermal_noise && self.obsmode != "int" {
+        if !continuing_thermal_noise && !matches!(self.obsmode.as_str(), "int" | "sd") {
             return Some(
-                "MSv4 simobserve creates an interferometric observation with obsmode='int' or adds Tsys noise to an existing interferometric observation (#1055)",
+                "MSv4 simobserve creates observations with obsmode='int' or 'sd' or adds Tsys noise to an existing interferometric observation (#1055)",
             );
         }
         if !continuing_thermal_noise && (!self.thermalnoise.is_empty() || self.leakage > 0.0) {
@@ -130,6 +130,9 @@ impl SimobserveParameters {
         }
         if continuing_thermal_noise && !matches!(self.graphics.as_str(), "" | "none") {
             return Some("MSv4 simobserve continuation requires graphics='none' (#1055)");
+        }
+        if self.obsmode == "sd" && !matches!(self.graphics.as_str(), "" | "none" | "file") {
+            return Some("MSv4 single-dish simobserve requires graphics='none' or 'file' (#1055)");
         }
         None
     }

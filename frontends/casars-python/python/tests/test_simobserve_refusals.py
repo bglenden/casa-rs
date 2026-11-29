@@ -20,12 +20,13 @@ def test_integer_type_refusal_matches_casa(case: dict) -> None:
 
 
 @pytest.mark.parametrize("values, diagnostic", [
-    ({"obsmode": "sd"}, "obsmode='int'"),
+    ({"obsmode": ""}, "obsmode='int'"),
     ({"thermalnoise": "tsys-atm"}, "thermalnoise='' and leakage=0"),
     ({"leakage": 0.01}, "thermalnoise='' and leakage=0"),
     (dict(obsmode="", sdantlist="", thermalnoise="tsys-manual", graphics="screen"), "graphics='none'"),
     (dict(obsmode="", sdantlist="", thermalnoise="tsys-atm", graphics="both"), "graphics='none'"),
-    ({"obsmode": "sd", "graphics": "file"}, "obsmode='int'"),
+    ({"obsmode": "sd", "graphics": "screen"}, "graphics='none' or 'file'"),
+    ({"obsmode": "sd", "graphics": "file", "thermalnoise": "tsys-atm"}, "thermalnoise='' and leakage=0"),
     ({"graphics": "file", "thermalnoise": "tsys-atm"}, "thermalnoise='' and leakage=0"),
     ({"graphics": "file", "leakage": 0.01}, "thermalnoise='' and leakage=0"),
 ])

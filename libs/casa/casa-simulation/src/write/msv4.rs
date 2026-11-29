@@ -38,10 +38,10 @@ struct DatasetPlan {
 }
 
 pub(crate) fn write_processing_set(session: &Simulator) -> SimulatorResult<Vec<Loss>> {
-    if session.data_plan().predicts_single_dish() {
-        return Err(unsupported(
-            "single-dish spectra require the XRADIO spectrum layout",
-        ));
+    // SDGrid predicts complex autocorrelations into the simulator's DATA
+    // role. A single dish uses the same XRADIO VISIBILITY representation.
+    if session.data_plan().predicts_single_dish() && session.antennas().len() != 1 {
+        return Err(unsupported("SDGrid prediction requires a single antenna"));
     }
     for scan in session.scans().iter().filter_map(|scan| scan.planned()) {
         if scan.baseline_count() != 0 && (scan.feed_id != 0 || scan.feed_offset_rad != [0.0; 2]) {

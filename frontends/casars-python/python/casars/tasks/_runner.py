@@ -2003,8 +2003,9 @@ def _execute(
         # Let the native task report unsupported format combinations before
         # importing an optional renderer.
         leakage = resolved.get("leakage")
+        obsmode = resolved.get("obsmode")
         use_payload = (
-            resolved.get("obsmode") == "int"
+            (obsmode == "int" or (obsmode == "sd" and resolved.get("graphics") == "file"))
             and resolved.get("thermalnoise") == ""
             and isinstance(leakage, (int, float))
             and not leakage > 0.0

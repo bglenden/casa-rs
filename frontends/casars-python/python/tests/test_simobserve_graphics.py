@@ -91,3 +91,29 @@ def test_simobserve_renders_and_cleans_its_payload_before_completion(
     finally:
         for number in set(plt.get_fignums()) - before:
             plt.close(number)
+
+
+@pytest.mark.parametrize("outformat", ["msv2", "msv4"])
+@pytest.mark.parametrize("graphics", ["none", "file"])
+def test_simobserve_total_power_creates_its_store_without_an_interferometric_psf(
+    simulation_inputs, graphics, outformat, tmp_path,
+):
+    model, config = simulation_inputs
+    result = tasks.run(
+        "simobserve", workspace=tmp_path, project="total-power", obsmode="sd",
+        skymodel=str(model.with_name("simulator_model.image")), sdantlist=str(config), sdant=1,
+        mapsize="10arcsec", maptype="square", incell="4arcsec",
+        indirection="J2000 10h00m00 -30d00m00", incenter="230GHz", inwidth="1GHz",
+        integration="10s", totaltime="40s", thermalnoise="", graphics=graphics,
+        outformat=outformat,
+    )
+    assert result.successful and result.value is None
+    assert all(product.exists for product in result.products)
+    paths = [Path(product.path) for product in result.products]
+    assert not any(path.name.endswith(".quick.psf") for path in paths)
+    suffix = ".sd.ms" if outformat == "msv2" else ".sd.ps.zarr"
+    store, = [path for path in paths if path.name.endswith(suffix)]
+    assert store.is_dir()
+    pngs = [path for path in paths if path.suffix == ".png"]
+    assert len(pngs) == (2 if graphics == "file" else 0)
+    assert all(path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") for path in pngs)
