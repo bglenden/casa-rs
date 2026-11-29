@@ -5,12 +5,14 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-use casa_core::{ArrayValue, ScalarValue, Value};
+use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::MeasurementSet;
 use casa_ms::observation_io::{
     Msv4Observation, ObservationError, OpenOptions, visit_stored_uvw, visit_stored_uvw_until,
 };
-use casa_tables::{TableError, TableWriteLock};
+use casa_tables::{
+    ColumnSchema, DataManagerKind, Table, TableError, TableOptions, TableSchema, TableWriteLock,
+};
 use zarrs::array::{Array, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
 
@@ -78,6 +80,45 @@ fn stored_msv2_uvw_visits_flagged_rows_across_an_admitted_batch_boundary() {
             &mut |_| panic!("unadmitted read")
         ),
         Err(ObservationError::OverBudget { budget: 1, .. })
+    ));
+}
+
+#[test]
+fn stored_msv2_uvw_reads_indirect_vectors_only_after_admitting_their_extent() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("indirect.ms");
+    let uvw = ColumnSchema::array_variable("UVW", PrimitiveType::Float64, Some(1));
+    let mut main = Table::with_schema(TableSchema::new(vec![uvw]).unwrap());
+    let expected = [[3.0, 2.0, -1.0], [0.0, -2.0, 5.0]];
+    for triple in expected {
+        let cell = ndarray::arr1(&triple).into_dyn();
+        main.add_row(RecordValue::new(vec![RecordField::new(
+            "UVW",
+            Value::Array(ArrayValue::Float64(cell)),
+        )]))
+        .unwrap();
+    }
+    main.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    drop(main);
+
+    let mut grants = Vec::new();
+    let mut actual = Vec::new();
+    visit_stored_uvw(
+        &path,
+        usize::MAX,
+        &mut |bytes| {
+            grants.push(bytes);
+            Ok(())
+        },
+        &mut |value| actual.push(value),
+    )
+    .unwrap();
+    assert_eq!(actual, expected);
+    let budget = grants[0];
+    assert!(matches!(
+        visit_stored_uvw(&path, budget, &mut |_| Ok(()), &mut |_| panic!("unadmitted UVW")),
+        Err(ObservationError::OverBudget { budget: actual, .. }) if actual == budget
     ));
 }
 
