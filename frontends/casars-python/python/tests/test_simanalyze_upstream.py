@@ -74,19 +74,23 @@ def test_multiple_array_simalma_keeps_each_array_and_noise_product(tmp_path):
     subprocess.run([sys.executable, __file__, str(tmp_path), "multiple"], check=True)
 
 
-def test_simalma_creates_two_independent_total_power_dish_stores(tmp_path):
+@pytest.mark.parametrize("pwv", [0.0, 0.8], ids=["clean", "atmospheric"])
+def test_simalma_creates_two_independent_total_power_dish_stores(tmp_path, pwv):
     inputs = _simalma_fixture(tmp_path)
     shutil.copyfile(inputs / "aca.test.cfg", inputs / "aca.cycle1.cfg")
-    subprocess.run([sys.executable, __file__, str(tmp_path), "multiple_dishes"], check=True)
+    subprocess.run([sys.executable, __file__, str(tmp_path), "multiple_dishes", str(pwv)],
+                   check=True)
 
 
-def _multiple_dish_formats(root):
+def _multiple_dish_formats(root, pwv):
+    pwv = float(pwv)
+    tags = ("", ".noisy") if pwv > 0 else ("",)
     inputs = root / "inputs"
     configs = [str(inputs / name) for name in ("alma.cycle1.1.cfg", "aca.cycle1.cfg")]
     tp_fixture = inputs / "alma/simmos/aca.tp.cfg"
     params = dict(dryrun=False, skymodel=str(inputs / "model.image"), antennalist=configs,
                   integration="10s", totaltime=["60s", "80s"], mapsize="12arcsec",
-                  tpnant=2, tptime="60s", pwv=0.0, image=False, graphics="none")
+                  tpnant=2, tptime="60s", pwv=pwv, image=False, graphics="none")
     results = {}
     for fmt, suffix in (("msv2", ".ms"), ("msv4", ".ps.zarr")):
         workspace = root / fmt
@@ -97,21 +101,25 @@ def _multiple_dish_formats(root):
         assert tasks.simalma(project="pair", outformat=fmt, **params) is None
         project = workspace / "pair"
         stems = [f"pair.aca.tp.Ant{dish}" for dish in (0, 1)]
-        names = ([f"pair.aca.tp.sd.ms.Ant{dish}" for dish in (0, 1)] if fmt == "msv2"
-                 else [f"{stem}.sd.ps.zarr" for stem in stems])
-        expected = {f"pair.{array}{suffix}" for array in ("alma.cycle1.1", "aca.cycle1")}
-        assert {path.name for path in project.glob(f"*{suffix}*")} == expected | set(names)
+        names = {
+            (dish, tag): (f"pair.aca.tp{tag}.sd.ms.Ant{dish}" if fmt == "msv2"
+                          else f"{stem}{tag}.sd.ps.zarr")
+            for dish, stem in enumerate(stems) for tag in tags
+        }
+        expected = {f"pair.{array}{tag}{suffix}" for array in ("alma.cycle1.1", "aca.cycle1")
+                    for tag in tags}
+        assert {path.name for path in project.glob(f"*{suffix}*")} == expected | set(names.values())
         assert not list(project.glob("*.image"))
         if fmt == "msv4":
             for stem in stems:
                 assert (project / f"{stem}.ptg.txt").is_file()
                 assert (project / f"{stem}.skymodel").is_dir()
                 assert (project / f"{stem}.skymodel.flat").is_dir()
-        for dish, name in enumerate(names):
+        for (dish, tag), name in names.items():
             vis = project / name
             if fmt == "msv4":
                 assert (vis / "zarr.json").is_file()
-                reopened = workspace / f"reopened{dish}.ms"
+                reopened = workspace / f"reopened{dish}{tag}.ms"
                 report = tasks.msconvert(vis=str(vis), outputvis=str(reopened),
                                          outformat="msv2", padding="omitted")
                 assert report.successful, report.describe()
@@ -146,19 +154,39 @@ def _multiple_dish_formats(root):
                 point_order = np.argsort(read_column(table, "TIME"))
                 values["pointing_time"] = read_column(table, "TIME")[point_order]
                 values["pointing"] = read_column(table, "DIRECTION")[point_order].reshape((26, 2))
-            if fmt == "msv2":
-                results[dish] = values
-            else:
+            results[fmt, dish, tag] = values
+            if fmt == "msv4":
                 for key, value in values.items():
-                    np.testing.assert_allclose(value, results[dish][key], rtol=0, atol=1e-9, err_msg=key)
+                    np.testing.assert_allclose(
+                        value, results["msv2", dish, tag][key], rtol=0, atol=1e-9, err_msg=key,
+                    )
         assert selected_tp.read_bytes() == tp_fixture.read_bytes()
-    assert np.linalg.norm(results[0]["position"] - results[1]["position"]) > 50
+    assert np.linalg.norm(results["msv2", 0, ""]["position"]
+                          - results["msv2", 1, ""]["position"]) > 50
+    if pwv > 0:
+        noise = {}
+        for fmt in ("msv2", "msv4"):
+            for dish in (0, 1):
+                clean = results[fmt, dish, ""]
+                noisy = results[fmt, dish, ".noisy"]
+                for key, value in clean.items():
+                    if key != "DATA":
+                        np.testing.assert_array_equal(value, noisy[key], err_msg=key)
+                noise[fmt, dish] = noisy["DATA"] - clean["DATA"]
+                assert np.any(noise[fmt, dish].real)
+                np.testing.assert_array_equal(noise[fmt, dish].imag, 0)
+        for dish in (0, 1):
+            np.testing.assert_array_equal(noise["msv4", dish], noise["msv2", dish])
+        assert not np.array_equal(noise["msv4", 0], noise["msv4", 1])
 
     project = workspace / "kept"
     project.mkdir()
     marker = project / "sentinel"
     marker.write_text("keep")
-    for dishes, name in ((1, "aca.tp.cfg"), (2, "aca.tp.Ant0.sd.cfg"), (2, "aca.tp.Ant0.cfg")):
+    aliases = ((2, "aca.tp.Ant0.noisy.sd.cfg"),) if pwv > 0 else (
+        (1, "aca.tp.cfg"), (2, "aca.tp.Ant0.sd.cfg"), (2, "aca.tp.Ant0.cfg"),
+    )
+    for dishes, name in aliases:
         alias = inputs / name
         shutil.copyfile(configs[1], alias)
         with pytest.raises(tasks.TaskParameterError, match="parameter 'antennalist'.*distinct"):
@@ -167,9 +195,11 @@ def _multiple_dish_formats(root):
         assert list(project.iterdir()) == [marker] and marker.read_text() == "keep"
         assert alias.read_bytes() == Path(configs[1]).read_bytes()
         assert not list(workspace.glob(".simalma-output-*"))
-    with pytest.raises(tasks.TaskParameterError, match="parameter 'outformat'.*image=False"):
-        tasks.simalma(project="kept", overwrite=True, outformat="msv4", **dict(params, image=True))
-    assert list(project.iterdir()) == [marker] and marker.read_text() == "keep"
+    for unsupported in (dict(image=True), dict(graphics="file")):
+        with pytest.raises(tasks.TaskParameterError, match="parameter 'outformat'.*image=False"):
+            tasks.simalma(project="kept", overwrite=True, outformat="msv4",
+                          **dict(params, **unsupported))
+        assert list(project.iterdir()) == [marker] and marker.read_text() == "keep"
 
 
 def test_fresh_single_dish_simobserve_writes_atmospheric_noise(tmp_path):
@@ -358,10 +388,6 @@ def _multiple_array_formats(root):
     assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
 
     total_power = dict(params, pwv=0.0, tpnant=1, tptime="60s")
-    with pytest.raises(tasks.TaskParameterError, match="parameter 'outformat'.*one total-power"):
-        tasks.simalma(project="kept", overwrite=True, outformat="msv4",
-                      **dict(total_power, tpnant=2, pwv=0.8))
-    assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
     for label, pwv in (("aca.tp.sd.cfg", 0.0), ("aca.tp.noisy.sd.cfg", 0.8)):
         collision = inputs / label
         shutil.copyfile(configs[1], collision)
@@ -551,4 +577,4 @@ if __name__ == "__main__":
     cases = {"multiple": _multiple_array_formats, "multiple_dishes": _multiple_dish_formats,
              "noisy_dish": _fresh_dish_atmospheric_formats}
     run = cases[sys.argv[2]] if len(sys.argv) > 2 else _single_array_formats
-    run(Path(sys.argv[1]))
+    run(Path(sys.argv[1]), *sys.argv[3:])
