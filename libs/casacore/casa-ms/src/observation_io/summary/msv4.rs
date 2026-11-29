@@ -9,7 +9,7 @@ use casa_core::measures::MjdHighPrec;
 use casa_core::memory::btree_node_bytes;
 use casa_observation::{
     AccessRequest, BatchBuffers, Catalogue, CorrelationRequest, FieldSelection, Grouping,
-    Observation, PartitionId, ReadEvent, Roles, TimeSelection, VisibilityBatch, WeightRequest,
+    PartitionId, ReadEvent, Roles, TimeSelection, VisibilityBatch, WeightRequest,
 };
 use ndarray::Axis;
 

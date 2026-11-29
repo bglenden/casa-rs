@@ -584,7 +584,7 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
             return run_plain_summary(&options);
         }
         if is_msv4_store(&options.ms_path) {
-            return Err(refused(
+            return Err(TaskFailure::validation(
                 "msexplore supports MSv4 only for an unselected summary with preset='none' and no output files",
             )
             .at("vis"));

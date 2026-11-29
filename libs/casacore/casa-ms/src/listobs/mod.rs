@@ -43,7 +43,6 @@ use crate::selection::{MsSelection, resolve_row_indices_with_system_budget};
 use crate::subtables::measured_columns::selected_antenna_positions;
 use crate::subtables::{
     FieldDirectionColumn, MetadataDirection, SubTable, antenna_observatory_offsets, get_i32,
-    has_column,
 };
 use crate::{MeasurementSet, MsError, MsResult};
 
