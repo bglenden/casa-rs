@@ -450,7 +450,7 @@ pub struct SpectralWindowSummary {
 /// Summary of one SOURCE subtable row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SourceSummary {
-    /// Display ID for the SOURCE subtable row.
+    /// Display ID for the MSv2 SOURCE row, or the logical source for MSv4.
     pub source_id: i32,
     /// Source name.
     pub name: String,
@@ -707,6 +707,7 @@ fn build_spectral_windows(
 fn build_sources(
     ms: &MeasurementSet,
     used_spw_ids: &BTreeSet<i32>,
+    referenced_sources: Option<&BTreeSet<i32>>,
 ) -> MsResult<Vec<SourceSummary>> {
     let source = match ms.source() {
         Ok(source) => source,
@@ -715,12 +716,20 @@ fn build_sources(
     };
     let mut summaries = Vec::with_capacity(source.row_count());
     for row in 0..source.row_count() {
-        let source_id = row as i32;
         let spw_id = source.i32(row, "SPECTRAL_WINDOW_ID")?;
         let matches_spw = spw_id < 0 || used_spw_ids.is_empty() || used_spw_ids.contains(&spw_id);
         if !matches_spw {
             continue;
         }
+        let source_id = if let Some(referenced) = referenced_sources {
+            let id = source.i32(row, "SOURCE_ID")?;
+            if !referenced.contains(&id) {
+                continue;
+            }
+            id
+        } else {
+            row as i32
+        };
         let rest_frequency_hz =
             extract_first_f64_opt(source.optional_array(row, "REST_FREQUENCY")?)?
                 .filter(|value| *value > 0.0);

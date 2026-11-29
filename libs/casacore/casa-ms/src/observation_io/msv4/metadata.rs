@@ -539,15 +539,22 @@ pub(crate) struct DataGroupRecord {
     pub(crate) field_and_source: String,
 }
 
-pub(crate) fn data_groups(
+pub(super) fn selected_data_groups(
     attributes: &Map<String, Value>,
+    only_group: Option<&str>,
 ) -> Result<Vec<DataGroupRecord>, ObservationError> {
     let groups = attributes
         .get("data_groups")
         .and_then(Value::as_object)
         .ok_or_else(|| invalid("the dataset has no data_groups"))?;
+    if only_group.is_some_and(|name| !groups.contains_key(name)) {
+        return Err(ObservationError::Unsupported {
+            what: "the MSv4 summary requires a base data group in each dataset",
+        });
+    }
     groups
         .iter()
+        .filter(|(name, _)| only_group.is_none_or(|group| group == name.as_str()))
         .map(|(name, group)| {
             let group = group
                 .as_object()

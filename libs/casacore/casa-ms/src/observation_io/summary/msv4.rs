@@ -20,7 +20,7 @@ use crate::TARGET_BATCH_BYTES;
 use crate::listobs::{MainUsage, ScanSummary};
 use crate::observation_io::creation::{catalogue_subtables, default_memory_bytes, subtables_bytes};
 use crate::observation_io::update::storage;
-use crate::observation_io::{Msv4Observation, OpenOptions, has_finite_weight};
+use crate::observation_io::{Msv4Observation, has_finite_weight};
 
 const UNAVAILABLE_ARRAY: i32 = -1;
 
@@ -31,16 +31,16 @@ pub(super) fn summarize(
     let budget = default_memory_bytes()?;
     let directory = casa_tables::publication::open_directory_identity(path).map_err(storage)?;
     let generation = directory.metadata().map_err(storage)?;
-    let observation = Msv4Observation::open_granted_matching(
-        path,
-        &directory,
-        &OpenOptions::default(),
-        &mut |bytes| grant(bytes, budget),
-    )?;
+    let observation =
+        Msv4Observation::open_summary_base(path, &directory, &mut |bytes| grant(bytes, budget))?;
     let catalogue = observation.catalogue();
     let (fixed, integrations) = plan(&observation, budget)?;
     let (metadata, indices) = catalogue_subtables(&observation)?;
-    let mut usage = MainUsage::default();
+    let mut usage = MainUsage {
+        // Empty MSv4 occupancy contributes no fields, antennas or windows.
+        selection_applied: true,
+        ..MainUsage::default()
+    };
     let mut rows = ScanRows::with_capacity(integrations);
     for (partition, (_, description)) in indices.into_iter().enumerate() {
         let id = PartitionId(partition as u32);
@@ -62,13 +62,50 @@ pub(super) fn summarize(
         }
         .into());
     }
-    Ok(ListObsSummary::from_msv4_facts(
-        path,
-        &metadata,
-        catalogue,
-        options,
-        (usage, rows),
-    )?)
+    validate_source_directions(catalogue, &usage)?;
+    let summary =
+        ListObsSummary::from_msv4_facts(path, &metadata, catalogue, options, (usage, rows))?;
+    let stated: BTreeSet<_> = summary
+        .sources
+        .iter()
+        .map(|source| source.source_id)
+        .collect();
+    if summary
+        .fields
+        .iter()
+        .any(|field| field.source_id >= 0 && !stated.contains(&field.source_id))
+    {
+        return Err(unsupported(
+            "a referenced MSv4 source without a record for the reported windows",
+        )
+        .into());
+    }
+    Ok(summary)
+}
+
+fn validate_source_directions(
+    catalogue: &Catalogue,
+    usage: &MainUsage,
+) -> Result<(), ObservationError> {
+    let referenced: BTreeSet<_> = usage
+        .used_field_ids
+        .iter()
+        .filter_map(|&id| catalogue.fields[id].source)
+        .collect();
+    for id in referenced {
+        let source = &catalogue.sources[id.0 as usize];
+        if source.records.is_empty()
+            || source
+                .records
+                .iter()
+                .any(|record| record.direction.is_none())
+        {
+            return Err(unsupported(
+                "a referenced MSv4 source without SOURCE_DIRECTION",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn unsupported(what: &'static str) -> ObservationError {
@@ -252,11 +289,14 @@ fn acquire(
         if count == 0 {
             continue;
         }
+        let time = batch.time.seconds_since(index, origin);
+        if !time.is_finite() {
+            return Err(unsupported("a nonfinite timestamp of an MSv4 acquisition"));
+        }
         let scan = batch.scan(sample).expect("scan was requested");
         let scan_number = batch.catalogue.scans[scan.0 as usize]
             .number
             .expect("scan numbers were checked");
-        let time = batch.time.seconds_since(index, origin);
         let field_id = batch.field[index].0 as i32;
         record_usage(
             usage,

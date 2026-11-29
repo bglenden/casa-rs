@@ -47,7 +47,9 @@ Use `tasks.msexplore(vis="target.ps.zarr", preset="none", format="json")`
 for a structured summary of an MSv4 processing set. The profile reads the
 `base` data group and requires decimal scan names that identify distinct
 scan numbers, a release date, fixed J2000 fields, and the stored integration
-interval. The catalogue must fit the CASA-style summary. When an effective
+interval. Occupied integrations must have finite timestamps. A named source
+referenced by a base-group acquisition needs a stored source direction.
+The catalogue must fit the CASA-style summary. When an effective
 integration time is absent, the summary uses the stored interval for the
 mean exposure.
 
@@ -56,7 +58,8 @@ nonfinite weights is padding. A fully flagged acquisition with any finite
 weight, including zero, still counts. MSv4 has no native `ARRAY_ID` or
 `STATE_ID`. Its scan summaries use `array_id=-1`, an empty `state_ids`
 list, and the contributing partitions' scan intents. The displayed field,
-window, and data-description IDs belong to this summary's namespace.
+source, window, and data-description IDs belong to the base-group summary's
+namespace.
 The observation-level time range remains unset when the store does not
 declare it. Field times inferred from the acquisitions use the existing
 conversion convention. For MSv4, this profile accepts terminal or

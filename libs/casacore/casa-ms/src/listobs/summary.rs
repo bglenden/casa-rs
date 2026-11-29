@@ -67,6 +67,7 @@ impl ListObsSummary {
             ms,
             options,
             ((tool_view, measures), observations, &main_usage),
+            false,
             |field_names, dd_to_spw| {
                 let state_intent_lookup = build_state_intent_lookup(ms)?;
                 let fractions = main_usage.unflagged_row_fractions.as_deref();
@@ -90,6 +91,7 @@ impl ListObsSummary {
         ms: &MeasurementSet,
         options: &ListObsOptions,
         facts: (SummaryView<'_>, Vec<ObservationSummary>, &MainUsage),
+        restrict_sources_to_fields: bool,
         summarize: impl FnOnce(&HashMap<i32, String>, &HashMap<i32, i32>) -> MsResult<Vec<ScanSummary>>,
     ) -> MsResult<(Self, Vec<MetadataDirection>)> {
         let ((tool_view, measures), observations, main_usage) = facts;
@@ -102,7 +104,14 @@ impl ListObsSummary {
             .iter()
             .map(|summary| summary.spectral_window_id as i32)
             .collect::<BTreeSet<_>>();
-        let sources = build_sources(ms, &used_spw_ids)?;
+        let source_ids = restrict_sources_to_fields.then(|| {
+            fields
+                .iter()
+                .map(|field| field.source_id)
+                .filter(|&id| id >= 0)
+                .collect::<BTreeSet<_>>()
+        });
+        let sources = build_sources(ms, &used_spw_ids, source_ids.as_ref())?;
         let antennas = build_antennas(
             ms,
             &observations,
@@ -183,6 +192,7 @@ impl ListObsSummary {
             ms,
             options,
             ((false, None), observations, &usage),
+            true,
             |field_names, dd_to_spw| {
                 Ok(summarize_scans(
                     rows,
