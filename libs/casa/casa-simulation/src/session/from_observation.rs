@@ -8,10 +8,11 @@ use std::sync::Arc;
 use casa_core::measures::EpochRef;
 use casa_core::measures::direction::DirectionRef;
 use casa_core::quanta::Unit;
-use casa_imaging_runtime::{Admitted, Demand, Reservation, admit};
+use casa_imaging_runtime::{Admitted, Demand, Reservation, admit, free_memory};
+use casa_ms::TARGET_BATCH_BYTES;
 use casa_ms::observation_io::{Msv4Observation, OpenOptions};
 use casa_observation::{
-    AccessRequest, AntennaId, BatchBuffers, CorrelationRequest, FieldSelection, Grouping,
+    AccessRequest, AntennaId, BatchBuffers, CorrelationRequest, Estimate, FieldSelection, Grouping,
     Observation as StoredObservation, ObservationError, PartitionId, ReadEvent, Roles, TimeRange,
     TimeSelection, VisibilityUnits, WeightRequest,
 };
@@ -144,9 +145,6 @@ impl Simulator {
             return Err(unavailable());
         }
         let resources = &self.options.resources;
-        let mut request = request(vec![PartitionId(0)]);
-        request.roles.weights = true;
-        request.roles.uvw = true;
         let mut occupied = false;
         for (index, partition) in catalogue.partitions.iter().enumerate() {
             let [baseline] = partition.baselines.as_slice() else {
@@ -155,20 +153,9 @@ impl Simulator {
             if baseline.antenna1 != baseline.antenna2 {
                 return Err(unavailable());
             }
-            request.partitions[0] = PartitionId(index as u32);
-            request.channels.end = partition.frequencies_hz.len();
-            request.batch_bytes =
-                request
-                    .roles
-                    .time_bytes(0)
-                    .saturating_add(request.roles.sample_bytes(
-                        request.channels.len(),
-                        partition.correlations.len(),
-                        true,
-                        0,
-                    ));
-            let estimate = source.estimate(&request).map_err(storage)?;
-            let decode = source.payload_decode_bytes(&request).map_err(storage)?;
+            let available = free_memory(resources.host(), resources.policy()) as usize;
+            let (request, estimate, decode) =
+                plan_dish_noise_read(source, PartitionId(index as u32), available)?;
             let _geometry = admit(
                 resources.host(),
                 resources.policy(),
@@ -753,6 +740,32 @@ fn restore_axes(session: &mut Simulator, source: &dyn StoredObservation) -> Simu
     session.data_descriptions = Arc::new(descriptions);
     session.feeds_set = true;
     Ok(())
+}
+
+/// Plan a bounded zero-UVW and occupancy read of one dish partition.
+pub(crate) fn plan_dish_noise_read(
+    source: &Msv4Observation,
+    partition: PartitionId,
+    available: usize,
+) -> SimulatorResult<(AccessRequest, Estimate, usize)> {
+    let entry = source.catalogue().partition(partition);
+    let mut request = request(vec![partition]);
+    request.roles.weights = true;
+    request.roles.uvw = true;
+    request.channels.end = entry.frequencies_hz.len();
+    let one_time = request.roles.time_bytes(0).saturating_add(
+        request
+            .roles
+            .sample_bytes(request.channels.len(), entry.correlations.len(), true, 0)
+            .saturating_mul(entry.baselines.len()),
+    );
+    let decode = source.payload_decode_bytes(&request).map_err(storage)?;
+    request.batch_bytes = available
+        .saturating_sub(decode)
+        .min(TARGET_BATCH_BYTES)
+        .max(one_time);
+    let estimate = source.estimate(&request).map_err(storage)?;
+    Ok((request, estimate, decode))
 }
 
 fn request(partitions: Vec<PartitionId>) -> AccessRequest {

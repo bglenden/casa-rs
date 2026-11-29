@@ -4,6 +4,7 @@
 //! noise on a copy of that or of the observed one, `<stem>.noisier.ms`,
 //! `<stem>.noisy.ms` or `<stem>.noisy.sd.ms`.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use casa_imaging::Cancel;
@@ -121,11 +122,18 @@ fn add_noise(
         noisy.display()
     );
     if msv4 {
+        let held_dish = if fresh_dish {
+            Some(run.fresh_dish_source.as_ref().ok_or_else(|| {
+                SimobserveError::raised("the fresh single-dish observation has no held source")
+            })?)
+        } else {
+            None
+        };
         stage_msv4_noise(
             &source,
             &noisy,
             run.parameters.overwrite,
-            fresh_dish,
+            held_dish,
             &run.request.options.resources,
             |destination, interferometric| {
                 apply_noise(run, sky, array, destination, &noisy, interferometric)?;
@@ -148,12 +156,19 @@ fn stage_msv4_noise(
     source: &Path,
     destination: &Path,
     overwrite: bool,
-    fresh_dish: bool,
+    fresh_dish: Option<&File>,
     resources: &SessionResources,
     apply: impl FnOnce(&Path, bool) -> Result<(), SimobserveError>,
 ) -> Result<(), SimobserveError> {
-    let held = casa_tables::publication::open_directory_identity(source)
-        .map_err(SimobserveError::io(source))?;
+    let directory;
+    let held = if let Some(held) = fresh_dish {
+        verify_directory(source, held)?;
+        held
+    } else {
+        directory = casa_tables::publication::open_directory_identity(source)
+            .map_err(SimobserveError::io(source))?;
+        &directory
+    };
     let refuse = || {
         SimulatorError::not_yet_implemented(
             "MSv4 simobserve thermal noise requires an existing interferometric processing set (#1055)",
@@ -163,16 +178,17 @@ fn stage_msv4_noise(
         return Err(refuse().into());
     }
     super::observe::publish_msv4(destination, overwrite, |stage| {
-        copy_held_msv4(&held, stage, false).map_err(|error| SimobserveError::Table {
+        copy_held_msv4(held, stage, false).map_err(|error| SimobserveError::Table {
             table: source.to_path_buf(),
             reason: error.to_string(),
         })?;
-        if !is_msv4_store(stage) || (!fresh_dish && !super::uvw::has_nonzero_uvw(stage, resources)?)
+        if !is_msv4_store(stage)
+            || (fresh_dish.is_none() && !super::uvw::has_nonzero_uvw(stage, resources)?)
         {
             return Err(refuse().into());
         }
-        apply(stage, !fresh_dish)?;
-        Ok(verify_directory(source, &held)?)
+        apply(stage, fresh_dish.is_none())?;
+        Ok(verify_directory(source, held)?)
     })
 }
 
@@ -283,26 +299,24 @@ mod tests {
     use super::*;
     use crate::ExecutionControls;
 
-    #[test]
-    fn single_dish_noise_refuses_zero_uvw_without_an_occupied_acquisition() {
-        use casa_core::measures::direction::{DirectionRef, MDirection};
-        use casa_core::measures::frequency::FrequencyRef;
+    fn dish_options() -> crate::SimulatorOptions {
+        use crate::SimulatorOptions;
         use casa_core::measures::{EpochRef, MEpoch};
 
-        use crate::{
-            ArrayConfig, CoordinateSystem, ObserveSpec, SimulatorOptions, SpectralWindowSpec,
-            StateSpec,
-        };
-
-        let root = tempfile::tempdir().unwrap();
-        let source = root.path().join("clean.sd.ps.zarr");
-        let noisy = root.path().join("noisy.sd.ps.zarr");
-        let options = SimulatorOptions {
+        SimulatorOptions {
             measures: casa_test_support::deterministic_measures_provider(),
             resources: SessionResources::from_controls(&ExecutionControls::default()).unwrap(),
             now: MEpoch::from_mjd(60_000.0, EpochRef::UTC),
-        };
-        let mut sm = Simulator::open_with_format(&source, options.clone(), SimulatorFormat::Msv4);
+        }
+    }
+
+    fn write_dish(path: &Path, options: &crate::SimulatorOptions, integrations: u32) {
+        use casa_core::measures::direction::{DirectionRef, MDirection};
+        use casa_core::measures::frequency::FrequencyRef;
+
+        use crate::{ArrayConfig, CoordinateSystem, ObserveSpec, SpectralWindowSpec, StateSpec};
+
+        let mut sm = Simulator::open_with_format(path, options.clone(), SimulatorFormat::Msv4);
         sm.set_config(&ArrayConfig {
             telescope: "VLA".into(),
             x: vec![-1_601_185.],
@@ -340,7 +354,7 @@ mod tests {
             source: "field".into(),
             spectral_window: "L".into(),
             start_s: 0.0,
-            stop_s: 20.0,
+            stop_s: f64::from(integrations) * 10.0,
             add_observation: false,
             state: StateSpec {
                 sig: true,
@@ -355,6 +369,15 @@ mod tests {
         })
         .unwrap();
         sm.close().unwrap();
+    }
+
+    #[test]
+    fn single_dish_noise_refuses_zero_uvw_without_an_occupied_acquisition() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("clean.sd.ps.zarr");
+        let noisy = root.path().join("noisy.sd.ps.zarr");
+        let options = dish_options();
+        write_dish(&source, &options, 2);
         Simulator::open_from_ms(&source, options.clone())
             .unwrap()
             .validate_single_dish_noise_source()
@@ -370,11 +393,12 @@ mod tests {
         install_fixture(&noisy, "ms_trial.ps.zarr");
         fs::write(noisy.join("sentinel"), "previous noisy set").unwrap();
 
+        let held = casa_tables::publication::open_directory_identity(&source).unwrap();
         let result = stage_msv4_noise(
             &source,
             &noisy,
             true,
-            true,
+            Some(&held),
             &options.resources,
             |stage, interferometric| {
                 assert!(!interferometric);
@@ -398,6 +422,78 @@ mod tests {
     }
 
     #[test]
+    fn single_dish_noise_validates_each_native_chunk_in_one_batch_when_admitted() {
+        use casa_observation::PartitionId;
+
+        use crate::session::from_observation::{open_storage, plan_dish_noise_read};
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("long.sd.ps.zarr");
+        let options = dish_options();
+        write_dish(&source, &options, 1_024);
+        let opened = open_storage(&source, options.resources).unwrap();
+        let partition = PartitionId(0);
+        let (_, one_time, decode) = plan_dish_noise_read(&opened.value, partition, 0).unwrap();
+        assert_eq!(one_time.samples(), 1_024);
+        assert_eq!(one_time.batches(), 1_024);
+        assert_eq!(one_time.decode_units(), 2_048);
+        assert!(decode > 0);
+        let available = 1 << 20;
+        let (_, large, large_decode) =
+            plan_dish_noise_read(&opened.value, partition, available).unwrap();
+        assert_eq!(large.samples(), 1_024);
+        assert_eq!(large.batches(), 1);
+        assert_eq!(large.decode_units(), 2);
+        assert_eq!(large_decode, decode);
+        assert!(large.peak_held_bytes() + large_decode <= available);
+        Simulator::open_from_ms(&source, options)
+            .unwrap()
+            .validate_single_dish_noise_source()
+            .unwrap();
+    }
+
+    #[test]
+    fn fresh_single_dish_noise_refuses_a_same_layout_replacement_before_staging() {
+        use casa_tables::publication::open_directory_identity;
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("clean.sd.ps.zarr");
+        let noisy = root.path().join("noisy.sd.ps.zarr");
+        let foreign = root.path().join("incoming.sd.ps.zarr");
+        let displaced = root.path().join("retained.sd.ps.zarr");
+        let options = dish_options();
+        let held = super::super::observe::publish_msv4(&source, false, |stage| {
+            write_dish(stage, &options, 2);
+            fs::write(stage.join("sentinel"), "original").unwrap();
+            open_directory_identity(stage).map_err(SimobserveError::io(stage))
+        })
+        .unwrap();
+        copy_tree(&source, &foreign).unwrap();
+        copy_tree(&source, &noisy).unwrap();
+        fs::write(noisy.join("sentinel"), "previous noisy set").unwrap();
+        fs::write(foreign.join("sentinel"), "replacement").unwrap();
+        fs::rename(&source, &displaced).unwrap();
+        fs::rename(&foreign, &source).unwrap();
+        let result = stage_msv4_noise(
+            &source,
+            &noisy,
+            true,
+            Some(&held),
+            &options.resources,
+            |_, _| panic!("a replaced clean path must not reach corruption"),
+        );
+        assert!(result.unwrap_err().to_string().contains("MSv4 changed"));
+        for (path, marker) in [
+            (&source, "replacement"),
+            (&noisy, "previous noisy set"),
+            (&displaced, "original"),
+        ] {
+            assert_eq!(fs::read_to_string(path.join("sentinel")).unwrap(), marker);
+        }
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+    }
+
+    #[test]
     fn noisy_publication_refuses_a_source_replaced_after_survey() {
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| root.path().join(format!("{name}.ps.zarr"));
@@ -418,7 +514,7 @@ mod tests {
             &source,
             &noisy,
             true,
-            false,
+            None,
             &resources,
             |stage, interferometric| {
                 assert!(interferometric);
