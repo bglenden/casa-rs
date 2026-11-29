@@ -711,15 +711,21 @@ impl Simulator {
     pub fn close_with_report(
         mut self,
     ) -> SimulatorResult<Vec<casa_ms::observation_io::creation::Loss>> {
+        let appending = (self.opened_observation.is_some() || self.opened.is_some())
+            && self.scans.iter().any(|scan| scan.planned().is_some());
+        let simple_noise_and_components = appending
+            && self
+                .data_plan
+                .prepare_append_simple_noise_and_components(self.scans.len());
         let losses = if let Some(source) = self.opened_observation.take() {
-            if self.scans.iter().any(|scan| scan.planned().is_some()) {
-                self.write_observation_append(source)?
+            if appending {
+                self.write_observation_append(source, simple_noise_and_components)?
             } else {
                 write::patch_observation(&self, source)?;
                 Vec::new()
             }
         } else if self.opened.is_some() {
-            if self.scans.iter().any(|scan| scan.planned().is_some()) {
+            if appending {
                 self.append_existing()?;
             } else {
                 write::patch_measurement_set(&self)?;

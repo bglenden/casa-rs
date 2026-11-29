@@ -173,6 +173,15 @@ impl DataPhase {
         self.push(DataStep::PredictComponents { components, scans });
     }
 
+    /// Move the final incremental prediction after the preceding phase's
+    /// corruption, retaining the selected rows and recorded scan extent.
+    pub(super) fn split_last_prediction(&mut self) -> Self {
+        let mut next = Self::new(self.selection.clone(), false);
+        next.steps
+            .push(self.steps.pop().expect("a recorded prediction"));
+        next
+    }
+
     /// Record a total-power `predict` of `prediction` covering scans
     /// `0..scans`, after the steps already taken.
     pub(crate) fn predict_single_dish(

@@ -135,14 +135,23 @@ impl DataPlan {
             })
     }
 
-    /// An append can fuse one incremental component prediction and one
-    /// simple-noise corruption over the same currently observed selection.
-    pub(crate) fn components_then_simple_noise(&self, scans: usize) -> bool {
+    /// Recognize the combined append profile. With noise first, keep the
+    /// prediction in a second phase so it adds to the rounded noisy DATA.
+    pub(super) fn prepare_append_simple_noise_and_components(&mut self, scans: usize) -> bool {
         use phase::DataStep::{Corrupt, PredictComponents};
-        let [phase] = self.phases() else {
+        let [phase] = self.phases.as_mut_slice() else {
             return false;
         };
-        let [
+        let [first, second] = phase.steps_for_scan(0) else {
+            return false;
+        };
+        let reverse = matches!(first, Corrupt { .. });
+        let (prediction, corruption) = if reverse {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        let (
             PredictComponents {
                 scans: predicted, ..
             },
@@ -151,18 +160,27 @@ impl DataPlan {
                 jones,
                 ..
             },
-        ] = phase.steps_for_scan(0)
+        ) = (prediction, corruption)
         else {
             return false;
         };
         let [noise] = phase.noise_for_scan(0) else {
             return false;
         };
-        !phase.replace
-            && *predicted == scans
-            && *corrupted == scans
-            && jones.is_empty()
-            && noise.uniform().is_some()
+        if phase.replace
+            || phase.selection.has_query()
+            || *predicted != scans
+            || *corrupted != scans
+            || !jones.is_empty()
+            || noise.uniform().is_none()
+        {
+            return false;
+        }
+        if reverse {
+            let prediction = phase.split_last_prediction();
+            self.phases.push(prediction);
+        }
+        true
     }
 
     pub(crate) fn updates_acquisition(&self, index: usize, scan: &super::observe::Scan) -> bool {
