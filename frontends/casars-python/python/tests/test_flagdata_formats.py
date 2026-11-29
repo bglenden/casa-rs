@@ -62,6 +62,10 @@ def test_flagdata_summary_counts_stored_flags_in_both_formats(tmp_path):
         }
         assert not source.with_name(source.name + ".flagversions").exists()
 
-    with pytest.raises(tasks.TaskParameterError, match="unselected observation"):
-        tasks.flagdata(vis=str(msv4), mode="summary", scan="1")
+    selected = dict(vis=str(msv4), mode="summary", scan="1")
+    with pytest.raises(ValueError, match="unselected observation"):
+        tasks.flagdata(**selected)
+    with pytest.raises(tasks.TaskParameterError, match="unselected observation") as refusal:
+        tasks.run("flagdata", **selected)
+    assert refusal.value.completion.parameter == "vis"
     assert digests(msv4) == before
