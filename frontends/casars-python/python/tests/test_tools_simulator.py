@@ -499,6 +499,110 @@ def test_msv4_append_prediction_discards_failed_stage(tmp_path: Path, change: st
     assert set(tmp_path.iterdir()) == before
 
 
+def _plan_append_simple_noise(path: Path, field: str, window: str, workers: int) -> simulator:
+    sm = simulator(backend="cpu", workers=workers)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    assert sm.observe(field, window, starttime="40s", stoptime="60s")
+    assert sm.setdata(fieldid=[0], spwid=[0])
+    assert sm.setseed(617)
+    assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
+    assert sm.corrupt()
+    return sm
+
+
+@needs_measures
+@pytest.mark.parametrize("workers", [1, 4])
+def test_append_then_simple_noise_updates_selected_old_and_new_rows(tmp_path: Path, workers: int) -> None:
+    msv4 = _msv4_scratch_append_fixture(tmp_path)
+    if workers == 4:
+        original, = (child for child in msv4.iterdir() if child.is_dir())
+        original.rename(msv4 / "~z")
+    products = []
+    for source, field, window, suffix in (
+        (tmp_path / "casa.ms", "target", "band6", ".ms"),
+        (msv4, "target_0", "band6_0", ".ps.zarr"),
+    ):
+        noisy = shutil.copytree(source, tmp_path / f"noisy{suffix}")
+        if suffix == ".ms":
+            # The native append starts a process-wide table and FFT cache.
+            # Keep its persistent charge outside the small-budget MSv4 tests.
+            subprocess.run(
+                [sys.executable, "-c",
+                 "from sys import argv\nfrom test_tools_simulator import _plan_append_simple_noise\n"
+                 "assert _plan_append_simple_noise(*argv[1:4], int(argv[4])).close()",
+                 str(noisy), field, window, str(workers)],
+                cwd=Path(__file__).parent, check=True,
+            )
+        else:
+            previous = _stored_msv4_files(noisy)
+            sm = _plan_append_simple_noise(noisy, field, window, workers)
+            assert _stored_msv4_files(noisy) == previous
+            assert sm.close()
+            current = _stored_msv4_files(noisy)
+            dataset = next(key for key in previous if len(key.parts) == 2 and key.name == "zarr.json")
+            groups = json.loads(previous[dataset])["attributes"]["data_groups"]
+            changed = {groups[group]["correlated_data"] for group in ("base", "corrected")}
+            for key, data in previous.items():
+                if len(key.parts) < 3 or key.parts[1] not in changed or key.name == "zarr.json":
+                    assert current[key] == data, key
+            reopened = tmp_path / "noisy-reopened.ms"
+            report = casars.tasks.msconvert(
+                vis=str(noisy), outputvis=str(reopened), outformat="msv2", padding="omitted",
+                datagroups=["base", "corrected", "model"],
+            )
+            assert report.successful, report.describe()
+            noisy = reopened
+        with closing(open_table(noisy)) as table:
+            assert table.nrows() == 216
+            order = np.lexsort(tuple(read_column(table, column)
+                                     for column in ("ANTENNA2", "ANTENNA1", "TIME")))
+            values = {column: read_column(table, column)[order] for column in (
+                "TIME", "ANTENNA1", "ANTENNA2", "FIELD_ID", "SCAN_NUMBER", "EXPOSURE", "UVW",
+                "FLAG", "WEIGHT", "DATA", "CORRECTED_DATA", "MODEL_DATA",
+            )}
+            products.append(values)
+            selected = values["FIELD_ID"] == 0
+            appended = values["SCAN_NUMBER"] == 3
+            assert (selected & ~appended).sum() == (selected & appended).sum() == 72
+            assert (~selected).sum() == 72
+            np.testing.assert_array_equal(values["DATA"][~selected], 3 + 4j)
+            np.testing.assert_array_equal(values["CORRECTED_DATA"][~selected], -5 + 6j)
+            np.testing.assert_array_equal(values["CORRECTED_DATA"][selected], values["DATA"][selected])
+            np.testing.assert_array_equal(values["MODEL_DATA"][~appended], 7 - 2j)
+            np.testing.assert_array_equal(values["MODEL_DATA"][appended], 0)
+            uncorrupted = np.where(appended[selected], 0, 3 + 4j)
+            assert np.all(np.any(values["DATA"][selected] != uncorrupted[:, None, None], axis=(1, 2)))
+    native, processing_set = products
+    for column in native:
+        if column == "UVW":
+            np.testing.assert_allclose(processing_set[column], native[column], rtol=0, atol=1e-3)
+        else:
+            np.testing.assert_array_equal(processing_set[column], native[column], err_msg=column)
+
+
+@needs_measures
+def test_msv4_append_refuses_prediction_with_simple_noise(tmp_path: Path) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    previous = _stored_msv4_files(path)
+    sm = simulator(backend="cpu")
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+    assert sm.predict(complist=str(component), incremental=True)
+    assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
+    assert sm.corrupt()
+    before = set(tmp_path.iterdir())
+    with pytest.raises(NotImplementedError, match="either component-list prediction or direct simplenoise"):
+        sm.close()
+    assert _stored_msv4_files(path) == previous
+    assert set(tmp_path.iterdir()) == before
+
+
 @needs_measures
 @pytest.mark.parametrize("incompatible", ["unit", "flags", "field-source"])
 def test_msv4_full_group_append_refuses_incompatible_scratch(tmp_path: Path, incompatible: str) -> None:
