@@ -93,9 +93,15 @@ fn add_noise(
     cancel: &Cancel,
 ) -> Result<(), SimobserveError> {
     let msv4 = run.parameters.outformat == SimulatorFormat::Msv4;
+    let fresh_dish = run.predict && !run.uvmode;
     tracing::warn!("Applying thermal noise ...");
     let (source, noisy) = if msv4 {
-        (run.measurement_set(), run.file(".noisy.ps.zarr"))
+        let suffix = if fresh_dish {
+            ".noisy.sd.ps.zarr"
+        } else {
+            ".noisy.ps.zarr"
+        };
+        (run.measurement_set(), run.file(suffix))
     } else if !run.uvmode {
         (run.file(".sd.ms"), run.file(".noisy.sd.ms"))
     } else if let Some(fullpol) = fullpol {
@@ -119,6 +125,7 @@ fn add_noise(
             &source,
             &noisy,
             run.parameters.overwrite,
+            fresh_dish,
             &run.request.options.resources,
             |destination, interferometric| {
                 apply_noise(run, sky, array, destination, &noisy, interferometric)?;
@@ -141,6 +148,7 @@ fn stage_msv4_noise(
     source: &Path,
     destination: &Path,
     overwrite: bool,
+    fresh_dish: bool,
     resources: &SessionResources,
     apply: impl FnOnce(&Path, bool) -> Result<(), SimobserveError>,
 ) -> Result<(), SimobserveError> {
@@ -159,12 +167,11 @@ fn stage_msv4_noise(
             table: source.to_path_buf(),
             reason: error.to_string(),
         })?;
-        let interferometric =
-            is_msv4_store(stage) && super::uvw::has_nonzero_uvw(stage, resources)?;
-        if !interferometric {
+        if !is_msv4_store(stage) || (!fresh_dish && !super::uvw::has_nonzero_uvw(stage, resources)?)
+        {
             return Err(refuse().into());
         }
-        apply(stage, interferometric)?;
+        apply(stage, !fresh_dish)?;
         Ok(verify_directory(source, &held)?)
     })
 }
@@ -178,6 +185,9 @@ fn apply_noise(
     interferometric: bool,
 ) -> Result<(), SimobserveError> {
     let mut sm = Simulator::open_from_ms(destination, run.request.options.clone())?;
+    if !interferometric && run.parameters.outformat == SimulatorFormat::Msv4 {
+        sm.validate_single_dish_noise_source()?;
+    }
     let telescope = if run.predict {
         array.config.telescope.as_str()
     } else {
@@ -274,6 +284,120 @@ mod tests {
     use crate::ExecutionControls;
 
     #[test]
+    fn single_dish_noise_refuses_zero_uvw_without_an_occupied_acquisition() {
+        use casa_core::measures::direction::{DirectionRef, MDirection};
+        use casa_core::measures::frequency::FrequencyRef;
+        use casa_core::measures::{EpochRef, MEpoch};
+
+        use crate::{
+            ArrayConfig, CoordinateSystem, ObserveSpec, SimulatorOptions, SpectralWindowSpec,
+            StateSpec,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("clean.sd.ps.zarr");
+        let noisy = root.path().join("noisy.sd.ps.zarr");
+        let options = SimulatorOptions {
+            measures: casa_test_support::deterministic_measures_provider(),
+            resources: SessionResources::from_controls(&ExecutionControls::default()).unwrap(),
+            now: MEpoch::from_mjd(60_000.0, EpochRef::UTC),
+        };
+        let mut sm = Simulator::open_with_format(&source, options.clone(), SimulatorFormat::Msv4);
+        sm.set_config(&ArrayConfig {
+            telescope: "VLA".into(),
+            x: vec![-1_601_185.],
+            y: vec![-5_041_977.],
+            z: vec![3_554_875.],
+            dish_diameter: vec![25.],
+            offset: vec![],
+            mount: vec!["ALT-AZ".into()],
+            antenna_names: vec!["A1".into()],
+            pad_names: vec!["P1".into()],
+            coordinate_system: CoordinateSystem::Global,
+        })
+        .unwrap();
+        sm.set_feed("perfect R L", &[], &[], &[]).unwrap();
+        sm.set_spectral_window(&SpectralWindowSpec {
+            name: "L".into(),
+            start_frequency_hz: 1.4e9,
+            channel_width_hz: 1e6,
+            resolution_hz: 1e6,
+            frame: FrequencyRef::LSRK,
+            channel_count: 1,
+            stokes: "RR LL".into(),
+        })
+        .unwrap();
+        sm.set_times(10.0, false, options.now.clone()).unwrap();
+        sm.set_field(
+            "field",
+            &MDirection::from_angles(2.6, 0.58, DirectionRef::J2000),
+            "",
+            0.0,
+        )
+        .unwrap();
+        sm.set_auto(1.0);
+        sm.observe(&ObserveSpec {
+            source: "field".into(),
+            spectral_window: "L".into(),
+            start_s: 0.0,
+            stop_s: 20.0,
+            add_observation: false,
+            state: StateSpec {
+                sig: true,
+                reference: false,
+                cal: 0.0,
+                load: 0.0,
+                sub_scan: 0,
+                obs_mode: "OBSERVE_TARGET.ON_SOURCE".into(),
+            },
+            observer: "tester".into(),
+            project: "dish".into(),
+        })
+        .unwrap();
+        sm.close().unwrap();
+        Simulator::open_from_ms(&source, options.clone())
+            .unwrap()
+            .validate_single_dish_noise_source()
+            .unwrap();
+        let dataset = fs::read_dir(&source)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.is_dir())
+            .unwrap();
+        let weights = dataset.join("WEIGHT/c");
+        assert!(weights.is_dir() && dataset.join("UVW/c").is_dir());
+        fs::remove_dir_all(&weights).unwrap();
+        install_fixture(&noisy, "ms_trial.ps.zarr");
+        fs::write(noisy.join("sentinel"), "previous noisy set").unwrap();
+
+        let result = stage_msv4_noise(
+            &source,
+            &noisy,
+            true,
+            true,
+            &options.resources,
+            |stage, interferometric| {
+                assert!(!interferometric);
+                Simulator::open_from_ms(stage, options.clone())?
+                    .validate_single_dish_noise_source()?;
+                panic!("a stage with only padding must not reach corruption");
+            },
+        );
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("occupied one-antenna observation")
+        );
+        assert_eq!(
+            fs::read_to_string(noisy.join("sentinel")).unwrap(),
+            "previous noisy set"
+        );
+        assert!(dataset.join("UVW/c").is_dir() && !weights.exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[test]
     fn noisy_publication_refuses_a_source_replaced_after_survey() {
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| root.path().join(format!("{name}.ps.zarr"));
@@ -294,6 +418,7 @@ mod tests {
             &source,
             &noisy,
             true,
+            false,
             &resources,
             |stage, interferometric| {
                 assert!(interferometric);

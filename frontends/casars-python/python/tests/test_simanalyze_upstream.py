@@ -3,6 +3,7 @@
 from contextlib import closing
 import gzip
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -171,6 +172,62 @@ def _multiple_dish_formats(root):
     assert list(project.iterdir()) == [marker] and marker.read_text() == "keep"
 
 
+def test_fresh_single_dish_simobserve_writes_atmospheric_noise(tmp_path):
+    _simalma_fixture(tmp_path)
+    subprocess.run([sys.executable, __file__, str(tmp_path), "noisy_dish"], check=True)
+
+
+def _fresh_dish_atmospheric_formats(root):
+    inputs = root / "inputs"
+    tp = inputs / "alma/simmos/aca.tp.cfg"
+    beam = 1.13 * 0.2997924 / 230.0 / 12.0 * 3600.0 * 180.0 / math.pi
+    params = dict(project="dish", skymodel=str(inputs / "model.image"),
+                  direction="J2000 10h00m00 -30d00m00", obsmode="sd", sdantlist=str(tp), sdant=0,
+                  maptype="square", pointingspacing=f"{beam * 0.96 / (3.0 * 1.13)}arcsec",
+                  mapsize=f"{12 + beam}arcsec", integration="2.4s", totaltime="60s",
+                  thermalnoise="tsys-atm", user_pwv=0.8, correlator="ACASpec", seed=617,
+                  graphics="none", hourangle="35s")
+    results = {}
+    for fmt, suffix in (("msv2", ".ms"), ("msv4", ".ps.zarr")):
+        workspace = root / fmt
+        workspace.mkdir()
+        os.chdir(workspace)
+        assert tasks.simobserve(outformat=fmt, **params) is None
+        project = workspace / "dish"
+        products = {label: project / f"dish.aca.tp{tag}.sd{suffix}"
+                    for label, tag in (("clean", ""), ("noisy", ".noisy"))}
+        assert set(project.glob(f"*{suffix}")) == set(products.values())
+        assert not list(project.glob("*.png")) and not list(project.glob("*.quick.psf"))
+        for name, path in products.items():
+            if fmt == "msv4":
+                reopened = workspace / f"{name}.ms"
+                report = tasks.msconvert(vis=str(path), outputvis=str(reopened),
+                                         outformat="msv2", padding="omitted")
+                assert report.successful, report.describe()
+                path = reopened
+            with closing(open_table(path)) as table:
+                assert table.nrows() == 26
+                columns = ("TIME", "ANTENNA1", "ANTENNA2", "FLAG", "DATA", "WEIGHT",
+                           "UVW", "EXPOSURE")
+                values = {key: read_column(table, key) for key in columns}
+            order = np.argsort(values["TIME"])
+            results[fmt, name] = {key: value[order] for key, value in values.items()}
+        clean = results[fmt, "clean"]
+        noisy = results[fmt, "noisy"]
+        for key, value in clean.items():
+            if key != "DATA":
+                np.testing.assert_array_equal(value, noisy[key], err_msg=key)
+        noise = noisy["DATA"] - clean["DATA"]
+        assert noise.shape[0] == 26 and np.any(noise.real)
+        np.testing.assert_array_equal(noise.imag, 0)
+        np.testing.assert_array_equal(clean["UVW"], 0)
+        np.testing.assert_array_equal(clean["FLAG"], 0)
+        np.testing.assert_allclose(clean["EXPOSURE"], 2.4, rtol=0, atol=1e-12)
+    for name in ("clean", "noisy"):
+        for key, value in results["msv4", name].items():
+            np.testing.assert_array_equal(value, results["msv2", name][key], err_msg=key)
+
+
 def _multiple_array_formats(root):
     inputs = root / "inputs"
     configs = [str(inputs / name) for name in ("alma.cycle1.1.cfg", "aca.cycle1.cfg")]
@@ -187,15 +244,18 @@ def _multiple_array_formats(root):
         shutil.copyfile(tp_fixture, workspace / "aca.tp.cfg")
         os.chdir(workspace)
         for label, settings in (("clean", {"pwv": 0.0}), ("default", {}),
-                                ("mixed", {"pwv": 0.0, "tpnant": 1, "tptime": "60s"})):
+                                ("mixed", {"pwv": 0.0, "tpnant": 1, "tptime": "60s"}),
+                                ("noisy-tp", {"pwv": 0.8, "tpnant": 1, "tptime": "60s"})):
             assert tasks.simalma(project=label, outformat=fmt, **dict(params, **settings)) is None
             project = workspace / label
             expected = {f"{label}.{array}{suffix}": layout for array, layout in layouts.items()}
-            if label == "default":
+            if label in {"default", "noisy-tp"}:
                 expected.update({f"{label}.{array}.noisy{suffix}": layout
                                  for array, layout in layouts.items()})
-            if label == "mixed":
-                expected[f"mixed.aca.tp.sd{suffix}"] = (26, 26)
+            if label in {"mixed", "noisy-tp"}:
+                expected[f"{label}.aca.tp.sd{suffix}"] = (26, 26)
+            if label == "noisy-tp":
+                expected[f"{label}.aca.tp.noisy.sd{suffix}"] = (26, 26)
             assert {path.name for path in project.glob(f"*{suffix}")} == expected.keys()
             assert not list(project.glob("*.image"))
             for name, (rows, integrations) in expected.items():
@@ -214,7 +274,7 @@ def _multiple_array_formats(root):
                     values = {key: read_column(table, key) for key in columns}
                     assert len(np.unique(values["TIME"])) == integrations
                     assert not values["FLAG"].any() and np.any(values["DATA"] != 0)
-                    if name.startswith("mixed.aca.tp.sd"):
+                    if name.startswith(("mixed.aca.tp.", "noisy-tp.aca.tp.")):
                         for key in ("ANTENNA1", "ANTENNA2", "UVW"):
                             np.testing.assert_array_equal(values[key], 0, err_msg=key)
                         np.testing.assert_allclose(values["EXPOSURE"], 2.4, rtol=0, atol=1e-12)
@@ -236,6 +296,18 @@ def _multiple_array_formats(root):
                 assert np.any(clean[key] != noisy[key])
             else:
                 np.testing.assert_array_equal(noisy[key], clean[key], err_msg=f"{array} {key}")
+
+    noise = {}
+    for fmt in ("msv2", "msv4"):
+        clean = results[fmt, "noisy-tp.aca.tp.sd"]
+        noisy = results[fmt, "noisy-tp.aca.tp.noisy.sd"]
+        for key, value in clean.items():
+            if key != "DATA":
+                np.testing.assert_array_equal(value, noisy[key], err_msg=key)
+        noise[fmt] = noisy["DATA"] - clean["DATA"]
+        assert np.any(noise[fmt].real)
+        np.testing.assert_array_equal(noise[fmt].imag, 0)
+    np.testing.assert_array_equal(noise["msv4"], noise["msv2"])
 
     kept = Path("kept")
     kept.mkdir()
@@ -286,17 +358,18 @@ def _multiple_array_formats(root):
     assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
 
     total_power = dict(params, pwv=0.0, tpnant=1, tptime="60s")
-    for settings in (dict(pwv=0.8), dict(tpnant=2, pwv=0.8)):
-        with pytest.raises(tasks.TaskParameterError, match="parameter 'outformat'.*noiseless total-power"):
-            tasks.simalma(project="kept", overwrite=True, outformat="msv4",
-                          **dict(total_power, **settings))
-        assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
-    collision = inputs / "aca.tp.sd.cfg"
-    shutil.copyfile(configs[1], collision)
-    with pytest.raises(tasks.TaskParameterError, match="parameter 'antennalist'.*distinct"):
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'outformat'.*one total-power"):
         tasks.simalma(project="kept", overwrite=True, outformat="msv4",
-                      **dict(total_power, antennalist=[configs[0], str(collision)]))
+                      **dict(total_power, tpnant=2, pwv=0.8))
     assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
+    for label, pwv in (("aca.tp.sd.cfg", 0.0), ("aca.tp.noisy.sd.cfg", 0.8)):
+        collision = inputs / label
+        shutil.copyfile(configs[1], collision)
+        with pytest.raises(tasks.TaskParameterError, match="parameter 'antennalist'.*distinct"):
+            tasks.simalma(project="kept", overwrite=True, outformat="msv4",
+                          **dict(total_power, pwv=pwv, antennalist=[configs[0], str(collision)]))
+        assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
+        assert collision.read_bytes() == Path(configs[1]).read_bytes()
 
     tp_link = kept / "tp-input.cfg"
     tp_link.symlink_to(tp_fixture)
@@ -475,6 +548,7 @@ def _default_noisy_formats(root, params):
 
 
 if __name__ == "__main__":
-    cases = {"multiple": _multiple_array_formats, "multiple_dishes": _multiple_dish_formats}
+    cases = {"multiple": _multiple_array_formats, "multiple_dishes": _multiple_dish_formats,
+             "noisy_dish": _fresh_dish_atmospheric_formats}
     run = cases[sys.argv[2]] if len(sys.argv) > 2 else _single_array_formats
     run(Path(sys.argv[1]))

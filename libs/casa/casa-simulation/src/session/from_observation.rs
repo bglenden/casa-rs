@@ -11,8 +11,8 @@ use casa_core::quanta::Unit;
 use casa_imaging_runtime::{Admitted, Demand, Reservation, admit};
 use casa_ms::observation_io::{Msv4Observation, OpenOptions};
 use casa_observation::{
-    AccessRequest, AntennaId, CorrelationRequest, FieldSelection, Grouping,
-    Observation as StoredObservation, ObservationError, PartitionId, Roles, TimeRange,
+    AccessRequest, AntennaId, BatchBuffers, CorrelationRequest, FieldSelection, Grouping,
+    Observation as StoredObservation, ObservationError, PartitionId, ReadEvent, Roles, TimeRange,
     TimeSelection, VisibilityUnits, WeightRequest,
 };
 
@@ -129,6 +129,77 @@ pub(crate) fn open_storage(
 }
 
 impl Simulator {
+    /// Confirm the private thermal-noise stage has an occupied SD geometry.
+    /// A finite weight identifies a real sample even if that sample is flagged.
+    pub(crate) fn validate_single_dish_noise_source(&self) -> SimulatorResult<()> {
+        let unavailable = || {
+            SimulatorError::not_yet_implemented(
+                "MSv4 single-dish thermal noise requires an occupied one-antenna observation with zero UVW (#1055)",
+            )
+        };
+        let opened = self.opened_observation.as_ref().ok_or_else(unavailable)?;
+        let source = &opened.source;
+        let catalogue = source.catalogue();
+        if catalogue.antennas.len() != 1 {
+            return Err(unavailable());
+        }
+        let resources = &self.options.resources;
+        let mut request = request(vec![PartitionId(0)]);
+        request.roles.weights = true;
+        request.roles.uvw = true;
+        let mut occupied = false;
+        for (index, partition) in catalogue.partitions.iter().enumerate() {
+            let [baseline] = partition.baselines.as_slice() else {
+                return Err(unavailable());
+            };
+            if baseline.antenna1 != baseline.antenna2 {
+                return Err(unavailable());
+            }
+            request.partitions[0] = PartitionId(index as u32);
+            request.channels.end = partition.frequencies_hz.len();
+            request.batch_bytes =
+                request
+                    .roles
+                    .time_bytes(0)
+                    .saturating_add(request.roles.sample_bytes(
+                        request.channels.len(),
+                        partition.correlations.len(),
+                        true,
+                        0,
+                    ));
+            let estimate = source.estimate(&request).map_err(storage)?;
+            let decode = source.payload_decode_bytes(&request).map_err(storage)?;
+            let _geometry = admit(
+                resources.host(),
+                resources.policy(),
+                &Demand {
+                    phase: "the persisted single-dish noise geometry",
+                    memory: estimate.peak_held_bytes().saturating_add(decode) as u64,
+                },
+            )
+            .map_err(SimulatorError::admission)?;
+            let mut traversal = source.bind_read(&request).map_err(storage)?;
+            let mut buffers = BatchBuffers::with_envelope(estimate.peak_buffer_bytes());
+            while let Some(event) = traversal.next(&mut buffers).map_err(storage)? {
+                let ReadEvent::Batch(batch) = event else {
+                    continue;
+                };
+                let weights = batch.group.weights.expect("weight role");
+                let uvw = batch.group.uvw.expect("UVW role").metres();
+                for (weights, uvw) in weights.outer_iter().zip(uvw.rows()) {
+                    if weights.iter().any(|weight| weight.is_finite()) {
+                        if uvw.iter().any(|&value| value != 0.0) {
+                            return Err(unavailable());
+                        }
+                        occupied = true;
+                    }
+                }
+            }
+        }
+        verify_directory(self.path(), &opened.directory)?;
+        if occupied { Ok(()) } else { Err(unavailable()) }
+    }
+
     pub(super) fn plan_observation_append(
         &mut self,
         spec: &ObserveManySpec,
