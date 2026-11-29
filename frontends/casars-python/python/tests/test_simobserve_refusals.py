@@ -21,7 +21,8 @@ def test_integer_type_refusal_matches_casa(case: dict) -> None:
 
 @pytest.mark.parametrize("values, diagnostic", [
     ({"obsmode": ""}, "obsmode='int'"),
-    ({"obsmode": "sd", "thermalnoise": "tsys-manual"}, "Tsys thermal noise on interferometric"),
+    (dict(obsmode="sd", graphics="file", thermalnoise="tsys-manual"), "Tsys thermal noise on interferometric"),
+    (dict(obsmode="", sdantlist="aca.tp.cfg", thermalnoise="tsys-manual"), "interferometric observation"),
     ({"leakage": 0.01}, "leakage=0"),
     (dict(obsmode="", sdantlist="", thermalnoise="tsys-manual", graphics="screen"), "graphics='none'"),
     (dict(obsmode="", sdantlist="", thermalnoise="tsys-atm", graphics="both"), "graphics='none'"),

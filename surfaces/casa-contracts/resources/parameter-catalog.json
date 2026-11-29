@@ -12111,7 +12111,7 @@
       "semantic_role": "output_policy",
       "documentation": {
         "summary": "MeasurementSet format produced by the simulation.",
-        "details": "MSv2 is the default. MSv4 creates zero-leakage interferometric observations with all graphics modes and optional Tsys noise, including the atmospheric default. Single-dish creation supports none and file graphics without noise, or atmospheric Tsys noise with graphics disabled. Existing MSv4 interferometric observations also support Tsys continuation with graphics disabled.",
+        "details": "MSv2 is the default. MSv4 creates zero-leakage interferometric observations with all graphics modes and optional Tsys noise, including the atmospheric default. Single-dish creation supports none and file graphics without noise, or manual and atmospheric Tsys noise with graphics disabled. Existing MSv4 interferometric observations also support Tsys continuation with graphics disabled.",
         "examples": [
           "msv2",
           "msv4"
