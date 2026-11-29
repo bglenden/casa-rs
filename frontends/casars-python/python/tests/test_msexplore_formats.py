@@ -232,7 +232,14 @@ def test_msexplore_uv_mean_uses_all_correlations_for_acquisition_flag(tmp_path):
     _, _, original = uv_coverage(path, output)
     mark = (2824.0620738265297, -1554.406573238133)
     masked_mark = (2824.0220447861784, -1554.6006261713214)
-    assert any(np.allclose(point, mark, rtol=0, atol=1e-8) for point in original)
+
+    def mark_counts(points):
+        return tuple(
+            sum(np.allclose(point, expected, rtol=0, atol=1e-8) for point in points)
+            for expected in (mark, masked_mark)
+        )
+
+    assert mark_counts(original) == (2, 0)
 
     reader = table()
     assert reader.open(str(path), nomodify=False)
@@ -252,8 +259,8 @@ def test_msexplore_uv_mean_uses_all_correlations_for_acquisition_flag(tmp_path):
     result, _, masked = uv_coverage(path, output, overwrite=True)
     assert result["measurement_set"]["row_count"] == 1058
     assert len(masked) == len(original)
-    assert any(np.allclose(point, masked_mark, rtol=0, atol=1e-8) for point in masked)
-    assert not any(np.allclose(point, mark, rtol=0, atol=1e-8) for point in masked)
+    # Row 345 belongs to FULL_RES. CH_AVG retains the original point.
+    assert mark_counts(masked) == (1, 1)
 
 
 def test_msexplore_time_comparison_skips_the_exact_boundary_chunk(tmp_path):
