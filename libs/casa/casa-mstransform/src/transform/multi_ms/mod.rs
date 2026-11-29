@@ -9,9 +9,10 @@ use casa_core::{RecordValue, Value};
 use casa_tables::{Table, TableError, TableInfo, TableOptions};
 
 use super::subtable_copy::{attached_subtable_name, copy_dir_recursive};
+use super::time_work::METADATA_ROWS;
 use super::{
     MsTransformError, MsTransformReport, MsTransformRequest, MsTransformTaskOptions, RowGrammar,
-    scalar_f64, scalar_i32, transform_product,
+    TimeWork, scalar_f64, scalar_i32, transform_product,
 };
 use casa_ms::SubtableId;
 use casa_ms::selection::syntax::parse_numeric_row_id_ranges;
@@ -42,7 +43,12 @@ pub(super) fn retain(
     if let Some(span) = options.retained_scan_span
         && partition_axis(&request.input_ms).as_deref() != Some("spw")
     {
-        check_scan_span(members, request.selection.scan.as_deref(), span)?;
+        check_scan_span(
+            members,
+            request.selection.scan.as_deref(),
+            span,
+            TimeWork(options.cancel.as_ref()),
+        )?;
     }
     let started = std::time::Instant::now();
     let destination = &request.output_ms;
@@ -120,12 +126,18 @@ fn check_scan_span(
     members: &[PathBuf],
     selector: Option<&str>,
     span: f64,
+    work: TimeWork<'_>,
 ) -> Result<(), MsTransformError> {
     let mut scans_by_member = Vec::with_capacity(members.len());
     for member in members {
+        work.check()?;
         let table =
             Table::open(TableOptions::new(member)).map_err(|source| table_error(member, source))?;
-        let read = |column| {
+        // Preserve each bulk column read. Check again during its CPU projection.
+        let read = |column: &'static str| {
+            work.check()?;
+            #[cfg(feature = "transform-test-hooks")]
+            super::test_hooks::notify(super::test_hooks::Checkpoint::MultiMsSpanStarted(column));
             table
                 .column_accessor(column)
                 .and_then(|cells| cells.scalar_cells_owned())
@@ -134,16 +146,27 @@ fn check_scan_span(
         let scans = read("SCAN_NUMBER")?
             .into_iter()
             .enumerate()
-            .map(|(row, value)| scalar_i32(value.as_ref(), "SCAN_NUMBER", row))
+            .map(|(row, value)| {
+                if row.is_multiple_of(METADATA_ROWS) {
+                    work.check()?;
+                }
+                scalar_i32(value.as_ref(), "SCAN_NUMBER", row)
+            })
             .collect::<Result<BTreeSet<_>, _>>()?;
+        #[cfg(feature = "transform-test-hooks")]
+        super::test_hooks::notify(super::test_hooks::Checkpoint::MultiMsSpanScansRead);
         let times = read("TIME")?;
         let (min, max) = times.into_iter().enumerate().try_fold(
             (f64::INFINITY, f64::NEG_INFINITY),
             |(min, max), (row, value)| {
+                if row.is_multiple_of(METADATA_ROWS) {
+                    work.check()?;
+                }
                 let time = scalar_f64(value.as_ref(), "TIME", row)?;
                 Ok::<_, MsTransformError>((min.min(time), max.max(time)))
             },
         )?;
+        work.check()?;
         if max - min < span {
             return Err(MsTransformError::MultiMsScanSpan);
         }

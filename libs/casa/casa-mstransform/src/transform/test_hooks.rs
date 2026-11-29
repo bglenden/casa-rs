@@ -46,6 +46,14 @@ pub enum Checkpoint {
     TimeInputAccumulated(usize),
     /// All writes to private staging finished, before the final rename.
     BeforePublication,
+    /// Read a block of scan keys when planning new Multi-MS partitions.
+    MultiMsPartitionScanRead(usize),
+    /// Finished a block in the first member's spectral-window inventory.
+    MultiMsInventoryRead,
+    /// Starting a bulk column read for a retained Multi-MS scan-span check.
+    MultiMsSpanStarted(&'static str),
+    /// Read and projected one member's scan-number column.
+    MultiMsSpanScansRead,
     /// Tool staging and private HISTORY are complete, before replacing its destination.
     BeforeToolPublication,
 }
