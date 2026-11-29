@@ -132,7 +132,7 @@ impl Msv2Observation {
                     reason: format!("POINTING: {error}"),
                 },
             })?
-            .series(aw_coverage)
+            .series(aw_coverage, [1.0; 2])
             .map(|series| PointingSeries {
                 store_has_pointing,
                 ..series

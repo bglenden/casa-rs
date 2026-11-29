@@ -24,6 +24,7 @@ in `.ps.zarr`.
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
 | `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Summary with optional field, scan, time and spectral-window filters](#summarize-an-observation), `preset="none"` and optional JSON or text file | [Verify selection, file output and scan metadata][msexplore-tests] |
 | `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
+| `tasks.plotms(vis=…)` | Export time versus antenna declination | Yes | [Nearest J2000 pointing for one named autocorrelation](#export-antenna-declination), TXT | [Verify pointing, flags and text columns][plotms-format-tests] |
 | `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary | Yes | [Read-only unselected summary](#summarize-an-observation) | [Verify the held summary and reopen][ms-tool-summary-tests] |
 | `tools.msmetadata.open(msfile=…)` | Read the stored antenna, field and observing-session catalogue | Yes | [Basic catalogue queries](#read-the-stored-catalogue) | [Verify names, counts and attachment lifecycle][msmetadata-format-tests] |
 
@@ -45,6 +46,7 @@ in `.ps.zarr`.
 [gencal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_gencal_formats.py
 [listcal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_listcal_formats.py
 [msexplore-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py
+[plotms-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_plotms_formats.py
 [ms-tool-summary-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_ms_msv4_summary.py
 [msmetadata-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_msmetadata_formats.py
 
@@ -120,6 +122,28 @@ occupied row counts and effective integration times. A scan number
 shared by distinct observing sessions is unavailable in the tool's
 scan-number-keyed record. For this attachment, the implemented operations
 are `open`, `summary`, `name`, `iswritable`, `close`, and `done`.
+
+## Export antenna declination
+
+```python
+from casars import tasks
+
+tasks.plotms(
+    vis="pointing.ps.zarr", xaxis="time", yaxis="ant-dec",
+    antenna="A0_P0&&&", yframe=["j2000"], yinterp=["nearest"],
+    showgui=False, plotfile="pointing.txt", expformat="txt",
+)
+```
+
+This MSv4 profile uses one UTC dataset's base group, one autocorrelation,
+decimal scan names and at least four distinct J2000 beam pointing samples
+for the selected antenna. Use the exact stored antenna name. The text
+reports time in MJD seconds and declination in degrees, with the verbose
+identifiers from that store's catalogue. It includes an acquired sample
+when at least one channel/correlation is clear. For native MSv2 this
+geometry plot uses the element flags even if `FLAG_ROW` is set. A conversion
+that folds that row flag into every MSv4 element flag makes the sample
+invisible in the export.
 
 ## Export UV coverage
 
