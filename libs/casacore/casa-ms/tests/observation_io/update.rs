@@ -70,7 +70,7 @@ fn clear_all(batch: &VisibilityBatch<'_>) -> Vec<Owned> {
     }]
 }
 
-fn model(value: Complex32) -> Complex32 {
+pub(super) fn model(value: Complex32) -> Complex32 {
     value * 2.0 + Complex32::new(0.0, 1.0)
 }
 

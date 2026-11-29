@@ -4,6 +4,8 @@
 //! read through both adapters into the same batches.
 
 #[cfg(unix)]
+mod aggregation;
+#[cfg(unix)]
 #[path = "arrays.rs"]
 mod arrays;
 #[cfg(unix)]
