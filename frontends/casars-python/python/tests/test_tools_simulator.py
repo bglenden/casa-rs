@@ -376,7 +376,7 @@ def test_msv4_plain_append_keeps_all_scratch_groups(tmp_path: Path) -> None:
 
 
 @needs_measures
-@pytest.mark.parametrize("incompatible", ["unit", "flags"])
+@pytest.mark.parametrize("incompatible", ["unit", "flags", "field-source"])
 def test_msv4_full_group_append_refuses_incompatible_scratch(tmp_path: Path, incompatible: str) -> None:
     path = _msv4_scratch_append_fixture(tmp_path)
     stored, = (child for child in path.iterdir() if child.is_dir())
@@ -389,11 +389,27 @@ def test_msv4_full_group_append_refuses_incompatible_scratch(tmp_path: Path, inc
         metadata["attributes"]["units"] = "mJy"
         variable.write_text(json.dumps(metadata))
         message = "corrected and model groups must use Jy"
-    else:
+    elif incompatible == "flags":
         shutil.copytree(stored / corrected["flag"], stored / "FLAG_CORRECTED")
         corrected["flag"] = "FLAG_CORRECTED"
         header.write_text(json.dumps(group))
         message = "groups must share base flags"
+    else:
+        base = stored / corrected["field_and_source"]
+        alternate = stored / "field_and_source_corrected_xds"
+        shutil.copytree(base, alternate)
+        for direction, field in ((0.1, base), (0.2, alternate)):
+            phase = field / "FIELD_PHASE_CENTER_DIRECTION" / "zarr.json"
+            metadata = json.loads(phase.read_text())
+            # The phase centres and names are equal. These actual source
+            # directions differ in each subgroup; absent chunks read the fill.
+            metadata["fill_value"] = direction
+            source = field / "SOURCE_DIRECTION"
+            source.mkdir()
+            (source / "zarr.json").write_text(json.dumps(metadata))
+        corrected["field_and_source"] = alternate.name
+        header.write_text(json.dumps(group))
+        message = "groups must share the same field_and_source dataset"
     previous = _stored_msv4_files(path)
     sm = simulator(backend="cpu")
     assert sm.openfromms(str(path))

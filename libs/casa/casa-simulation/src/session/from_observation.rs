@@ -11,7 +11,7 @@ use casa_core::quanta::Unit;
 use casa_imaging_runtime::{Admitted, Demand, Reservation, admit};
 use casa_ms::observation_io::{Msv4Observation, OpenOptions};
 use casa_observation::{
-    AccessRequest, AntennaId, Catalogue, CorrelationRequest, FieldSelection, Grouping,
+    AccessRequest, AntennaId, CorrelationRequest, FieldSelection, Grouping,
     Observation as StoredObservation, ObservationError, PartitionId, Roles, TimeRange,
     TimeSelection, VisibilityUnits, WeightRequest,
 };
@@ -135,7 +135,7 @@ impl Simulator {
                 "one plain scan in the stored observation is supported",
             ));
         }
-        check_append_groups(catalogue)?;
+        check_append_groups(&opened.source)?;
         if self.scans.iter().any(|scan| scan.scan_number == i32::MAX) {
             return Err(append_refusal(
                 "the stored scan numbers leave no next scan number",
@@ -232,7 +232,8 @@ impl Simulator {
     }
 }
 
-fn check_append_groups(catalogue: &Catalogue) -> SimulatorResult<()> {
+fn check_append_groups(opened: &Msv4Observation) -> SimulatorResult<()> {
+    let catalogue = opened.catalogue();
     if catalogue.observations.len() != 1 {
         return Err(append_refusal("the stored observation needs one session"));
     }
@@ -267,6 +268,11 @@ fn check_append_groups(catalogue: &Catalogue) -> SimulatorResult<()> {
                 ));
             }
         }
+    }
+    if !opened.data_groups_share_field_and_source() {
+        return Err(append_refusal(
+            "the stored groups must share the same field_and_source dataset",
+        ));
     }
     Ok(())
 }
