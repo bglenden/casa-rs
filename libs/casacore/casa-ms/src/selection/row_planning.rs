@@ -2,9 +2,18 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(super) fn plan_selected_row_blocks(
     selected_rows: &[usize],
     io: MsSelectionIoBudget,
+) -> Result<Vec<MsSelectionRowBlock>, MsSelectionError> {
+    plan_selected_row_blocks_limited(selected_rows, io, usize::MAX)
+}
+
+pub(super) fn plan_selected_row_blocks_limited(
+    selected_rows: &[usize],
+    io: MsSelectionIoBudget,
+    limit: usize,
 ) -> Result<Vec<MsSelectionRowBlock>, MsSelectionError> {
     validate_io_budget(io)?;
     if selected_rows.is_empty() {
@@ -12,7 +21,7 @@ pub(super) fn plan_selected_row_blocks(
     }
 
     let mut rows_per_block = rows_per_block_for_budget(io)?;
-    rows_per_block = rows_per_block.min(selected_rows.len().max(1));
+    rows_per_block = rows_per_block.min(selected_rows.len().max(1)).min(limit);
 
     selected_rows
         .chunks(rows_per_block)
@@ -40,6 +49,16 @@ pub fn resolve_selected_row_facts(
     selected_row_indices: &[usize],
     row_blocks: &[MsSelectionRowBlock],
 ) -> Result<Vec<ResolvedMsSelectionRow>, MsSelectionError> {
+    resolve_selected_row_facts_checked(ms, selected_row_indices, row_blocks, None, |_| {})
+}
+
+pub(super) fn resolve_selected_row_facts_checked(
+    ms: &MeasurementSet,
+    selected_row_indices: &[usize],
+    row_blocks: &[MsSelectionRowBlock],
+    cancel: Option<&Cancellation>,
+    mut after_facts: impl FnMut(usize),
+) -> Result<Vec<ResolvedMsSelectionRow>, MsSelectionError> {
     let data_description = ms.data_description()?;
     let mut ddid_to_spw_pol = Vec::with_capacity(data_description.row_count());
     for row in 0..data_description.row_count() {
@@ -52,6 +71,7 @@ pub fn resolve_selected_row_facts(
     let table = ms.main_table();
     let mut resolved = Vec::with_capacity(selected_row_indices.len());
     for block in row_blocks {
+        check_selection_cancel(cancel)?;
         let end = block
             .selected_row_start
             .checked_add(block.selected_row_count)
@@ -95,7 +115,9 @@ pub fn resolve_selected_row_facts(
                 time_mjd_seconds: times[slot],
             });
         }
+        after_facts(rows.len());
     }
+    check_selection_cancel(cancel)?;
     Ok(resolved)
 }
 

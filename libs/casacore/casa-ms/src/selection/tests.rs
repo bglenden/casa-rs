@@ -65,7 +65,7 @@ fn first_match_stops_before_loading_later_uv_blocks() {
         ..CompiledMsSelection::default()
     };
     assert_eq!(selection.first_match(&ms, Some(1)).unwrap(), Some(0));
-    assert!(selection.apply_internal(&ms, Some(1), false).is_err());
+    assert!(selection.apply_internal(&ms, Some(1), false, None).is_err());
 }
 
 #[test]

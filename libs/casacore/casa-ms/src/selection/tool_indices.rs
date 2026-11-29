@@ -117,7 +117,7 @@ impl ParsedMsToolSelection {
             });
         }
         self.compiled
-            .apply_internal(ms, Some(self.rows_per_block), false)
+            .apply_internal(ms, Some(self.rows_per_block), false, None)
     }
 }
 

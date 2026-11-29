@@ -18,6 +18,8 @@ pub enum Checkpoint {
     VisibilityBatchStarted(usize),
     /// The visibility batch starting at this output row was staged.
     VisibilityBatchStaged(usize),
+    /// Finished projecting a block of selected MAIN row facts.
+    SelectionFactsFinished(usize),
     /// Starting a FLAG filter read of this many selected input rows.
     FlagReadStarted(usize),
     /// Finished reading and checking this many input rows' flags.

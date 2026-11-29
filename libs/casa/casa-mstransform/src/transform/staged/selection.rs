@@ -95,7 +95,14 @@ pub(super) fn select_input(
     }
     let mut selection = match partition {
         Some(partition) => partition,
-        None => resolve_transform_selection(&input, request, grammar, budget, has_operation)?,
+        None => resolve_transform_selection(
+            &input,
+            request,
+            grammar,
+            budget,
+            has_operation,
+            TimeWork(options.cancel.as_ref()),
+        )?,
     };
     if options.legacy_continuum_output.is_some() {
         selection.correlations = None;
@@ -332,15 +339,15 @@ pub(super) fn filter_selected_rows(
             correlations.as_ref(),
             None,
         )?;
-        let work = TimeWork(
-            options
-                .cancel
-                .as_ref()
-                .filter(|_| options.time_averaging.is_some()),
-        );
-        let flag_rows =
-            flag_filter_read_plan(selected_rows.len(), budget, dimensions.values(), work)
-                .map_err(selection_error)?;
+        let work = TimeWork(options.cancel.as_ref());
+        let flag_rows = flag_filter_read_plan(
+            selected_rows.len(),
+            budget,
+            dimensions.values(),
+            work,
+            options.time_averaging.is_some(),
+        )
+        .map_err(selection_error)?;
         (selected_rows, selected_ddids) = keep_unflagged_rows(
             input,
             &selected_rows,

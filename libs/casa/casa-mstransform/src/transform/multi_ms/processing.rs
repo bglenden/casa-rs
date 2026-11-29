@@ -13,9 +13,9 @@ use super::{
 };
 use crate::transform::{
     MsPartitionAxis, MsTransformError, MsTransformMultiMsOptions, MsTransformReport,
-    MsTransformRequest, MsTransformTaskOptions, TransformSelection, data_description_spw_map,
-    empty_transform_report, resolve_transform_selection, scalar_i32, transform_product,
-    transform_selected_product,
+    MsTransformRequest, MsTransformTaskOptions, TimeWork, TransformSelection,
+    data_description_spw_map, empty_transform_report, resolve_transform_selection, scalar_i32,
+    transform_product, transform_selected_product,
 };
 use casa_ms::MeasurementSet;
 use casa_ms::selection::{MsSelectionIoBudget, ResolvedMsSelectionRow, RowGrammar};
@@ -88,8 +88,14 @@ pub(in crate::transform) fn transform(
                 None,
             )
             .map_err(|error| MsTransformError::Spectrum(error.to_string()))?;
-            let mut selection =
-                resolve_transform_selection(&input, request, grammar, budget, false)?;
+            let mut selection = resolve_transform_selection(
+                &input,
+                request,
+                grammar,
+                budget,
+                false,
+                TimeWork(options.cancel.as_ref()),
+            )?;
             let rows = std::mem::take(&mut selection.rows);
             if rows.is_empty() {
                 return Err(MsTransformError::MultiMsParameter {

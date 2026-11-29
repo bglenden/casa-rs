@@ -24,6 +24,10 @@ thread_local! {
 pub(crate) fn _arm_transform_test(mode: &str) -> PyResult<()> {
     let control = match mode {
         "observe" => Control::Observe,
+        "selection-facts" => Control::Interrupt(Checkpoint::SelectionFactsFinished(2)),
+        "ordinary-order" => {
+            Control::Interrupt(Checkpoint::OutputMetadataFinished("OBSERVATION_ID", 2))
+        }
         "scalar" => Control::Interrupt(Checkpoint::ScalarChunkStaged),
         "visibility" => Control::Interrupt(Checkpoint::VisibilityBatchStaged(0)),
         "time-flags" => Control::Interrupt(Checkpoint::FlagReadFinished(2)),

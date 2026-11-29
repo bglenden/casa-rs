@@ -743,13 +743,19 @@ fn resolve_transform_selection(
     grammar: RowGrammar,
     budget: MsSelectionIoBudget,
     auto_correlations: bool,
+    work: TimeWork<'_>,
 ) -> Result<TransformSelection, MsTransformError> {
-    let error = |reason: MsSelectionError| MsTransformError::SelectRows {
-        path: request.input_ms.display().to_string(),
-        source: match reason {
-            MsSelectionError::Domain(source) => source,
-            other => MsError::InvalidInput(other.to_string()),
-        },
+    let error = |reason: MsSelectionError| {
+        if matches!(reason, MsSelectionError::Domain(MsError::Interrupted)) {
+            return MsTransformError::Interrupted;
+        }
+        MsTransformError::SelectRows {
+            path: request.input_ms.display().to_string(),
+            source: match reason {
+                MsSelectionError::Domain(source) => source,
+                other => MsError::InvalidInput(other.to_string()),
+            },
+        }
     };
     let mut selection = request.selection.clone();
     if auto_correlations {
@@ -782,9 +788,26 @@ fn resolve_transform_selection(
             path: request.input_ms.display().to_string(),
         });
     }
-    let (resolved, time) = input
-        .resolve_selection_with_time(&selection, budget, grammar)
-        .map_err(error)?;
+    let (resolved, time) = if let Some(cancel) = work.0 {
+        let block = std::num::NonZeroUsize::new(
+            work.read_rows(time_work::METADATA_ROWS, budget.requested_bytes_per_row),
+        )
+        .expect("positive row block");
+        input.resolve_selection_with_time_checked(
+            &selection,
+            budget,
+            grammar,
+            cancel,
+            block,
+            |_rows| {
+                #[cfg(feature = "transform-test-hooks")]
+                test_hooks::notify(test_hooks::Checkpoint::SelectionFactsFinished(_rows));
+            },
+        )
+    } else {
+        input.resolve_selection_with_time(&selection, budget, grammar)
+    }
+    .map_err(error)?;
     let rows = resolved.selected_rows;
     let antenna_ids =
         selection_metadata::selected_antenna_ids(input, selection.antenna.as_deref(), &rows)?;
@@ -919,8 +942,8 @@ mod array_budget_tests {
             requested_bytes_per_row: 1,
             storage_alignment_rows: None,
         };
-        let rows =
-            flag_filter_read_plan(100_000, budget, dimensions.iter(), TimeWork(None)).unwrap();
+        let rows = flag_filter_read_plan(100_000, budget, dimensions.iter(), TimeWork(None), false)
+            .unwrap();
         assert_eq!(rows, 3);
     }
 
@@ -949,5 +972,32 @@ mod array_budget_tests {
         )
         .expect("a full input row fits in the read budget");
         assert_eq!(rows, 1);
+    }
+
+    #[test]
+    fn transform_batch_budget_caps_cancellable_narrow_rows() {
+        let dimensions = [TransformArrayDimensions {
+            input_correlations: 2,
+            input_channels: 4,
+            output_correlations: 2,
+            output_channels: 4,
+            output_parts: vec![4],
+        }];
+        let resources = MeasurementSetWriteResources {
+            available_bytes: 256 * 1024 * 1024,
+            maximum_live_batches: 2,
+            tiled_column_buffer_bytes: 0,
+        };
+        let rows = 80_000;
+        let cancellation = casa_core::cancellation::Cancellation::default();
+        let batch = |work| {
+            transform_input_batch_rows(rows, resources, dimensions.iter(), 0, 8, 0, work)
+                .expect("the ordinary visibility batch fits")
+        };
+        assert_eq!(batch(TimeWork(None)), rows);
+        assert_eq!(
+            batch(TimeWork(Some(&cancellation))),
+            time_work::METADATA_ROWS
+        );
     }
 }

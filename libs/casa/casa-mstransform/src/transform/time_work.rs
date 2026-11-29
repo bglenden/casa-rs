@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Cooperative boundaries for reading and computing a time-averaged transform.
+//! Cooperative boundaries for reading and computing a transform.
 
 use casa_core::cancellation::Cancellation;
 use casa_ms::TARGET_BATCH_BYTES;
@@ -22,17 +22,28 @@ impl TimeWork<'_> {
     }
 
     pub(super) fn read_rows(self, planned: usize, bytes_per_row: usize) -> usize {
+        let rows = self.read_rows_without_test_limit(planned, bytes_per_row);
+        #[cfg(feature = "transform-test-hooks")]
+        let rows = if self.0.is_some() {
+            super::test_hooks::limit_time_rows(rows)
+        } else {
+            rows
+        };
+        rows
+    }
+
+    pub(super) fn read_rows_without_test_limit(
+        self,
+        planned: usize,
+        bytes_per_row: usize,
+    ) -> usize {
         if self.0.is_none() {
             return planned.max(1);
         }
-        // Keep the existing resource limit and admit one wide row when it
-        // exceeds the target. The target bounds reads of whole selected cells.
-        let rows = (TARGET_BATCH_BYTES / bytes_per_row.max(1))
+        // Admit one wide row when it exceeds the whole-cell read target.
+        (TARGET_BATCH_BYTES / bytes_per_row.max(1))
             .clamp(1, METADATA_ROWS)
-            .min(planned.max(1));
-        #[cfg(feature = "transform-test-hooks")]
-        let rows = super::test_hooks::limit_time_rows(rows);
-        rows
+            .min(planned.max(1))
     }
 
     pub(super) fn visit_output_keys(

@@ -165,6 +165,7 @@ pub(super) fn mstransform_staged(
         )
     })
     .transpose()?;
+    let metadata_work = TimeWork(options.cancel.as_ref());
     let averaging_time = time_groups.is_some();
     let time_work = TimeWork(options.cancel.as_ref().filter(|_| averaging_time));
     let legacy_channel_averaging = splitting
@@ -196,7 +197,7 @@ pub(super) fn mstransform_staged(
                 &ddid_to_spw,
                 &grid.windows,
                 times.as_deref().zip(time_groups.as_deref()),
-                time_work,
+                metadata_work,
             )
         })
         .transpose()?;
@@ -228,7 +229,7 @@ pub(super) fn mstransform_staged(
         input.main_table(),
         output_input_rows,
         &request.output_ms,
-        time_work,
+        metadata_work,
     )?;
     maybe_log_transform_progress(
         "sort_selected_rows",
@@ -498,7 +499,7 @@ pub(super) fn mstransform_staged(
             output_schema: &output_main,
             regrid: regrid.as_ref(),
             tile,
-            time_work,
+            metadata_work,
             combined: combined_grid
                 .as_ref()
                 .zip(combination.as_deref())
