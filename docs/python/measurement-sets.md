@@ -11,7 +11,7 @@ in `.ps.zarr`.
 | `tools.simulator.open(ms=…, outformat=…)` | Create a simulated observation at `close()` | Default or `outformat="msv2"` | `outformat="msv4"` with [simulation limits](#simulate-an-observation), including single-antenna SDGrid | [CASA and XRADIO simulation checks][simulator-tests] and [SDGrid creation][simulator-tp-tests] |
 | `tools.simulator.openfromms(ms=…)` | Append scans, predict or add thermal noise to an existing observation at `close()` | Yes | [Append](#append-to-an-existing-observation), [component prediction](#predict-into-an-existing-observation) and [thermal noise](#add-thermal-noise-to-an-existing-observation) | [Append][simulator-append-tests], [prediction][simulator-reopen-tests] and [thermal noise][simulator-thermal-tests] |
 | `tasks.simobserve(project=…, outformat=…)` | Create or continue a simulated observation in the project | Default or `outformat="msv2"` | `outformat="msv4"` for [interferometric and single-dish projects](#simulate-a-project), including interferometric Tsys noise and graphics | [Creation][simobserve-tests], [noise, graphics and total power][simobserve-graphics-tests], and [continuation][simobserve-thermal-tests] |
-| `tasks.simalma(project=…, outformat=…)` | Create simulated ALMA observations | Default or `outformat="msv2"` | [Interferometric arrays](#simulate-and-image-one-alma-array) with `image=False`, with one optional noiseless total-power dish. Multiple outputs require `graphics="none"` | [Single- and multiple-array simulation][simalma-format-tests] |
+| `tasks.simalma(project=…, outformat=…)` | Create simulated ALMA observations | Default or `outformat="msv2"` | [Interferometric arrays](#simulate-and-image-one-alma-array) with `image=False`, with optional noiseless total-power dishes. Multiple outputs require `graphics="none"` | [Single- and multiple-array simulation][simalma-format-tests] |
 | `tasks.simanalyze(vis=…)` | Read stored observations for imaging | Yes | [One interferometric input](#simulate-and-image-one-alma-array), named or discovered, with one fixed field and window, `image=True`, `analyze=False` and `graphics="none"` | [Single-array simulation and imaging][simalma-format-tests] |
 | `tasks.importvla(vis=…, outformat=…)` | Create a MeasurementSet from a VLA archive | Default or `outformat="msv2"` | `outformat="msv4"` with [archive limits](#import-vla-archives) | [CASA and XRADIO archive checks][importvla-tests] |
 | `tasks.msconvert(vis=…)` | Read an existing MeasurementSet | Yes | Yes | [All four input/output pairings][format-tests] |
@@ -219,8 +219,11 @@ With `image=False` and `graphics="none"`, MSv4 `simalma` writes one
 their `.noisy.ps.zarr` siblings when `pwv` is positive. A `totaltime` list
 sets one duration per configuration.
 
-With `tpnant=1`, `tptime="60s"` and `pwv=0`, the task also writes a separate
-`.sd.ps.zarr` for the total-power dish.
+With `tptime="60s"`, `pwv=0` and `tpnant=1`, the task also writes a separate
+`.sd.ps.zarr` for the total-power dish. For multiple dishes it writes one
+`.AntN.sd.ps.zarr` per dish, where `N` starts at zero. Each dish has its own
+pointing file, sky model and visibilities. Their stored project and field
+names stay shared across the dishes.
 
 The imaging input needs one fixed field and one spectral window. In an MSv4
 project, omit `vis` to discover a single `.ps.zarr` observation. If the clean

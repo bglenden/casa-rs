@@ -235,6 +235,16 @@ pub fn simobserve_with_controls<'a, 'b>(
     plot_sink: Option<&'a mut (dyn SimulationPlotSink + 'b)>,
     cancel: &Cancel,
 ) -> Result<SimobserveOutcome, SimobserveError> {
+    simobserve_with_stem(request, plot_sink, cancel, None)
+}
+
+/// Run a child observation using the file stem selected by its parent plan.
+pub(crate) fn simobserve_with_stem<'a, 'b>(
+    request: &SimobserveRequest,
+    plot_sink: Option<&'a mut (dyn SimulationPlotSink + 'b)>,
+    cancel: &Cancel,
+    output_stem: Option<&str>,
+) -> Result<SimobserveOutcome, SimobserveError> {
     check_cancel(cancel)?;
     if let Some(reason) = request.parameters.output_format_refusal() {
         return Err(SimobserveError::raised(reason));
@@ -244,7 +254,7 @@ pub fn simobserve_with_controls<'a, 'b>(
         "file" | "screen" | "both"
     );
     let render_plots = graphics_requested && plot_sink.is_some();
-    let mut run = Run::start(request, render_plots)?;
+    let mut run = Run::start(request, render_plots, output_stem)?;
     let input = sky::prepare(&mut run)?;
     let array = antennas::resolve(&mut run, &input)?;
     let sky = sky::complete(&mut run, input, &array)?;
@@ -294,7 +304,7 @@ pub fn simobserve_with_controls<'a, 'b>(
         sink.record_simobserve(SimobservePlotInput {
             graphics_mode: run.parameters.graphics.as_str(),
             directory: &run.directory,
-            stem: &run.stem,
+            stem: run.output_stem(),
             predict: run.predict,
             uvmode: run.uvmode,
             components_only: sky.components_only,
@@ -322,7 +332,7 @@ pub fn simobserve_with_controls<'a, 'b>(
     run.clean_up(&sky)?;
     Ok(SimobserveOutcome {
         directory: run.directory,
-        stem: run.stem,
+        stem: run.output_stem.unwrap_or(run.stem),
         products: run.products,
         warnings: run.warnings,
     })
@@ -341,8 +351,10 @@ struct Run<'a> {
     parameters: &'a SimobserveParameters,
     /// `fileroot`: the project directory.
     directory: PathBuf,
-    /// `project` once the configuration is added: `<project>.<cfg>`.
+    /// Logical `<project>.<cfg>` for observation identity and input lookup.
     stem: String,
+    /// A parent task's distinct output names, when needed.
+    output_stem: Option<String>,
     /// `predict`: `obsmode` observes (`int` or `sd`).
     predict: bool,
     /// `uvmode`: an interferometer.
@@ -360,7 +372,11 @@ struct Run<'a> {
 impl<'a> Run<'a> {
     /// The mode, the project directory and the stem, and the checks CASA
     /// makes before reading the sky model.
-    fn start(request: &'a SimobserveRequest, render_plots: bool) -> Result<Self, SimobserveError> {
+    fn start(
+        request: &'a SimobserveRequest,
+        render_plots: bool,
+        output_stem: Option<&str>,
+    ) -> Result<Self, SimobserveError> {
         let parameters = &request.parameters;
         let obsmode = parameters.obsmode.as_str();
         tracing::info!("Requested obsmode is \"{obsmode}\"");
@@ -405,6 +421,7 @@ impl<'a> Run<'a> {
             parameters,
             directory,
             stem,
+            output_stem: output_stem.map(str::to_owned),
             predict,
             uvmode,
             antennalist,
@@ -476,9 +493,14 @@ impl<'a> Run<'a> {
         self.parameters.skymodel.replace("$project", &self.stem)
     }
 
-    /// `fileroot + "/" + project + suffix`.
+    fn output_stem(&self) -> &str {
+        self.output_stem.as_deref().unwrap_or(&self.stem)
+    }
+
+    /// `fileroot + "/" + output_stem + suffix`.
     fn file(&self, suffix: &str) -> PathBuf {
-        self.directory.join(format!("{}{suffix}", self.stem))
+        let stem = self.output_stem();
+        self.directory.join(format!("{stem}{suffix}"))
     }
 
     /// The observation store, with an `.sd` marker for a single dish.

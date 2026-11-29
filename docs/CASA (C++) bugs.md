@@ -1072,6 +1072,15 @@ minute becomes zero and cannot observe its planned pointings. Native simalma
 refuses that request before replacing a project. Whole-minute truncation for
 valid TP exposures is preserved.
 
+With `tpnant=2`, `pwv=0`, `image=False` and `graphics="none"`, a fresh
+CASA 6.7.6.14 project run with `overwrite=False` fails on its second dish
+because both child simulations write the same sky-model path. In the
+same repro, `overwrite=True` succeeds and writes two `.sd.ms.AntN` tables
+with 26 autocorrelations and 26 pointings per dish. Native MSv2 keeps
+these table names. MSv4 uses a distinct child stem per dish, including
+its sky-model and pointing paths, with the recognized `.ps.zarr` suffix
+and no-overwrite store publication.
+
 ## CASA omits the final row and column of its cube density grid
 
 `BriggsCubeWeightor::fillImgWeightCol` builds its density with `GridFT`.
