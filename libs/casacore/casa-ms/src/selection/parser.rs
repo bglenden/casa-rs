@@ -678,14 +678,27 @@ pub(crate) fn resolve_absolute_time_comparison(text: &str) -> MsResult<AbsoluteT
         _ => return Err(unsupported()),
     };
     let timestamp = text[1..].trim();
-    if timestamp
-        .split_once('/')
-        .is_none_or(|(year, _)| year.len() != 4)
-        || timestamp.bytes().filter(|&byte| byte == b'/').count() != 3
-        || !timestamp
+    const WHOLE_TIMESTAMP: &str = "0000/00/00/00:00:00";
+    let (whole, fraction) = timestamp
+        .split_once('.')
+        .map_or((timestamp, None), |(whole, fraction)| {
+            (whole, Some(fraction))
+        });
+    let whole_matches = whole.len() == WHOLE_TIMESTAMP.len()
+        && whole
             .bytes()
-            .all(|byte| byte.is_ascii_digit() || b"/:.".contains(&byte))
-    {
+            .zip(WHOLE_TIMESTAMP.bytes())
+            .all(|(actual, expected)| {
+                if expected == b'0' {
+                    actual.is_ascii_digit()
+                } else {
+                    actual == expected
+                }
+            });
+    let fraction_matches = fraction.is_none_or(|digits| {
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    if !whole_matches || !fraction_matches {
         return Err(unsupported());
     }
     let PartialTimeSpec {

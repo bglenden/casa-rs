@@ -188,8 +188,13 @@ def test_msexplore_time_comparison_skips_the_exact_boundary_chunk(tmp_path):
     assert zarr_metadata(weights)["chunk_grid"]["configuration"]["chunk_shape"] == [1, 10, 8, 4]
     (weights / "c/1/0/0/0").write_bytes(b"bad")
     boundary_mjd_s = 40_587 * 86_400
-    for operator, rows, first in [("<", 10, -1), (">", 100, 1)]:
-        report = plain_summary(path, selectdata=True, timerange=f"{operator}1970/01/01/00:00:00")
+    for timerange, rows, first in [
+        ("<1970/01/01/00:00:00", 10, -1),
+        (">1970/01/01/00:00:00", 100, 1),
+        # Legacy TaQL formats its bound to six fractional digits in MJD seconds.
+        ("<1970/01/01/00:00:00.00000049", 10, -1),
+    ]:
+        report = plain_summary(path, selectdata=True, timerange=timerange)
         summary = report["measurement_set"]
         assert summary["row_count"] == rows
         assert summary["start_mjd_seconds"] == pytest.approx(
@@ -207,8 +212,15 @@ def test_msexplore_refuses_other_msv4_time_selector_forms(tmp_path):
         ">=2014/09/20/10:37:40",
         "<2014/09/20/10:37:40,>2014/09/21/10:37:40",
         ">2147483647/01/01/00:00:00",
+        "<2014/09/20/10:37:.5",
+        "<2014/09/20/10:37:40.",
+        "<2014/9/20/10:37:40",
+        "<2014/09/20/10:37:4",
     ):
-        with pytest.raises(tasks.TaskParameterError, match="parameter 'timerange'.*one strict"):
+        with pytest.raises(
+            tasks.TaskParameterError,
+            match=r"parameter 'timerange'.*one strict.*fully qualified UTC YYYY/MM/DD/hh:mm:ss",
+        ):
             plain_summary(path, selectdata=True, timerange=timerange)
 
 
