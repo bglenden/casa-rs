@@ -40,8 +40,7 @@ pub(super) fn open_for_plot(
                 && options.color_by == MsColorAxis::None
                 && options.iteraxis.is_none()
                 && raw_symbol_visibility(task).unflagged
-                && !task.flag("showgui")?
-                && !task.flag("averagedata")?;
+                && !task.flag("showgui")?;
             if let Some((output, name)) = input.filter(|_| supported) {
                 let write = |plot: &pointing_plot::PointingPlot| {
                     super::super::plotms_text::write_pointing(task, output, plot)?;

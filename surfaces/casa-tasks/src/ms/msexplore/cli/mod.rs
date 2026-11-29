@@ -389,6 +389,11 @@ fn run_visibility_plot(
     }
     let pointing =
         super::plotms_pointing::parse_pointing_axes(task, [options.x_axis, options.y_axis])?;
+    // Pointing preparation clears widths for the legacy metadata iterator.
+    let ordinary_text = is_text
+        && static_grid.is_none()
+        && phasecenter.is_none()
+        && !options.plotms_averaging_active();
     if let Some(axes) = &pointing {
         options.prepare_pointing_axes(task, axes, calibration.is_some() || atmosphere.is_some())?;
     }
@@ -398,12 +403,8 @@ fn run_visibility_plot(
         "set overwrite=True to replace it",
     )
     .map_err(TaskFailure::validation)?;
-    let ms = match plotms_options::open_for_plot(
-        task,
-        &options,
-        pointing.as_ref(),
-        is_text && static_grid.is_none() && phasecenter.is_none(),
-    )? {
+    let ms = match plotms_options::open_for_plot(task, &options, pointing.as_ref(), ordinary_text)?
+    {
         std::ops::ControlFlow::Continue(ms) => ms,
         std::ops::ControlFlow::Break(success) => return Ok(success),
     };

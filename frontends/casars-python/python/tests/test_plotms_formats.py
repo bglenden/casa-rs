@@ -88,6 +88,11 @@ def test_plotms_nearest_declination_txt_in_both_formats(tmp_path):
         assert all(point[5:9] == ["0", "0", label, label] for point in points)
         assert all(point[11:] == ["0", "XX", "0"] for point in points)
         if source == msv4:
-            with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'"):
-                tasks.plotms(**(args | {"yinterp": ["spline"]}))
-            assert output.read_text() == written
+            for controls in (
+                {"yinterp": ["spline"]},
+                {"averagedata": True, "avgchannel": "2"},
+                {"averagedata": True, "avgtime": "10"},
+            ):
+                with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'"):
+                    tasks.plotms(**(args | controls))
+                assert output.read_text() == written

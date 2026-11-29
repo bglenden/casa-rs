@@ -9,7 +9,7 @@ use casa_tables::{
 
 use super::{Acquisition, PointingPlot, grant, single_track};
 use crate::observation_io::{ObservationError, update::storage};
-use crate::selection::{MsSelection, resolve_row_indices_with_system_budget};
+use crate::selection::{MsSelection, resolve_casa_row_indices};
 use crate::{
     MeasurementSet, PointingDirectionColumn, PointingReadPlan, SelectedPointingQueryDomain,
 };
@@ -24,7 +24,7 @@ pub(super) fn read(
     if dd.row_count() != 1 {
         return Ok(None);
     }
-    let rows = resolve_row_indices_with_system_budget(ms, selection).map_err(storage)?;
+    let rows = resolve_casa_row_indices(ms, selection).map_err(storage)?;
     if rows.is_empty() {
         return Ok(None);
     }
