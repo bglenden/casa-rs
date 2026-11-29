@@ -13,7 +13,7 @@ use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 
 use casa_ms::observation_io::{PlainSummaryError, is_msv4_store, summarize_plain};
-use casa_ms::{MeasurementSet, MeasurementSetSummary};
+use casa_ms::{ListObsOptions, MeasurementSet, MeasurementSetSummary, MsSelection};
 use casa_plot_data::msexplore::{
     MsExploreSpec, MsExportFormat, MsFlagEditPreview, MsFlagEditSpec, build_msexplore_payload,
     export_msexplore_plot, preview_msexplore_flag_edit_for_request,
@@ -104,7 +104,7 @@ impl MsExploreRunTaskRequest {
             self.spec.validate()?;
         }
         let options = self.spec.selection.to_summary_options();
-        if !self.spec.selection.has_text_selection()
+        if shared_summary_selection(&self.spec.selection, &options)
             && self.spec.plots.is_empty()
             && self.summary_output_path.is_none()
             && self.flag_edit.is_none()
@@ -118,7 +118,7 @@ impl MsExploreRunTaskRequest {
             return Ok(MsExploreRunTaskResult::plain(summary));
         }
         if is_msv4_store(&self.spec.ms_path) {
-            return Err("msexplore supports MSv4 only for an unselected summary with no plots or output files".into());
+            return Err("msexplore supports MSv4 summaries with only field and scan selectors and no plots, edits or output files".into());
         }
         let mut ms = MeasurementSet::open(&self.spec.ms_path)
             .map_err(|error| open_error_message(&self.spec.ms_path, error))?;
@@ -181,6 +181,15 @@ impl MsExploreRunTaskRequest {
             plot_export,
         })
     }
+}
+
+/// Selectors the shared summary can interpret without a native plot, flag
+/// edit or arbitrary row-selection route. The summary options do not carry
+/// DATA_DESC_ID or STATE_ID even when the request sets them.
+pub(super) fn shared_summary_selection(selection: &MsSelection, options: &ListObsOptions) -> bool {
+    selection.data_description.is_none()
+        && selection.state.is_none()
+        && options.has_only_field_scan_selection()
 }
 
 /// Metadata for one plot artifact written by `msexplore`.

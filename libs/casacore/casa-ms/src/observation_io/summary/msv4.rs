@@ -3,14 +3,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
+use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use casa_core::measures::MjdHighPrec;
 use casa_core::memory::btree_node_bytes;
 use casa_observation::{
-    AccessRequest, BatchBuffers, Catalogue, CorrelationRequest, FieldSelection, Grouping,
-    PartitionId, ReadEvent, Roles, TimeSelection, VisibilityBatch, WeightRequest,
+    AccessRequest, BatchBuffers, Catalogue, CorrelationRequest, FieldId, FieldSelection, Grouping,
+    PartitionId, ReadEvent, Roles, TimeRuns, TimeSelection, VisibilityBatch, WeightRequest,
 };
 use ndarray::Axis;
 
@@ -20,8 +21,10 @@ use super::{
 use crate::TARGET_BATCH_BYTES;
 use crate::listobs::{MainUsage, ScanSummary};
 use crate::observation_io::creation::{catalogue_subtables, default_memory_bytes, subtables_bytes};
+use crate::observation_io::field_namespace::xradio_field_base;
 use crate::observation_io::update::storage;
 use crate::observation_io::{Msv4Observation, has_finite_weight};
+use crate::selection::syntax::parse_numeric_id_ranges;
 use crate::subtables::MetadataDirection;
 
 const UNAVAILABLE_ARRAY: i32 = -1;
@@ -115,9 +118,40 @@ impl Msv4SummarySource {
         } else {
             0
         });
+        let selection_bytes = if options.has_selection() {
+            let scan = options.scan.as_deref().unwrap_or("");
+            // The compact scan ranges, and the worst alternating time mask.
+            // The latter is held by the traversal and its estimates and may
+            // coexist with the temporary list of blocks computed at bind.
+            let terms = scan.bytes().filter(|&byte| byte == b',').count() + 1;
+            terms
+                .saturating_mul(4 * size_of::<(i32, i32)>())
+                .saturating_add(scan.len().saturating_mul(2))
+                .saturating_add(
+                    options
+                        .field
+                        .as_ref()
+                        .map_or(0, String::len)
+                        .saturating_mul(2),
+                )
+                .saturating_add(integrations.saturating_mul(6 * size_of::<Range<usize>>()))
+        } else {
+            0
+        };
+        let fixed = fixed.saturating_add(selection_bytes);
         grant(fixed, self.budget)?;
+        let selection = options
+            .has_selection()
+            .then(|| SummarySelection::resolve(catalogue, options))
+            .transpose()?;
         let (metadata, indices) = catalogue_subtables(&observation)?;
-        let (usage, rows) = self.acquire_partitions(&observation, indices, integrations, fixed)?;
+        let (usage, rows) = self.acquire_partitions(
+            &observation,
+            indices,
+            integrations,
+            fixed,
+            selection.as_ref(),
+        )?;
         validate_source_directions(catalogue, &usage)?;
         let (summary, directions) = ListObsSummary::from_msv4_facts(
             &self.path,
@@ -152,6 +186,7 @@ impl Msv4SummarySource {
         indices: Vec<(i32, i32)>,
         integrations: usize,
         fixed: usize,
+        selection: Option<&SummarySelection<'_>>,
     ) -> Result<(MainUsage, ScanRows), ObservationError> {
         let mut usage = MainUsage {
             // Empty MSv4 occupancy contributes no fields, antennas or windows.
@@ -161,8 +196,12 @@ impl Msv4SummarySource {
         let mut rows = ScanRows::with_capacity(integrations);
         for (partition, (_, description)) in indices.into_iter().enumerate() {
             let id = PartitionId(partition as u32);
+            let selected_times = selection.map(|selection| selection.times(observation, id));
+            if selected_times.as_ref().is_some_and(TimeRuns::is_empty) {
+                continue;
+            }
             let request = request(observation, id, fixed, self.budget)?;
-            let mut source = observation.bind_held_summary(&request)?;
+            let mut source = observation.bind_held_summary(&request, selected_times)?;
             let mut buffers = BatchBuffers::with_envelope(source.estimate.peak_buffer_bytes());
             while let Some(event) = source.next(&mut buffers)? {
                 if let ReadEvent::Batch(batch) = event {
@@ -181,6 +220,115 @@ impl Msv4SummarySource {
             });
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Field<'a> {
+    All,
+    Id(FieldId),
+    Name(&'a str),
+}
+
+struct SummarySelection<'a> {
+    field: Field<'a>,
+    scans: Vec<(i32, i32)>,
+}
+
+impl<'a> SummarySelection<'a> {
+    fn resolve(
+        catalogue: &Catalogue,
+        options: &'a ListObsOptions,
+    ) -> Result<Self, PlainSummaryError> {
+        let error = |parameter, reason| PlainSummaryError::Selector { parameter, reason };
+        if !options.selectdata {
+            return Err(error(
+                "selectdata",
+                "selectdata=false cannot be combined with selection options".into(),
+            ));
+        }
+        let text = options.field.as_deref().unwrap_or("").trim();
+        let field = if text.is_empty() {
+            Field::All
+        } else if text.bytes().all(|byte| byte.is_ascii_digit()) {
+            let id = text
+                .parse::<u32>()
+                .ok()
+                .filter(|&id| (id as usize) < catalogue.fields.len())
+                .ok_or_else(|| {
+                    error(
+                        "field",
+                        format!("MSv4 summary catalogue has no field ID {text}"),
+                    )
+                })?;
+            Field::Id(FieldId(id))
+        } else {
+            if text.contains([
+                ',', '*', '?', '/', '"', '\'', '~', '<', '>', '(', ')', '[', ']',
+            ]) {
+                return Err(error(
+                    "field",
+                    "MSv4 summary field selection requires one literal field name or catalogue ID"
+                        .into(),
+                ));
+            }
+            let (mut exact, mut alias) = (false, false);
+            for field in &catalogue.fields {
+                let name = field.name.trim();
+                exact |= name == text;
+                alias |= xradio_field_base(name) == Some(text);
+            }
+            if exact && alias {
+                return Err(error(
+                    "field",
+                    format!(
+                        "field {text:?} matches both a stored MSv4 name and another field's XRADIO name without its numeric suffix"
+                    ),
+                ));
+            }
+            if !exact && !alias {
+                return Err(error(
+                    "field",
+                    format!("field selector {text:?} did not match any existing MSv4 fields"),
+                ));
+            }
+            Field::Name(text)
+        };
+        let scans = parse_numeric_id_ranges(options.scan.as_deref().unwrap_or(""), "scan")
+            .map_err(|source| error("scan", source.to_string()))?;
+        Ok(Self { field, scans })
+    }
+
+    fn times(&self, observation: &Msv4Observation, partition: PartitionId) -> TimeRuns {
+        let catalogue = observation.catalogue();
+        let (fields, scans) = observation
+            .calibration_fields_and_scans(partition)
+            .expect("base arrays checked by planning");
+        TimeRuns::matching(0..fields.len(), |time| {
+            let field = fields[time];
+            let field_matches = match self.field {
+                Field::All => true,
+                Field::Id(id) => field == id,
+                Field::Name(text) => {
+                    let name = catalogue.fields[field.0 as usize].name.trim();
+                    name == text || xradio_field_base(name) == Some(text)
+                }
+            };
+            field_matches
+                && self.scan_matches(
+                    catalogue.scans[scans[time].0 as usize]
+                        .number
+                        .expect("scan numbers checked by planning"),
+                )
+        })
+    }
+
+    fn scan_matches(&self, number: i32) -> bool {
+        self.scans.is_empty()
+            || self
+                .scans
+                .get(self.scans.partition_point(|&(_, end)| end < number))
+                .is_some_and(|&(start, _)| start <= number)
     }
 }
 

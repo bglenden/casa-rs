@@ -74,11 +74,26 @@ impl TimeRuns {
         if *selection == FieldSelection::All {
             return Self::whole(range);
         }
+        Self::from_indices(
+            fields[range.clone()]
+                .iter()
+                .enumerate()
+                .filter(|(_, field)| selection.holds(**field))
+                .map(|(time, _)| range.start + time),
+        )
+    }
+
+    /// Keep the grid time indices that satisfy `predicate`, coalescing adjacent
+    /// indices into one run. The predicate is called in grid order.
+    #[must_use]
+    pub fn matching(range: Range<usize>, mut predicate: impl FnMut(usize) -> bool) -> Self {
+        Self::from_indices(range.filter(|&time| predicate(time)))
+    }
+
+    fn from_indices(indices: impl Iterator<Item = usize>) -> Self {
         let mut runs = Self::default();
-        for (time, field) in fields[range.clone()].iter().enumerate() {
-            if selection.holds(*field) {
-                runs.push(range.start + time);
-            }
+        for time in indices {
+            runs.push(time);
         }
         runs
     }

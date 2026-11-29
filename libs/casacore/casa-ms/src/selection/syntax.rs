@@ -113,7 +113,7 @@ pub fn parse_numeric_id_selector(value: &str, label: &str) -> MsResult<Vec<i32>>
 }
 
 /// Legacy numeric selectors normalize range direction before expansion.
-fn parse_numeric_id_ranges(value: &str, label: &str) -> MsResult<Vec<(i32, i32)>> {
+pub(crate) fn parse_numeric_id_ranges(value: &str, label: &str) -> MsResult<Vec<(i32, i32)>> {
     let ranges = value
         .split(',')
         .map(str::trim)

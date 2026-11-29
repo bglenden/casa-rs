@@ -28,8 +28,8 @@ def trial_store(directory, name):
     return directory / name
 
 
-def plain_summary(path):
-    result = tasks.msexplore(vis=path, preset="none", format="json")
+def plain_summary(path, **selection):
+    result = tasks.msexplore(vis=path, preset="none", format="json", **selection)
     assert result.successful, result.describe()
     return result.value
 
@@ -116,8 +116,62 @@ def test_plain_msexplore_counts_sparse_msv4_acquisitions(tmp_path):
     )
     assert summary["observations"][0]["start_mjd_seconds"] is None
     assert all(field["source_id"] == -1 for field in summary["fields"])
-    with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*unselected summary"):
-        tasks.msexplore(vis=path, preset="none", field="0")
+    assert plain_summary(path, selectdata=True, field="0")["measurement_set"]["row_count"] == 119
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*only field and scan"):
+        tasks.msexplore(vis=path, preset="none", spw="0")
+
+
+@pytest.mark.parametrize(
+    ("suffix", "stored_field"),
+    [("ms", "J1617-7717"), ("ps.zarr", "J1617-7717_0")],
+)
+def test_msexplore_selects_field_and_scan_acquisitions(tmp_path, suffix, stored_field):
+    path = trial_store(tmp_path, f"mssel_test_small.{suffix}")
+    assert plain_summary(path)["measurement_set"]["row_count"] == 1058
+
+    # Pinned CASA 6.7.6.14 msselect on this MSv2 independently selects 322
+    # rows for this exact field/scan pair and none for the disjoint pair.
+    selected = plain_summary(path, selectdata=True, field="J1617-7717", scan="1")
+    assert selected["measurement_set"]["row_count"] == 322
+    assert [(field["name"], field["row_count"]) for field in selected["fields"]] == [
+        (stored_field, 322)
+    ]
+    assert {scan["scan_number"] for scan in selected["scans"]} == {1}
+    assert sum(scan["row_count"] for scan in selected["scans"]) == 322
+    assert len(selected["observations"]) == 1
+    assert plain_summary(path, selectdata=True, field=stored_field, scan="1~2")["scans"] == selected["scans"]
+
+    empty = plain_summary(path, selectdata=True, field="J1617-7717", scan="3")
+    assert empty["measurement_set"]["row_count"] == 0
+    assert empty["observations"] == empty["fields"] == empty["scans"] == []
+
+
+def test_msexplore_refuses_ambiguous_xradio_field_alias(tmp_path):
+    path = uncompressed_trial_msv4(tmp_path)
+    original, = plain_summary(path)["fields"]
+    name = original["name"]
+    weight, = path.glob("*/WEIGHT")
+    dataset = weight.parent
+    second = path / f"{dataset.name}_second"
+    shutil.copytree(dataset, second)
+    frequency = second / "frequency"
+    layout = zarr_metadata(frequency)
+    layout["attributes"]["spectral_window_name"] = "second_window"
+    put_zarr_metadata(frequency, layout)
+    group = zarr_metadata(second)["attributes"]["data_groups"]["base"]
+    for coordinate in (second / "field_name", second / group["field_and_source"] / "field_name"):
+        layout = zarr_metadata(coordinate)
+        write_labels(coordinate, [f"{name}_9"] * layout["shape"][0])
+    assert {field["name"] for field in plain_summary(path)["fields"]} == {name, f"{name}_9"}
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'field'.*both a stored MSv4 name"):
+        plain_summary(path, selectdata=True, field=name)
+    assert plain_summary(path, selectdata=True, field=f"{name}_9")["measurement_set"]["row_count"] == 120
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'field'.*one literal"):
+        plain_summary(path, selectdata=True, field="*")
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'scan'.*numeric id or range"):
+        plain_summary(path, selectdata=True, scan="wrong")
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'selectdata'.*cannot be combined"):
+        plain_summary(path, selectdata=False, scan="1")
 
 
 def test_plain_msexplore_refuses_nonfinite_acquisition_timestamp(tmp_path):
@@ -140,6 +194,12 @@ def test_plain_msexplore_refuses_nonfinite_acquisition_timestamp(tmp_path):
     write_raw_coordinate(coordinate, layout, seconds.astype("<f8", copy=False).tobytes())
     with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*nonfinite timestamp"):
         tasks.msexplore(vis=path, preset="none", format="json")
+    # Select the 11 other integrations from the same partition by scan.
+    # The excluded time still has finite stored weights and should not count.
+    write_labels(dataset.parent / "scan_name", ["3" if i == 1 else "1" for i in range(12)])
+    assert plain_summary(path, selectdata=True, scan="1")["measurement_set"]["row_count"] == 110
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*nonfinite timestamp"):
+        plain_summary(path, selectdata=True, scan="3")
 
 
 def zarr_metadata(node):
@@ -157,13 +217,17 @@ def write_raw_coordinate(node, layout, data):
     (node / "c/0").write_bytes(data)
 
 
+def write_labels(node, labels):
+    layout = zarr_metadata(node)
+    assert layout["shape"] == layout["chunk_grid"]["configuration"]["chunk_shape"] == [len(labels)]
+    encoded = [label.encode("utf-32-le") for label in labels]
+    width = max(map(len, encoded))
+    layout["data_type"]["configuration"]["length_bytes"] = width
+    write_raw_coordinate(node, layout, b"".join(label.ljust(width, b"\x00") for label in encoded))
+
+
 def name_source(fields, name):
-    coordinate = fields / "source_name"
-    layout = zarr_metadata(coordinate)
-    assert layout["shape"] == [1]
-    encoded = name.encode("utf-32-le")
-    layout["data_type"]["configuration"]["length_bytes"] = len(encoded)
-    write_raw_coordinate(coordinate, layout, encoded)
+    write_labels(fields / "source_name", [name])
 
 
 def copy_phase_centre_to_source(fields):

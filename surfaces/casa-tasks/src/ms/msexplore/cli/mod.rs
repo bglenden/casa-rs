@@ -569,23 +569,25 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
     )
     .map_err(refused)?;
     let flag_edit = build_flag_edit_spec(&options).map_err(refused)?;
+    let summary_options = options.selection.to_summary_options();
     if plain_summary {
-        let plain = !options.selection.has_text_selection()
-            && options.summary_output.is_none()
-            && options.flag_output.is_none()
-            && options.plot_output.is_none()
-            && flag_edit.is_none()
-            && options.page_spec.is_none()
-            && options.preset.is_none()
-            && options.x_axis.is_none()
-            && options.y_axis.is_none()
-            && options.y_axis2.is_none();
+        let plain =
+            super::task_contract::shared_summary_selection(&options.selection, &summary_options)
+                && options.summary_output.is_none()
+                && options.flag_output.is_none()
+                && options.plot_output.is_none()
+                && flag_edit.is_none()
+                && options.page_spec.is_none()
+                && options.preset.is_none()
+                && options.x_axis.is_none()
+                && options.y_axis.is_none()
+                && options.y_axis2.is_none();
         if plain {
-            return run_plain_summary(&options);
+            return run_plain_summary(&options, &summary_options);
         }
         if is_msv4_store(&options.ms_path) {
             return Err(TaskFailure::validation(
-                "msexplore supports MSv4 only for an unselected summary with preset='none' and no output files",
+                "msexplore supports MSv4 summaries with only field and scan selectors, preset='none', and no plots, edits or output files",
             )
             .at("vis"));
         }
@@ -598,9 +600,8 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
     let mut ms = MeasurementSet::open(&options.ms_path)
         .map_err(|error| failed(open_error_message(&options.ms_path, error)))?;
 
-    let summary =
-        MeasurementSetSummary::from_ms_with_options(&ms, &options.selection.to_summary_options())
-            .map_err(|error| failed(error.to_string()))?;
+    let summary = MeasurementSetSummary::from_ms_with_options(&ms, &summary_options)
+        .map_err(|error| failed(error.to_string()))?;
     let summary_text = summary
         .render(options.summary_format)
         .map_err(|error| failed(error.to_string()))?;
@@ -654,15 +655,21 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
     })
 }
 
-fn run_plain_summary(options: &CliOptions) -> Result<RunOutcome, TaskFailure> {
-    let summary = summarize_plain(&options.ms_path, &options.selection.to_summary_options())
-        .map_err(|error| match error {
+fn run_plain_summary(
+    options: &CliOptions,
+    summary_options: &casa_ms::ListObsOptions,
+) -> Result<RunOutcome, TaskFailure> {
+    let summary =
+        summarize_plain(&options.ms_path, summary_options).map_err(|error| match error {
             PlainSummaryError::Open(error) => {
                 TaskFailure::execution(open_error_message(&options.ms_path, error))
             }
             PlainSummaryError::Observation(
                 ObservationError::Unsupported { .. } | ObservationError::InvalidRequest { .. },
             ) => TaskFailure::validation(error.to_string()).at("vis"),
+            PlainSummaryError::Selector { parameter, reason } => {
+                TaskFailure::validation(reason).at(parameter)
+            }
             error => TaskFailure::execution(error.to_string()),
         })?;
     let text = summary

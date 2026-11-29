@@ -22,7 +22,7 @@ in `.ps.zarr`.
 | `tasks.bandpass(vis=…)` | Solve per-channel B gains in time bins | Yes | [Point-source B solve](#solve-time-binned-bandpass) | [Verify per-channel gains and format limits][bandpass-tests] |
 | `tasks.gencal(vis=…)` | Read metadata for explicit calibration prescriptions | Yes | `amp`, `ph`, `sbd`, `mbd`, `opac`, [manual antenna offsets](#prescribe-calibration-values) | [Create and accumulate priors on both stores][gencal-tests] |
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
-| `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Unselected summary](#summarize-an-observation) with `preset="none"` | [Verify sparse counts and scan metadata][msexplore-tests] |
+| `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Summary with optional field and scan filters](#summarize-an-observation) and `preset="none"` | [Verify selection, sparse counts and scan metadata][msexplore-tests] |
 | `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary | Yes | [Read-only unselected summary](#summarize-an-observation) | [Verify the held summary and reopen][ms-tool-summary-tests] |
 | `tools.msmetadata.open(msfile=…)` | Read the stored antenna, field and observing-session catalogue | Yes | [Basic catalogue queries](#read-the-stored-catalogue) | [Verify names, counts and attachment lifecycle][msmetadata-format-tests] |
 
@@ -68,8 +68,18 @@ source, window, and data-description IDs belong to the base-group summary's
 namespace.
 The observation-level time range remains unset when the store does not
 declare it. Field times inferred from the acquisitions use the existing
-conversion convention. For MSv4, this profile accepts terminal or
-structured output without selectors, edits, plots, or output files.
+conversion convention. MSv4 summary supports terminal and structured output
+with `preset="none"`. With `selectdata=True`, it accepts one literal
+`field` name or summary-catalogue field ID and a numeric `scan` ID, list,
+or inclusive range. The filters intersect. A disjoint combination returns
+an empty selected summary.
+
+For example, a field stored as `target_0` by XRADIO's MSv2 converter can
+be selected with `field="target", scan="1"`. The report keeps the stored
+label. If a selector matches a stored name and another name after removing
+its numeric suffix, the task asks for an unambiguous catalogue ID or name.
+Field patterns, other selectors, edits, plots, and output files require a
+different workflow on MSv4.
 
 For the CASA tool's per-field summary record, open the store in read-only
 mode and use `summary()` with its default report controls.
