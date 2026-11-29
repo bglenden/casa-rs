@@ -114,7 +114,7 @@ fn an_msv4_continuation_keeps_the_interferometric_store_name() {
         outformat: crate::SimulatorFormat::Msv4,
         ..SimobserveParameters::default()
     });
-    let mut run = Run::start(&request, false).unwrap();
+    let mut run = Run::start(&request, false, None).unwrap();
     // Resolving a supplied one-dish configuration can change planning mode.
     run.uvmode = false;
     assert_eq!(

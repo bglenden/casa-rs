@@ -235,6 +235,16 @@ pub fn simobserve_with_controls<'a, 'b>(
     plot_sink: Option<&'a mut (dyn SimulationPlotSink + 'b)>,
     cancel: &Cancel,
 ) -> Result<SimobserveOutcome, SimobserveError> {
+    simobserve_with_stem(request, plot_sink, cancel, None)
+}
+
+/// Run a child observation using the file stem selected by its parent plan.
+pub(crate) fn simobserve_with_stem<'a, 'b>(
+    request: &SimobserveRequest,
+    plot_sink: Option<&'a mut (dyn SimulationPlotSink + 'b)>,
+    cancel: &Cancel,
+    stem: Option<&str>,
+) -> Result<SimobserveOutcome, SimobserveError> {
     check_cancel(cancel)?;
     if let Some(reason) = request.parameters.output_format_refusal() {
         return Err(SimobserveError::raised(reason));
@@ -244,7 +254,7 @@ pub fn simobserve_with_controls<'a, 'b>(
         "file" | "screen" | "both"
     );
     let render_plots = graphics_requested && plot_sink.is_some();
-    let mut run = Run::start(request, render_plots)?;
+    let mut run = Run::start(request, render_plots, stem)?;
     let input = sky::prepare(&mut run)?;
     let array = antennas::resolve(&mut run, &input)?;
     let sky = sky::complete(&mut run, input, &array)?;
@@ -360,7 +370,11 @@ struct Run<'a> {
 impl<'a> Run<'a> {
     /// The mode, the project directory and the stem, and the checks CASA
     /// makes before reading the sky model.
-    fn start(request: &'a SimobserveRequest, render_plots: bool) -> Result<Self, SimobserveError> {
+    fn start(
+        request: &'a SimobserveRequest,
+        render_plots: bool,
+        stem: Option<&str>,
+    ) -> Result<Self, SimobserveError> {
         let parameters = &request.parameters;
         let obsmode = parameters.obsmode.as_str();
         tracing::info!("Requested obsmode is \"{obsmode}\"");
@@ -399,7 +413,10 @@ impl<'a> Run<'a> {
             || parameters.project.clone(),
             |name| name.to_string_lossy().into_owned(),
         );
-        let stem = antennas::stem(&name, &antennalist)?;
+        let stem = match stem {
+            Some(stem) => stem.to_owned(),
+            None => antennas::stem(&name, &antennalist)?,
+        };
         let mut run = Self {
             request,
             parameters,

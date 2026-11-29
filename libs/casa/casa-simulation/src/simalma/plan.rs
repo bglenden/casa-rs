@@ -12,6 +12,7 @@ use crate::{
 use casa_components::ComponentList;
 use casa_images::AnyPagedImage;
 use casa_imaging_runtime::{Demand, admit};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -46,6 +47,11 @@ pub(super) struct Plan {
     pub primary_beam: f64,
 }
 impl Plan {
+    pub fn tp_dish_stem(&self, antenna: usize) -> Option<String> {
+        (self.tp_antennas > 1 && self.observation.outformat == crate::SimulatorFormat::Msv4)
+            .then(|| format!("{}.Ant{antenna}", self.tp_stem))
+    }
+
     pub fn vis(&self, array: &Array) -> PathBuf {
         self.directory.join(format!(
             "{}{}.ms",
@@ -92,14 +98,14 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         "msv4"
             if !p.flag("image")
                 && (!multiple_outputs || p.text("graphics") == "none")
-                && (tp_antennas == 0 || (tp_antennas == 1 && !noisy)) =>
+                && (tp_antennas == 0 || !noisy) =>
         {
             crate::SimulatorFormat::Msv4
         }
         "msv4" => {
             return Err(SimobserveError::Parameter {
                 name: "outformat",
-                reason: "MSv4 simalma requires image=False and graphics='none' for multiple outputs, with at most one noiseless total-power dish (#1055)",
+                reason: "MSv4 simalma requires image=False and graphics='none' for multiple outputs, with noiseless total-power dishes (#1055)",
             });
         }
         _ => {
@@ -238,10 +244,30 @@ fn check_array_output_names(plan: &Plan) -> Result<(), SimobserveError> {
     let interferometers = plan
         .arrays
         .iter()
-        .flat_map(|array| suffixes.iter().map(|suffix| (&array.stem, *suffix)));
-    let total_power = (plan.tp_antennas > 0).then_some((&plan.tp_stem, ".sd.ps.zarr"));
-    for (stem, suffix) in interferometers.chain(total_power) {
-        let name = format!("{stem}{suffix}");
+        .map(|array| (Cow::Borrowed(array.stem.as_str()), suffixes));
+    let tp_suffixes = [".sd.ps.zarr"];
+    let total_power = (0..plan.tp_antennas).map(|antenna| {
+        let stem = plan
+            .tp_dish_stem(antenna)
+            .map_or(Cow::Borrowed(plan.tp_stem.as_str()), Cow::Owned);
+        (stem, tp_suffixes.as_slice())
+    });
+    // The multi-dish stems also name each child's sky model and pointing
+    // file. Probe those entries before removing an existing project.
+    let ancillary: &[&str] = if plan.tp_antennas > 1 {
+        &[".skymodel", ".skymodel.flat", ".ptg.txt"]
+    } else {
+        &[]
+    };
+    let outputs = interferometers
+        .chain(total_power)
+        .flat_map(|(stem, suffixes)| {
+            suffixes
+                .iter()
+                .chain(ancillary)
+                .map(move |suffix| format!("{stem}{suffix}"))
+        });
+    for name in outputs {
         let path = probe.path().join(&name);
         // Keep names distinct on case-folding volumes and also check
         // aliases specific to this filesystem, including Unicode forms.
