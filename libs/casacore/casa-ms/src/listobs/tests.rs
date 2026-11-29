@@ -389,6 +389,7 @@ fn assert_selection_error_contains(ms: &MeasurementSet, options: ListObsOptions,
         crate::selection::CompiledMsSelection::new(),
         crate::selection::RowGrammar::Standard,
         None,
+        crate::selection::SelectionWork::default(),
     )
     .expect_err("selector should fail");
     assert!(

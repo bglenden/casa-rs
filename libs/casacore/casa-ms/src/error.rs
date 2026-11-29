@@ -10,6 +10,10 @@ use casa_tables::TableError;
 /// for schema validation, missing subtables, and column type mismatches.
 #[derive(Debug, thiserror::Error)]
 pub enum MsError {
+    /// Cancellation interrupted private work on a MeasurementSet.
+    #[error("MeasurementSet operation interrupted")]
+    Interrupted,
+
     /// An error from the underlying table system.
     #[error(transparent)]
     Table(#[from] TableError),

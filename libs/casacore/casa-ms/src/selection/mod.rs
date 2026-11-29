@@ -25,10 +25,12 @@ use crate::ms::MeasurementSet;
 use crate::selection::syntax::{ChannelSelection, parse_spw_selector};
 #[cfg(test)]
 use casa_core::ArrayValue;
+use casa_core::cancellation::Cancellation;
 use casa_tables::Table;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::num::NonZeroUsize;
 use std::time::Instant;
 use thiserror::Error;
 
@@ -516,6 +518,16 @@ impl MsSelection {
         grammar: RowGrammar,
         rows_per_block: Option<usize>,
     ) -> MsResult<CompiledMsSelection> {
+        self.compile_with_work(ms, grammar, rows_per_block, SelectionWork::default())
+    }
+
+    fn compile_with_work(
+        &self,
+        ms: &MeasurementSet,
+        grammar: RowGrammar,
+        rows_per_block: Option<usize>,
+        work: SelectionWork<'_>,
+    ) -> MsResult<CompiledMsSelection> {
         if !self.selectdata && !self.has_text_selection() {
             return Ok(CompiledMsSelection::default());
         }
@@ -541,6 +553,7 @@ impl MsSelection {
             compiled,
             grammar,
             rows_per_block,
+            work,
         )
     }
 
@@ -785,12 +798,18 @@ fn resolve_selection_with_grammar(
     request: &MsSelection,
     grammar: RowGrammar,
 ) -> MsResult<ResolvedMsSelection> {
-    ms.resolve_rows(request, default_selection_budget()?, grammar)
-        .map(|(resolved, _)| resolved)
-        .map_err(|error| match error {
-            MsSelectionError::Domain(error) => error,
-            other => MsError::InvalidInput(other.to_string()),
-        })
+    ms.resolve_rows(
+        request,
+        default_selection_budget()?,
+        grammar,
+        SelectionWork::default(),
+        usize::MAX,
+    )
+    .map(|(resolved, _)| resolved)
+    .map_err(|error| match error {
+        MsSelectionError::Domain(error) => error,
+        other => MsError::InvalidInput(other.to_string()),
+    })
 }
 
 fn default_selection_budget() -> MsResult<MsSelectionIoBudget> {
@@ -908,15 +927,16 @@ impl CompiledMsSelection {
     /// If antenna names were specified, they are resolved against the ANTENNA
     /// subtable first.
     pub(crate) fn apply(&self, ms: &MeasurementSet) -> MsResult<Vec<usize>> {
-        self.apply_internal(ms, None, false)
+        self.apply_internal(ms, None, false, SelectionWork::default())
     }
 
     fn first_match(
         &self,
         ms: &MeasurementSet,
         rows_per_block: Option<usize>,
+        work: SelectionWork<'_>,
     ) -> MsResult<Option<usize>> {
-        self.apply_internal(ms, rows_per_block, true)
+        self.apply_internal(ms, rows_per_block, true, work)
             .map(|rows| rows.first().copied())
     }
 
@@ -925,6 +945,7 @@ impl CompiledMsSelection {
         ms: &MeasurementSet,
         structured_rows_per_block: Option<usize>,
         first_only: bool,
+        work: SelectionWork<'_>,
     ) -> MsResult<Vec<usize>> {
         let apply_started_at = Instant::now();
         let mut sel = self.clone();
@@ -958,6 +979,7 @@ impl CompiledMsSelection {
                 structured_rows_per_block,
                 exclude_autocorrelations,
                 first_only,
+                work,
             )?;
             log_selection_profile(
                 "apply_structured",
@@ -999,8 +1021,10 @@ impl CompiledMsSelection {
             }
         };
 
+        work.check()?;
         let taql_started_at = Instant::now();
         let rows = taql_selection::select_rows(ms, &taql, structured_rows_per_block, first_only)?;
+        work.check()?;
         log_selection_profile(
             "apply_taql",
             apply_started_at.elapsed().as_nanos() as u64,
@@ -1106,8 +1130,14 @@ impl MeasurementSet {
         request: &MsSelection,
         io: MsSelectionIoBudget,
     ) -> Result<ResolvedMsSelection, MsSelectionError> {
-        self.resolve_rows(request, io, RowGrammar::Standard)
-            .map(|(rows, _)| rows)
+        self.resolve_rows(
+            request,
+            io,
+            RowGrammar::Standard,
+            SelectionWork::default(),
+            usize::MAX,
+        )
+        .map(|(rows, _)| rows)
     }
 
     /// Resolve CASA's full row and channel selection grammars.
@@ -1118,8 +1148,14 @@ impl MeasurementSet {
         request: &MsSelection,
         io: MsSelectionIoBudget,
     ) -> Result<ResolvedMsSelection, MsSelectionError> {
-        self.resolve_rows(request, io, RowGrammar::Casa)
-            .map(|(rows, _)| rows)
+        self.resolve_rows(
+            request,
+            io,
+            RowGrammar::Casa,
+            SelectionWork::default(),
+            usize::MAX,
+        )
+        .map(|(rows, _)| rows)
     }
 
     /// Resolve the admitted MAIN rows and compiled time selection under the supplied grammar and I/O budget.
@@ -1129,7 +1165,31 @@ impl MeasurementSet {
         io: MsSelectionIoBudget,
         grammar: RowGrammar,
     ) -> Result<(ResolvedMsSelection, Option<TimeSelection>), MsSelectionError> {
-        self.resolve_rows(request, io, grammar)
+        self.resolve_rows(request, io, grammar, SelectionWork::default(), usize::MAX)
+    }
+
+    /// Resolve selection in limited physical row blocks with cooperative cancellation.
+    /// The callback runs after each default-epoch search or projected row-facts block.
+    /// General TaQL evaluation remains one operation between cancellation checks.
+    pub fn resolve_selection_with_time_checked(
+        &self,
+        request: &MsSelection,
+        io: MsSelectionIoBudget,
+        grammar: RowGrammar,
+        cancellation: &Cancellation,
+        block_limit: NonZeroUsize,
+        after_block: impl Fn(MsSelectionReadBlock),
+    ) -> Result<(ResolvedMsSelection, Option<TimeSelection>), MsSelectionError> {
+        self.resolve_rows(
+            request,
+            io,
+            grammar,
+            SelectionWork {
+                cancellation: Some(cancellation),
+                after_block: Some(&after_block),
+            },
+            block_limit.get(),
+        )
     }
 
     fn resolve_rows(
@@ -1137,6 +1197,8 @@ impl MeasurementSet {
         request: &MsSelection,
         io: MsSelectionIoBudget,
         grammar: RowGrammar,
+        work: SelectionWork<'_>,
+        row_limit: usize,
     ) -> Result<(ResolvedMsSelection, Option<TimeSelection>), MsSelectionError> {
         if io.requested_bytes_per_row < std::mem::size_of::<ResolvedMsSelectionRow>() {
             return Err(MsSelectionError::InvalidBudget(format!(
@@ -1144,12 +1206,19 @@ impl MeasurementSet {
                 std::mem::size_of::<ResolvedMsSelectionRow>()
             )));
         }
-        let rows_per_block = Some(rows_per_block_for_budget(io)?);
-        let compiled = request.compile_with_row_grammar(self, grammar, rows_per_block)?;
+        work.check()?;
+        let rows_per_block = Some(rows_per_block_for_budget(io)?.min(row_limit));
+        let compiled = request.compile_with_work(self, grammar, rows_per_block, work)?;
         let taql_predicate = compiled.resolved_to_taql(self)?;
-        let selected_row_indices = compiled.apply_internal(self, rows_per_block, false)?;
-        let row_blocks = plan_selected_row_blocks(&selected_row_indices, io)?;
-        let selected_rows = resolve_selected_row_facts(self, &selected_row_indices, &row_blocks)?;
+        let selected_row_indices = compiled.apply_internal(self, rows_per_block, false, work)?;
+        let row_blocks =
+            row_planning::plan_selected_row_blocks_limited(&selected_row_indices, io, row_limit)?;
+        let selected_rows = row_planning::resolve_selected_row_facts_checked(
+            self,
+            &selected_row_indices,
+            &row_blocks,
+            work,
+        )?;
         Ok((
             ResolvedMsSelection {
                 request: request.clone(),
@@ -1162,6 +1231,36 @@ impl MeasurementSet {
             },
             compiled.casa_time,
         ))
+    }
+}
+
+/// One completed bounded MAIN read during selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MsSelectionReadBlock {
+    /// Number of physical rows read while finding the timerange default epoch.
+    TimeDefault(usize),
+    /// Number of selected rows whose facts were projected.
+    RowFacts(usize),
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SelectionWork<'a> {
+    cancellation: Option<&'a Cancellation>,
+    after_block: Option<&'a dyn Fn(MsSelectionReadBlock)>,
+}
+
+impl SelectionWork<'_> {
+    fn check(self) -> MsResult<()> {
+        if self.cancellation.is_some_and(Cancellation::is_cancelled) {
+            return Err(MsError::Interrupted);
+        }
+        Ok(())
+    }
+
+    fn finished(self, block: MsSelectionReadBlock) {
+        if let Some(after_block) = self.after_block {
+            after_block(block);
+        }
     }
 }
 

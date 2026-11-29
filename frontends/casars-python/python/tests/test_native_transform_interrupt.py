@@ -111,6 +111,89 @@ def test_sigint_discards_staged_transform_and_allows_retry(
     assert metadata.done()
 
 
+@pytest.mark.skipif(
+    not hasattr(_core, "_arm_transform_test"), reason="requires transform-test-hooks on POSIX"
+)
+@pytest.mark.parametrize("surface", ["mstransform", "split"])
+@pytest.mark.parametrize(
+    "stage", ["selection-facts", "ordinary-order", "timerange-scan", "timerange-flags"]
+)
+def test_sigint_stops_ordinary_row_metadata(surface, stage, native_dataset, tmp_path, monkeypatch):
+    source = tmp_path / "input.ms"
+    shutil.copytree(native_dataset, source)
+    selector = {"spw": "0:1~2"}
+    if stage.startswith("timerange-"):
+        table = tools.table()
+        assert table.open(str(source), nomodify=False)
+        try:
+            assert table.nrows() > 4
+            if stage == "timerange-scan":
+                scans = np.full(table.nrows(), 1, dtype=np.int32)
+                scans[-2:] = 3
+                assert table.putcol("SCAN_NUMBER", scans)
+                selector["scan"] = "3"
+            else:
+                flags = np.ones(table.nrows(), dtype=bool)
+                flags[-2:] = False
+                assert table.putcol("FLAG_ROW", flags)
+                selector["spw"] = "(0:1~2)"
+        finally:
+            assert table.done()
+        selector["timerange"] = ">00:00:00"
+    before = dataset_bytes(source)
+    output = tmp_path / "output.ms"
+    logfile = tmp_path / "interrupted.logtable"
+    monkeypatch.setenv("CASA_RS_LOG_STDERR_PRIORITY", "off")
+    monkeypatch.setenv("CASA_RS_LOG_TABLE", str(logfile))
+    monkeypatch.setenv("CASA_RS_LOG_TABLE_PRIORITY", "DEBUG")
+    task = getattr(tasks, surface)
+    request = dict(vis=str(source), outputvis=str(output), datacolumn="data", **selector)
+
+    _core._arm_transform_test(stage)
+    with pytest.raises(KeyboardInterrupt):
+        task(**request)
+
+    log = messages(logfile)
+    assert any(line.startswith(f"{surface} interrupted") for line in log)
+    if stage == "selection-facts":
+        assert checkpoints(log, "SelectionFactsFinished") == ["(2)"]
+        assert not checkpoints(log, "OrderKeysStarted")
+    elif stage.startswith("timerange-"):
+        first = "(2)" if stage == "timerange-scan" else "(1)"
+        assert checkpoints(log, "TimeDefaultFinished") == [first]
+        assert not checkpoints(log, "SelectionFactsFinished")
+    else:
+        assert checkpoints(log, 'OrderKeysStarted("OBSERVATION_ID", ') == ["2)"]
+        assert checkpoints(log, 'OrderKeysProjected("OBSERVATION_ID", ') == ["2)"]
+    assert not checkpoints(log, "ScalarChunkStaged")
+    assert not checkpoints(log, "BeforePublication")
+    assert not output.exists()
+    assert not list(tmp_path.glob(".output.ms.casa-rs-incomplete-*"))
+    assert dataset_bytes(source) == before
+
+    reader = open_table(source)
+    try:
+        keys = (
+            "OBSERVATION_ID", "ARRAY_ID", "SCAN_NUMBER", "STATE_ID", "FIELD_ID",
+            "DATA_DESC_ID", "TIME",
+        )
+        order = np.lexsort([np.arange(reader.nrows()), *(reader.getcol(key) for key in reversed(keys))])
+        if stage == "timerange-scan":
+            order = order[reader.getcol("SCAN_NUMBER")[order] == 3]
+        expected_data = reader.getcol("DATA")[:, 1:3, order]
+        expected_flags = reader.getcol("FLAG")[:, 1:3, order]
+    finally:
+        assert reader.done()
+    assert task(**request) is None
+    reader = open_table(output)
+    try:
+        np.testing.assert_array_equal(reader.getcol("DATA"), expected_data)
+        np.testing.assert_array_equal(reader.getcol("FLAG"), expected_flags)
+    finally:
+        assert reader.done()
+    assert dataset_bytes(source) == before
+
+
 @pytest.fixture
 def averaging_source(native_dataset, tmp_path):
     path = tmp_path / "averaging.ms"

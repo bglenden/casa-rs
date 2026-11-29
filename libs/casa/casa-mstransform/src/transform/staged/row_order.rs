@@ -63,7 +63,7 @@ pub(super) fn order_rows(
                     None,
                 )?;
                 let per_block =
-                    flag_filter_read_plan(rows.len(), budget, dimensions.values(), work)
+                    flag_filter_read_plan(rows.len(), budget, dimensions.values(), work, true)
                         .map_err(selection_error)?;
                 let flag_axes = (splitting && (spw.contains(':') || correlations.is_some()))
                     .then_some(SelectedFlagAxes {
@@ -119,6 +119,7 @@ pub(super) fn order_rows(
             selected_ddids,
             order,
             false,
+            work,
         )?
     };
     if let Some(SpectralOperation {

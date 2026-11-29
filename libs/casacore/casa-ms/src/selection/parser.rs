@@ -20,6 +20,7 @@ pub(crate) fn selection_from_options(
     mut selection: CompiledMsSelection,
     grammar: super::RowGrammar,
     rows_per_block: Option<usize>,
+    work: super::SelectionWork<'_>,
 ) -> MsResult<CompiledMsSelection> {
     use super::RowGrammar;
 
@@ -102,6 +103,7 @@ pub(crate) fn selection_from_options(
             timerange,
             rows_per_block,
             agent_time_default_row,
+            work,
         )?;
     }
 
