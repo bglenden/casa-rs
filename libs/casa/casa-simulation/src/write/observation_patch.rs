@@ -164,16 +164,24 @@ fn patch_scans(
         return Ok(());
     }
     let opened_groups = session.opened().expect("opened observation");
+    let model_target = opened_groups.model_data && plan.predicts();
     let targets: Vec<_> = [
         ("base", true),
         ("corrected", opened_groups.corrected_data),
-        ("model", opened_groups.model_data && plan.predicts()),
+        ("model", model_target),
     ]
     .into_iter()
     .filter(|(_, present)| *present)
     .map(|(group, _)| UpdateTarget::new(group, WritableRole::Visibilities))
     .collect();
     let indices: Vec<_> = (0..targets.len()).collect();
+    // MODEL is the final target and is bound only on predicted scans.
+    let scan_targets = |index| {
+        let writes_model =
+            model_target && plan.predicts_acquisition(index, &session.scans()[index]);
+        let count = indices.len() - usize::from(model_target && !writes_model);
+        (&indices[..count], writes_model)
+    };
     let resources = &session.options().resources;
     let workers = resources.policy().workers(resources.host());
     let team = WorkerTeam::new(workers).map_err(storage)?;
@@ -191,7 +199,7 @@ fn patch_scans(
                     "MSv4 Tsys noise requires EFFECTIVE_INTEGRATION_TIME in partition {partition:?} (#1055)"
                 )));
             }
-            for target in &targets {
+            for target in &targets[..scan_targets(index).0.len()] {
                 let (_, group) = entry
                     .data_group(&target.data_group)
                     .ok_or_else(|| changed_groups(source.dataset_name(partition)))?;
@@ -219,7 +227,7 @@ fn patch_scans(
                 index,
                 scan,
                 batch_budget,
-                &indices,
+                scan_targets(index),
                 decode,
             )?;
             drop(patch);
@@ -233,10 +241,10 @@ fn patch_scans(
                 index,
                 scan,
                 batch_budget,
-                &indices,
+                scan_targets(index),
                 decode,
             )?
-            .write(session, &update, &indices, &team, (path, directory))?;
+            .write(session, &update, &team, (path, directory))?;
         }
     }
     Ok(())
@@ -267,6 +275,8 @@ struct ScanPatch<'a> {
     request: AccessRequest,
     rows: usize,
     buffer_bytes: usize,
+    targets: &'a [usize],
+    writes_model: bool,
     stage: DataStage<'a>,
     scan: StoredScan,
     scales: NoiseScales,
@@ -280,7 +290,7 @@ impl<'a> ScanPatch<'a> {
         index: usize,
         scan: StoredScan,
         batch_budget: usize,
-        targets: &[usize],
+        (targets, writes_model): (&'a [usize], bool),
         decode: usize,
     ) -> SimulatorResult<Self> {
         let resources = &session.options().resources;
@@ -310,7 +320,10 @@ impl<'a> ScanPatch<'a> {
             .saturating_add(update.write_bytes(&request, targets).map_err(storage)?)
             .saturating_add(rows.saturating_mul(
                 size_of::<RowGeometry>()
-                    + channels * correlations * (2 * size_of::<Complex32>() + size_of::<bool>()),
+                    + channels
+                        * correlations
+                        * ((1 + usize::from(writes_model)) * size_of::<Complex32>()
+                            + size_of::<bool>()),
             ));
         let reservation = admit(
             resources.host(),
@@ -336,6 +349,8 @@ impl<'a> ScanPatch<'a> {
             request,
             rows,
             buffer_bytes,
+            targets,
+            writes_model,
             stage,
             scan,
             scales,
@@ -347,7 +362,6 @@ impl<'a> ScanPatch<'a> {
         mut self,
         session: &Simulator,
         update: &UpdateSession,
-        targets: &[usize],
         team: &WorkerTeam,
         (path, directory): (&Path, &File),
     ) -> SimulatorResult<()> {
@@ -367,7 +381,9 @@ impl<'a> ScanPatch<'a> {
             .observation()
             .bind_read(&self.request)
             .map_err(storage)?;
-        let mut updater = update.updater(&self.request, targets).map_err(storage)?;
+        let mut updater = update
+            .updater(&self.request, self.targets)
+            .map_err(storage)?;
         let mut buffers = BatchBuffers::with_envelope(self.buffer_bytes);
         let mut work = Samples::default();
         let scan = &session.scans()[self.index];
@@ -390,7 +406,7 @@ impl<'a> ScanPatch<'a> {
                 continue;
             };
             verify_directory(path, directory)?;
-            work.prepare(&batch);
+            work.prepare(&batch, self.writes_model);
             if let Some(array) = &array {
                 work.airmasses(
                     &batch,
@@ -431,7 +447,7 @@ impl<'a> ScanPatch<'a> {
             if opened.corrected_data {
                 values.push(patch);
             }
-            if opened.model_data && session.data_plan().predicts() {
+            if self.writes_model {
                 let unity = ArrayView3::from_shape(shape, &work.unity).expect("the batch's unity");
                 values.push(PatchValues::Visibilities {
                     values: unity,
@@ -455,14 +471,16 @@ struct Samples {
 }
 
 impl Samples {
-    fn prepare(&mut self, batch: &casa_observation::VisibilityBatch<'_>) {
+    fn prepare(&mut self, batch: &casa_observation::VisibilityBatch<'_>, writes_model: bool) {
         self.geometry.clear();
         self.mask.clear();
         let [count, channels, correlations] = batch.shape();
         let elements = channels * correlations;
         self.values.resize(count * elements, Complex32::new(0., 0.));
         self.values.fill(Complex32::new(0., 0.));
-        self.unity.resize(count * elements, Complex32::new(1., 0.));
+        if writes_model {
+            self.unity.resize(count * elements, Complex32::new(1., 0.));
+        }
         let uvw = batch.group.uvw.expect("UVW role").metres();
         let weights = batch.group.weights.expect("weight role");
         let baselines = &batch.catalogue.partition(batch.partition).baselines;

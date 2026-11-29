@@ -120,7 +120,10 @@ continue the current session or add one new session with
 
 With one pending incremental component-list `predict` recorded before the
 append, `close()` updates only the selected original acquisitions and leaves
-the appended visibility groups as created.
+the appended visibility groups as created. The prediction can be followed by
+one `simplenoise` corruption after scheduling the append. That corruption
+can use a different field and window selection and can update the selected
+new acquisitions. MODEL is updated only where the prediction runs.
 
 After scheduling those scans, a component-list `predict` or direct
 `setnoise` followed by `corrupt()` can update the selected old and new
