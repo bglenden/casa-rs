@@ -7,8 +7,8 @@ use std::path::Path;
 use casa_core::measures::epoch::EpochRef;
 use casa_observation::{
     AccessRequest, AntennaId, BatchBuffers, CorrelationRequest, FieldSelection, Grouping,
-    Observation, OrderedBaseline, PartitionId, PointingDirection, PointingRequest, ReadEvent,
-    Roles, TimeSelection, WeightRequest,
+    OrderedBaseline, PartitionId, PointingDirection, PointingRequest, ReadEvent, Roles,
+    TimeSelection, WeightRequest,
 };
 
 use super::{Acquisition, PointingPlot, grant, single_track, unavailable};

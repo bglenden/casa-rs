@@ -241,7 +241,7 @@ fn display_rows(
         .saturating_add(footprint.staging_fixed_bytes(cell).unwrap_or(usize::MAX));
     let per_row = cell
         .saturating_add(footprint.staging_bytes_per_row(cell).unwrap_or(usize::MAX))
-        .saturating_add(8 * size_of::<usize>());
+        .saturating_add(size_of::<[usize; 8]>());
     grant(fixed.saturating_add(per_row), budget)?;
     let block =
         ((budget - fixed).min(crate::TARGET_BATCH_BYTES.max(per_row)) / per_row).min(rows.len());
