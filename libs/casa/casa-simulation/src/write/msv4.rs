@@ -202,6 +202,9 @@ fn append_catalogue(
         .position(|entry| entry.window.0 as usize == scan.scan.spectral_window_id)
         .ok_or_else(|| unsupported("the append window has no stored dataset"))?;
     let mut partition = original.partitions[index].clone();
+    partition
+        .data_groups
+        .sort_unstable_by(|a, b| a.name.cmp(&b.name));
     if partition.observation.0 as i32 != scan.rows.observation_id {
         return Err(unsupported(
             "the append must reuse the window's observing session",
@@ -574,6 +577,11 @@ fn write_dataset<'s>(
 ) -> SimulatorResult<bool> {
     let resources = &session.options().resources;
     let entry = catalogue.partition(id);
+    let groups: Vec<_> = entry
+        .data_groups
+        .iter()
+        .map(|group| group.name.as_str())
+        .collect();
     let cell = (entry.correlations.len(), entry.frequencies_hz.len());
     let baselines = plan.grid.baselines.len();
     let shape = main_shape(session, slice::from_ref(&scan), cell);
@@ -598,7 +606,7 @@ fn write_dataset<'s>(
         codec: Msv4Codec::BloscLz4,
     };
     let destination = set
-        .dataset(catalogue, id, &["base"], &plan.grid, &options)
+        .dataset(catalogue, id, &groups, &plan.grid, &options)
         .map_err(msv4_error("create the simulated MSv4 dataset"))?;
     let mut writer = DatasetWriter {
         destination,
@@ -763,8 +771,16 @@ impl BatchWriter for DatasetWriter<'_> {
         }
         fill.finish().map_err(&error)?;
         let batch = self.buffers.batch().expect("finished simulated batch");
+        // Plain continuation puts the same empty-sky values in each
+        // existing role. Whole integration chunks let the writer encode
+        // the views in turn with no extra visibility batch or held copy.
+        let groups = &entry.data_groups;
+        let mut batches = [batch; 3];
+        for (batch, group) in batches.iter_mut().zip(groups).skip(1) {
+            batch.group.entry = group;
+        }
         self.destination
-            .write_groups_reusing(&[batch], &mut self.scratch)
+            .write_groups_reusing(&batches[..groups.len()], &mut self.scratch)
             .map_err(error)?;
         self.time_index += times;
         columns.data.clear();

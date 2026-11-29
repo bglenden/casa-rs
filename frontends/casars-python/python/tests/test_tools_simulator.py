@@ -315,6 +315,96 @@ def test_msv4_append_keeps_old_datasets_and_observation_identity(tmp_path: Path)
         assert table.nrows() == 1
 
 
+def _msv4_scratch_append_fixture(tmp_path: Path) -> Path:
+    from casars.tools import table as table_tool
+
+    native = tmp_path / "casa.ms"
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append/base.ms"
+    shutil.copytree(fixture, native)
+    with closing(table_tool()) as table:
+        assert table.open(str(native / "ANTENNA"), nomodify=False)
+        for key, prefix in (("NAME", "DA"), ("STATION", "A")):
+            assert table.putcol(key, np.asarray([f"{prefix}{row:02}" for row in range(table.nrows())]))
+    path = tmp_path / "scratch.ps.zarr"
+    result = casars.tasks.msconvert(
+        vis=str(native), outputvis=str(path), outformat="msv4",
+        datagroups=["base", "corrected", "model"],
+    )
+    assert result.successful, result.describe()
+    source, = (child for child in path.iterdir() if child.is_dir())
+    attrs = json.loads((source / "zarr.json").read_text())["attributes"]
+    for group in attrs["data_groups"].values():
+        header = source / group["correlated_data"] / "zarr.json"
+        metadata = json.loads(header.read_text())
+        # The CASA fixture's scratch columns lack a unit keyword.
+        metadata["attributes"]["units"] = "Jy"
+        header.write_text(json.dumps(metadata))
+    return path
+
+
+@needs_measures
+def test_msv4_plain_append_keeps_all_scratch_groups(tmp_path: Path) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    original = _stored_msv4_files(path)
+    sm = simulator(backend="cpu", workers=4)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+    assert _stored_msv4_files(path) == original
+    assert sm.close()
+    after = _stored_msv4_files(path)
+    assert {key: after[key] for key in original} == original
+
+    restored = simulator(backend="cpu")
+    assert restored.openfromms(str(path))
+    assert restored.close()
+    vis = tmp_path / "readback.ms"
+    report = casars.tasks.msconvert(
+        vis=str(path), outputvis=str(vis), outformat="msv2", padding="omitted",
+        datagroups=["base", "corrected", "model"],
+    )
+    assert report.successful, report.describe()
+    with closing(open_table(vis)) as table:
+        assert table.nrows() == 216
+        old = read_column(table, "SCAN_NUMBER") <= 2
+        assert old.sum() == 144
+        for column, sentinel in (("DATA", 3 + 4j), ("CORRECTED_DATA", -5 + 6j), ("MODEL_DATA", 7 - 2j)):
+            values = read_column(table, column)
+            np.testing.assert_array_equal(values[old], sentinel, err_msg=column)
+            np.testing.assert_array_equal(values[~old], 0, err_msg=column)
+
+
+@needs_measures
+@pytest.mark.parametrize("incompatible", ["unit", "flags"])
+def test_msv4_full_group_append_refuses_incompatible_scratch(tmp_path: Path, incompatible: str) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    stored, = (child for child in path.iterdir() if child.is_dir())
+    header = stored / "zarr.json"
+    group = json.loads(header.read_text())
+    corrected = group["attributes"]["data_groups"]["corrected"]
+    if incompatible == "unit":
+        variable = stored / corrected["correlated_data"] / "zarr.json"
+        metadata = json.loads(variable.read_text())
+        metadata["attributes"]["units"] = "mJy"
+        variable.write_text(json.dumps(metadata))
+        message = "corrected and model groups must use Jy"
+    else:
+        shutil.copytree(stored / corrected["flag"], stored / "FLAG_CORRECTED")
+        corrected["flag"] = "FLAG_CORRECTED"
+        header.write_text(json.dumps(group))
+        message = "groups must share base flags"
+    previous = _stored_msv4_files(path)
+    sm = simulator(backend="cpu")
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    with pytest.raises(NotImplementedError, match=message):
+        sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+    assert sm.close()
+    assert _stored_msv4_files(path) == previous
+
+
 @needs_measures
 @pytest.mark.parametrize("reverse", [False, True], ids=["name-length", "scan-order"])
 def test_msv4_append_uses_max_scan_with_long_dataset_names(tmp_path: Path, reverse: bool) -> None:
