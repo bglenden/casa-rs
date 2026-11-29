@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use casa_core::cancellation::Cancellation;
 use casa_core::measures::MjdHighPrec;
 use casa_core::memory::btree_node_bytes;
 use casa_observation::{
@@ -30,6 +31,159 @@ use crate::selection::syntax::parse_numeric_id_ranges;
 use crate::subtables::MetadataDirection;
 
 const UNAVAILABLE_ARRAY: i32 = -1;
+
+/// The stored element flags and report identities of one acquired MSv4 row.
+pub struct Msv4FlagRow<'a> {
+    /// Antenna names in stored baseline order.
+    pub antennas: [&'a str; 2],
+    /// Whether both ends refer to the same antenna catalogue entry.
+    pub autocorrelation: bool,
+    /// The field's stored name.
+    pub field: &'a str,
+    /// Numeric scan identifier.
+    pub scan: i32,
+    /// Observing session identifier.
+    pub observation: u32,
+    /// The same displayed window identifier used by the plain summary.
+    pub window: i32,
+    /// MSv4 has no ARRAY_ID. The summary uses the unavailable value -1.
+    pub array: i32,
+    /// The names of the stored correlations, in axis order.
+    pub correlations: &'a [&'static str],
+    /// The number of channels in the row.
+    pub channels: usize,
+    /// Validated Boolean bytes in channel-major, correlation-minor order.
+    pub flags: &'a [u8],
+}
+
+/// Visit acquired rows of each MSv4 base group for a read-only flag summary.
+/// The stored WEIGHT is used to skip padding rows, while the counts use
+/// the stored FLAG bytes even when an acquired row has a nonfinite weight.
+///
+/// The opening, streaming batch and bound on report entries share the local
+/// observation budget. Consumers retain only their counts between calls.
+///
+/// # Errors
+/// The input lacks the required catalogue or payload, changes generation
+/// while it is being read, or exceeds the observation budget.
+pub fn visit_msv4_flag_rows(
+    path: &Path,
+    per_channel: bool,
+    per_correlation: bool,
+    cancellation: Option<&Cancellation>,
+    mut visit: impl FnMut(Msv4FlagRow<'_>),
+) -> Result<(), ObservationError> {
+    let source = Msv4SummarySource::bind(path)?;
+    let observation = source.open_base()?;
+    let catalogue = observation.catalogue();
+    let (fixed, projection_scratch) = plan_catalogue(&observation, source.budget)?;
+    let fixed = fixed.saturating_add(flag_report_bytes(catalogue, per_channel, per_correlation));
+    grant(fixed.saturating_add(projection_scratch), source.budget)?;
+    let (_, indices) = catalogue_subtables(&observation)?;
+    for (index, &(window, _)) in indices.iter().enumerate() {
+        if cancellation.is_some_and(Cancellation::is_cancelled) {
+            break;
+        }
+        let id = PartitionId(index as u32);
+        let request = request(&observation, id, fixed, source.budget, ReadKind::FlagReport)?;
+        let names: Vec<_> = catalogue
+            .partition(id)
+            .correlations
+            .iter()
+            .map(|correlation| crate::stokes_name(correlation.casacore_code()))
+            .collect();
+        observation.visit_stored_flag_batches(&request, |batch, raw| {
+            if cancellation.is_some_and(Cancellation::is_cancelled) {
+                return Ok(false);
+            }
+            visit_flag_batch(batch, raw, window, &names, &mut visit)?;
+            Ok(true)
+        })?;
+    }
+    source.verify_generation()
+}
+
+fn visit_flag_batch(
+    batch: &VisibilityBatch<'_>,
+    raw: &[u8],
+    window: i32,
+    correlations: &[&'static str],
+    visit: &mut impl FnMut(Msv4FlagRow<'_>),
+) -> Result<(), ObservationError> {
+    let catalogue = batch.catalogue;
+    let partition = catalogue.partition(batch.partition);
+    let weights = batch.group.weights.expect("weights were requested");
+    let cells = batch.channel_count() * correlations.len();
+    if cells == 0 || raw.len() != weights.len() {
+        return Err(ObservationError::InvalidStore {
+            reason: "the stored FLAG and WEIGHT axes disagree in the flag summary".into(),
+        });
+    }
+    for (sample, (flags, weights)) in raw
+        .chunks_exact(cells)
+        .zip(weights.outer_iter())
+        .enumerate()
+    {
+        if !has_finite_weight(&weights) {
+            continue;
+        }
+        let coordinates = batch.sample(sample);
+        let pair = coordinates.baseline;
+        let [first, second] = [pair.antenna1, pair.antenna2]
+            .map(|id| catalogue.antennas[id.0 as usize].name.as_str());
+        let scan = batch.scan(sample).expect("scans were requested");
+        let scan = catalogue.scans[scan.0 as usize]
+            .number
+            .ok_or_else(|| unsupported("a nonnumeric MSv4 scan name in the flag summary"))?;
+        visit(Msv4FlagRow {
+            antennas: [first, second],
+            autocorrelation: pair.antenna1 == pair.antenna2,
+            field: &catalogue.fields[coordinates.field.0 as usize].name,
+            scan,
+            observation: partition.observation.0,
+            window,
+            array: UNAVAILABLE_ARRAY,
+            correlations,
+            channels: batch.channel_count(),
+            flags,
+        });
+    }
+    Ok(())
+}
+
+fn flag_report_bytes(catalogue: &Catalogue, per_channel: bool, per_correlation: bool) -> usize {
+    let mut entries = 1_usize
+        .saturating_add(catalogue.antennas.len())
+        .saturating_add(catalogue.fields.len())
+        .saturating_add(catalogue.scans.len())
+        .saturating_add(catalogue.observations.len())
+        .saturating_add(catalogue.windows.len());
+    for partition in &catalogue.partitions {
+        entries = entries
+            .saturating_add(partition.correlations.len())
+            .saturating_add(if per_channel {
+                partition.frequencies_hz.len()
+            } else {
+                0
+            })
+            .saturating_add(if per_correlation {
+                partition.correlations.len()
+            } else {
+                0
+            });
+    }
+    let names = catalogue
+        .antennas
+        .iter()
+        .map(|entry| entry.name.len())
+        .chain(catalogue.fields.iter().map(|entry| entry.name.len()))
+        .fold(0_usize, usize::saturating_add);
+    // Decimal keys, combined channel or correlation keys, their owned
+    // strings, and the eventual ordered task record can coexist.
+    btree_node_bytes::<String, (u64, u64)>(entries)
+        .saturating_add(entries.saturating_mul(192))
+        .saturating_add(names.saturating_mul(4))
+}
 
 pub(super) fn summarize(
     path: &Path,
@@ -665,6 +819,7 @@ enum ReadKind {
     Summary,
     Uv,
     WidthCheck,
+    FlagReport,
 }
 
 fn read_kind(catalogue: &Catalogue, id: PartitionId, uv: Option<&UvRead<'_>>) -> ReadKind {
@@ -686,19 +841,20 @@ fn request(
 ) -> Result<AccessRequest, ObservationError> {
     let partition = observation.catalogue().partition(id);
     let uv = kind == ReadKind::Uv;
-    let summary = kind != ReadKind::WidthCheck;
+    let summary = matches!(kind, ReadKind::Summary | ReadKind::Uv);
+    let flag_report = kind == ReadKind::FlagReport;
     let mut request = AccessRequest {
         partitions: vec![id],
         data_group: "base".into(),
         roles: Roles {
             values: false,
-            flags: uv,
+            flags: uv || flag_report,
             weights: true,
             uvw: uv,
             time_centroid: false,
             interval: summary,
             exposure: summary && observation.has_exposure(id),
-            scan: summary,
+            scan: summary || flag_report,
         },
         weights: WeightRequest::Stored,
         channels: 0..partition.frequencies_hz.len(),
