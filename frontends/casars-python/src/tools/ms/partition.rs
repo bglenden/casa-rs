@@ -90,7 +90,7 @@ impl PyMsTool {
         let time_split = operation == "split" && options.time_averaging.is_some();
         let write = |options: MsTransformTaskOptions, checkpoints| {
             let checkpoints: Option<(SplitCheckpoints, Arc<OnceLock<String>>)> = checkpoints;
-            let attached = self.attached.lock().map_err(runtime_error)?;
+            let attached = self.attached.lock()?;
             let Some(ms) = attached.as_ref() else {
                 if operation != "partition" {
                     return Err(runtime_error("Table column DATA_DESC_ID is unknown"));

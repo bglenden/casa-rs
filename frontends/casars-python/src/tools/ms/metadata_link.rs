@@ -424,7 +424,7 @@ impl PyMsTool {
     #[pyo3(signature = (), text_signature = "($self)")]
     fn reset(&self, py: Python<'_>) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             if let Some(ms) = attached.as_mut() {
                 ms.reset_visibility_selection()?;
             }

@@ -63,7 +63,7 @@ impl PyMsTool {
                 .map_err(runtime_error)?,
         };
         let report = py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(attached) = attached.as_mut() else {
                 return Ok(None);
             };

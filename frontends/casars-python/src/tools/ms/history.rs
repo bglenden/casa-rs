@@ -26,7 +26,7 @@ impl PyMsTool {
     #[pyo3(signature = (), text_signature = "($self)")]
     fn listhistory(&self, py: Python<'_>) -> PyResult<bool> {
         let entries = py.detach(|| -> PyResult<_> {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(attachment) = attached.as_mut() else {
                 return Ok(None);
             };
@@ -91,7 +91,7 @@ impl PyMsTool {
     ) -> PyResult<bool> {
         let message = message.unwrap_or_default();
         if message.is_empty() && parms.as_deref().is_none_or(str::is_empty) {
-            return Ok(false);
+            return self.attached.native_noop();
         }
         self.append_history(py, vec![message], parms, origin, msname, app)
     }
@@ -123,13 +123,13 @@ impl PyMsTool {
     ) -> PyResult<bool> {
         let parms = parms.as_deref().unwrap_or("");
         if messages.is_empty() && parms.is_empty() {
-            return Ok(false);
+            return self.attached.native_noop();
         }
         let origin = origin.as_deref().unwrap_or("");
         let app = app.as_deref().unwrap_or("ms");
         let target = target.filter(|path| !path.as_os_str().is_empty());
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let mut no_locks = BTreeMap::new();
             let result = if let (None, Some(ms)) = (&target, attached.as_mut()) {
                 ms.working_metadata_link()

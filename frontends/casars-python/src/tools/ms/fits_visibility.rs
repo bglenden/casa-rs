@@ -37,7 +37,7 @@ impl PyMsTool {
             new_antenna_names: antnamescheme.eq_ignore_ascii_case("new"),
         };
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let output = Path::new(msfile);
             import_uvfits(Path::new(fitsfile), output, options).map_err(runtime_error)?;
             let output = table_cache_name(output).map_err(runtime_error)?;
@@ -63,7 +63,7 @@ impl PyMsTool {
             overwrite: !nomodify,
         };
         let diagnostics = py.detach(|| -> PyResult<_> {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let output = Path::new(msfile);
             check_fits_idi_replacement(output, options.overwrite)?;
             let staged =
@@ -131,7 +131,7 @@ impl PyMsTool {
             overwrite,
         };
         py.detach(|| {
-            let attached = self.attached.lock().map_err(runtime_error)?;
+            let attached = self.attached.lock()?;
             let Some(attached) = attached.as_ref() else {
                 return Ok(true);
             };

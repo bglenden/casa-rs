@@ -34,7 +34,7 @@ impl PyMsTool {
     ) -> PyResult<bool> {
         let columns = requested_strings(columns, "columns")?;
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached.as_mut() {
                 Some(ms) => ms.initialize_public_iteration(
                     &columns,
@@ -50,7 +50,7 @@ impl PyMsTool {
     #[pyo3(signature = (), text_signature = "($self)")]
     fn iterorigin(&self, py: Python<'_>) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             if let Some(iteration) = attached
                 .as_mut()
                 .and_then(|ms| ms.visibility.iteration.as_mut())
@@ -66,7 +66,7 @@ impl PyMsTool {
     #[pyo3(signature = (), text_signature = "($self)")]
     fn iternext(&self, py: Python<'_>) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached
                 .as_mut()
                 .and_then(|ms| ms.visibility.iteration.as_mut())
@@ -80,7 +80,7 @@ impl PyMsTool {
     #[pyo3(signature = (), text_signature = "($self)")]
     fn iterend(&self, py: Python<'_>) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             if let Some(ms) = attached.as_mut() {
                 ms.visibility.iteration = None;
                 Ok(true)

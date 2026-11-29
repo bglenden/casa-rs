@@ -65,6 +65,8 @@ pub use namespace::{
 };
 #[cfg(unix)]
 pub use namespace::{CalibrationObservation, CalibrationPartition, with_calibration_observation};
+#[cfg(all(unix, feature = "msv4"))]
+pub use summary::Msv4SummarySource;
 pub use summary::{PlainSummaryError, summarize_plain};
 pub use update::UpdateSession;
 #[cfg(unix)]

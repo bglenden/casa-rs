@@ -147,7 +147,7 @@ impl PyMsTool {
 
 impl PyMsTool {
     fn fit_continuum_scratch(&self, options: &ContinuumScratchOptions) -> PyResult<bool> {
-        let mut attachment = self.attached.lock().map_err(runtime_error)?;
+        let mut attachment = self.attached.lock()?;
         let attached = attachment
             .as_mut()
             .ok_or_else(|| runtime_error("Table column DATA_DESC_ID is unknown"))?;

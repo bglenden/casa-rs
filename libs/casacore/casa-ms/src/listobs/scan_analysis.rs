@@ -87,7 +87,7 @@ pub(super) fn summarize_scans<'a>(
                     .entry(spw_id)
                     .or_insert((0.0, 0));
                 entry.0 += if group_scan_by_field {
-                    row.interval_seconds
+                    row.interval_seconds * f64::from(row.count)
                 } else {
                     row.exposure_seconds
                 };

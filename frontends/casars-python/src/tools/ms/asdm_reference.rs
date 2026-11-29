@@ -24,7 +24,7 @@ impl PyMsTool {
         #[pyo3(from_py_with = path_argument)] abspath: PyResult<String>,
     ) -> PyResult<String> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached.as_mut() {
                 Some(ms) => ms.asdm_reference(abspath),
                 None => Ok(String::new()),

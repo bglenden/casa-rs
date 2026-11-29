@@ -50,10 +50,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use casa_ms::MeasurementSet;
+#[cfg(unix)]
+use casa_ms::observation_io::Msv4SummarySource;
+use casa_ms::observation_io::is_msv4_store;
 use casa_tables::{Table, TableOptions, TablePartNames, TableWriteLock, table_cache_name};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBoolMethods};
+
+use self::attachment::{AttachmentState, unsupported_msv4};
 
 /// CASA's `ms` tool.
 #[pyclass(name = "ms", module = "casars.tools", frozen)]
@@ -259,24 +264,38 @@ impl PyMsTool {
         #[pyo3(from_py_with = strict_bool)] check: bool,
     ) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
-            *attached = None;
-            let path = table_cache_name(Path::new(thems)).map_err(runtime_error)?;
-            *attached = Some(AttachedMs::open(path, !nomodify, lock, check)?);
+            self.attached.reopen(|| {
+                let name = table_cache_name(Path::new(thems)).map_err(runtime_error)?;
+                if is_msv4_store(&name) {
+                    if !nomodify || lock || check {
+                        return Err(unsupported_msv4(
+                            "ms.open with write access, table locking, or native MAIN checks",
+                        ));
+                    }
+                    #[cfg(unix)]
+                    {
+                        let path = name.canonicalize().map_err(runtime_error)?;
+                        let reader =
+                            Msv4SummarySource::open(&path).map_err(attachment::msv4_error)?;
+                        return Ok(AttachmentState::Msv4 {
+                            name,
+                            reader: Box::new(reader),
+                        });
+                    }
+                    #[cfg(not(unix))]
+                    return Err(unsupported_msv4("ms.open in this build"));
+                }
+                Ok(AttachmentState::Native(Some(AttachedMs::open(
+                    name, !nomodify, lock, check,
+                )?)))
+            })?;
             Ok(true)
         })
     }
 
     #[pyo3(signature = (), text_signature = "($self)")]
     fn close(&self, py: Python<'_>) -> PyResult<bool> {
-        py.detach(|| {
-            Ok(self
-                .attached
-                .lock()
-                .map_err(runtime_error)?
-                .take()
-                .is_some())
-        })
+        py.detach(|| self.attached.close())
     }
 
     #[pyo3(signature = (), text_signature = "($self)")]
@@ -291,7 +310,7 @@ impl PyMsTool {
         #[pyo3(from_py_with = strict_bool)] reverse: bool,
     ) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(ms) = attached.as_mut().filter(|ms| ms.writable) else {
                 return Ok(false);
             };
