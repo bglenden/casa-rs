@@ -427,7 +427,9 @@ axis, including windows with different channel counts. Use the default data
 selection, no prior calibration tables, and default normalization,
 parallactic-angle, and correlation-dependent flagging controls. Each scan name
 must map to a distinct decimal scan number and each solution group must fit
-within one observation partition.
+within one observation partition. The store must supply `TIME_CENTROID` and
+`time.integration_time` for each dataset. Fields that follow an ephemeris
+are unavailable for this solve.
 
 The task writes a CASA-format B Jones calibration table. MSv4 inputs outside
 this profile, including BPOLY, append, combined windows, frequency binning, and

@@ -219,6 +219,8 @@ pub struct CalibrationObservation<'a> {
     /// The legacy IDs used for solution grouping and publication, in
     /// catalogue partition order.
     pub partitions: &'a [CalibrationPartition<'a>],
+    /// Whether the traversal supplies stored MSv4 weights and padding.
+    pub is_msv4: bool,
     /// The observation budget remaining once its reader and subtables are held.
     pub available_bytes: usize,
 }
@@ -238,6 +240,31 @@ pub fn with_calibration_observation<T>(
     admit_msv2: impl FnOnce(&MeasurementSet) -> Result<(), ObservationError>,
     query: impl FnOnce(CalibrationObservation<'_>) -> T,
 ) -> Result<T, ObservationError> {
+    with_calibration_layout(source, admit_msv2, query, false)
+}
+
+/// Open the observation for a B Jones solve. MSv4 fields and timing must
+/// be representable before the adapter projects calibration subtables.
+///
+/// # Errors
+/// As [`with_calibration_observation`], and when MSv4 contains a moving
+/// field or a dataset lacks the required stored timing.
+#[cfg(unix)]
+pub fn with_bandpass_observation<T>(
+    source: &Path,
+    admit_msv2: impl FnOnce(&MeasurementSet) -> Result<(), ObservationError>,
+    query: impl FnOnce(CalibrationObservation<'_>) -> T,
+) -> Result<T, ObservationError> {
+    with_calibration_layout(source, admit_msv2, query, true)
+}
+
+#[cfg(unix)]
+fn with_calibration_layout<T>(
+    source: &Path,
+    admit_msv2: impl FnOnce(&MeasurementSet) -> Result<(), ObservationError>,
+    query: impl FnOnce(CalibrationObservation<'_>) -> T,
+    require_bandpass_metadata: bool,
+) -> Result<T, ObservationError> {
     let budget = super::creation::default_memory_bytes()?;
     let mut grant = |required| {
         if required > budget {
@@ -255,6 +282,9 @@ pub fn with_calibration_observation<T>(
         {
             let observation =
                 super::Msv4Observation::open_granted(source, &OpenOptions::default(), &mut grant)?;
+            if require_bandpass_metadata {
+                observation.admit_bandpass()?;
+            }
             let catalogue = observation.catalogue();
             let held = observation
                 .held_bytes()
@@ -279,13 +309,17 @@ pub fn with_calibration_observation<T>(
                 observation: &observation,
                 subtables: &subtables,
                 partitions: &partitions,
+                is_msv4: true,
                 available_bytes: budget - held,
             }));
         }
         #[cfg(not(feature = "msv4"))]
-        return Err(ObservationError::Unsupported {
-            what: "an MSv4 store's namespace without casa-ms's msv4 feature",
-        });
+        {
+            let _ = require_bandpass_metadata;
+            return Err(ObservationError::Unsupported {
+                what: "an MSv4 store's namespace without casa-ms's msv4 feature",
+            });
+        }
     }
     let described = Msv2Observation::opening_table_bytes(source);
     grant(described)?;
@@ -317,6 +351,7 @@ pub fn with_calibration_observation<T>(
         observation: &observation,
         subtables: observation.measurement_set(),
         partitions: &partitions,
+        is_msv4: false,
         available_bytes: budget - held,
     }))
 }

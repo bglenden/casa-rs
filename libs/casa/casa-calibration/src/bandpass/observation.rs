@@ -4,9 +4,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use casa_ms::observation_io::{
-    CalibrationObservation, is_msv4_store, with_calibration_observation,
-};
+use casa_ms::MeasurementSet;
+use casa_ms::observation_io::{CalibrationObservation, is_msv4_store, with_bandpass_observation};
 use casa_observation::ObservationError;
 
 use crate::output::CalibrationOutputMode;
@@ -16,7 +15,8 @@ use crate::solve::observation_gain::{
     admit_msv2, read_groups, supports_point_source_bins, unrepresented_layout,
 };
 
-use crate::solve::{GainSolveCombine, GainSolveError, GainType};
+use crate::solve::{GainSolveCombine, GainSolveError, GainType, RefAntSelector};
+use crate::solve_stats::SolveStats;
 
 use super::{
     BandpassIntervals, BandpassSolveCombine, BandpassSolveControls, BandpassSolveError,
@@ -51,9 +51,19 @@ pub(crate) fn solve(
 ) -> Result<Option<BandpassSolveReport>, BandpassSolveError> {
     let is_msv4 = is_msv4_store(path);
     let opening = crate::timing::Phase::start("bandpass_observation_open");
-    let read = with_calibration_observation(path, admit_msv2, |input| {
+    let read = with_bandpass_observation(path, admit_bandpass_msv2, |input| {
         drop(opening);
         control.check()?;
+        if !is_msv4
+            && input
+                .observation
+                .catalogue()
+                .fields
+                .iter()
+                .any(|field| field.ephemeris.is_some())
+        {
+            return Ok(None);
+        }
         if let Some(what) = unrepresented_layout(
             input.observation.catalogue(),
             input.partitions,
@@ -92,6 +102,17 @@ pub(crate) fn solve(
     }
 }
 
+fn admit_bandpass_msv2(ms: &MeasurementSet) -> Result<(), ObservationError> {
+    if ms.main_table().schema().is_some_and(|schema| {
+        !schema.contains_column("DATA") && schema.contains_column("FLOAT_DATA")
+    }) {
+        return Err(ObservationError::Unsupported {
+            what: "FLOAT_DATA-only MSv2 bandpass through the observation solve",
+        });
+    }
+    admit_msv2(ms)
+}
+
 fn solve_open(
     path: &Path,
     request: &BandpassSolveRequest,
@@ -103,7 +124,16 @@ fn solve_open(
 ) -> Result<BandpassSolveReport, BandpassSolveError> {
     validate_bandpass_request(request)?;
     let ms = input.subtables;
-    let mut refants = resolve_refants(ms, &request.refant)?.into_iter();
+    let (refants, skip) = match resolve_refants(ms, &request.refant) {
+        Ok(refants) => (refants, false),
+        Err(GainSolveError::ResolveRefAnt { .. })
+            if input.is_msv4 && matches!(request.refant, RefAntSelector::Expression { .. }) =>
+        {
+            (Vec::new(), true)
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut refants = refants.into_iter();
     let refant_id = refants.next().unwrap_or(-1);
     let antennas = all_antenna_ids(ms)?;
     let mut solver = BandpassIntervals::new(ms, request, controls, &antennas, refant_id, false)?;
@@ -111,14 +141,29 @@ fn solve_open(
         input,
         batch_bytes,
         group_options(request, controls),
+        input.is_msv4,
         control,
-        |group| solver.solve(group, control),
+        |group| {
+            if skip {
+                Ok(())
+            } else {
+                solver.solve(group, control)
+            }
+        },
     )?;
     control.check()?;
     if selection.is_empty() {
         return Err(GainSolveError::EmptySelection.into());
     }
     let selected_data = selection.finish(ms)?;
+    if skip {
+        return Ok(empty_report(
+            request,
+            -1,
+            selected_data,
+            SolveStats::default(),
+        ));
+    }
     if solver.rows.is_empty() {
         return Ok(empty_report(
             request,
@@ -177,7 +222,7 @@ mod tests {
 
     use crate::bandpass::BandpassSolveCuts;
     use crate::solve::observation_gain::tests::{one_integration_bytes, trial_ms};
-    use crate::solve::{GainSolveInterval, GainSolveModelSource, RefAntSelector};
+    use crate::solve::{GainSolveInterval, GainSolveModelSource};
 
     use super::*;
 
@@ -209,7 +254,7 @@ mod tests {
                 ..BandpassSolveCuts::CASA_DEFAULTS
             }),
         };
-        with_calibration_observation(&path, admit_msv2, |input| {
+        with_bandpass_observation(&path, admit_bandpass_msv2, |input| {
             let controls = BandpassSolveControls::default();
             let mode = CalibrationOutputMode::Create;
             let whole = solve_open(

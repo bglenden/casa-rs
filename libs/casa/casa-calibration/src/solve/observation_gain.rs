@@ -204,6 +204,7 @@ struct ObservationBins<'a, Finish> {
     options: SolveGroupOptions,
     groups: BTreeMap<GroupKey, ScanAccumulator>,
     width_s: f64,
+    require_finite_weights: bool,
     selection: SelectedDataBuilder,
     flags: Vec<bool>,
     finish: Finish,
@@ -252,6 +253,7 @@ fn read_solutions(
         input,
         batch_bytes,
         options,
+        false,
         control,
         |mut group| -> Result<(), GainSolveError> {
             control.check()?;
@@ -315,6 +317,7 @@ pub(crate) fn read_groups<Error: From<GainSolveError>>(
     input: &CalibrationObservation<'_>,
     batch_bytes: usize,
     options: SolveGroupOptions,
+    require_finite_weights: bool,
     control: SolveControl<'_>,
     finish: impl FnMut(SolveAccumulator) -> Result<(), Error>,
 ) -> Result<SelectedDataBuilder, Error> {
@@ -329,6 +332,7 @@ pub(crate) fn read_groups<Error: From<GainSolveError>>(
         options,
         groups: BTreeMap::new(),
         width_s,
+        require_finite_weights,
         selection: SelectedDataBuilder::default(),
         flags: Vec::new(),
         finish,
@@ -478,6 +482,7 @@ impl<Error: From<GainSolveError>, Finish: FnMut(SolveAccumulator) -> Result<(), 
         let per_time = batch.samples_per_time();
         let zero = MjdHighPrec::new(0.0, 0.0);
         let control = self.control;
+        let require_finite_weights = self.require_finite_weights;
         for start in fragment.samples.clone().step_by(per_time.max(1)) {
             let mut usable = batch
                 .baselines
@@ -491,9 +496,16 @@ impl<Error: From<GainSolveError>, Finish: FnMut(SolveAccumulator) -> Result<(), 
                     {
                         return Some(Err(error));
                     }
+                    if baseline.is_auto() {
+                        return None;
+                    }
                     let weights = weights.slice_move(s![sample, .., ..]).reversed_axes();
-                    (!baseline.is_auto() && !weights.iter().all(|weight| weight.is_nan()))
-                        .then_some(Ok((index, sample, baseline, weights)))
+                    let present = if require_finite_weights {
+                        weights.iter().any(|weight| weight.is_finite())
+                    } else {
+                        weights.iter().any(|weight| !weight.is_nan())
+                    };
+                    present.then_some(Ok((index, sample, baseline, weights)))
                 });
             // Empty or autocorrelation-only times do not start or advance
             // an interval. Bind its coordinates at the first usable sample.

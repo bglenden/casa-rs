@@ -1221,6 +1221,34 @@ impl Observation for Msv4Observation {
 }
 
 impl Msv4Observation {
+    /// The fixed FIELD and timing needed before a B Jones table can be projected.
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn admit_bandpass(&self) -> Result<(), ObservationError> {
+        if self
+            .catalogue
+            .fields
+            .iter()
+            .any(|field| field.ephemeris.is_some())
+        {
+            return Err(ObservationError::Unsupported {
+                what: "an MSv4 bandpass FIELD that follows an ephemeris",
+            });
+        }
+        for dataset in &self.datasets {
+            if dataset.centroid.is_none() {
+                return Err(ObservationError::Unsupported {
+                    what: "MSv4 bandpass without TIME_CENTROID",
+                });
+            }
+            if dataset.interval_s.is_none() {
+                return Err(ObservationError::Unsupported {
+                    what: "MSv4 bandpass without time.integration_time",
+                });
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(unix)]
     pub(in crate::observation_io) fn calibration_fields_and_scans(
         &self,
