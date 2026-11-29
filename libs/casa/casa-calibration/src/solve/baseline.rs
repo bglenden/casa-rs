@@ -300,6 +300,13 @@ fn solve_group(
     let mut spectra = group.delay_spectra().collect::<Vec<_>>();
     spectra
         .sort_unstable_by_key(|spectrum| (spectrum.buffer, spectrum.antennas, spectrum.receptor));
+    #[cfg_attr(
+        not(feature = "solve-test-hooks"),
+        allow(
+            clippy::unused_enumerate_index,
+            reason = "spectrum indices identify opt-in checkpoints"
+        )
+    )]
     for (_index, spectrum) in spectra.into_iter().enumerate() {
         control.check()?;
         #[cfg(feature = "solve-test-hooks")]

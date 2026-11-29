@@ -120,6 +120,13 @@ impl FringeSearch {
             self.plane[delay * times + rate]
         };
         let (mut best_delay, mut best_rate, mut maximum) = (0, 0, -1.);
+        #[cfg_attr(
+            not(feature = "solve-test-hooks"),
+            allow(
+                clippy::unused_enumerate_index,
+                reason = "rate row indices identify opt-in checkpoints"
+            )
+        )]
         for (_row, rate) in rates.enumerate() {
             control.check()?;
             #[cfg(feature = "solve-test-hooks")]

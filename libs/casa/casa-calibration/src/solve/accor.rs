@@ -193,6 +193,13 @@ fn solve_group(
     let correlation_count = correlation_types_for_ddid(ms, first.1)?.len();
     let origin = group.min_time;
     let (mut offset, mut total) = (0., 0.);
+    #[cfg_attr(
+        not(feature = "solve-test-hooks"),
+        allow(
+            clippy::unused_enumerate_index,
+            reason = "spectrum indices identify opt-in checkpoints"
+        )
+    )]
     for (_index, spectrum) in group.delay_spectra().enumerate() {
         control.check()?;
         #[cfg(feature = "solve-test-hooks")]
