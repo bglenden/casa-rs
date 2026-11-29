@@ -366,6 +366,12 @@ fn read_partition<Error: From<GainSolveError>>(
     } else {
         request
     };
+    #[cfg(all(test, feature = "solve-test-hooks"))]
+    crate::solve_test_hooks::observe(crate::solve_test_hooks::Checkpoint::ObservationReadStarted(
+        id.0,
+        budget,
+        request.batch_bytes,
+    ));
     let mut traversal = input
         .observation
         .bind_read(&request)
@@ -425,6 +431,10 @@ fn read_partition<Error: From<GainSolveError>>(
         })
         .into());
     }
+    #[cfg(all(test, feature = "solve-test-hooks"))]
+    crate::solve_test_hooks::observe(
+        crate::solve_test_hooks::Checkpoint::ObservationReadFinished(id.0, traversal.counters()),
+    );
     Ok(())
 }
 

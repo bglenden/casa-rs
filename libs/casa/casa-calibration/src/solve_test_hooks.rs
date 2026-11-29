@@ -30,6 +30,12 @@ pub enum Checkpoint {
     ObservationBatchStarted(usize),
     /// One visibility batch has been accumulated.
     ObservationBatchFinished(usize),
+    /// The aggregation probe is about to traverse a partition.
+    #[cfg(test)]
+    ObservationReadStarted(u32, usize, usize),
+    /// The aggregation probe has finished a partition's actual solver read.
+    #[cfg(test)]
+    ObservationReadFinished(u32, casa_observation::IoCounters),
     /// One batch of read-only prior-calibration inputs is about to be read.
     PriorBatchStarted(usize),
     /// One batch of read-only prior-calibration rows has been processed.
