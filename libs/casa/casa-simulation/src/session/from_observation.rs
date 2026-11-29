@@ -275,23 +275,21 @@ impl Simulator {
         source: OpenedObservation,
     ) -> SimulatorResult<Vec<casa_ms::observation_io::creation::Loss>> {
         let original_scans = source.stored_scans.len();
-        if self.data_plan.has_steps_before_append(original_scans)
-            && !self
-                .data_plan
-                .single_incremental_component_prediction(original_scans)
-        {
-            return Err(append_refusal(
-                "one incremental component-list prediction on the original scans is supported before append, with no additional DATA operations",
-            ));
-        }
+        let plan = &self.data_plan;
         let patch = (!self.data_plan.is_empty()).then_some(self);
-        if patch.is_some()
-            && (self.data_plan.has_query()
-                || !(self.data_plan.components_only()
-                    || self.data_plan.direct_thermal_only()
-                    || self
-                        .data_plan
-                        .append_simple_noise_and_components(self.scans.len())))
+        if plan.has_steps_before_append(original_scans) {
+            if !(plan.single_incremental_component_prediction(original_scans)
+                || plan.components_then_simple_noise(original_scans, self.scans.len()))
+            {
+                return Err(append_refusal(
+                    "incremental component-list prediction before append permits only one subsequent simple-noise application",
+                ));
+            }
+        } else if patch.is_some()
+            && (plan.has_query()
+                || !(plan.components_only()
+                    || plan.direct_thermal_only()
+                    || plan.append_simple_noise_and_components(self.scans.len())))
         {
             return Err(append_refusal(
                 "append permits component-list prediction, direct thermal noise, or one incremental component prediction and one simple-noise application with the same field and window selection and scan extent",

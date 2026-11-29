@@ -173,27 +173,41 @@ impl DataPlan {
                 if *predicted == scans)
     }
 
-    /// One incremental component prediction and one simple-noise corruption
-    /// over the same selected scans, in either recorded call order.
-    pub(super) fn append_simple_noise_and_components(&self, scans: usize) -> bool {
-        use DataStep::PredictComponents;
+    /// A component prediction followed by simple noise. The operations may
+    /// have different selections when prediction precedes the append.
+    pub(super) fn components_then_simple_noise(&self, predicted: usize, corrupted: usize) -> bool {
         match self.phases() {
             [phase] if append_phase(phase) => matches!(
                 phase.steps_for_scan(0),
-                [PredictComponents { scans: prediction, .. }, noise]
-                    if *prediction == scans && append_simple_noise(phase, noise, scans)
+                [DataStep::PredictComponents { scans, .. }, noise]
+                    if *scans == predicted && append_simple_noise(phase, noise, corrupted)
             ),
-            [noise, prediction]
-                if append_phase(noise)
-                    && append_phase(prediction)
-                    && noise.selection == prediction.selection =>
+            [prediction, noise]
+                if predicted < corrupted && append_phase(prediction) && append_phase(noise) =>
             {
-                matches!((noise.steps_for_scan(0), prediction.steps_for_scan(0)),
-                    ([step], [PredictComponents { scans: prediction, .. }])
-                        if *prediction == scans && append_simple_noise(noise, step, scans))
+                matches!((prediction.steps_for_scan(0), noise.steps_for_scan(0)),
+                    ([DataStep::PredictComponents { scans, .. }], [step])
+                        if *scans == predicted && append_simple_noise(noise, step, corrupted))
             }
             _ => false,
         }
+    }
+
+    /// One incremental component prediction and one simple-noise corruption
+    /// over the same selected scans, in either recorded call order.
+    pub(super) fn append_simple_noise_and_components(&self, scans: usize) -> bool {
+        if self.components_then_simple_noise(scans, scans) {
+            return true;
+        }
+        let [noise, prediction] = self.phases() else {
+            return false;
+        };
+        append_phase(noise)
+            && append_phase(prediction)
+            && noise.selection == prediction.selection
+            && matches!((noise.steps_for_scan(0), prediction.steps_for_scan(0)),
+                ([step], [DataStep::PredictComponents { scans: predicted, .. }])
+                    if *predicted == scans && append_simple_noise(noise, step, scans))
     }
 
     pub(crate) fn updates_acquisition(&self, index: usize, scan: &super::observe::Scan) -> bool {
@@ -201,6 +215,12 @@ impl DataPlan {
             phase.selection.contains_scan(scan)
                 && phase.touches_window(index, scan.spectral_window_id)
         })
+    }
+
+    pub(crate) fn predicts_acquisition(&self, index: usize, scan: &super::observe::Scan) -> bool {
+        self.phases
+            .iter()
+            .any(|phase| phase.selection.contains_scan(scan) && phase.predicts_scan(index))
     }
 
     pub(crate) fn predicts_images(&self) -> bool {

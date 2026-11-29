@@ -867,10 +867,73 @@ def test_msv4_prediction_before_append_refuses_other_profiles(tmp_path: Path, pr
         assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
         assert sm.setdata(fieldid=[0], spwid=[0])
         assert sm.predict(complist=str(component), incremental=True)
-        with pytest.raises(NotImplementedError, match="no additional DATA operations"):
+        with pytest.raises(NotImplementedError, match="only one subsequent simple-noise application"):
             sm.close()
     assert _stored_msv4_files(source) == _stored_msv4_files(sibling) == original
     assert set(tmp_path.iterdir()) == before
+
+
+@needs_measures
+@pytest.mark.parametrize("prediction_field", [0, 1])
+def test_msv4_prediction_before_append_then_selected_noise(
+    tmp_path: Path, prediction_field: int,
+) -> None:
+    source = _msv4_scratch_append_fixture(tmp_path)
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    original = _stored_msv4_files(source)
+    products = []
+    for label, predict, noise in (
+        ("append-only", False, False), ("predicted", True, False),
+        ("noisy", False, True), ("combined", True, True),
+    ):
+        output = shutil.copytree(source, tmp_path / f"{label}.ps.zarr")
+        sm = _existing_scratch_append_session(output)
+        if predict:
+            assert sm.setdata(fieldid=[prediction_field], spwid=[0])
+            assert sm.predict(complist=str(component), incremental=True)
+        assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+        if noise:
+            assert sm.setdata(fieldid=[0], spwid=[0])
+            assert sm.setseed(617)
+            assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
+            assert sm.corrupt()
+        assert _stored_msv4_files(output) == original
+        assert sm.close()
+        vis = tmp_path / f"{label}.ms"
+        report = casars.tasks.msconvert(
+            vis=str(output), outputvis=str(vis), outformat="msv2", padding="omitted",
+            datagroups=["base", "corrected", "model"],
+        )
+        assert report.successful, report.describe()
+        with closing(open_table(vis)) as table:
+            assert table.nrows() == 216
+            order = np.lexsort(tuple(read_column(table, key) for key in ("ANTENNA2", "ANTENNA1", "TIME")))
+            products.append({key: read_column(table, key)[order] for key in (
+                "TIME", "FIELD_ID", "SCAN_NUMBER", "ANTENNA1", "ANTENNA2", "DATA_DESC_ID",
+                "UVW", "WEIGHT", "FLAG", "EXPOSURE", "DATA", "CORRECTED_DATA", "MODEL_DATA",
+            )})
+
+    plain, predicted, noisy, combined = products
+    appended = plain["SCAN_NUMBER"] == 3
+    model = (plain["FIELD_ID"] == prediction_field) & ~appended
+    noise = plain["FIELD_ID"] == 0
+    assert appended.sum() == model.sum() == 72 and noise.sum() == 144
+    assert np.all(np.any(predicted["MODEL_DATA"][model] != plain["MODEL_DATA"][model], axis=(1, 2)))
+    np.testing.assert_array_equal(combined["MODEL_DATA"][appended], 0)
+    np.testing.assert_array_equal(combined["MODEL_DATA"], predicted["MODEL_DATA"])
+    for key, actual in combined.items():
+        if key in ("DATA", "CORRECTED_DATA"):
+            np.testing.assert_array_equal(actual[noise & ~model], noisy[key][noise & ~model], err_msg=key)
+            np.testing.assert_array_equal(actual[~noise], predicted[key][~noise], err_msg=key)
+        elif key != "MODEL_DATA":
+            np.testing.assert_array_equal(actual, plain[key], err_msg=key)
+    np.testing.assert_array_equal(combined["CORRECTED_DATA"][noise], combined["DATA"][noise])
+    mixed_draws = (combined["DATA"] - predicted["DATA"])[noise]
+    standalone_draws = (noisy["DATA"] - plain["DATA"])[noise]
+    assert np.all(np.any(mixed_draws != 0, axis=(1, 2)))
+    np.testing.assert_allclose(mixed_draws, standalone_draws, rtol=0, atol=1e-6)
+    assert _stored_msv4_files(source) == original
 
 
 @needs_measures
