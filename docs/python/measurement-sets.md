@@ -117,6 +117,8 @@ queries outside this set.
 
 `projects`, `observers`, and `observatorynames` return one entry per observing
 session. Multiple observers for a session are joined by a comma and space.
+Partitions with the same explicit session or execution identity and matching
+session metadata can share a session across constituent telescopes.
 `observatorynames` requires a consistent declared overall telescope for
 each session. `name()` returns the attachment path, including any alias.
 Reopen to see catalogue changes or to read from a replaced directory.

@@ -171,3 +171,43 @@ def test_msmetadata_alias_and_replaced_directory_require_reopen(tmp_path):
     assert metadata.done()
     assert stored_entries(displaced) == before
     assert stored_entries(original) == after
+
+
+def test_msmetadata_one_explicit_session_across_constituent_telescopes(tmp_path):
+    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    first = store / "ms_trial_0"
+    second = store / "ms_trial_1"
+    shutil.copytree(first, second)
+    coordinate = second / "antenna_xds/telescope_name"
+    header = coordinate / "zarr.json"
+    layout = json.loads(header.read_text())
+    assert layout["codecs"][0]["name"] == "bytes"
+    assert layout["chunk_grid"]["configuration"]["chunk_shape"] == layout["shape"]
+    width = layout["data_type"]["configuration"]["length_bytes"]
+    layout["codecs"] = layout["codecs"][:1]
+    header.write_text(json.dumps(layout))
+    names = ["ACA", *(["VLA"] * (layout["shape"][0] - 1))]
+    (coordinate / "c/0").write_bytes(b"".join(
+        name.encode("utf-32-le").ljust(width, b"\0") for name in names
+    ))
+
+    metadata = tools.msmetadata()
+    assert metadata.open(str(store))
+    # Without an explicit identity, keep the established telescope distinction.
+    assert metadata.nobservations() == 2
+    info = json.loads((first / "zarr.json").read_text())["attributes"]["observation_info"]
+    info.update(session_reference_UID="uid://A001/X1/X3", execution_block_UID="uid://A001/X1/X2")
+    for dataset in (first, second):
+        update_attributes(dataset, observation_info=info)
+    assert metadata.open(str(store))
+    assert metadata.nobservations() == 1
+    assert metadata.projects() == [PROJECT]
+    assert metadata.observers() == ["casa-rs"]
+    assert metadata.observatorynames() == ["VLA"]
+
+    # The same session cannot supply two contradictory overall declarations.
+    update_attributes(second / "antenna_xds", overall_telescope_name="ACA")
+    assert metadata.open(str(store))
+    assert metadata.nobservations() == 1
+    with pytest.raises(NotImplementedError, match="consistent declared overall_telescope_name"):
+        metadata.observatorynames()

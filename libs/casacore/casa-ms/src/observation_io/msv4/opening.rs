@@ -27,6 +27,35 @@ use super::metadata::{has_node, invalid, open_array, selected_data_groups, stora
 use super::read::{Dataset, GroupArrays, Msv4Observation, dataset_antennas};
 use crate::observation_io::OpenOptions;
 
+#[derive(Clone, Copy)]
+pub(super) enum OpeningProfile {
+    Full,
+    #[cfg(unix)]
+    Summary,
+    #[cfg(unix)]
+    Catalogue,
+}
+
+impl OpeningProfile {
+    pub(super) fn only_group(self) -> Option<&'static str> {
+        match self {
+            #[cfg(unix)]
+            Self::Summary => Some("base"),
+            _ => None,
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn group_identified_sessions(self) -> bool {
+        matches!(self, Self::Catalogue)
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn group_identified_sessions(self) -> bool {
+        false
+    }
+}
+
 impl Msv4Observation {
     /// Open the processing set at `path`.
     ///
@@ -72,7 +101,7 @@ impl Msv4Observation {
         options: &OpenOptions,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<Self, ObservationError> {
-        Self::open_granted_at(path.as_ref(), options, grant, None, None)
+        Self::open_granted_at(path.as_ref(), options, grant, None, OpeningProfile::Full)
     }
 
     /// Open the processing set only if its acquired directory matches the
@@ -86,7 +115,28 @@ impl Msv4Observation {
         options: &OpenOptions,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<Self, ObservationError> {
-        Self::open_granted_at(path.as_ref(), options, grant, Some(expected), None)
+        Self::open_granted_at(
+            path.as_ref(),
+            options,
+            grant,
+            Some(expected),
+            OpeningProfile::Full,
+        )
+    }
+
+    #[cfg(unix)]
+    pub(super) fn open_catalogue(
+        path: &Path,
+        expected: &std::fs::File,
+        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+    ) -> Result<Self, ObservationError> {
+        Self::open_granted_at(
+            path,
+            &OpenOptions::default(),
+            grant,
+            Some(expected),
+            OpeningProfile::Catalogue,
+        )
     }
 
     /// Open the base-group catalogue for the observation summary. Read no
@@ -102,7 +152,7 @@ impl Msv4Observation {
             &OpenOptions::default(),
             grant,
             Some(expected),
-            Some("base"),
+            OpeningProfile::Summary,
         )
     }
 
@@ -111,7 +161,7 @@ impl Msv4Observation {
         options: &OpenOptions,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
         expected: Option<&std::fs::File>,
-        only_group: Option<&str>,
+        profile: OpeningProfile,
     ) -> Result<Self, ObservationError> {
         #[cfg(unix)]
         let directory = Arc::new(std::fs::File::open(path).map_err(storage)?);
@@ -128,6 +178,7 @@ impl Msv4Observation {
         let metadata = held::metadata_bytes(path);
         grant(metadata)?;
         let (store, names) = open_processing_set(path)?;
+        let only_group = profile.only_group();
         let projections: Vec<Projection> = names
             .iter()
             .map(|name| project(&store, &format!("/{name}"), only_group))
@@ -156,7 +207,7 @@ impl Msv4Observation {
                 &format!("/{name}"),
                 antennas,
                 receptors,
-                only_group,
+                profile,
             )?;
         }
         let last_times: Vec<(Vec<FieldId>, f64)> = observation

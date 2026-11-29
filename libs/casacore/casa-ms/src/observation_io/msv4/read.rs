@@ -30,7 +30,7 @@ use super::metadata::{
     invalid, numbers, open_array, require_layout, require_units, selected_data_groups, storage,
     strings, text, time_reference, visibility_units,
 };
-use super::opening::{self, open_processing_set};
+use super::opening::{self, OpeningProfile, open_processing_set};
 use crate::observation_io::OpenOptions;
 use crate::observation_io::msv2::{metres, radians};
 
@@ -192,7 +192,7 @@ impl Msv4Observation {
         path: &str,
         antennas: &[(String, AntennaId)],
         receptors: BTreeMap<AntennaId, Receptors>,
-        only_group: Option<&str>,
+        profile: OpeningProfile,
     ) -> Result<(), ObservationError> {
         let group = visibility_group(store, path)?;
         let attributes = group.attributes();
@@ -206,7 +206,7 @@ impl Msv4Observation {
             });
         }
         let baselines = baselines(store, path, antennas)?;
-        let observation = self.observation_info(store, path, attributes)?;
+        let observation = self.observation_info(store, path, attributes, profile)?;
         let (times, time_attributes) = numbers::<f64>(store, &format!("{path}/time"))?;
         let (time_scale, time_origin) = time_reference(&time_attributes, "time")?;
         let interval_s = time_attributes
@@ -273,7 +273,7 @@ impl Msv4Observation {
         // Each field dataset's fields, by the dataset and its groups' UVW
         // frame.
         let mut contexts: Vec<((String, DirectionRef), Vec<FieldId>)> = Vec::new();
-        for record in selected_data_groups(attributes, only_group)? {
+        for record in selected_data_groups(attributes, profile.only_group())? {
             let uvw = format!("{path}/{}", record.uvw);
             let uvw_frame = direction_frame(open_array(store, &uvw)?.attributes(), "UVW")?;
             let key = (record.field_and_source.clone(), uvw_frame);
@@ -344,13 +344,14 @@ impl Msv4Observation {
         Ok(())
     }
 
-    /// The catalogue's observing session for this dataset's
-    /// `observation_info` and telescope, added if new.
+    /// Intern the dataset's observing session. The metadata view also
+    /// groups explicitly identified sessions spanning constituent arrays.
     fn observation_info(
         &mut self,
         store: &Arc<FilesystemStore>,
         path: &str,
         attributes: &serde_json::Map<String, serde_json::Value>,
+        profile: OpeningProfile,
     ) -> Result<ObservationId, ObservationError> {
         let telescope = strings(store, &format!("{path}/antenna_xds/telescope_name"))?
             .into_iter()
@@ -392,7 +393,11 @@ impl Msv4Observation {
         let observations = &mut self.catalogue_mut().observations;
         let index = observations
             .iter()
-            .position(|known| *known == entry)
+            .position(|known| {
+                *known == entry
+                    || (profile.group_identified_sessions()
+                        && known.same_identified_session(&entry))
+            })
             .unwrap_or_else(|| {
                 observations.push(entry);
                 observations.len() - 1
