@@ -81,8 +81,10 @@ finally:
     ms.close()
 ```
 
-The MSv4 tool keeps the processing set it opened. An exchanged directory
-requires a fresh open. Its scan records use `StateId=-1` and report
+The MSv4 tool keeps the processing set it opened. Each summary rereads the
+base metadata and uses that catalogue to interpret the stored weights.
+An exchanged directory requires a fresh open. Its scan records use
+`StateId=-1` and report
 occupied row counts and effective integration times. A scan number
 shared by distinct observing sessions is unavailable in the tool's
 scan-number-keyed record. For this attachment, the implemented operations

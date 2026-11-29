@@ -2,6 +2,7 @@
 //! Acquisitions and scalar summary identities of a held MSv4 base group.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -29,38 +30,48 @@ pub(super) fn summarize(
     path: &Path,
     options: &ListObsOptions,
 ) -> Result<ListObsSummary, PlainSummaryError> {
-    Msv4SummarySource::open(path)?
+    Msv4SummarySource::bind(path)?
         .summarize(options, false)
         .map(|(summary, _)| summary)
 }
 
 /// A read-only MSv4 base-group summary source tied to the directory
-/// generation opened by the caller. It retains the admitted catalogue
-/// and opens payload objects relative to its held directory.
+/// generation opened by the caller. Each summary loads the base catalogue
+/// and reads payload objects through the reader bound for that call.
 pub struct Msv4SummarySource {
     path: PathBuf,
+    directory: File,
     generation: (u64, u64, i64, i64),
-    observation: Msv4Observation,
     budget: usize,
 }
 
 impl Msv4SummarySource {
-    /// Bind the current processing set and admit its base-group catalogue.
+    /// Bind the current processing set and validate its base-group catalogue.
     /// # Errors
     /// The store is unreadable, cannot supply the base group, changes during
     /// opening, or its catalogue exceeds the opening budget.
     pub fn open(path: &Path) -> Result<Self, ObservationError> {
+        let source = Self::bind(path)?;
+        source.open_base()?;
+        Ok(source)
+    }
+
+    fn bind(path: &Path) -> Result<Self, ObservationError> {
         let budget = default_memory_bytes()?;
         let directory = casa_tables::publication::open_directory_identity(path).map_err(storage)?;
         let generation = directory_generation(&directory.metadata().map_err(storage)?);
-        let observation = Msv4Observation::open_summary_base(path, &directory, &mut |bytes| {
-            grant(bytes, budget)
-        })?;
         Ok(Self {
             path: path.to_path_buf(),
+            directory,
             generation,
-            observation,
             budget,
+        })
+    }
+
+    fn open_base(&self) -> Result<Msv4Observation, ObservationError> {
+        self.verify_generation()?;
+        Msv4Observation::open_summary_base(&self.path, &self.directory, &mut |bytes| {
+            grant(bytes, self.budget)
         })
     }
 
@@ -96,18 +107,17 @@ impl Msv4SummarySource {
         options: &ListObsOptions,
         tool_view: bool,
     ) -> Result<(ListObsSummary, Vec<MetadataDirection>), PlainSummaryError> {
-        self.verify_generation()?;
-        let observation = &self.observation;
+        let observation = self.open_base()?;
         let catalogue = observation.catalogue();
-        let (fixed, integrations) = plan(observation, self.budget)?;
+        let (fixed, integrations) = plan(&observation, self.budget)?;
         let fixed = fixed.saturating_add(if tool_view {
             btree_node_bytes::<i32, i32>(catalogue.scans.len())
         } else {
             0
         });
         grant(fixed, self.budget)?;
-        let (metadata, indices) = catalogue_subtables(observation)?;
-        let (usage, rows) = self.acquire_partitions(indices, integrations, fixed)?;
+        let (metadata, indices) = catalogue_subtables(&observation)?;
+        let (usage, rows) = self.acquire_partitions(&observation, indices, integrations, fixed)?;
         validate_source_directions(catalogue, &usage)?;
         let (summary, directions) = ListObsSummary::from_msv4_facts(
             &self.path,
@@ -138,6 +148,7 @@ impl Msv4SummarySource {
 
     fn acquire_partitions(
         &self,
+        observation: &Msv4Observation,
         indices: Vec<(i32, i32)>,
         integrations: usize,
         fixed: usize,
@@ -150,8 +161,8 @@ impl Msv4SummarySource {
         let mut rows = ScanRows::with_capacity(integrations);
         for (partition, (_, description)) in indices.into_iter().enumerate() {
             let id = PartitionId(partition as u32);
-            let request = request(&self.observation, id, fixed, self.budget)?;
-            let mut source = self.observation.bind_held_summary(&request)?;
+            let request = request(observation, id, fixed, self.budget)?;
+            let mut source = observation.bind_held_summary(&request)?;
             let mut buffers = BatchBuffers::with_envelope(source.estimate.peak_buffer_bytes());
             while let Some(event) = source.next(&mut buffers)? {
                 if let ReadEvent::Batch(batch) = event {

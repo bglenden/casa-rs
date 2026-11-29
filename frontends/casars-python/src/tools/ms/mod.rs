@@ -264,44 +264,38 @@ impl PyMsTool {
         #[pyo3(from_py_with = strict_bool)] check: bool,
     ) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock_state()?;
-            *attached = AttachmentState::default();
-            let name = table_cache_name(Path::new(thems)).map_err(runtime_error)?;
-            if is_msv4_store(&name) {
-                if !nomodify || lock || check {
-                    return Err(unsupported_msv4(
-                        "ms.open with write access, table locking, or native MAIN checks",
-                    ));
+            self.attached.reopen(|| {
+                let name = table_cache_name(Path::new(thems)).map_err(runtime_error)?;
+                if is_msv4_store(&name) {
+                    if !nomodify || lock || check {
+                        return Err(unsupported_msv4(
+                            "ms.open with write access, table locking, or native MAIN checks",
+                        ));
+                    }
+                    #[cfg(unix)]
+                    {
+                        let path = name.canonicalize().map_err(runtime_error)?;
+                        let reader =
+                            Msv4SummarySource::open(&path).map_err(attachment::msv4_error)?;
+                        return Ok(AttachmentState::Msv4 {
+                            name,
+                            reader: Box::new(reader),
+                        });
+                    }
+                    #[cfg(not(unix))]
+                    return Err(unsupported_msv4("ms.open in this build"));
                 }
-                #[cfg(unix)]
-                {
-                    let path = name.canonicalize().map_err(runtime_error)?;
-                    let reader = Msv4SummarySource::open(&path).map_err(attachment::msv4_error)?;
-                    *attached = AttachmentState::Msv4 {
-                        name,
-                        reader: Box::new(reader),
-                    };
-                    return Ok(true);
-                }
-                #[cfg(not(unix))]
-                return Err(unsupported_msv4("ms.open in this build"));
-            }
-            *attached =
-                AttachmentState::Native(Some(AttachedMs::open(name, !nomodify, lock, check)?));
+                Ok(AttachmentState::Native(Some(AttachedMs::open(
+                    name, !nomodify, lock, check,
+                )?)))
+            })?;
             Ok(true)
         })
     }
 
     #[pyo3(signature = (), text_signature = "($self)")]
     fn close(&self, py: Python<'_>) -> PyResult<bool> {
-        py.detach(|| {
-            let mut attached = self.attached.lock_state()?;
-            Ok(match std::mem::take(&mut *attached) {
-                AttachmentState::Native(ms) => ms.is_some(),
-                #[cfg(unix)]
-                AttachmentState::Msv4 { .. } => true,
-            })
-        })
+        py.detach(|| self.attached.close())
     }
 
     #[pyo3(signature = (), text_signature = "($self)")]

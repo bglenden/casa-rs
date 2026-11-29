@@ -141,6 +141,53 @@ def test_ms_summary_refuses_replacement_until_reopened(tmp_path):
     assert tree_digests(original) == replacement_before
 
 
+def test_ms_summary_reads_nested_coords_and_weights_together(tmp_path):
+    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    ms = tools.ms()
+    assert ms.open(str(store))
+    verify_trial_summary(ms.summary(), 1, -1)
+    change_scan_name(store, 9)
+    weights, = store.glob("*/WEIGHT")
+    chunks = [chunk for chunk in (weights / "c/0").rglob("*") if chunk.is_file()]
+    assert len(chunks) == 2
+    for chunk in chunks:
+        chunk.unlink()
+    persisted = tree_digests(store)
+
+    fresh = tools.ms()
+    assert fresh.open(str(store))
+    for attached in (ms, fresh):
+        report = attached.summary()
+        assert report["numrecords"] == 70
+        assert "scan_1" not in report
+        scan, = report["scan_9"].values()
+        assert scan["scanId"] == 9 and scan["nRow"] == 70
+        assert scan["StateId"] == -1
+        assert attached.close()
+    assert tree_digests(store) == persisted
+
+
+def test_ms_empty_history_calls_follow_attachment_format(tmp_path):
+    native = unpack(tmp_path, "ms_trial.ms")
+    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    persisted = tree_digests(store)
+    ms = tools.ms()
+    assert ms.writehistory() is False
+    assert ms.writehistory_batch() is False
+    assert ms.open(str(store))
+    with pytest.raises(NotImplementedError, match=r"MSv4.*#1055"):
+        ms.writehistory()
+    with pytest.raises(NotImplementedError, match=r"MSv4.*#1055"):
+        ms.writehistory_batch()
+    assert ms.open(str(native))
+    assert ms.writehistory() is False
+    assert ms.writehistory_batch() is False
+    assert ms.close()
+    assert ms.writehistory() is False
+    assert ms.writehistory_batch() is False
+    assert tree_digests(store) == persisted
+
+
 def test_ms_summary_refuses_colliding_scans_from_two_sessions(tmp_path):
     store = unpack(tmp_path, "ms_trial.ps.zarr")
     source, = store.glob("*/WEIGHT")
