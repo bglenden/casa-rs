@@ -248,6 +248,24 @@ impl Msv4Observation {
                 .sum::<usize>()
     }
 
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn held_directory(&self) -> &std::fs::File {
+        &self.directory
+    }
+
+    /// Workspace to decode the held processing-set root's current group metadata.
+    ///
+    /// # Errors
+    /// The root metadata's regular file or its length cannot be read.
+    #[cfg(unix)]
+    pub fn continuation_root_metadata_bytes(&self) -> Result<usize, ObservationError> {
+        let file = super::bound_root::read(&self.directory, std::ffi::OsStr::new("zarr.json"))
+            .map_err(storage)?;
+        let bytes = file.metadata().map_err(storage)?.len();
+        Ok(super::GROUP_METADATA_OVERHEAD
+            .saturating_add(super::decoded_group_metadata_bytes(bytes)))
+    }
+
     /// The name of partition `id`'s dataset in the processing set.
     ///
     /// # Panics

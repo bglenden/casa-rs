@@ -316,7 +316,73 @@ def test_msv4_append_keeps_old_datasets_and_observation_identity(tmp_path: Path)
 
 
 @needs_measures
-@pytest.mark.parametrize("profile", ["unit", "consolidated", "replacement", "budget"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["name-length", "scan-order"])
+def test_msv4_append_uses_max_scan_with_long_dataset_names(tmp_path: Path, reverse: bool) -> None:
+    path = tmp_path / "append.ps.zarr"
+    sm = simulator(backend="cpu")
+    assert sm.open(str(path), outformat="msv4")
+    configure(sm)
+    assert sm.observe("F", "L", starttime="0s", stoptime="20s")
+    assert sm.observe("F", "L", starttime="20s", stoptime="40s")
+    assert sm.close()
+    first, second = sorted(entry for entry in path.iterdir() if entry.is_dir())
+    short, long = ("a", "z" * 253)
+    first.rename(path / (long if reverse else short))
+    second.rename(path / (short if reverse else long))
+    previous = _stored_msv4_files(path)
+
+    continuation = _msv4_append_session(path)
+    assert continuation.observe("F_0", "L_0", starttime="40s", stoptime="60s")
+    assert continuation.close()
+    actual = _stored_msv4_files(path)
+    assert {name: actual[name] for name in previous} == previous
+    created = {name.parts[0] for name in actual.keys() - previous.keys()}
+    assert len(created) == 1 and len(next(iter(created))) < 64
+    vis = tmp_path / "reopened.ms"
+    report = casars.tasks.msconvert(
+        vis=str(path), outputvis=str(vis), outformat="msv2", padding="omitted"
+    )
+    assert report.successful, report.describe()
+    with closing(open_table(vis)) as table:
+        assert table.nrows() == 60
+        np.testing.assert_array_equal(np.unique(read_column(table, "SCAN_NUMBER")), [1, 2, 3])
+
+
+@needs_measures
+@pytest.mark.parametrize("metadata_change", ["missing-processor", "overall-telescope"])
+def test_msv4_append_inherits_telescope_and_missing_processor(
+    tmp_path: Path, metadata_change: str
+) -> None:
+    path = tmp_path / "append.ps.zarr"
+    _msv4_append_fixture(path)
+    source = next(entry for entry in path.iterdir() if entry.is_dir())
+    group = source / "zarr.json"
+    antennas = source / "antenna_xds"
+    if metadata_change == "missing-processor":
+        metadata = json.loads(group.read_text())
+        del metadata["attributes"]["processor_info"]
+        group.write_text(json.dumps(metadata))
+    else:
+        metadata = json.loads((antennas / "zarr.json").read_text())
+        metadata["attributes"]["overall_telescope_name"] = "Merged Array"
+        (antennas / "zarr.json").write_text(json.dumps(metadata))
+    previous = _stored_msv4_files(path)
+
+    sm = _msv4_append_session(path)
+    assert sm.observe("F_0", "L_0", starttime="20s", stoptime="40s")
+    assert sm.close()
+    result = next(entry for entry in path.iterdir() if entry.is_dir() and entry != source)
+    old_attributes = json.loads(group.read_text())["attributes"]
+    new_attributes = json.loads((result / "zarr.json").read_text())["attributes"]
+    assert ("processor_info" in new_attributes) == ("processor_info" in old_attributes)
+    assert new_attributes.get("processor_info") == old_attributes.get("processor_info")
+    assert _stored_msv4_files(result / "antenna_xds") == _stored_msv4_files(antennas)
+    current = _stored_msv4_files(path)
+    assert {name: current[name] for name in previous} == previous
+
+
+@needs_measures
+@pytest.mark.parametrize("profile", ["unit", "consolidated", "replacement", "budget", "grown-root"])
 def test_msv4_append_refusal_preserves_the_store(tmp_path: Path, profile: str) -> None:
     path = tmp_path / "kept.ps.zarr"
     _msv4_append_fixture(path)
@@ -332,7 +398,7 @@ def test_msv4_append_refusal_preserves_the_store(tmp_path: Path, profile: str) -
             "kind": "inline", "must_understand": False, "metadata": {},
         }
         root.write_text(json.dumps(metadata))
-    sm = _msv4_append_session(path, 4 << 20 if profile == "budget" else 512 << 20)
+    sm = _msv4_append_session(path, 4 << 20 if profile in ("budget", "grown-root") else 512 << 20)
     previous = _stored_msv4_files(path)
     if profile == "unit":
         with pytest.raises(NotImplementedError, match="base Jy group"):
@@ -347,10 +413,17 @@ def test_msv4_append_refusal_preserves_the_store(tmp_path: Path, profile: str) -
             (path / "replacement-marker").write_bytes(b"foreign")
             assert _stored_msv4_files(displaced) == previous
             previous = _stored_msv4_files(path)
+        if profile == "grown-root":
+            root = path / "zarr.json"
+            metadata = json.loads(root.read_text())
+            metadata["attributes"]["note"] = "A" * (2 << 20)
+            root.write_text(json.dumps(metadata))
+            previous = _stored_msv4_files(path)
         expected = {
             "consolidated": (NotImplementedError, "consolidated metadata"),
             "replacement": (RuntimeError, "changed since the stored scans"),
             "budget": (RuntimeError, "resource policy"),
+            "grown-root": (RuntimeError, "append's stored root metadata"),
         }
         kind, message = expected[profile]
         with pytest.raises(kind, match=message):

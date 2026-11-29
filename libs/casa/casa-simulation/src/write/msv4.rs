@@ -113,15 +113,28 @@ pub(crate) fn append_processing_set(
     let mut plans = dataset_plans(&planned)?;
     let plan = &mut plans[0];
     let (catalogue, template) = append_catalogue(old, session, *scan, plan)?;
-    let source_name = (0..old.partitions.len())
-        .map(|id| source.source.dataset_name(PartitionId(id as u32)))
-        .max()
-        .ok_or_else(|| unsupported("append requires a stored base dataset"))?;
-    let name = format!("{source_name}_append");
     let path = session.path();
     verify_directory(path, &source.directory)?;
     let error = msv4_error("publish the appended MSv4 dataset");
-    let replacement = Msv4Replacement::hold(path).map_err(&error)?;
+    let replacement = Msv4Replacement::hold_opened(&source.source).map_err(&error)?;
+    let root_metadata = source
+        .source
+        .continuation_root_metadata_bytes()
+        .map_err(&error)?;
+    // Check the held root's current size before any private output is
+    // written. The exact copied headers are charged together before decode.
+    drop(
+        admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: "the MSv4 append's stored root metadata",
+                memory: root_metadata as u64,
+            },
+        )
+        .map_err(SimulatorError::admission)?,
+    );
+    let name = append_dataset_name(path, old.partitions.len(), scan.scan.scan_number)?;
     let stage = Stage::reserve(path, "simulation-append").map_err(&error)?;
     let rendered = render_appended_dataset(
         session,
@@ -149,6 +162,22 @@ pub(crate) fn append_processing_set(
     } else {
         Vec::new()
     })
+}
+
+fn append_dataset_name(
+    path: &std::path::Path,
+    datasets: usize,
+    scan: i32,
+) -> SimulatorResult<String> {
+    for index in 0..=datasets {
+        let name = format!("~casa-rs-append-{scan:010}-{index:010}");
+        match path.join(&name).symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(name),
+            Err(error) => return Err(SimulatorError::raised(error.to_string())),
+            Ok(_) => continue,
+        }
+    }
+    Err(unsupported("no unused dataset name for the append"))
 }
 
 fn append_catalogue(

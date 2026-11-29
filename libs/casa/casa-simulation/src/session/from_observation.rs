@@ -147,6 +147,11 @@ impl Simulator {
                 "the stored observation needs one session and its base Jy group",
             ));
         }
+        if self.scans.iter().any(|scan| scan.scan_number == i32::MAX) {
+            return Err(append_refusal(
+                "the stored scan numbers leave no next scan number",
+            ));
+        }
         let state = &spec.state;
         if !state.sig
             || state.reference
@@ -219,8 +224,15 @@ impl Simulator {
             },
         )
         .map_err(SimulatorError::admission)?;
+        verify_directory(self.path(), &source.directory)?;
+        let Admitted {
+            value: telescope,
+            reservation: _telescope,
+        } = append_telescope(&source, &resources)?;
+        verify_directory(self.path(), &source.directory)?;
         let mut segment = self.append_context(self.path());
         segment.format = self.format;
+        segment.telescope = telescope;
         segment.scans.extend(
             self.scans
                 .iter()
@@ -229,6 +241,59 @@ impl Simulator {
         );
         crate::write::append_processing_set(&segment, &source)
     }
+}
+
+fn append_telescope(
+    opened: &OpenedObservation,
+    resources: &super::SessionResources,
+) -> SimulatorResult<Admitted<String>> {
+    let mut admitted = Reservation::none();
+    let mut refused = None;
+    let mut grant = |required: usize| {
+        let extra = (required as u64).saturating_sub(admitted.memory());
+        if extra == 0 {
+            return Ok(());
+        }
+        match admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: "the stored MSv4 telescope declaration",
+                memory: extra,
+            },
+        ) {
+            Ok(reservation) => {
+                admitted.join(reservation);
+                Ok(())
+            }
+            Err(error) => {
+                refused = Some(error);
+                Err(ObservationError::OverBudget {
+                    what: "the stored MSv4 telescope declaration",
+                    required,
+                    budget: admitted.memory() as usize,
+                })
+            }
+        }
+    };
+    let names = opened
+        .source
+        .declared_telescopes(&mut grant)
+        .map_err(|error| {
+            refused.map_or_else(
+                || append_refusal(&error.to_string()),
+                SimulatorError::admission,
+            )
+        })?;
+    let name = names
+        .into_iter()
+        .next()
+        .expect("one stored observing session");
+    admitted.retain(name.capacity() as u64);
+    Ok(Admitted {
+        value: name,
+        reservation: admitted,
+    })
 }
 
 fn append_refusal(reason: &str) -> SimulatorError {
