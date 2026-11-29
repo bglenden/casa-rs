@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import gc
+import gzip
 import inspect
 import json
 import logging
@@ -373,6 +374,129 @@ def test_msv4_plain_append_keeps_all_scratch_groups(tmp_path: Path) -> None:
             values = read_column(table, column)
             np.testing.assert_array_equal(values[old], sentinel, err_msg=column)
             np.testing.assert_array_equal(values[~old], 0, err_msg=column)
+
+
+@needs_measures
+@pytest.mark.parametrize("rename_original", [False, True])
+def test_msv4_append_then_increment_selected_field(tmp_path: Path, rename_original: bool) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    original, = (child for child in path.iterdir() if child.is_dir())
+    if rename_original:
+        original.rename(path / "~z")
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    before = _stored_msv4_files(path)
+    sm = simulator(backend="cpu", workers=4)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+    assert sm.setdata(fieldid=[0], spwid=[0])
+    assert sm.predict(complist=str(component), incremental=True)
+    assert _stored_msv4_files(path) == before
+    assert sm.close()
+
+    # The staged append and the subsequent DATA program may change only
+    # visibility chunks in the original partition.
+    attrs = json.loads(before[next(key for key in before
+                                  if len(key.parts) == 2 and key.name == "zarr.json")])
+    variables = {group["correlated_data"] for group in attrs["attributes"]["data_groups"].values()}
+    after = _stored_msv4_files(path)
+    assert any(after[key] != data for key, data in before.items()
+               if len(key.parts) > 2 and key.parts[1] in variables)
+    for key, data in before.items():
+        if len(key.parts) < 3 or key.parts[1] not in variables or key.name == "zarr.json":
+            assert after[key] == data, key
+
+    vis = tmp_path / "readback.ms"
+    report = casars.tasks.msconvert(
+        vis=str(path), outputvis=str(vis), outformat="msv2", padding="omitted",
+        datagroups=["base", "corrected", "model"],
+    )
+    assert report.successful, report.describe()
+    with gzip.open(fixture.with_name("sm_existing_append_casa.json.gz"), "rt") as file:
+        expected = next(case["after"]["rows"] for case in json.load(file)["cases"]
+                        if case["name"] == "append_then_selected_increment")
+    expected.sort(key=lambda row: (row["time"], *row["antennas"]))
+    with closing(open_table(vis)) as table:
+        assert table.nrows() == len(expected) == 216
+        order = np.lexsort(tuple(read_column(table, column)
+                                 for column in ("ANTENNA2", "ANTENNA1", "TIME")))
+        for column, key in (("TIME", "time"), ("FIELD_ID", "field"), ("SCAN_NUMBER", "scan_number"),
+                            ("OBSERVATION_ID", "observation_id"), ("EXPOSURE", "exposure"),
+                            ("INTERVAL", "interval")):
+            np.testing.assert_array_equal(read_column(table, column)[order],
+                                          [row[key] for row in expected], err_msg=column)
+        np.testing.assert_array_equal(read_column(table, "WEIGHT")[order],
+                                      [row["weight"] for row in expected])
+        np.testing.assert_allclose(read_column(table, "UVW")[order],
+                                   [row["uvw"] for row in expected], rtol=1e-4, atol=1e-4)
+        flags = read_column(table, "FLAG")[order]
+        count, correlations, channels = flags.shape
+        expected_flags = np.asarray([row["flags"] for row in expected]).reshape(
+            count, channels, correlations
+        )
+        np.testing.assert_array_equal(flags, expected_flags.swapaxes(1, 2))
+        for column in ("DATA", "CORRECTED_DATA", "MODEL_DATA"):
+            data = read_column(table, column)[order]
+            pairs = np.asarray([row[column.lower()] for row in expected])
+            values = (pairs[..., 0] + 1j * pairs[..., 1]).reshape(count, channels, correlations)
+            values = values.swapaxes(1, 2)
+            np.testing.assert_allclose(data, values, rtol=1e-4, atol=1e-6, err_msg=column)
+
+
+@needs_measures
+@pytest.mark.parametrize("change", ["unit", "field-order", "missing-model"])
+def test_msv4_append_prediction_discards_failed_stage(tmp_path: Path, change: str) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    sibling = shutil.copytree(path, tmp_path / "sibling.ps.zarr")
+    original_sibling = _stored_msv4_files(sibling)
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    sm = simulator(backend="cpu")
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+    assert sm.setdata(fieldid=[0])
+    assert sm.predict(complist=str(component), incremental=True)
+    dataset, = (child for child in path.iterdir() if child.is_dir())
+    if change == "field-order":
+        from casars.tools import table as table_tool
+
+        # Encode a valid reordered coordinate through the normal converter.
+        # The existing field/source subgroup already contains both fields.
+        native = tmp_path / "casa.ms"
+        with closing(table_tool()) as table:
+            assert table.open(str(native), nomodify=False)
+            assert table.putcol("FIELD_ID", 1 - read_column(table, "FIELD_ID"))
+        variant = tmp_path / "swapped.ps.zarr"
+        report = casars.tasks.msconvert(vis=str(native), outputvis=str(variant), outformat="msv4")
+        assert report.successful, report.describe()
+        swapped, = variant.glob("*/field_name/c/0")
+        original = dataset / "field_name" / "c" / "0"
+        assert original.read_bytes() != swapped.read_bytes()
+        shutil.copyfile(swapped, original)
+    else:
+        header = dataset / ("VISIBILITY/zarr.json" if change == "unit" else "zarr.json")
+        changed = json.loads(header.read_text())
+        if change == "unit":
+            changed["attributes"]["units"] = "mJy"
+        else:
+            del changed["attributes"]["data_groups"]["model"]
+        header.write_text(json.dumps(changed))
+    previous = _stored_msv4_files(path)
+    before = set(tmp_path.iterdir())
+    message = {
+        "unit": "DATA update requires Jy",
+        "field-order": "prediction coordinates changed",
+        "missing-model": "data group layout changed",
+    }[change]
+    with pytest.raises(NotImplementedError, match=message):
+        sm.close()
+    assert _stored_msv4_files(path) == previous
+    assert _stored_msv4_files(sibling) == original_sibling
+    assert set(tmp_path.iterdir()) == before
 
 
 @needs_measures

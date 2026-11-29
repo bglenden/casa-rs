@@ -36,7 +36,7 @@ pub(crate) struct OpenedObservation {
 #[derive(Clone, Copy)]
 pub(crate) struct StoredScan {
     pub(crate) partition: PartitionId,
-    pub(crate) times: TimeRange,
+    pub(crate) times: TimeSelection,
     /// First sample's ordinal in the processing set's complete ordered grids.
     /// This keeps the seeded sampler independent of selections and batching.
     pub(crate) first_acquisition: u64,
@@ -55,9 +55,29 @@ pub(crate) fn verify_directory(path: &Path, directory: &std::fs::File) -> Simula
 
 pub(super) fn open(path: &Path, options: SimulatorOptions) -> SimulatorResult<Simulator> {
     let directory = casa_tables::publication::open_directory_identity(path).map_err(storage)?;
+    let Admitted {
+        value: source,
+        reservation: opening,
+    } = open_storage(path, options.resources)?;
+    let mut session = Simulator::open_with_format(path, options, SimulatorFormat::Msv4);
+    let stored_scans = restore(&mut session, &source)?;
+    session.scan_memory = Some(Reservation::none());
+    verify_directory(path, &directory)?;
+    session.opened_observation = Some(OpenedObservation {
+        source,
+        stored_scans,
+        directory,
+        _opening: opening,
+    });
+    Ok(session)
+}
+
+pub(crate) fn open_storage(
+    path: &Path,
+    resources: super::SessionResources,
+) -> SimulatorResult<Admitted<Msv4Observation>> {
     let mut opening = Reservation::none();
     let mut refused = None;
-    let resources = options.resources;
     let mut grant = |bytes: usize| {
         let extra = (bytes as u64).saturating_sub(opening.memory());
         if extra == 0 {
@@ -102,17 +122,10 @@ pub(super) fn open(path: &Path, options: SimulatorOptions) -> SimulatorResult<Si
         );
     }
     opening.retain(retained);
-    let mut session = Simulator::open_with_format(path, options, SimulatorFormat::Msv4);
-    let stored_scans = restore(&mut session, &source)?;
-    session.scan_memory = Some(Reservation::none());
-    verify_directory(path, &directory)?;
-    session.opened_observation = Some(OpenedObservation {
-        source,
-        stored_scans,
-        directory,
-        _opening: opening,
-    });
-    Ok(session)
+    Ok(Admitted {
+        value: source,
+        reservation: opening,
+    })
 }
 
 impl Simulator {
@@ -252,9 +265,10 @@ impl Simulator {
         &self,
         source: OpenedObservation,
     ) -> SimulatorResult<Vec<casa_ms::observation_io::creation::Loss>> {
-        if !self.data_plan.is_empty() {
+        let patch = (!self.data_plan.is_empty()).then_some(self);
+        if patch.is_some() && (self.data_plan.has_query() || !self.data_plan.components_only()) {
             return Err(append_refusal(
-                "prediction or corruption combined with append",
+                "append permits component-list prediction with field and window selection",
             ));
         }
         let resources = self.options.resources;
@@ -274,6 +288,7 @@ impl Simulator {
         } = append_telescope(&source, &resources)?;
         verify_directory(self.path(), &source.directory)?;
         let mut segment = self.append_context(self.path());
+        segment.data_plan = Default::default();
         segment.format = self.format;
         segment.telescope = telescope;
         segment.scans.extend(
@@ -282,7 +297,7 @@ impl Simulator {
                 .filter(|scan| scan.planned().is_some())
                 .cloned(),
         );
-        crate::write::append_processing_set(&segment, &source)
+        crate::write::append_processing_set(&segment, &source, patch)
     }
 }
 
@@ -518,7 +533,7 @@ fn restore(
             });
             addresses.push(StoredScan {
                 partition: id,
-                times: TimeRange::of_grid(&grid, start..start + len),
+                times: TimeSelection::Within(TimeRange::of_grid(&grid, start..start + len)),
                 first_acquisition: row as u64,
             });
             row += rows;

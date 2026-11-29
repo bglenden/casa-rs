@@ -902,7 +902,7 @@ impl Msv4Observation {
 /// Whether two fixed field entries are one field: the same name, phase
 /// centre (frame and angles) and source. A shared display name alone is
 /// not.
-fn same_field(a: &FieldEntry, b: &FieldEntry) -> bool {
+pub(super) fn same_field(a: &FieldEntry, b: &FieldEntry) -> bool {
     a.ephemeris.is_none()
         && b.ephemeris.is_none()
         && a.name == b.name

@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Use the stored observation's update session for in-place visibility updates.
 
+use std::collections::HashMap;
+use std::fs::File;
+use std::path::Path;
+
 use casa_core::Complex32;
 use casa_imaging_runtime::pass::WorkerTeam;
-use casa_imaging_runtime::{Demand, Reservation, admit, free_memory};
+use casa_imaging_runtime::{Admitted, Demand, Reservation, admit, free_memory};
 use casa_ms::TARGET_BATCH_BYTES;
-use casa_ms::observation_io::UpdateSession;
+use casa_ms::observation_io::{Msv4Observation, UpdateSession};
 use casa_observation::{
     AccessRequest, BatchBuffers, CorrelationRequest, FieldSelection, Grouping, PartitionEntry,
-    PatchValues, ReadEvent, Roles, TimeSelection, UpdateTarget, VisibilityUnits, WeightRequest,
-    WritableRole,
+    PartitionId, PatchValues, ReadEvent, Roles, TimeSelection, UpdateTarget, VisibilityUnits,
+    WeightRequest, WritableRole,
 };
 use ndarray::{ArrayView3, Axis};
 
@@ -17,7 +21,9 @@ use super::data::{DataBatch, DataStage};
 use super::{ArrayGeometry, RowGeometry, resources::NoiseScales};
 use crate::Simulator;
 use crate::session::error::{SimulatorError, SimulatorResult};
-use crate::session::from_observation::{OpenedObservation, StoredScan, verify_directory};
+use crate::session::from_observation::{
+    OpenedObservation, StoredScan, open_storage, verify_directory,
+};
 
 pub(crate) fn patch_observation(
     session: &Simulator,
@@ -32,6 +38,128 @@ pub(crate) fn patch_observation(
             "MSv4 openfromms supports existing-row component prediction and direct thermal noise (#1055)",
         ));
     }
+    patch_scans(
+        session,
+        opened.source,
+        (session.path(), &opened.directory),
+        opened.stored_scans.iter().copied().enumerate(),
+    )
+}
+
+/// Run the same selected DATA program over both old and new acquisitions in
+/// the append's private replacement. The simulator's scan ordinals follow
+/// call order. Bind their storage addresses by dataset name even if opening
+/// the stage assigns different partition or field ordinals.
+pub(super) fn patch_append(
+    session: &Simulator,
+    original: &OpenedObservation,
+    stage: &Path,
+    appended: &[(usize, String)],
+) -> SimulatorResult<()> {
+    let resources = session.options().resources;
+    let directory = casa_tables::publication::open_directory_identity(stage).map_err(storage)?;
+    let Admitted {
+        value: source,
+        reservation: _opening,
+    } = open_storage(stage, resources)?;
+    let staged = source.catalogue();
+    let old = original.source.catalogue();
+    if staged.antennas.len() != old.antennas.len()
+        || staged
+            .antennas
+            .iter()
+            .zip(&old.antennas)
+            .any(|(new, previous)| {
+                new.name != previous.name
+                    || new.station != previous.station
+                    || new.mount != previous.mount
+                    || new.position.as_itrf() != previous.position.as_itrf()
+                    || new.dish_diameter != previous.dish_diameter
+            })
+    {
+        return Err(SimulatorError::not_yet_implemented(
+            "MSv4 append prediction requires unchanged antenna identities and order (#1055)",
+        ));
+    }
+    let _bindings = admit(
+        resources.host(),
+        resources.policy(),
+        &Demand {
+            phase: "binding staged MSv4 append scans",
+            memory: (staged.partitions.len() as u64)
+                .saturating_mul(128)
+                .saturating_add((session.scans().len() as u64).saturating_mul(size_of::<(
+                    usize,
+                    StoredScan,
+                )>()
+                    as u64)),
+        },
+    )
+    .map_err(SimulatorError::admission)?;
+    let partitions: HashMap<_, _> = (0..staged.partitions.len())
+        .map(|index| {
+            let id = PartitionId(index as u32);
+            (source.dataset_name(id), id)
+        })
+        .collect();
+    let mut scans = Vec::with_capacity(session.scans().len());
+    let mut next_acquisition = 0;
+    let partition = |name: &str| {
+        partitions
+            .get(name)
+            .copied()
+            .ok_or_else(|| storage(format!("dataset {name} is missing from the private append")))
+    };
+    for (index, entry) in old.partitions.iter().enumerate() {
+        let old_id = PartitionId(index as u32);
+        let name = original.source.dataset_name(old_id);
+        let staged_id = partition(name)?;
+        let copied = staged.partition(staged_id);
+        if copied.data_groups.len() != entry.data_groups.len()
+            || entry
+                .data_groups
+                .iter()
+                .any(|group| copied.data_group(&group.name).is_none())
+        {
+            return Err(changed_groups(name));
+        }
+        if !original
+            .source
+            .same_fixed_visibility_coordinates(old_id, &source, staged_id)
+            .map_err(storage)?
+        {
+            return Err(SimulatorError::not_yet_implemented(format!(
+                "MSv4 append prediction coordinates changed in dataset {name} (#1055)"
+            )));
+        }
+    }
+    for (index, mut scan) in original.stored_scans.iter().copied().enumerate() {
+        scan.partition = partition(original.source.dataset_name(scan.partition))?;
+        scans.push((index, scan));
+        next_acquisition += session.scans()[index].row_count() as u64;
+    }
+    for (index, name) in appended {
+        scans.push((
+            *index,
+            StoredScan {
+                partition: partition(name)?,
+                times: TimeSelection::All,
+                first_acquisition: next_acquisition,
+            },
+        ));
+        next_acquisition += session.scans()[*index].row_count() as u64;
+    }
+    drop(partitions);
+    patch_scans(session, source, (stage, &directory), scans.iter().copied())
+}
+
+fn patch_scans(
+    session: &Simulator,
+    source: Msv4Observation,
+    (path, directory): (&Path, &File),
+    scans: impl Iterator<Item = (usize, StoredScan)> + Clone,
+) -> SimulatorResult<()> {
+    let plan = session.data_plan();
     if plan.is_empty() {
         return Ok(());
     }
@@ -53,18 +181,20 @@ pub(crate) fn patch_observation(
         (free_memory(resources.host(), resources.policy()) as usize / 4).min(TARGET_BATCH_BYTES);
     let active = |index| plan.updates_acquisition(index, &session.scans()[index]);
     let mut decode = 0;
-    for (index, scan) in opened.stored_scans.iter().enumerate() {
+    for (index, scan) in scans.clone() {
         let partition = scan.partition;
         if active(index) {
             let airmass = needs_exposure(session, index);
-            let entry = opened.source.catalogue().partition(partition);
-            if airmass && !opened.source.has_exposure(partition) {
+            let entry = source.catalogue().partition(partition);
+            if airmass && !source.has_exposure(partition) {
                 return Err(SimulatorError::not_yet_implemented(format!(
                     "MSv4 Tsys noise requires EFFECTIVE_INTEGRATION_TIME in partition {partition:?} (#1055)"
                 )));
             }
             for target in &targets {
-                let (_, group) = entry.data_group(&target.data_group).expect("opened group");
+                let (_, group) = entry
+                    .data_group(&target.data_group)
+                    .ok_or_else(|| changed_groups(source.dataset_name(partition)))?;
                 if group.units != VisibilityUnits::Jansky {
                     return Err(SimulatorError::not_yet_implemented(format!(
                         "an MSv4 simulator DATA update requires Jy in data group {} of partition {:?}; the stored unit is {:?} (#1055)",
@@ -73,22 +203,21 @@ pub(crate) fn patch_observation(
                 }
             }
             decode = decode.max(
-                opened
-                    .source
-                    .payload_decode_bytes(&request(*scan, entry, batch_budget, airmass))
+                source
+                    .payload_decode_bytes(&request(scan, entry, batch_budget, airmass))
                     .map_err(storage)?,
             );
         }
     }
-    verify_directory(session.path(), &opened.directory)?;
-    let update = UpdateSession::over_msv4(opened.source, &targets).map_err(storage)?;
-    for index in 0..opened.stored_scans.len() {
+    verify_directory(path, directory)?;
+    let update = UpdateSession::over_msv4(source, &targets).map_err(storage)?;
+    for (index, scan) in scans.clone() {
         if active(index) {
             let patch = ScanPatch::new(
                 session,
                 &update,
                 index,
-                opened.stored_scans[index],
+                scan,
                 batch_budget,
                 &indices,
                 decode,
@@ -96,21 +225,27 @@ pub(crate) fn patch_observation(
             drop(patch);
         }
     }
-    for index in 0..opened.stored_scans.len() {
+    for (index, scan) in scans {
         if active(index) {
             ScanPatch::new(
                 session,
                 &update,
                 index,
-                opened.stored_scans[index],
+                scan,
                 batch_budget,
                 &indices,
                 decode,
             )?
-            .write(session, &update, &indices, &team, &opened.directory)?;
+            .write(session, &update, &indices, &team, (path, directory))?;
         }
     }
     Ok(())
+}
+
+fn changed_groups(name: &str) -> SimulatorError {
+    SimulatorError::not_yet_implemented(format!(
+        "MSv4 simulator data group layout changed in dataset {name} (#1055)"
+    ))
 }
 
 /// Only selected thermal applications on this scan and window can ask
@@ -214,7 +349,7 @@ impl<'a> ScanPatch<'a> {
         update: &UpdateSession,
         targets: &[usize],
         team: &WorkerTeam,
-        directory: &std::fs::File,
+        (path, directory): (&Path, &File),
     ) -> SimulatorResult<()> {
         let workers = session
             .options()
@@ -227,7 +362,7 @@ impl<'a> ScanPatch<'a> {
             self.stage.minimum_grid_bytes(),
             self.rows,
         );
-        verify_directory(session.path(), directory)?;
+        verify_directory(path, directory)?;
         let mut traversal = update
             .observation()
             .bind_read(&self.request)
@@ -254,7 +389,7 @@ impl<'a> ScanPatch<'a> {
             let ReadEvent::Batch(batch) = event else {
                 continue;
             };
-            verify_directory(session.path(), directory)?;
+            verify_directory(path, directory)?;
             work.prepare(&batch);
             if let Some(array) = &array {
                 work.airmasses(
@@ -305,7 +440,7 @@ impl<'a> ScanPatch<'a> {
             }
             updater.write(&batch, &values).map_err(storage)?;
         }
-        verify_directory(session.path(), directory)?;
+        verify_directory(path, directory)?;
         updater.finish().map_err(storage)?;
         Ok(())
     }
@@ -411,7 +546,7 @@ fn request(
         roles,
         weights: WeightRequest::Stored,
         channels: 0..channels,
-        times: TimeSelection::Within(scan.times),
+        times: scan.times,
         fields: FieldSelection::All,
         correlations: CorrelationRequest::ALL,
         grouping: Grouping::None,

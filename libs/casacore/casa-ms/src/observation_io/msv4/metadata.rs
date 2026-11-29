@@ -8,7 +8,7 @@ use std::sync::Arc;
 use casa_core::measures::direction::DirectionRef;
 use casa_core::measures::frequency::{FrequencyRef, MFrequency};
 use casa_core::measures::{EpochRef, MjdHighPrec};
-use casa_observation::{ObservationError, PartitionEntry, VisibilityUnits};
+use casa_observation::{ObservationError, PartitionEntry, PartitionId, VisibilityUnits};
 use serde_json::{Map, Value};
 use zarrs::array::{Array, ArrayMetadata, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
@@ -32,6 +32,61 @@ impl super::Msv4Observation {
                 groups.all(|group| group.record.field_and_source == first.record.field_and_source)
             })
         })
+    }
+
+    /// Whether a copied dataset can reuse the held visibility coordinates
+    /// for fixed-field prediction. The caller has bound the same ordered
+    /// antenna identities. Field and scan numbers may differ between
+    /// openings, so compare their meaning on each integration.
+    /// # Errors
+    /// Either partition is absent in its opening.
+    pub fn same_fixed_visibility_coordinates(
+        &self,
+        id: PartitionId,
+        copy: &Self,
+        copied_id: PartitionId,
+    ) -> Result<bool, ObservationError> {
+        let (old, entry) = self.dataset(id)?;
+        let (staged, copied) = copy.dataset(copied_id)?;
+        if !entry.same_content(copied)
+            || entry.spectral_window != copied.spectral_window
+            || entry.baselines != copied.baselines
+            || entry.receptors != copied.receptors
+            || entry.time_scale != copied.time_scale
+            || entry.time_origin.day() != copied.time_origin.day()
+            || entry.time_origin.frac() != copied.time_origin.frac()
+            || old.times != staged.times
+            || old.interval_s != staged.interval_s
+        {
+            return Ok(false);
+        }
+        if let (Some(old), Some(staged)) = (&old.scans, &staged.scans) {
+            if !old.iter().zip(staged).all(|(a, b)| {
+                self.catalogue.scans[a.0 as usize] == copy.catalogue.scans[b.0 as usize]
+            }) {
+                return Ok(false);
+            }
+        } else if old.scans.is_some() || staged.scans.is_some() {
+            return Ok(false);
+        }
+        Ok(entry.data_groups.iter().enumerate().all(|(index, group)| {
+            copied.data_group(&group.name).is_some_and(|(other, dest)| {
+                let old = &old.groups[index];
+                let staged = &staged.groups[other];
+                group.visibilities == dest.visibilities
+                    && group.flags == dest.flags
+                    && group.weights == dest.weights
+                    && group.uvw == dest.uvw
+                    && group.uvw_frame == dest.uvw_frame
+                    && old.record.field_and_source == staged.record.field_and_source
+                    && old.fields.iter().zip(&staged.fields).all(|(a, b)| {
+                        super::read::same_field(
+                            &self.catalogue.fields[a.0 as usize],
+                            &copy.catalogue.fields[b.0 as usize],
+                        )
+                    })
+            })
+        }))
     }
 }
 
