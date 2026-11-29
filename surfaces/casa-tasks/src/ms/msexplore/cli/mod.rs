@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 use casa_contracts::{CasaValue, ParameterValue};
 use casa_core::{ArrayValue, ScalarValue, Value};
+use casa_ms::observation_io::{
+    ObservationError, PlainSummaryError, is_msv4_store, summarize_plain,
+};
 use casa_ms::{
     MeasurementSet, MeasurementSetSummary, MeasurementSetSummaryOutputFormat, MsSelection,
 };
@@ -27,7 +30,7 @@ use serde::Deserialize;
 
 use super::plotms_columns;
 use super::task_contract::{
-    MsExplorePlotArtifact, MsExploreRunTaskResult, msexplore_task_schema_bundle,
+    MsExplorePlotArtifact, MsExploreRunTaskResult, msexplore_task_schema_bundle, open_error_message,
 };
 
 #[derive(Debug)]
@@ -346,7 +349,7 @@ pub(crate) fn run_task(
     } else {
         options_from(task)?
     };
-    let outcome = run(options)?;
+    let outcome = run(options, task.surface() == "msexplore")?;
     let success = if task.surface() == "plotms" {
         TaskSuccess::new(CasaValue::None, &outcome.result)?
     } else {
@@ -552,7 +555,7 @@ fn run_visibility_plot(
 /// first write: the outputs, the flag arguments and the plot (#931). The flag
 /// edit is then made in memory, so a refusal that needs the MeasurementSet
 /// also comes first, and is saved after the summary is written.
-fn run(options: CliOptions) -> Result<RunOutcome, TaskFailure> {
+fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailure> {
     let refused = TaskFailure::validation;
     let failed = TaskFailure::execution;
     super::task_contract::refuse_unwritable_outputs(
@@ -566,21 +569,34 @@ fn run(options: CliOptions) -> Result<RunOutcome, TaskFailure> {
     )
     .map_err(refused)?;
     let flag_edit = build_flag_edit_spec(&options).map_err(refused)?;
+    if plain_summary {
+        let plain = !options.selection.has_text_selection()
+            && options.summary_output.is_none()
+            && options.flag_output.is_none()
+            && options.plot_output.is_none()
+            && flag_edit.is_none()
+            && options.page_spec.is_none()
+            && options.preset.is_none()
+            && options.x_axis.is_none()
+            && options.y_axis.is_none()
+            && options.y_axis2.is_none();
+        if plain {
+            return run_plain_summary(&options);
+        }
+        if is_msv4_store(&options.ms_path) {
+            return Err(refused(
+                "msexplore supports MSv4 only for an unselected summary with preset='none' and no output files",
+            )
+            .at("vis"));
+        }
+    }
     let explore_spec = if options.plot_output.is_some() || flag_edit.is_some() {
         Some(build_explore_spec(&options, false, false).map_err(refused)?)
     } else {
         None
     };
-    let mut ms = MeasurementSet::open(&options.ms_path).map_err(|error| {
-        failed(if options.ms_path.is_dir() {
-            format!(
-                "msexplore currently supports MeasurementSets only; failed to open {} as an MS: {error}",
-                options.ms_path.display()
-            )
-        } else {
-            format!("open MeasurementSet {}: {error}", options.ms_path.display())
-        })
-    })?;
+    let mut ms = MeasurementSet::open(&options.ms_path)
+        .map_err(|error| failed(open_error_message(&options.ms_path, error)))?;
 
     let summary =
         MeasurementSetSummary::from_ms_with_options(&ms, &options.selection.to_summary_options())
@@ -635,6 +651,27 @@ fn run(options: CliOptions) -> Result<RunOutcome, TaskFailure> {
         },
         text,
         note,
+    })
+}
+
+fn run_plain_summary(options: &CliOptions) -> Result<RunOutcome, TaskFailure> {
+    let summary = summarize_plain(&options.ms_path, &options.selection.to_summary_options())
+        .map_err(|error| match error {
+            PlainSummaryError::Open(error) => {
+                TaskFailure::execution(open_error_message(&options.ms_path, error))
+            }
+            PlainSummaryError::Observation(
+                ObservationError::Unsupported { .. } | ObservationError::InvalidRequest { .. },
+            ) => TaskFailure::validation(error.to_string()).at("vis"),
+            error => TaskFailure::execution(error.to_string()),
+        })?;
+    let text = summary
+        .render(options.summary_format)
+        .map_err(|error| TaskFailure::execution(error.to_string()))?;
+    Ok(RunOutcome {
+        result: MsExploreRunTaskResult::plain(summary),
+        text,
+        note: None,
     })
 }
 

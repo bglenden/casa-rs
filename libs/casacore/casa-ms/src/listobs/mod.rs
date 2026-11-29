@@ -34,6 +34,9 @@ use ndarray::IxDyn;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::observation_io::summary::{
+    ScanRow, ScanRows, UsageColumns, msv2_scan_rows, msv2_usage_columns, planned_scalar_scan_rows,
+};
 #[cfg(test)]
 use crate::selection::parser::{parse_correlation_selector, selection_from_options};
 use crate::selection::{MsSelection, resolve_row_indices_with_system_budget};
@@ -42,8 +45,7 @@ use crate::subtables::{
     FieldDirectionColumn, MetadataDirection, SubTable, antenna_observatory_offsets, get_i32,
     has_column,
 };
-use crate::tool_scan_summary::{take_double, take_integer};
-use crate::{MeasurementSet, MsError, MsReadPlan, MsResult, MsSelectionIoBudget};
+use crate::{MeasurementSet, MsError, MsResult};
 
 mod summary;
 
@@ -332,7 +334,7 @@ pub struct ObservationSummary {
 pub struct ScanSummary {
     /// OBSERVATION_ID for the grouped rows.
     pub observation_id: i32,
-    /// ARRAY_ID for the grouped rows.
+    /// ARRAY_ID for the grouped rows. -1 is used where MSv4 has no array axis.
     pub array_id: i32,
     /// SCAN_NUMBER for the grouped rows.
     pub scan_number: i32,
@@ -350,9 +352,9 @@ pub struct ScanSummary {
     pub data_description_ids: Vec<i32>,
     /// Distinct SPECTRAL_WINDOW_ID values derived from `data_description_ids`.
     pub spectral_window_ids: Vec<i32>,
-    /// Distinct STATE_ID values present in the scan group.
+    /// Distinct STATE_ID values present in the scan group. Empty for MSv4.
     pub state_ids: Vec<i32>,
-    /// Scan intents derived from the STATE subtable.
+    /// Scan intents from the MSv2 STATE table or the MSv4 partition.
     pub scan_intents: Vec<String>,
     /// Earliest MAIN.TIME in the group, in MJD seconds.
     pub start_mjd_seconds: f64,
@@ -497,18 +499,18 @@ pub struct AntennaSummary {
 }
 
 #[derive(Debug, Default, Clone)]
-struct MainUsage {
-    field_row_counts: HashMap<i32, usize>,
-    field_unflagged_row_counts: HashMap<i32, f64>,
-    unflagged_row_fractions: Option<Vec<f64>>,
-    used_field_ids: BTreeSet<usize>,
-    used_observation_ids: BTreeSet<usize>,
-    used_array_ids: BTreeSet<i32>,
-    used_antenna_ids: BTreeSet<usize>,
-    used_data_description_ids: BTreeSet<usize>,
-    time_range: Option<(f64, f64)>,
-    selected_row_count: usize,
-    selection_applied: bool,
+pub(crate) struct MainUsage {
+    pub(crate) field_row_counts: HashMap<i32, usize>,
+    pub(crate) field_unflagged_row_counts: HashMap<i32, f64>,
+    pub(crate) unflagged_row_fractions: Option<Vec<f64>>,
+    pub(crate) used_field_ids: BTreeSet<usize>,
+    pub(crate) used_observation_ids: BTreeSet<usize>,
+    pub(crate) used_array_ids: BTreeSet<i32>,
+    pub(crate) used_antenna_ids: BTreeSet<usize>,
+    pub(crate) used_data_description_ids: BTreeSet<usize>,
+    pub(crate) time_range: Option<(f64, f64)>,
+    pub(crate) selected_row_count: usize,
+    pub(crate) selection_applied: bool,
 }
 
 #[derive(Debug, Clone)]

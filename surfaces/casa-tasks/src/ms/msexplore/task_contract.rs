@@ -12,6 +12,7 @@ use casa_contracts::{
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 
+use casa_ms::observation_io::{PlainSummaryError, is_msv4_store, summarize_plain};
 use casa_ms::{MeasurementSet, MeasurementSetSummary};
 use casa_plot_data::msexplore::{
     MsExploreSpec, MsExportFormat, MsFlagEditPreview, MsFlagEditSpec, build_msexplore_payload,
@@ -102,25 +103,28 @@ impl MsExploreRunTaskRequest {
         if self.flag_edit.is_some() || self.plot_export.is_some() {
             self.spec.validate()?;
         }
-        let mut ms = MeasurementSet::open(&self.spec.ms_path).map_err(|error| {
-            if self.spec.ms_path.is_dir() {
-                format!(
-                    "msexplore currently supports MeasurementSets only; failed to open {} as an MS: {error}",
-                    self.spec.ms_path.display()
-                )
-            } else {
-                format!(
-                    "open MeasurementSet {}: {error}",
-                    self.spec.ms_path.display()
-                )
-            }
-        })?;
+        let options = self.spec.selection.to_summary_options();
+        if !self.spec.selection.has_text_selection()
+            && self.spec.plots.is_empty()
+            && self.summary_output_path.is_none()
+            && self.flag_edit.is_none()
+            && self.plot_export.is_none()
+        {
+            let summary =
+                summarize_plain(&self.spec.ms_path, &options).map_err(|error| match error {
+                    PlainSummaryError::Open(error) => open_error_message(&self.spec.ms_path, error),
+                    error => error.to_string(),
+                })?;
+            return Ok(MsExploreRunTaskResult::plain(summary));
+        }
+        if is_msv4_store(&self.spec.ms_path) {
+            return Err("msexplore supports MSv4 only for an unselected summary with no plots or output files".into());
+        }
+        let mut ms = MeasurementSet::open(&self.spec.ms_path)
+            .map_err(|error| open_error_message(&self.spec.ms_path, error))?;
 
-        let summary = MeasurementSetSummary::from_ms_with_options(
-            &ms,
-            &self.spec.selection.to_summary_options(),
-        )
-        .map_err(|error| error.to_string())?;
+        let summary = MeasurementSetSummary::from_ms_with_options(&ms, &options)
+            .map_err(|error| error.to_string())?;
         let flag_edit_preview = match &self.flag_edit {
             Some(flag_edit) if flag_edit.apply => {
                 Some(casa_plot_data::apply_msexplore_flag_edit_for_request(
@@ -201,6 +205,29 @@ pub struct MsExploreRunTaskResult {
     pub flag_edit_output_path: Option<PathBuf>,
     /// Plot artifact metadata when a plot was exported.
     pub plot_export: Option<MsExplorePlotArtifact>,
+}
+
+impl MsExploreRunTaskResult {
+    pub(super) fn plain(summary: MeasurementSetSummary) -> Self {
+        Self {
+            summary,
+            summary_output_path: None,
+            flag_edit_preview: None,
+            flag_edit_output_path: None,
+            plot_export: None,
+        }
+    }
+}
+
+pub(super) fn open_error_message(path: &Path, error: impl std::fmt::Display) -> String {
+    if path.is_dir() {
+        format!(
+            "msexplore currently supports MeasurementSets only; failed to open {} as an MS: {error}",
+            path.display()
+        )
+    } else {
+        format!("open MeasurementSet {}: {error}", path.display())
+    }
 }
 
 /// Canonical `msexplore` task request envelope.

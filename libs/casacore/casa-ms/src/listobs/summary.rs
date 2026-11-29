@@ -3,6 +3,8 @@
 
 use super::*;
 
+type SummaryView<'a> = (bool, Option<&'a OnceLock<Arc<dyn MeasuresProvider>>>);
+
 impl ListObsSummary {
     /// Build a structured `listobs` summary from an open [`MeasurementSet`].
     pub fn from_ms(ms: &MeasurementSet) -> MsResult<Self> {
@@ -61,9 +63,39 @@ impl ListObsSummary {
         let observation_rows = if tool_view { None } else { selected_rows };
         let observations = build_observations(ms, observation_rows)?;
         let main_usage = analyze_main_table(ms, selected_rows, unflagged_context.as_ref())?;
-        let (fields, directions) = build_fields(ms, &main_usage, tool_view)?;
+        Self::from_facts(
+            ms,
+            options,
+            ((tool_view, measures), observations, &main_usage),
+            |field_names, dd_to_spw| {
+                let state_intent_lookup = build_state_intent_lookup(ms)?;
+                let fractions = main_usage.unflagged_row_fractions.as_deref();
+                let rows = msv2_scan_rows(ms, selected_rows, fractions)?;
+                Ok(summarize_scans(
+                    rows,
+                    field_names,
+                    dd_to_spw,
+                    |id| {
+                        state_intent_lookup
+                            .get(&id)
+                            .map_or(&[], std::slice::from_ref)
+                    },
+                    (true, fractions.is_some(), tool_view),
+                ))
+            },
+        )
+    }
+
+    fn from_facts(
+        ms: &MeasurementSet,
+        options: &ListObsOptions,
+        facts: (SummaryView<'_>, Vec<ObservationSummary>, &MainUsage),
+        summarize: impl FnOnce(&HashMap<i32, String>, &HashMap<i32, i32>) -> MsResult<Vec<ScanSummary>>,
+    ) -> MsResult<(Self, Vec<MetadataDirection>)> {
+        let ((tool_view, measures), observations, main_usage) = facts;
+        let (fields, directions) = build_fields(ms, main_usage, tool_view)?;
         let polarization_setups = build_polarizations(ms)?;
-        let data_descriptions = build_data_descriptions(ms, &main_usage)?;
+        let data_descriptions = build_data_descriptions(ms, main_usage)?;
         let spectral_windows =
             build_spectral_windows(ms, &data_descriptions, &polarization_setups)?;
         let used_spw_ids = spectral_windows
@@ -74,7 +106,7 @@ impl ListObsSummary {
         let antennas = build_antennas(
             ms,
             &observations,
-            &main_usage,
+            main_usage,
             tool_view,
             options.verbose,
             measures,
@@ -84,20 +116,11 @@ impl ListObsSummary {
             .iter()
             .map(|field| (field.field_id as i32, field.name.clone()))
             .collect();
-        let state_intent_lookup = build_state_intent_lookup(ms)?;
         let dd_to_spw: HashMap<i32, i32> = data_descriptions
             .iter()
             .map(|dd| (dd.data_description_id as i32, dd.spectral_window_id))
             .collect();
-        let scans = build_scans(
-            ms,
-            selected_rows,
-            &field_name_lookup,
-            &dd_to_spw,
-            &state_intent_lookup,
-            main_usage.unflagged_row_fractions.as_deref(),
-            tool_view,
-        )?;
+        let scans = summarize(&field_name_lookup, &dd_to_spw)?;
 
         let displayed_polarizations = unique_count(
             spectral_windows
@@ -139,6 +162,41 @@ impl ListObsSummary {
             antennas,
         };
         Ok((summary, directions))
+    }
+
+    #[cfg(all(unix, feature = "msv4"))]
+    pub(crate) fn from_msv4_facts(
+        path: &Path,
+        ms: &MeasurementSet,
+        catalogue: &casa_observation::Catalogue,
+        options: &ListObsOptions,
+        (usage, rows): (MainUsage, ScanRows),
+    ) -> MsResult<Self> {
+        let mut observations = build_observations(ms, None)?;
+        for (summary, observation) in observations.iter_mut().zip(&catalogue.observations) {
+            if observation.time_range.is_none() {
+                summary.start_mjd_seconds = None;
+                summary.end_mjd_seconds = None;
+            }
+        }
+        let (mut summary, _) = Self::from_facts(
+            ms,
+            options,
+            ((false, None), observations, &usage),
+            |field_names, dd_to_spw| {
+                Ok(summarize_scans(
+                    rows,
+                    field_names,
+                    dd_to_spw,
+                    |id| catalogue.partitions[id as usize].intents.as_slice(),
+                    (false, false, false),
+                ))
+            },
+        )?;
+        summary.measurement_set.path = Some(path.display().to_string());
+        summary.measurement_set.ms_version = None;
+        summary.measurement_set.time_reference = Some("UTC".into());
+        Ok(summary)
     }
 
     /// Open an on-disk MeasurementSet and summarize it.

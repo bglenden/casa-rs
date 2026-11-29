@@ -6,29 +6,13 @@ use super::*;
     clippy::too_many_lines,
     reason = "predates the function-length limit; #705"
 )]
-pub(super) fn build_scans(
-    ms: &MeasurementSet,
-    selected_rows: Option<&[usize]>,
+pub(super) fn summarize_scans<'a>(
+    input: ScanRows,
     field_name_lookup: &HashMap<i32, String>,
     dd_to_spw: &HashMap<i32, i32>,
-    state_intent_lookup: &HashMap<i32, String>,
-    unflagged_fractions: Option<&[f64]>,
-    group_scan_by_field: bool,
-) -> MsResult<Vec<ScanSummary>> {
-    #[derive(Debug, Clone)]
-    struct MainRowInfo {
-        observation_id: i32,
-        array_id: i32,
-        scan_number: i32,
-        field_id: i32,
-        data_desc_id: i32,
-        state_id: i32,
-        time: f64,
-        exposure_seconds: f64,
-        report_interval_seconds: f64,
-        unflagged_row_fraction: Option<f64>,
-    }
-
+    intents: impl Fn(i32) -> &'a [String],
+    (native_states, list_unflagged, group_scan_by_field): (bool, bool, bool),
+) -> Vec<ScanSummary> {
     #[derive(Debug, Default, Clone)]
     struct TimeGroup {
         observation_id: i32,
@@ -64,9 +48,10 @@ pub(super) fn build_scans(
 
     impl TimeGroup {
         fn from_row(
-            row: &MainRowInfo,
+            row: &ScanRow,
             field_name_lookup: &HashMap<i32, String>,
             dd_to_spw: &HashMap<i32, i32>,
+            group_scan_by_field: bool,
         ) -> Self {
             let mut group = Self {
                 observation_id: row.observation_id,
@@ -75,17 +60,18 @@ pub(super) fn build_scans(
                 time: row.time,
                 ..Self::default()
             };
-            group.add_row(row, field_name_lookup, dd_to_spw);
+            group.add_row(row, field_name_lookup, dd_to_spw, group_scan_by_field);
             group
         }
 
         fn add_row(
             &mut self,
-            row: &MainRowInfo,
+            row: &ScanRow,
             field_name_lookup: &HashMap<i32, String>,
             dd_to_spw: &HashMap<i32, i32>,
+            group_scan_by_field: bool,
         ) {
-            self.row_count += 1;
+            self.row_count += row.count as usize;
             self.field_ids.insert(row.field_id);
             self.field_names.insert(
                 field_name_lookup
@@ -93,19 +79,23 @@ pub(super) fn build_scans(
                     .cloned()
                     .unwrap_or_else(|| format!("FIELD_{}", row.field_id)),
             );
-            self.data_description_ids.insert(row.data_desc_id);
-            if let Some(spw_id) = dd_to_spw.get(&row.data_desc_id).copied() {
+            self.data_description_ids.insert(row.description);
+            if let Some(spw_id) = dd_to_spw.get(&row.description).copied() {
                 self.spectral_window_ids.insert(spw_id);
                 let entry = self
                     .report_interval_by_spw
                     .entry(spw_id)
                     .or_insert((0.0, 0));
-                entry.0 += row.report_interval_seconds;
-                entry.1 += 1;
+                entry.0 += if group_scan_by_field {
+                    row.interval_seconds
+                } else {
+                    row.exposure_seconds
+                };
+                entry.1 += row.count as usize;
             }
-            self.state_ids.insert(row.state_id);
+            self.state_ids.insert(row.intent_key);
             self.exposure_sum_seconds += row.exposure_seconds;
-            self.unflagged_row_sum += row.unflagged_row_fraction.unwrap_or(0.0);
+            self.unflagged_row_sum += row.unflagged_row_fraction;
         }
     }
 
@@ -157,85 +147,10 @@ pub(super) fn build_scans(
         }
     }
 
-    let table = ms.main_table();
-    let has_exposure = has_column(table, "EXPOSURE");
-    let mut columns = vec![
-        "OBSERVATION_ID",
-        "ARRAY_ID",
-        "SCAN_NUMBER",
-        "FIELD_ID",
-        "DATA_DESC_ID",
-        "STATE_ID",
-        "TIME",
-        "INTERVAL",
-    ];
-    if has_exposure {
-        columns.push("EXPOSURE");
-    }
-    let mut rows = Vec::with_capacity(table.row_count());
-    let mut scan_time_ranges = BTreeMap::<(i32, i32, i32), (f64, f64)>::new();
-    let row_numbers = selected_rows
-        .map(|rows| rows.to_vec())
-        .unwrap_or_else(|| (0..table.row_count()).collect());
-    let row_chunk_rows = planned_scalar_scan_rows(row_numbers.len(), 6 * 4 + 3 * 8)?;
-    let mut row_offset = 0;
-    for row_chunk in row_numbers.chunks(row_chunk_rows) {
-        let mut values = table.required_scalar_columns_owned_for_rows(&columns, row_chunk)?;
-        let observation_values = take_integer(&mut values, "OBSERVATION_ID")?;
-        let array_values = take_integer(&mut values, "ARRAY_ID")?;
-        let scan_values = take_integer(&mut values, "SCAN_NUMBER")?;
-        let field_values = take_integer(&mut values, "FIELD_ID")?;
-        let data_desc_values = take_integer(&mut values, "DATA_DESC_ID")?;
-        let state_values = take_integer(&mut values, "STATE_ID")?;
-        let time_values = take_double(&mut values, "TIME")?;
-        let interval_values = take_double(&mut values, "INTERVAL")?;
-        let exposure_values = if has_exposure {
-            Some(take_double(&mut values, "EXPOSURE")?)
-        } else {
-            None
-        };
-        for row_slot in 0..row_chunk.len() {
-            let observation_id = observation_values[row_slot];
-            let array_id = array_values[row_slot];
-            let scan_number = scan_values[row_slot];
-            let field_id = field_values[row_slot];
-            let data_desc_id = data_desc_values[row_slot];
-            let state_id = state_values[row_slot];
-            let time = time_values[row_slot];
-            let interval = interval_values[row_slot];
-            let exposure = exposure_values
-                .as_ref()
-                .map(|values| values[row_slot])
-                .unwrap_or(interval);
-            let unflagged_row_fraction =
-                unflagged_fractions.map(|fractions| fractions[row_offset + row_slot]);
-            rows.push(MainRowInfo {
-                observation_id,
-                array_id,
-                scan_number,
-                field_id,
-                data_desc_id,
-                state_id,
-                time,
-                exposure_seconds: exposure,
-                report_interval_seconds: if group_scan_by_field {
-                    interval
-                } else {
-                    exposure
-                },
-                unflagged_row_fraction,
-            });
-            let begin = time - interval / 2.0;
-            let end = time + interval / 2.0;
-            let entry = scan_time_ranges
-                .entry((observation_id, array_id, scan_number))
-                .or_insert((begin, end));
-            entry.0 = entry.0.min(begin);
-            entry.1 = entry.1.max(end);
-        }
-        row_offset += row_chunk.len();
-    }
-
+    let ScanRows {
+        mut rows,
+        time_ranges: scan_time_ranges,
+    } = input;
     rows.sort_by(|left, right| {
         left.observation_id
             .cmp(&right.observation_id)
@@ -250,8 +165,8 @@ pub(super) fn build_scans(
             })
             .then_with(|| left.time.total_cmp(&right.time))
             .then_with(|| left.field_id.cmp(&right.field_id))
-            .then_with(|| left.data_desc_id.cmp(&right.data_desc_id))
-            .then_with(|| left.state_id.cmp(&right.state_id))
+            .then_with(|| left.description.cmp(&right.description))
+            .then_with(|| left.intent_key.cmp(&right.intent_key))
     });
 
     let mut time_groups = Vec::<TimeGroup>::new();
@@ -265,12 +180,17 @@ pub(super) fn build_scans(
         });
         if should_extend {
             if let Some(group) = time_groups.last_mut() {
-                group.add_row(row, field_name_lookup, dd_to_spw);
+                group.add_row(row, field_name_lookup, dd_to_spw, group_scan_by_field);
             }
             continue;
         }
 
-        time_groups.push(TimeGroup::from_row(row, field_name_lookup, dd_to_spw));
+        time_groups.push(TimeGroup::from_row(
+            row,
+            field_name_lookup,
+            dd_to_spw,
+            group_scan_by_field,
+        ));
     }
 
     let finish_scan_summary = |scan: SubScanAccumulator| {
@@ -283,7 +203,7 @@ pub(super) fn build_scans(
         let spectral_window_ids: Vec<i32> = scan.spectral_window_ids.iter().copied().collect();
         let mut scan_intents = Vec::new();
         for state_id in &scan.state_ids {
-            if let Some(intent) = state_intent_lookup.get(state_id) {
+            for intent in intents(*state_id) {
                 push_unique_string(&mut scan_intents, intent);
             }
         }
@@ -303,7 +223,11 @@ pub(super) fn build_scans(
             field_names: scan.field_names.into_iter().collect(),
             data_description_ids: scan.data_description_ids.into_iter().collect(),
             spectral_window_ids: spectral_window_ids.clone(),
-            state_ids: scan.state_ids.into_iter().collect(),
+            state_ids: scan
+                .state_ids
+                .into_iter()
+                .filter(|_| native_states)
+                .collect(),
             scan_intents,
             start_mjd_seconds,
             end_mjd_seconds,
@@ -327,7 +251,7 @@ pub(super) fn build_scans(
                         .unwrap_or(0.0)
                 })
                 .collect(),
-            unflagged_row_count: unflagged_fractions.map(|_| scan.unflagged_row_sum),
+            unflagged_row_count: list_unflagged.then_some(scan.unflagged_row_sum),
         }
     };
 
@@ -354,7 +278,7 @@ pub(super) fn build_scans(
     if let Some(scan) = current {
         summaries.push(finish_scan_summary(scan));
     }
-    Ok(summaries)
+    summaries
 }
 
 impl UnflaggedRowContext {
@@ -579,16 +503,6 @@ pub(super) fn analyze_main_table(
     selected_rows: Option<&[usize]>,
     unflagged_context: Option<&UnflaggedRowContext>,
 ) -> MsResult<MainUsage> {
-    const COLUMNS: [&str; 8] = [
-        "FIELD_ID",
-        "OBSERVATION_ID",
-        "ARRAY_ID",
-        "ANTENNA1",
-        "ANTENNA2",
-        "DATA_DESC_ID",
-        "TIME",
-        "INTERVAL",
-    ];
     let table = ms.main_table();
     let mut usage = MainUsage {
         selection_applied: selected_rows.is_some(),
@@ -604,15 +518,16 @@ pub(super) fn analyze_main_table(
     let row_chunk_rows =
         planned_scalar_scan_rows(row_numbers.len(), flag_bytes.saturating_add(6 * 4 + 2 * 8))?;
     for row_chunk in row_numbers.chunks(row_chunk_rows) {
-        let mut values = table.required_scalar_columns_owned_for_rows(&COLUMNS, row_chunk)?;
-        let field_values = take_integer(&mut values, "FIELD_ID")?;
-        let observation_values = take_integer(&mut values, "OBSERVATION_ID")?;
-        let array_values = take_integer(&mut values, "ARRAY_ID")?;
-        let antenna1_values = take_integer(&mut values, "ANTENNA1")?;
-        let antenna2_values = take_integer(&mut values, "ANTENNA2")?;
-        let data_desc_values = take_integer(&mut values, "DATA_DESC_ID")?;
-        let time_values = take_double(&mut values, "TIME")?;
-        let interval_values = take_double(&mut values, "INTERVAL")?;
+        let UsageColumns {
+            field_values,
+            observation_values,
+            array_values,
+            antenna1_values,
+            antenna2_values,
+            data_desc_values,
+            time_values,
+            interval_values,
+        } = msv2_usage_columns(table, row_chunk)?;
         let fractions = unflagged_context
             .map(|context| context.fractions(table, row_chunk, &data_desc_values))
             .transpose()?;
@@ -666,20 +581,6 @@ pub(super) fn analyze_main_table(
         usage.time_range = Some((start, end));
     }
     Ok(usage)
-}
-
-pub(super) fn planned_scalar_scan_rows(
-    row_count: usize,
-    requested_bytes_per_row: usize,
-) -> MsResult<usize> {
-    if row_count == 0 {
-        return Ok(1);
-    }
-    let budget = MsSelectionIoBudget::from_system_memory(1, requested_bytes_per_row, None)
-        .map_err(|error| MsError::InvalidInput(error.to_string()))?;
-    MsReadPlan::new(row_count, budget)
-        .map(|plan| plan.rows_per_block)
-        .map_err(|error| MsError::InvalidInput(error.to_string()))
 }
 
 pub(super) fn build_state_intent_lookup(ms: &MeasurementSet) -> MsResult<HashMap<i32, String>> {
