@@ -566,11 +566,11 @@ impl Simulator {
     /// an epoch and position.
     pub fn observe_many(&mut self, spec: &ObserveManySpec) -> SimulatorResult<()> {
         if self.opened_observation.is_some() {
-            self.prepare_observation_append(spec)?;
+            self.plan_observation_append(spec)
         } else {
             self.prepare_existing_append()?;
+            self.plan_pointings(spec)
         }
-        self.plan_pointings(spec)
     }
 
     /// `sm.setdata(spwid, fieldid, msselect)`: select the rows the next

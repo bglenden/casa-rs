@@ -422,6 +422,103 @@ def test_msv4_full_group_append_refuses_incompatible_scratch(tmp_path: Path, inc
 
 
 @needs_measures
+@pytest.mark.parametrize(
+    ("many", "project"),
+    [(False, "continued"), (True, "continued"), (False, "CASA simulation")],
+    ids=["single", "two-fields", "same-project"],
+)
+def test_msv4_append_creates_one_new_observing_session(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], many: bool, project: str
+) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    original = _stored_msv4_files(path)
+    existing, = (child for child in path.iterdir() if child.is_dir())
+    before = json.loads((existing / "zarr.json").read_text())["attributes"]["observation_info"]
+    sm = simulator(backend="cpu", workers=4)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    if many:
+        assert sm.observemany(
+            sourcenames=["target_0", "offset_1"], spwname="band6_0",
+            starttimes=["40s", "60s"], stoptimes=["60s", "80s"],
+            add_observation=True, project=project, observer="CASA simulator",
+        )
+    else:
+        assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s",
+                          add_observation=True, project=project, observer="CASA simulator")
+    assert _stored_msv4_files(path) == original
+    assert sm.close()
+    assert "OBSERVATION.TIME_RANGE" in capfd.readouterr().err
+    after = _stored_msv4_files(path)
+    assert {key: after[key] for key in original} == original
+
+    appended = sorted(child for child in path.iterdir() if child.is_dir() and child != existing)
+    assert len(appended) == (2 if many else 1)
+    headers = [json.loads((child / "zarr.json").read_text())["attributes"] for child in appended]
+    info = headers[0]["observation_info"]
+    assert all(record["observation_info"] == info for record in headers)
+    assert info["project_UID"] == project
+    assert info["observer"] == ["CASA simulator"]
+    assert info["session_reference_UID"] != before.get("session_reference_UID")
+    assert all(set(record["data_groups"]) == {"base", "corrected", "model"} for record in headers)
+
+    reopened = simulator(backend="cpu")
+    assert reopened.openfromms(str(path))
+    assert reopened.close()
+    vis = tmp_path / "readback.ms"
+    report = casars.tasks.msconvert(
+        vis=str(path), outputvis=str(vis), outformat="msv2", padding="omitted",
+        datagroups=["base", "corrected", "model"],
+    )
+    assert report.successful, report.describe()
+    with closing(open_table(vis)) as table:
+        scans = read_column(table, "SCAN_NUMBER")
+        old = scans <= 2
+        assert old.sum() == 144
+        assert (~old).sum() == (144 if many else 72)
+        np.testing.assert_array_equal(read_column(table, "OBSERVATION_ID")[old], 0)
+        np.testing.assert_array_equal(read_column(table, "OBSERVATION_ID")[~old], 1)
+        for column in ("DATA", "CORRECTED_DATA", "MODEL_DATA"):
+            np.testing.assert_array_equal(read_column(table, column)[~old], 0)
+        np.testing.assert_array_equal(np.unique(scans[~old]), [3, 4] if many else [3])
+    with closing(open_table(vis / "OBSERVATION")) as table:
+        assert read_column(table, "PROJECT") == ["CASA simulation", project]
+    with closing(open_table(vis / "POINTING")) as table:
+        assert table.nrows() == (64 if many else 48)
+
+
+@needs_measures
+@pytest.mark.parametrize("oversized", ["project", "pointings", "header"])
+def test_msv4_append_admits_the_new_observation_before_copying(
+    tmp_path: Path, oversized: str
+) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    original = _stored_msv4_files(path)
+    sm = simulator(backend="cpu", memory_budget=4 << 20)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    if oversized == "header":
+        assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s",
+                          add_observation=True, project="P" * (512 << 10))
+        with pytest.raises(RuntimeError, match="new MSv4 observing session's header"):
+            sm.close()
+    else:
+        with pytest.raises(RuntimeError, match="MSv4 simulator's appended scan plan"):
+            if oversized == "project":
+                sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s",
+                           add_observation=True, project="P" * (4 << 20))
+            else:
+                sm.observemany(sourcenames=["target_0"] * 100_000, spwname="band6_0",
+                               starttimes=["40s"] * 100_000, stoptimes=["50s"] * 100_000,
+                               add_observation=True)
+        assert sm.close()
+    assert _stored_msv4_files(path) == original
+    assert all(not entry.name.startswith(".scratch.ps.zarr") for entry in tmp_path.iterdir())
+
+
+@needs_measures
 @pytest.mark.parametrize("reverse", [False, True], ids=["name-length", "scan-order"])
 def test_msv4_append_uses_max_scan_with_long_dataset_names(tmp_path: Path, reverse: bool) -> None:
     path = tmp_path / "append.ps.zarr"

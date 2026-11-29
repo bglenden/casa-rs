@@ -177,9 +177,11 @@ impl Msv4ProcessingSetWriter {
         )
     }
 
-    /// Carry the existing session's standard observation, processor and
-    /// antenna representation to the continuation in private staging. Its
-    /// creation time, acquisition axes and payload describe the new dataset.
+    /// Carry the existing processor and antenna representation into a
+    /// privately staged continuation. Retain exact observing metadata when
+    /// it continues the same session. A new session uses its generated
+    /// observing metadata. The dataset keeps its own creation time, axes
+    /// and payload in either case.
     /// The caller holds the workspace for the group documents and has
     /// checked that both datasets use the same antenna identities.
     ///
@@ -191,6 +193,7 @@ impl Msv4ProcessingSetWriter {
         processing_set: &Path,
         source: &Path,
         continuation: &Path,
+        retain_observation: bool,
     ) -> Result<(), ObservationError> {
         let open = |path: &Path| -> Result<Group<FilesystemStore>, ObservationError> {
             let store = Arc::new(FilesystemStore::new(path).map_err(storage)?);
@@ -216,15 +219,17 @@ impl Msv4ProcessingSetWriter {
         }
         let mut source_group = open(source)?;
         let mut continuation_group = open(continuation)?;
-        let observation = source_group
-            .attributes_mut()
-            .remove("observation_info")
-            .filter(|info| info.is_object() && info["release_date"].is_string())
-            .ok_or_else(|| {
-                request_error("a continuation needs the stored observation and release date")
-            })?;
         let attributes = continuation_group.attributes_mut();
-        attributes.insert("observation_info".into(), observation);
+        if retain_observation {
+            let observation = source_group
+                .attributes_mut()
+                .remove("observation_info")
+                .filter(|info| info.is_object() && info["release_date"].is_string())
+                .ok_or_else(|| {
+                    request_error("a continuation needs the stored observation and release date")
+                })?;
+            attributes.insert("observation_info".into(), observation);
+        }
         attributes.remove("processor_info");
         if let Some(processor) = source_group.attributes_mut().remove("processor_info") {
             attributes.insert("processor_info".into(), processor);

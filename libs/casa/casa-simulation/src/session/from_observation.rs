@@ -17,10 +17,10 @@ use casa_observation::{
 };
 
 use super::error::{SimulatorError, SimulatorResult};
-use super::feeds::perfect_feeds;
+use super::feeds::{Feed, perfect_feeds};
 use super::fields::Field;
 use super::from_ms::OpenedMs;
-use super::observe::{Observation, ObserveManySpec, Scan, ScanRows};
+use super::observe::{Observation, ObserveManySpec, Scan, ScanRows, StateSpec};
 use super::spectral::{DataDescription, SpectralWindow};
 use super::{Simulator, SimulatorFormat, SimulatorOptions, array::Antenna};
 
@@ -104,6 +104,7 @@ pub(super) fn open(path: &Path, options: SimulatorOptions) -> SimulatorResult<Si
     opening.retain(retained);
     let mut session = Simulator::open_with_format(path, options, SimulatorFormat::Msv4);
     let stored_scans = restore(&mut session, &source)?;
+    session.scan_memory = Some(Reservation::none());
     verify_directory(path, &directory)?;
     session.opened_observation = Some(OpenedObservation {
         source,
@@ -115,28 +116,82 @@ pub(super) fn open(path: &Path, options: SimulatorOptions) -> SimulatorResult<Si
 }
 
 impl Simulator {
-    /// Restore the perfect feed consumed by the simulation geometry for an
-    /// ordinary append to one existing Jy observing session.
-    pub(super) fn prepare_observation_append(
+    pub(super) fn plan_observation_append(
         &mut self,
         spec: &ObserveManySpec,
     ) -> SimulatorResult<()> {
+        let feed = self.observation_append_feed(spec)?;
+        // The caller owns spec. Admit the session's copies, the perfect feed
+        // and the field/direction indices that plan_pointings builds before
+        // it knows whether any planned rows will be accepted.
+        let mut retained = size_of::<Feed>()
+            .saturating_mul(self.antennas.len())
+            .saturating_add(4 * size_of::<StateSpec>())
+            .saturating_add(spec.state.obs_mode.len());
+        if spec.add_observation {
+            retained = retained.saturating_add(
+                (4 * size_of::<Observation>())
+                    .saturating_add(spec.project.len())
+                    .saturating_add(spec.observer.len())
+                    .saturating_add(self.telescope.len()),
+            );
+        }
+        let per_pointing = 2 * (size_of::<usize>() + size_of::<Option<[f64; 2]>>());
+        let working = retained.saturating_add(spec.pointings.len().saturating_mul(per_pointing));
+        let resources = &self.options.resources;
+        let mut reservation = admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: "the MSv4 simulator's appended scan plan",
+                memory: working as u64,
+            },
+        )
+        .map_err(SimulatorError::admission)?;
+        let earlier_feeds =
+            std::mem::replace(&mut self.feeds, perfect_feeds(feed, self.antennas.len()));
+        if let Err(error) = self.plan_pointings(spec) {
+            self.feeds = earlier_feeds;
+            return Err(error);
+        }
+        reservation.retain(retained as u64);
+        self.scan_memory
+            .as_mut()
+            .expect("opened simulation scan reservation")
+            .join(reservation);
+        Ok(())
+    }
+
+    /// The perfect feed for the admitted stored window.
+    fn observation_append_feed(&self, spec: &ObserveManySpec) -> SimulatorResult<&'static str> {
         let opened = self
             .opened_observation
             .as_ref()
             .expect("held processing set");
         let catalogue = opened.source.catalogue();
-        if spec.pointings.len() != 1
-            || spec.add_observation
-            || !self.data_plan.is_empty()
-            || self.scans.iter().any(|scan| scan.planned().is_some())
-        {
+        if !self.data_plan.is_empty() || self.scans.iter().any(|scan| scan.planned().is_some()) {
             return Err(append_refusal(
-                "one plain scan in the stored observation is supported",
+                "one observe or observemany call without DATA operations is supported",
             ));
         }
         check_append_groups(&opened.source)?;
-        if self.scans.iter().any(|scan| scan.scan_number == i32::MAX) {
+        let max_scan = self
+            .scans
+            .iter()
+            .map(|scan| scan.scan_number)
+            .max()
+            .unwrap_or(0);
+        let scans = usize::from(!spec.pointings.is_empty())
+            + spec
+                .pointings
+                .windows(2)
+                .filter(|pair| pair[0].source != pair[1].source)
+                .count();
+        if i32::try_from(scans)
+            .ok()
+            .and_then(|scans| max_scan.checked_add(scans))
+            .is_none()
+        {
             return Err(append_refusal(
                 "the stored scan numbers leave no next scan number",
             ));
@@ -190,8 +245,7 @@ impl Simulator {
                 "the window needs a uniform two-receptor feed",
             ));
         }
-        self.feeds = perfect_feeds(mode, self.antennas.len());
-        Ok(())
+        Ok(mode)
     }
 
     pub(super) fn write_observation_append(
