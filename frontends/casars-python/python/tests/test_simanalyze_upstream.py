@@ -81,18 +81,23 @@ def _multiple_array_formats(root):
                   tpnant=0, image=False, graphics="none")
     results = {}
     layouts = {"alma.cycle1.1": (168, 6), "aca.cycle1": (224, 8)}
+    tp_fixture = inputs / "alma/simmos/aca.tp.cfg"
     for fmt, suffix, header in (("msv2", ".ms", "table.dat"),
                                ("msv4", ".ps.zarr", "zarr.json")):
         workspace = root / fmt
         workspace.mkdir()
+        shutil.copyfile(tp_fixture, workspace / "aca.tp.cfg")
         os.chdir(workspace)
-        for label, settings in (("clean", {"pwv": 0.0}), ("default", {})):
-            assert tasks.simalma(project=label, outformat=fmt, **params, **settings) is None
+        for label, settings in (("clean", {"pwv": 0.0}), ("default", {}),
+                                ("mixed", {"pwv": 0.0, "tpnant": 1, "tptime": "60s"})):
+            assert tasks.simalma(project=label, outformat=fmt, **dict(params, **settings)) is None
             project = workspace / label
             expected = {f"{label}.{array}{suffix}": layout for array, layout in layouts.items()}
             if label == "default":
                 expected.update({f"{label}.{array}.noisy{suffix}": layout
                                  for array, layout in layouts.items()})
+            if label == "mixed":
+                expected[f"mixed.aca.tp.sd{suffix}"] = (26, 26)
             assert {path.name for path in project.glob(f"*{suffix}")} == expected.keys()
             assert not list(project.glob("*.image"))
             for name, (rows, integrations) in expected.items():
@@ -111,6 +116,10 @@ def _multiple_array_formats(root):
                     values = {key: read_column(table, key) for key in columns}
                     assert len(np.unique(values["TIME"])) == integrations
                     assert not values["FLAG"].any() and np.any(values["DATA"] != 0)
+                    if name.startswith("mixed.aca.tp.sd"):
+                        for key in ("ANTENNA1", "ANTENNA2", "UVW"):
+                            np.testing.assert_array_equal(values[key], 0, err_msg=key)
+                        np.testing.assert_allclose(values["EXPOSURE"], 2.4, rtol=0, atol=1e-12)
                     order = np.lexsort((values["ANTENNA2"], values["ANTENNA1"], values["TIME"]))
                     results[fmt, name.removesuffix(suffix)] = {key: values[key][order] for key in columns}
     for (fmt, name), old in results.items():
@@ -177,6 +186,30 @@ def _multiple_array_formats(root):
         tasks.simalma(project="kept", overwrite=True, outformat="msv4",
                       **dict(params, pwv=0.0, graphics="file"))
     assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
+
+    total_power = dict(params, pwv=0.0, tpnant=1, tptime="60s")
+    for settings in (dict(tpnant=2), dict(pwv=0.8)):
+        with pytest.raises(tasks.TaskParameterError, match="parameter 'outformat'.*noiseless total-power"):
+            tasks.simalma(project="kept", overwrite=True, outformat="msv4",
+                          **dict(total_power, **settings))
+        assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
+    collision = inputs / "aca.tp.sd.cfg"
+    shutil.copyfile(configs[1], collision)
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'antennalist'.*distinct"):
+        tasks.simalma(project="kept", overwrite=True, outformat="msv4",
+                      **dict(total_power, antennalist=[configs[0], str(collision)]))
+    assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
+
+    tp_link = kept / "tp-input.cfg"
+    tp_link.symlink_to(tp_fixture)
+    selected_tp = Path("aca.tp.cfg")
+    selected_tp.unlink()
+    selected_tp.symlink_to(tp_link.absolute())
+    with pytest.raises(tasks.TaskExecutionError, match="TP antenna configuration would be deleted"):
+        tasks.simalma(project="kept", overwrite=True, outformat="msv4", **total_power)
+    assert set(kept.iterdir()) == {marker, tp_link} and marker.read_text() == "keep"
+    assert tp_link.readlink() == tp_fixture and selected_tp.readlink() == tp_link.absolute()
+    assert not list(Path.cwd().glob(".simalma-output-*"))
 
 
 def _check_simalma_linked_inputs(inputs, params, configs):

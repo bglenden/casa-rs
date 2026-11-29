@@ -160,6 +160,12 @@ pub(super) fn select(
         .into_iter()
         .find(|path| path.exists())
         .ok_or_else(|| failure("TP configuration not found"))?;
+        let input = std::fs::canonicalize(&path).map_err(failure)?;
+        if input_uses_project(&path, &input, directory)? {
+            return Err(failure(
+                "TP antenna configuration would be deleted with the existing project",
+            ));
+        }
         let config = crate::readantenna::read_antenna_config(&path, &*request.options.measures)?;
         if tp_antennas > config.x.len() {
             return Err(failure("tpnant exceeds the TP configuration's antennas"));
