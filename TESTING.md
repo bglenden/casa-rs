@@ -232,7 +232,7 @@ mkdir -p target/legacy-solve-oracles
 "$CASA_RS_CASA_PYTHON" tools/casa-compat/accor_oracle.py \
     target/legacy-solve-oracles/accor-reference --reference-only
 "$CASA_RS_CASA_PYTHON" tools/casa-compat/fringefit_oracle.py \
-    target/legacy-solve-oracles/fringefit-reference --reference-only
+    target/legacy-solve-oracles/fringefit-reference --reference-only --controls
 "$CASA_RS_CASA_PYTHON" tools/casa-compat/blcal_oracle.py \
     target/legacy-solve-oracles/blcal-reference --casa-only
 CASA_RS_LEGACY_SOLVE_FIXTURES="$PWD/target/legacy-solve-oracles" \

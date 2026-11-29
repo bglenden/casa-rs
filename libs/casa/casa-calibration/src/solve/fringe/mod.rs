@@ -355,7 +355,7 @@ fn solve_group(
     let combined = controls.correlation_combination != FringeCorrelation::Separate;
     if combined && !single_hand {
         hands = [
-            correlations::combine(hands, controls.correlation_combination),
+            correlations::combine(hands, controls.correlation_combination, control)?,
             Vec::new(),
         ];
     }

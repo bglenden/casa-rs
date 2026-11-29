@@ -75,11 +75,34 @@ def assert_casa_product(path, reference, surface):
     ],
 )
 def test_legacy_solve_sigint(tmp_path, monkeypatch, surface, boundary, existing):
+    check_sigint(tmp_path, monkeypatch, surface, boundary, existing, PROFILES[surface])
+
+
+@pytest.mark.parametrize(
+    ("stage", "phase", "combined"),
+    [
+        pytest.param("fringe-combine-input", "FringeCombineInput", True, id="combine-input"),
+        pytest.param("fringe-combine-output", "FringeCombineOutput", True, id="combine-output"),
+        pytest.param("fringe-normal-row", "FringeNormalRow", False, id="normal-matrix"),
+    ],
+)
+def test_fringefit_inner_sigint(tmp_path, monkeypatch, stage, phase, combined):
+    source, reference, options, _, _ = PROFILES["fringefit"]
+    if combined:
+        reference = "fringefit-reference/parallel-casa.cal"
+        options = dict(options, corrdepflags=True, corrcomb="parallel")
+    check_sigint(
+        tmp_path, monkeypatch, "fringefit", "inner", False,
+        (source, reference, options, stage, phase),
+    )
+
+
+def check_sigint(tmp_path, monkeypatch, surface, boundary, existing, profile):
     directory = os.environ.get("CASA_RS_LEGACY_SOLVE_FIXTURES")
     if not directory:
         pytest.skip("requires CASA_RS_LEGACY_SOLVE_FIXTURES with pinned CASA products")
     root = Path(directory).resolve()
-    input_name, reference_name, options, inner_stage, phase = PROFILES[surface]
+    input_name, reference_name, options, inner_stage, phase = profile
     reference = root / reference_name
     vis = tmp_path / "input.ms"
     shutil.copytree(root / input_name, vis, ignore=shutil.ignore_patterns("table.lock"))

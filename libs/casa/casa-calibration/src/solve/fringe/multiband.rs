@@ -111,6 +111,9 @@ impl MultibandSearch {
                     for (channel, &channel_weight) in channel_weights.iter().enumerate() {
                         control.check()?;
                         for (time, &time_weight) in time_weights.iter().enumerate() {
+                            if time.is_multiple_of(256) {
+                                control.check()?;
+                            }
                             sum += band.spectrum[channel * times + time]
                                 * ((rotation * time_weight) * channel_weight);
                         }
@@ -160,6 +163,9 @@ impl MultibandSearch {
             for time in 0..times {
                 control.check()?;
                 for channel in 0..channels {
+                    if channel != 0 && channel.is_multiple_of(256) {
+                        control.check()?;
+                    }
                     let index = channel * times + time;
                     let combined = self
                         .bands

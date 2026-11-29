@@ -140,7 +140,9 @@ fn optimize(
         let mut accepted = false;
         for _ in 0..16 {
             objective.options.control.check()?;
-            let Some((step, reduction)) = normal.damped_step(&mut scratch, damping) else {
+            let Some((step, reduction)) =
+                normal.damped_step(&mut scratch, damping, objective.options.control)?
+            else {
                 return Ok(false);
             };
             for ((value, &previous), &delta) in trial.iter_mut().zip(state.iter()).zip(step) {
