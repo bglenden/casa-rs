@@ -116,7 +116,7 @@ pub(super) fn open(path: &Path, options: SimulatorOptions) -> SimulatorResult<Si
 
 impl Simulator {
     /// Restore the perfect feed consumed by the simulation geometry for an
-    /// ordinary append to one existing base-Jy observing session.
+    /// ordinary append to one existing Jy observing session.
     pub(super) fn prepare_observation_append(
         &mut self,
         spec: &ObserveManySpec,
@@ -135,18 +135,7 @@ impl Simulator {
                 "one plain scan in the stored observation is supported",
             ));
         }
-        if catalogue.observations.len() != 1
-            || catalogue.partitions.iter().any(|part| {
-                part.data_groups.len() != 1
-                    || part
-                        .data_group("base")
-                        .is_none_or(|(_, group)| group.units != VisibilityUnits::Jansky)
-            })
-        {
-            return Err(append_refusal(
-                "the stored observation needs one session and its base Jy group",
-            ));
-        }
+        check_append_groups(&opened.source)?;
         if self.scans.iter().any(|scan| scan.scan_number == i32::MAX) {
             return Err(append_refusal(
                 "the stored scan numbers leave no next scan number",
@@ -241,6 +230,51 @@ impl Simulator {
         );
         crate::write::append_processing_set(&segment, &source)
     }
+}
+
+fn check_append_groups(opened: &Msv4Observation) -> SimulatorResult<()> {
+    let catalogue = opened.catalogue();
+    if catalogue.observations.len() != 1 {
+        return Err(append_refusal("the stored observation needs one session"));
+    }
+    for partition in &catalogue.partitions {
+        let base = partition
+            .data_group("base")
+            .map(|(_, group)| group)
+            .filter(|group| group.units == VisibilityUnits::Jansky)
+            .ok_or_else(|| append_refusal("the stored observation needs its base Jy group"))?;
+        for group in partition
+            .data_groups
+            .iter()
+            .filter(|group| group.name != "base")
+        {
+            if !matches!(group.name.as_str(), "corrected" | "model") {
+                return Err(append_refusal(
+                    "only base, corrected and model groups can be continued",
+                ));
+            }
+            if group.units != VisibilityUnits::Jansky {
+                return Err(append_refusal(
+                    "the stored corrected and model groups must use Jy",
+                ));
+            }
+            if group.flags != base.flags
+                || group.weights != base.weights
+                || group.uvw != base.uvw
+                || group.uvw_frame != base.uvw_frame
+            {
+                return Err(append_refusal(
+                    "the stored groups must share base flags, weights and UVW",
+                ));
+            }
+        }
+    }
+    if !opened.data_groups_share_field_and_source() {
+        return Err(append_refusal(
+            "the stored groups must share the same field_and_source dataset",
+        ));
+    }
+    Ok(())
 }
 
 fn append_telescope(

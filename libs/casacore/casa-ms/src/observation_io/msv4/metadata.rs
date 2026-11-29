@@ -20,6 +20,21 @@ pub(crate) const SCHEMA_VERSION: &str = "4.0.1";
 /// MJD of the Unix epoch, the origin of `format: unix` times.
 pub(crate) const UNIX_EPOCH_MJD: f64 = 40_587.0;
 
+impl super::Msv4Observation {
+    /// Whether the data groups of each visibility dataset reference one
+    /// stored field-and-source dataset. Group-specific source coordinates
+    /// may differ even when their catalogue field IDs agree.
+    #[must_use]
+    pub fn data_groups_share_field_and_source(&self) -> bool {
+        self.datasets.iter().all(|dataset| {
+            let mut groups = dataset.groups.iter();
+            groups.next().is_none_or(|first| {
+                groups.all(|group| group.record.field_and_source == first.record.field_and_source)
+            })
+        })
+    }
+}
+
 #[cfg(unix)]
 impl super::Msv4Observation {
     /// The declared telescope of each observing session, in catalogue order.
