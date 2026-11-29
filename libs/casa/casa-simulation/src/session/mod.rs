@@ -711,15 +711,16 @@ impl Simulator {
     pub fn close_with_report(
         mut self,
     ) -> SimulatorResult<Vec<casa_ms::observation_io::creation::Loss>> {
+        let appending = self.is_appending();
         let losses = if let Some(source) = self.opened_observation.take() {
-            if self.scans.iter().any(|scan| scan.planned().is_some()) {
+            if appending {
                 self.write_observation_append(source)?
             } else {
                 write::patch_observation(&self, source)?;
                 Vec::new()
             }
         } else if self.opened.is_some() {
-            if self.scans.iter().any(|scan| scan.planned().is_some()) {
+            if appending {
                 self.append_existing()?;
             } else {
                 write::patch_measurement_set(&self)?;
@@ -738,6 +739,11 @@ impl Simulator {
         self.write_noise_tables()?;
         self.write_offline_tables()?;
         Ok(losses)
+    }
+
+    fn is_appending(&self) -> bool {
+        (self.opened_observation.is_some() || self.opened.is_some())
+            && self.scans.iter().any(|scan| scan.planned().is_some())
     }
 
     pub(crate) fn noise_row_offset(&self) -> u64 {

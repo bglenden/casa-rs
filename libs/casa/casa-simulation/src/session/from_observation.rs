@@ -272,10 +272,10 @@ impl Simulator {
                     || self.data_plan.direct_thermal_only()
                     || self
                         .data_plan
-                        .components_then_simple_noise(self.scans.len())))
+                        .append_simple_noise_and_components(self.scans.len())))
         {
             return Err(append_refusal(
-                "append permits component-list prediction, direct thermal noise, or one incremental component prediction followed by one simple-noise application with the same field and window selection",
+                "append permits component-list prediction, direct thermal noise, or one incremental component prediction and one simple-noise application with the same field and window selection and scan extent",
             ));
         }
         let resources = self.options.resources;
