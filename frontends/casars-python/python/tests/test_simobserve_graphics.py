@@ -34,8 +34,13 @@ def simulation_inputs(tmp_path_factory):
     return root / "python_fixture.image", config
 
 
-@pytest.mark.parametrize("graphics", ["file", "screen", "both", "none"])
-def test_simobserve_renders_and_cleans_its_payload_before_completion(simulation_inputs, graphics, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("graphics", "outformat"),
+    [("file", "msv2"), ("screen", "msv2"), ("both", "msv2"), ("none", "msv2"), ("file", "msv4")],
+)
+def test_simobserve_renders_and_cleans_its_payload_before_completion(
+    simulation_inputs, graphics, outformat, tmp_path, monkeypatch
+):
     model, config = simulation_inputs
     payloads, shown = [], []
     run = _native().run_native_task
@@ -54,7 +59,7 @@ def test_simobserve_renders_and_cleans_its_payload_before_completion(simulation_
             skymodel=str(model), antennalist=str(config), mapsize="1arcsec",
             incell="1arcsec", indirection="J2000 10h00m00 -30d00m00",
             incenter="230GHz", inwidth="1GHz", integration="10s", totaltime="40s",
-            thermalnoise="", graphics=graphics,
+            thermalnoise="", graphics=graphics, outformat=outformat,
         )
         assert completion.successful and completion.value is None
         pngs = [product for product in completion.products if product.path.endswith(".png")]
@@ -63,6 +68,12 @@ def test_simobserve_renders_and_cleans_its_payload_before_completion(simulation_
             assert product.exists
             assert Path(product.path).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
         assert all(product.exists for product in completion.products)
+        psfs = [product for product in completion.products if product.path.endswith(".quick.psf")]
+        assert len(psfs) == (0 if graphics == "none" else 1)
+        if outformat == "msv4":
+            stores = [Path(product.path) for product in completion.products if product.path.endswith(".ps.zarr")]
+            assert len(stores) == 1
+            assert (stores[0] / "zarr.json").is_file()
         assert len(shown) == (2 if graphics in {"screen", "both"} else 0)
         assert len(payloads) == (0 if graphics == "none" else 1)
         assert all(not payload.parent.exists() for payload in payloads)

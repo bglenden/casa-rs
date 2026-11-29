@@ -23,7 +23,11 @@ def test_integer_type_refusal_matches_casa(case: dict) -> None:
     ({"obsmode": "sd"}, "obsmode='int'"),
     ({"thermalnoise": "tsys-atm"}, "thermalnoise='' and leakage=0"),
     ({"leakage": 0.01}, "thermalnoise='' and leakage=0"),
-    ({"graphics": "file"}, "graphics='none'"),
+    ({"graphics": "screen"}, "graphics='none'"),
+    ({"graphics": "both"}, "graphics='none'"),
+    ({"obsmode": "sd", "graphics": "file"}, "obsmode='int'"),
+    ({"graphics": "file", "thermalnoise": "tsys-atm"}, "thermalnoise='' and leakage=0"),
+    ({"graphics": "file", "leakage": 0.01}, "thermalnoise='' and leakage=0"),
 ])
 def test_msv4_incompatible_options_refuse_before_the_project(tmp_path, monkeypatch, values, diagnostic):
     from casars.tasks import _runner

@@ -12,7 +12,9 @@ use casa_plot_data::plot_document::{
 use casa_plot_data::simulation::{simanalyze_with_plots, simobserve_with_plots};
 use casa_simulation::simanalyze::SimanalyzeRequest;
 use casa_simulation::simobserve::{SimobserveParameters, SimobserveRequest, simobserve};
-use casa_simulation::{BackendRequest, ExecutionControls, SessionResources, SimulatorOptions};
+use casa_simulation::{
+    BackendRequest, ExecutionControls, SessionResources, SimulatorFormat, SimulatorOptions,
+};
 use flate2::read::GzDecoder;
 use serde_json::{Value, json};
 
@@ -101,16 +103,21 @@ fn complete_native_figures_match_casas_independent_plot_data() {
     let oracle = simobserve_fixture();
     for case in oracle["cases"].as_array().expect("cases") {
         let name = case["name"].as_str().expect("name");
-        for workers in [1, 3] {
+        let mut profiles = vec![(1, SimulatorFormat::Msv2), (3, SimulatorFormat::Msv2)];
+        if name != "sd_image" {
+            profiles.push((1, SimulatorFormat::Msv4));
+        }
+        for (workers, format) in profiles {
             let directory = tempfile::tempdir().expect("directory");
             let payload = directory.path().join("arrays.bin");
             std::fs::write(&payload, []).expect("payload");
-            let (outcome, plots) = simobserve_with_plots(
-                &simobserve_request(directory.path(), name, workers, "file"),
-                &payload,
-            )
-            .expect("native figures");
-            assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+            let mut request = simobserve_request(directory.path(), name, workers, "file");
+            request.parameters.outformat = format;
+            let (outcome, plots) = simobserve_with_plots(&request, &payload)
+                .unwrap_or_else(|error| panic!("{name}, {format:?}: {error}"));
+            if format == SimulatorFormat::Msv2 {
+                assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+            }
             assert_eq!(plots.len(), 2);
             let bytes = std::fs::read(&payload).expect("bytes");
             for plot in &plots {

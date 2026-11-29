@@ -46,7 +46,7 @@ pub fn ephemeris_plot(
     payload_path: &Path,
 ) -> Result<PlotDocument, SimobserveError> {
     let mut payload = PlotPayloadWriter::open(payload_path).map_err(failure)?;
-    let mut panel = ephemeris::panel_for(request, &mut payload)?;
+    let mut panel = ephemeris::panel_for(request, None, &mut payload)?;
     // The task starts a new panel; the public helper draws on caller axes
     // and, like CASA, preserves their existing aspect and adjustable mode.
     panel.aspect = None;

@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_ms::MeasurementSet;
-use casa_ms::observation_io::{Msv4Observation, ObservationError, OpenOptions, visit_stored_uvw};
+use casa_ms::observation_io::{
+    Msv4Observation, ObservationError, OpenOptions, visit_stored_uvw, visit_stored_uvw_until,
+};
 use casa_tables::{TableError, TableWriteLock};
-use zarrs::array::Array;
+use zarrs::array::{Array, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
 
 use super::fixture;
@@ -78,6 +81,21 @@ fn stored_msv2_uvw_visits_flagged_rows_across_an_admitted_batch_boundary() {
     ));
 }
 
+#[test]
+fn a_stopped_geometry_consumer_receives_no_more_uvw_in_either_store() {
+    let root = tempfile::tempdir().unwrap();
+    for name in ["ms_trial.ms", "ms_trial.ps.zarr"] {
+        let path = fixture(root.path(), name);
+        let mut rows = 0;
+        visit_stored_uvw_until(&path, usize::MAX, &mut |_| Ok(()), &mut |_| {
+            rows += 1;
+            ControlFlow::Break(())
+        })
+        .unwrap();
+        assert_eq!(rows, 1);
+    }
+}
+
 const LOCK_PROBE: &str = "CASARS_TEST_UVW_WRITER_PATH";
 
 fn write_attempt(path: &Path) -> Option<i32> {
@@ -142,6 +160,63 @@ fn the_uvw_survey_releases_transient_opening_memory_before_traversing() {
             .windows(2)
             .any(|pair| pair[0] == peak && pair[1] == retained)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn stored_msv4_uvw_does_not_follow_a_processing_set_exchanged_after_opening() {
+    let root = tempfile::tempdir().unwrap();
+    let incoming = tempfile::tempdir_in(root.path()).unwrap();
+    let path = fixture(root.path(), "ms_trial.ps.zarr");
+    let replacement = fixture(incoming.path(), "ms_trial.ps.zarr");
+    let storage = Arc::new(FilesystemStore::new(&replacement).unwrap());
+    let uvw = Array::open(storage, "/ms_trial_0/UVW").unwrap();
+    let shape = uvw.shape();
+    let bogus = 1.25e8;
+    uvw.store_array_subset(
+        &ArraySubset::new_with_shape(shape.to_vec()),
+        vec![bogus; shape.iter().product::<u64>() as usize].as_slice(),
+    )
+    .unwrap();
+    let (_, retained) = opening(&path);
+    let mut original = Vec::new();
+    visit_stored_uvw(&path, usize::MAX, &mut |_| Ok(()), &mut |row| {
+        original.push(row)
+    })
+    .unwrap();
+    assert_eq!(original.len(), 120);
+    assert_ne!(original[0], [bogus; 3]);
+
+    let mut switched = false;
+    let mut actual = Vec::new();
+    let result = visit_stored_uvw(
+        &path,
+        usize::MAX,
+        &mut |wanted| {
+            if wanted == retained && !switched {
+                std::fs::rename(&path, root.path().join("original.ps.zarr")).unwrap();
+                std::fs::rename(&replacement, &path).unwrap();
+                switched = true;
+            }
+            Ok(())
+        },
+        &mut |row| actual.push(row),
+    );
+    assert!(
+        switched,
+        "the path changed after opening before reading UVW"
+    );
+    match result {
+        Ok(()) => assert_eq!(actual, original),
+        Err(ObservationError::InvalidStore { reason }) => {
+            assert!(reason.contains("changed"), "{reason}");
+            assert!(
+                actual.is_empty(),
+                "nothing from the replacement is delivered"
+            );
+        }
+        Err(error) => panic!("unexpected survey failure: {error}"),
+    }
 }
 
 #[test]

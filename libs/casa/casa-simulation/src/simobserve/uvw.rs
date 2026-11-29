@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Stored baseline geometry used to validate the generated observation.
+//! Stored baseline geometry for simulation validation and plots.
 
+use std::ops::ControlFlow;
 use std::path::Path;
 
 use casa_imaging_runtime::{Demand, Reservation, admit, free_memory};
-use casa_ms::observation_io::{ObservationError, visit_stored_uvw};
+use casa_ms::observation_io::{ObservationError, visit_stored_uvw_until};
 
 use super::SimobserveError;
 use crate::{SessionResources, SimulatorError};
@@ -15,8 +16,9 @@ pub(super) fn largest_signed_uv(
     resources: &SessionResources,
 ) -> Result<Option<f64>, SimobserveError> {
     let mut largest = None;
-    survey(path, resources, &mut |[u, v, _]| {
+    visit_simulation_uvw(path, resources, &mut |[u, v, _]| {
         largest = Some(largest.unwrap_or(f64::NEG_INFINITY).max(u).max(v));
+        Ok(())
     })?;
     Ok(largest)
 }
@@ -27,22 +29,31 @@ pub(super) fn has_nonzero_uvw(
     resources: &SessionResources,
 ) -> Result<bool, SimobserveError> {
     let mut nonzero = false;
-    survey(path, resources, &mut |uvw| {
+    visit_simulation_uvw(path, resources, &mut |uvw| {
         nonzero |= uvw.into_iter().all(f64::is_finite) && uvw.into_iter().any(|value| value != 0.0);
+        Ok(())
     })?;
     Ok(nonzero)
 }
 
-fn survey(
+/// Visit the stored UVW in metres under the simulation's resource policy.
+/// The adapter keeps the source held and admits one bounded reading batch.
+/// The visitor observes native store order, including flagged acquisitions.
+///
+/// # Errors
+/// The store or its geometry cannot be read, the resource policy refuses a
+/// batch, or the visitor returns an error.
+pub fn visit_simulation_uvw(
     path: &Path,
     resources: &SessionResources,
-    visit: &mut dyn FnMut([f64; 3]),
+    visit: &mut dyn FnMut([f64; 3]) -> Result<(), SimobserveError>,
 ) -> Result<(), SimobserveError> {
     let (host, policy) = (resources.host(), resources.policy());
     let budget = free_memory(host, policy) as usize;
     let mut reservation = Reservation::none();
     let mut refusal = None;
-    visit_stored_uvw(
+    let mut visitor_error = None;
+    let result = visit_stored_uvw_until(
         path,
         budget,
         &mut |wanted| {
@@ -70,9 +81,18 @@ fn survey(
                 }
             }
         },
-        visit,
-    )
-    .map_err(|error| {
+        &mut |uvw| match visit(uvw) {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(error) => {
+                visitor_error = Some(error);
+                ControlFlow::Break(())
+            }
+        },
+    );
+    if let Some(error) = visitor_error {
+        return Err(error);
+    }
+    result.map_err(|error| {
         refusal.map_or_else(
             || SimobserveError::Table {
                 table: path.to_path_buf(),

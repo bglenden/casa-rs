@@ -94,6 +94,14 @@ pub(super) fn read(directory: &File, file: &OsStr) -> io::Result<File> {
     Ok(result)
 }
 
+pub(super) fn array_metadata_bytes(root: &File, array: &str) -> Result<usize, ObservationError> {
+    let path = Path::new(array.trim_start_matches('/'));
+    let (directory, _) = subdirectory(root, path, false).map_err(storage)?;
+    let document = read(&directory, OsStr::new("zarr.json")).map_err(storage)?;
+    let bytes = document.metadata().map_err(storage)?.len();
+    Ok(usize::try_from(bytes).unwrap_or(usize::MAX))
+}
+
 pub(super) fn create(directory: &File, file: &OsStr) -> io::Result<File> {
     open_at(
         directory,
