@@ -272,9 +272,13 @@ pub fn simalma_with_controls<'a, 'b>(
             } else {
                 String::new()
             };
+            let extension = match observation.outformat {
+                crate::SimulatorFormat::Msv2 => ".sd.ms",
+                crate::SimulatorFormat::Msv4 => ".sd.ps.zarr",
+            };
             plan.tp_vis.push(
                 plan.directory
-                    .join(format!("{}{noisy}.sd.ms{suffix}", plan.tp_stem)),
+                    .join(format!("{}{noisy}{extension}{suffix}", plan.tp_stem)),
             );
         }
     }

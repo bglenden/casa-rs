@@ -85,20 +85,21 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         tp_minutes,
         tp_configuration,
     } = super::configuration::select(p, request, &directory, &project, &model, primary_beam)?;
-    let multiple_arrays = arrays.len() > 1;
+    let multiple_outputs = arrays.len() > 1 || tp_antennas > 0;
+    let noisy = p.0["pwv"].as_f64().unwrap() > 0.;
     let outformat = match p.text("outformat") {
         "msv2" => crate::SimulatorFormat::Msv2,
         "msv4"
             if !p.flag("image")
-                && tp_antennas == 0
-                && (!multiple_arrays || p.text("graphics") == "none") =>
+                && (!multiple_outputs || p.text("graphics") == "none")
+                && (tp_antennas == 0 || (tp_antennas == 1 && !noisy)) =>
         {
             crate::SimulatorFormat::Msv4
         }
         "msv4" => {
             return Err(SimobserveError::Parameter {
                 name: "outformat",
-                reason: "MSv4 simalma requires image=False and no total power, with graphics='none' for multiple arrays (#1055)",
+                reason: "MSv4 simalma requires image=False and graphics='none' for multiple outputs, with at most one noiseless total-power dish (#1055)",
             });
         }
         _ => {
@@ -108,8 +109,7 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
             });
         }
     };
-    let noisy = p.0["pwv"].as_f64().unwrap() > 0.;
-    let multiple_msv4 = multiple_arrays && outformat == crate::SimulatorFormat::Msv4;
+    let multiple_msv4 = multiple_outputs && outformat == crate::SimulatorFormat::Msv4;
     protect_pointings(p, &request.workspace, &directory, &arrays)?;
     if model.cell[0] == 0. {
         let cell = arrays
@@ -235,26 +235,29 @@ fn check_array_output_names(plan: &Plan) -> Result<(), SimobserveError> {
     } else {
         &[".ps.zarr"]
     };
-    for array in &plan.arrays {
-        for suffix in suffixes {
-            let name = format!("{}{suffix}", array.stem);
-            let path = probe.path().join(&name);
-            // Keep names distinct on case-folding volumes and also check
-            // aliases specific to this filesystem, including Unicode forms.
-            let collision = !names.insert(name.to_lowercase())
-                || match std::fs::create_dir(&path) {
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => true,
-                    result => {
-                        result.map_err(SimobserveError::io(&path))?;
-                        false
-                    }
-                };
-            if collision {
-                return Err(SimobserveError::Parameter {
-                    name: "antennalist",
-                    reason: "MSv4 arrays require distinct clean and noisy output names (#1055)",
-                });
-            }
+    let interferometers = plan
+        .arrays
+        .iter()
+        .flat_map(|array| suffixes.iter().map(|suffix| (&array.stem, *suffix)));
+    let total_power = (plan.tp_antennas > 0).then_some((&plan.tp_stem, ".sd.ps.zarr"));
+    for (stem, suffix) in interferometers.chain(total_power) {
+        let name = format!("{stem}{suffix}");
+        let path = probe.path().join(&name);
+        // Keep names distinct on case-folding volumes and also check
+        // aliases specific to this filesystem, including Unicode forms.
+        let collision = !names.insert(name.to_lowercase())
+            || match std::fs::create_dir(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => true,
+                result => {
+                    result.map_err(SimobserveError::io(&path))?;
+                    false
+                }
+            };
+        if collision {
+            return Err(SimobserveError::Parameter {
+                name: "antennalist",
+                reason: "MSv4 arrays require distinct clean and noisy output names (#1055)",
+            });
         }
     }
     probe.close().map_err(SimobserveError::io(parent))
@@ -333,7 +336,9 @@ fn model(p: &Parameters, request: &SimalmaRequest) -> Result<Model, SimobserveEr
 }
 
 pub(super) fn publish_directory(p: &Parameters, plan: &Plan) -> Result<(), SimobserveError> {
-    if plan.observation.outformat == crate::SimulatorFormat::Msv4 && plan.arrays.len() > 1 {
+    if plan.observation.outformat == crate::SimulatorFormat::Msv4
+        && (plan.arrays.len() > 1 || plan.tp_antennas > 0)
+    {
         check_array_output_names(plan)?;
     }
     if std::fs::symlink_metadata(&plan.directory).is_ok() {
