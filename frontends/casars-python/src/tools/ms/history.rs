@@ -26,7 +26,7 @@ impl PyMsTool {
     #[pyo3(signature = (), text_signature = "($self)")]
     fn listhistory(&self, py: Python<'_>) -> PyResult<bool> {
         let entries = py.detach(|| -> PyResult<_> {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(attachment) = attached.as_mut() else {
                 return Ok(None);
             };
@@ -129,7 +129,7 @@ impl PyMsTool {
         let app = app.as_deref().unwrap_or("ms");
         let target = target.filter(|path| !path.as_os_str().is_empty());
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let mut no_locks = BTreeMap::new();
             let result = if let (None, Some(ms)) = (&target, attached.as_mut()) {
                 ms.working_metadata_link()

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Acquisitions and scalar summary identities of a held MSv4 base group.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use casa_core::measures::MjdHighPrec;
 use casa_core::memory::btree_node_bytes;
@@ -21,6 +21,7 @@ use crate::listobs::{MainUsage, ScanSummary};
 use crate::observation_io::creation::{catalogue_subtables, default_memory_bytes, subtables_bytes};
 use crate::observation_io::update::storage;
 use crate::observation_io::{Msv4Observation, has_finite_weight};
+use crate::subtables::MetadataDirection;
 
 const UNAVAILABLE_ARRAY: i32 = -1;
 
@@ -28,59 +29,157 @@ pub(super) fn summarize(
     path: &Path,
     options: &ListObsOptions,
 ) -> Result<ListObsSummary, PlainSummaryError> {
-    let budget = default_memory_bytes()?;
-    let directory = casa_tables::publication::open_directory_identity(path).map_err(storage)?;
-    let generation = directory.metadata().map_err(storage)?;
-    let observation =
-        Msv4Observation::open_summary_base(path, &directory, &mut |bytes| grant(bytes, budget))?;
-    let catalogue = observation.catalogue();
-    let (fixed, integrations) = plan(&observation, budget)?;
-    let (metadata, indices) = catalogue_subtables(&observation)?;
-    let mut usage = MainUsage {
-        // Empty MSv4 occupancy contributes no fields, antennas or windows.
-        selection_applied: true,
-        ..MainUsage::default()
-    };
-    let mut rows = ScanRows::with_capacity(integrations);
-    for (partition, (_, description)) in indices.into_iter().enumerate() {
-        let id = PartitionId(partition as u32);
-        let request = request(&observation, id, fixed, budget)?;
-        let mut source = observation.bind_held_summary(&request)?;
-        let mut buffers = BatchBuffers::with_envelope(source.estimate.peak_buffer_bytes());
-        while let Some(event) = source.next(&mut buffers)? {
-            if let ReadEvent::Batch(batch) = event {
-                acquire(&batch, description, &mut usage, &mut rows)?;
+    Msv4SummarySource::open(path)?
+        .summarize(options, false)
+        .map(|(summary, _)| summary)
+}
+
+/// A read-only MSv4 base-group summary source tied to the directory
+/// generation opened by the caller. It retains the admitted catalogue
+/// and opens payload objects relative to its held directory.
+pub struct Msv4SummarySource {
+    path: PathBuf,
+    generation: (u64, u64, i64, i64),
+    observation: Msv4Observation,
+    budget: usize,
+}
+
+impl Msv4SummarySource {
+    /// Bind the current processing set and admit its base-group catalogue.
+    /// # Errors
+    /// The store is unreadable, cannot supply the base group, changes during
+    /// opening, or its catalogue exceeds the opening budget.
+    pub fn open(path: &Path) -> Result<Self, ObservationError> {
+        let budget = default_memory_bytes()?;
+        let directory = casa_tables::publication::open_directory_identity(path).map_err(storage)?;
+        let generation = directory_generation(&directory.metadata().map_err(storage)?);
+        let observation = Msv4Observation::open_summary_base(path, &directory, &mut |bytes| {
+            grant(bytes, budget)
+        })?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            generation,
+            observation,
+            budget,
+        })
+    }
+
+    /// Summarize the unselected base group in the CASA MS tool's grouping.
+    /// Returns one direction measure for each displayed field.
+    /// # Errors
+    /// A required summary feature is unavailable, the source generation
+    /// changed, or the caller's scan record could not distinguish sessions.
+    pub fn tool_summary(
+        &self,
+    ) -> Result<(ListObsSummary, Vec<MetadataDirection>), PlainSummaryError> {
+        let options = ListObsOptions {
+            verbose: false,
+            ..ListObsOptions::default()
+        };
+        let result = self.summarize(&options, true)?;
+        // The CASA tool record addresses a scan by number alone, so it
+        // cannot carry the same number from two different sessions.
+        let mut sessions = BTreeMap::new();
+        for scan in &result.0.scans {
+            if sessions
+                .insert(scan.scan_number, scan.observation_id)
+                .is_some_and(|session| session != scan.observation_id)
+            {
+                return Err(unsupported("an occupied scan number shared by distinct MSv4 observing sessions in the MS tool summary").into());
             }
         }
+        Ok(result)
     }
-    let current = std::fs::metadata(path).map_err(storage)?;
-    let identity =
-        |meta: &std::fs::Metadata| (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec());
-    if identity(&current) != identity(&generation) {
-        return Err(ObservationError::InvalidStore {
-            reason: "the MSv4 directory changed during the summary".into(),
+
+    fn summarize(
+        &self,
+        options: &ListObsOptions,
+        tool_view: bool,
+    ) -> Result<(ListObsSummary, Vec<MetadataDirection>), PlainSummaryError> {
+        self.verify_generation()?;
+        let observation = &self.observation;
+        let catalogue = observation.catalogue();
+        let (fixed, integrations) = plan(observation, self.budget)?;
+        let fixed = fixed.saturating_add(if tool_view {
+            btree_node_bytes::<i32, i32>(catalogue.scans.len())
+        } else {
+            0
+        });
+        grant(fixed, self.budget)?;
+        let (metadata, indices) = catalogue_subtables(observation)?;
+        let (usage, rows) = self.acquire_partitions(indices, integrations, fixed)?;
+        validate_source_directions(catalogue, &usage)?;
+        let (summary, directions) = ListObsSummary::from_msv4_facts(
+            &self.path,
+            &metadata,
+            catalogue,
+            options,
+            tool_view,
+            (usage, rows),
+        )?;
+        let stated: BTreeSet<_> = summary
+            .sources
+            .iter()
+            .map(|source| source.source_id)
+            .collect();
+        if summary
+            .fields
+            .iter()
+            .any(|field| field.source_id >= 0 && !stated.contains(&field.source_id))
+        {
+            return Err(unsupported(
+                "a referenced MSv4 source without a record for the reported windows",
+            )
+            .into());
         }
-        .into());
+        self.verify_generation()?;
+        Ok((summary, directions))
     }
-    validate_source_directions(catalogue, &usage)?;
-    let summary =
-        ListObsSummary::from_msv4_facts(path, &metadata, catalogue, options, (usage, rows))?;
-    let stated: BTreeSet<_> = summary
-        .sources
-        .iter()
-        .map(|source| source.source_id)
-        .collect();
-    if summary
-        .fields
-        .iter()
-        .any(|field| field.source_id >= 0 && !stated.contains(&field.source_id))
-    {
-        return Err(unsupported(
-            "a referenced MSv4 source without a record for the reported windows",
-        )
-        .into());
+
+    fn acquire_partitions(
+        &self,
+        indices: Vec<(i32, i32)>,
+        integrations: usize,
+        fixed: usize,
+    ) -> Result<(MainUsage, ScanRows), ObservationError> {
+        let mut usage = MainUsage {
+            // Empty MSv4 occupancy contributes no fields, antennas or windows.
+            selection_applied: true,
+            ..MainUsage::default()
+        };
+        let mut rows = ScanRows::with_capacity(integrations);
+        for (partition, (_, description)) in indices.into_iter().enumerate() {
+            let id = PartitionId(partition as u32);
+            let request = request(&self.observation, id, fixed, self.budget)?;
+            let mut source = self.observation.bind_held_summary(&request)?;
+            let mut buffers = BatchBuffers::with_envelope(source.estimate.peak_buffer_bytes());
+            while let Some(event) = source.next(&mut buffers)? {
+                if let ReadEvent::Batch(batch) = event {
+                    acquire(&batch, description, &mut usage, &mut rows)?;
+                }
+            }
+        }
+        Ok((usage, rows))
     }
-    Ok(summary)
+
+    fn verify_generation(&self) -> Result<(), ObservationError> {
+        let current = std::fs::metadata(&self.path).map_err(storage)?;
+        if directory_generation(&current) != self.generation {
+            return Err(ObservationError::InvalidStore {
+                reason: "the MSv4 directory changed during the summary".into(),
+            });
+        }
+        Ok(())
+    }
+}
+
+fn directory_generation(metadata: &std::fs::Metadata) -> (u64, u64, i64, i64) {
+    (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    )
 }
 
 fn validate_source_directions(

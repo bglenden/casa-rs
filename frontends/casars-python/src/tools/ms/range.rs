@@ -25,7 +25,7 @@ impl PyMsTool {
         let items = requested_strings(items, "items")?;
         let request = ToolRangeRequest::new(&items, useflags, blocksize);
         let reply = py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached.as_mut() {
                 Some(ms) => ms.visibility_range(&request),
                 None => Ok(CasaValue::empty_record()),
@@ -46,7 +46,7 @@ impl PyMsTool {
         deprecation(py, "rangeold", "range")?;
         let request = ToolRangeRequest::new(&items, useflags, i64::from(blocksize as i32));
         let reply = py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(ms) = attached.as_mut() else {
                 return Ok(CasaValue::empty_record());
             };

@@ -22,6 +22,7 @@ in `.ps.zarr`.
 | `tasks.gencal(vis=…)` | Read metadata for explicit calibration prescriptions | Yes | `amp`, `ph`, `sbd`, `mbd`, `opac`, [manual antenna offsets](#prescribe-calibration-values) | [Create and accumulate priors on both stores][gencal-tests] |
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
 | `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Unselected summary](#summarize-an-observation) with `preset="none"` | [Verify sparse counts and scan metadata][msexplore-tests] |
+| `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary | Yes | [Read-only unselected summary](#summarize-an-observation) | [Verify the held summary and reopen][ms-tool-summary-tests] |
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
 [simulator-tp-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_simulator.py
@@ -40,6 +41,7 @@ in `.ps.zarr`.
 [gencal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_gencal_formats.py
 [listcal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_listcal_formats.py
 [msexplore-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py
+[ms-tool-summary-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_ms_msv4_summary.py
 
 ## Summarize an observation
 
@@ -64,6 +66,27 @@ The observation-level time range remains unset when the store does not
 declare it. Field times inferred from the acquisitions use the existing
 conversion convention. For MSv4, this profile accepts terminal or
 structured output without selectors, edits, plots, or output files.
+
+For the CASA tool's per-field summary record, open the store in read-only
+mode and use `summary()` with its default report controls.
+
+```python
+from casars import tools
+
+ms = tools.ms()
+ms.open("target.ps.zarr", nomodify=True)
+try:
+    report = ms.summary()
+finally:
+    ms.close()
+```
+
+The MSv4 tool keeps the processing set it opened. An exchanged directory
+requires a fresh open. Its scan records use `StateId=-1` and report
+occupied row counts and effective integration times. A scan number
+shared by distinct observing sessions is unavailable in the tool's
+scan-number-keyed record. For this attachment, the implemented operations
+are `open`, `summary`, `name`, `iswritable`, `close`, and `done`.
 
 ## Choose the output format
 

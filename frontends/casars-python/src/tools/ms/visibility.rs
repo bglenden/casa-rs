@@ -453,7 +453,7 @@ impl PyMsTool {
         #[pyo3(from_py_with = hanning_column)] datacolumn: HanningDataColumn,
     ) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached.as_mut().filter(|ms| ms.writable) {
                 Some(ms) => ms.hanning_rows(datacolumn),
                 None => Ok(false),
@@ -483,7 +483,7 @@ impl PyMsTool {
             legacy_axes: None,
         };
         let reply = py.detach(|| -> PyResult<CasaValue> {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(ms) = attached.as_mut() else {
                 return Ok(CasaValue::empty_record());
             };
@@ -515,7 +515,7 @@ impl PyMsTool {
         #[pyo3(from_py_with = channel_increment)] inc: i64,
     ) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(ms) = attached.as_mut() else {
                 return Ok(false);
             };
@@ -550,7 +550,7 @@ impl PyMsTool {
     ) -> PyResult<bool> {
         let wanted = requested_strings(wantedpol, "wantedpol")?;
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached.as_mut() {
                 Some(ms) => ms.select_visibility_polarization(&wanted),
                 None => Ok(false),

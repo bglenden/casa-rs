@@ -44,7 +44,7 @@ impl PyMsTool {
         let columns = requested_strings(columns, "columns")?;
         deprecation(py, "iterinitold", "iterinit")?;
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached.as_mut() {
                 Some(ms) => {
                     ms.start_legacy_iteration(&columns, interval, maxrows, adddefaultsortcolumns)
@@ -73,7 +73,7 @@ impl PyMsTool {
 impl PyMsTool {
     fn move_legacy_iteration(&self, py: Python<'_>, movement: Move) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached.as_mut() {
                 Some(ms) => ms.move_saved_legacy_iteration(movement),
                 None => Ok(false),

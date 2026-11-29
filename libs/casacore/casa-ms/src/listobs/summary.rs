@@ -179,8 +179,9 @@ impl ListObsSummary {
         ms: &MeasurementSet,
         catalogue: &casa_observation::Catalogue,
         options: &ListObsOptions,
+        tool_view: bool,
         (usage, rows): (MainUsage, ScanRows),
-    ) -> MsResult<Self> {
+    ) -> MsResult<(Self, Vec<MetadataDirection>)> {
         let mut observations = build_observations(ms, None)?;
         for (summary, observation) in observations.iter_mut().zip(&catalogue.observations) {
             if observation.time_range.is_none() {
@@ -188,10 +189,10 @@ impl ListObsSummary {
                 summary.end_mjd_seconds = None;
             }
         }
-        let (mut summary, _) = Self::from_facts(
+        let (mut summary, directions) = Self::from_facts(
             ms,
             options,
-            ((false, None), observations, &usage),
+            ((tool_view, None), observations, &usage),
             true,
             |field_names, dd_to_spw| {
                 Ok(summarize_scans(
@@ -199,14 +200,14 @@ impl ListObsSummary {
                     field_names,
                     dd_to_spw,
                     |id| catalogue.partitions[id as usize].intents.as_slice(),
-                    (false, false, false),
+                    (false, false, tool_view),
                 ))
             },
         )?;
         summary.measurement_set.path = Some(path.display().to_string());
         summary.measurement_set.ms_version = None;
         summary.measurement_set.time_reference = Some("UTC".into());
-        Ok(summary)
+        Ok((summary, directions))
     }
 
     /// Open an on-disk MeasurementSet and summarize it.

@@ -23,7 +23,7 @@ impl PyMsTool {
     ) -> PyResult<bool> {
         let record = selection_record(py, items.as_ref())?;
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached.as_mut() {
                 Some(ms) => ms.select_record(record),
                 None => Ok(true),

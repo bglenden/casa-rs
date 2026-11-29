@@ -5,11 +5,16 @@ use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+use casa_ms::observation_io::PlainSummaryError;
 use casa_ms::subtables::MetadataDirection;
 use casa_ms::{MeasurementSetScanSummary, MeasurementSetSummary};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+use super::attachment::AttachmentState;
+#[cfg(unix)]
+use super::attachment::{msv4_error, unsupported_msv4};
 use super::selection_indices::selection_text;
 use super::{PyMsTool, runtime_error, strict_bool};
 use crate::convert::value::CasaValue;
@@ -29,10 +34,28 @@ impl PyMsTool {
         #[pyo3(from_py_with = strict_bool)] wantreturn: bool,
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
+        let tool = slf.get();
         let listfile = listfile.filter(|file| !file.as_os_str().is_empty());
-        let result = slf.get().attachment_info(py, |attachment| {
-            let Some(attachment) = attachment else {
-                return Ok(None);
+        let result = py.detach(|| {
+            let state = tool.attached.lock_state()?;
+            let attachment = match &*state {
+                AttachmentState::Native(None) => return Ok(None),
+                AttachmentState::Native(Some(attachment)) => attachment,
+                #[cfg(unix)]
+                AttachmentState::Msv4 { name, reader } => {
+                    if verbose || listfile.is_some() || listunfl || cachesize != 50.0 || overwrite {
+                        return Err(unsupported_msv4(
+                            "ms.summary with nondefault report options",
+                        ));
+                    }
+                    let (mut summary, directions) =
+                        reader.tool_summary().map_err(|error| match error {
+                            PlainSummaryError::Observation(error) => msv4_error(error),
+                            error => runtime_error(error),
+                        })?;
+                    summary.measurement_set.path = Some(name.display().to_string());
+                    return Ok(Some(render_summary(&summary, directions, wantreturn)));
+                }
             };
             if let Some(path) = listfile.as_deref()
                 && !overwrite
@@ -53,12 +76,7 @@ impl PyMsTool {
             )
             .map_err(runtime_error)?;
             summary.measurement_set.path = Some(attachment.name.display().to_string());
-            let record = if wantreturn {
-                summary_record(&summary, directions)
-            } else {
-                CasaValue::empty_record()
-            };
-            let report = summary.render_tool_text();
+            let (record, report) = render_summary(&summary, directions, wantreturn);
             link.verify_directory().map_err(runtime_error)?;
             if let Some(path) = listfile.as_deref() {
                 write_report(path, overwrite, &report)?;
@@ -76,6 +94,19 @@ impl PyMsTool {
         emit(py, "casars.tools.ms", &[line])?;
         record.into_python(py)
     }
+}
+
+fn render_summary(
+    summary: &MeasurementSetSummary,
+    directions: Vec<MetadataDirection>,
+    wantreturn: bool,
+) -> (CasaValue, String) {
+    let record = if wantreturn {
+        summary_record(summary, directions)
+    } else {
+        CasaValue::empty_record()
+    };
+    (record, summary.render_tool_text())
 }
 
 fn write_report(path: &Path, overwrite: bool, report: &str) -> PyResult<()> {

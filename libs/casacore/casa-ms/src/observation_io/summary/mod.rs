@@ -14,6 +14,8 @@ use crate::{MeasurementSet, MsError, MsReadPlan, MsResult, MsSelectionIoBudget};
 
 #[cfg(all(unix, feature = "msv4"))]
 mod msv4;
+#[cfg(all(unix, feature = "msv4"))]
+pub use msv4::Msv4SummarySource;
 
 /// A plain observation summary could not be read.
 #[derive(Debug, thiserror::Error)]
