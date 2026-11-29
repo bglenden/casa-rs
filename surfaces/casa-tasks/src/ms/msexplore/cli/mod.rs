@@ -578,7 +578,7 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
     if plain_summary {
         let plain =
             super::task_contract::shared_summary_selection(&options.selection, &summary_options)
-                && options.summary_output.is_none()
+                && (options.summary_output.is_none() || options.flag_action.is_none())
                 && options.flag_output.is_none()
                 && options.plot_output.is_none()
                 && flag_edit.is_none()
@@ -686,11 +686,18 @@ fn run_plain_summary(
             }
             error => TaskFailure::execution(error.to_string()),
         })?;
-    let text = summary
+    let mut result = MsExploreRunTaskResult::plain(summary);
+    let mut text = result
+        .summary
         .render(options.summary_format)
         .map_err(|error| TaskFailure::execution(error.to_string()))?;
+    if let Some(path) = &options.summary_output {
+        write_output(path, options.overwrite, &text).map_err(TaskFailure::execution)?;
+        result.summary_output_path = Some(path.clone());
+        text.clear();
+    }
     Ok(RunOutcome {
-        result: MsExploreRunTaskResult::plain(summary),
+        result,
         text,
         note: None,
     })

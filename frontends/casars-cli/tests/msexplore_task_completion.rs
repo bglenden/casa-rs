@@ -154,7 +154,70 @@ fn user_format_decides_the_summary_on_stdout_and_in_output() {
         assert_eq!(product.id, "output", "{surface}");
         assert_eq!(product.resource_kind, RunProductKind::File, "{surface}");
         assert!(product.exists, "{surface}: {product:?}");
+
+        let cli_file = format!("cli-{file}");
+        let stdout = command_line(
+            surface,
+            workspace.path(),
+            &[vis_arg, "--format", format, "--output", &cli_file],
+        );
+        assert!(stdout.is_empty(), "{surface} {format}: {stdout}");
+        assert_eq!(
+            fs::read_to_string(workspace.path().join(cli_file)).expect("CLI report"),
+            written,
+        );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn structured_plain_msv4_request_writes_its_summary() {
+    use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
+    use casa_plot_data::msexplore::{DEFAULT_MAX_PLOT_POINTS, MsExploreSpec, MsPageExportRange};
+    use casa_tasks::ms::msexplore::task_contract::MsExploreRunTaskRequest;
+
+    let workspace = tempdir().expect("tempdir");
+    let archive = include_bytes!(
+        "../../../libs/casacore/casa-ms/tests/fixtures/ms_trial/ms_trial.ps.zarr.tgz"
+    );
+    tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice()))
+        .unpack(workspace.path())
+        .expect("unpack independent MSv4 fixture");
+    let output = workspace.path().join("summary.json");
+    let request = MsExploreRunTaskRequest {
+        spec: MsExploreSpec {
+            ms_path: workspace.path().join("ms_trial.ps.zarr"),
+            summary_format: MeasurementSetSummaryOutputFormat::Json,
+            selection: MsSelection::default(),
+            header_items: Vec::new(),
+            page_title: None,
+            exprange: MsPageExportRange::Current,
+            max_plot_points: DEFAULT_MAX_PLOT_POINTS,
+            plots: Vec::new(),
+        },
+        summary_output_path: Some(output.clone()),
+        overwrite_outputs: false,
+        flag_edit: None,
+        plot_export: None,
+    };
+    let result = request.execute().expect("export MSv4 summary");
+    assert_eq!(
+        result.summary_output_path.as_deref(),
+        Some(output.as_path())
+    );
+    assert_eq!(result.summary.measurement_set.row_count, 120);
+    let written = fs::read(&output).expect("summary file");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&written).expect("JSON summary"),
+        serde_json::to_value(&result.summary).expect("summary value"),
+    );
+    assert!(
+        request
+            .execute()
+            .expect_err("existing report must be preserved")
+            .contains("refusing to overwrite")
+    );
+    assert_eq!(fs::read(&output).expect("preserved report"), written);
 }
 
 #[test]

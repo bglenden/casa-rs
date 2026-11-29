@@ -113,7 +113,6 @@ impl MsExploreRunTaskRequest {
         let options = self.spec.selection.to_summary_options();
         if shared_summary_selection(&self.spec.selection, &options)
             && self.spec.plots.is_empty()
-            && self.summary_output_path.is_none()
             && self.flag_edit.is_none()
             && self.plot_export.is_none()
         {
@@ -122,7 +121,16 @@ impl MsExploreRunTaskRequest {
                     PlainSummaryError::Open(error) => open_error_message(&self.spec.ms_path, error),
                     error => error.to_string(),
                 })?;
-            return Ok(MsExploreRunTaskResult::plain(summary));
+            let mut result = MsExploreRunTaskResult::plain(summary);
+            if let Some(path) = &self.summary_output_path {
+                let rendered = result
+                    .summary
+                    .render(self.spec.summary_format)
+                    .map_err(|error| error.to_string())?;
+                write_output(path, self.overwrite_outputs, &rendered)?;
+                result.summary_output_path = Some(path.clone());
+            }
+            return Ok(result);
         }
         #[cfg(unix)]
         let uv_output = self
@@ -223,7 +231,7 @@ impl MsExploreRunTaskRequest {
     }
 }
 
-pub(super) const MSV4_PROFILE: &str = "msexplore supports MSv4 plain summaries with only field, scan, timerange and spw selectors, and unselected whole-window UV coverage text export with positive time averaging";
+pub(super) const MSV4_PROFILE: &str = "msexplore supports MSv4 plain summaries with only field, scan, timerange and spw selectors and optional JSON or text output, and unselected whole-window UV coverage text export with positive time averaging";
 
 #[cfg(unix)]
 pub(super) fn export_whole_window_uv(
