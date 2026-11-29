@@ -12111,7 +12111,7 @@
       "semantic_role": "output_policy",
       "documentation": {
         "summary": "MeasurementSet format produced by the simulation.",
-        "details": "MSv2 is the default. MSv4 creates an XRADIO interferometric observation with thermal noise, leakage and graphics disabled.",
+        "details": "MSv2 is the default. MSv4 creates noiseless, zero-leakage interferometric or single-dish observations. Interferometric creation supports all graphics modes, and single-dish creation supports none and file. Existing MSv4 interferometric observations support Tsys continuation with graphics disabled.",
         "examples": [
           "msv2",
           "msv4"

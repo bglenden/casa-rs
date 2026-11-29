@@ -8,9 +8,9 @@ in `.ps.zarr`.
 
 | Public Python parameter | Operation | MSv2 | MSv4 | End-to-end tests |
 | --- | --- | --- | --- | --- |
-| `tools.simulator.open(ms=…, outformat=…)` | Create a simulated observation at `close()` | Default or `outformat="msv2"` | `outformat="msv4"` with [simulation limits](#simulate-an-observation) | [CASA and XRADIO simulation checks][simulator-tests] |
+| `tools.simulator.open(ms=…, outformat=…)` | Create a simulated observation at `close()` | Default or `outformat="msv2"` | `outformat="msv4"` with [simulation limits](#simulate-an-observation), including single-antenna SDGrid | [CASA and XRADIO simulation checks][simulator-tests] and [SDGrid creation][simulator-tp-tests] |
 | `tools.simulator.openfromms(ms=…)` | Predict or add thermal noise to an existing observation at `close()` | Yes | [Component prediction](#predict-into-an-existing-observation) and [thermal noise](#add-thermal-noise-to-an-existing-observation) | [Prediction][simulator-reopen-tests] and [thermal noise][simulator-thermal-tests] |
-| `tasks.simobserve(project=…, outformat=…)` | Create or continue a simulated observation in the project | Default or `outformat="msv2"` | `outformat="msv4"` for [interferometric projects](#simulate-a-project), with all graphics modes on new observations | [Creation][simobserve-tests], [graphics][simobserve-graphics-tests], and [continuation][simobserve-thermal-tests] |
+| `tasks.simobserve(project=…, outformat=…)` | Create or continue a simulated observation in the project | Default or `outformat="msv2"` | `outformat="msv4"` for [interferometric and single-dish projects](#simulate-a-project), with all fresh interferometric graphics modes and single-dish file graphics | [Creation][simobserve-tests], [graphics and total power][simobserve-graphics-tests], and [continuation][simobserve-thermal-tests] |
 | `tasks.importvla(vis=…, outformat=…)` | Create a MeasurementSet from a VLA archive | Default or `outformat="msv2"` | `outformat="msv4"` with [archive limits](#import-vla-archives) | [CASA and XRADIO archive checks][importvla-tests] |
 | `tasks.msconvert(vis=…)` | Read an existing MeasurementSet | Yes | Yes | [All four input/output pairings][format-tests] |
 | `tasks.msconvert(outputvis=…, outformat=…)` | Create a new MeasurementSet | `outformat="msv2"` | `outformat="msv4"` | [All four input/output pairings][format-tests] |
@@ -21,6 +21,7 @@ in `.ps.zarr`.
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
+[simulator-tp-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_simulator.py
 [simulator-thermal-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_thermal_formats_oracle.py
 [simobserve-thermal-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/simobserve_corruption_oracle.py
 [simulator-reopen-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_reopen_formats_oracle.py
@@ -70,8 +71,11 @@ requires a fresh destination, at least one populated dataset, and distinct
 XRADIO antenna names for the antennas used. Both formats support different
 channel and correlation counts across spectral windows. MSv4 carries the
 field phase centres, scan intents, and sampled antenna beam pointings.
-Single-dish spectrum prediction requires MSv2. MSv4 refuses nonzero feed
-offsets, multiple feed IDs, or generated nonfinite weights before publication.
+Single-antenna SDGrid prediction creates complex autocorrelations in MSv2
+`DATA` or MSv4 `VISIBILITY`. Real-valued `FLOAT_DATA` and `SPECTRUM` are
+separate layouts. MSv4 refuses multi-antenna SDGrid prediction, corruption
+of a fresh SDGrid observation, nonzero feed offsets, multiple feed IDs, or
+generated nonfinite weights before publication.
 
 At close, MSv4 reports individual MSv2 columns it cannot carry, including
 `SIGMA`, the stated observation extent, source line metadata, and the pointing
@@ -138,12 +142,19 @@ shows them with the active Matplotlib backend, and `"both"` saves and shows
 them. The default is `"both"`. These modes also save the numerical quick
 PSF. Set `graphics="none"` to run without figures, the PSF, or Matplotlib.
 
+For a fresh single-dish project, use `obsmode="sd"`, set `sdantlist` and
+select the dish with `sdant`. With `outformat="msv4"`, set `thermalnoise=""`,
+`leakage=0`, and either `graphics="none"` or `graphics="file"`. The task
+writes `<project>.<configuration>.sd.ps.zarr`. File graphics save the sky
+model and observing elevation as two PNGs. Single-dish runs have no quick
+PSF.
+
 To continue an existing MSv4 interferometric project, set
 `obsmode=""`, `sdantlist=""`, `graphics="none"`, and
 `thermalnoise="tsys-manual"` or `"tsys-atm"`. The task writes
 `<project>.<configuration>.noisy.ps.zarr` and preserves the original
-processing set. Use the default `outformat="msv2"` for single-dish
-simulation, noise during creation, or leakage.
+processing set. Use the default `outformat="msv2"` for noise during
+creation, leakage, or interactive single-dish graphics.
 
 ## Import VLA archives
 

@@ -97,3 +97,28 @@ fn an_existing_measurement_set_needs_overwrite() {
         )
     );
 }
+
+#[test]
+fn an_msv4_continuation_keeps_the_interferometric_store_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let model = directory.path().join("model.image");
+    std::fs::create_dir(&model).unwrap();
+    let request = request(SimobserveParameters {
+        project: directory.path().join("p").display().to_string(),
+        skymodel: model.display().to_string(),
+        antennalist: "single.cfg".to_string(),
+        sdantlist: String::new(),
+        obsmode: String::new(),
+        thermalnoise: "tsys-manual".to_string(),
+        graphics: "none".to_string(),
+        outformat: crate::SimulatorFormat::Msv4,
+        ..SimobserveParameters::default()
+    });
+    let mut run = Run::start(&request, false).unwrap();
+    // Resolving a supplied one-dish configuration can change planning mode.
+    run.uvmode = false;
+    assert_eq!(
+        run.measurement_set(),
+        directory.path().join("p/p.single.ps.zarr")
+    );
+}

@@ -229,6 +229,10 @@ impl DataPhase {
         !self.jones.is_empty()
     }
 
+    pub(super) fn corrupts(&self) -> bool {
+        !self.noise.is_empty() || !self.jones.is_empty()
+    }
+
     pub(crate) fn needs_corruption_steps(&self, scan: usize, window: usize) -> bool {
         self.corruptions_for_scan(scan).any(|(noise, jones)| {
             !jones.is_empty() || noise.iter().any(|term| !term.covers(window))
