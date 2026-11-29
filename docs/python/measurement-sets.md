@@ -21,6 +21,7 @@ in `.ps.zarr`.
 | `tasks.gaincal(vis=…)` | Read visibilities for a time-binned per-receptor G gain solve | Yes | [Point-source mode below](#solve-time-binned-gains) | [Verify gains for both stores][gaincal-tests] |
 | `tasks.gencal(vis=…)` | Read metadata for explicit calibration prescriptions | Yes | `amp`, `ph`, `sbd`, `mbd`, `opac`, [manual antenna offsets](#prescribe-calibration-values) | [Create and accumulate priors on both stores][gencal-tests] |
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
+| `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Unselected summary](#summarize-an-observation) with `preset="none"` | [Verify sparse counts and scan metadata][msexplore-tests] |
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
 [simulator-tp-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_simulator.py
@@ -38,6 +39,31 @@ in `.ps.zarr`.
 [gaincal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_gaincal_formats.py
 [gencal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_gencal_formats.py
 [listcal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_listcal_formats.py
+[msexplore-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py
+
+## Summarize an observation
+
+Use `tasks.msexplore(vis="target.ps.zarr", preset="none", format="json")`
+for a structured summary of an MSv4 processing set. The profile reads the
+`base` data group and requires decimal scan names that identify distinct
+scan numbers, a release date, fixed J2000 fields, and the stored integration
+interval. Occupied integrations must have finite timestamps. A named source
+referenced by a base-group acquisition needs a stored source direction.
+The catalogue must fit the CASA-style summary. When an effective
+integration time is absent, the summary uses the stored interval for the
+mean exposure.
+
+The row and scan counts use the XRADIO convention that a cell full of
+nonfinite weights is padding. A fully flagged acquisition with any finite
+weight, including zero, still counts. MSv4 has no native `ARRAY_ID` or
+`STATE_ID`. Its scan summaries use `array_id=-1`, an empty `state_ids`
+list, and the contributing partitions' scan intents. The displayed field,
+source, window, and data-description IDs belong to the base-group summary's
+namespace.
+The observation-level time range remains unset when the store does not
+declare it. Field times inferred from the acquisitions use the existing
+conversion convention. For MSv4, this profile accepts terminal or
+structured output without selectors, edits, plots, or output files.
 
 ## Choose the output format
 

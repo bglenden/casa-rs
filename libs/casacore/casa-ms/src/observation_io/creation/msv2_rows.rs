@@ -119,7 +119,7 @@ pub(super) fn acquired(weights: ArrayView2<'_, f32>) -> Result<bool, Observation
     let Some(first) = weights.outer_iter().next() else {
         return Ok(false);
     };
-    if weights.iter().all(|weight| !weight.is_finite()) {
+    if !crate::observation_io::has_finite_weight(&weights) {
         return Ok(false);
     }
     let varies = weights.outer_iter().skip(1).any(|channel| {

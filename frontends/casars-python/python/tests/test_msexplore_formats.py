@@ -1,0 +1,220 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Exercise the plain summary of both stored observation formats."""
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import shutil
+import sys
+import tarfile
+
+import numpy as np
+import pytest
+
+from casars import tasks
+from casars.tools import table
+
+
+TRIAL = (
+    Path(__file__).resolve().parents[4]
+    / "libs/casacore/casa-ms/tests/fixtures/ms_trial"
+)
+
+
+def trial_store(directory, name):
+    with tarfile.open(TRIAL / f"{name}.tgz") as archive:
+        options = {"filter": "data"} if sys.version_info >= (3, 12) else {}
+        archive.extractall(directory, **options)
+    return directory / name
+
+
+def plain_summary(path):
+    result = tasks.msexplore(vis=path, preset="none", format="json")
+    assert result.successful, result.describe()
+    return result.value
+
+
+def test_plain_msexplore_preserves_msv2_native_state_ids(tmp_path):
+    path = trial_store(tmp_path, "ms_trial.ms")
+    reader = table()
+    assert reader.open(str(path))
+    native_state = int(reader.getcell("STATE_ID", 0))
+    scan = int(reader.getcell("SCAN_NUMBER", 0))
+    reader.close()
+
+    assert reader.open(str(path / "STATE"), nomodify=False)
+    duplicate = reader.nrows()
+    cells = {name: reader.getcell(name, native_state) for name in reader.colnames()}
+    assert reader.addrows(1)
+    for name, value in cells.items():
+        assert reader.putcell(name, duplicate, value)
+    reader.close()
+
+    assert reader.open(str(path), nomodify=False)
+    assert reader.putcell("STATE_ID", 0, duplicate)
+    reader.close()
+
+    summary = plain_summary(path)
+    assert summary["measurement_set"]["row_count"] == 120
+    groups = [item for item in summary["scans"] if item["scan_number"] == scan]
+    assert {state for item in groups for state in item["state_ids"]} == {native_state, duplicate}
+    assert {intent for item in groups for intent in item["scan_intents"]} == {cells["OBS_MODE"]}
+
+
+def uncompressed_trial_msv4(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ps.zarr")
+    path = tmp_path / "trial.ps.zarr"
+    result = tasks.msconvert(
+        vis=source,
+        outputvis=path,
+        outformat="msv4",
+        withpointing=False,
+        codec="none",
+        chunks=[0, 0, 0, 0],
+    )
+    assert result.successful, result.describe()
+    return path
+
+
+def test_plain_msexplore_counts_sparse_msv4_acquisitions(tmp_path):
+    path = uncompressed_trial_msv4(tmp_path)
+    dataset, = path.glob("*/WEIGHT")
+    weight_chunk = dataset / "c/0/0/0/0"
+    flag_chunk = dataset.parent / "FLAG/c/0/0/0/0"
+    layout = json.loads((dataset / "zarr.json").read_text())
+    assert layout["shape"] == [12, 10, 8, 4]
+    assert [codec["name"] for codec in layout["codecs"]] == ["bytes"]
+    weights = np.fromfile(weight_chunk, dtype="<f4").reshape(layout["shape"])
+    flags = np.fromfile(flag_chunk, dtype="bool").reshape(layout["shape"])
+    assert np.isfinite(weights[0, :3]).all()
+    weights[0, 0] = np.nan  # A grid cell with no acquisition.
+    weights[0, 1] = 0  # A stored acquisition with all weights zero.
+    weights[0, 2] = 0
+    weights[0, 2, -1, -1] = 0.125  # A stored acquisition with spectral weights.
+    flags[0, :3] = True
+    weights.tofile(weight_chunk)
+    flags.tofile(flag_chunk)
+    exposure_chunk = dataset.parent / "EFFECTIVE_INTEGRATION_TIME/c/0/0"
+    exposure = np.fromfile(exposure_chunk, dtype="<f8").reshape(layout["shape"][:2])
+    exposure[0, 0] = np.nan
+    exposure.tofile(exposure_chunk)
+
+    summary = plain_summary(path)
+    assert summary["measurement_set"]["row_count"] == 119
+    assert summary["measurement_set"]["time_reference"] == "UTC"
+    assert sum(item["row_count"] for item in summary["scans"]) == 119
+    assert all(item["array_id"] == -1 and item["state_ids"] == [] for item in summary["scans"])
+    assert {intent for item in summary["scans"] for intent in item["scan_intents"]} == {
+        "TARGET.ON_SOURCE"
+    }
+    info = zarr_metadata(dataset.parent)["attributes"]["observation_info"]
+    date = datetime.fromisoformat(info["release_date"].removesuffix("Z"))
+    mjd_origin = datetime(1858, 11, 17, tzinfo=timezone.utc)
+    expected_date = (date.replace(tzinfo=timezone.utc) - mjd_origin).total_seconds()
+    assert summary["observations"][0]["release_date_mjd_seconds"] == pytest.approx(
+        expected_date, abs=1e-6, rel=0
+    )
+    assert summary["observations"][0]["start_mjd_seconds"] is None
+    assert all(field["source_id"] == -1 for field in summary["fields"])
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*unselected summary"):
+        tasks.msexplore(vis=path, preset="none", field="0")
+
+
+def test_plain_msexplore_refuses_nonfinite_acquisition_timestamp(tmp_path):
+    path = uncompressed_trial_msv4(tmp_path)
+    assert plain_summary(path)["measurement_set"]["row_count"] == 120
+    dataset, = path.glob("*/WEIGHT")
+    weights = np.fromfile(dataset / "c/0/0/0/0", dtype="<f4").reshape(12, 10, 8, 4)
+    assert np.isfinite(weights[1]).all()
+
+    reader = table()
+    assert reader.open(str(trial_store(tmp_path, "ms_trial.ms")))
+    seconds = np.unique(reader.getcol("TIME")) - 40_587 * 86_400
+    reader.close()
+    assert seconds.shape == (12,) and np.isfinite(seconds).all()
+
+    coordinate = dataset.parent / "time"
+    layout = zarr_metadata(coordinate)
+    assert layout["chunk_grid"]["configuration"]["chunk_shape"] == [12]
+    seconds[1] = np.nan
+    write_raw_coordinate(coordinate, layout, seconds.astype("<f8", copy=False).tobytes())
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*nonfinite timestamp"):
+        tasks.msexplore(vis=path, preset="none", format="json")
+
+
+def zarr_metadata(node):
+    return json.loads((node / "zarr.json").read_text())
+
+
+def put_zarr_metadata(node, metadata):
+    (node / "zarr.json").write_text(json.dumps(metadata))
+
+
+def write_raw_coordinate(node, layout, data):
+    assert layout["codecs"][0]["name"] == "bytes"
+    layout["codecs"] = layout["codecs"][:1]
+    put_zarr_metadata(node, layout)
+    (node / "c/0").write_bytes(data)
+
+
+def name_source(fields, name):
+    coordinate = fields / "source_name"
+    layout = zarr_metadata(coordinate)
+    assert layout["shape"] == [1]
+    encoded = name.encode("utf-32-le")
+    layout["data_type"]["configuration"]["length_bytes"] = len(encoded)
+    write_raw_coordinate(coordinate, layout, encoded)
+
+
+def copy_phase_centre_to_source(fields):
+    coordinate = fields / "SOURCE_DIRECTION"
+    shutil.copytree(fields / "FIELD_PHASE_CENTER_DIRECTION", coordinate)
+    layout = zarr_metadata(coordinate)
+    layout["attributes"]["coordinates"] = "source_name"
+    put_zarr_metadata(coordinate, layout)
+
+
+def test_plain_msexplore_refuses_a_referenced_name_without_source_direction(tmp_path):
+    path = uncompressed_trial_msv4(tmp_path)
+    weight, = path.glob("*/WEIGHT")
+    dataset = weight.parent
+    group = zarr_metadata(dataset)["attributes"]["data_groups"]["base"]
+    fields = dataset / group["field_and_source"]
+    assert not (fields / "SOURCE_DIRECTION").exists()
+    name_source(fields, "NameOnly")
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*SOURCE_DIRECTION"):
+        tasks.msexplore(vis=path, preset="none", format="json")
+
+
+def test_plain_msexplore_keeps_base_groups_and_sources(tmp_path):
+    path = uncompressed_trial_msv4(tmp_path)
+    weight, = path.glob("*/WEIGHT")
+    dataset = weight.parent
+    metadata = zarr_metadata(dataset)
+    groups = metadata["attributes"]["data_groups"]
+    fields = dataset / groups["base"]["field_and_source"]
+    name_source(fields, "BaseSource")
+    copy_phase_centre_to_source(fields)
+
+    second = path / f"{dataset.name}_second"
+    shutil.copytree(dataset, second)
+    frequency = second / "frequency"
+    layout = zarr_metadata(frequency)
+    layout["attributes"]["spectral_window_name"] = "second_window"
+    put_zarr_metadata(frequency, layout)
+    expected = plain_summary(path)
+    assert expected["measurement_set"]["row_count"] == 240
+    assert len(expected["sources"]) == 2
+    assert {source["name"] for source in expected["sources"]} == {"BaseSource"}
+    source_id, = {source["source_id"] for source in expected["sources"]}
+    assert {field["source_id"] for field in expected["fields"]} == {source_id}
+
+    alternate = dataset / "field_and_source_alternate_xds"
+    shutil.copytree(fields, alternate)
+    name_source(alternate, "AlternateOnly")
+    metadata["attributes"]["data_groups"] = {
+        "alternate": dict(groups["base"], field_and_source=alternate.name),
+        **groups,
+    }
+    put_zarr_metadata(dataset, metadata)
+    assert plain_summary(path) == expected

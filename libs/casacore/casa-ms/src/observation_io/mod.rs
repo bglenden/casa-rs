@@ -24,6 +24,7 @@ mod msv2;
 #[cfg(feature = "msv4")]
 mod msv4;
 mod namespace;
+pub(crate) mod summary;
 mod update;
 
 use std::path::Path;
@@ -64,6 +65,7 @@ pub use namespace::{
 };
 #[cfg(unix)]
 pub use namespace::{CalibrationObservation, CalibrationPartition, with_calibration_observation};
+pub use summary::{PlainSummaryError, summarize_plain};
 pub use update::UpdateSession;
 #[cfg(unix)]
 pub use update::open_update;
@@ -141,6 +143,13 @@ pub fn is_measurement_set(path: &Path) -> bool {
     std::fs::read_to_string(path.join("table.info")).is_ok_and(|info| {
         casa_tables::TableInfo::parse(&info).table_type == crate::ms::CASACORE_MS_TABLE_TYPE
     })
+}
+
+/// Presence under the XRADIO grid padding convention. Zero is a stored
+/// weight: an acquisition does not become padding when it is fully flagged.
+#[cfg(unix)]
+fn has_finite_weight(weights: &ndarray::ArrayView2<'_, f32>) -> bool {
+    weights.iter().any(|weight| weight.is_finite())
 }
 
 /// Open the observation at `path`, choosing its adapter from the store

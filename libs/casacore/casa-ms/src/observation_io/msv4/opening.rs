@@ -23,7 +23,7 @@ use zarrs::group::Group;
 
 use super::ephemeris::{self, EPHEMERIS_DATASET};
 use super::held;
-use super::metadata::{data_groups, has_node, invalid, open_array, storage, text};
+use super::metadata::{has_node, invalid, open_array, selected_data_groups, storage, text};
 use super::read::{Dataset, GroupArrays, Msv4Observation, dataset_antennas};
 use crate::observation_io::OpenOptions;
 
@@ -72,7 +72,7 @@ impl Msv4Observation {
         options: &OpenOptions,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<Self, ObservationError> {
-        Self::open_granted_at(path.as_ref(), options, grant, None)
+        Self::open_granted_at(path.as_ref(), options, grant, None, None)
     }
 
     /// Open the processing set only if its acquired directory matches the
@@ -86,7 +86,24 @@ impl Msv4Observation {
         options: &OpenOptions,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<Self, ObservationError> {
-        Self::open_granted_at(path.as_ref(), options, grant, Some(expected))
+        Self::open_granted_at(path.as_ref(), options, grant, Some(expected), None)
+    }
+
+    /// Open the base-group catalogue for the observation summary. Read no
+    /// alternate group's field or source records into that catalogue.
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn open_summary_base(
+        path: &Path,
+        expected: &std::fs::File,
+        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+    ) -> Result<Self, ObservationError> {
+        Self::open_granted_at(
+            path,
+            &OpenOptions::default(),
+            grant,
+            Some(expected),
+            Some("base"),
+        )
     }
 
     fn open_granted_at(
@@ -94,6 +111,7 @@ impl Msv4Observation {
         options: &OpenOptions,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
         expected: Option<&std::fs::File>,
+        only_group: Option<&str>,
     ) -> Result<Self, ObservationError> {
         #[cfg(unix)]
         let directory = Arc::new(std::fs::File::open(path).map_err(storage)?);
@@ -112,11 +130,11 @@ impl Msv4Observation {
         let (store, names) = open_processing_set(path)?;
         let projections: Vec<Projection> = names
             .iter()
-            .map(|name| project(&store, &format!("/{name}")))
+            .map(|name| project(&store, &format!("/{name}"), only_group))
             .collect();
         let decoded = names
             .iter()
-            .map(|name| held::dataset_bytes(&store, path, &format!("/{name}")))
+            .map(|name| held::dataset_bytes(&store, path, &format!("/{name}"), only_group))
             .sum::<Result<usize, _>>()?;
         grant(metadata.saturating_add(opening_bytes(&projections).max(decoded)))?;
         let mut observation = Self {
@@ -132,7 +150,14 @@ impl Msv4Observation {
         let (antennas, per_dataset, receptors) = dataset_antennas(&store, &names)?;
         observation.catalogue_mut().antennas = antennas;
         for ((name, antennas), receptors) in names.iter().zip(&per_dataset).zip(receptors) {
-            observation.add_dataset(&store, path, &format!("/{name}"), antennas, receptors)?;
+            observation.add_dataset(
+                &store,
+                path,
+                &format!("/{name}"),
+                antennas,
+                receptors,
+                only_group,
+            )?;
         }
         let last_times: Vec<(Vec<FieldId>, f64)> = observation
             .datasets
@@ -248,7 +273,7 @@ pub(super) fn opening_bytes(projections: &[Projection]) -> usize {
 /// Dataset `path`'s opening, projected from its metadata. A dataset whose
 /// metadata does not state a shape projects nothing for it: opening refuses
 /// it, with the reason, before decoding it.
-pub(super) fn project(store: &Arc<FilesystemStore>, path: &str) -> Projection {
+fn project(store: &Arc<FilesystemStore>, path: &str, only_group: Option<&str>) -> Projection {
     let length = |name: &str| shape(store, &format!("{path}/{name}"), 0);
     let times = length("time");
     let baselines = length("baseline_id");
@@ -258,7 +283,7 @@ pub(super) fn project(store: &Arc<FilesystemStore>, path: &str) -> Projection {
     let scan_names = string_bytes(store, &format!("{path}/scan_name"), times);
     let records = Group::open(store.clone(), path)
         .ok()
-        .and_then(|group| data_groups(group.attributes()).ok())
+        .and_then(|group| selected_data_groups(group.attributes(), only_group).ok())
         .unwrap_or_default();
     let mut field_datasets: Vec<&str> = records
         .iter()
