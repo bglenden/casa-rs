@@ -616,9 +616,9 @@ pub(crate) struct SolveAccumulator {
     /// Physical hands in an interval written with the legacy G slot layout.
     pub(crate) legacy_parallel_hands: [bool; 2],
     pub(crate) polynomial: Option<polynomial::PolynomialAccumulation>,
-    /// `[solution channel][receptor]`, filled by [`Self::finalize_for_solve`].
+    /// `[solution channel][receptor]`, filled by [`Self::finalize`].
     pub(crate) channel_graphs: Vec<Vec<SolveGraph>>,
-    /// The solution's TIME, set by [`Self::finalize_for_solve`].
+    /// The solution's TIME, set by [`Self::finalize`].
     pub(crate) solution_time: f64,
     /// Whether a sample entered the solve: CASA attempts a solution for
     /// such an interval (`SDBList::Ok`, positive unflagged weight after the

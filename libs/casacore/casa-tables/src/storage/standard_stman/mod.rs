@@ -795,7 +795,7 @@ fn write_ssm_file(
     write_ssm_file_impl(file_path, col_descs, rows, None, big_endian, false, "SSM")
 }
 
-/// Like [`write_ssm_file`], with explicit casacore small-bucket policy and manager name.
+/// Write a `StandardStMan` file with explicit casacore small-bucket policy and manager name.
 pub(crate) fn write_ssm_file_with_options(
     file_path: &Path,
     col_descs: &[ColumnDescContents],

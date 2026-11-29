@@ -118,12 +118,18 @@ impl<'a> StagedTableDat<'a> {
         crate::storage::standard_stman::dm_name_from_blob(&manager.data)
     }
 
-    pub(crate) fn publish(self, contents: &TableDatContents) -> Result<(), StorageError> {
+    pub(crate) fn stage_contents(
+        self,
+        contents: &TableDatContents,
+    ) -> Result<TableDatCommit, StorageError> {
         // Backpatch object lengths in memory and store table keywords relative
         // to the same parent directory used by the previous writer.
         let contents = stored_table_dat_keywords(contents, self.keyword_table);
-        self.stage(&mut &*serialize_table_dat(&contents)?)?
-            .publish()?;
+        Ok(self.stage(&mut &*serialize_table_dat(&contents)?)?)
+    }
+
+    pub(crate) fn publish(self, contents: &TableDatContents) -> Result<(), StorageError> {
+        self.stage_contents(contents)?.publish()?;
         Ok(())
     }
 

@@ -125,7 +125,7 @@ pub(crate) fn convert_frequency_to_frame_with_frames(
 }
 
 /// [`PreparedFrequencyConversion::new`], its error as the MS's.
-fn prepare_frequency_conversion(
+pub(super) fn prepare_frequency_conversion(
     source_freq_ref: FrequencyRef,
     target_freq_ref: FrequencyRef,
     source_frame: Option<&MeasFrame>,

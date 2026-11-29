@@ -403,7 +403,7 @@ mod tests {
     fn simobserve_has_casas_parameters_in_casas_order_for_the_current_contract_only() {
         let catalog = builtin_surface_catalog().expect("valid built-in parameter catalog");
         let surface = catalog.surface("simobserve").unwrap();
-        assert_eq!(surface.contract_version(), 8);
+        assert_eq!(surface.contract_version(), 9);
         assert_eq!(surface.casa_task(), Some("simobserve"));
         let names: Vec<&str> = surface
             .bindings()
@@ -451,16 +451,20 @@ mod tests {
                 "graphics",
                 "verbose",
                 "overwrite",
+                "outformat",
             ]
         );
-        // Every parameter is CASA's and always active, as in CASA's task.
+        // CASA's parameters in CASA's order are followed by casa-rs's keyword-only control.
         for binding in surface.bindings() {
             assert_eq!(binding.active_when, Predicate::Always, "{}", binding.name);
             assert!(
                 !matches!(binding.default, crate::DefaultSpec::Required),
-                "{} has CASA's default",
+                "{} has a default",
                 binding.name
             );
+            if binding.name == "outformat" {
+                assert!(binding.projections.python.as_ref().unwrap().keyword_only);
+            }
         }
     }
 
@@ -699,7 +703,7 @@ mod tests {
         );
 
         let surface = catalog.surface("importvla").unwrap();
-        assert_eq!(surface.contract_version(), 5);
+        assert_eq!(surface.contract_version(), 7);
         let archivefiles = surface
             .bindings()
             .iter()
@@ -710,6 +714,12 @@ mod tests {
             archivefiles.projections.provider.as_ref().unwrap().adapter,
             ValueAdapter::StringListCsv
         );
+        let outformat = surface
+            .bindings()
+            .iter()
+            .find(|binding| binding.name == "outformat")
+            .unwrap();
+        assert!(outformat.projections.python.as_ref().unwrap().keyword_only);
     }
 
     #[test]
