@@ -597,10 +597,70 @@ def test_msv4_append_refuses_prediction_with_simple_noise(tmp_path: Path) -> Non
     assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
     assert sm.corrupt()
     before = set(tmp_path.iterdir())
-    with pytest.raises(NotImplementedError, match="either component-list prediction or direct simplenoise"):
+    with pytest.raises(NotImplementedError, match="either component-list prediction or direct thermal noise"):
         sm.close()
     assert _stored_msv4_files(path) == previous
     assert set(tmp_path.iterdir()) == before
+
+
+@needs_measures
+@pytest.mark.parametrize(("mode", "settings"), [
+    ("tsys-manual", {"tau": 0.065, "tatmos": 20.0, "tground": 275.0, "senscoeff": -1.0}),
+    ("tsys-atm", {"pwv": "0.8mm", "tground": 269.0, "senscoeff": -1.0}),
+])
+def test_msv4_append_tsys_uses_selected_window_and_stored_exposure(
+    tmp_path: Path, mode: str, settings: dict[str, float | str]
+) -> None:
+    draws = []
+    for exposure in (10, 20):
+        path = tmp_path / f"source-{exposure}.ps.zarr"
+        sm = simulator(backend="cpu", workers=1)
+        assert sm.open(str(path), outformat="msv4")
+        configure(sm)
+        assert sm.setspwindow(spwname="H", freq="1.45GHz", deltafreq="1MHz",
+                              freqresolution="1MHz", nchannels=4, stokes="RR LL")
+        assert sm.observe("F", "L", starttime="0s", stoptime="10s")
+        assert sm.settimes(integrationtime=f"{exposure}s", usehourangle=False,
+                           referencetime=REFERENCE)
+        # Vary the stored exposure without moving the integration centre.
+        assert sm.observe("F", "H", starttime=f"{15 - exposure // 2}s",
+                           stoptime=f"{15 + exposure // 2}s")
+        assert sm.close()
+
+        assert sm.openfromms(str(path))
+        assert sm.settimes(integrationtime="20s", usehourangle=False, referencetime=REFERENCE)
+        assert sm.observe("F_0", "H_1", starttime="40s", stoptime="60s")
+        assert sm.setdata(spwid=[1])
+        assert sm.setseed(617)
+        assert sm.setnoise(mode=mode, **settings)
+        assert sm.corrupt()
+        assert sm.close()
+
+        data = {}
+        # Read each stored dataset. The converter cannot combine datasets
+        # with different integration intervals within the same window.
+        for index, dataset in enumerate(child for child in path.iterdir() if child.is_dir()):
+            subset = tmp_path / f"subset-{exposure}-{index}.ps.zarr"
+            subset.mkdir()
+            shutil.copyfile(path / "zarr.json", subset / "zarr.json")
+            shutil.copytree(dataset, subset / dataset.name)
+            reopened = tmp_path / f"read-{exposure}-{index}.ms"
+            report = casars.tasks.msconvert(
+                vis=str(subset), outputvis=str(reopened), outformat="msv2", padding="omitted",
+            )
+            assert report.successful, report.describe()
+            with closing(open_table(reopened)) as table:
+                assert table.nrows() == 10
+                scan, = np.unique(read_column(table, "SCAN_NUMBER"))
+                expected = [10.0, exposure, 20.0][scan - 1]
+                np.testing.assert_array_equal(read_column(table, "EXPOSURE"), expected)
+                data[scan] = read_column(table, "DATA")
+        assert set(data) == {1, 2, 3}
+        np.testing.assert_array_equal(data[1], 0)
+        assert all(np.all(np.any(data[scan] != 0, axis=(1, 2))) for scan in (2, 3))
+        draws.append((data[2], data[3]))
+    np.testing.assert_allclose(draws[1][0], draws[0][0] / np.sqrt(2), rtol=3e-6, atol=1e-7)
+    np.testing.assert_array_equal(draws[1][1], draws[0][1])
 
 
 @needs_measures
