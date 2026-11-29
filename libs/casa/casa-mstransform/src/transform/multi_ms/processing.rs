@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use casa_tables::{Table, TableOptions};
 
+use super::super::time_work::METADATA_ROWS;
 use super::partition::{self, Partition};
 use super::{
     check_scan_span, container_info, install_shared_subtables, members, retain, table_error,
@@ -88,14 +89,9 @@ pub(in crate::transform) fn transform(
                 None,
             )
             .map_err(|error| MsTransformError::Spectrum(error.to_string()))?;
-            let mut selection = resolve_transform_selection(
-                &input,
-                request,
-                grammar,
-                budget,
-                false,
-                TimeWork(options.cancel.as_ref()),
-            )?;
+            let work = TimeWork(options.cancel.as_ref());
+            let mut selection =
+                resolve_transform_selection(&input, request, grammar, budget, false, work)?;
             let rows = std::mem::take(&mut selection.rows);
             if rows.is_empty() {
                 return Err(MsTransformError::MultiMsParameter {
@@ -104,7 +100,7 @@ pub(in crate::transform) fn transform(
                 });
             }
             let count = config.count.map_or(8, std::num::NonZeroUsize::get);
-            let partitions = partition::create(&input, rows, axis, count)?;
+            let partitions = partition::create(&input, rows, axis, count, work)?;
             let mut member_request = request.clone();
             let mut member_options = options.clone();
             let spw_ids = (axis == MsPartitionAxis::SpectralWindow)
@@ -159,12 +155,15 @@ fn dispatch_retained(
 ) -> Result<Dispatch, MsTransformError> {
     let span = options.time_averaging.filter(|_| exact_scan_span);
     let needs_all_spws = crosses_spws && (options.time_averaging.is_none() || span.is_some());
-    let combine_ok = !needs_all_spws || first_member_contains_spws(input, request, &members[0])?;
+    let work = TimeWork(options.cancel.as_ref());
+    let combine_ok =
+        !needs_all_spws || first_member_contains_spws(input, request, &members[0], work)?;
     let scan_ok = if let Some(average) = span {
         match check_scan_span(
             members,
             request.selection.scan.as_deref(),
             average.interval_seconds,
+            work,
         ) {
             Ok(()) => true,
             Err(MsTransformError::MultiMsScanSpan) => false,
@@ -185,6 +184,7 @@ fn first_member_contains_spws(
     input: &MeasurementSet,
     request: &MsTransformRequest,
     member: &Path,
+    work: TimeWork<'_>,
 ) -> Result<bool, MsTransformError> {
     let spw = if request.spw.trim().is_empty() {
         "*"
@@ -208,11 +208,13 @@ fn first_member_contains_spws(
         .map_err(|source| table_error(member, source))?;
     // CASA consumes the requested SPW iterator on the first member. Check
     // that member's inventory before applying any field or row selection.
-    for start in (0..table.row_count()).step_by(4096) {
+    let batch_rows = work.read_rows(METADATA_ROWS, size_of::<i32>());
+    for start in (0..table.row_count()).step_by(batch_rows) {
         if needed.is_empty() {
             break;
         }
-        let rows = (start..(start + 4096).min(table.row_count())).collect::<Vec<_>>();
+        work.check()?;
+        let rows = (start..(start + batch_rows).min(table.row_count())).collect::<Vec<_>>();
         let values = column
             .scalar_cells_owned_for_rows(&rows)
             .map_err(|source| table_error(member, source))?;
@@ -222,7 +224,12 @@ fn first_member_contains_spws(
                 needed.remove(spw_id);
             }
         }
+        #[cfg(feature = "transform-test-hooks")]
+        super::super::test_hooks::notify(
+            super::super::test_hooks::Checkpoint::MultiMsInventoryRead,
+        );
     }
+    work.check()?;
     Ok(needed.is_empty())
 }
 

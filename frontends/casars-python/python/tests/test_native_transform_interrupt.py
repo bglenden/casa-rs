@@ -10,6 +10,7 @@ import pytest
 from casars import _core, tasks, tools
 from _table_readback import open_table
 from test_tools_msmetadata import measures, native_dataset
+from test_tools_simulator import configure
 
 
 def messages(path):
@@ -191,6 +192,109 @@ def test_sigint_stops_ordinary_row_metadata(surface, stage, native_dataset, tmp_
         np.testing.assert_array_equal(reader.getcol("FLAG"), expected_flags)
     finally:
         assert reader.done()
+    assert dataset_bytes(source) == before
+
+
+@pytest.fixture
+def mms_setup_source(tmp_path, measures):
+    source = tmp_path / "two-window.ms"
+    simulator = tools.simulator()
+    assert simulator.open(str(source))
+    configure(simulator)
+    assert simulator.setspwindow(
+        spwname="L2", freq="1.404GHz", deltafreq="1MHz", nchannels=4, stokes="XX YY"
+    )
+    assert simulator.observe("F", "L", starttime="0s", stoptime="30s")
+    assert simulator.observe("F", "L2", starttime="0s", stoptime="30s")
+    assert simulator.close()
+    return source
+
+
+@pytest.mark.skipif(
+    not hasattr(_core, "_arm_transform_test"), reason="requires transform-test-hooks on POSIX"
+)
+@pytest.mark.parametrize(
+    ("surface", "stage", "options"),
+    [
+        pytest.param(
+            "mstransform", "mms-partition-scan", dict(createmms=True, separationaxis="scan"),
+            id="create-scan",
+        ),
+        pytest.param(
+            "mstransform", "mms-partition-scan", dict(createmms=True, separationaxis="auto"),
+            id="create-auto",
+        ),
+        pytest.param(
+            "mstransform", "mms-inventory", dict(combinespws=True), id="retain-inventory",
+        ),
+        pytest.param(
+            "mstransform", "mms-scan-span",
+            dict(timeaverage=True, timespan="scan", timebin="0.001s"), id="retain-transform-span",
+        ),
+        pytest.param(
+            "split", "mms-scan-span", dict(keepmms=True, combine="scan", timebin="0.001s"),
+            id="retain-split-span",
+        ),
+    ],
+)
+def test_sigint_stops_multi_ms_setup(surface, stage, options, mms_setup_source, tmp_path, monkeypatch):
+    source = mms_setup_source
+    if options.get("createmms"):
+        options = dict(options, numsubms=2)
+    else:
+        members = [tmp_path / "first.ms", tmp_path / "second.ms"]
+        for member in members:
+            shutil.copytree(source, member)
+        source = tmp_path / "input.mms"
+        tool = tools.ms()
+        assert tool.createmultims(str(source), list(map(str, members)), [])
+        assert tool.done()
+
+    before = dataset_bytes(source)
+    output = tmp_path / "output.ms"
+    control = tmp_path / "control.ms"
+    logfile = tmp_path / "interrupted.logtable"
+    task = getattr(tasks, surface)
+    request = dict(vis=str(source), datacolumn="data", **options)
+    if surface == "mstransform":
+        request["disableparallel"] = True
+    expected_return = task(outputvis=str(control), **request)
+
+    monkeypatch.setenv("CASA_RS_LOG_STDERR_PRIORITY", "off")
+    monkeypatch.setenv("CASA_RS_LOG_TABLE", str(logfile))
+    monkeypatch.setenv("CASA_RS_LOG_TABLE_PRIORITY", "DEBUG")
+    _core._arm_transform_test(stage)
+    with pytest.raises(KeyboardInterrupt):
+        task(outputvis=str(output), **request)
+
+    log = messages(logfile)
+    assert any(line.startswith(f"{surface} interrupted") for line in log)
+    if stage == "mms-partition-scan":
+        assert checkpoints(log, "MultiMsPartitionScanRead") == ["(2)"]
+    elif stage == "mms-inventory":
+        assert checkpoints(log, "MultiMsInventoryRead") == [""]
+    else:
+        assert checkpoints(log, "MultiMsSpanScansRead") == [""]
+        assert checkpoints(log, "MultiMsSpanStarted") == ['("SCAN_NUMBER")']
+    assert not checkpoints(log, "ScalarChunkStaged")
+    assert not checkpoints(log, "BeforePublication")
+    assert not output.exists()
+    assert not list(tmp_path.glob(".output.ms.casa-rs-incomplete-*"))
+    assert dataset_bytes(source) == before
+
+    assert task(outputvis=str(output), **request) is expected_return
+    expected = sorted((control / "SUBMSS").glob("*.ms"))
+    actual = sorted((output / "SUBMSS").glob("*.ms"))
+    assert len(expected) == len(actual) == 2
+    for reference_path, actual_path in zip(expected, actual):
+        reference, reader = open_table(reference_path), open_table(actual_path)
+        try:
+            assert reader.nrows() == reference.nrows() > 0
+            for column in ("DATA", "FLAG", "FLAG_ROW", "SCAN_NUMBER", "DATA_DESC_ID", "TIME"):
+                np.testing.assert_array_equal(reader.getcol(column), reference.getcol(column))
+        finally:
+            assert reference.done()
+            assert reader.done()
     assert dataset_bytes(source) == before
 
 
