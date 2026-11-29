@@ -235,6 +235,10 @@ impl StorageProfiler {
 /// C++ equivalent: various exceptions in `DataManager.h` and `Table.h`.
 #[derive(Debug, Error)]
 pub enum StorageError {
+    /// A completed tile reached the caller's cancellation boundary.
+    #[error("tile read interrupted")]
+    Interrupted,
+
     /// The table directory does not exist on the filesystem.
     #[error("table path does not exist: {0}")]
     MissingPath(PathBuf),

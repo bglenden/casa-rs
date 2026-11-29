@@ -88,10 +88,89 @@ fn table_err(e: casa_tables::TableError) -> LatticeError {
 }
 
 fn tiled_io_err(e: casa_tables::StorageError) -> LatticeError {
-    LatticeError::Table(e.to_string())
+    match e {
+        casa_tables::StorageError::Interrupted => LatticeError::Interrupted,
+        other => LatticeError::Table(other.to_string()),
+    }
 }
 
 impl<T: LatticeElement> PagedArray<T> {
+    fn get_slice_impl(
+        &self,
+        start: &[usize],
+        shape: &[usize],
+        stride: &[usize],
+        after_bool_tile: impl FnMut() -> bool,
+    ) -> Result<ArrayD<T>, LatticeError> {
+        let ndim = self.shape.len();
+        if start.len() != ndim || shape.len() != ndim || stride.len() != ndim {
+            return Err(LatticeError::NdimMismatch {
+                expected: ndim,
+                got: start.len(),
+            });
+        }
+
+        let is_unit_stride = stride.iter().all(|&s| s == 1);
+        if self.path.is_some() {
+            self.auto_reopen_tiled_io()?;
+            if let Some(ref mut tio) = *self.tiled_io.borrow_mut() {
+                if is_unit_stride {
+                    return Self::tiled_get_slice(tio, start, shape, after_bool_tile);
+                }
+                let bounding_shape = shape
+                    .iter()
+                    .zip(stride.iter())
+                    .map(|(&count, &step)| {
+                        if step == 0 {
+                            return Err(LatticeError::InvalidTraversal(
+                                "slice stride must be positive".into(),
+                            ));
+                        }
+                        count
+                            .saturating_sub(1)
+                            .checked_mul(step)
+                            .and_then(|extent| extent.checked_add(usize::from(count > 0)))
+                            .ok_or_else(|| {
+                                LatticeError::InvalidTraversal(
+                                    "strided slice extent overflow".into(),
+                                )
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let bounding = Self::tiled_get_slice(tio, start, &bounding_shape, after_bool_tile)?;
+                let slice_info: Vec<ndarray::SliceInfoElem> = bounding_shape
+                    .iter()
+                    .zip(stride.iter())
+                    .map(|(&extent, &step)| ndarray::SliceInfoElem::Slice {
+                        start: 0,
+                        end: Some(extent as isize),
+                        step: step as isize,
+                    })
+                    .collect();
+                return Ok(bounding.slice(slice_info.as_slice()).to_owned());
+            }
+        }
+
+        let arr = self.read_full_array()?;
+
+        let slice_info: Vec<ndarray::SliceInfoElem> = start
+            .iter()
+            .zip(shape.iter())
+            .zip(stride.iter())
+            .map(|((&s, &n), &st)| {
+                let end = if n == 0 { s } else { s + n * st };
+                ndarray::SliceInfoElem::Slice {
+                    start: s as isize,
+                    end: Some(end as isize),
+                    step: st as isize,
+                }
+            })
+            .collect();
+
+        let view = arr.slice(slice_info.as_slice());
+        Ok(view.to_owned())
+    }
+
     fn supports_tiled_io() -> bool {
         matches!(
             T::PRIMITIVE_TYPE,
@@ -174,11 +253,13 @@ impl<T: LatticeElement> PagedArray<T> {
         tio: &mut TiledArrayStorage,
         start: &[usize],
         shape: &[usize],
+        after_tile: impl FnMut() -> bool,
     ) -> Result<ArrayD<T>, LatticeError> {
         match T::PRIMITIVE_TYPE {
-            PrimitiveType::Bool => {
-                Self::cast_tiled_array(tio.get_slice::<bool>(start, shape).map_err(tiled_io_err)?)
-            }
+            PrimitiveType::Bool => Self::cast_tiled_array(
+                tio.get_slice_with_tile_check::<bool>(start, shape, after_tile)
+                    .map_err(tiled_io_err)?,
+            ),
             PrimitiveType::UInt8 => {
                 Self::cast_tiled_array(tio.get_slice::<u8>(start, shape).map_err(tiled_io_err)?)
             }
@@ -730,6 +811,21 @@ impl<T: LatticeElement> PagedArray<T> {
     }
 }
 
+impl PagedArray<bool> {
+    /// Read a mask slice using the usual storage cache and tile order.
+    /// A true callback after a completed physical tile interrupts the slice.
+    /// In-memory representations without physical tiles complete as one read.
+    pub fn get_mask_slice_with_tile_check(
+        &self,
+        start: &[usize],
+        shape: &[usize],
+        stride: &[usize],
+        after_tile: impl FnMut() -> bool,
+    ) -> Result<ArrayD<bool>, LatticeError> {
+        self.get_slice_impl(start, shape, stride, after_tile)
+    }
+}
+
 impl<T: LatticeElement + TilePixel> PagedArray<T> {
     /// Transfer a unit-stride window into caller-owned Fortran-order storage.
     /// This deliberately requires the tiled persistent representation: it never
@@ -817,7 +913,7 @@ impl<T: LatticeElement> Lattice<T> for PagedArray<T> {
             self.auto_reopen_tiled_io()?;
             if let Some(ref mut tio) = *self.tiled_io.borrow_mut() {
                 let ones = vec![1; self.shape.len()];
-                let arr = Self::tiled_get_slice(tio, position, &ones)?;
+                let arr = Self::tiled_get_slice(tio, position, &ones, || false)?;
                 return arr
                     .into_iter()
                     .next()
@@ -835,73 +931,7 @@ impl<T: LatticeElement> Lattice<T> for PagedArray<T> {
         shape: &[usize],
         stride: &[usize],
     ) -> Result<ArrayD<T>, LatticeError> {
-        let ndim = self.shape.len();
-        if start.len() != ndim || shape.len() != ndim || stride.len() != ndim {
-            return Err(LatticeError::NdimMismatch {
-                expected: ndim,
-                got: start.len(),
-            });
-        }
-
-        let is_unit_stride = stride.iter().all(|&s| s == 1);
-        if self.path.is_some() {
-            self.auto_reopen_tiled_io()?;
-            if let Some(ref mut tio) = *self.tiled_io.borrow_mut() {
-                if is_unit_stride {
-                    return Self::tiled_get_slice(tio, start, shape);
-                }
-                let bounding_shape = shape
-                    .iter()
-                    .zip(stride.iter())
-                    .map(|(&count, &step)| {
-                        if step == 0 {
-                            return Err(LatticeError::InvalidTraversal(
-                                "slice stride must be positive".into(),
-                            ));
-                        }
-                        count
-                            .saturating_sub(1)
-                            .checked_mul(step)
-                            .and_then(|extent| extent.checked_add(usize::from(count > 0)))
-                            .ok_or_else(|| {
-                                LatticeError::InvalidTraversal(
-                                    "strided slice extent overflow".into(),
-                                )
-                            })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let bounding = Self::tiled_get_slice(tio, start, &bounding_shape)?;
-                let slice_info: Vec<ndarray::SliceInfoElem> = bounding_shape
-                    .iter()
-                    .zip(stride.iter())
-                    .map(|(&extent, &step)| ndarray::SliceInfoElem::Slice {
-                        start: 0,
-                        end: Some(extent as isize),
-                        step: step as isize,
-                    })
-                    .collect();
-                return Ok(bounding.slice(slice_info.as_slice()).to_owned());
-            }
-        }
-
-        let arr = self.read_full_array()?;
-
-        let slice_info: Vec<ndarray::SliceInfoElem> = start
-            .iter()
-            .zip(shape.iter())
-            .zip(stride.iter())
-            .map(|((&s, &n), &st)| {
-                let end = if n == 0 { s } else { s + n * st };
-                ndarray::SliceInfoElem::Slice {
-                    start: s as isize,
-                    end: Some(end as isize),
-                    step: st as isize,
-                }
-            })
-            .collect();
-
-        let view = arr.slice(slice_info.as_slice());
-        Ok(view.to_owned())
+        self.get_slice_impl(start, shape, stride, || false)
     }
 
     fn get(&self) -> Result<ArrayD<T>, LatticeError> {

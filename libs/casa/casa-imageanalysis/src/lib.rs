@@ -33,7 +33,8 @@ pub use analysis::{
     imhead_extrema, imhead_put, immath, immath_with_cancellation, immoments,
     immoments_with_cancellation, impbcor, impbcor_with_cancellation, import_fits, importfits, impv,
     impv_with_cancellation, imregrid, imregrid_with_cancellation, imstat, imstat_with_cancellation,
-    imsubimage, parse_image_channel_selection, parse_imstat_algorithm,
+    imsubimage, imsubimage_with_cancellation, parse_image_channel_selection,
+    parse_imstat_algorithm,
 };
 pub use analysis::{ImregridOutcome, ImregridTemplate};
 pub use component_list_image::ComponentListImage;

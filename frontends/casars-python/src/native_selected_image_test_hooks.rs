@@ -18,12 +18,15 @@ thread_local! {
 pub(crate) fn _arm_selected_image_test(surface: &str, stage: &str) -> PyResult<()> {
     let surface = match surface {
         "impbcor" => "impbcor",
+        "imsubimage" => "imsubimage",
         "impv" => "impv",
         "feather" => "feather",
         _ => return Err(PyValueError::new_err("unknown selected-image task")),
     };
     let checkpoint = match (surface, stage) {
         ("impbcor", "tile") => Checkpoint::PbcorTile,
+        ("imsubimage", "mask-tile") => Checkpoint::SubimageMaskTile,
+        ("imsubimage", "pixel-tile") => Checkpoint::SubimagePixelTile,
         ("impv", "offset-batch") => Checkpoint::PvOffsetBatch,
         ("feather", "aligned-direction-block") => Checkpoint::AlignedDirectionBlock,
         ("feather", "filter-block") => Checkpoint::FeatherFilterBlock,

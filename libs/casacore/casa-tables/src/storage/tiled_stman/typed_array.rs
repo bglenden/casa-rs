@@ -799,6 +799,19 @@ impl TiledArrayStorage {
         self.inner.get_slice(start, shape)
     }
 
+    /// Reads a section in the usual tile order. A true result from
+    /// `after_tile` stops the read with [`StorageError::Interrupted`].
+    pub fn get_slice_with_tile_check<T: TilePixel>(
+        &mut self,
+        start: &[usize],
+        shape: &[usize],
+        after_tile: impl FnMut() -> bool,
+    ) -> Result<ArrayD<T>, StorageError> {
+        self.ensure_pixel_type::<T>()?;
+        self.inner
+            .get_slice_with_tile_check(start, shape, after_tile)
+    }
+
     /// Read regularly sampled pixels in Fortran order by visiting only the tiles
     /// containing selected pixels. `shape` is the number of samples per axis.
     ///

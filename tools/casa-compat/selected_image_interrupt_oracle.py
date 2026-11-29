@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Generate CASA references for multi-tile impbcor SIGINT tests."""
+"""Generate CASA references for multi-tile impbcor and imsubimage SIGINT tests."""
 
 import argparse
 import os
@@ -16,19 +16,19 @@ from impbcor_oracle import version_string
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "frontends/casars-python/python/tests"))
-from selected_image_fixture import make_inputs, pbcor_parameters
+from selected_image_fixture import LOWER, STRIDE, UPPER, make_inputs, pbcor_parameters, subimage_parameters
 
 
-def write_reference(arguments):
-    outfile = "pbcor.out"
-    casatasks.impbcor(outfile=outfile, **arguments)
+def write_reference(task, case, arguments):
+    outfile = f"{case}.out"
+    task(outfile=outfile, **arguments)
     ia = casatools.image()
     assert ia.open(outfile)
     try:
         coords = ia.coordsys()
         try:
             np.savez_compressed(
-                "pbcor.npz", pixels=ia.getchunk(), mask=ia.getchunk(getmask=True),
+                f"{case}.npz", pixels=ia.getchunk(), mask=ia.getchunk(getmask=True),
                 crpix=coords.referencepixel()["numeric"],
                 cdelt=coords.increment()["numeric"], stokes=coords.stokes(),
             )
@@ -53,7 +53,21 @@ def main():
     options = pbcor_parameters()
     if args.bench:
         options["box"] = "2,3,765,508"
-    write_reference(options)
+    write_reference(casatasks.impbcor, "pbcor", options)
+    options = subimage_parameters("contiguous")
+    if args.bench:
+        options["box"] = "2,3,765,508"
+    write_reference(casatasks.imsubimage, "contiguous", options)
+    if args.bench:
+        options.pop("mask")
+        write_reference(casatasks.imsubimage, "contiguous-plain", options)
+    else:
+        rg = casatools.regionmanager()
+        try:
+            assert rg.tofile("stride.rgn", rg.box(blc=LOWER, trc=UPPER, inc=STRIDE))
+        finally:
+            rg.done()
+        write_reference(casatasks.imsubimage, "strided", subimage_parameters("strided"))
 
 
 if __name__ == "__main__":

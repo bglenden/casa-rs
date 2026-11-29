@@ -353,7 +353,19 @@ pub fn impv_with_cancellation(
 /// Extract a CASA `imsubimage` section across pixel/world boxes, CRTF and
 /// saved regions, channel/Stokes selections, LEL masks, and `dropdeg`/`keepaxes`.
 pub fn imsubimage(request: &ImsubimageRequest) -> Result<ImageSubimageSummary, ImageError> {
-    imsubimage::run(request)
+    imsubimage_with_cancellation(request, None)
+}
+
+/// Extract an image section with cancellation during its private copy, up to
+/// acceptance of the staged output.
+///
+/// # Errors
+/// Returns [`ImageError::Interrupted`] on cancellation or the same errors as [`imsubimage`].
+pub fn imsubimage_with_cancellation(
+    request: &ImsubimageRequest,
+    cancellation: Option<&Cancellation>,
+) -> Result<ImageSubimageSummary, ImageError> {
+    imsubimage::run(request, cancellation)
 }
 
 /// Evaluate CASA `immath` across `evalexpr`, `spix`, `pola`, `poli`, `lpoli`, and `tpoli` modes.

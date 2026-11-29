@@ -9,6 +9,10 @@ use std::rc::Rc;
 pub enum Checkpoint {
     /// One primary-beam correction tile has been written privately.
     PbcorTile,
+    /// A physical inherited-mask tile was copied into the selection mask.
+    SubimageMaskTile,
+    /// A pixel tile was written to the private subimage.
+    SubimagePixelTile,
     /// One block of offsets in a public PV plane has been sampled.
     PvOffsetBatch,
     /// One direction comparison block has matched on the aligned regrid path.
