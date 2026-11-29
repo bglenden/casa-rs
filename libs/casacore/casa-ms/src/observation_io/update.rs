@@ -48,10 +48,11 @@ fn intents() -> &'static Mutex<HashSet<PathBuf>> {
 }
 
 /// This process's write intent on one store, released when dropped.
-struct Intent(PathBuf);
+#[derive(Debug)]
+pub(super) struct Intent(PathBuf);
 
 impl Intent {
-    fn take(path: &Path) -> Result<Self, ObservationError> {
+    pub(super) fn take(path: &Path) -> Result<Self, ObservationError> {
         let path = path.canonicalize().map_err(storage)?;
         let mut held = intents()
             .lock()
@@ -782,6 +783,33 @@ mod tests {
             stray,
             "the killed replacement's temporary file stays, unread"
         );
+    }
+
+    #[test]
+    fn a_whole_msv4_replacement_shares_the_live_update_intent() {
+        use crate::observation_io::creation::Msv4Replacement;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = fixture(root.path());
+        let before = contents(&path);
+        let observation = super::super::Msv4Observation::open(&path).unwrap();
+        let request = [UpdateTarget::new("base", WritableRole::Visibilities)];
+        let update = open_update(&path, &OpenOptions::default(), &request).unwrap();
+        for result in [
+            Msv4Replacement::hold(&path),
+            Msv4Replacement::hold_opened(&observation),
+        ] {
+            assert!(matches!(result, Err(ObservationError::Conflict { .. })));
+        }
+        assert_eq!(contents(&path), before);
+        drop(update);
+        let replacement = Msv4Replacement::hold_opened(&observation).unwrap();
+        assert!(matches!(
+            open_update(&path, &OpenOptions::default(), &request),
+            Err(ObservationError::Conflict { .. })
+        ));
+        drop(replacement);
+        assert!(open_update(&path, &OpenOptions::default(), &request).is_ok());
     }
 
     /// A late path substitution cannot redirect an already bound write.

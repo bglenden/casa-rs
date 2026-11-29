@@ -552,8 +552,7 @@ impl Simulator {
     /// No antennas, spectral window or field, or none of the given names
     /// (CASA logs the error and returns `False`).
     pub fn observe(&mut self, spec: &ObserveSpec) -> SimulatorResult<()> {
-        self.prepare_existing_append()?;
-        self.plan_pointings(&ObserveManySpec::from(spec))
+        self.observe_many(&ObserveManySpec::from(spec))
     }
 
     /// `sm.observemany(...)`: plan `spec`'s pointings in order, a scan for
@@ -566,7 +565,11 @@ impl Simulator {
     /// pointings; or a direction that cannot be converted to J2000 without
     /// an epoch and position.
     pub fn observe_many(&mut self, spec: &ObserveManySpec) -> SimulatorResult<()> {
-        self.prepare_existing_append()?;
+        if self.opened_observation.is_some() {
+            self.prepare_observation_append(spec)?;
+        } else {
+            self.prepare_existing_append()?;
+        }
         self.plan_pointings(spec)
     }
 
@@ -681,8 +684,12 @@ impl Simulator {
         mut self,
     ) -> SimulatorResult<Vec<casa_ms::observation_io::creation::Loss>> {
         let losses = if let Some(source) = self.opened_observation.take() {
-            write::patch_observation(&self, source)?;
-            Vec::new()
+            if self.scans.iter().any(|scan| scan.planned().is_some()) {
+                self.write_observation_append(source)?
+            } else {
+                write::patch_observation(&self, source)?;
+                Vec::new()
+            }
         } else if self.opened.is_some() {
             if self.scans.iter().any(|scan| scan.planned().is_some()) {
                 self.append_existing()?;

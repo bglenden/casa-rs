@@ -405,7 +405,15 @@ impl super::Simulator {
                 self.states.len() - 1
             }
         };
-        let mut scan_number = self.scans.last().map_or(0, |scan| scan.scan_number);
+        let mut scan_number = if self.opened_observation.is_some() {
+            self.scans
+                .iter()
+                .map(|scan| scan.scan_number)
+                .max()
+                .unwrap_or(0)
+        } else {
+            self.scans.last().map_or(0, |scan| scan.scan_number)
+        };
         let mut integrations = 0;
         for feed in 0..feeds {
             let mut pointing_rad = first_direction_rad;

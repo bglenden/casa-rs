@@ -19,9 +19,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use casa_observation::{Catalogue, ObservationError, PartitionId, TimeBaselineGrid};
 use serde_json::json;
 use zarrs::filesystem::FilesystemStore;
+use zarrs::group::Group;
+use zarrs::metadata::GroupMetadata;
 
 use super::{Msv4StorageOptions, Msv4Writer, create_group, request_error};
-use crate::observation_io::msv4::metadata::{WindowMetadata, storage};
+use crate::observation_io::msv4::{
+    GROUP_METADATA_OVERHEAD, decoded_group_metadata_bytes,
+    metadata::{WindowMetadata, storage},
+};
 
 /// The datasets a processing set declares, their completion and their windows.
 #[derive(Debug, Default)]
@@ -149,6 +154,89 @@ impl Msv4ProcessingSetWriter {
             grid,
             options,
         )
+    }
+
+    /// Bound the metadata workspace for inheriting a stored observing session
+    /// in two private, staged datasets.
+    ///
+    /// # Errors
+    /// Either dataset's Zarr v3 group metadata cannot be inspected.
+    pub fn session_metadata_bytes(
+        processing_set: &Path,
+        source: &Path,
+        continuation: &Path,
+    ) -> Result<usize, ObservationError> {
+        [processing_set, source, continuation].into_iter().try_fold(
+            GROUP_METADATA_OVERHEAD,
+            |total, dataset| {
+                let bytes = std::fs::metadata(dataset.join("zarr.json"))
+                    .map_err(storage)?
+                    .len();
+                Ok(total.saturating_add(decoded_group_metadata_bytes(bytes)))
+            },
+        )
+    }
+
+    /// Carry the existing session's standard observation, processor and
+    /// antenna representation to the continuation in private staging. Its
+    /// creation time, acquisition axes and payload describe the new dataset.
+    /// The caller holds the workspace for the group documents and has
+    /// checked that both datasets use the same antenna identities.
+    ///
+    /// # Errors
+    /// A group cannot be opened or written, or the source has no valid
+    /// observation information to preserve.
+    #[cfg(unix)]
+    pub fn inherit_staged_session(
+        processing_set: &Path,
+        source: &Path,
+        continuation: &Path,
+    ) -> Result<(), ObservationError> {
+        let open = |path: &Path| -> Result<Group<FilesystemStore>, ObservationError> {
+            let store = Arc::new(FilesystemStore::new(path).map_err(storage)?);
+            Group::open(store, "/").map_err(storage)
+        };
+        let root = open(processing_set)?;
+        if root
+            .attributes()
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            != Some("processing_set")
+        {
+            return Err(request_error(
+                "the stored root is no longer an MSv4 processing set",
+            ));
+        }
+        if !matches!(root.metadata(), GroupMetadata::V3(group)
+            if !group.additional_fields.contains_key("consolidated_metadata"))
+        {
+            return Err(ObservationError::Unsupported {
+                what: "appending to a processing set with consolidated metadata",
+            });
+        }
+        let mut source_group = open(source)?;
+        let mut continuation_group = open(continuation)?;
+        let observation = source_group
+            .attributes_mut()
+            .remove("observation_info")
+            .filter(|info| info.is_object() && info["release_date"].is_string())
+            .ok_or_else(|| {
+                request_error("a continuation needs the stored observation and release date")
+            })?;
+        let attributes = continuation_group.attributes_mut();
+        attributes.insert("observation_info".into(), observation);
+        attributes.remove("processor_info");
+        if let Some(processor) = source_group.attributes_mut().remove("processor_info") {
+            attributes.insert("processor_info".into(), processor);
+        }
+        continuation_group.store_metadata().map_err(storage)?;
+
+        let original =
+            casa_tables::publication::open_directory_identity(&source.join("antenna_xds"))
+                .map_err(storage)?;
+        let generated = continuation.join("antenna_xds");
+        std::fs::remove_dir_all(&generated).map_err(storage)?;
+        crate::observation_io::copy_held_msv4(&original, &generated, true)
     }
 
     /// Publish the processing set: every declared dataset must be complete

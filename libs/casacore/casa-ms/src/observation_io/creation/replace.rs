@@ -35,7 +35,7 @@ use casa_tables::{
     publication::{exchange_directories, open_directory_identity, rename_without_replacing},
 };
 
-use crate::observation_io::update::{request_error, storage};
+use crate::observation_io::update::{Intent, request_error, storage};
 
 /// A MeasurementSet held for replacement: its path, and for a
 /// MeasurementSet v2 the write lock held on its MAIN until publication.
@@ -117,15 +117,20 @@ impl Replacement {
 pub struct Msv4Replacement {
     destination: PathBuf,
     original: fs::File,
+    _intent: Intent,
 }
 
 impl Msv4Replacement {
     /// Bind an existing MSv4 processing set before the new one is written.
+    /// Hold the same process-wide write intent as in-place visibility updates
+    /// until publication completes or the replacement is dropped.
     ///
     /// # Errors
     /// The destination is absent, is not a whole MSv4 processing set, or
-    /// the filesystem cannot exchange directories.
+    /// the filesystem cannot exchange directories. An in-process update
+    /// session or another replacement already owns the store.
     pub fn hold(destination: &Path) -> Result<Self, ObservationError> {
+        let intent = Intent::take(destination)?;
         let original = open_directory_identity(destination).map_err(storage)?;
         if !matches_msv4(destination, &original.metadata().map_err(storage)?) {
             return Err(request_error(format!(
@@ -137,7 +142,37 @@ impl Msv4Replacement {
         Ok(Self {
             destination: destination.to_path_buf(),
             original,
+            _intent: intent,
         })
+    }
+
+    /// Hold a replacement of an already opened MSv4 observation. The
+    /// recognised directory identity is checked without decoding its root
+    /// again. Callers validate any copied current headers under admission.
+    ///
+    /// # Errors
+    /// The opened store was replaced, another writer holds it, or its
+    /// filesystem does not support atomic exchange.
+    #[cfg(feature = "msv4")]
+    pub fn hold_opened(
+        observation: &crate::observation_io::Msv4Observation,
+    ) -> Result<Self, ObservationError> {
+        let destination = observation.path();
+        let intent = Intent::take(destination)?;
+        let original = observation.held_directory().try_clone().map_err(storage)?;
+        let replacement = Self {
+            destination: destination.to_path_buf(),
+            original,
+            _intent: intent,
+        };
+        if !same_directory(
+            destination,
+            &replacement.original.metadata().map_err(storage)?,
+        ) {
+            return Err(replacement.changed());
+        }
+        probe(destination)?;
+        Ok(replacement)
     }
 
     /// Exchange the staged product with the bound MSv4 store. Delete only
@@ -159,7 +194,7 @@ impl Msv4Replacement {
         let exchanged = (|| {
             let original = self.original.metadata().map_err(storage)?;
             let candidate = open_directory_identity(stage.path()).map_err(storage)?;
-            if !matches_msv4(&self.destination, &original) {
+            if !same_directory(&self.destination, &original) {
                 return Err(self.changed());
             }
             exchange(stage.path(), &self.destination).map_err(storage)?;
@@ -172,7 +207,7 @@ impl Msv4Replacement {
                 return Err(error);
             }
         };
-        if matches_msv4(stage.path(), &original) {
+        if same_directory(stage.path(), &original) {
             let leftover = fs::remove_dir_all(stage.path())
                 .is_err()
                 .then(|| stage.path().to_path_buf());

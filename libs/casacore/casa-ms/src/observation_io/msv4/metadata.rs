@@ -23,12 +23,18 @@ pub(crate) const UNIX_EPOCH_MJD: f64 = 40_587.0;
 #[cfg(unix)]
 impl super::Msv4Observation {
     /// The declared telescope of each observing session, in catalogue order.
-    pub(in crate::observation_io) fn declared_telescopes(
+    /// The callback admits both retained names and the current antenna dataset
+    /// header before they are read.
+    ///
+    /// # Errors
+    /// An observation lacks a consistent declared telescope, or its metadata
+    /// cannot be read within the caller's grant.
+    pub fn declared_telescopes(
         &self,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<Vec<String>, ObservationError> {
         const MISSING: ObservationError = ObservationError::Unsupported {
-            what: "MSv4 calibration requires a declared overall_telescope_name in each antenna_xds",
+            what: "MSv4 requires a declared overall_telescope_name in each antenna_xds",
         };
         let mut retained = self
             .catalogue
@@ -56,7 +62,7 @@ impl super::Msv4Observation {
                 *known = name.to_string();
             } else if known != name {
                 return Err(ObservationError::Unsupported {
-                    what: "MSv4 calibration requires a consistent declared overall_telescope_name for each observation",
+                    what: "MSv4 requires a consistent declared overall_telescope_name for each observation",
                 });
             }
         }

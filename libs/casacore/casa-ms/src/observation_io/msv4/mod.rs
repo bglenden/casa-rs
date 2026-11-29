@@ -33,6 +33,15 @@ pub use read::Msv4Observation;
 pub(super) use read::antenna_catalogue;
 pub use write::{check_fields, kept_samples, unix_times};
 
+// A parsed group document and a serialized copy can be live together.
+const GROUP_METADATA_OVERHEAD: usize = 64 << 10;
+
+fn decoded_group_metadata_bytes(file: u64) -> usize {
+    usize::try_from(file)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(64)
+}
+
 /// XRADIO's name for an absent source, which the writer writes for a field
 /// without one and the reader reads as none.
 pub(super) const UNKNOWN_SOURCE: &str = "Unknown";

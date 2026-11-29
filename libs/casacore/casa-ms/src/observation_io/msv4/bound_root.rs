@@ -8,6 +8,28 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 
+use casa_observation::ObservationError;
+
+use super::metadata::storage;
+use super::read::Msv4Observation;
+
+impl Msv4Observation {
+    pub(in crate::observation_io) fn held_directory(&self) -> &File {
+        &self.directory
+    }
+
+    /// Workspace to decode the held processing-set root's current group metadata.
+    ///
+    /// # Errors
+    /// The root metadata's regular file or its length cannot be read.
+    pub fn continuation_root_metadata_bytes(&self) -> Result<usize, ObservationError> {
+        let file = read(&self.directory, OsStr::new("zarr.json")).map_err(storage)?;
+        let bytes = file.metadata().map_err(storage)?.len();
+        Ok(super::GROUP_METADATA_OVERHEAD
+            .saturating_add(super::decoded_group_metadata_bytes(bytes)))
+    }
+}
+
 fn name(value: &OsStr) -> io::Result<CString> {
     CString::new(value.as_bytes()).map_err(|_| io::Error::other("invalid Zarr object name"))
 }
