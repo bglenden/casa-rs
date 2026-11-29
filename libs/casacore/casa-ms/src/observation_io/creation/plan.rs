@@ -236,7 +236,8 @@ impl CreationPlan {
                 .iter()
                 .map(|input| catalogue_bytes(input.observation().catalogue()))
                 .sum(),
-        );
+        )
+        .saturating_add(combine::observation_order_bytes(&inputs));
         ledger.admit("merging the catalogues", merging)?;
         let combined = combine::combine(&inputs, &groups, &options.tolerance)?;
         ledger.trim("the merged catalogue", merging, combined_bytes(&combined))?;

@@ -423,16 +423,19 @@ def test_msv4_full_group_append_refuses_incompatible_scratch(tmp_path: Path, inc
 
 @needs_measures
 @pytest.mark.parametrize(
-    ("many", "project"),
-    [(False, "continued"), (True, "continued"), (False, "CASA simulation")],
-    ids=["single", "two-fields", "same-project"],
+    ("many", "project", "late_name"),
+    [(False, "continued", False), (True, "continued", False),
+     (False, "CASA simulation", False), (True, "continued", True)],
+    ids=["single", "two-fields", "same-project", "late-original-name"],
 )
 def test_msv4_append_creates_one_new_observing_session(
-    tmp_path: Path, capfd: pytest.CaptureFixture[str], many: bool, project: str
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], many: bool, project: str, late_name: bool
 ) -> None:
     path = _msv4_scratch_append_fixture(tmp_path)
-    original = _stored_msv4_files(path)
     existing, = (child for child in path.iterdir() if child.is_dir())
+    if late_name:
+        existing = existing.rename(path / "~z")
+    original = _stored_msv4_files(path)
     before = json.loads((existing / "zarr.json").read_text())["attributes"]["observation_info"]
     sm = simulator(backend="cpu", workers=4)
     assert sm.openfromms(str(path))
@@ -497,6 +500,20 @@ def test_msv4_append_creates_one_new_observing_session(
     with closing(open_table(vis / "POINTING")) as table:
         assert table.nrows() == (64 if many else 48)
 
+    if many:
+        # An older dataset can omit its optional overall name. Its
+        # fallback must leave the other session's declaration intact.
+        header = existing / "antenna_xds" / "zarr.json"
+        metadata = json.loads(header.read_text())
+        del metadata["attributes"]["overall_telescope_name"]
+        header.write_text(json.dumps(metadata))
+        mixed = tmp_path / "mixed.ms"
+        report = casars.tasks.msconvert(vis=str(path), outputvis=str(mixed),
+                                         outformat="msv2", padding="omitted")
+        assert report.successful, report.describe()
+        with closing(open_table(mixed / "OBSERVATION")) as table:
+            assert read_column(table, "TELESCOPE_NAME") == ["ALMA", "Unknown"]
+
 
 @needs_measures
 def test_msv4_conversion_keeps_telescope_without_optional_declaration(tmp_path: Path) -> None:
@@ -540,6 +557,37 @@ def test_msv4_append_admits_the_new_observation_before_copying(
         assert sm.close()
     assert _stored_msv4_files(path) == original
     assert all(not entry.name.startswith(".scratch.ps.zarr") for entry in tmp_path.iterdir())
+
+
+@needs_measures
+def test_msv4_refused_first_field_leaves_the_next_hour_angle_unchanged(tmp_path: Path) -> None:
+    source = _msv4_scratch_append_fixture(tmp_path)
+    results = []
+    for initial_failure in (True, False):
+        path = tmp_path / f"trial-{initial_failure}.ps.zarr"
+        shutil.copytree(source, path)
+        original = _stored_msv4_files(path)
+        sm = simulator(backend="cpu", memory_budget=4 << 20)
+        assert sm.openfromms(str(path))
+        assert sm.settimes(integrationtime="10s", usehourangle=True,
+                           referencetime="UTC 2024/06/01/00:00:00")
+        if initial_failure:
+            with pytest.raises(RuntimeError, match="extending stored simulation integrations"):
+                sm.observemany(sourcenames=["target_0"] * 25_000, spwname="band6_0",
+                               starttimes=["40s"] * 25_000, stoptimes=["50s"] * 25_000,
+                               add_observation=True)
+            assert _stored_msv4_files(path) == original
+        assert sm.observe("offset_1", "band6_0", starttime="40s", stoptime="60s")
+        assert sm.close()
+        vis = tmp_path / f"trial-{initial_failure}.ms"
+        report = casars.tasks.msconvert(vis=str(path), outputvis=str(vis),
+                                         outformat="msv2", padding="omitted")
+        assert report.successful, report.describe()
+        with closing(open_table(vis)) as table:
+            appended = read_column(table, "SCAN_NUMBER") == 3
+            assert appended.sum() == 72
+            results.append(read_column(table, "TIME")[appended])
+    np.testing.assert_array_equal(*results)
 
 
 @needs_measures

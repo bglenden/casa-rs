@@ -359,16 +359,16 @@ impl super::Simulator {
                 "observe: the integration time must be positive",
             ));
         }
-        if self.times.use_hour_angle && self.times.hour_angle_offset_s.is_none() {
-            self.times.hour_angle_offset_s = Some(hour_angle_offset_s(
-                first_direction_rad,
-                &self.times.reference,
-                self.antennas[0].position_itrf_m,
-                self.options.measures.clone(),
-            )?);
-        }
         let offset_s = if self.times.use_hour_angle {
-            self.times.hour_angle_offset_s.unwrap_or(0.0)
+            match self.times.hour_angle_offset_s {
+                Some(offset) => offset,
+                None => hour_angle_offset_s(
+                    first_direction_rad,
+                    &self.times.reference,
+                    self.antennas[0].position_itrf_m,
+                    self.options.measures.clone(),
+                )?,
+            }
         } else {
             0.0
         };
@@ -397,6 +397,9 @@ impl super::Simulator {
                 .checked_mul(feeds)
                 .ok_or_else(|| SimulatorError::raised("simulation pointing count overflow"))?,
         )?;
+        if self.times.use_hour_angle {
+            self.times.hour_angle_offset_s = Some(offset_s);
+        }
         let observation_id = self.observation_for(spec, [start_s, stop_s]);
         let state_id = match self.states.iter().rposition(|state| *state == spec.state) {
             Some(existing) => existing,

@@ -77,7 +77,12 @@ pub(super) fn combine(
         .iter()
         .map(|input| input.observation().catalogue().as_ref())
         .collect();
-    let merged = merge(&catalogues, tolerance)?;
+    let mut merged = merge(&catalogues, tolerance)?;
+    if let [input] = inputs
+        && input.msv2().is_none()
+    {
+        order_observations_by_scan(catalogues[0], &mut merged);
+    }
     let offsets = scan_offsets(inputs, &catalogues, &merged)?;
     let mut building = Building::new(groups, inputs.len());
     for (index, catalogue) in catalogues.iter().enumerate() {
@@ -109,6 +114,67 @@ pub(super) fn combine(
         building.rows.push(row);
     }
     building.finish(merged)
+}
+
+/// The temporary scan ranges used for a single MSv4 input's observing
+/// session order. The destination's existing entries are swapped in place.
+pub(super) fn observation_order_bytes(inputs: &[Input]) -> usize {
+    match inputs {
+        [input] if input.msv2().is_none() => input
+            .observation()
+            .catalogue()
+            .observations
+            .len()
+            .saturating_mul(size_of::<(i32, i32, usize)>()),
+        _ => 0,
+    }
+}
+
+/// MSv4 dataset names do not state MSv2 observing-session ordinals. When
+/// all scans have disjoint numeric session ranges, their logical order
+/// determines those ordinals. Other layouts keep the catalogue's order.
+fn order_observations_by_scan(catalogue: &Catalogue, merged: &mut casa_observation::Merged) {
+    if catalogue.observations.len() < 2 {
+        return;
+    }
+    let mut ranges: Vec<_> = (0..catalogue.observations.len())
+        .map(|index| (i32::MAX, i32::MIN, index))
+        .collect();
+    for partition in &catalogue.partitions {
+        let (first, last, _) = &mut ranges[partition.observation.0 as usize];
+        if partition.scans.is_empty() {
+            return;
+        }
+        for scan in &partition.scans {
+            let Some(number) = catalogue.scans[scan.0 as usize].number else {
+                return;
+            };
+            *first = (*first).min(number);
+            *last = (*last).max(number);
+        }
+    }
+    ranges.sort_unstable_by_key(|&(first, _, _)| first);
+    if ranges.iter().any(|&(first, last, _)| first > last)
+        || ranges.windows(2).any(|pair| pair[0].1 >= pair[1].0)
+    {
+        return;
+    }
+    let ids = &mut merged.inputs[0].observations;
+    for (destination, &(_, _, original)) in ranges.iter().enumerate() {
+        ids[original] = casa_observation::ObservationId(destination as u32);
+    }
+    // Reuse the range slots for the permutation. At each step, swap the
+    // session at this index to its destination until this index is correct.
+    for (index, range) in ranges.iter_mut().enumerate() {
+        range.2 = ids[index].0 as usize;
+    }
+    for index in 0..ranges.len() {
+        while ranges[index].2 != index {
+            let destination = ranges[index].2;
+            ranges.swap(index, destination);
+            merged.observations.swap(index, destination);
+        }
+    }
 }
 
 /// Each input's scan offset by its own observing session, as CASA's
