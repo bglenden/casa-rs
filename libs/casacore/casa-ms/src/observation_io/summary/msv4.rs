@@ -11,7 +11,8 @@ use casa_core::measures::MjdHighPrec;
 use casa_core::memory::btree_node_bytes;
 use casa_observation::{
     AccessRequest, BatchBuffers, Catalogue, CorrelationRequest, FieldId, FieldSelection, Grouping,
-    PartitionId, ReadEvent, Roles, TimeRuns, TimeSelection, VisibilityBatch, WeightRequest,
+    OrderedBaseline, PartitionId, ReadEvent, Roles, ScanId, TimeRuns, TimeSelection,
+    VisibilityBatch, WeightRequest,
 };
 use ndarray::Axis;
 
@@ -112,21 +113,23 @@ impl Msv4SummarySource {
     ) -> Result<(ListObsSummary, Vec<MetadataDirection>), PlainSummaryError> {
         let observation = self.open_base()?;
         let catalogue = observation.catalogue();
-        let (fixed, integrations) = plan(&observation, self.budget)?;
+        let (fixed, projection_scratch) = plan_catalogue(&observation, self.budget)?;
         let fixed = fixed.saturating_add(if tool_view {
             btree_node_bytes::<i32, i32>(catalogue.scans.len())
         } else {
             0
         });
         let selection_bytes = if options.has_selection() {
-            let scan = options.scan.as_deref().unwrap_or("");
-            // The compact scan ranges, and the worst alternating time mask.
-            // The latter is held by the traversal and its estimates and may
-            // coexist with the temporary list of blocks computed at bind.
-            let terms = scan.bytes().filter(|&byte| byte == b',').count() + 1;
-            terms
-                .saturating_mul(4 * size_of::<(i32, i32)>())
-                .saturating_add(scan.len().saturating_mul(2))
+            let ranges = [options.scan.as_deref(), options.spw.as_deref()]
+                .into_iter()
+                .flatten()
+                .fold(0_usize, |bytes, selector| {
+                    let terms = selector.bytes().filter(|&byte| byte == b',').count() + 1;
+                    bytes
+                        .saturating_add(terms.saturating_mul(4 * size_of::<(i32, i32)>()))
+                        .saturating_add(selector.len().saturating_mul(2))
+                });
+            ranges
                 .saturating_add(
                     options
                         .timerange
@@ -141,20 +144,52 @@ impl Msv4SummarySource {
                         .map_or(0, String::len)
                         .saturating_mul(2),
                 )
-                .saturating_add(integrations.saturating_mul(6 * size_of::<Range<usize>>()))
         } else {
             0
         };
         let fixed = fixed.saturating_add(selection_bytes);
-        grant(fixed, self.budget)?;
+        grant(fixed.saturating_add(projection_scratch), self.budget)?;
         let selection = options
             .has_selection()
             .then(|| SummarySelection::resolve(catalogue, options))
             .transpose()?;
         let (metadata, indices) = catalogue_subtables(&observation)?;
+        // Use the unselected catalogue's IDs for both admission and I/O.
+        let partitions = indices
+            .iter()
+            .enumerate()
+            .filter(|(_, (window, _))| {
+                selection
+                    .as_ref()
+                    .is_none_or(|selection| matches_number(&selection.windows, *window))
+            })
+            .map(|(index, &(_, description))| (PartitionId(index as u32), description));
+        let integrations = partitions.clone().try_fold(0_usize, |sum, (id, _)| {
+            observation
+                .time_offsets_s(id)
+                .map(|times| sum.saturating_add(times.len()))
+        })?;
+        // Alternating integration selections may hold runs, estimates and
+        // the temporary list of blocks at the same time.
+        let time_runs = if selection
+            .as_ref()
+            .is_some_and(SummarySelection::filters_integrations)
+        {
+            integrations.saturating_mul(6 * size_of::<Range<usize>>())
+        } else {
+            0
+        };
+        let fixed = fixed
+            .saturating_add(reduction_bytes(
+                catalogue,
+                partitions.clone().map(|(id, _)| id),
+                integrations,
+            ))
+            .saturating_add(time_runs);
+        grant(fixed, self.budget)?;
         let (usage, rows) = self.acquire_partitions(
             &observation,
-            indices,
+            partitions,
             integrations,
             fixed,
             selection.as_ref(),
@@ -190,7 +225,7 @@ impl Msv4SummarySource {
     fn acquire_partitions(
         &self,
         observation: &Msv4Observation,
-        indices: Vec<(i32, i32)>,
+        partitions: impl Iterator<Item = (PartitionId, i32)>,
         integrations: usize,
         fixed: usize,
         selection: Option<&SummarySelection<'_>>,
@@ -201,9 +236,10 @@ impl Msv4SummarySource {
             ..MainUsage::default()
         };
         let mut rows = ScanRows::with_capacity(integrations);
-        for (partition, (_, description)) in indices.into_iter().enumerate() {
-            let id = PartitionId(partition as u32);
-            let selected_times = selection.map(|selection| selection.times(observation, id));
+        let integration_selection = selection.filter(|selection| selection.filters_integrations());
+        for (id, description) in partitions {
+            let selected_times =
+                integration_selection.map(|selection| selection.times(observation, id));
             if selected_times.as_ref().is_some_and(TimeRuns::is_empty) {
                 continue;
             }
@@ -240,6 +276,7 @@ enum Field<'a> {
 struct SummarySelection<'a> {
     field: Field<'a>,
     scans: Vec<(i32, i32)>,
+    windows: Vec<(i32, i32)>,
     time: Option<AbsoluteTimeComparison>,
 }
 
@@ -317,13 +354,38 @@ impl<'a> SummarySelection<'a> {
         };
         let scans = parse_numeric_id_ranges(options.scan.as_deref().unwrap_or(""), "scan")
             .map_err(|source| error("scan", source.to_string()))?;
+        let windows = if let Some(text) = options.spw.as_deref() {
+            if text.contains(':') {
+                return Err(error(
+                    "spw",
+                    "channel qualifiers are unavailable in an MSv4 summary; use whole spectral-window IDs".into(),
+                ));
+            }
+            let ranges = parse_numeric_id_ranges(text, "spw")
+                .map_err(|source| error("spw", source.to_string()))?;
+            if ranges.is_empty() {
+                return Err(error("spw", "spw selector was empty".into()));
+            }
+            ranges
+        } else {
+            Vec::new()
+        };
         let time = options
             .timerange
             .as_deref()
             .map(resolve_absolute_time_comparison)
             .transpose()
             .map_err(|source| error("timerange", source.to_string()))?;
-        Ok(Self { field, scans, time })
+        Ok(Self {
+            field,
+            scans,
+            windows,
+            time,
+        })
+    }
+
+    fn filters_integrations(&self) -> bool {
+        !matches!(self.field, Field::All) || !self.scans.is_empty() || self.time.is_some()
     }
 
     fn times(&self, observation: &Msv4Observation, partition: PartitionId) -> TimeRuns {
@@ -349,7 +411,8 @@ impl<'a> SummarySelection<'a> {
                 Field::Name(text) => catalogue.fields[field.0 as usize].name.trim() == text,
             };
             field_matches
-                && self.scan_matches(
+                && matches_number(
+                    &self.scans,
                     catalogue.scans[scans[time].0 as usize]
                         .number
                         .expect("scan numbers checked by planning"),
@@ -359,14 +422,15 @@ impl<'a> SummarySelection<'a> {
                 })
         })
     }
+}
 
-    fn scan_matches(&self, number: i32) -> bool {
-        self.scans.is_empty()
-            || self
-                .scans
-                .get(self.scans.partition_point(|&(_, end)| end < number))
-                .is_some_and(|&(start, _)| start <= number)
-    }
+/// The numeric parser returns sorted, disjoint inclusive ranges. Empty
+/// ranges leave this axis unfiltered.
+fn matches_number(ranges: &[(i32, i32)], number: i32) -> bool {
+    ranges.is_empty()
+        || ranges
+            .get(ranges.partition_point(|&(_, end)| end < number))
+            .is_some_and(|&(start, _)| start <= number)
 }
 
 /// XRADIO's MSv2 converter appends the FIELD_ID in canonical decimal form.
@@ -416,7 +480,12 @@ fn unsupported(what: &'static str) -> ObservationError {
     ObservationError::Unsupported { what }
 }
 
-fn plan(observation: &Msv4Observation, budget: usize) -> Result<(usize, usize), ObservationError> {
+/// Retained catalogue and subtable bytes, plus the transient cost of
+/// projecting metadata from the complete catalogue.
+fn plan_catalogue(
+    observation: &Msv4Observation,
+    budget: usize,
+) -> Result<(usize, usize), ObservationError> {
     let catalogue = observation.catalogue();
     let metadata = subtables_bytes(catalogue);
     let resident = observation
@@ -454,39 +523,57 @@ fn plan(observation: &Msv4Observation, budget: usize) -> Result<(usize, usize), 
         return Err(unsupported("moving fields in the MSv4 summary"));
     }
 
-    let mut integrations = 0_usize;
-    for id in catalogue.partition_ids() {
-        let (fields, _) = observation
-            .calibration_fields_and_scans(id)
+    let mut largest_grid = 0_usize;
+    for (index, entry) in catalogue.partitions.iter().enumerate() {
+        let (fields, scans) = observation
+            .calibration_fields_and_scans(PartitionId(index as u32))
             .ok_or_else(|| {
                 unsupported("the MSv4 summary requires a base group and scan_name in each dataset")
             })?;
-        integrations = integrations.saturating_add(fields.len());
+        // catalogue_subtables computes spans using one cloned grid at a time.
+        let grid_bytes = fields
+            .len()
+            .saturating_mul(size_of::<FieldId>() + size_of::<f64>())
+            .saturating_add(scans.len().saturating_mul(size_of::<ScanId>()))
+            .saturating_add(
+                entry
+                    .baselines
+                    .len()
+                    .saturating_mul(size_of::<OrderedBaseline>()),
+            );
+        largest_grid = largest_grid.max(grid_bytes);
     }
-    let fixed = resident.saturating_add(reduction_bytes(catalogue, integrations));
-    grant(fixed, budget)?;
-    Ok((fixed, integrations))
+    let spans = catalogue
+        .fields
+        .len()
+        .saturating_mul(size_of::<i32>() + size_of::<Option<f64>>())
+        .saturating_add(
+            catalogue
+                .observations
+                .len()
+                .saturating_mul(size_of::<[f64; 2]>()),
+        );
+    Ok((resident, largest_grid.saturating_add(spans)))
 }
 
-fn reduction_bytes(catalogue: &Catalogue, integrations: usize) -> usize {
-    let longest_field = catalogue
-        .fields
-        .iter()
-        .map(|field| field.name.len())
-        .max()
-        .unwrap_or(0);
-    let largest_intents = catalogue
-        .partitions
-        .iter()
-        .map(|partition| {
-            partition
-                .intents
-                .iter()
-                .map(|intent| size_of::<String>().saturating_add(intent.len()))
-                .sum::<usize>()
-        })
-        .max()
-        .unwrap_or(0);
+fn reduction_bytes(
+    catalogue: &Catalogue,
+    partitions: impl Iterator<Item = PartitionId>,
+    integrations: usize,
+) -> usize {
+    let (mut longest_field, mut largest_intents) = (0, 0);
+    for id in partitions {
+        let partition = catalogue.partition(id);
+        for field in &partition.fields {
+            longest_field = longest_field.max(catalogue.fields[field.0 as usize].name.len());
+        }
+        let intents = partition
+            .intents
+            .iter()
+            .map(|intent| size_of::<String>().saturating_add(intent.len()))
+            .sum::<usize>();
+        largest_intents = largest_intents.max(intents);
+    }
     // Scan rows, their sort workspace and time groups overlap. Bound the
     // sets and sums per contribution even if every time becomes a subscan.
     let per_time = 2 * size_of::<ScanRow>()
@@ -643,4 +730,153 @@ fn record_usage(
             .time_range
             .map_or((lo, hi), |(start, end)| (start.min(lo), end.max(hi))),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::observation_io::{Msv4Codec, Msv4ProcessingSetWriter, Msv4StorageOptions};
+    use casa_core::measures::EpochView;
+    use casa_observation::WindowId;
+    use flate2::read::GzDecoder;
+    use ndarray::ArrayView1;
+
+    fn uneven_windows(root: &Path) -> PathBuf {
+        let archive = include_bytes!("../../../tests/fixtures/ms_trial/ms_trial.ps.zarr.tgz");
+        tar::Archive::new(GzDecoder::new(archive.as_slice()))
+            .unpack(root)
+            .expect("trial archive");
+        let trial = Msv4Observation::open(root.join("ms_trial.ps.zarr")).expect("trial");
+        let first = PartitionId(0);
+        let small = trial.grid(first, "base").expect("trial grid");
+        let mut catalogue = trial.catalogue().as_ref().clone();
+        let mut window = catalogue.windows[0].clone();
+        window.name = "small_window".into();
+        let mut entry = catalogue.partitions[0].clone();
+        entry.window = WindowId(1);
+        entry.spectral_window = window.name.clone();
+        catalogue.windows.push(window);
+        catalogue.partitions.push(entry);
+        let mut large = small.clone();
+        let repeats = 512;
+        large.times_s = (0..small.times_s.len() * repeats)
+            .map(|time| small.times_s[0] + time as f64 * small.interval_s)
+            .collect();
+        large.field_per_time = small.field_per_time.repeat(repeats);
+        large.scan_per_time = small.scan_per_time.repeat(repeats);
+        let centroids = [&large, &small].map(|grid| {
+            grid.times_s
+                .iter()
+                .flat_map(|&offset| std::iter::repeat_n(offset, grid.baselines.len()))
+                .collect::<Vec<_>>()
+        });
+
+        let path = root.join("uneven.ps.zarr");
+        let set = Msv4ProcessingSetWriter::create(&path).expect("create set");
+        let request = AccessRequest {
+            partitions: vec![first],
+            data_group: "base".into(),
+            roles: Roles::ALL,
+            weights: WeightRequest::Stored,
+            channels: 0..8,
+            times: TimeSelection::All,
+            fields: FieldSelection::All,
+            correlations: CorrelationRequest::ALL,
+            grouping: Grouping::None,
+            batch_bytes: usize::MAX,
+        };
+        let mut traversal = trial.bind_read(&request).expect("trial traversal");
+        let mut buffers = BatchBuffers::default();
+        let Some(ReadEvent::Batch(batch)) = traversal.next(&mut buffers).expect("trial batch")
+        else {
+            panic!("expected the trial payload");
+        };
+        assert_eq!(batch.times(), 12);
+        for ((partition, name, grid), centroids) in
+            [(first, "large", &large), (PartitionId(1), "small", &small)]
+                .into_iter()
+                .zip(&centroids)
+        {
+            let storage = Msv4StorageOptions {
+                dataset_name: name.into(),
+                creator: "casa-rs summary test".into(),
+                creation_date: "2026-10-24T00:00:00+00:00".into(),
+                chunks: [120, 10, 8, 4],
+                codec: Msv4Codec::BloscLz4,
+            };
+            let mut writer = set
+                .dataset(&catalogue, partition, &["base"], grid, &storage)
+                .expect("declare window");
+            for (offsets, centroids) in grid
+                .times_s
+                .chunks_exact(batch.times())
+                .zip(centroids.chunks_exact(batch.samples()))
+            {
+                let mut shifted = batch;
+                shifted.partition = partition;
+                shifted.time =
+                    EpochView::new(grid.time_scale, grid.time_origin, ArrayView1::from(offsets));
+                shifted.timing.centroid = Some(EpochView::new(
+                    grid.time_scale,
+                    grid.time_origin,
+                    ArrayView1::from(centroids),
+                ));
+                writer
+                    .write_batch(&shifted)
+                    .expect("write trial acquisitions");
+            }
+            writer.finish().expect("finish window");
+        }
+        set.finish().expect("publish set")
+    }
+
+    #[test]
+    fn spw_summary_budget_counts_only_matched_window_integrations() {
+        let root = tempfile::tempdir().expect("scratch");
+        let path = uneven_windows(root.path());
+        let mut source = Msv4SummarySource::bind(&path).expect("bind set");
+        let mut opening_peak = 0;
+        drop(
+            Msv4Observation::open_summary_base(&path, &source.directory, &mut |bytes| {
+                opening_peak = opening_peak.max(bytes);
+                Ok(())
+            })
+            .expect("open the full base catalogue"),
+        );
+        let budget = opening_peak + (1 << 20);
+        source.budget = budget;
+        let all = ListObsOptions::default();
+        assert!(matches!(source.summarize(&all, false),
+            Err(PlainSummaryError::Observation(ObservationError::OverBudget { required, budget: cap, .. }))
+                if cap == budget && required > cap
+        ));
+
+        let selected = ListObsOptions {
+            spw: Some("1".into()),
+            field: Some("0".into()),
+            ..all.clone()
+        };
+        let (report, _) = source
+            .summarize(&selected, false)
+            .expect("the small window fits with an integration mask");
+        assert_eq!(report.measurement_set.row_count, 120);
+        assert_eq!(report.spectral_windows[0].spectral_window_id, 1);
+        assert_eq!(report.spectral_windows[0].name, "small_window");
+        let missing = ListObsOptions {
+            spw: Some("2".into()),
+            ..all.clone()
+        };
+        let (empty, _) = source
+            .summarize(&missing, false)
+            .expect("an absent window needs no scan rows");
+        assert_eq!(empty.measurement_set.row_count, 0);
+        assert!(empty.spectral_windows.is_empty());
+
+        source.budget = usize::MAX;
+        let (full, _) = source
+            .summarize(&all, false)
+            .expect("the entire store is readable with a larger grant");
+        assert_eq!(full.measurement_set.row_count, 12 * 513 * 10);
+        assert_eq!(full.spectral_windows.len(), 2);
+    }
 }

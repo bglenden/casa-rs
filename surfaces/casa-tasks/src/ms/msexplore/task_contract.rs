@@ -118,7 +118,7 @@ impl MsExploreRunTaskRequest {
             return Ok(MsExploreRunTaskResult::plain(summary));
         }
         if is_msv4_store(&self.spec.ms_path) {
-            return Err("msexplore supports MSv4 summaries with only field, scan and timerange selectors and no plots, edits or output files".into());
+            return Err("msexplore supports MSv4 summaries with only field, scan, timerange and spw selectors and no plots, edits or output files".into());
         }
         let mut ms = MeasurementSet::open(&self.spec.ms_path)
             .map_err(|error| open_error_message(&self.spec.ms_path, error))?;
@@ -189,7 +189,7 @@ impl MsExploreRunTaskRequest {
 pub(super) fn shared_summary_selection(selection: &MsSelection, options: &ListObsOptions) -> bool {
     selection.data_description.is_none()
         && selection.state.is_none()
-        && options.has_only_field_scan_time_selection()
+        && options.supports_plain_summary_selection()
 }
 
 /// Metadata for one plot artifact written by `msexplore`.
