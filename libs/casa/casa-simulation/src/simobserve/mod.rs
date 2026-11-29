@@ -476,8 +476,8 @@ impl<'a> Run<'a> {
     /// The observation store, with an `.sd` marker for a single dish.
     fn measurement_set(&self) -> PathBuf {
         let suffix = match self.parameters.outformat {
-            crate::SimulatorFormat::Msv4 if self.uvmode => ".ps.zarr",
-            crate::SimulatorFormat::Msv4 => ".sd.ps.zarr",
+            crate::SimulatorFormat::Msv4 if self.parameters.obsmode == "sd" => ".sd.ps.zarr",
+            crate::SimulatorFormat::Msv4 => ".ps.zarr",
             crate::SimulatorFormat::Msv2 if self.uvmode => ".ms",
             crate::SimulatorFormat::Msv2 => ".sd.ms",
         };
