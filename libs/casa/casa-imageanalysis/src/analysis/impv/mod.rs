@@ -16,9 +16,9 @@ use casa_coordinates::{
     Coordinate, CoordinateModel, CoordinateSystem, CoordinateType, DirectionCoordinate,
     LinearCoordinate,
 };
+use casa_core::cancellation::Cancellation;
 use casa_core::quanta::{Quantity, Unit};
 use casa_core::{ArrayD, ArrayValue, RecordValue, Value};
-use casa_tables::publication::{exchange_directories, rename_without_replacing};
 use casa_tables::{Table, TableOptions};
 use ndarray::{IxDyn, ShapeBuilder};
 
@@ -26,11 +26,13 @@ use super::axes::{
     direction_plane_axes, replace_stokes_in_record, section_record_reference_pixels,
     stokes_for_axis, subimage_coordinate_record, subimage_coordinates_with_stokes,
 };
+use super::image_output::Destination;
 use super::imsubimage::{
     SubimageRegion,
     coords::{drop_axes_from_legacy_record, subset_beam_set},
     region::SubimageSelection,
 };
+use super::selected_image::{check, publish};
 use super::{combined_selection_mask, ensure_outfile_does_not_alias_input};
 use crate::plane::PlaneIndex;
 use crate::{ImpvRequest, PvImageSummary};
@@ -40,6 +42,7 @@ use casa_images::{ImageError, ImageInterface, ImagePixel, PagedImage};
 pub(super) fn run<T>(
     image: &PagedImage<T>,
     request: &ImpvRequest,
+    cancellation: Option<&Cancellation>,
 ) -> Result<PvImageSummary, ImageError>
 where
     T: ImagePixel + Into<f64> + Copy,
@@ -51,6 +54,8 @@ where
         ));
     }
     check_destination(&destination, request)?;
+    let destination = Destination::inspect(&destination, request.overwrite)?;
+    check(cancellation)?;
     let plane = direction_plane_axes(image)?;
     let direction = direction(image.coordinates())?;
     let width = position::width(&request.width, direction)?;
@@ -64,12 +69,18 @@ where
         false,
     )?;
     let selection = selection(image, request, plane)?;
-    let mut mask =
-        combined_selection_mask(image, &selection, request.mask.as_deref(), request.stretch)?;
+    let mut mask = combined_selection_mask(
+        image,
+        &selection,
+        request.mask.as_deref(),
+        request.stretch,
+        cancellation,
+    )?;
     selection.apply_selection_masks(&mut mask);
+    check(cancellation)?;
     let input = image.get_slice(&selection.start, &selection.shape)?;
-    let (data, valid) = sample(&input, mask.as_ref(), plane, &strip)?;
-    if !valid.iter().any(|&bit| bit) {
+    let (data, valid) = sample(&input, mask.as_ref(), plane, &strip, cancellation)?;
+    if !contains_flag(&valid, true, cancellation)? {
         return Err(ImageError::CasaSelection(
             "All selected pixels are masked".into(),
         ));
@@ -90,7 +101,15 @@ where
     )?;
     let mut misc = image.misc_info();
     misc.upsert("secondary_coordinates", Value::Record(secondary));
-    let stage = tempfile::tempdir_in(destination.parent().ok_or(ImageError::NotPersistent)?)
+    check(cancellation)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".casa-rs-impv-")
+        .tempdir_in(
+            destination
+                .path()
+                .parent()
+                .ok_or(ImageError::NotPersistent)?,
+        )
         .map_err(output_io)?;
     let product = stage.path().join("image");
     let shape = data.shape().to_vec();
@@ -100,10 +119,12 @@ where
     output.set_image_info(&info)?;
     output.set_misc_info(misc)?;
     output.put_slice(&data, &vec![0; shape.len()])?;
-    if valid.iter().any(|bit| !bit) {
+    check(cancellation)?;
+    if contains_flag(&valid, false, cancellation)? {
         output.put_mask("mask0", &valid)?;
         output.set_default_mask("mask0")?;
     }
+    check(cancellation)?;
     output.append_history_entries(&casa_images::image_history_rows(&request.imagename)?)?;
     output.append_history_at("::impv", &[
         concat!("version: casa-rs ", env!("CARGO_PKG_VERSION")).into(),
@@ -114,13 +135,9 @@ where
     )])?;
     output.save()?;
     drop(output);
-    match rename_without_replacing(&product, &destination) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && request.overwrite => {
-            check_destination(&destination, request)?;
-            exchange_directories(&product, &destination).map_err(output_io)?;
-        }
-        result => result.map_err(output_io)?,
-    }
+    publish(&destination, stage, &product, cancellation, |existing| {
+        require_image(existing, destination.path())
+    })?;
     Ok(PvImageSummary {
         imagename: request.imagename.display().to_string(),
         outfile: request.outfile.display().to_string(),
@@ -197,11 +214,37 @@ fn resolve_selection<T: ImagePixel>(
     Ok(resolved)
 }
 
+const WIDTH_BATCH: usize = 4096;
+
+fn contains_flag(
+    flags: &ArrayD<bool>,
+    value: bool,
+    cancellation: Option<&Cancellation>,
+) -> Result<bool, ImageError> {
+    for batch in flags
+        .as_slice_memory_order()
+        .expect("contiguous PV mask")
+        .chunks(WIDTH_BATCH)
+    {
+        check(cancellation)?;
+        if batch.contains(&value) {
+            return Ok(true);
+        }
+    }
+    check(cancellation)?;
+    Ok(false)
+}
+
+fn offset_batch_size(width: usize) -> usize {
+    (WIDTH_BATCH / width).clamp(1, 64)
+}
+
 fn sample<T>(
     input: &ArrayD<T>,
     mask: Option<&ArrayD<bool>>,
     plane: [usize; 2],
     strip: &geometry::Strip,
+    cancellation: Option<&Cancellation>,
 ) -> Result<(ArrayD<f32>, ArrayD<bool>), ImageError>
 where
     T: Into<f64> + Copy,
@@ -209,7 +252,8 @@ where
     let [x, y] = plane;
     let plane_shape = [input.shape()[x], input.shape()[y]];
     let planes = PlaneIndex::new(input.shape(), plane);
-    let offsets = strip.input_offsets()?;
+    check(cancellation)?;
+    let offsets = strip.input_offsets(cancellation)?;
     let mut out_shape = input.shape().to_vec();
     out_shape[x] = strip.shape[0];
     out_shape.remove(y);
@@ -223,10 +267,29 @@ where
     } else {
         RegridMethod::Nearest
     };
+    let batch_size = offset_batch_size(strip.shape[1]);
     for i in 0..planes.count() {
-        planes.read(i, input, &mut pixels, |value| (*value).into());
-        if let (Some(mask), Some(good)) = (mask, &mut good) {
-            planes.read(i, mask, good, |value| *value);
+        check(cancellation)?;
+        if let Some(cancellation) = cancellation {
+            crate::regrid::progress::read_plane(
+                planes.view(i, input),
+                &mut pixels,
+                |v| (*v).into(),
+                cancellation,
+            )?;
+            if let (Some(mask), Some(good)) = (mask, &mut good) {
+                crate::regrid::progress::read_plane(
+                    planes.view(i, mask),
+                    good,
+                    |v| *v,
+                    cancellation,
+                )?;
+            }
+        } else {
+            planes.read(i, input, &mut pixels, |value| (*value).into());
+            if let (Some(mask), Some(good)) = (mask, &mut good) {
+                planes.read(i, mask, good, |value| *value);
+            }
         }
         let plane = Plane {
             data: &pixels,
@@ -237,25 +300,49 @@ where
             .filter(|&axis| axis != y)
             .map(|axis| planes.pixel(i, axis))
             .collect();
-        for (i, section) in offsets.iter().enumerate() {
-            if let Some(value) = collapse_width(&plane, method, section) {
-                output_index[offset_axis] = i;
-                result[IxDyn(&output_index)] = value;
-                valid[IxDyn(&output_index)] = true;
+        for (batch, offsets) in offsets.chunks(batch_size).enumerate() {
+            check(cancellation)?;
+            for (i, section) in offsets.iter().enumerate() {
+                if let Some(value) = collapse_width(&plane, method, section, cancellation)? {
+                    output_index[offset_axis] = batch * batch_size + i;
+                    result[IxDyn(&output_index)] = value;
+                    valid[IxDyn(&output_index)] = true;
+                }
             }
+            #[cfg(feature = "selected-image-test-hooks")]
+            crate::selected_image_test_hooks::observe(
+                crate::selected_image_test_hooks::Checkpoint::PvOffsetBatch,
+            );
         }
     }
     Ok((result, valid))
 }
 
-fn collapse_width(plane: &Plane<'_>, method: RegridMethod, points: &[[f64; 2]]) -> Option<f32> {
-    let (sum, count) = points
-        .iter()
-        .filter_map(|&at| plane.sample(method, at))
-        .fold((0., 0), |(sum, count), value| {
-            (sum + f64::from(value as f32), count + 1)
-        });
-    (count != 0).then(|| (sum / f64::from(count)) as f32)
+fn collapse_width(
+    plane: &Plane<'_>,
+    method: RegridMethod,
+    points: &[[f64; 2]],
+    cancellation: Option<&Cancellation>,
+) -> Result<Option<f32>, ImageError> {
+    let accumulate = |total, points: &[[f64; 2]]| {
+        points
+            .iter()
+            .filter_map(|&at| plane.sample(method, at))
+            .fold(total, |(sum, count), value| {
+                (sum + f64::from(value as f32), count + 1)
+            })
+    };
+    let mut total = (0., 0);
+    if points.len() <= WIDTH_BATCH {
+        total = accumulate(total, points);
+    } else {
+        for batch in points.chunks(WIDTH_BATCH) {
+            check(cancellation)?;
+            total = accumulate(total, batch);
+        }
+    }
+    let (sum, count) = total;
+    Ok((count != 0).then(|| (sum / f64::from(count)) as f32))
 }
 
 fn output_coordinates<T: ImagePixel>(
@@ -431,17 +518,23 @@ fn check_destination(destination: &Path, request: &ImpvRequest) -> Result<(), Im
             "PV output already exists: {}",
             destination.display()
         ))),
-        Ok(metadata)
-            if metadata.is_dir()
-                && Table::open_metadata_only(TableOptions::new(destination))
-                    .is_ok_and(|table| table.info().table_type == "Image") =>
-        {
-            Ok(())
-        }
-        Ok(_) => Err(ImageError::CasaSelection(format!(
+        Ok(_) => require_image(destination, destination),
+    }
+}
+
+fn require_image(entry: &Path, destination: &Path) -> Result<(), ImageError> {
+    if entry
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir())
+        && Table::open_metadata_only(TableOptions::new(entry))
+            .is_ok_and(|table| table.info().table_type == "Image")
+    {
+        Ok(())
+    } else {
+        Err(ImageError::CasaSelection(format!(
             "{} is not a CASA image directory",
             destination.display()
-        ))),
+        )))
     }
 }
 
@@ -471,7 +564,7 @@ mod tests {
         let pixels = ArrayD::from_shape_fn(IxDyn(&[8, 10, 2]), |index| {
             (50 * index[0] + index[1] + 500 * index[2]) as f32
         });
-        let (result, mask) = sample(&pixels, None, [1, 0], &strip).unwrap();
+        let (result, mask) = sample(&pixels, None, [1, 0], &strip, None).unwrap();
         assert_eq!(result.shape(), [6, 2]);
         let expected = ArrayD::from_shape_fn(IxDyn(&[6, 2]), |index| {
             (152 + index[0] + 500 * index[1]) as f32

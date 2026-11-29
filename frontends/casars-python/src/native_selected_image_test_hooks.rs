@@ -16,20 +16,27 @@ thread_local! {
 
 #[pyfunction]
 pub(crate) fn _arm_selected_image_test(surface: &str, stage: &str) -> PyResult<()> {
-    if surface != "impbcor" {
-        return Err(PyValueError::new_err("unknown selected-image task"));
-    }
-    let checkpoint = match stage {
-        "tile" => Checkpoint::PbcorTile,
-        "before-publication" => Checkpoint::BeforePublication,
-        "publication-accepted" => Checkpoint::PublicationAccepted,
+    let surface = match surface {
+        "impbcor" => "impbcor",
+        "impv" => "impv",
+        "feather" => "feather",
+        _ => return Err(PyValueError::new_err("unknown selected-image task")),
+    };
+    let checkpoint = match (surface, stage) {
+        ("impbcor", "tile") => Checkpoint::PbcorTile,
+        ("impv", "offset-batch") => Checkpoint::PvOffsetBatch,
+        ("feather", "aligned-direction-block") => Checkpoint::AlignedDirectionBlock,
+        ("feather", "filter-block") => Checkpoint::FeatherFilterBlock,
+        ("feather", "combine-block") => Checkpoint::FeatherCombineBlock,
+        (_, "before-publication") => Checkpoint::BeforePublication,
+        (_, "publication-accepted") => Checkpoint::PublicationAccepted,
         _ => {
             return Err(PyValueError::new_err(
                 "unknown selected-image test checkpoint",
             ));
         }
     };
-    NEXT_SELECTED.set(Some(("impbcor", checkpoint)));
+    NEXT_SELECTED.set(Some((surface, checkpoint)));
     Ok(())
 }
 

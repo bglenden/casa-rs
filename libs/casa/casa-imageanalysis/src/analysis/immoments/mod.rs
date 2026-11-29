@@ -78,8 +78,13 @@ where
     check_cancelled(cancellation)?;
     let mut input = image.get_slice(&selection.start, &selection.shape, &vec![1; image.ndim()])?;
     check_cancelled(cancellation)?;
-    let mut mask =
-        combined_selection_mask(image, &selection, request.mask.as_deref(), request.stretch)?;
+    let mut mask = combined_selection_mask(
+        image,
+        &selection,
+        request.mask.as_deref(),
+        request.stretch,
+        None,
+    )?;
     selection.apply_selection_masks(&mut mask);
     check_cancelled(cancellation)?;
     let mut shape = selection.shape.clone();

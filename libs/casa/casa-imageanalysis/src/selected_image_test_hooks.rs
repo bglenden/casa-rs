@@ -9,6 +9,14 @@ use std::rc::Rc;
 pub enum Checkpoint {
     /// One primary-beam correction tile has been written privately.
     PbcorTile,
+    /// One block of offsets in a public PV plane has been sampled.
+    PvOffsetBatch,
+    /// One direction comparison block has matched on the aligned regrid path.
+    AlignedDirectionBlock,
+    /// One block of Gaussian feather filter pixels has been evaluated.
+    FeatherFilterBlock,
+    /// One block of Fourier pixels has been combined.
+    FeatherCombineBlock,
     /// The staged image and HISTORY are ready for the final cancellation check.
     BeforePublication,
     /// The final cancellation check accepted publication.
