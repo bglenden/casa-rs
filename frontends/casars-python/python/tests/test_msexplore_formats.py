@@ -115,7 +115,7 @@ def test_plain_msexplore_counts_sparse_msv4_acquisitions(tmp_path):
     assert summary["observations"][0]["start_mjd_seconds"] is None
     assert all(field["source_id"] == -1 for field in summary["fields"])
     assert plain_summary(path, selectdata=True, field="0")["measurement_set"]["row_count"] == 119
-    with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*only field and scan"):
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*only field, scan and timerange"):
         tasks.msexplore(vis=path, preset="none", spw="0")
 
 
@@ -143,6 +143,73 @@ def test_msexplore_selects_field_and_scan_acquisitions(tmp_path, suffix, stored_
     empty = plain_summary(path, selectdata=True, field="J1617-7717", scan="3")
     assert empty["measurement_set"]["row_count"] == 0
     assert empty["observations"] == empty["fields"] == empty["scans"] == []
+
+
+@pytest.mark.parametrize("suffix", ["ms", "ps.zarr"])
+def test_msexplore_summarizes_explicit_utc_timerange(tmp_path, suffix):
+    fixtures = FIXTURES if suffix == "ms" else TRIAL
+    path = trial_store(tmp_path, f"mssel_test_small.{suffix}", fixtures=fixtures)
+    # CASA 6.7.6.14 on the archived MSv2 and an independent XRADIO read of
+    # its processing set yield these occupied-row counts on either side.
+    bound = "2014/09/20/10:37:40.800000"
+    for operator, expected in [("<", {1: 322, 3: 184}), (">", {3: 552})]:
+        summary = plain_summary(path, selectdata=True, timerange=f"{operator}{bound}")
+        assert summary["measurement_set"]["row_count"] == sum(expected.values())
+        scans = {}
+        for scan in summary["scans"]:
+            number = scan["scan_number"]
+            scans[number] = scans.get(number, 0) + scan["row_count"]
+        assert scans == expected
+
+    controls = dict(selectdata=True, field="J1617-7717", scan="1")
+    selected = plain_summary(path, timerange=f"<{bound}", **controls)
+    assert selected["measurement_set"]["row_count"] == 322
+    assert {scan["scan_number"] for scan in selected["scans"]} == {1}
+    assert len(selected["fields"]) == len(selected["observations"]) == 1
+    empty = plain_summary(path, timerange=f">{bound}", **controls)
+    assert empty["measurement_set"]["row_count"] == 0
+    assert empty["observations"] == empty["fields"] == empty["scans"] == []
+
+
+def test_msexplore_time_comparison_skips_the_exact_boundary_chunk(tmp_path):
+    path = uncompressed_trial_msv4(tmp_path, time_chunk=1)
+    weights, = path.glob("*/WEIGHT")
+    coordinate = weights.parent / "time"
+    layout = zarr_metadata(coordinate)
+    assert layout["shape"] == layout["chunk_grid"]["configuration"]["chunk_shape"] == [12]
+    assert layout["attributes"]["format"] == "unix"
+    assert layout["attributes"]["scale"] == "utc"
+    interval = layout["attributes"]["integration_time"]["data"]
+    write_raw_coordinate(coordinate, layout, np.arange(-1, 11, dtype="<f8").tobytes())
+    assert plain_summary(path)["measurement_set"]["row_count"] == 120
+
+    # The exact boundary integration is in its own payload chunk. An
+    # inclusive comparison, or filtering after reading, would fail on it.
+    assert zarr_metadata(weights)["chunk_grid"]["configuration"]["chunk_shape"] == [1, 10, 8, 4]
+    (weights / "c/1/0/0/0").write_bytes(b"bad")
+    boundary_mjd_s = 40_587 * 86_400
+    for operator, rows, first in [("<", 10, -1), (">", 100, 1)]:
+        report = plain_summary(path, selectdata=True, timerange=f"{operator}1970/01/01/00:00:00")
+        summary = report["measurement_set"]
+        assert summary["row_count"] == rows
+        assert summary["start_mjd_seconds"] == pytest.approx(
+            boundary_mjd_s + first - interval / 2, abs=1e-6, rel=0
+        )
+    with pytest.raises(tasks.TaskExecutionError, match="decoded chunk is 3, expected 1280"):
+        plain_summary(path)
+
+
+def test_msexplore_refuses_other_msv4_time_selector_forms(tmp_path):
+    path = uncompressed_trial_msv4(tmp_path)
+    for timerange in (
+        ">10:37:40",
+        "2014/09/20/10:37:40",
+        ">=2014/09/20/10:37:40",
+        "<2014/09/20/10:37:40,>2014/09/21/10:37:40",
+        ">2147483647/01/01/00:00:00",
+    ):
+        with pytest.raises(tasks.TaskParameterError, match="parameter 'timerange'.*one strict"):
+            plain_summary(path, selectdata=True, timerange=timerange)
 
 
 def duplicate_trial_partition(path):

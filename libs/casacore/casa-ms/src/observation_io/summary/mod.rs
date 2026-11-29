@@ -40,7 +40,7 @@ pub enum PlainSummaryError {
 }
 
 /// Summarize a store without reading visibility or FLAG values, optionally
-/// selecting by field and scan.
+/// selecting by field, scan and time.
 /// MSv2 reads its scalar rows in native order, including those with identical
 /// coordinates or different STATE rows of the same intent. An MSv4 summary
 /// uses base-group acquisitions and the catalogue's equivalent metadata.
@@ -53,9 +53,9 @@ pub fn summarize_plain(
     path: &Path,
     options: &ListObsOptions,
 ) -> Result<ListObsSummary, PlainSummaryError> {
-    if !options.has_only_field_scan_selection() || options.listunfl {
+    if !options.has_only_field_scan_time_selection() || options.listunfl {
         return Err(ObservationError::Unsupported {
-            what: "selectors other than field and scan, or unflagged counts in the plain observation summary",
+            what: "selectors other than field, scan and timerange, or unflagged counts in the plain observation summary",
         }
         .into());
     }
