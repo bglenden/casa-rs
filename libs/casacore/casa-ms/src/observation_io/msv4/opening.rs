@@ -185,7 +185,7 @@ impl Msv4Observation {
 }
 
 #[cfg(unix)]
-fn directory_generation(metadata: &std::fs::Metadata) -> (u64, u64, i64, i64) {
+pub(super) fn directory_generation(metadata: &std::fs::Metadata) -> (u64, u64, i64, i64) {
     use std::os::unix::fs::MetadataExt;
     (
         metadata.dev(),
