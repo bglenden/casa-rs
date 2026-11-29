@@ -2000,8 +2000,16 @@ def _execute(
 ) -> TaskCompletion:
     use_payload = task in {"simobserve", "simanalyze", "simalma"} and resolved.get("graphics") in {"file", "screen", "both"}
     if task == "simobserve" and resolved.get("outformat") == "msv4":
-        # The MSv4 renderer accepts file output for new interferometric runs.
-        use_payload = resolved.get("graphics") == "file" and resolved.get("obsmode") == "int"
+        # Let the native task report unsupported format combinations before
+        # importing an optional renderer.
+        leakage = resolved.get("leakage")
+        use_payload = (
+            resolved.get("graphics") == "file"
+            and resolved.get("obsmode") == "int"
+            and resolved.get("thermalnoise") == ""
+            and isinstance(leakage, (int, float))
+            and not leakage > 0.0
+        )
     if task == "plotms":
         path = resolved.get("plotfile") or ""
         export = resolved.get("expformat") or Path(path).suffix.lstrip(".")

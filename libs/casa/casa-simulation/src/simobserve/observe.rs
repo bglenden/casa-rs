@@ -113,6 +113,8 @@ fn render(
     tracing::info!("done setting up observations (blank visibilities)");
     predict(run, &mut sm, sky, calibrator)?;
     sm.set_output_reference_frequency(qa::value_in(&model.specrefval, "Hz")?);
+    // CASA's elevation panel uses the declared OBSERVATION rows, which can
+    // end before the final integration when a calibrator brackets the run.
     let time_range_s = sm
         .observations()
         .iter()

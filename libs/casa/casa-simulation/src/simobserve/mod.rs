@@ -341,7 +341,7 @@ struct Run<'a> {
     uvmode: bool,
     /// `antennalist`, as the run resolves it.
     antennalist: String,
-    /// The session's actual planned OBSERVATION extent in UTC MJD seconds.
+    /// The session's declared CASA OBSERVATION extent in UTC MJD seconds.
     observed_time_range_s: Option<[f64; 2]>,
     /// The files written.
     products: Vec<PathBuf>,

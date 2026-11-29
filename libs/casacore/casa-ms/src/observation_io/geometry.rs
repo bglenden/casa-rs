@@ -160,9 +160,19 @@ fn msv4_uvw(
         ReadEvent, Roles, TimeSelection, WeightRequest,
     };
 
-    let observation = Msv4Observation::open_granted(path, &OpenOptions::default(), grant)?;
+    #[cfg(unix)]
+    let root = SurveyRoot::capture(path)?;
+    let mut reserve = |bytes| {
+        #[cfg(unix)]
+        root.verify()?;
+        grant(bytes)?;
+        #[cfg(unix)]
+        root.verify()?;
+        Ok(())
+    };
+    let observation = Msv4Observation::open_granted(path, &OpenOptions::default(), &mut reserve)?;
     let held = observation.held_bytes();
-    grant(held)?;
+    reserve(held)?;
     let mut request = AccessRequest {
         partitions: vec![PartitionId(0)],
         data_group: "base".into(),
@@ -186,7 +196,7 @@ fn msv4_uvw(
     };
     for (index, partition) in observation.catalogue().partitions.iter().enumerate() {
         let id = PartitionId(index as u32);
-        let fixed = held.saturating_add(observation.stored_uvw_decode_bytes(id)?);
+        let fixed = held.saturating_add(observation.stored_uvw_workspace_bytes(id)?);
         // This request delivers UVW and its mandatory time/field header.
         // Keep integrations whole, including those above the batch target.
         let per_time = partition
@@ -195,11 +205,20 @@ fn msv4_uvw(
             .saturating_mul(size_of::<[f64; 3]>())
             .saturating_add(request.roles.time_bytes(0));
         request.batch_bytes = uvw_batch_budget(budget, fixed, per_time)?;
-        grant(fixed.saturating_add(request.batch_bytes))?;
+        reserve(fixed.saturating_add(request.batch_bytes))?;
         request.partitions[0] = id;
+        #[cfg(unix)]
+        let mut traversal = observation.bind_held_uvw(&request)?;
+        #[cfg(not(unix))]
         let mut traversal = observation.bind_read(&request)?;
         let mut buffers = BatchBuffers::with_envelope(traversal.estimate.peak_buffer_bytes());
-        while let Some(event) = traversal.next(&mut buffers)? {
+        loop {
+            let event = traversal.next(&mut buffers);
+            // The cursor's objects are read beneath the captured fd. Also
+            // refuse a removed or exchanged store before delivering a batch.
+            #[cfg(unix)]
+            root.verify()?;
+            let Some(event) = event? else { break };
             if let ReadEvent::Batch(batch) = event {
                 let uvw = batch.group.uvw.expect("UVW was requested").metres();
                 for row in uvw.rows() {
@@ -211,6 +230,42 @@ fn msv4_uvw(
         }
     }
     Ok(())
+}
+
+/// Detect an exchange while acquiring the catalogue and before delivering
+/// geometry. The retained handle keeps the original inode from being reused.
+#[cfg(all(unix, feature = "msv4"))]
+struct SurveyRoot<'a> {
+    path: &'a Path,
+    _directory: std::fs::File,
+    metadata: std::fs::Metadata,
+}
+
+#[cfg(all(unix, feature = "msv4"))]
+impl<'a> SurveyRoot<'a> {
+    fn capture(path: &'a Path) -> Result<Self, ObservationError> {
+        let storage = |error: std::io::Error| ObservationError::Storage(Box::new(error));
+        let directory = casa_tables::publication::open_directory_identity(path).map_err(storage)?;
+        let metadata = directory.metadata().map_err(storage)?;
+        Ok(Self {
+            path,
+            _directory: directory,
+            metadata,
+        })
+    }
+
+    fn verify(&self) -> Result<(), ObservationError> {
+        use std::os::unix::fs::MetadataExt;
+        let identity =
+            |root: &std::fs::Metadata| (root.dev(), root.ino(), root.ctime(), root.ctime_nsec());
+        if std::fs::metadata(self.path).is_ok_and(|now| identity(&self.metadata) == identity(&now))
+        {
+            return Ok(());
+        }
+        Err(ObservationError::InvalidStore {
+            reason: "the MSv4 directory changed during the stored UVW survey".into(),
+        })
+    }
 }
 
 #[cfg(feature = "msv4")]

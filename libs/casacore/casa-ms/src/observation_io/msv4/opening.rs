@@ -139,10 +139,14 @@ fn string_bytes(store: &Arc<FilesystemStore>, path: &str, elements: usize) -> us
 /// [`METADATA_FACTOR`] times its document's serialized bytes, and its codec
 /// chain.
 pub(super) fn handle_bytes(array: &Array<FilesystemStore>) -> usize {
-    size_of::<Array<FilesystemStore>>()
-        + HANDLE_BYTES
-        + METADATA_FACTOR
-            * serde_json::to_vec(&array.metadata()).map_or(0, |document| document.len())
+    handle_bytes_from_document(
+        serde_json::to_vec(&array.metadata()).map_or(0, |document| document.len()),
+    )
+}
+
+pub(super) fn handle_bytes_from_document(encoded: usize) -> usize {
+    (size_of::<Array<FilesystemStore>>() + HANDLE_BYTES)
+        .saturating_add(METADATA_FACTOR.saturating_mul(encoded))
 }
 
 /// What `dataset` holds beyond its catalogue entries, by capacity.

@@ -84,6 +84,12 @@ pub(in crate::observation_io) struct ReplacingStore {
 }
 
 impl ReplacingStore {
+    /// Heap needed by the empty descriptor-backed store and its counters.
+    #[cfg(unix)]
+    pub(super) fn read_handle_bytes() -> usize {
+        size_of::<Self>() + size_of::<StoreCounters>() + 4 * size_of::<usize>()
+    }
+
     /// A store over the processing set at `root`.
     pub(super) fn new(
         #[cfg(not(unix))] root: &Path,
