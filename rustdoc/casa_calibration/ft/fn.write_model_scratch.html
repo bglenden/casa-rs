@@ -5,7 +5,7 @@
     incremental: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>,
     clear_virtual: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>,
     prepared: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="../solve/grouping/struct.VisibilityModels.html" title="struct casa_calibration::solve::grouping::VisibilityModels">VisibilityModels</a>&gt;,
-    lock: &amp;mut TableWriteLock,
+    lock: &amp;mut <a class="struct" href="../../casa_tables/lock/write_lock/struct.TableWriteLock.html" title="struct casa_tables::lock::write_lock::TableWriteLock">TableWriteLock</a>,
 ) -&gt; <a class="type" href="../../casa_ms/error/type.MsResult.html" title="type casa_ms::error::MsResult">MsResult</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>&gt;</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Predicts and writes selected model visibilities in the MAIN table’s correlation and channel
 order. Uses the supplied lock during scratch-column updates. Incremental mode adds to existing
 predictions.</p>

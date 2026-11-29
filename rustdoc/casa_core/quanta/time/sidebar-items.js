@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["MvTime"]};
+window.SIDEBAR_ITEMS = {"fn":["utc_now_iso8601"],"struct":["MvTime"]};

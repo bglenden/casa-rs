@@ -10142,6 +10142,14 @@ that comparison. The compact ALMA/ACA integration case exercises these names.</p
 minute becomes zero and cannot observe its planned pointings. Native simalma
 refuses that request before replacing a project. Whole-minute truncation for
 valid TP exposures is preserved.</p>
+<p>With <code>tpnant=2</code>, <code>pwv=0</code>, <code>image=False</code> and <code>graphics="none"</code>, a fresh
+CASA 6.7.6.14 project run with <code>overwrite=False</code> fails on its second dish
+because both child simulations write the same sky-model path. In the
+same repro, <code>overwrite=True</code> succeeds and writes two <code>.sd.ms.AntN</code> tables
+with 26 autocorrelations and 26 pointings per dish. Native MSv2 keeps
+these table names. MSv4 uses a distinct child stem per dish, including
+its sky-model and pointing paths, with the recognized <code>.ps.zarr</code> suffix
+and no-overwrite store publication.</p>
 <h2 id="casa-omits-the-final-row-and-column-of-its-cube-density-grid">CASA omits the final row and column of its cube density grid<a class="headerlink" href="#casa-omits-the-final-row-and-column-of-its-cube-density-grid" title="Permanent link">&para;</a></h2>
 <p><code>BriggsCubeWeightor::fillImgWeightCol</code> builds its density with <code>GridFT</code>.
 In <code>FTMachine::findGridSector</code>, a sector reaching the grid's right edge

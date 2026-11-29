@@ -34,7 +34,7 @@
 <a href=#34 id=34 data-nosnippet>34</a>    ) -&gt; PyResult&lt;bool&gt; {
 <a href=#35 id=35 data-nosnippet>35</a>        <span class="kw">let </span>columns = requested_strings(columns, <span class="string">"columns"</span>)<span class="question-mark">?</span>;
 <a href=#36 id=36 data-nosnippet>36</a>        py.detach(|| {
-<a href=#37 id=37 data-nosnippet>37</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#37 id=37 data-nosnippet>37</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#38 id=38 data-nosnippet>38</a>            <span class="kw">match </span>attached.as_mut() {
 <a href=#39 id=39 data-nosnippet>39</a>                <span class="prelude-val">Some</span>(ms) =&gt; ms.initialize_public_iteration(
 <a href=#40 id=40 data-nosnippet>40</a>                    <span class="kw-2">&amp;</span>columns,
@@ -50,7 +50,7 @@
 <a href=#50 id=50 data-nosnippet>50</a>    <span class="attr">#[pyo3(signature = (), text_signature = <span class="string">"($self)"</span>)]
 <a href=#51 id=51 data-nosnippet>51</a>    </span><span class="kw">fn </span>iterorigin(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;) -&gt; PyResult&lt;bool&gt; {
 <a href=#52 id=52 data-nosnippet>52</a>        py.detach(|| {
-<a href=#53 id=53 data-nosnippet>53</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#53 id=53 data-nosnippet>53</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#54 id=54 data-nosnippet>54</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(iteration) = attached
 <a href=#55 id=55 data-nosnippet>55</a>                .as_mut()
 <a href=#56 id=56 data-nosnippet>56</a>                .and_then(|ms| ms.visibility.iteration.as_mut())
@@ -66,7 +66,7 @@
 <a href=#66 id=66 data-nosnippet>66</a>    <span class="attr">#[pyo3(signature = (), text_signature = <span class="string">"($self)"</span>)]
 <a href=#67 id=67 data-nosnippet>67</a>    </span><span class="kw">fn </span>iternext(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;) -&gt; PyResult&lt;bool&gt; {
 <a href=#68 id=68 data-nosnippet>68</a>        py.detach(|| {
-<a href=#69 id=69 data-nosnippet>69</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#69 id=69 data-nosnippet>69</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#70 id=70 data-nosnippet>70</a>            <span class="kw">match </span>attached
 <a href=#71 id=71 data-nosnippet>71</a>                .as_mut()
 <a href=#72 id=72 data-nosnippet>72</a>                .and_then(|ms| ms.visibility.iteration.as_mut())
@@ -80,7 +80,7 @@
 <a href=#80 id=80 data-nosnippet>80</a>    <span class="attr">#[pyo3(signature = (), text_signature = <span class="string">"($self)"</span>)]
 <a href=#81 id=81 data-nosnippet>81</a>    </span><span class="kw">fn </span>iterend(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;) -&gt; PyResult&lt;bool&gt; {
 <a href=#82 id=82 data-nosnippet>82</a>        py.detach(|| {
-<a href=#83 id=83 data-nosnippet>83</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#83 id=83 data-nosnippet>83</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#84 id=84 data-nosnippet>84</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(ms) = attached.as_mut() {
 <a href=#85 id=85 data-nosnippet>85</a>                ms.visibility.iteration = <span class="prelude-val">None</span>;
 <a href=#86 id=86 data-nosnippet>86</a>                <span class="prelude-val">Ok</span>(<span class="bool-val">true</span>)

@@ -1,0 +1,580 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `libs/casa/casa-simulation/src/write/observation_patch.rs`."><title>observation_patch.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="casa_simulation" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">casa_simulation/write/</div>observation_patch.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="comment">// SPDX-License-Identifier: LGPL-3.0-or-later
+<a href=#2 id=2 data-nosnippet>2</a></span><span class="doccomment">//! Use the stored observation's update session for in-place visibility updates.
+<a href=#3 id=3 data-nosnippet>3</a>
+<a href=#4 id=4 data-nosnippet>4</a></span><span class="kw">use </span>std::collections::HashMap;
+<a href=#5 id=5 data-nosnippet>5</a><span class="kw">use </span>std::fs::File;
+<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>std::path::Path;
+<a href=#7 id=7 data-nosnippet>7</a>
+<a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>casa_core::Complex32;
+<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>casa_imaging_runtime::pass::WorkerTeam;
+<a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span>casa_imaging_runtime::{Admitted, Demand, Reservation, admit, free_memory};
+<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span>casa_ms::TARGET_BATCH_BYTES;
+<a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span>casa_ms::observation_io::{Msv4Observation, UpdateSession};
+<a href=#13 id=13 data-nosnippet>13</a><span class="kw">use </span>casa_observation::{
+<a href=#14 id=14 data-nosnippet>14</a>    AccessRequest, BatchBuffers, CorrelationRequest, FieldSelection, Grouping, PartitionEntry,
+<a href=#15 id=15 data-nosnippet>15</a>    PartitionId, PatchValues, ReadEvent, Roles, TimeSelection, UpdateTarget, VisibilityUnits,
+<a href=#16 id=16 data-nosnippet>16</a>    WeightRequest, WritableRole,
+<a href=#17 id=17 data-nosnippet>17</a>};
+<a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span>ndarray::{ArrayView3, Axis};
+<a href=#19 id=19 data-nosnippet>19</a>
+<a href=#20 id=20 data-nosnippet>20</a><span class="kw">use </span><span class="kw">super</span>::data::{DataBatch, DataStage};
+<a href=#21 id=21 data-nosnippet>21</a><span class="kw">use super</span>::{ArrayGeometry, RowGeometry, resources::NoiseScales};
+<a href=#22 id=22 data-nosnippet>22</a><span class="kw">use </span><span class="kw">crate</span>::Simulator;
+<a href=#23 id=23 data-nosnippet>23</a><span class="kw">use </span><span class="kw">crate</span>::session::error::{SimulatorError, SimulatorResult};
+<a href=#24 id=24 data-nosnippet>24</a><span class="kw">use </span><span class="kw">crate</span>::session::from_observation::{
+<a href=#25 id=25 data-nosnippet>25</a>    OpenedObservation, StoredScan, open_storage, verify_directory,
+<a href=#26 id=26 data-nosnippet>26</a>};
+<a href=#27 id=27 data-nosnippet>27</a>
+<a href=#28 id=28 data-nosnippet>28</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>patch_observation(
+<a href=#29 id=29 data-nosnippet>29</a>    session: <span class="kw-2">&amp;</span>Simulator,
+<a href=#30 id=30 data-nosnippet>30</a>    opened: OpenedObservation,
+<a href=#31 id=31 data-nosnippet>31</a>) -&gt; SimulatorResult&lt;()&gt; {
+<a href=#32 id=32 data-nosnippet>32</a>    <span class="kw">let </span>plan = session.data_plan();
+<a href=#33 id=33 data-nosnippet>33</a>    <span class="kw">if </span>session.scans().iter().any(|scan| scan.planned().is_some())
+<a href=#34 id=34 data-nosnippet>34</a>        || plan.has_query()
+<a href=#35 id=35 data-nosnippet>35</a>        || !(plan.components_only() || plan.direct_thermal_only())
+<a href=#36 id=36 data-nosnippet>36</a>    {
+<a href=#37 id=37 data-nosnippet>37</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(SimulatorError::not_yet_implemented(
+<a href=#38 id=38 data-nosnippet>38</a>            <span class="string">"MSv4 openfromms supports existing-row component prediction and direct thermal noise (#1055)"</span>,
+<a href=#39 id=39 data-nosnippet>39</a>        ));
+<a href=#40 id=40 data-nosnippet>40</a>    }
+<a href=#41 id=41 data-nosnippet>41</a>    patch_scans(
+<a href=#42 id=42 data-nosnippet>42</a>        session,
+<a href=#43 id=43 data-nosnippet>43</a>        opened.source,
+<a href=#44 id=44 data-nosnippet>44</a>        (session.path(), <span class="kw-2">&amp;</span>opened.directory),
+<a href=#45 id=45 data-nosnippet>45</a>        opened.stored_scans.iter().copied().enumerate(),
+<a href=#46 id=46 data-nosnippet>46</a>    )
+<a href=#47 id=47 data-nosnippet>47</a>}
+<a href=#48 id=48 data-nosnippet>48</a>
+<a href=#49 id=49 data-nosnippet>49</a><span class="doccomment">/// Run the same selected DATA program over both old and new acquisitions in
+<a href=#50 id=50 data-nosnippet>50</a>/// the append's private replacement. The simulator's scan ordinals follow
+<a href=#51 id=51 data-nosnippet>51</a>/// call order. Bind their storage addresses by dataset name even if opening
+<a href=#52 id=52 data-nosnippet>52</a>/// the stage assigns different partition or field ordinals.
+<a href=#53 id=53 data-nosnippet>53</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>patch_append(
+<a href=#54 id=54 data-nosnippet>54</a>    session: <span class="kw-2">&amp;</span>Simulator,
+<a href=#55 id=55 data-nosnippet>55</a>    original: <span class="kw-2">&amp;</span>OpenedObservation,
+<a href=#56 id=56 data-nosnippet>56</a>    stage: <span class="kw-2">&amp;</span>Path,
+<a href=#57 id=57 data-nosnippet>57</a>    appended: <span class="kw-2">&amp;</span>[(usize, String)],
+<a href=#58 id=58 data-nosnippet>58</a>) -&gt; SimulatorResult&lt;()&gt; {
+<a href=#59 id=59 data-nosnippet>59</a>    <span class="kw">let </span>resources = session.options().resources;
+<a href=#60 id=60 data-nosnippet>60</a>    <span class="kw">let </span>directory = casa_tables::publication::open_directory_identity(stage).map_err(storage)<span class="question-mark">?</span>;
+<a href=#61 id=61 data-nosnippet>61</a>    <span class="kw">let </span>Admitted {
+<a href=#62 id=62 data-nosnippet>62</a>        value: source,
+<a href=#63 id=63 data-nosnippet>63</a>        reservation: _opening,
+<a href=#64 id=64 data-nosnippet>64</a>    } = open_storage(stage, resources)<span class="question-mark">?</span>;
+<a href=#65 id=65 data-nosnippet>65</a>    <span class="kw">let </span>staged = source.catalogue();
+<a href=#66 id=66 data-nosnippet>66</a>    <span class="kw">let </span>old = original.source.catalogue();
+<a href=#67 id=67 data-nosnippet>67</a>    <span class="kw">if </span>staged.antennas.len() != old.antennas.len()
+<a href=#68 id=68 data-nosnippet>68</a>        || staged
+<a href=#69 id=69 data-nosnippet>69</a>            .antennas
+<a href=#70 id=70 data-nosnippet>70</a>            .iter()
+<a href=#71 id=71 data-nosnippet>71</a>            .zip(<span class="kw-2">&amp;</span>old.antennas)
+<a href=#72 id=72 data-nosnippet>72</a>            .any(|(new, previous)| {
+<a href=#73 id=73 data-nosnippet>73</a>                new.name != previous.name
+<a href=#74 id=74 data-nosnippet>74</a>                    || new.station != previous.station
+<a href=#75 id=75 data-nosnippet>75</a>                    || new.mount != previous.mount
+<a href=#76 id=76 data-nosnippet>76</a>                    || new.position.as_itrf() != previous.position.as_itrf()
+<a href=#77 id=77 data-nosnippet>77</a>                    || new.dish_diameter != previous.dish_diameter
+<a href=#78 id=78 data-nosnippet>78</a>            })
+<a href=#79 id=79 data-nosnippet>79</a>    {
+<a href=#80 id=80 data-nosnippet>80</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(SimulatorError::not_yet_implemented(
+<a href=#81 id=81 data-nosnippet>81</a>            <span class="string">"MSv4 append prediction requires unchanged antenna identities and order (#1055)"</span>,
+<a href=#82 id=82 data-nosnippet>82</a>        ));
+<a href=#83 id=83 data-nosnippet>83</a>    }
+<a href=#84 id=84 data-nosnippet>84</a>    <span class="kw">let </span>_bindings = admit(
+<a href=#85 id=85 data-nosnippet>85</a>        resources.host(),
+<a href=#86 id=86 data-nosnippet>86</a>        resources.policy(),
+<a href=#87 id=87 data-nosnippet>87</a>        <span class="kw-2">&amp;</span>Demand {
+<a href=#88 id=88 data-nosnippet>88</a>            phase: <span class="string">"binding staged MSv4 append scans"</span>,
+<a href=#89 id=89 data-nosnippet>89</a>            memory: (staged.partitions.len() <span class="kw">as </span>u64)
+<a href=#90 id=90 data-nosnippet>90</a>                .saturating_mul(<span class="number">128</span>)
+<a href=#91 id=91 data-nosnippet>91</a>                .saturating_add((session.scans().len() <span class="kw">as </span>u64).saturating_mul(size_of::&lt;(
+<a href=#92 id=92 data-nosnippet>92</a>                    usize,
+<a href=#93 id=93 data-nosnippet>93</a>                    StoredScan,
+<a href=#94 id=94 data-nosnippet>94</a>                )&gt;()
+<a href=#95 id=95 data-nosnippet>95</a>                    <span class="kw">as </span>u64)),
+<a href=#96 id=96 data-nosnippet>96</a>        },
+<a href=#97 id=97 data-nosnippet>97</a>    )
+<a href=#98 id=98 data-nosnippet>98</a>    .map_err(SimulatorError::admission)<span class="question-mark">?</span>;
+<a href=#99 id=99 data-nosnippet>99</a>    <span class="kw">let </span>partitions: HashMap&lt;<span class="kw">_</span>, <span class="kw">_</span>&gt; = (<span class="number">0</span>..staged.partitions.len())
+<a href=#100 id=100 data-nosnippet>100</a>        .map(|index| {
+<a href=#101 id=101 data-nosnippet>101</a>            <span class="kw">let </span>id = PartitionId(index <span class="kw">as </span>u32);
+<a href=#102 id=102 data-nosnippet>102</a>            (source.dataset_name(id), id)
+<a href=#103 id=103 data-nosnippet>103</a>        })
+<a href=#104 id=104 data-nosnippet>104</a>        .collect();
+<a href=#105 id=105 data-nosnippet>105</a>    <span class="kw">let </span><span class="kw-2">mut </span>scans = Vec::with_capacity(session.scans().len());
+<a href=#106 id=106 data-nosnippet>106</a>    <span class="kw">let </span><span class="kw-2">mut </span>next_acquisition = <span class="number">0</span>;
+<a href=#107 id=107 data-nosnippet>107</a>    <span class="kw">let </span>partition = |name: <span class="kw-2">&amp;</span>str| {
+<a href=#108 id=108 data-nosnippet>108</a>        partitions
+<a href=#109 id=109 data-nosnippet>109</a>            .get(name)
+<a href=#110 id=110 data-nosnippet>110</a>            .copied()
+<a href=#111 id=111 data-nosnippet>111</a>            .ok_or_else(|| storage(<span class="macro">format!</span>(<span class="string">"dataset {name} is missing from the private append"</span>)))
+<a href=#112 id=112 data-nosnippet>112</a>    };
+<a href=#113 id=113 data-nosnippet>113</a>    <span class="kw">for </span>(index, entry) <span class="kw">in </span>old.partitions.iter().enumerate() {
+<a href=#114 id=114 data-nosnippet>114</a>        <span class="kw">let </span>old_id = PartitionId(index <span class="kw">as </span>u32);
+<a href=#115 id=115 data-nosnippet>115</a>        <span class="kw">let </span>name = original.source.dataset_name(old_id);
+<a href=#116 id=116 data-nosnippet>116</a>        <span class="kw">let </span>staged_id = partition(name)<span class="question-mark">?</span>;
+<a href=#117 id=117 data-nosnippet>117</a>        <span class="kw">let </span>copied = staged.partition(staged_id);
+<a href=#118 id=118 data-nosnippet>118</a>        <span class="kw">if </span>copied.data_groups.len() != entry.data_groups.len()
+<a href=#119 id=119 data-nosnippet>119</a>            || entry
+<a href=#120 id=120 data-nosnippet>120</a>                .data_groups
+<a href=#121 id=121 data-nosnippet>121</a>                .iter()
+<a href=#122 id=122 data-nosnippet>122</a>                .any(|group| copied.data_group(<span class="kw-2">&amp;</span>group.name).is_none())
+<a href=#123 id=123 data-nosnippet>123</a>        {
+<a href=#124 id=124 data-nosnippet>124</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(changed_groups(name));
+<a href=#125 id=125 data-nosnippet>125</a>        }
+<a href=#126 id=126 data-nosnippet>126</a>        <span class="kw">if </span>!original
+<a href=#127 id=127 data-nosnippet>127</a>            .source
+<a href=#128 id=128 data-nosnippet>128</a>            .same_fixed_visibility_coordinates(old_id, <span class="kw-2">&amp;</span>source, staged_id)
+<a href=#129 id=129 data-nosnippet>129</a>            .map_err(storage)<span class="question-mark">?
+<a href=#130 id=130 data-nosnippet>130</a>        </span>{
+<a href=#131 id=131 data-nosnippet>131</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(SimulatorError::not_yet_implemented(<span class="macro">format!</span>(
+<a href=#132 id=132 data-nosnippet>132</a>                <span class="string">"MSv4 append prediction coordinates changed in dataset {name} (#1055)"
+<a href=#133 id=133 data-nosnippet>133</a>            </span>)));
+<a href=#134 id=134 data-nosnippet>134</a>        }
+<a href=#135 id=135 data-nosnippet>135</a>    }
+<a href=#136 id=136 data-nosnippet>136</a>    <span class="kw">for </span>(index, <span class="kw-2">mut </span>scan) <span class="kw">in </span>original.stored_scans.iter().copied().enumerate() {
+<a href=#137 id=137 data-nosnippet>137</a>        scan.partition = partition(original.source.dataset_name(scan.partition))<span class="question-mark">?</span>;
+<a href=#138 id=138 data-nosnippet>138</a>        scans.push((index, scan));
+<a href=#139 id=139 data-nosnippet>139</a>        next_acquisition += session.scans()[index].row_count() <span class="kw">as </span>u64;
+<a href=#140 id=140 data-nosnippet>140</a>    }
+<a href=#141 id=141 data-nosnippet>141</a>    <span class="kw">for </span>(index, name) <span class="kw">in </span>appended {
+<a href=#142 id=142 data-nosnippet>142</a>        scans.push((
+<a href=#143 id=143 data-nosnippet>143</a>            <span class="kw-2">*</span>index,
+<a href=#144 id=144 data-nosnippet>144</a>            StoredScan {
+<a href=#145 id=145 data-nosnippet>145</a>                partition: partition(name)<span class="question-mark">?</span>,
+<a href=#146 id=146 data-nosnippet>146</a>                times: TimeSelection::All,
+<a href=#147 id=147 data-nosnippet>147</a>                first_acquisition: next_acquisition,
+<a href=#148 id=148 data-nosnippet>148</a>            },
+<a href=#149 id=149 data-nosnippet>149</a>        ));
+<a href=#150 id=150 data-nosnippet>150</a>        next_acquisition += session.scans()[<span class="kw-2">*</span>index].row_count() <span class="kw">as </span>u64;
+<a href=#151 id=151 data-nosnippet>151</a>    }
+<a href=#152 id=152 data-nosnippet>152</a>    drop(partitions);
+<a href=#153 id=153 data-nosnippet>153</a>    patch_scans(session, source, (stage, <span class="kw-2">&amp;</span>directory), scans.iter().copied())
+<a href=#154 id=154 data-nosnippet>154</a>}
+<a href=#155 id=155 data-nosnippet>155</a>
+<a href=#156 id=156 data-nosnippet>156</a><span class="kw">fn </span>patch_scans(
+<a href=#157 id=157 data-nosnippet>157</a>    session: <span class="kw-2">&amp;</span>Simulator,
+<a href=#158 id=158 data-nosnippet>158</a>    source: Msv4Observation,
+<a href=#159 id=159 data-nosnippet>159</a>    (path, directory): (<span class="kw-2">&amp;</span>Path, <span class="kw-2">&amp;</span>File),
+<a href=#160 id=160 data-nosnippet>160</a>    scans: <span class="kw">impl </span>Iterator&lt;Item = (usize, StoredScan)&gt; + Clone,
+<a href=#161 id=161 data-nosnippet>161</a>) -&gt; SimulatorResult&lt;()&gt; {
+<a href=#162 id=162 data-nosnippet>162</a>    <span class="kw">let </span>plan = session.data_plan();
+<a href=#163 id=163 data-nosnippet>163</a>    <span class="kw">if </span>plan.is_empty() {
+<a href=#164 id=164 data-nosnippet>164</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#165 id=165 data-nosnippet>165</a>    }
+<a href=#166 id=166 data-nosnippet>166</a>    <span class="kw">let </span>opened_groups = session.opened().expect(<span class="string">"opened observation"</span>);
+<a href=#167 id=167 data-nosnippet>167</a>    <span class="kw">let </span>model_target = opened_groups.model_data &amp;&amp; plan.predicts();
+<a href=#168 id=168 data-nosnippet>168</a>    <span class="kw">let </span>targets: Vec&lt;<span class="kw">_</span>&gt; = [
+<a href=#169 id=169 data-nosnippet>169</a>        (<span class="string">"base"</span>, <span class="bool-val">true</span>),
+<a href=#170 id=170 data-nosnippet>170</a>        (<span class="string">"corrected"</span>, opened_groups.corrected_data),
+<a href=#171 id=171 data-nosnippet>171</a>        (<span class="string">"model"</span>, model_target),
+<a href=#172 id=172 data-nosnippet>172</a>    ]
+<a href=#173 id=173 data-nosnippet>173</a>    .into_iter()
+<a href=#174 id=174 data-nosnippet>174</a>    .filter(|(<span class="kw">_</span>, present)| <span class="kw-2">*</span>present)
+<a href=#175 id=175 data-nosnippet>175</a>    .map(|(group, <span class="kw">_</span>)| UpdateTarget::new(group, WritableRole::Visibilities))
+<a href=#176 id=176 data-nosnippet>176</a>    .collect();
+<a href=#177 id=177 data-nosnippet>177</a>    <span class="kw">let </span>indices: Vec&lt;<span class="kw">_</span>&gt; = (<span class="number">0</span>..targets.len()).collect();
+<a href=#178 id=178 data-nosnippet>178</a>    <span class="comment">// MODEL is the final target and is bound only on predicted scans.
+<a href=#179 id=179 data-nosnippet>179</a>    </span><span class="kw">let </span>scan_targets = |index| {
+<a href=#180 id=180 data-nosnippet>180</a>        <span class="kw">let </span>writes_model =
+<a href=#181 id=181 data-nosnippet>181</a>            model_target &amp;&amp; plan.predicts_acquisition(index, <span class="kw-2">&amp;</span>session.scans()[index]);
+<a href=#182 id=182 data-nosnippet>182</a>        <span class="kw">let </span>count = indices.len() - usize::from(model_target &amp;&amp; !writes_model);
+<a href=#183 id=183 data-nosnippet>183</a>        (<span class="kw-2">&amp;</span>indices[..count], writes_model)
+<a href=#184 id=184 data-nosnippet>184</a>    };
+<a href=#185 id=185 data-nosnippet>185</a>    <span class="kw">let </span>resources = <span class="kw-2">&amp;</span>session.options().resources;
+<a href=#186 id=186 data-nosnippet>186</a>    <span class="kw">let </span>workers = resources.policy().workers(resources.host());
+<a href=#187 id=187 data-nosnippet>187</a>    <span class="kw">let </span>team = WorkerTeam::new(workers).map_err(storage)<span class="question-mark">?</span>;
+<a href=#188 id=188 data-nosnippet>188</a>    <span class="kw">let </span>batch_budget =
+<a href=#189 id=189 data-nosnippet>189</a>        (free_memory(resources.host(), resources.policy()) <span class="kw">as </span>usize / <span class="number">4</span>).min(TARGET_BATCH_BYTES);
+<a href=#190 id=190 data-nosnippet>190</a>    <span class="kw">let </span>active = |index| plan.updates_acquisition(index, <span class="kw-2">&amp;</span>session.scans()[index]);
+<a href=#191 id=191 data-nosnippet>191</a>    <span class="kw">let </span><span class="kw-2">mut </span>decode = <span class="number">0</span>;
+<a href=#192 id=192 data-nosnippet>192</a>    <span class="kw">for </span>(index, scan) <span class="kw">in </span>scans.clone() {
+<a href=#193 id=193 data-nosnippet>193</a>        <span class="kw">let </span>partition = scan.partition;
+<a href=#194 id=194 data-nosnippet>194</a>        <span class="kw">if </span>active(index) {
+<a href=#195 id=195 data-nosnippet>195</a>            <span class="kw">let </span>airmass = needs_exposure(session, index);
+<a href=#196 id=196 data-nosnippet>196</a>            <span class="kw">let </span>entry = source.catalogue().partition(partition);
+<a href=#197 id=197 data-nosnippet>197</a>            <span class="kw">if </span>airmass &amp;&amp; !source.has_exposure(partition) {
+<a href=#198 id=198 data-nosnippet>198</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(SimulatorError::not_yet_implemented(<span class="macro">format!</span>(
+<a href=#199 id=199 data-nosnippet>199</a>                    <span class="string">"MSv4 Tsys noise requires EFFECTIVE_INTEGRATION_TIME in partition {partition:?} (#1055)"
+<a href=#200 id=200 data-nosnippet>200</a>                </span>)));
+<a href=#201 id=201 data-nosnippet>201</a>            }
+<a href=#202 id=202 data-nosnippet>202</a>            <span class="kw">for </span>target <span class="kw">in </span><span class="kw-2">&amp;</span>targets[..scan_targets(index).<span class="number">0</span>.len()] {
+<a href=#203 id=203 data-nosnippet>203</a>                <span class="kw">let </span>(<span class="kw">_</span>, group) = entry
+<a href=#204 id=204 data-nosnippet>204</a>                    .data_group(<span class="kw-2">&amp;</span>target.data_group)
+<a href=#205 id=205 data-nosnippet>205</a>                    .ok_or_else(|| changed_groups(source.dataset_name(partition)))<span class="question-mark">?</span>;
+<a href=#206 id=206 data-nosnippet>206</a>                <span class="kw">if </span>group.units != VisibilityUnits::Jansky {
+<a href=#207 id=207 data-nosnippet>207</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(SimulatorError::not_yet_implemented(<span class="macro">format!</span>(
+<a href=#208 id=208 data-nosnippet>208</a>                        <span class="string">"an MSv4 simulator DATA update requires Jy in data group {} of partition {:?}; the stored unit is {:?} (#1055)"</span>,
+<a href=#209 id=209 data-nosnippet>209</a>                        group.name, partition, group.units
+<a href=#210 id=210 data-nosnippet>210</a>                    )));
+<a href=#211 id=211 data-nosnippet>211</a>                }
+<a href=#212 id=212 data-nosnippet>212</a>            }
+<a href=#213 id=213 data-nosnippet>213</a>            decode = decode.max(
+<a href=#214 id=214 data-nosnippet>214</a>                source
+<a href=#215 id=215 data-nosnippet>215</a>                    .payload_decode_bytes(<span class="kw-2">&amp;</span>request(scan, entry, batch_budget, airmass))
+<a href=#216 id=216 data-nosnippet>216</a>                    .map_err(storage)<span class="question-mark">?</span>,
+<a href=#217 id=217 data-nosnippet>217</a>            );
+<a href=#218 id=218 data-nosnippet>218</a>        }
+<a href=#219 id=219 data-nosnippet>219</a>    }
+<a href=#220 id=220 data-nosnippet>220</a>    verify_directory(path, directory)<span class="question-mark">?</span>;
+<a href=#221 id=221 data-nosnippet>221</a>    <span class="kw">let </span>update = UpdateSession::over_msv4(source, <span class="kw-2">&amp;</span>targets).map_err(storage)<span class="question-mark">?</span>;
+<a href=#222 id=222 data-nosnippet>222</a>    <span class="kw">for </span>(index, scan) <span class="kw">in </span>scans.clone() {
+<a href=#223 id=223 data-nosnippet>223</a>        <span class="kw">if </span>active(index) {
+<a href=#224 id=224 data-nosnippet>224</a>            <span class="kw">let </span>patch = ScanPatch::new(
+<a href=#225 id=225 data-nosnippet>225</a>                session,
+<a href=#226 id=226 data-nosnippet>226</a>                <span class="kw-2">&amp;</span>update,
+<a href=#227 id=227 data-nosnippet>227</a>                index,
+<a href=#228 id=228 data-nosnippet>228</a>                scan,
+<a href=#229 id=229 data-nosnippet>229</a>                batch_budget,
+<a href=#230 id=230 data-nosnippet>230</a>                scan_targets(index),
+<a href=#231 id=231 data-nosnippet>231</a>                decode,
+<a href=#232 id=232 data-nosnippet>232</a>            )<span class="question-mark">?</span>;
+<a href=#233 id=233 data-nosnippet>233</a>            drop(patch);
+<a href=#234 id=234 data-nosnippet>234</a>        }
+<a href=#235 id=235 data-nosnippet>235</a>    }
+<a href=#236 id=236 data-nosnippet>236</a>    <span class="kw">for </span>(index, scan) <span class="kw">in </span>scans {
+<a href=#237 id=237 data-nosnippet>237</a>        <span class="kw">if </span>active(index) {
+<a href=#238 id=238 data-nosnippet>238</a>            ScanPatch::new(
+<a href=#239 id=239 data-nosnippet>239</a>                session,
+<a href=#240 id=240 data-nosnippet>240</a>                <span class="kw-2">&amp;</span>update,
+<a href=#241 id=241 data-nosnippet>241</a>                index,
+<a href=#242 id=242 data-nosnippet>242</a>                scan,
+<a href=#243 id=243 data-nosnippet>243</a>                batch_budget,
+<a href=#244 id=244 data-nosnippet>244</a>                scan_targets(index),
+<a href=#245 id=245 data-nosnippet>245</a>                decode,
+<a href=#246 id=246 data-nosnippet>246</a>            )<span class="question-mark">?
+<a href=#247 id=247 data-nosnippet>247</a>            </span>.write(session, <span class="kw-2">&amp;</span>update, <span class="kw-2">&amp;</span>team, (path, directory))<span class="question-mark">?</span>;
+<a href=#248 id=248 data-nosnippet>248</a>        }
+<a href=#249 id=249 data-nosnippet>249</a>    }
+<a href=#250 id=250 data-nosnippet>250</a>    <span class="prelude-val">Ok</span>(())
+<a href=#251 id=251 data-nosnippet>251</a>}
+<a href=#252 id=252 data-nosnippet>252</a>
+<a href=#253 id=253 data-nosnippet>253</a><span class="kw">fn </span>changed_groups(name: <span class="kw-2">&amp;</span>str) -&gt; SimulatorError {
+<a href=#254 id=254 data-nosnippet>254</a>    SimulatorError::not_yet_implemented(<span class="macro">format!</span>(
+<a href=#255 id=255 data-nosnippet>255</a>        <span class="string">"MSv4 simulator data group layout changed in dataset {name} (#1055)"
+<a href=#256 id=256 data-nosnippet>256</a>    </span>))
+<a href=#257 id=257 data-nosnippet>257</a>}
+<a href=#258 id=258 data-nosnippet>258</a>
+<a href=#259 id=259 data-nosnippet>259</a><span class="doccomment">/// Only selected thermal applications on this scan and window can ask
+<a href=#260 id=260 data-nosnippet>260</a>/// for exposure. Another phase can use a different window or noise mode.
+<a href=#261 id=261 data-nosnippet>261</a></span><span class="kw">fn </span>needs_exposure(session: <span class="kw-2">&amp;</span>Simulator, index: usize) -&gt; bool {
+<a href=#262 id=262 data-nosnippet>262</a>    <span class="kw">let </span>scan = <span class="kw-2">&amp;</span>session.scans()[index];
+<a href=#263 id=263 data-nosnippet>263</a>    session
+<a href=#264 id=264 data-nosnippet>264</a>        .data_plan()
+<a href=#265 id=265 data-nosnippet>265</a>        .phases()
+<a href=#266 id=266 data-nosnippet>266</a>        .iter()
+<a href=#267 id=267 data-nosnippet>267</a>        .filter(|phase| phase.selection.contains_scan(scan))
+<a href=#268 id=268 data-nosnippet>268</a>        .flat_map(|phase| phase.corruptions_for_window(index, scan.spectral_window_id))
+<a href=#269 id=269 data-nosnippet>269</a>        .flat_map(|(terms, <span class="kw">_</span>)| terms)
+<a href=#270 id=270 data-nosnippet>270</a>        .any(<span class="kw">crate</span>::corrupt::NoiseApplication::varies_by_row)
+<a href=#271 id=271 data-nosnippet>271</a>}
+<a href=#272 id=272 data-nosnippet>272</a>
+<a href=#273 id=273 data-nosnippet>273</a><span class="kw">struct </span>ScanPatch&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#274 id=274 data-nosnippet>274</a>    index: usize,
+<a href=#275 id=275 data-nosnippet>275</a>    request: AccessRequest,
+<a href=#276 id=276 data-nosnippet>276</a>    rows: usize,
+<a href=#277 id=277 data-nosnippet>277</a>    buffer_bytes: usize,
+<a href=#278 id=278 data-nosnippet>278</a>    targets: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>[usize],
+<a href=#279 id=279 data-nosnippet>279</a>    writes_model: bool,
+<a href=#280 id=280 data-nosnippet>280</a>    stage: DataStage&lt;<span class="lifetime">'a</span>&gt;,
+<a href=#281 id=281 data-nosnippet>281</a>    scan: StoredScan,
+<a href=#282 id=282 data-nosnippet>282</a>    scales: NoiseScales,
+<a href=#283 id=283 data-nosnippet>283</a>    _memory: Reservation,
+<a href=#284 id=284 data-nosnippet>284</a>}
+<a href=#285 id=285 data-nosnippet>285</a>
+<a href=#286 id=286 data-nosnippet>286</a><span class="kw">impl</span>&lt;<span class="lifetime">'a</span>&gt; ScanPatch&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#287 id=287 data-nosnippet>287</a>    <span class="kw">fn </span>new(
+<a href=#288 id=288 data-nosnippet>288</a>        session: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>Simulator,
+<a href=#289 id=289 data-nosnippet>289</a>        update: <span class="kw-2">&amp;</span>UpdateSession,
+<a href=#290 id=290 data-nosnippet>290</a>        index: usize,
+<a href=#291 id=291 data-nosnippet>291</a>        scan: StoredScan,
+<a href=#292 id=292 data-nosnippet>292</a>        batch_budget: usize,
+<a href=#293 id=293 data-nosnippet>293</a>        (targets, writes_model): (<span class="kw-2">&amp;</span><span class="lifetime">'a </span>[usize], bool),
+<a href=#294 id=294 data-nosnippet>294</a>        decode: usize,
+<a href=#295 id=295 data-nosnippet>295</a>    ) -&gt; SimulatorResult&lt;<span class="self">Self</span>&gt; {
+<a href=#296 id=296 data-nosnippet>296</a>        <span class="kw">let </span>resources = <span class="kw-2">&amp;</span>session.options().resources;
+<a href=#297 id=297 data-nosnippet>297</a>        <span class="kw">let </span>workers = resources.policy().workers(resources.host());
+<a href=#298 id=298 data-nosnippet>298</a>        <span class="kw">let </span>entry = update.observation().catalogue().partition(scan.partition);
+<a href=#299 id=299 data-nosnippet>299</a>        <span class="kw">let </span>channels = entry.frequencies_hz.len();
+<a href=#300 id=300 data-nosnippet>300</a>        <span class="kw">let </span>correlations = entry.correlations.len();
+<a href=#301 id=301 data-nosnippet>301</a>        <span class="kw">let </span>airmass = needs_exposure(session, index);
+<a href=#302 id=302 data-nosnippet>302</a>        <span class="kw">let </span>request = request(scan, entry, batch_budget, airmass);
+<a href=#303 id=303 data-nosnippet>303</a>        <span class="kw">let </span>antennas = session.antennas().len();
+<a href=#304 id=304 data-nosnippet>304</a>        <span class="comment">// EXPOSURE is [time, baseline]; one integration can give the
+<a href=#305 id=305 data-nosnippet>305</a>        // same antenna a different Tsys scale on each baseline.
+<a href=#306 id=306 data-nosnippet>306</a>        </span><span class="kw">let </span>scales = NoiseScales::of(session.data_plan(), channels, <span class="prelude-val">None</span>);
+<a href=#307 id=307 data-nosnippet>307</a>        <span class="kw">let </span>estimate = update.observation().estimate(<span class="kw-2">&amp;</span>request).map_err(storage)<span class="question-mark">?</span>;
+<a href=#308 id=308 data-nosnippet>308</a>        <span class="kw">let </span>buffer_bytes = estimate.peak_buffer_bytes();
+<a href=#309 id=309 data-nosnippet>309</a>        <span class="kw">let </span>rows = estimate.partitions[<span class="number">0</span>].samples_per_batch();
+<a href=#310 id=310 data-nosnippet>310</a>        <span class="kw">let </span>stage = DataStage::for_scans(
+<a href=#311 id=311 data-nosnippet>311</a>            session,
+<a href=#312 id=312 data-nosnippet>312</a>            (correlations, channels),
+<a href=#313 id=313 data-nosnippet>313</a>            resources.prediction_backend(),
+<a href=#314 id=314 data-nosnippet>314</a>            index..index + <span class="number">1</span>,
+<a href=#315 id=315 data-nosnippet>315</a>            <span class="bool-val">true</span>,
+<a href=#316 id=316 data-nosnippet>316</a>        )<span class="question-mark">?
+<a href=#317 id=317 data-nosnippet>317</a>        </span>.expect(<span class="string">"the visibility update plan is nonempty"</span>);
+<a href=#318 id=318 data-nosnippet>318</a>        <span class="kw">let </span>memory = buffer_bytes
+<a href=#319 id=319 data-nosnippet>319</a>            .saturating_add(decode)
+<a href=#320 id=320 data-nosnippet>320</a>            .saturating_add(update.write_bytes(<span class="kw-2">&amp;</span>request, targets).map_err(storage)<span class="question-mark">?</span>)
+<a href=#321 id=321 data-nosnippet>321</a>            .saturating_add(rows.saturating_mul(
+<a href=#322 id=322 data-nosnippet>322</a>                size_of::&lt;RowGeometry&gt;()
+<a href=#323 id=323 data-nosnippet>323</a>                    + channels
+<a href=#324 id=324 data-nosnippet>324</a>                        * correlations
+<a href=#325 id=325 data-nosnippet>325</a>                        * ((<span class="number">1 </span>+ usize::from(writes_model)) * size_of::&lt;Complex32&gt;()
+<a href=#326 id=326 data-nosnippet>326</a>                            + size_of::&lt;bool&gt;()),
+<a href=#327 id=327 data-nosnippet>327</a>            ));
+<a href=#328 id=328 data-nosnippet>328</a>        <span class="kw">let </span>reservation = admit(
+<a href=#329 id=329 data-nosnippet>329</a>            resources.host(),
+<a href=#330 id=330 data-nosnippet>330</a>            resources.policy(),
+<a href=#331 id=331 data-nosnippet>331</a>            <span class="kw-2">&amp;</span>Demand {
+<a href=#332 id=332 data-nosnippet>332</a>                phase: <span class="string">"the simulator's stored prediction or thermal-noise update"</span>,
+<a href=#333 id=333 data-nosnippet>333</a>                memory: (memory <span class="kw">as </span>u64)
+<a href=#334 id=334 data-nosnippet>334</a>                    .saturating_add(stage.bytes(rows, workers, rows))
+<a href=#335 id=335 data-nosnippet>335</a>                    .saturating_add(stage.minimum_grid_bytes())
+<a href=#336 id=336 data-nosnippet>336</a>                    .saturating_add(scales.bytes(rows, workers))
+<a href=#337 id=337 data-nosnippet>337</a>                    .saturating_add(<span class="kw">if </span>airmass {
+<a href=#338 id=338 data-nosnippet>338</a>                        (antennas <span class="kw">as </span>u64).saturating_mul(
+<a href=#339 id=339 data-nosnippet>339</a>                            (size_of::&lt;casa_core::measures::MPosition&gt;() + <span class="number">64</span>) <span class="kw">as </span>u64,
+<a href=#340 id=340 data-nosnippet>340</a>                        )
+<a href=#341 id=341 data-nosnippet>341</a>                    } <span class="kw">else </span>{
+<a href=#342 id=342 data-nosnippet>342</a>                        <span class="number">0
+<a href=#343 id=343 data-nosnippet>343</a>                    </span>}),
+<a href=#344 id=344 data-nosnippet>344</a>            },
+<a href=#345 id=345 data-nosnippet>345</a>        )
+<a href=#346 id=346 data-nosnippet>346</a>        .map_err(SimulatorError::admission)<span class="question-mark">?</span>;
+<a href=#347 id=347 data-nosnippet>347</a>        <span class="prelude-val">Ok</span>(<span class="self">Self </span>{
+<a href=#348 id=348 data-nosnippet>348</a>            index,
+<a href=#349 id=349 data-nosnippet>349</a>            request,
+<a href=#350 id=350 data-nosnippet>350</a>            rows,
+<a href=#351 id=351 data-nosnippet>351</a>            buffer_bytes,
+<a href=#352 id=352 data-nosnippet>352</a>            targets,
+<a href=#353 id=353 data-nosnippet>353</a>            writes_model,
+<a href=#354 id=354 data-nosnippet>354</a>            stage,
+<a href=#355 id=355 data-nosnippet>355</a>            scan,
+<a href=#356 id=356 data-nosnippet>356</a>            scales,
+<a href=#357 id=357 data-nosnippet>357</a>            _memory: reservation,
+<a href=#358 id=358 data-nosnippet>358</a>        })
+<a href=#359 id=359 data-nosnippet>359</a>    }
+<a href=#360 id=360 data-nosnippet>360</a>
+<a href=#361 id=361 data-nosnippet>361</a>    <span class="kw">fn </span>write(
+<a href=#362 id=362 data-nosnippet>362</a>        <span class="kw-2">mut </span><span class="self">self</span>,
+<a href=#363 id=363 data-nosnippet>363</a>        session: <span class="kw-2">&amp;</span>Simulator,
+<a href=#364 id=364 data-nosnippet>364</a>        update: <span class="kw-2">&amp;</span>UpdateSession,
+<a href=#365 id=365 data-nosnippet>365</a>        team: <span class="kw-2">&amp;</span>WorkerTeam,
+<a href=#366 id=366 data-nosnippet>366</a>        (path, directory): (<span class="kw-2">&amp;</span>Path, <span class="kw-2">&amp;</span>File),
+<a href=#367 id=367 data-nosnippet>367</a>    ) -&gt; SimulatorResult&lt;()&gt; {
+<a href=#368 id=368 data-nosnippet>368</a>        <span class="kw">let </span>workers = session
+<a href=#369 id=369 data-nosnippet>369</a>            .options()
+<a href=#370 id=370 data-nosnippet>370</a>            .resources
+<a href=#371 id=371 data-nosnippet>371</a>            .policy()
+<a href=#372 id=372 data-nosnippet>372</a>            .workers(session.options().resources.host());
+<a href=#373 id=373 data-nosnippet>373</a>        <span class="self">self</span>.stage.start(
+<a href=#374 id=374 data-nosnippet>374</a>            <span class="self">self</span>.rows,
+<a href=#375 id=375 data-nosnippet>375</a>            workers,
+<a href=#376 id=376 data-nosnippet>376</a>            <span class="self">self</span>.stage.minimum_grid_bytes(),
+<a href=#377 id=377 data-nosnippet>377</a>            <span class="self">self</span>.rows,
+<a href=#378 id=378 data-nosnippet>378</a>        );
+<a href=#379 id=379 data-nosnippet>379</a>        verify_directory(path, directory)<span class="question-mark">?</span>;
+<a href=#380 id=380 data-nosnippet>380</a>        <span class="kw">let </span><span class="kw-2">mut </span>traversal = update
+<a href=#381 id=381 data-nosnippet>381</a>            .observation()
+<a href=#382 id=382 data-nosnippet>382</a>            .bind_read(<span class="kw-2">&amp;</span><span class="self">self</span>.request)
+<a href=#383 id=383 data-nosnippet>383</a>            .map_err(storage)<span class="question-mark">?</span>;
+<a href=#384 id=384 data-nosnippet>384</a>        <span class="kw">let </span><span class="kw-2">mut </span>updater = update
+<a href=#385 id=385 data-nosnippet>385</a>            .updater(<span class="kw-2">&amp;</span><span class="self">self</span>.request, <span class="self">self</span>.targets)
+<a href=#386 id=386 data-nosnippet>386</a>            .map_err(storage)<span class="question-mark">?</span>;
+<a href=#387 id=387 data-nosnippet>387</a>        <span class="kw">let </span><span class="kw-2">mut </span>buffers = BatchBuffers::with_envelope(<span class="self">self</span>.buffer_bytes);
+<a href=#388 id=388 data-nosnippet>388</a>        <span class="kw">let </span><span class="kw-2">mut </span>work = Samples::default();
+<a href=#389 id=389 data-nosnippet>389</a>        <span class="kw">let </span>scan = <span class="kw-2">&amp;</span>session.scans()[<span class="self">self</span>.index];
+<a href=#390 id=390 data-nosnippet>390</a>        <span class="kw">let </span>array = <span class="self">self
+<a href=#391 id=391 data-nosnippet>391</a>            </span>.request
+<a href=#392 id=392 data-nosnippet>392</a>            .roles
+<a href=#393 id=393 data-nosnippet>393</a>            .exposure
+<a href=#394 id=394 data-nosnippet>394</a>            .then(|| {
+<a href=#395 id=395 data-nosnippet>395</a>                <span class="kw">let </span>observation = <span class="kw-2">&amp;</span>session.observations()[scan.observation_id <span class="kw">as </span>usize];
+<a href=#396 id=396 data-nosnippet>396</a>                ArrayGeometry::new(
+<a href=#397 id=397 data-nosnippet>397</a>                    <span class="kw-2">&amp;</span>observation.telescope,
+<a href=#398 id=398 data-nosnippet>398</a>                    session.antennas(),
+<a href=#399 id=399 data-nosnippet>399</a>                    session.options().measures.clone(),
+<a href=#400 id=400 data-nosnippet>400</a>                )
+<a href=#401 id=401 data-nosnippet>401</a>            })
+<a href=#402 id=402 data-nosnippet>402</a>            .transpose()<span class="question-mark">?</span>;
+<a href=#403 id=403 data-nosnippet>403</a>        <span class="kw">let </span><span class="kw-2">mut </span>acquisition = <span class="self">self</span>.scan.first_acquisition;
+<a href=#404 id=404 data-nosnippet>404</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(event) = traversal.next(<span class="kw-2">&amp;mut </span>buffers).map_err(storage)<span class="question-mark">? </span>{
+<a href=#405 id=405 data-nosnippet>405</a>            <span class="kw">let </span>ReadEvent::Batch(batch) = event <span class="kw">else </span>{
+<a href=#406 id=406 data-nosnippet>406</a>                <span class="kw">continue</span>;
+<a href=#407 id=407 data-nosnippet>407</a>            };
+<a href=#408 id=408 data-nosnippet>408</a>            verify_directory(path, directory)<span class="question-mark">?</span>;
+<a href=#409 id=409 data-nosnippet>409</a>            work.prepare(<span class="kw-2">&amp;</span>batch, <span class="self">self</span>.writes_model);
+<a href=#410 id=410 data-nosnippet>410</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(array) = <span class="kw-2">&amp;</span>array {
+<a href=#411 id=411 data-nosnippet>411</a>                work.airmasses(
+<a href=#412 id=412 data-nosnippet>412</a>                    <span class="kw-2">&amp;</span>batch,
+<a href=#413 id=413 data-nosnippet>413</a>                    array,
+<a href=#414 id=414 data-nosnippet>414</a>                    scan.phase_center_rad,
+<a href=#415 id=415 data-nosnippet>415</a>                    session.antennas().len(),
+<a href=#416 id=416 data-nosnippet>416</a>                )<span class="question-mark">?</span>;
+<a href=#417 id=417 data-nosnippet>417</a>            }
+<a href=#418 id=418 data-nosnippet>418</a>            <span class="kw">let </span>[rows, channels, correlations] = batch.shape();
+<a href=#419 id=419 data-nosnippet>419</a>            <span class="kw">let </span>runs = [(<span class="self">self</span>.index, <span class="number">0</span>, rows)];
+<a href=#420 id=420 data-nosnippet>420</a>            <span class="self">self</span>.stage.apply(
+<a href=#421 id=421 data-nosnippet>421</a>                team,
+<a href=#422 id=422 data-nosnippet>422</a>                DataBatch {
+<a href=#423 id=423 data-nosnippet>423</a>                    rows: <span class="kw-2">&amp;</span>work.geometry,
+<a href=#424 id=424 data-nosnippet>424</a>                    runs: <span class="kw-2">&amp;</span>runs,
+<a href=#425 id=425 data-nosnippet>425</a>                    first_row: acquisition,
+<a href=#426 id=426 data-nosnippet>426</a>                    flags: <span class="prelude-val">None</span>,
+<a href=#427 id=427 data-nosnippet>427</a>                    stored: batch
+<a href=#428 id=428 data-nosnippet>428</a>                        .group
+<a href=#429 id=429 data-nosnippet>429</a>                        .values
+<a href=#430 id=430 data-nosnippet>430</a>                        .as_ref()
+<a href=#431 id=431 data-nosnippet>431</a>                        .and_then(|values| values.as_slice()),
+<a href=#432 id=432 data-nosnippet>432</a>                },
+<a href=#433 id=433 data-nosnippet>433</a>                <span class="kw-2">&amp;mut </span>work.values,
+<a href=#434 id=434 data-nosnippet>434</a>                <span class="kw-2">&amp;</span><span class="self">self</span>.scales,
+<a href=#435 id=435 data-nosnippet>435</a>                <span class="bool-val">false</span>,
+<a href=#436 id=436 data-nosnippet>436</a>            )<span class="question-mark">?</span>;
+<a href=#437 id=437 data-nosnippet>437</a>            acquisition += rows <span class="kw">as </span>u64;
+<a href=#438 id=438 data-nosnippet>438</a>            <span class="kw">let </span>shape = (rows, channels, correlations);
+<a href=#439 id=439 data-nosnippet>439</a>            <span class="kw">let </span>mask = ArrayView3::from_shape(shape, <span class="kw-2">&amp;</span>work.mask).expect(<span class="string">"the batch's mask"</span>);
+<a href=#440 id=440 data-nosnippet>440</a>            <span class="kw">let </span>data = ArrayView3::from_shape(shape, <span class="kw-2">&amp;</span>work.values).expect(<span class="string">"the batch's values"</span>);
+<a href=#441 id=441 data-nosnippet>441</a>            <span class="kw">let </span>patch = PatchValues::Visibilities {
+<a href=#442 id=442 data-nosnippet>442</a>                values: data,
+<a href=#443 id=443 data-nosnippet>443</a>                written: <span class="prelude-val">Some</span>(mask),
+<a href=#444 id=444 data-nosnippet>444</a>            };
+<a href=#445 id=445 data-nosnippet>445</a>            <span class="kw">let </span>opened = session.opened().expect(<span class="string">"opened observation"</span>);
+<a href=#446 id=446 data-nosnippet>446</a>            <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[patch];
+<a href=#447 id=447 data-nosnippet>447</a>            <span class="kw">if </span>opened.corrected_data {
+<a href=#448 id=448 data-nosnippet>448</a>                values.push(patch);
+<a href=#449 id=449 data-nosnippet>449</a>            }
+<a href=#450 id=450 data-nosnippet>450</a>            <span class="kw">if </span><span class="self">self</span>.writes_model {
+<a href=#451 id=451 data-nosnippet>451</a>                <span class="kw">let </span>unity = ArrayView3::from_shape(shape, <span class="kw-2">&amp;</span>work.unity).expect(<span class="string">"the batch's unity"</span>);
+<a href=#452 id=452 data-nosnippet>452</a>                values.push(PatchValues::Visibilities {
+<a href=#453 id=453 data-nosnippet>453</a>                    values: unity,
+<a href=#454 id=454 data-nosnippet>454</a>                    written: <span class="prelude-val">Some</span>(mask),
+<a href=#455 id=455 data-nosnippet>455</a>                });
+<a href=#456 id=456 data-nosnippet>456</a>            }
+<a href=#457 id=457 data-nosnippet>457</a>            updater.write(<span class="kw-2">&amp;</span>batch, <span class="kw-2">&amp;</span>values).map_err(storage)<span class="question-mark">?</span>;
+<a href=#458 id=458 data-nosnippet>458</a>        }
+<a href=#459 id=459 data-nosnippet>459</a>        verify_directory(path, directory)<span class="question-mark">?</span>;
+<a href=#460 id=460 data-nosnippet>460</a>        updater.finish().map_err(storage)<span class="question-mark">?</span>;
+<a href=#461 id=461 data-nosnippet>461</a>        <span class="prelude-val">Ok</span>(())
+<a href=#462 id=462 data-nosnippet>462</a>    }
+<a href=#463 id=463 data-nosnippet>463</a>}
+<a href=#464 id=464 data-nosnippet>464</a>
+<a href=#465 id=465 data-nosnippet>465</a><span class="attr">#[derive(Default)]
+<a href=#466 id=466 data-nosnippet>466</a></span><span class="kw">struct </span>Samples {
+<a href=#467 id=467 data-nosnippet>467</a>    geometry: Vec&lt;RowGeometry&gt;,
+<a href=#468 id=468 data-nosnippet>468</a>    values: Vec&lt;Complex32&gt;,
+<a href=#469 id=469 data-nosnippet>469</a>    mask: Vec&lt;bool&gt;,
+<a href=#470 id=470 data-nosnippet>470</a>    unity: Vec&lt;Complex32&gt;,
+<a href=#471 id=471 data-nosnippet>471</a>}
+<a href=#472 id=472 data-nosnippet>472</a>
+<a href=#473 id=473 data-nosnippet>473</a><span class="kw">impl </span>Samples {
+<a href=#474 id=474 data-nosnippet>474</a>    <span class="kw">fn </span>prepare(<span class="kw-2">&amp;mut </span><span class="self">self</span>, batch: <span class="kw-2">&amp;</span>casa_observation::VisibilityBatch&lt;<span class="lifetime">'_</span>&gt;, writes_model: bool) {
+<a href=#475 id=475 data-nosnippet>475</a>        <span class="self">self</span>.geometry.clear();
+<a href=#476 id=476 data-nosnippet>476</a>        <span class="self">self</span>.mask.clear();
+<a href=#477 id=477 data-nosnippet>477</a>        <span class="kw">let </span>[count, channels, correlations] = batch.shape();
+<a href=#478 id=478 data-nosnippet>478</a>        <span class="kw">let </span>elements = channels * correlations;
+<a href=#479 id=479 data-nosnippet>479</a>        <span class="self">self</span>.values.resize(count * elements, Complex32::new(<span class="number">0.</span>, <span class="number">0.</span>));
+<a href=#480 id=480 data-nosnippet>480</a>        <span class="self">self</span>.values.fill(Complex32::new(<span class="number">0.</span>, <span class="number">0.</span>));
+<a href=#481 id=481 data-nosnippet>481</a>        <span class="kw">if </span>writes_model {
+<a href=#482 id=482 data-nosnippet>482</a>            <span class="self">self</span>.unity.resize(count * elements, Complex32::new(<span class="number">1.</span>, <span class="number">0.</span>));
+<a href=#483 id=483 data-nosnippet>483</a>        }
+<a href=#484 id=484 data-nosnippet>484</a>        <span class="kw">let </span>uvw = batch.group.uvw.expect(<span class="string">"UVW role"</span>).metres();
+<a href=#485 id=485 data-nosnippet>485</a>        <span class="kw">let </span>weights = batch.group.weights.expect(<span class="string">"weight role"</span>);
+<a href=#486 id=486 data-nosnippet>486</a>        <span class="kw">let </span>baselines = <span class="kw-2">&amp;</span>batch.catalogue.partition(batch.partition).baselines;
+<a href=#487 id=487 data-nosnippet>487</a>        <span class="kw">let </span>offset = batch.time.origin().as_mjd() * <span class="number">86_400.0</span>;
+<a href=#488 id=488 data-nosnippet>488</a>        <span class="kw">for </span>(row, uvw) <span class="kw">in </span>uvw.rows().into_iter().enumerate() {
+<a href=#489 id=489 data-nosnippet>489</a>            <span class="kw">let </span>present = weights
+<a href=#490 id=490 data-nosnippet>490</a>                .index_axis(Axis(<span class="number">0</span>), row)
+<a href=#491 id=491 data-nosnippet>491</a>                .iter()
+<a href=#492 id=492 data-nosnippet>492</a>                .any(|weight| weight.is_finite());
+<a href=#493 id=493 data-nosnippet>493</a>            <span class="kw">let </span>uvw_m = <span class="kw">if </span>present {
+<a href=#494 id=494 data-nosnippet>494</a>                [uvw[<span class="number">0</span>], uvw[<span class="number">1</span>], uvw[<span class="number">2</span>]]
+<a href=#495 id=495 data-nosnippet>495</a>            } <span class="kw">else </span>{
+<a href=#496 id=496 data-nosnippet>496</a>                [<span class="number">0.</span>; <span class="number">3</span>]
+<a href=#497 id=497 data-nosnippet>497</a>            };
+<a href=#498 id=498 data-nosnippet>498</a>            <span class="kw">let </span>baseline = baselines[row % baselines.len()];
+<a href=#499 id=499 data-nosnippet>499</a>            <span class="self">self</span>.geometry.push(RowGeometry {
+<a href=#500 id=500 data-nosnippet>500</a>                antenna1: baseline.antenna1.<span class="number">0 </span><span class="kw">as </span>usize,
+<a href=#501 id=501 data-nosnippet>501</a>                antenna2: baseline.antenna2.<span class="number">0 </span><span class="kw">as </span>usize,
+<a href=#502 id=502 data-nosnippet>502</a>                uvw_m,
+<a href=#503 id=503 data-nosnippet>503</a>                time_s: offset + batch.time.offsets_s()[row / baselines.len()],
+<a href=#504 id=504 data-nosnippet>504</a>                ..RowGeometry::default()
+<a href=#505 id=505 data-nosnippet>505</a>            });
+<a href=#506 id=506 data-nosnippet>506</a>            <span class="self">self</span>.mask.extend(std::iter::repeat_n(present, elements));
+<a href=#507 id=507 data-nosnippet>507</a>        }
+<a href=#508 id=508 data-nosnippet>508</a>    }
+<a href=#509 id=509 data-nosnippet>509</a>
+<a href=#510 id=510 data-nosnippet>510</a>    <span class="kw">fn </span>airmasses(
+<a href=#511 id=511 data-nosnippet>511</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#512 id=512 data-nosnippet>512</a>        batch: <span class="kw-2">&amp;</span>casa_observation::VisibilityBatch&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#513 id=513 data-nosnippet>513</a>        array: <span class="kw-2">&amp;</span>ArrayGeometry&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#514 id=514 data-nosnippet>514</a>        direction: [f64; <span class="number">2</span>],
+<a href=#515 id=515 data-nosnippet>515</a>        antennas: usize,
+<a href=#516 id=516 data-nosnippet>516</a>    ) -&gt; SimulatorResult&lt;()&gt; {
+<a href=#517 id=517 data-nosnippet>517</a>        <span class="kw">let </span>exposure = batch.timing.exposure_s.expect(<span class="string">"exposure role"</span>);
+<a href=#518 id=518 data-nosnippet>518</a>        <span class="kw">let </span>baselines = batch.baselines.len();
+<a href=#519 id=519 data-nosnippet>519</a>        <span class="kw">for </span>(integration, rows) <span class="kw">in </span><span class="self">self</span>.geometry.chunks_mut(baselines).enumerate() {
+<a href=#520 id=520 data-nosnippet>520</a>            <span class="kw">let </span>airmass = array.airmasses(direction, rows[<span class="number">0</span>].time_s, antennas)<span class="question-mark">?</span>;
+<a href=#521 id=521 data-nosnippet>521</a>            <span class="kw">for </span>(baseline, row) <span class="kw">in </span>rows.iter_mut().enumerate() {
+<a href=#522 id=522 data-nosnippet>522</a>                <span class="kw">let </span>sample = integration * baselines + baseline;
+<a href=#523 id=523 data-nosnippet>523</a>                row.airmass = [airmass[row.antenna1], airmass[row.antenna2]];
+<a href=#524 id=524 data-nosnippet>524</a>                row.exposure_s = exposure.get(sample, baselines);
+<a href=#525 id=525 data-nosnippet>525</a>            }
+<a href=#526 id=526 data-nosnippet>526</a>        }
+<a href=#527 id=527 data-nosnippet>527</a>        <span class="prelude-val">Ok</span>(())
+<a href=#528 id=528 data-nosnippet>528</a>    }
+<a href=#529 id=529 data-nosnippet>529</a>}
+<a href=#530 id=530 data-nosnippet>530</a>
+<a href=#531 id=531 data-nosnippet>531</a><span class="kw">fn </span>request(
+<a href=#532 id=532 data-nosnippet>532</a>    scan: StoredScan,
+<a href=#533 id=533 data-nosnippet>533</a>    entry: <span class="kw-2">&amp;</span>PartitionEntry,
+<a href=#534 id=534 data-nosnippet>534</a>    batch_target: usize,
+<a href=#535 id=535 data-nosnippet>535</a>    exposure: bool,
+<a href=#536 id=536 data-nosnippet>536</a>) -&gt; AccessRequest {
+<a href=#537 id=537 data-nosnippet>537</a>    <span class="kw">let </span>roles = Roles {
+<a href=#538 id=538 data-nosnippet>538</a>        values: <span class="bool-val">true</span>,
+<a href=#539 id=539 data-nosnippet>539</a>        flags: <span class="bool-val">false</span>,
+<a href=#540 id=540 data-nosnippet>540</a>        weights: <span class="bool-val">true</span>,
+<a href=#541 id=541 data-nosnippet>541</a>        uvw: <span class="bool-val">true</span>,
+<a href=#542 id=542 data-nosnippet>542</a>        time_centroid: <span class="bool-val">false</span>,
+<a href=#543 id=543 data-nosnippet>543</a>        interval: <span class="bool-val">false</span>,
+<a href=#544 id=544 data-nosnippet>544</a>        exposure,
+<a href=#545 id=545 data-nosnippet>545</a>        scan: <span class="bool-val">false</span>,
+<a href=#546 id=546 data-nosnippet>546</a>    };
+<a href=#547 id=547 data-nosnippet>547</a>    <span class="kw">let </span>channels = entry.frequencies_hz.len();
+<a href=#548 id=548 data-nosnippet>548</a>    <span class="comment">// This request takes all products and has no gather scratch. Its store
+<a href=#549 id=549 data-nosnippet>549</a>    // must be able to deliver one whole integration before admission can
+<a href=#550 id=550 data-nosnippet>550</a>    // charge that integration, its decode, prediction, and write buffers.
+<a href=#551 id=551 data-nosnippet>551</a>    </span><span class="kw">let </span>one_time = entry
+<a href=#552 id=552 data-nosnippet>552</a>        .baselines
+<a href=#553 id=553 data-nosnippet>553</a>        .len()
+<a href=#554 id=554 data-nosnippet>554</a>        .saturating_mul(roles.sample_bytes(
+<a href=#555 id=555 data-nosnippet>555</a>            channels,
+<a href=#556 id=556 data-nosnippet>556</a>            entry.correlations.len(),
+<a href=#557 id=557 data-nosnippet>557</a>            <span class="bool-val">true</span>,
+<a href=#558 id=558 data-nosnippet>558</a>            usize::from(exposure),
+<a href=#559 id=559 data-nosnippet>559</a>        ))
+<a href=#560 id=560 data-nosnippet>560</a>        .saturating_add(roles.time_bytes(<span class="number">0</span>));
+<a href=#561 id=561 data-nosnippet>561</a>    AccessRequest {
+<a href=#562 id=562 data-nosnippet>562</a>        partitions: <span class="macro">vec!</span>[scan.partition],
+<a href=#563 id=563 data-nosnippet>563</a>        data_group: <span class="string">"base"</span>.into(),
+<a href=#564 id=564 data-nosnippet>564</a>        roles,
+<a href=#565 id=565 data-nosnippet>565</a>        weights: WeightRequest::Stored,
+<a href=#566 id=566 data-nosnippet>566</a>        channels: <span class="number">0</span>..channels,
+<a href=#567 id=567 data-nosnippet>567</a>        times: scan.times,
+<a href=#568 id=568 data-nosnippet>568</a>        fields: FieldSelection::All,
+<a href=#569 id=569 data-nosnippet>569</a>        correlations: CorrelationRequest::ALL,
+<a href=#570 id=570 data-nosnippet>570</a>        grouping: Grouping::None,
+<a href=#571 id=571 data-nosnippet>571</a>        batch_bytes: batch_target.max(one_time),
+<a href=#572 id=572 data-nosnippet>572</a>    }
+<a href=#573 id=573 data-nosnippet>573</a>}
+<a href=#574 id=574 data-nosnippet>574</a>
+<a href=#575 id=575 data-nosnippet>575</a><span class="kw">fn </span>storage(error: <span class="kw">impl </span>std::fmt::Display) -&gt; SimulatorError {
+<a href=#576 id=576 data-nosnippet>576</a>    SimulatorError::raised(<span class="macro">format!</span>(
+<a href=#577 id=577 data-nosnippet>577</a>        <span class="string">"update the simulator's stored observation: {error}"
+<a href=#578 id=578 data-nosnippet>578</a>    </span>))
+<a href=#579 id=579 data-nosnippet>579</a>}
+</code></pre></div></section></main></body></html>

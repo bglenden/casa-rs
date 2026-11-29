@@ -112,7 +112,7 @@
 <a href=#112 id=112 data-nosnippet>112</a>    )<span class="question-mark">?</span>;
 <a href=#113 id=113 data-nosnippet>113</a>    <span class="comment">// Each antenna's next sample, as the chunks advance through the times.
 <a href=#114 id=114 data-nosnippet>114</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>next = <span class="macro">vec!</span>[<span class="number">0_usize</span>; columns.len()];
-<a href=#115 id=115 data-nosnippet>115</a>    <span class="kw">let </span><span class="kw-2">mut </span>values = Vec::with_capacity(CHUNK_TIMES * columns.len() * <span class="number">2</span>);
+<a href=#115 id=115 data-nosnippet>115</a>    <span class="kw">let </span><span class="kw-2">mut </span>values = Vec::with_capacity(times.len().min(CHUNK_TIMES) * columns.len() * <span class="number">2</span>);
 <a href=#116 id=116 data-nosnippet>116</a>    <span class="kw">for </span>(block, block_times) <span class="kw">in </span>times.chunks(CHUNK_TIMES).enumerate() {
 <a href=#117 id=117 data-nosnippet>117</a>        values.clear();
 <a href=#118 id=118 data-nosnippet>118</a>        values.resize(block_times.len() * columns.len() * <span class="number">2</span>, f64::NAN);

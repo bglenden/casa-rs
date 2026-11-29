@@ -37,7 +37,7 @@
 <a href=#37 id=37 data-nosnippet>37</a>            new_antenna_names: antnamescheme.eq_ignore_ascii_case(<span class="string">"new"</span>),
 <a href=#38 id=38 data-nosnippet>38</a>        };
 <a href=#39 id=39 data-nosnippet>39</a>        py.detach(|| {
-<a href=#40 id=40 data-nosnippet>40</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#40 id=40 data-nosnippet>40</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#41 id=41 data-nosnippet>41</a>            <span class="kw">let </span>output = Path::new(msfile);
 <a href=#42 id=42 data-nosnippet>42</a>            import_uvfits(Path::new(fitsfile), output, options).map_err(runtime_error)<span class="question-mark">?</span>;
 <a href=#43 id=43 data-nosnippet>43</a>            <span class="kw">let </span>output = table_cache_name(output).map_err(runtime_error)<span class="question-mark">?</span>;
@@ -63,7 +63,7 @@
 <a href=#63 id=63 data-nosnippet>63</a>            overwrite: !nomodify,
 <a href=#64 id=64 data-nosnippet>64</a>        };
 <a href=#65 id=65 data-nosnippet>65</a>        <span class="kw">let </span>diagnostics = py.detach(|| -&gt; PyResult&lt;<span class="kw">_</span>&gt; {
-<a href=#66 id=66 data-nosnippet>66</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#66 id=66 data-nosnippet>66</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#67 id=67 data-nosnippet>67</a>            <span class="kw">let </span>output = Path::new(msfile);
 <a href=#68 id=68 data-nosnippet>68</a>            check_fits_idi_replacement(output, options.overwrite)<span class="question-mark">?</span>;
 <a href=#69 id=69 data-nosnippet>69</a>            <span class="kw">let </span>staged =
@@ -131,7 +131,7 @@
 <a href=#131 id=131 data-nosnippet>131</a>            overwrite,
 <a href=#132 id=132 data-nosnippet>132</a>        };
 <a href=#133 id=133 data-nosnippet>133</a>        py.detach(|| {
-<a href=#134 id=134 data-nosnippet>134</a>            <span class="kw">let </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#134 id=134 data-nosnippet>134</a>            <span class="kw">let </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#135 id=135 data-nosnippet>135</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(attached) = attached.as_ref() <span class="kw">else </span>{
 <a href=#136 id=136 data-nosnippet>136</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="bool-val">true</span>);
 <a href=#137 id=137 data-nosnippet>137</a>            };

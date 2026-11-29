@@ -34,7 +34,7 @@
 <a href=#34 id=34 data-nosnippet>34</a>        <span class="kw">let </span>subtables = requested_strings(<span class="prelude-val">Some</span>(subtables), <span class="string">"subtables"</span>)<span class="question-mark">?</span>;
 <a href=#35 id=35 data-nosnippet>35</a>        <span class="kw">let </span>omitted = requested_strings(omitsubtables, <span class="string">"omitsubtables"</span>)<span class="question-mark">?</span>;
 <a href=#36 id=36 data-nosnippet>36</a>        py.detach(|| {
-<a href=#37 id=37 data-nosnippet>37</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#37 id=37 data-nosnippet>37</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#38 id=38 data-nosnippet>38</a>            <span class="kw">let </span>output = table_cache_name(Path::new(<span class="kw-2">&amp;</span>name)).map_err(runtime_error)<span class="question-mark">?</span>;
 <a href=#39 id=39 data-nosnippet>39</a>            <span class="kw">let </span><span class="prelude-val">Ok</span>(inputs) = tables
 <a href=#40 id=40 data-nosnippet>40</a>                .iter()

@@ -4,36 +4,44 @@
 <a href=#4 id=4 data-nosnippet>4</a></span><span class="kw">pub mod </span>analysis;
 <a href=#5 id=5 data-nosnippet>5</a><span class="kw">mod </span>component_list_image;
 <a href=#6 id=6 data-nosnippet>6</a><span class="kw">pub mod </span>convolve2d;
-<a href=#7 id=7 data-nosnippet>7</a><span class="attr">#[cfg(feature = <span class="string">"immoments-test-hooks"</span>)]
+<a href=#7 id=7 data-nosnippet>7</a><span class="attr">#[cfg(feature = <span class="string">"immath-test-hooks"</span>)]
 <a href=#8 id=8 data-nosnippet>8</a>#[doc(hidden)]
-<a href=#9 id=9 data-nosnippet>9</a></span><span class="kw">pub mod </span>immoments_test_hooks;
-<a href=#10 id=10 data-nosnippet>10</a><span class="attr">#[cfg(feature = <span class="string">"imregrid-test-hooks"</span>)]
+<a href=#9 id=9 data-nosnippet>9</a></span><span class="kw">pub mod </span>immath_test_hooks;
+<a href=#10 id=10 data-nosnippet>10</a><span class="attr">#[cfg(feature = <span class="string">"immoments-test-hooks"</span>)]
 <a href=#11 id=11 data-nosnippet>11</a>#[doc(hidden)]
-<a href=#12 id=12 data-nosnippet>12</a></span><span class="kw">pub mod </span>imregrid_test_hooks;
-<a href=#13 id=13 data-nosnippet>13</a><span class="attr">#[cfg(feature = <span class="string">"imstat-test-hooks"</span>)]
-<a href=#14 id=14 data-nosnippet>14</a></span><span class="kw">pub mod </span>imstat_test_hooks;
-<a href=#15 id=15 data-nosnippet>15</a><span class="kw">mod </span>linear_mosaic;
-<a href=#16 id=16 data-nosnippet>16</a><span class="kw">mod </span>plane;
-<a href=#17 id=17 data-nosnippet>17</a><span class="kw">pub mod </span>regrid;
-<a href=#18 id=18 data-nosnippet>18</a><span class="kw">pub mod </span>tool;
-<a href=#19 id=19 data-nosnippet>19</a><span class="kw">pub use </span>analysis::{
-<a href=#20 id=20 data-nosnippet>20</a>    ExportFitsRequest, FeatherRequest, FeatherSummary, FitsExportSummary, FitsImportSummary,
-<a href=#21 id=21 data-nosnippet>21</a>    ImageHeaderSummary, ImageMathSummary, ImageRegridSummary, ImageStatisticsSummary,
-<a href=#22 id=22 data-nosnippet>22</a>    ImageSubimageSummary, ImheadValue, ImmathRequest, ImmomentsRequest, ImpbcorRequest,
-<a href=#23 id=23 data-nosnippet>23</a>    ImportFitsRequest, ImportFitsValue, ImpvRequest, ImregridRequest, ImstatOutcome,
-<a href=#24 id=24 data-nosnippet>24</a>    ImstatPlanesSummary, ImstatRequest, ImsubimageRequest, MomentAxis, MomentImageSummary,
-<a href=#25 id=25 data-nosnippet>25</a>    MomentMapSummary, PbcorBeam, PbcorRegion, PbcorSummary, PvAmount, PvImageSummary, PvPosition,
-<a href=#26 id=26 data-nosnippet>26</a>    export_fits, exportfits, feather, imhead, imhead_add_delete, imhead_extrema, imhead_put,
-<a href=#27 id=27 data-nosnippet>27</a>    immath, immoments, immoments_with_cancellation, impbcor, import_fits, importfits, impv,
-<a href=#28 id=28 data-nosnippet>28</a>    imregrid, imregrid_with_cancellation, imstat, imstat_with_cancellation, imsubimage,
-<a href=#29 id=29 data-nosnippet>29</a>    parse_image_channel_selection, parse_imstat_algorithm,
-<a href=#30 id=30 data-nosnippet>30</a>};
-<a href=#31 id=31 data-nosnippet>31</a><span class="kw">pub use </span>analysis::{ImregridOutcome, ImregridTemplate};
-<a href=#32 id=32 data-nosnippet>32</a><span class="kw">pub use </span>component_list_image::ComponentListImage;
-<a href=#33 id=33 data-nosnippet>33</a><span class="kw">pub use </span>convolve2d::{Convolved, convolve2d};
-<a href=#34 id=34 data-nosnippet>34</a><span class="kw">pub use </span>linear_mosaic::linearmosaic;
-<a href=#35 id=35 data-nosnippet>35</a><span class="kw">pub use </span>regrid::{
-<a href=#36 id=36 data-nosnippet>36</a>    RegridTemplate, Regridded, check_regrid, check_regrid_along_frequency, regrid,
-<a href=#37 id=37 data-nosnippet>37</a>    regrid_along_frequency,
+<a href=#12 id=12 data-nosnippet>12</a></span><span class="kw">pub mod </span>immoments_test_hooks;
+<a href=#13 id=13 data-nosnippet>13</a><span class="attr">#[cfg(feature = <span class="string">"imregrid-test-hooks"</span>)]
+<a href=#14 id=14 data-nosnippet>14</a>#[doc(hidden)]
+<a href=#15 id=15 data-nosnippet>15</a></span><span class="kw">pub mod </span>imregrid_test_hooks;
+<a href=#16 id=16 data-nosnippet>16</a><span class="attr">#[cfg(feature = <span class="string">"imstat-test-hooks"</span>)]
+<a href=#17 id=17 data-nosnippet>17</a></span><span class="kw">pub mod </span>imstat_test_hooks;
+<a href=#18 id=18 data-nosnippet>18</a><span class="kw">mod </span>linear_mosaic;
+<a href=#19 id=19 data-nosnippet>19</a><span class="kw">mod </span>plane;
+<a href=#20 id=20 data-nosnippet>20</a><span class="kw">pub mod </span>regrid;
+<a href=#21 id=21 data-nosnippet>21</a><span class="attr">#[cfg(feature = <span class="string">"selected-image-test-hooks"</span>)]
+<a href=#22 id=22 data-nosnippet>22</a>#[doc(hidden)]
+<a href=#23 id=23 data-nosnippet>23</a></span><span class="kw">pub mod </span>selected_image_test_hooks;
+<a href=#24 id=24 data-nosnippet>24</a><span class="kw">pub mod </span>tool;
+<a href=#25 id=25 data-nosnippet>25</a><span class="kw">pub use </span>analysis::{
+<a href=#26 id=26 data-nosnippet>26</a>    ExportFitsRequest, FeatherRequest, FeatherSummary, FitsExportSummary, FitsImportSummary,
+<a href=#27 id=27 data-nosnippet>27</a>    ImageHeaderSummary, ImageMathSummary, ImageRegridSummary, ImageStatisticsSummary,
+<a href=#28 id=28 data-nosnippet>28</a>    ImageSubimageSummary, ImheadValue, ImmathRequest, ImmomentsRequest, ImpbcorRequest,
+<a href=#29 id=29 data-nosnippet>29</a>    ImportFitsRequest, ImportFitsValue, ImpvRequest, ImregridRequest, ImstatOutcome,
+<a href=#30 id=30 data-nosnippet>30</a>    ImstatPlanesSummary, ImstatRequest, ImsubimageRequest, MomentAxis, MomentImageSummary,
+<a href=#31 id=31 data-nosnippet>31</a>    MomentMapSummary, PbcorBeam, PbcorRegion, PbcorSummary, PvAmount, PvImageSummary, PvPosition,
+<a href=#32 id=32 data-nosnippet>32</a>    export_fits, exportfits, feather, feather_with_cancellation, imhead, imhead_add_delete,
+<a href=#33 id=33 data-nosnippet>33</a>    imhead_extrema, imhead_put, immath, immath_with_cancellation, immoments,
+<a href=#34 id=34 data-nosnippet>34</a>    immoments_with_cancellation, impbcor, impbcor_with_cancellation, import_fits, importfits, impv,
+<a href=#35 id=35 data-nosnippet>35</a>    impv_with_cancellation, imregrid, imregrid_with_cancellation, imstat, imstat_with_cancellation,
+<a href=#36 id=36 data-nosnippet>36</a>    imsubimage, imsubimage_with_cancellation, parse_image_channel_selection,
+<a href=#37 id=37 data-nosnippet>37</a>    parse_imstat_algorithm,
 <a href=#38 id=38 data-nosnippet>38</a>};
+<a href=#39 id=39 data-nosnippet>39</a><span class="kw">pub use </span>analysis::{ImregridOutcome, ImregridTemplate};
+<a href=#40 id=40 data-nosnippet>40</a><span class="kw">pub use </span>component_list_image::ComponentListImage;
+<a href=#41 id=41 data-nosnippet>41</a><span class="kw">pub use </span>convolve2d::{Convolved, convolve2d};
+<a href=#42 id=42 data-nosnippet>42</a><span class="kw">pub use </span>linear_mosaic::linearmosaic;
+<a href=#43 id=43 data-nosnippet>43</a><span class="kw">pub use </span>regrid::{
+<a href=#44 id=44 data-nosnippet>44</a>    RegridTemplate, Regridded, check_regrid, check_regrid_along_frequency, regrid,
+<a href=#45 id=45 data-nosnippet>45</a>    regrid_along_frequency,
+<a href=#46 id=46 data-nosnippet>46</a>};
 </code></pre></div></section></main></body></html>

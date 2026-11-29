@@ -2194,9 +2194,9 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <ul>
 <li>Parameter catalog schema version: <code>1</code></li>
 <li>Parameter surface schema version: <code>1</code></li>
-<li>Concepts: 974</li>
+<li>Concepts: 977</li>
 <li>Surfaces: 64 (64 task, 0 session)</li>
-<li>Surface bindings: 1443</li>
+<li>Surface bindings: 1446</li>
 </ul>
 <table>
 <thead>
@@ -2229,9 +2229,9 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <tr>
 <td><a href="#surface-importvla">ImportVLA</a><br><code>importvla</code></td>
 <td>task</td>
-<td style="text-align: right;">5</td>
+<td style="text-align: right;">6</td>
 <td><code>importvla</code></td>
-<td style="text-align: right;">12</td>
+<td style="text-align: right;">13</td>
 <td>scan or import old VLA export archives from disk</td>
 </tr>
 <tr>
@@ -2245,9 +2245,9 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <tr>
 <td><a href="#surface-simobserve">SimObserve</a><br><code>simobserve</code></td>
 <td>task</td>
-<td style="text-align: right;">8</td>
+<td style="text-align: right;">9</td>
 <td><code>simobserve</code></td>
-<td style="text-align: right;">38</td>
+<td style="text-align: right;">39</td>
 <td>Simulate an observation of a sky model: CASA's simobserve</td>
 </tr>
 <tr>
@@ -2551,7 +2551,7 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td>task</td>
 <td style="text-align: right;">1</td>
 <td><code>simalma</code></td>
-<td style="text-align: right;">31</td>
+<td style="text-align: right;">32</td>
 <td>Simulate ALMA and ACA observations and combine their images</td>
 </tr>
 <tr>
@@ -3726,7 +3726,7 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <h2 id="importvla-importvla">ImportVLA (<code>importvla</code>)<a class="headerlink" href="#importvla-importvla" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Kind: <code>task</code></li>
-<li>Contract version: <code>5</code></li>
+<li>Contract version: <code>6</code></li>
 <li>Category: Import</li>
 <li>Provider family: <code>importvla</code></li>
 <li>Summary: scan or import old VLA export archives from disk</li>
@@ -3838,6 +3838,14 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td><code>false</code>; optional</td>
 <td>Selection</td>
 <td>Use EVLA band centers and bandwidths for band selection</td>
+</tr>
+<tr>
+<td><code>outformat</code></td>
+<td><code>importvla.outformat@r1</code></td>
+<td><code>choice (2 values)</code></td>
+<td><code>"msv2"</code>; optional</td>
+<td>Output</td>
+<td>MeasurementSet format produced by the VLA archive import.</td>
 </tr>
 </tbody>
 </table>
@@ -4780,7 +4788,7 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <h2 id="simobserve-simobserve">SimObserve (<code>simobserve</code>)<a class="headerlink" href="#simobserve-simobserve" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Kind: <code>task</code></li>
-<li>Contract version: <code>8</code></li>
+<li>Contract version: <code>9</code></li>
 <li>Category: Simulation</li>
 <li>Provider family: <code>simobserve</code></li>
 <li>Summary: Simulate an observation of a sky model: CASA's simobserve</li>
@@ -5100,6 +5108,14 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td><code>true</code>; optional</td>
 <td>Output</td>
 <td>Replace an existing output file</td>
+</tr>
+<tr>
+<td><code>outformat</code></td>
+<td><code>simobserve.outformat@r1</code></td>
+<td><code>choice (2 values)</code></td>
+<td><code>"msv2"</code>; optional</td>
+<td>Output</td>
+<td>MeasurementSet format produced by the simulation.</td>
 </tr>
 </tbody>
 </table>
@@ -12582,6 +12598,14 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td><code>false</code>; optional</td>
 <td>Simulation</td>
 <td>Replace an existing output file</td>
+</tr>
+<tr>
+<td><code>outformat</code></td>
+<td><code>simalma.outformat@r1</code></td>
+<td><code>choice (2 values)</code></td>
+<td><code>"msv2"</code>; optional</td>
+<td>Output</td>
+<td>MeasurementSet format produced by the ALMA simulation.</td>
 </tr>
 </tbody>
 </table>

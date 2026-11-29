@@ -8,7 +8,7 @@
 <a href=#8 id=8 data-nosnippet>8</a>    ms.main_table().info().table_type == <span class="string">"Calibration"
 <a href=#9 id=9 data-nosnippet>9</a></span>}
 <a href=#10 id=10 data-nosnippet>10</a>
-<a href=#11 id=11 data-nosnippet>11</a><span class="kw">fn </span>has_row_flags(ms: <span class="kw-2">&amp;</span>MeasurementSet) -&gt; bool {
+<a href=#11 id=11 data-nosnippet>11</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>has_row_flags(ms: <span class="kw-2">&amp;</span>MeasurementSet) -&gt; bool {
 <a href=#12 id=12 data-nosnippet>12</a>    !calibration_table(ms)
 <a href=#13 id=13 data-nosnippet>13</a>        || ms
 <a href=#14 id=14 data-nosnippet>14</a>            .main_table()

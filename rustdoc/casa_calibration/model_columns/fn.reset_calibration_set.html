@@ -3,8 +3,8 @@
     selection: &amp;<a class="struct" href="../../casa_ms/selection/struct.MsSelection.html" title="struct casa_ms::selection::MsSelection">MsSelection</a>,
     calset: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.i64.html">i64</a>,
     old_iterator: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>,
-    lock: TableWriteLock,
-) -&gt; <a class="type" href="../../casa_ms/error/type.MsResult.html" title="type casa_ms::error::MsResult">MsResult</a>&lt;TableWriteLock&gt;</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Reset existing scratch columns for <code>calibrater.initcalset</code>.</p>
+    lock: <a class="struct" href="../../casa_tables/lock/write_lock/struct.TableWriteLock.html" title="struct casa_tables::lock::write_lock::TableWriteLock">TableWriteLock</a>,
+) -&gt; <a class="type" href="../../casa_ms/error/type.MsResult.html" title="type casa_ms::error::MsResult">MsResult</a>&lt;<a class="struct" href="../../casa_tables/lock/write_lock/struct.TableWriteLock.html" title="struct casa_tables::lock::write_lock::TableWriteLock">TableWriteLock</a>&gt;</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Reset existing scratch columns for <code>calibrater.initcalset</code>.</p>
 <p><code>calset=1</code> removes virtual models from the entire MeasurementSet before
 initializing the selected scratch cells. Other values keep virtual models.
 Like CASA, the reset requires the legacy visibility iterator mode.</p>

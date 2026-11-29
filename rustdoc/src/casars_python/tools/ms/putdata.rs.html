@@ -10,7 +10,7 @@
 <a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span>pyo3::types::PyDict;
 <a href=#11 id=11 data-nosnippet>11</a>
 <a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span><span class="kw">super</span>::legacy_selection::deprecation;
-<a href=#13 id=13 data-nosnippet>13</a><span class="kw">use super</span>::{AttachedMs, PyMsTool, runtime_error};
+<a href=#13 id=13 data-nosnippet>13</a><span class="kw">use super</span>::{AttachedMs, PyMsTool};
 <a href=#14 id=14 data-nosnippet>14</a><span class="kw">use </span><span class="kw">crate</span>::tools::table::casa_record;
 <a href=#15 id=15 data-nosnippet>15</a>
 <a href=#16 id=16 data-nosnippet>16</a><span class="attr">#[pymethods]
@@ -22,7 +22,7 @@
 <a href=#22 id=22 data-nosnippet>22</a>        <span class="attr">#[pyo3(from_py_with = write_record)] </span>items: RecordValue,
 <a href=#23 id=23 data-nosnippet>23</a>    ) -&gt; PyResult&lt;bool&gt; {
 <a href=#24 id=24 data-nosnippet>24</a>        py.detach(|| {
-<a href=#25 id=25 data-nosnippet>25</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#25 id=25 data-nosnippet>25</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#26 id=26 data-nosnippet>26</a>            <span class="kw">match </span>attached.as_mut().filter(|ms| ms.writable) {
 <a href=#27 id=27 data-nosnippet>27</a>                <span class="prelude-val">Some</span>(ms) =&gt; ms.putdata_rows(items),
 <a href=#28 id=28 data-nosnippet>28</a>                <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(<span class="bool-val">false</span>),
@@ -38,7 +38,7 @@
 <a href=#38 id=38 data-nosnippet>38</a>    ) -&gt; PyResult&lt;bool&gt; {
 <a href=#39 id=39 data-nosnippet>39</a>        deprecation(py, <span class="string">"putdataold"</span>, <span class="string">"putdata"</span>)<span class="question-mark">?</span>;
 <a href=#40 id=40 data-nosnippet>40</a>        py.detach(|| {
-<a href=#41 id=41 data-nosnippet>41</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#41 id=41 data-nosnippet>41</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#42 id=42 data-nosnippet>42</a>            <span class="kw">match </span>attached
 <a href=#43 id=43 data-nosnippet>43</a>                .as_mut()
 <a href=#44 id=44 data-nosnippet>44</a>                .map(AttachedMs::legacy_view_for_filter)

@@ -280,17 +280,17 @@
 <a href=#280 id=280 data-nosnippet>280</a>    selection: <span class="kw-2">&amp;</span>imsubimage::region::SubimageSelection,
 <a href=#281 id=281 data-nosnippet>281</a>    mask_expr: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
 <a href=#282 id=282 data-nosnippet>282</a>    stretch: bool,
-<a href=#283 id=283 data-nosnippet>283</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;ArrayD&lt;bool&gt;&gt;, ImageError&gt; {
-<a href=#284 id=284 data-nosnippet>284</a>    <span class="kw">let </span><span class="kw-2">mut </span>base =
-<a href=#285 id=285 data-nosnippet>285</a>        image.get_mask_slice(<span class="kw-2">&amp;</span>selection.start, <span class="kw-2">&amp;</span>selection.shape, <span class="kw-2">&amp;</span><span class="macro">vec!</span>[<span class="number">1</span>; image.ndim()])<span class="question-mark">?</span>;
-<a href=#286 id=286 data-nosnippet>286</a>    <span class="kw">let </span>expression = lel_mask::evaluate_mask(
-<a href=#287 id=287 data-nosnippet>287</a>        mask_expr,
-<a href=#288 id=288 data-nosnippet>288</a>        image.shape(),
-<a href=#289 id=289 data-nosnippet>289</a>        image.coordinates(),
-<a href=#290 id=290 data-nosnippet>290</a>        stretch,
-<a href=#291 id=291 data-nosnippet>291</a>        (<span class="kw-2">&amp;</span>selection.start, <span class="kw-2">&amp;</span>selection.shape),
-<a href=#292 id=292 data-nosnippet>292</a>    )<span class="question-mark">?</span>;
-<a href=#293 id=293 data-nosnippet>293</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(expression) = expression {
+<a href=#283 id=283 data-nosnippet>283</a>    cancellation: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>casa_core::cancellation::Cancellation&gt;,
+<a href=#284 id=284 data-nosnippet>284</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;ArrayD&lt;bool&gt;&gt;, ImageError&gt; {
+<a href=#285 id=285 data-nosnippet>285</a>    <span class="kw">super</span>::selected_image::check(cancellation)<span class="question-mark">?</span>;
+<a href=#286 id=286 data-nosnippet>286</a>    <span class="kw">let </span><span class="kw-2">mut </span>base =
+<a href=#287 id=287 data-nosnippet>287</a>        image.get_mask_slice(<span class="kw-2">&amp;</span>selection.start, <span class="kw-2">&amp;</span>selection.shape, <span class="kw-2">&amp;</span><span class="macro">vec!</span>[<span class="number">1</span>; image.ndim()])<span class="question-mark">?</span>;
+<a href=#288 id=288 data-nosnippet>288</a>    <span class="kw">super</span>::selected_image::check(cancellation)<span class="question-mark">?</span>;
+<a href=#289 id=289 data-nosnippet>289</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">mut </span>mask) =
+<a href=#290 id=290 data-nosnippet>290</a>        lel_mask::PreparedMask::new(mask_expr, image.shape(), image.coordinates(), stretch)<span class="question-mark">?
+<a href=#291 id=291 data-nosnippet>291</a>    </span>{
+<a href=#292 id=292 data-nosnippet>292</a>        mask.set_cancellation(cancellation);
+<a href=#293 id=293 data-nosnippet>293</a>        <span class="kw">let </span>expression = mask.window(<span class="kw-2">&amp;</span>selection.start, <span class="kw-2">&amp;</span>selection.shape)<span class="question-mark">?</span>;
 <a href=#294 id=294 data-nosnippet>294</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(base) = <span class="kw-2">&amp;mut </span>base {
 <a href=#295 id=295 data-nosnippet>295</a>            Zip::from(base)
 <a href=#296 id=296 data-nosnippet>296</a>                .and(<span class="kw-2">&amp;</span>expression)

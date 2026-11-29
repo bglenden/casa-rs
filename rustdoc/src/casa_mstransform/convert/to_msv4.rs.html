@@ -13,8 +13,8 @@
 <a href=#13 id=13 data-nosnippet>13</a>
 <a href=#14 id=14 data-nosnippet>14</a><span class="kw">use super</span>::{ConversionOptions, ConversionReport, Loss};
 <a href=#15 id=15 data-nosnippet>15</a><span class="kw">use </span>casa_ms::observation_io::creation::pointing_plan::{<span class="self">self</span>, PointingPlan};
-<a href=#16 id=16 data-nosnippet>16</a><span class="kw">use </span>casa_ms::observation_io::creation::{lockstep, losses};
-<a href=#17 id=17 data-nosnippet>17</a><span class="kw">use </span>casa_ms::observation_io::{STATION_NAMED, check_fields, kept_samples, unix_times};
+<a href=#16 id=16 data-nosnippet>16</a><span class="kw">use </span>casa_ms::observation_io::creation::{lockstep, losses, name_msv4_entities};
+<a href=#17 id=17 data-nosnippet>17</a><span class="kw">use </span>casa_ms::observation_io::{check_fields, kept_samples, unix_times};
 <a href=#18 id=18 data-nosnippet>18</a>
 <a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span>casa_ms::observation_io::{
 <a href=#20 id=20 data-nosnippet>20</a>    Msv2Observation, Msv4Observation, Msv4ProcessingSetWriter, Msv4StorageOptions,
@@ -306,163 +306,132 @@
 <a href=#306 id=306 data-nosnippet>306</a>                .map_err(|error| ObservationError::Storage(Box::new(error)))
 <a href=#307 id=307 data-nosnippet>307</a>        })
 <a href=#308 id=308 data-nosnippet>308</a>        .collect::&lt;<span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">_</span>&gt;, <span class="kw">_</span>&gt;&gt;()<span class="question-mark">?</span>;
-<a href=#309 id=309 data-nosnippet>309</a>    <span class="kw">let </span>named = xradio_names(observation.catalogue(), <span class="kw-2">&amp;</span>windows, <span class="kw-2">&amp;</span>sources);
-<a href=#310 id=310 data-nosnippet>310</a>    <span class="kw">let </span>datasets = dataset_names(source, <span class="kw-2">&amp;</span>first_rows);
-<a href=#311 id=311 data-nosnippet>311</a>    <span class="prelude-val">Ok</span>(Named {
-<a href=#312 id=312 data-nosnippet>312</a>        observation: Box::new(observation),
-<a href=#313 id=313 data-nosnippet>313</a>        catalogue: named,
-<a href=#314 id=314 data-nosnippet>314</a>        datasets,
-<a href=#315 id=315 data-nosnippet>315</a>    })
-<a href=#316 id=316 data-nosnippet>316</a>}
-<a href=#317 id=317 data-nosnippet>317</a>
-<a href=#318 id=318 data-nosnippet>318</a><span class="doccomment">/// Each partition's dataset name, as XRADIO's converter names an MSv2's:
-<a href=#319 id=319 data-nosnippet>319</a>/// the file name without `.ms`, then the partition's number in the order
-<a href=#320 id=320 data-nosnippet>320</a>/// of `first_rows`, the partitions' first MAIN rows, padded with zeros to
-<a href=#321 id=321 data-nosnippet>321</a>/// the width of the largest. The path is made absolute, and resolved when
-<a href=#322 id=322 data-nosnippet>322</a>/// that leaves no file name, so `.`, `..` and a trailing `/` name the
-<a href=#323 id=323 data-nosnippet>323</a>/// MeasurementSet they stand for, where XRADIO's converter names `.`'s
-<a href=#324 id=324 data-nosnippet>324</a>/// datasets `_0`, `..`'s `.._0` and `/`'s `_0` (here `dataset_0`, `/`
-<a href=#325 id=325 data-nosnippet>325</a>/// having no name).
-<a href=#326 id=326 data-nosnippet>326</a></span><span class="kw">fn </span>dataset_names(source: <span class="kw-2">&amp;</span>Path, first_rows: <span class="kw-2">&amp;</span>[<span class="prelude-ty">Option</span>&lt;u32&gt;]) -&gt; Vec&lt;String&gt; {
-<a href=#327 id=327 data-nosnippet>327</a>    <span class="kw">let </span><span class="kw-2">mut </span>path = std::path::absolute(source).unwrap_or_else(|<span class="kw">_</span>| source.to_path_buf());
-<a href=#328 id=328 data-nosnippet>328</a>    <span class="kw">if </span>path.file_name().is_none() {
-<a href=#329 id=329 data-nosnippet>329</a>        path = std::fs::canonicalize(source).unwrap_or(path);
-<a href=#330 id=330 data-nosnippet>330</a>    }
-<a href=#331 id=331 data-nosnippet>331</a>    <span class="kw">let </span>stem = path.file_name().map_or_else(
-<a href=#332 id=332 data-nosnippet>332</a>        || <span class="string">"dataset"</span>.to_string(),
-<a href=#333 id=333 data-nosnippet>333</a>        |name| name.to_string_lossy().replace(<span class="string">".ms"</span>, <span class="string">""</span>),
-<a href=#334 id=334 data-nosnippet>334</a>    );
-<a href=#335 id=335 data-nosnippet>335</a>    <span class="kw">let </span><span class="kw-2">mut </span>order: Vec&lt;usize&gt; = (<span class="number">0</span>..first_rows.len()).collect();
-<a href=#336 id=336 data-nosnippet>336</a>    order.sort_by_key(|index| (first_rows[<span class="kw-2">*</span>index].unwrap_or(u32::MAX), <span class="kw-2">*</span>index));
-<a href=#337 id=337 data-nosnippet>337</a>    <span class="kw">let </span>width = first_rows.len().saturating_sub(<span class="number">1</span>).to_string().len();
-<a href=#338 id=338 data-nosnippet>338</a>    <span class="kw">let </span><span class="kw-2">mut </span>names = <span class="macro">vec!</span>[String::new(); first_rows.len()];
-<a href=#339 id=339 data-nosnippet>339</a>    <span class="kw">for </span>(number, index) <span class="kw">in </span>order.into_iter().enumerate() {
-<a href=#340 id=340 data-nosnippet>340</a>        names[index] = <span class="macro">format!</span>(<span class="string">"{stem}_{number:0width$}"</span>);
-<a href=#341 id=341 data-nosnippet>341</a>    }
-<a href=#342 id=342 data-nosnippet>342</a>    names
-<a href=#343 id=343 data-nosnippet>343</a>}
-<a href=#344 id=344 data-nosnippet>344</a>
-<a href=#345 id=345 data-nosnippet>345</a><span class="doccomment">/// `catalogue` with XRADIO's names, as its converter names an MSv2's:
-<a href=#346 id=346 data-nosnippet>346</a>/// antennas `NAME_STATION` for the telescopes it names so
-<a href=#347 id=347 data-nosnippet>347</a>/// ([`STATION_NAMED`]), fields `NAME_ID`, sources `NAME_SOURCEID` by each
-<a href=#348 id=348 data-nosnippet>348</a>/// field's `SOURCE_ID` (`sources`), and spectral windows `NAME_ID`
-<a href=#349 id=349 data-nosnippet>349</a>/// (`spw_ID` unnamed) by the `SPECTRAL_WINDOW` row of each partition
-<a href=#350 id=350 data-nosnippet>350</a>/// (`windows`).
-<a href=#351 id=351 data-nosnippet>351</a></span><span class="kw">fn </span>xradio_names(catalogue: <span class="kw-2">&amp;</span>Catalogue, windows: <span class="kw-2">&amp;</span>[u32], sources: <span class="kw-2">&amp;</span>[i32]) -&gt; Catalogue {
-<a href=#352 id=352 data-nosnippet>352</a>    <span class="kw">let </span><span class="kw-2">mut </span>named = catalogue.clone();
-<a href=#353 id=353 data-nosnippet>353</a>    <span class="kw">let </span>telescope = catalogue
-<a href=#354 id=354 data-nosnippet>354</a>        .observations
-<a href=#355 id=355 data-nosnippet>355</a>        .first()
-<a href=#356 id=356 data-nosnippet>356</a>        .map_or(<span class="string">""</span>, |observation| observation.telescope.as_str());
-<a href=#357 id=357 data-nosnippet>357</a>    <span class="kw">if </span>STATION_NAMED.contains(<span class="kw-2">&amp;</span>telescope) {
-<a href=#358 id=358 data-nosnippet>358</a>        <span class="kw">for </span>antenna <span class="kw">in </span><span class="kw-2">&amp;mut </span>named.antennas {
-<a href=#359 id=359 data-nosnippet>359</a>            antenna.name = <span class="macro">format!</span>(<span class="string">"{}_{}"</span>, antenna.name, antenna.station);
-<a href=#360 id=360 data-nosnippet>360</a>        }
-<a href=#361 id=361 data-nosnippet>361</a>    }
-<a href=#362 id=362 data-nosnippet>362</a>    <span class="kw">for </span>((index, field), source) <span class="kw">in </span>named.fields.iter_mut().enumerate().zip(sources) {
-<a href=#363 id=363 data-nosnippet>363</a>        field.name = <span class="macro">format!</span>(<span class="string">"{}_{index}"</span>, field.name);
-<a href=#364 id=364 data-nosnippet>364</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(name) = <span class="kw-2">&amp;mut </span>field.source_name {
-<a href=#365 id=365 data-nosnippet>365</a>            <span class="kw-2">*</span>name = <span class="macro">format!</span>(<span class="string">"{name}_{source}"</span>);
-<a href=#366 id=366 data-nosnippet>366</a>        }
-<a href=#367 id=367 data-nosnippet>367</a>    }
-<a href=#368 id=368 data-nosnippet>368</a>    <span class="kw">for </span>(partition, window) <span class="kw">in </span>named.partitions.iter_mut().zip(windows) {
-<a href=#369 id=369 data-nosnippet>369</a>        partition.spectral_window = <span class="kw">match </span>partition.spectral_window.as_str() {
-<a href=#370 id=370 data-nosnippet>370</a>            <span class="string">"" </span>| <span class="string">"none" </span>=&gt; <span class="macro">format!</span>(<span class="string">"spw_{window}"</span>),
-<a href=#371 id=371 data-nosnippet>371</a>            name =&gt; <span class="macro">format!</span>(<span class="string">"{name}_{window}"</span>),
-<a href=#372 id=372 data-nosnippet>372</a>        };
-<a href=#373 id=373 data-nosnippet>373</a>    }
-<a href=#374 id=374 data-nosnippet>374</a>    named
-<a href=#375 id=375 data-nosnippet>375</a>}
-<a href=#376 id=376 data-nosnippet>376</a>
-<a href=#377 id=377 data-nosnippet>377</a><span class="doccomment">/// What every partition is written into: the processing set, the
-<a href=#378 id=378 data-nosnippet>378</a>/// catalogue its datasets are declared with, and the pointing carried.
-<a href=#379 id=379 data-nosnippet>379</a></span><span class="kw">struct </span>Destination&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#380 id=380 data-nosnippet>380</a>    set: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>Msv4ProcessingSetWriter,
-<a href=#381 id=381 data-nosnippet>381</a>    named: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>Catalogue,
-<a href=#382 id=382 data-nosnippet>382</a>    pointing: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>PointingPlan,
-<a href=#383 id=383 data-nosnippet>383</a>    chunk_shape: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>ChunkShape,
-<a href=#384 id=384 data-nosnippet>384</a>}
-<a href=#385 id=385 data-nosnippet>385</a>
-<a href=#386 id=386 data-nosnippet>386</a><span class="doccomment">/// Convert partition `id` into dataset `name` of the destination: its
-<a href=#387 id=387 data-nosnippet>387</a>/// pointing, then one traversal per selected group in lockstep, each batch
-<a href=#388 id=388 data-nosnippet>388</a>/// of the same whole times.
-<a href=#389 id=389 data-nosnippet>389</a></span><span class="kw">fn </span>partition(
-<a href=#390 id=390 data-nosnippet>390</a>    destination: <span class="kw-2">&amp;</span>Destination&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#391 id=391 data-nosnippet>391</a>    observation: <span class="kw-2">&amp;</span><span class="kw">dyn </span>Observation,
-<a href=#392 id=392 data-nosnippet>392</a>    id: PartitionId,
-<a href=#393 id=393 data-nosnippet>393</a>    groups: <span class="kw-2">&amp;</span>[String],
-<a href=#394 id=394 data-nosnippet>394</a>    name: <span class="kw-2">&amp;</span>str,
-<a href=#395 id=395 data-nosnippet>395</a>    options: <span class="kw-2">&amp;</span>ConversionOptions,
-<a href=#396 id=396 data-nosnippet>396</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Converted, ObservationError&gt; {
-<a href=#397 id=397 data-nosnippet>397</a>    <span class="kw">let </span>Destination {
-<a href=#398 id=398 data-nosnippet>398</a>        set,
-<a href=#399 id=399 data-nosnippet>399</a>        named,
-<a href=#400 id=400 data-nosnippet>400</a>        pointing,
-<a href=#401 id=401 data-nosnippet>401</a>        chunk_shape,
-<a href=#402 id=402 data-nosnippet>402</a>    } = <span class="kw-2">*</span>destination;
-<a href=#403 id=403 data-nosnippet>403</a>    <span class="kw">let </span>grid = observation.grid(id, <span class="kw-2">&amp;</span>groups[<span class="number">0</span>])<span class="question-mark">?</span>;
-<a href=#404 id=404 data-nosnippet>404</a>    <span class="kw">let </span>entry = observation.catalogue().partition(id);
-<a href=#405 id=405 data-nosnippet>405</a>    <span class="kw">let </span>extents = [
-<a href=#406 id=406 data-nosnippet>406</a>        grid.times_s.len(),
-<a href=#407 id=407 data-nosnippet>407</a>        grid.baselines.len(),
-<a href=#408 id=408 data-nosnippet>408</a>        entry.frequencies_hz.len(),
-<a href=#409 id=409 data-nosnippet>409</a>        entry.correlations.len(),
-<a href=#410 id=410 data-nosnippet>410</a>    ];
-<a href=#411 id=411 data-nosnippet>411</a>    <span class="kw">let </span>requested = chunk_shape(extents);
-<a href=#412 id=412 data-nosnippet>412</a>    <span class="kw">let </span>chunks: [u64; <span class="number">4</span>] = std::array::from_fn(|axis| {
-<a href=#413 id=413 data-nosnippet>413</a>        <span class="kw">let </span>extent = extents[axis].max(<span class="number">1</span>) <span class="kw">as </span>u64;
-<a href=#414 id=414 data-nosnippet>414</a>        <span class="kw">match </span>requested[axis] {
-<a href=#415 id=415 data-nosnippet>415</a>            <span class="number">0 </span>=&gt; extent,
-<a href=#416 id=416 data-nosnippet>416</a>            chunk =&gt; chunk.min(extent),
-<a href=#417 id=417 data-nosnippet>417</a>        }
-<a href=#418 id=418 data-nosnippet>418</a>    });
-<a href=#419 id=419 data-nosnippet>419</a>    <span class="kw">let </span>storage = Msv4StorageOptions {
-<a href=#420 id=420 data-nosnippet>420</a>        dataset_name: name.to_string(),
-<a href=#421 id=421 data-nosnippet>421</a>        creator: options.creator.clone(),
-<a href=#422 id=422 data-nosnippet>422</a>        creation_date: options.creation_date.clone(),
-<a href=#423 id=423 data-nosnippet>423</a>        chunks,
-<a href=#424 id=424 data-nosnippet>424</a>        codec: options.codec,
-<a href=#425 id=425 data-nosnippet>425</a>    };
-<a href=#426 id=426 data-nosnippet>426</a>    <span class="kw">let </span>names: Vec&lt;<span class="kw-2">&amp;</span>str&gt; = groups.iter().map(String::as_str).collect();
-<a href=#427 id=427 data-nosnippet>427</a>    <span class="kw">let </span><span class="kw-2">mut </span>writer = set.dataset(named, id, <span class="kw-2">&amp;</span>names, <span class="kw-2">&amp;</span>grid, <span class="kw-2">&amp;</span>storage)<span class="question-mark">?</span>;
-<a href=#428 id=428 data-nosnippet>428</a>    <span class="comment">// The pointing of the antennas the partition's baselines name, as
-<a href=#429 id=429 data-nosnippet>429</a>    // planned; dropped before the batches are read.
-<a href=#430 id=430 data-nosnippet>430</a>    </span><span class="kw">if let </span><span class="prelude-val">Some</span>(read) = pointing.read_for(id) {
-<a href=#431 id=431 data-nosnippet>431</a>        writer.write_pointing(named, <span class="kw-2">&amp;</span>observation.pointing(read)<span class="question-mark">?</span>)<span class="question-mark">?</span>;
-<a href=#432 id=432 data-nosnippet>432</a>    }
-<a href=#433 id=433 data-nosnippet>433</a>    <span class="kw">let </span>budget = (options.batch_bytes, <span class="prelude-val">Some</span>(writer.chunk_times()));
-<a href=#434 id=434 data-nosnippet>434</a>    <span class="kw">let </span>read = lockstep::read(observation, id, groups, Roles::ALL, budget, |batches| {
-<a href=#435 id=435 data-nosnippet>435</a>        writer.write_groups(batches)
-<a href=#436 id=436 data-nosnippet>436</a>    })<span class="question-mark">?</span>;
-<a href=#437 id=437 data-nosnippet>437</a>    <span class="prelude-val">Ok</span>(Converted {
-<a href=#438 id=438 data-nosnippet>438</a>        batches: read.batches,
-<a href=#439 id=439 data-nosnippet>439</a>        samples: read.samples,
-<a href=#440 id=440 data-nosnippet>440</a>        counters: writer.finish()<span class="question-mark">?</span>,
-<a href=#441 id=441 data-nosnippet>441</a>    })
-<a href=#442 id=442 data-nosnippet>442</a>}
-<a href=#443 id=443 data-nosnippet>443</a>
-<a href=#444 id=444 data-nosnippet>444</a><span class="attr">#[cfg(test)]
-<a href=#445 id=445 data-nosnippet>445</a></span><span class="kw">mod </span>tests {
-<a href=#446 id=446 data-nosnippet>446</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#447 id=447 data-nosnippet>447</a>
-<a href=#448 id=448 data-nosnippet>448</a>    <span class="attr">#[test]
-<a href=#449 id=449 data-nosnippet>449</a>    </span><span class="kw">fn </span>datasets_are_numbered_by_first_row_and_padded_to_the_largest() {
-<a href=#450 id=450 data-nosnippet>450</a>        <span class="kw">let </span>rows = [<span class="prelude-val">Some</span>(<span class="number">10</span>), <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">None</span>];
-<a href=#451 id=451 data-nosnippet>451</a>        <span class="macro">assert_eq!</span>(
-<a href=#452 id=452 data-nosnippet>452</a>            dataset_names(Path::new(<span class="string">"data/pilot.ms"</span>), <span class="kw-2">&amp;</span>rows),
-<a href=#453 id=453 data-nosnippet>453</a>            [<span class="string">"pilot_1"</span>, <span class="string">"pilot_0"</span>, <span class="string">"pilot_2"</span>]
-<a href=#454 id=454 data-nosnippet>454</a>        );
-<a href=#455 id=455 data-nosnippet>455</a>        <span class="kw">let </span>eleven: Vec&lt;<span class="prelude-ty">Option</span>&lt;u32&gt;&gt; = (<span class="number">0</span>..<span class="number">11</span>).rev().map(<span class="prelude-val">Some</span>).collect();
-<a href=#456 id=456 data-nosnippet>456</a>        <span class="kw">let </span>names = dataset_names(Path::new(<span class="string">"pilot.ms/"</span>), <span class="kw-2">&amp;</span>eleven);
-<a href=#457 id=457 data-nosnippet>457</a>        <span class="macro">assert_eq!</span>(names[<span class="number">10</span>], <span class="string">"pilot_00"</span>);
-<a href=#458 id=458 data-nosnippet>458</a>        <span class="macro">assert_eq!</span>(names[<span class="number">0</span>], <span class="string">"pilot_10"</span>);
-<a href=#459 id=459 data-nosnippet>459</a>        <span class="kw">for </span>path <span class="kw">in </span>[<span class="string">"."</span>, <span class="string">".."</span>] {
-<a href=#460 id=460 data-nosnippet>460</a>            <span class="kw">let </span>named = dataset_names(Path::new(path), <span class="kw-2">&amp;</span>[<span class="prelude-val">Some</span>(<span class="number">0</span>)]);
-<a href=#461 id=461 data-nosnippet>461</a>            <span class="macro">assert!</span>(
-<a href=#462 id=462 data-nosnippet>462</a>                !named[<span class="number">0</span>].starts_with(<span class="string">"dataset"</span>) &amp;&amp; !named[<span class="number">0</span>].starts_with(<span class="string">'_'</span>),
-<a href=#463 id=463 data-nosnippet>463</a>                <span class="string">"{path}: {named:?}"
-<a href=#464 id=464 data-nosnippet>464</a>            </span>);
-<a href=#465 id=465 data-nosnippet>465</a>        }
-<a href=#466 id=466 data-nosnippet>466</a>    }
-<a href=#467 id=467 data-nosnippet>467</a>}
+<a href=#309 id=309 data-nosnippet>309</a>    <span class="kw">let </span><span class="kw-2">mut </span>named = observation.catalogue().as_ref().clone();
+<a href=#310 id=310 data-nosnippet>310</a>    name_msv4_entities(<span class="kw-2">&amp;mut </span>named, <span class="kw-2">&amp;</span>windows, <span class="kw-2">&amp;</span>sources);
+<a href=#311 id=311 data-nosnippet>311</a>    <span class="kw">let </span>datasets = dataset_names(source, <span class="kw-2">&amp;</span>first_rows);
+<a href=#312 id=312 data-nosnippet>312</a>    <span class="prelude-val">Ok</span>(Named {
+<a href=#313 id=313 data-nosnippet>313</a>        observation: Box::new(observation),
+<a href=#314 id=314 data-nosnippet>314</a>        catalogue: named,
+<a href=#315 id=315 data-nosnippet>315</a>        datasets,
+<a href=#316 id=316 data-nosnippet>316</a>    })
+<a href=#317 id=317 data-nosnippet>317</a>}
+<a href=#318 id=318 data-nosnippet>318</a>
+<a href=#319 id=319 data-nosnippet>319</a><span class="doccomment">/// Each partition's dataset name, as XRADIO's converter names an MSv2's:
+<a href=#320 id=320 data-nosnippet>320</a>/// the file name without `.ms`, then the partition's number in the order
+<a href=#321 id=321 data-nosnippet>321</a>/// of `first_rows`, the partitions' first MAIN rows, padded with zeros to
+<a href=#322 id=322 data-nosnippet>322</a>/// the width of the largest. The path is made absolute, and resolved when
+<a href=#323 id=323 data-nosnippet>323</a>/// that leaves no file name, so `.`, `..` and a trailing `/` name the
+<a href=#324 id=324 data-nosnippet>324</a>/// MeasurementSet they stand for, where XRADIO's converter names `.`'s
+<a href=#325 id=325 data-nosnippet>325</a>/// datasets `_0`, `..`'s `.._0` and `/`'s `_0` (here `dataset_0`, `/`
+<a href=#326 id=326 data-nosnippet>326</a>/// having no name).
+<a href=#327 id=327 data-nosnippet>327</a></span><span class="kw">fn </span>dataset_names(source: <span class="kw-2">&amp;</span>Path, first_rows: <span class="kw-2">&amp;</span>[<span class="prelude-ty">Option</span>&lt;u32&gt;]) -&gt; Vec&lt;String&gt; {
+<a href=#328 id=328 data-nosnippet>328</a>    <span class="kw">let </span><span class="kw-2">mut </span>path = std::path::absolute(source).unwrap_or_else(|<span class="kw">_</span>| source.to_path_buf());
+<a href=#329 id=329 data-nosnippet>329</a>    <span class="kw">if </span>path.file_name().is_none() {
+<a href=#330 id=330 data-nosnippet>330</a>        path = std::fs::canonicalize(source).unwrap_or(path);
+<a href=#331 id=331 data-nosnippet>331</a>    }
+<a href=#332 id=332 data-nosnippet>332</a>    <span class="kw">let </span>stem = path.file_name().map_or_else(
+<a href=#333 id=333 data-nosnippet>333</a>        || <span class="string">"dataset"</span>.to_string(),
+<a href=#334 id=334 data-nosnippet>334</a>        |name| name.to_string_lossy().replace(<span class="string">".ms"</span>, <span class="string">""</span>),
+<a href=#335 id=335 data-nosnippet>335</a>    );
+<a href=#336 id=336 data-nosnippet>336</a>    <span class="kw">let </span><span class="kw-2">mut </span>order: Vec&lt;usize&gt; = (<span class="number">0</span>..first_rows.len()).collect();
+<a href=#337 id=337 data-nosnippet>337</a>    order.sort_by_key(|index| (first_rows[<span class="kw-2">*</span>index].unwrap_or(u32::MAX), <span class="kw-2">*</span>index));
+<a href=#338 id=338 data-nosnippet>338</a>    <span class="kw">let </span>width = first_rows.len().saturating_sub(<span class="number">1</span>).to_string().len();
+<a href=#339 id=339 data-nosnippet>339</a>    <span class="kw">let </span><span class="kw-2">mut </span>names = <span class="macro">vec!</span>[String::new(); first_rows.len()];
+<a href=#340 id=340 data-nosnippet>340</a>    <span class="kw">for </span>(number, index) <span class="kw">in </span>order.into_iter().enumerate() {
+<a href=#341 id=341 data-nosnippet>341</a>        names[index] = <span class="macro">format!</span>(<span class="string">"{stem}_{number:0width$}"</span>);
+<a href=#342 id=342 data-nosnippet>342</a>    }
+<a href=#343 id=343 data-nosnippet>343</a>    names
+<a href=#344 id=344 data-nosnippet>344</a>}
+<a href=#345 id=345 data-nosnippet>345</a>
+<a href=#346 id=346 data-nosnippet>346</a><span class="doccomment">/// What every partition is written into: the processing set, the
+<a href=#347 id=347 data-nosnippet>347</a>/// catalogue its datasets are declared with, and the pointing carried.
+<a href=#348 id=348 data-nosnippet>348</a></span><span class="kw">struct </span>Destination&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#349 id=349 data-nosnippet>349</a>    set: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>Msv4ProcessingSetWriter,
+<a href=#350 id=350 data-nosnippet>350</a>    named: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>Catalogue,
+<a href=#351 id=351 data-nosnippet>351</a>    pointing: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>PointingPlan,
+<a href=#352 id=352 data-nosnippet>352</a>    chunk_shape: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>ChunkShape,
+<a href=#353 id=353 data-nosnippet>353</a>}
+<a href=#354 id=354 data-nosnippet>354</a>
+<a href=#355 id=355 data-nosnippet>355</a><span class="doccomment">/// Convert partition `id` into dataset `name` of the destination: its
+<a href=#356 id=356 data-nosnippet>356</a>/// pointing, then one traversal per selected group in lockstep, each batch
+<a href=#357 id=357 data-nosnippet>357</a>/// of the same whole times.
+<a href=#358 id=358 data-nosnippet>358</a></span><span class="kw">fn </span>partition(
+<a href=#359 id=359 data-nosnippet>359</a>    destination: <span class="kw-2">&amp;</span>Destination&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#360 id=360 data-nosnippet>360</a>    observation: <span class="kw-2">&amp;</span><span class="kw">dyn </span>Observation,
+<a href=#361 id=361 data-nosnippet>361</a>    id: PartitionId,
+<a href=#362 id=362 data-nosnippet>362</a>    groups: <span class="kw-2">&amp;</span>[String],
+<a href=#363 id=363 data-nosnippet>363</a>    name: <span class="kw-2">&amp;</span>str,
+<a href=#364 id=364 data-nosnippet>364</a>    options: <span class="kw-2">&amp;</span>ConversionOptions,
+<a href=#365 id=365 data-nosnippet>365</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Converted, ObservationError&gt; {
+<a href=#366 id=366 data-nosnippet>366</a>    <span class="kw">let </span>Destination {
+<a href=#367 id=367 data-nosnippet>367</a>        set,
+<a href=#368 id=368 data-nosnippet>368</a>        named,
+<a href=#369 id=369 data-nosnippet>369</a>        pointing,
+<a href=#370 id=370 data-nosnippet>370</a>        chunk_shape,
+<a href=#371 id=371 data-nosnippet>371</a>    } = <span class="kw-2">*</span>destination;
+<a href=#372 id=372 data-nosnippet>372</a>    <span class="kw">let </span>grid = observation.grid(id, <span class="kw-2">&amp;</span>groups[<span class="number">0</span>])<span class="question-mark">?</span>;
+<a href=#373 id=373 data-nosnippet>373</a>    <span class="kw">let </span>entry = observation.catalogue().partition(id);
+<a href=#374 id=374 data-nosnippet>374</a>    <span class="kw">let </span>extents = [
+<a href=#375 id=375 data-nosnippet>375</a>        grid.times_s.len(),
+<a href=#376 id=376 data-nosnippet>376</a>        grid.baselines.len(),
+<a href=#377 id=377 data-nosnippet>377</a>        entry.frequencies_hz.len(),
+<a href=#378 id=378 data-nosnippet>378</a>        entry.correlations.len(),
+<a href=#379 id=379 data-nosnippet>379</a>    ];
+<a href=#380 id=380 data-nosnippet>380</a>    <span class="kw">let </span>requested = chunk_shape(extents);
+<a href=#381 id=381 data-nosnippet>381</a>    <span class="kw">let </span>chunks: [u64; <span class="number">4</span>] = std::array::from_fn(|axis| {
+<a href=#382 id=382 data-nosnippet>382</a>        <span class="kw">let </span>extent = extents[axis].max(<span class="number">1</span>) <span class="kw">as </span>u64;
+<a href=#383 id=383 data-nosnippet>383</a>        <span class="kw">match </span>requested[axis] {
+<a href=#384 id=384 data-nosnippet>384</a>            <span class="number">0 </span>=&gt; extent,
+<a href=#385 id=385 data-nosnippet>385</a>            chunk =&gt; chunk.min(extent),
+<a href=#386 id=386 data-nosnippet>386</a>        }
+<a href=#387 id=387 data-nosnippet>387</a>    });
+<a href=#388 id=388 data-nosnippet>388</a>    <span class="kw">let </span>storage = Msv4StorageOptions {
+<a href=#389 id=389 data-nosnippet>389</a>        dataset_name: name.to_string(),
+<a href=#390 id=390 data-nosnippet>390</a>        creator: options.creator.clone(),
+<a href=#391 id=391 data-nosnippet>391</a>        creation_date: options.creation_date.clone(),
+<a href=#392 id=392 data-nosnippet>392</a>        chunks,
+<a href=#393 id=393 data-nosnippet>393</a>        codec: options.codec,
+<a href=#394 id=394 data-nosnippet>394</a>    };
+<a href=#395 id=395 data-nosnippet>395</a>    <span class="kw">let </span>names: Vec&lt;<span class="kw-2">&amp;</span>str&gt; = groups.iter().map(String::as_str).collect();
+<a href=#396 id=396 data-nosnippet>396</a>    <span class="kw">let </span><span class="kw-2">mut </span>writer = set.dataset(named, id, <span class="kw-2">&amp;</span>names, <span class="kw-2">&amp;</span>grid, <span class="kw-2">&amp;</span>storage)<span class="question-mark">?</span>;
+<a href=#397 id=397 data-nosnippet>397</a>    <span class="comment">// The pointing of the antennas the partition's baselines name, as
+<a href=#398 id=398 data-nosnippet>398</a>    // planned; dropped before the batches are read.
+<a href=#399 id=399 data-nosnippet>399</a>    </span><span class="kw">if let </span><span class="prelude-val">Some</span>(read) = pointing.read_for(id) {
+<a href=#400 id=400 data-nosnippet>400</a>        writer.write_pointing(named, <span class="kw-2">&amp;</span>observation.pointing(read)<span class="question-mark">?</span>)<span class="question-mark">?</span>;
+<a href=#401 id=401 data-nosnippet>401</a>    }
+<a href=#402 id=402 data-nosnippet>402</a>    <span class="kw">let </span>budget = (options.batch_bytes, <span class="prelude-val">Some</span>(writer.chunk_times()));
+<a href=#403 id=403 data-nosnippet>403</a>    <span class="kw">let </span>read = lockstep::read(observation, id, groups, Roles::ALL, budget, |batches| {
+<a href=#404 id=404 data-nosnippet>404</a>        writer.write_groups(batches)
+<a href=#405 id=405 data-nosnippet>405</a>    })<span class="question-mark">?</span>;
+<a href=#406 id=406 data-nosnippet>406</a>    <span class="prelude-val">Ok</span>(Converted {
+<a href=#407 id=407 data-nosnippet>407</a>        batches: read.batches,
+<a href=#408 id=408 data-nosnippet>408</a>        samples: read.samples,
+<a href=#409 id=409 data-nosnippet>409</a>        counters: writer.finish()<span class="question-mark">?</span>,
+<a href=#410 id=410 data-nosnippet>410</a>    })
+<a href=#411 id=411 data-nosnippet>411</a>}
+<a href=#412 id=412 data-nosnippet>412</a>
+<a href=#413 id=413 data-nosnippet>413</a><span class="attr">#[cfg(test)]
+<a href=#414 id=414 data-nosnippet>414</a></span><span class="kw">mod </span>tests {
+<a href=#415 id=415 data-nosnippet>415</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#416 id=416 data-nosnippet>416</a>
+<a href=#417 id=417 data-nosnippet>417</a>    <span class="attr">#[test]
+<a href=#418 id=418 data-nosnippet>418</a>    </span><span class="kw">fn </span>datasets_are_numbered_by_first_row_and_padded_to_the_largest() {
+<a href=#419 id=419 data-nosnippet>419</a>        <span class="kw">let </span>rows = [<span class="prelude-val">Some</span>(<span class="number">10</span>), <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">None</span>];
+<a href=#420 id=420 data-nosnippet>420</a>        <span class="macro">assert_eq!</span>(
+<a href=#421 id=421 data-nosnippet>421</a>            dataset_names(Path::new(<span class="string">"data/pilot.ms"</span>), <span class="kw-2">&amp;</span>rows),
+<a href=#422 id=422 data-nosnippet>422</a>            [<span class="string">"pilot_1"</span>, <span class="string">"pilot_0"</span>, <span class="string">"pilot_2"</span>]
+<a href=#423 id=423 data-nosnippet>423</a>        );
+<a href=#424 id=424 data-nosnippet>424</a>        <span class="kw">let </span>eleven: Vec&lt;<span class="prelude-ty">Option</span>&lt;u32&gt;&gt; = (<span class="number">0</span>..<span class="number">11</span>).rev().map(<span class="prelude-val">Some</span>).collect();
+<a href=#425 id=425 data-nosnippet>425</a>        <span class="kw">let </span>names = dataset_names(Path::new(<span class="string">"pilot.ms/"</span>), <span class="kw-2">&amp;</span>eleven);
+<a href=#426 id=426 data-nosnippet>426</a>        <span class="macro">assert_eq!</span>(names[<span class="number">10</span>], <span class="string">"pilot_00"</span>);
+<a href=#427 id=427 data-nosnippet>427</a>        <span class="macro">assert_eq!</span>(names[<span class="number">0</span>], <span class="string">"pilot_10"</span>);
+<a href=#428 id=428 data-nosnippet>428</a>        <span class="kw">for </span>path <span class="kw">in </span>[<span class="string">"."</span>, <span class="string">".."</span>] {
+<a href=#429 id=429 data-nosnippet>429</a>            <span class="kw">let </span>named = dataset_names(Path::new(path), <span class="kw-2">&amp;</span>[<span class="prelude-val">Some</span>(<span class="number">0</span>)]);
+<a href=#430 id=430 data-nosnippet>430</a>            <span class="macro">assert!</span>(
+<a href=#431 id=431 data-nosnippet>431</a>                !named[<span class="number">0</span>].starts_with(<span class="string">"dataset"</span>) &amp;&amp; !named[<span class="number">0</span>].starts_with(<span class="string">'_'</span>),
+<a href=#432 id=432 data-nosnippet>432</a>                <span class="string">"{path}: {named:?}"
+<a href=#433 id=433 data-nosnippet>433</a>            </span>);
+<a href=#434 id=434 data-nosnippet>434</a>        }
+<a href=#435 id=435 data-nosnippet>435</a>    }
+<a href=#436 id=436 data-nosnippet>436</a>}
 </code></pre></div></section></main></body></html>

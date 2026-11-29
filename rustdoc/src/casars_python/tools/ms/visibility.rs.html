@@ -453,7 +453,7 @@
 <a href=#453 id=453 data-nosnippet>453</a>        <span class="attr">#[pyo3(from_py_with = hanning_column)] </span>datacolumn: HanningDataColumn,
 <a href=#454 id=454 data-nosnippet>454</a>    ) -&gt; PyResult&lt;bool&gt; {
 <a href=#455 id=455 data-nosnippet>455</a>        py.detach(|| {
-<a href=#456 id=456 data-nosnippet>456</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#456 id=456 data-nosnippet>456</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#457 id=457 data-nosnippet>457</a>            <span class="kw">match </span>attached.as_mut().filter(|ms| ms.writable) {
 <a href=#458 id=458 data-nosnippet>458</a>                <span class="prelude-val">Some</span>(ms) =&gt; ms.hanning_rows(datacolumn),
 <a href=#459 id=459 data-nosnippet>459</a>                <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(<span class="bool-val">false</span>),
@@ -483,7 +483,7 @@
 <a href=#483 id=483 data-nosnippet>483</a>            legacy_axes: <span class="prelude-val">None</span>,
 <a href=#484 id=484 data-nosnippet>484</a>        };
 <a href=#485 id=485 data-nosnippet>485</a>        <span class="kw">let </span>reply = py.detach(|| -&gt; PyResult&lt;CasaValue&gt; {
-<a href=#486 id=486 data-nosnippet>486</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#486 id=486 data-nosnippet>486</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#487 id=487 data-nosnippet>487</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(ms) = attached.as_mut() <span class="kw">else </span>{
 <a href=#488 id=488 data-nosnippet>488</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(CasaValue::empty_record());
 <a href=#489 id=489 data-nosnippet>489</a>            };
@@ -515,7 +515,7 @@
 <a href=#515 id=515 data-nosnippet>515</a>        <span class="attr">#[pyo3(from_py_with = channel_increment)] </span>inc: i64,
 <a href=#516 id=516 data-nosnippet>516</a>    ) -&gt; PyResult&lt;bool&gt; {
 <a href=#517 id=517 data-nosnippet>517</a>        py.detach(|| {
-<a href=#518 id=518 data-nosnippet>518</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#518 id=518 data-nosnippet>518</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#519 id=519 data-nosnippet>519</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(ms) = attached.as_mut() <span class="kw">else </span>{
 <a href=#520 id=520 data-nosnippet>520</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="bool-val">false</span>);
 <a href=#521 id=521 data-nosnippet>521</a>            };
@@ -550,7 +550,7 @@
 <a href=#550 id=550 data-nosnippet>550</a>    ) -&gt; PyResult&lt;bool&gt; {
 <a href=#551 id=551 data-nosnippet>551</a>        <span class="kw">let </span>wanted = requested_strings(wantedpol, <span class="string">"wantedpol"</span>)<span class="question-mark">?</span>;
 <a href=#552 id=552 data-nosnippet>552</a>        py.detach(|| {
-<a href=#553 id=553 data-nosnippet>553</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#553 id=553 data-nosnippet>553</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#554 id=554 data-nosnippet>554</a>            <span class="kw">match </span>attached.as_mut() {
 <a href=#555 id=555 data-nosnippet>555</a>                <span class="prelude-val">Some</span>(ms) =&gt; ms.select_visibility_polarization(<span class="kw-2">&amp;</span>wanted),
 <a href=#556 id=556 data-nosnippet>556</a>                <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(<span class="bool-val">false</span>),

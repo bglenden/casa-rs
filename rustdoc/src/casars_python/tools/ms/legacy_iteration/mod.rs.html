@@ -44,7 +44,7 @@
 <a href=#44 id=44 data-nosnippet>44</a>        <span class="kw">let </span>columns = requested_strings(columns, <span class="string">"columns"</span>)<span class="question-mark">?</span>;
 <a href=#45 id=45 data-nosnippet>45</a>        deprecation(py, <span class="string">"iterinitold"</span>, <span class="string">"iterinit"</span>)<span class="question-mark">?</span>;
 <a href=#46 id=46 data-nosnippet>46</a>        py.detach(|| {
-<a href=#47 id=47 data-nosnippet>47</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#47 id=47 data-nosnippet>47</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#48 id=48 data-nosnippet>48</a>            <span class="kw">match </span>attached.as_mut() {
 <a href=#49 id=49 data-nosnippet>49</a>                <span class="prelude-val">Some</span>(ms) =&gt; {
 <a href=#50 id=50 data-nosnippet>50</a>                    ms.start_legacy_iteration(<span class="kw-2">&amp;</span>columns, interval, maxrows, adddefaultsortcolumns)
@@ -73,7 +73,7 @@
 <a href=#73 id=73 data-nosnippet>73</a><span class="kw">impl </span>PyMsTool {
 <a href=#74 id=74 data-nosnippet>74</a>    <span class="kw">fn </span>move_legacy_iteration(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;, movement: Move) -&gt; PyResult&lt;bool&gt; {
 <a href=#75 id=75 data-nosnippet>75</a>        py.detach(|| {
-<a href=#76 id=76 data-nosnippet>76</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#76 id=76 data-nosnippet>76</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#77 id=77 data-nosnippet>77</a>            <span class="kw">match </span>attached.as_mut() {
 <a href=#78 id=78 data-nosnippet>78</a>                <span class="prelude-val">Some</span>(ms) =&gt; ms.move_saved_legacy_iteration(movement),
 <a href=#79 id=79 data-nosnippet>79</a>                <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(<span class="bool-val">false</span>),

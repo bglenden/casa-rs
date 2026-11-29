@@ -74,7 +74,7 @@
 <a href=#74 id=74 data-nosnippet>74</a>        options: <span class="kw-2">&amp;</span>LegacyStatWtOptions,
 <a href=#75 id=75 data-nosnippet>75</a>        timebin: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Variant&gt;,
 <a href=#76 id=76 data-nosnippet>76</a>    ) -&gt; PyResult&lt;bool&gt; {
-<a href=#77 id=77 data-nosnippet>77</a>        <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#77 id=77 data-nosnippet>77</a>        <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#78 id=78 data-nosnippet>78</a>        <span class="kw">let </span>ms = attached
 <a href=#79 id=79 data-nosnippet>79</a>            .as_mut()
 <a href=#80 id=80 data-nosnippet>80</a>            .ok_or_else(|| runtime_error(<span class="string">"Table ... Null table object does not exist"</span>))<span class="question-mark">?</span>;

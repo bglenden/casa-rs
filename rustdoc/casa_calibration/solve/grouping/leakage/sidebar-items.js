@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["LeakageSolveKind"],"fn":["solve_polarization"],"struct":["LeakageSolveRequest","PolarizationSolveOutcome"]};
+window.SIDEBAR_ITEMS = {"enum":["LeakageSolveKind"],"fn":["solve_polarization","solve_polarization_with_cancellation"],"struct":["LeakageSolveRequest","PolarizationSolveOutcome"]};

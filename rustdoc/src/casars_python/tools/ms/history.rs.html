@@ -26,7 +26,7 @@
 <a href=#26 id=26 data-nosnippet>26</a>    <span class="attr">#[pyo3(signature = (), text_signature = <span class="string">"($self)"</span>)]
 <a href=#27 id=27 data-nosnippet>27</a>    </span><span class="kw">fn </span>listhistory(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;) -&gt; PyResult&lt;bool&gt; {
 <a href=#28 id=28 data-nosnippet>28</a>        <span class="kw">let </span>entries = py.detach(|| -&gt; PyResult&lt;<span class="kw">_</span>&gt; {
-<a href=#29 id=29 data-nosnippet>29</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#29 id=29 data-nosnippet>29</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#30 id=30 data-nosnippet>30</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(attachment) = attached.as_mut() <span class="kw">else </span>{
 <a href=#31 id=31 data-nosnippet>31</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
 <a href=#32 id=32 data-nosnippet>32</a>            };
@@ -91,7 +91,7 @@
 <a href=#91 id=91 data-nosnippet>91</a>    ) -&gt; PyResult&lt;bool&gt; {
 <a href=#92 id=92 data-nosnippet>92</a>        <span class="kw">let </span>message = message.unwrap_or_default();
 <a href=#93 id=93 data-nosnippet>93</a>        <span class="kw">if </span>message.is_empty() &amp;&amp; parms.as_deref().is_none_or(str::is_empty) {
-<a href=#94 id=94 data-nosnippet>94</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="bool-val">false</span>);
+<a href=#94 id=94 data-nosnippet>94</a>            <span class="kw">return </span><span class="self">self</span>.attached.native_noop();
 <a href=#95 id=95 data-nosnippet>95</a>        }
 <a href=#96 id=96 data-nosnippet>96</a>        <span class="self">self</span>.append_history(py, <span class="macro">vec!</span>[message], parms, origin, msname, app)
 <a href=#97 id=97 data-nosnippet>97</a>    }
@@ -123,13 +123,13 @@
 <a href=#123 id=123 data-nosnippet>123</a>    ) -&gt; PyResult&lt;bool&gt; {
 <a href=#124 id=124 data-nosnippet>124</a>        <span class="kw">let </span>parms = parms.as_deref().unwrap_or(<span class="string">""</span>);
 <a href=#125 id=125 data-nosnippet>125</a>        <span class="kw">if </span>messages.is_empty() &amp;&amp; parms.is_empty() {
-<a href=#126 id=126 data-nosnippet>126</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="bool-val">false</span>);
+<a href=#126 id=126 data-nosnippet>126</a>            <span class="kw">return </span><span class="self">self</span>.attached.native_noop();
 <a href=#127 id=127 data-nosnippet>127</a>        }
 <a href=#128 id=128 data-nosnippet>128</a>        <span class="kw">let </span>origin = origin.as_deref().unwrap_or(<span class="string">""</span>);
 <a href=#129 id=129 data-nosnippet>129</a>        <span class="kw">let </span>app = app.as_deref().unwrap_or(<span class="string">"ms"</span>);
 <a href=#130 id=130 data-nosnippet>130</a>        <span class="kw">let </span>target = target.filter(|path| !path.as_os_str().is_empty());
 <a href=#131 id=131 data-nosnippet>131</a>        py.detach(|| {
-<a href=#132 id=132 data-nosnippet>132</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#132 id=132 data-nosnippet>132</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#133 id=133 data-nosnippet>133</a>            <span class="kw">let </span><span class="kw-2">mut </span>no_locks = BTreeMap::new();
 <a href=#134 id=134 data-nosnippet>134</a>            <span class="kw">let </span>result = <span class="kw">if let </span>(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(ms)) = (<span class="kw-2">&amp;</span>target, attached.as_mut()) {
 <a href=#135 id=135 data-nosnippet>135</a>                ms.working_metadata_link()

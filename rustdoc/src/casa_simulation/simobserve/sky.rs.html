@@ -99,7 +99,7 @@
 <a href=#99 id=99 data-nosnippet>99</a>/// with `complist`'s components added, into `&lt;stem&gt;.skymodel.flat`.
 <a href=#100 id=100 data-nosnippet>100</a></span><span class="kw">fn </span>image_model(run: <span class="kw-2">&amp;mut </span>Run&lt;<span class="lifetime">'_</span>&gt;, skymodel: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;SkyInput, SimobserveError&gt; {
 <a href=#101 id=101 data-nosnippet>101</a>    <span class="kw">let </span>parameters = run.parameters;
-<a href=#102 id=102 data-nosnippet>102</a>    <span class="kw">let </span>default_model = <span class="macro">format!</span>(<span class="string">"{}.skymodel"</span>, run.stem);
+<a href=#102 id=102 data-nosnippet>102</a>    <span class="kw">let </span>default_model = <span class="macro">format!</span>(<span class="string">"{}.skymodel"</span>, run.output_stem());
 <a href=#103 id=103 data-nosnippet>103</a>    <span class="kw">let </span>newmodel = <span class="kw">if </span>skymodel == Path::new(<span class="kw-2">&amp;</span>default_model) {
 <a href=#104 id=104 data-nosnippet>104</a>        run.file(<span class="string">".newmodel"</span>)
 <a href=#105 id=105 data-nosnippet>105</a>    } <span class="kw">else </span>{

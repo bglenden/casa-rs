@@ -8,7 +8,7 @@
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut};
 <a href=#9 id=9 data-nosnippet>9</a>
 <a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span><span class="kw">super</span>::<span class="kw">super</span>::{SessionResources, spectral::DataDescription};
-<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use super</span>::{SimulatorError, SimulatorResult, index};
+<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use super</span>::{SimulatorError, SimulatorResult};
 <a href=#12 id=12 data-nosnippet>12</a>
 <a href=#13 id=13 data-nosnippet>13</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">struct </span>Mappings {
 <a href=#14 id=14 data-nosnippet>14</a>    <span class="kw">pub</span>(<span class="kw">super</span>) polarizations: Arc&lt;Vec&lt;Vec&lt;i32&gt;&gt;&gt;,
@@ -121,4 +121,16 @@
 <a href=#121 id=121 data-nosnippet>121</a>        memory: Arc::new(reservation),
 <a href=#122 id=122 data-nosnippet>122</a>    })
 <a href=#123 id=123 data-nosnippet>123</a>}
+<a href=#124 id=124 data-nosnippet>124</a>
+<a href=#125 id=125 data-nosnippet>125</a><span class="doccomment">/// `value`, MAIN row `row`'s `column`, as an index below `count`.
+<a href=#126 id=126 data-nosnippet>126</a></span><span class="kw">fn </span>index(value: i32, count: usize, row: usize, column: <span class="kw-2">&amp;</span>str) -&gt; SimulatorResult&lt;usize&gt; {
+<a href=#127 id=127 data-nosnippet>127</a>    usize::try_from(value)
+<a href=#128 id=128 data-nosnippet>128</a>        .ok()
+<a href=#129 id=129 data-nosnippet>129</a>        .filter(|<span class="kw-2">&amp;</span>index| index &lt; count)
+<a href=#130 id=130 data-nosnippet>130</a>        .ok_or_else(|| {
+<a href=#131 id=131 data-nosnippet>131</a>            SimulatorError::raised(<span class="macro">format!</span>(
+<a href=#132 id=132 data-nosnippet>132</a>                <span class="string">"openfromms: MAIN row {row} has {column} {value}, which does not exist"
+<a href=#133 id=133 data-nosnippet>133</a>            </span>))
+<a href=#134 id=134 data-nosnippet>134</a>        })
+<a href=#135 id=135 data-nosnippet>135</a>}
 </code></pre></div></section></main></body></html>

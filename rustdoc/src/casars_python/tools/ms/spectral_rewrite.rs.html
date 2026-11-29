@@ -379,7 +379,7 @@
 <a href=#379 id=379 data-nosnippet>379</a>
 <a href=#380 id=380 data-nosnippet>380</a><span class="kw">impl </span>PyMsTool {
 <a href=#381 id=381 data-nosnippet>381</a>    <span class="kw">fn </span>invalid_regridspw(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; PyResult&lt;bool&gt; {
-<a href=#382 id=382 data-nosnippet>382</a>        <span class="kw">let </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#382 id=382 data-nosnippet>382</a>        <span class="kw">let </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#383 id=383 data-nosnippet>383</a>        <span class="kw">if </span>attached.as_ref().is_some_and(|ms| ms.writable) {
 <a href=#384 id=384 data-nosnippet>384</a>            <span class="prelude-val">Err</span>(runtime_error(<span class="string">"Regridding failed."</span>))
 <a href=#385 id=385 data-nosnippet>385</a>        } <span class="kw">else </span>{
@@ -389,7 +389,7 @@
 <a href=#389 id=389 data-nosnippet>389</a>
 <a href=#390 id=390 data-nosnippet>390</a>    <span class="kw">fn </span>rewrite_spectra(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;, <span class="kw-2">mut </span>rewrite: SpectralRewrite) -&gt; PyResult&lt;bool&gt; {
 <a href=#391 id=391 data-nosnippet>391</a>        py.detach(|| {
-<a href=#392 id=392 data-nosnippet>392</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock().map_err(runtime_error)<span class="question-mark">?</span>;
+<a href=#392 id=392 data-nosnippet>392</a>            <span class="kw">let </span><span class="kw-2">mut </span>attached = <span class="self">self</span>.attached.lock()<span class="question-mark">?</span>;
 <a href=#393 id=393 data-nosnippet>393</a>            <span class="kw">let </span>cvel = rewrite.method() == <span class="string">"cvel"</span>;
 <a href=#394 id=394 data-nosnippet>394</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(ms) = attached.as_mut() <span class="kw">else </span>{
 <a href=#395 id=395 data-nosnippet>395</a>                <span class="kw">return if </span>cvel {

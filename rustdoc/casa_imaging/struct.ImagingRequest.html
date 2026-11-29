@@ -3,7 +3,7 @@
     pub imagename: <a class="struct" href="https://doc.rust-lang.org/1.100.1/std/path/struct.PathBuf.html" title="struct std::path::PathBuf">PathBuf</a>,
     pub imsize: [<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.usize.html">usize</a>; <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.array.html">2</a>],
     pub cell: [<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.f64.html">f64</a>; <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.array.html">2</a>],
-    pub projection: Projection,
+    pub projection: <a class="enum" href="../casa_imaging_model/sky_projection/enum.Projection.html" title="enum casa_imaging_model::sky_projection::Projection">Projection</a>,
     pub datacolumn: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="enum" href="enum.DataColumn.html" title="enum casa_imaging::DataColumn">DataColumn</a>&gt;,
     pub savemodel: <a class="enum" href="enum.SaveModel.html" title="enum casa_imaging::SaveModel">SaveModel</a>,
     pub outlierfile: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.1/std/path/struct.PathBuf.html" title="struct std::path::PathBuf">PathBuf</a>&gt;,
@@ -64,7 +64,7 @@
     pub robust: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.f64.html">f64</a>,
     pub npixels: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.usize.html">usize</a>,
     pub noise: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.f64.html">f64</a>&gt;,
-    pub uvtaper: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;UvTaper&gt;,
+    pub uvtaper: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="../casa_imaging_model/weighting/struct.UvTaper.html" title="struct casa_imaging_model::weighting::UvTaper">UvTaper</a>&gt;,
     pub gridder: <a class="enum" href="enum.Gridder.html" title="enum casa_imaging::Gridder">Gridder</a>,
     pub write_pb: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>,
     pub pbcor: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>,
@@ -89,7 +89,7 @@ the working directory, as CASA’s is.</p>
 <code>imsize</code> does.</p>
 </div><span id="structfield.cell" class="structfield section-header"><a href="#structfield.cell" class="anchor field">§</a><code>cell: [<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.f64.html">f64</a>; <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.array.html">2</a>]</code></span><div class="docblock"><p>Cell along x and y in arcseconds; one value sizes both, as CASA’s
 <code>cell</code> does.</p>
-</div><span id="structfield.projection" class="structfield section-header"><a href="#structfield.projection" class="anchor field">§</a><code>projection: Projection</code></span><div class="docblock"><p>The celestial projection of the image’s direction axes, CASA’s
+</div><span id="structfield.projection" class="structfield section-header"><a href="#structfield.projection" class="anchor field">§</a><code>projection: <a class="enum" href="../casa_imaging_model/sky_projection/enum.Projection.html" title="enum casa_imaging_model::sky_projection::Projection">Projection</a></code></span><div class="docblock"><p>The celestial projection of the image’s direction axes, CASA’s
 <code>projection</code> (<code>SIN</code> by default).</p>
 </div><span id="structfield.datacolumn" class="structfield section-header"><a href="#structfield.datacolumn" class="anchor field">§</a><code>datacolumn: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="enum" href="enum.DataColumn.html" title="enum casa_imaging::DataColumn">DataColumn</a>&gt;</code></span><div class="docblock"><p>The visibility column imaged; <code>None</code> takes <code>CORRECTED_DATA</code> when it
 exists and <code>DATA</code> otherwise. <code>CORRECTED_DATA</code> asked for on a
@@ -193,7 +193,7 @@ per-channel density); 0 is the image’s own cells, and the value of
 a weighting without a density.</p>
 </div><span id="structfield.noise" class="structfield section-header"><a href="#structfield.noise" class="anchor field">§</a><code>noise: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.f64.html">f64</a>&gt;</code></span><div class="docblock"><p>CASA’s <code>noise</code> in Jy, the visibility noise of <code>briggsabs</code>; <code>None</code>
 for every other weighting, which does not read it.</p>
-</div><span id="structfield.uvtaper" class="structfield section-header"><a href="#structfield.uvtaper" class="anchor field">§</a><code>uvtaper: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;UvTaper&gt;</code></span><div class="docblock"><p>CASA’s <code>uvtaper</code>, a Gaussian taper of the imaging weights, read as
+</div><span id="structfield.uvtaper" class="structfield section-header"><a href="#structfield.uvtaper" class="anchor field">§</a><code>uvtaper: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="../casa_imaging_model/weighting/struct.UvTaper.html" title="struct casa_imaging_model::weighting::UvTaper">UvTaper</a>&gt;</code></span><div class="docblock"><p>CASA’s <code>uvtaper</code>, a Gaussian taper of the imaging weights, read as
 <code>VisImagingWeight::setFilter</code> reads it: an angle is the image-plane
 FWHM and wavelengths are the uv-plane HWHM. <code>None</code> when it is empty
 or its first entry is.</p>

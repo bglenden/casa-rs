@@ -3,7 +3,7 @@
 <a href=#3 id=3 data-nosnippet>3</a>//! images, on the shared task front end.
 <a href=#4 id=4 data-nosnippet>4</a>
 <a href=#5 id=5 data-nosnippet>5</a></span><span class="kw">use crate</span>::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
-<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>casa_imageanalysis::{FeatherRequest, feather};
+<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>casa_imageanalysis::{FeatherRequest, feather_with_cancellation};
 <a href=#7 id=7 data-nosnippet>7</a>
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span><span class="kw">super</span>::front_end::{image_task_front_end, image_task_success};
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span><span class="kw">super</span>::task_contract::ImageAnalysisTaskResult;
@@ -24,6 +24,10 @@
 <a href=#24 id=24 data-nosnippet>24</a>        lowpassfiltersd: task.flag(<span class="string">"lowpassfiltersd"</span>)<span class="question-mark">?</span>,
 <a href=#25 id=25 data-nosnippet>25</a>        overwrite: task.flag(<span class="string">"overwrite"</span>)<span class="question-mark">?</span>,
 <a href=#26 id=26 data-nosnippet>26</a>    };
-<a href=#27 id=27 data-nosnippet>27</a>    image_task_success(feather(<span class="kw-2">&amp;</span>request).map(ImageAnalysisTaskResult::Feather))
-<a href=#28 id=28 data-nosnippet>28</a>}
+<a href=#27 id=27 data-nosnippet>27</a>    <span class="kw">let </span>result = feather_with_cancellation(<span class="kw-2">&amp;</span>request, task.cancellation());
+<a href=#28 id=28 data-nosnippet>28</a>    <span class="kw">if </span><span class="macro">matches!</span>(result, <span class="prelude-val">Err</span>(casa_images::ImageError::Interrupted)) {
+<a href=#29 id=29 data-nosnippet>29</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(TaskFailure::interrupted(<span class="string">"feather interrupted"</span>));
+<a href=#30 id=30 data-nosnippet>30</a>    }
+<a href=#31 id=31 data-nosnippet>31</a>    image_task_success(result.map(ImageAnalysisTaskResult::Feather))
+<a href=#32 id=32 data-nosnippet>32</a>}
 </code></pre></div></section></main></body></html>
