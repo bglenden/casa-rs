@@ -361,6 +361,8 @@ struct Run<'a> {
     uvmode: bool,
     /// `antennalist`, as the run resolves it.
     antennalist: String,
+    /// The exact published clean directory used for a fresh noisy dish.
+    fresh_dish_source: Option<std::fs::File>,
     /// The session's declared CASA OBSERVATION extent in UTC MJD seconds.
     observed_time_range_s: Option<[f64; 2]>,
     /// The files written.
@@ -425,6 +427,7 @@ impl<'a> Run<'a> {
             predict,
             uvmode,
             antennalist,
+            fresh_dish_source: None,
             observed_time_range_s: None,
             products: Vec::new(),
             warnings: Vec::new(),

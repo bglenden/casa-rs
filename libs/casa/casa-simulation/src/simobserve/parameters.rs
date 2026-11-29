@@ -128,12 +128,13 @@ impl SimobserveParameters {
         if !continuing_thermal_noise && self.leakage > 0.0 {
             return Some("MSv4 simobserve creation requires leakage=0 (#1055)");
         }
-        if !continuing_thermal_noise
-            && !self.thermalnoise.is_empty()
-            && (self.obsmode != "int" || !tsys_noise)
-        {
+        let fresh_tsys_noise = (self.obsmode == "int" && tsys_noise)
+            || (self.obsmode == "sd"
+                && self.thermalnoise == "tsys-atm"
+                && matches!(self.graphics.as_str(), "" | "none"));
+        if !continuing_thermal_noise && !self.thermalnoise.is_empty() && !fresh_tsys_noise {
             return Some(
-                "MSv4 simobserve supports Tsys thermal noise on interferometric observations (#1055)",
+                "MSv4 simobserve supports Tsys thermal noise on interferometric observations and tsys-atm with graphics='none' on a fresh single dish (#1055)",
             );
         }
         if continuing_thermal_noise && !matches!(self.graphics.as_str(), "" | "none") {

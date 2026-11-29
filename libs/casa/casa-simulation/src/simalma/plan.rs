@@ -98,14 +98,14 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         "msv4"
             if !p.flag("image")
                 && (!multiple_outputs || p.text("graphics") == "none")
-                && (tp_antennas == 0 || !noisy) =>
+                && (tp_antennas <= 1 || !noisy) =>
         {
             crate::SimulatorFormat::Msv4
         }
         "msv4" => {
             return Err(SimobserveError::Parameter {
                 name: "outformat",
-                reason: "MSv4 simalma requires image=False and graphics='none' for multiple outputs, with noiseless total-power dishes (#1055)",
+                reason: "MSv4 simalma requires image=False and graphics='none' for multiple outputs, with at most one total-power dish when pwv is positive (#1055)",
             });
         }
         _ => {
@@ -245,12 +245,16 @@ fn check_array_output_names(plan: &Plan) -> Result<(), SimobserveError> {
         .arrays
         .iter()
         .map(|array| (Cow::Borrowed(array.stem.as_str()), suffixes));
-    let tp_suffixes = [".sd.ps.zarr"];
+    let tp_suffixes: &[&str] = if plan.noisy {
+        &[".sd.ps.zarr", ".noisy.sd.ps.zarr"]
+    } else {
+        &[".sd.ps.zarr"]
+    };
     let total_power = (0..plan.tp_antennas).map(|antenna| {
         let stem = plan
             .tp_dish_stem(antenna)
             .map_or(Cow::Borrowed(plan.tp_stem.as_str()), Cow::Owned);
-        (stem, tp_suffixes.as_slice())
+        (stem, tp_suffixes)
     });
     // Interferometric and total-power children can have different store
     // suffixes but share a stem for their sky model and pointing files.

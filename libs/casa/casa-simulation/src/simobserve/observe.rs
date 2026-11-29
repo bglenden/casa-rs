@@ -54,11 +54,20 @@ pub(super) fn observe(
         Ok::<_, SimobserveError>(observation)
     };
     let observation = if run.parameters.outformat == SimulatorFormat::Msv4 {
-        publish_msv4(&ms, run.parameters.overwrite, |path| {
+        let capture_dish = !run.uvmode && !run.parameters.thermalnoise.is_empty();
+        let (observation, source) = publish_msv4(&ms, run.parameters.overwrite, |path| {
             let observation = created(path)?;
+            let source = capture_dish
+                .then(|| {
+                    casa_tables::publication::open_directory_identity(path)
+                        .map_err(SimobserveError::io(path))
+                })
+                .transpose()?;
             check_cancel(cancel)?;
-            Ok(observation)
-        })?
+            Ok((observation, source))
+        })?;
+        run.fresh_dish_source = source;
+        observation
     } else {
         created(&ms)?
     };
