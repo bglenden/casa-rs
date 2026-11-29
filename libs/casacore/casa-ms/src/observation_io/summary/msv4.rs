@@ -16,6 +16,7 @@ use casa_observation::{
 };
 use ndarray::Axis;
 
+use super::uv_coverage::{UvCoverageSample, UvRead};
 use super::{
     ListObsOptions, ListObsSummary, ObservationError, PlainSummaryError, ScanRow, ScanRows,
 };
@@ -36,6 +37,16 @@ pub(super) fn summarize(
 ) -> Result<ListObsSummary, PlainSummaryError> {
     Msv4SummarySource::bind(path)?
         .summarize(options, false)
+        .map(|(summary, _)| summary)
+}
+
+pub(super) fn summarize_uv(
+    path: &Path,
+    options: &ListObsOptions,
+    uv: UvRead<'_>,
+) -> Result<ListObsSummary, PlainSummaryError> {
+    Msv4SummarySource::bind(path)?
+        .summarize_base(options, false, Some(uv))
         .map(|(summary, _)| summary)
 }
 
@@ -111,8 +122,28 @@ impl Msv4SummarySource {
         options: &ListObsOptions,
         tool_view: bool,
     ) -> Result<(ListObsSummary, Vec<MetadataDirection>), PlainSummaryError> {
+        self.summarize_base(options, tool_view, None)
+    }
+
+    fn summarize_base(
+        &self,
+        options: &ListObsOptions,
+        tool_view: bool,
+        uv: Option<UvRead<'_>>,
+    ) -> Result<(ListObsSummary, Vec<MetadataDirection>), PlainSummaryError> {
         let observation = self.open_base()?;
         let catalogue = observation.catalogue();
+        if let Some(uv) = &uv
+            && catalogue
+                .partitions
+                .iter()
+                .any(|p| p.frequencies_hz.len() > uv.channel_bin)
+        {
+            return Err(PlainSummaryError::Selector {
+                parameter: "avgchannel",
+                reason: "MSv4 UV coverage requires a channel bin covering each used window".into(),
+            });
+        }
         let (fixed, projection_scratch) = plan_catalogue(&observation, self.budget)?;
         let fixed = fixed.saturating_add(if tool_view {
             btree_node_bytes::<i32, i32>(catalogue.scans.len())
@@ -169,6 +200,20 @@ impl Msv4SummarySource {
                 .time_offsets_s(id)
                 .map(|times| sum.saturating_add(times.len()))
         })?;
+        let uv_bytes = if let Some(uv) = &uv {
+            partitions.clone().try_fold(0_usize, |sum, (id, _)| {
+                observation.time_offsets_s(id).map(|times| {
+                    sum.saturating_add(
+                        times
+                            .len()
+                            .saturating_mul(catalogue.partition(id).baselines.len())
+                            .saturating_mul(uv.retained_per_sample),
+                    )
+                })
+            })?
+        } else {
+            0
+        };
         // Alternating integration selections may hold runs, estimates and
         // the temporary list of blocks at the same time.
         let time_runs = if selection
@@ -185,7 +230,8 @@ impl Msv4SummarySource {
                 partitions.clone().map(|(id, _)| id),
                 integrations,
             ))
-            .saturating_add(time_runs);
+            .saturating_add(time_runs)
+            .saturating_add(uv_bytes);
         grant(fixed, self.budget)?;
         let (usage, rows) = self.acquire_partitions(
             &observation,
@@ -193,6 +239,7 @@ impl Msv4SummarySource {
             integrations,
             fixed,
             selection.as_ref(),
+            uv,
         )?;
         validate_source_directions(catalogue, &usage)?;
         let (summary, directions) = ListObsSummary::from_msv4_facts(
@@ -229,6 +276,7 @@ impl Msv4SummarySource {
         integrations: usize,
         fixed: usize,
         selection: Option<&SummarySelection<'_>>,
+        mut uv: Option<UvRead<'_>>,
     ) -> Result<(MainUsage, ScanRows), ObservationError> {
         let mut usage = MainUsage {
             // Empty MSv4 occupancy contributes no fields, antennas or windows.
@@ -243,12 +291,15 @@ impl Msv4SummarySource {
             if selected_times.as_ref().is_some_and(TimeRuns::is_empty) {
                 continue;
             }
-            let request = request(observation, id, fixed, self.budget)?;
+            let request = request(observation, id, fixed, self.budget, uv.is_some())?;
             let mut source = observation.bind_held_summary(&request, selected_times)?;
             let mut buffers = BatchBuffers::with_envelope(source.estimate.peak_buffer_bytes());
             while let Some(event) = source.next(&mut buffers)? {
                 if let ReadEvent::Batch(batch) = event {
                     acquire(&batch, description, &mut usage, &mut rows)?;
+                    if let Some(uv) = &mut uv {
+                        visit_uv_batch(&batch, uv.visit);
+                    }
                 }
             }
         }
@@ -607,6 +658,7 @@ fn request(
     id: PartitionId,
     fixed: usize,
     budget: usize,
+    uv: bool,
 ) -> Result<AccessRequest, ObservationError> {
     let partition = observation.catalogue().partition(id);
     let mut request = AccessRequest {
@@ -614,9 +666,9 @@ fn request(
         data_group: "base".into(),
         roles: Roles {
             values: false,
-            flags: false,
+            flags: uv,
             weights: true,
-            uvw: false,
+            uvw: uv,
             time_centroid: false,
             interval: true,
             exposure: observation.has_exposure(id),
@@ -636,6 +688,37 @@ fn request(
     grant(fixed.saturating_add(one_time), budget)?;
     request.batch_bytes = (budget - fixed).min(TARGET_BATCH_BYTES.max(one_time));
     Ok(request)
+}
+
+fn visit_uv_batch(batch: &VisibilityBatch<'_>, visit: &mut dyn FnMut(UvCoverageSample)) {
+    let catalogue = batch.catalogue;
+    let window = catalogue.partition(batch.partition).window.0;
+    let flags = batch.group.flags.expect("flags were requested");
+    let uvw = batch.group.uvw.expect("UVW was requested");
+    let origin = MjdHighPrec::new(0.0, 0.0);
+    for (sample, flags) in flags.outer_iter().enumerate() {
+        let [u, v, _] = uvw.metres_at(sample);
+        if !(u.is_finite() && v.is_finite() && flags.iter().any(|flag| !flag)) {
+            continue;
+        }
+        let coord = batch.sample(sample);
+        let scan = batch.scan(sample).expect("scans were requested");
+        visit(UvCoverageSample {
+            field: coord.field.0 as i32,
+            scan: catalogue.scans[scan.0 as usize]
+                .number
+                .expect("numeric scan"),
+            window,
+            baseline: [
+                coord.baseline.antenna1.0 as i32,
+                coord.baseline.antenna2.0 as i32,
+            ],
+            time_s: batch
+                .time
+                .seconds_since(sample / batch.samples_per_time(), origin),
+            uv_m: [u, v],
+        });
+    }
 }
 
 fn acquire(

@@ -18,6 +18,11 @@ use casa_plot_data::msexplore::{
     MsExploreSpec, MsExportFormat, MsFlagEditPreview, MsFlagEditSpec, build_msexplore_payload,
     export_msexplore_plot, preview_msexplore_flag_edit_for_request,
 };
+#[cfg(unix)]
+use casa_plot_data::msexplore::{build_observation_uv_coverage, uses_observation_uv_coverage};
+
+#[cfg(unix)]
+use crate::TaskFailure;
 
 /// Stable protocol name advertised by `msexplore --protocol-info`.
 pub const MSEXPLORE_TASK_PROTOCOL_NAME: &str = "casa_msexplore_task";
@@ -117,8 +122,17 @@ impl MsExploreRunTaskRequest {
                 })?;
             return Ok(MsExploreRunTaskResult::plain(summary));
         }
+        #[cfg(unix)]
+        if self.flag_edit.is_none()
+            && self.summary_output_path.is_none()
+            && let Some(plot) = &self.plot_export
+            && let Some((result, _)) = export_whole_window_uv(&self.spec, &plot.output_path)
+                .map_err(|error| error.message)?
+        {
+            return Ok(result);
+        }
         if is_msv4_store(&self.spec.ms_path) {
-            return Err("msexplore supports MSv4 summaries with only field, scan, timerange and spw selectors and no plots, edits or output files".into());
+            return Err(MSV4_PROFILE.into());
         }
         let mut ms = MeasurementSet::open(&self.spec.ms_path)
             .map_err(|error| open_error_message(&self.spec.ms_path, error))?;
@@ -181,6 +195,45 @@ impl MsExploreRunTaskRequest {
             plot_export,
         })
     }
+}
+
+pub(super) const MSV4_PROFILE: &str = "msexplore supports MSv4 plain summaries with only field, scan, timerange and spw selectors, and unselected whole-window UV coverage text export with positive time averaging";
+
+#[cfg(unix)]
+pub(super) fn export_whole_window_uv(
+    spec: &MsExploreSpec,
+    path: &Path,
+) -> Result<Option<(MsExploreRunTaskResult, String)>, TaskFailure> {
+    use casa_ms::observation_io::ObservationError;
+
+    if !uses_observation_uv_coverage(spec) {
+        return Ok(None);
+    }
+    let product = build_observation_uv_coverage(spec).map_err(|error| match error {
+        PlainSummaryError::Open(error) => {
+            TaskFailure::execution(open_error_message(&spec.ms_path, error))
+        }
+        PlainSummaryError::Selector { parameter, reason } => {
+            TaskFailure::validation(reason).at(parameter)
+        }
+        PlainSummaryError::Observation(
+            ObservationError::Unsupported { .. } | ObservationError::InvalidRequest { .. },
+        ) if is_msv4_store(&spec.ms_path) => TaskFailure::validation(error.to_string()).at("vis"),
+        error => TaskFailure::execution(error.to_string()),
+    })?;
+    let Some((summary, payload)) = product else {
+        return Ok(None);
+    };
+    let text = summary
+        .render(spec.summary_format)
+        .map_err(|error| TaskFailure::execution(error.to_string()))?;
+    export_msexplore_plot(&payload, path).map_err(TaskFailure::execution)?;
+    let mut result = MsExploreRunTaskResult::plain(summary);
+    result.plot_export = Some(MsExplorePlotArtifact {
+        output_path: path.to_path_buf(),
+        format: MsExportFormat::Txt,
+    });
+    Ok(Some((result, text)))
 }
 
 /// Selectors the shared summary can interpret without a native plot, flag

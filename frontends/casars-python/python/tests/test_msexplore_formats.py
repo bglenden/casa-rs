@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Exercise the plain summary of both stored observation formats."""
+"""Exercise summaries and UV coverage of both stored observation formats."""
 
 from datetime import datetime, timezone
 import json
@@ -169,6 +169,91 @@ def test_msexplore_summarizes_explicit_utc_timerange(tmp_path, suffix):
     empty = plain_summary(path, timerange=f">{bound}", **controls)
     assert empty["measurement_set"]["row_count"] == 0
     assert empty["observations"] == empty["fields"] == empty["scans"] == []
+
+
+def uv_coverage(path, output, **options):
+    controls = {
+        "avgchannel": 10000,
+        "avgtime": 1e9,
+        "avgscan": False,
+        "avgspw": False,
+        "color_by": "field",
+    } | options
+    result = tasks.msexplore(
+        vis=path, preset="uv_coverage", plot_output=output, plot_format="txt", **controls
+    )
+    assert result.successful, result.describe()
+    header, rows = output.read_text().split("series_key\tseries_label\tx\ty\n")
+    assert "# x_axis=u\n" in header and "# y_axis=v\n" in header
+    entries = [line.split("\t") for line in rows.splitlines()]
+    labels = {label for _, label, _, _ in entries}
+    uv = sorted((float(u), float(v)) for _, _, u, v in entries)
+    return result.value, labels, uv
+
+
+@pytest.mark.parametrize(("suffix", "label"), [("ms", "J1423-7829"), ("ps.zarr", "J1423-7829_1")])
+def test_msexplore_exports_whole_window_uv_coverage(tmp_path, suffix, label):
+    fixtures = FIXTURES if suffix == "ms" else TRIAL
+    path = trial_store(tmp_path, f"mssel_test_small.{suffix}", fixtures=fixtures)
+    output = tmp_path / "uv.txt"
+    result, labels, uv = uv_coverage(path, output)
+    assert result == plain_summary(path)
+    assert result["measurement_set"]["row_count"] == 1058
+    assert labels == {label}
+    # Independent CASA 6.7.6.14 plotms text, with a rounding tolerance
+    # for its five to six significant digits. Both physical windows remain.
+    assert len(uv) == 46
+    np.testing.assert_allclose(uv[:2], [(-3964.56, 2938.0)] * 2, rtol=0, atol=0.01)
+    np.testing.assert_allclose(uv[-2:], [(4781.23, -3727.02)] * 2, rtol=0, atol=0.01)
+    assert min(v for _, v in uv) == pytest.approx(-3897.2, abs=0.01)
+    assert max(v for _, v in uv) == pytest.approx(3108.19, abs=0.01)
+    before = output.read_bytes()
+    with pytest.raises(tasks.TaskParameterError, match="refusing to overwrite existing output"):
+        uv_coverage(path, output)
+    assert output.read_bytes() == before
+    if suffix == "ps.zarr":
+        excluded = tmp_path / "excluded.txt"
+        with pytest.raises(tasks.TaskParameterError, match="parameter 'avgchannel'.*each used window"):
+            uv_coverage(path, excluded, avgchannel=8)
+        with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*unselected whole-window"):
+            uv_coverage(path, excluded, avgspw=True)
+        assert not excluded.exists()
+        # The plot only needs geometry, flags and the weights marking
+        # occupancy. Visibility values are not part of its read request.
+        chunk = path / "mssel_test_small_0/VISIBILITY/c/0/0/0/0"
+        assert chunk.is_file()
+        chunk.write_bytes(b"bad")
+        assert uv_coverage(path, output, overwrite=True) == (result, labels, uv)
+
+
+def test_msexplore_uv_mean_uses_all_correlations_for_acquisition_flag(tmp_path):
+    path = trial_store(tmp_path, "mssel_test_small.ms", fixtures=FIXTURES)
+    output = tmp_path / "uv.txt"
+    _, _, original = uv_coverage(path, output)
+    mark = (2824.0620738265297, -1554.406573238133)
+    masked_mark = (2824.0220447861784, -1554.6006261713214)
+    assert any(np.allclose(point, mark, rtol=0, atol=1e-8) for point in original)
+
+    reader = table()
+    assert reader.open(str(path), nomodify=False)
+    assert not reader.getcell("FLAG_ROW", 345)
+    first = np.array(reader.getcell("FLAG", 345), copy=True)
+    assert first.shape == (4, 64)
+    first[0, :] = True
+    assert reader.putcell("FLAG", 345, first)
+    reader.close()
+    _, _, partial = uv_coverage(path, output, overwrite=True)
+    assert partial == original
+
+    assert reader.open(str(path), nomodify=False)
+    assert reader.putcell("FLAG", 345, np.ones_like(first))
+    assert not reader.getcell("FLAG_ROW", 345)
+    reader.close()
+    result, _, masked = uv_coverage(path, output, overwrite=True)
+    assert result["measurement_set"]["row_count"] == 1058
+    assert len(masked) == len(original)
+    assert any(np.allclose(point, masked_mark, rtol=0, atol=1e-8) for point in masked)
+    assert not any(np.allclose(point, mark, rtol=0, atol=1e-8) for point in masked)
 
 
 def test_msexplore_time_comparison_skips_the_exact_boundary_chunk(tmp_path):

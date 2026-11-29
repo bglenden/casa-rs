@@ -215,8 +215,7 @@ pub(super) fn build_averaging_point_key(
             .get(&scope)
             .copied()
             .unwrap_or(inputs.row_time_value);
-        let bucket = ((inputs.row_time_value - origin + AVG_TIME_BUCKET_EPSILON_SECONDS) / avgtime)
-            .floor() as i64;
+        let bucket = time_average_bucket(inputs.row_time_value, origin, avgtime);
         AveragingTimeKey::Bucket(bucket)
     } else {
         AveragingTimeKey::Exact(inputs.row_time_value.to_bits())
@@ -241,6 +240,10 @@ pub(super) fn build_averaging_point_key(
             }
         },
     }
+}
+
+pub(super) fn time_average_bucket(time: f64, origin: f64, interval: f64) -> i64 {
+    ((time - origin + AVG_TIME_BUCKET_EPSILON_SECONDS) / interval).floor() as i64
 }
 
 pub(super) fn push_numeric_axis_sample(

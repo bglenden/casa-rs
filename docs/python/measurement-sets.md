@@ -23,6 +23,7 @@ in `.ps.zarr`.
 | `tasks.gencal(vis=…)` | Read metadata for explicit calibration prescriptions | Yes | `amp`, `ph`, `sbd`, `mbd`, `opac`, [manual antenna offsets](#prescribe-calibration-values) | [Create and accumulate priors on both stores][gencal-tests] |
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
 | `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Summary with optional field, scan, time and spectral-window filters](#summarize-an-observation) and `preset="none"` | [Verify selection, sparse counts and scan metadata][msexplore-tests] |
+| `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
 | `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary | Yes | [Read-only unselected summary](#summarize-an-observation) | [Verify the held summary and reopen][ms-tool-summary-tests] |
 | `tools.msmetadata.open(msfile=…)` | Read the stored antenna, field and observing-session catalogue | Yes | [Basic catalogue queries](#read-the-stored-catalogue) | [Verify names, counts and attachment lifecycle][msmetadata-format-tests] |
 
@@ -94,7 +95,7 @@ catalogue field. The report keeps the stored label. An alias removes only
 a canonical decimal suffix such as `_0` or `_12`. If more than one field
 has the alias, or the alias also matches another stored name, use an
 unambiguous stored name or catalogue ID.
-Field patterns, other selectors, edits, plots, and output files require a
+Field patterns, other selectors, edits and summary output files require a
 different workflow on MSv4.
 
 For the CASA tool's per-field summary record, open the store in read-only
@@ -119,6 +120,26 @@ occupied row counts and effective integration times. A scan number
 shared by distinct observing sessions is unavailable in the tool's
 scan-number-keyed record. For this attachment, the implemented operations
 are `open`, `summary`, `name`, `iswritable`, `close`, and `done`.
+
+## Export UV coverage
+
+```python
+tasks.msexplore(
+    vis="target.ps.zarr", preset="uv_coverage",
+    avgchannel=10000, avgtime=1e9, avgscan=False, avgspw=False,
+    color_by="field", plot_output="uv-coverage.txt", plot_format="txt",
+)
+```
+
+This profile uses the unselected base group and reports U and V in metres.
+Choose a channel bin that covers the widest used spectral window and a
+positive time averaging interval. Each average uses one field, scan,
+spectral window and ordered baseline. An acquisition contributes once
+when at least one channel and correlation is unflagged. Native MSv2
+also applies the stored row flag. The accompanying summary still counts
+every stored acquisition, including fully flagged acquisitions.
+Use MSv2 for unaveraged plots, partial channel bins, explicit row
+selectors and other plot axes or averaging modes.
 
 ## Read the stored catalogue
 

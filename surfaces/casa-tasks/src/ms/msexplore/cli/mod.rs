@@ -30,7 +30,8 @@ use serde::Deserialize;
 
 use super::plotms_columns;
 use super::task_contract::{
-    MsExplorePlotArtifact, MsExploreRunTaskResult, msexplore_task_schema_bundle, open_error_message,
+    MSV4_PROFILE, MsExplorePlotArtifact, MsExploreRunTaskResult, msexplore_task_schema_bundle,
+    open_error_message,
 };
 
 #[derive(Debug)]
@@ -585,11 +586,26 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
         if plain {
             return run_plain_summary(&options, &summary_options);
         }
+        #[cfg(unix)]
+        if options.preset == Some(MsPlotPreset::UvCoverage)
+            && options.page_spec.is_none()
+            && options.summary_output.is_none()
+            && options.flag_output.is_none()
+            && options.flag_action.is_none()
+            && let Some(path) = &options.plot_output
+        {
+            let spec = build_explore_spec(&options, false, false).map_err(refused)?;
+            if let Some((result, text)) = super::task_contract::export_whole_window_uv(&spec, path)?
+            {
+                return Ok(RunOutcome {
+                    result,
+                    text,
+                    note: None,
+                });
+            }
+        }
         if is_msv4_store(&options.ms_path) {
-            return Err(TaskFailure::validation(
-                "msexplore supports MSv4 summaries with only field, scan, timerange and spw selectors, preset='none', and no plots, edits or output files",
-            )
-            .at("vis"));
+            return Err(TaskFailure::validation(MSV4_PROFILE).at("vis"));
         }
     }
     let explore_spec = if options.plot_output.is_some() || flag_edit.is_some() {
