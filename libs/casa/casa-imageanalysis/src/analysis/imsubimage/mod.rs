@@ -81,9 +81,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use casa_core::{ArrayD, RecordValue, Value, cancellation::Cancellation};
+use casa_core::{ArrayD, RecordValue, Value};
 use casa_lattices::{TraversalIter, TraversalSpec};
-use ndarray::{Axis, IxDyn, SliceInfoElem, Zip};
+use casa_tables::publication::{exchange_directories, rename_without_replacing};
+use ndarray::{Axis, IxDyn, Slice, SliceInfoElem, Zip};
 use num_complex::Complex;
 
 use crate::{ImageSubimageSummary, ImsubimageRequest};
@@ -98,8 +99,7 @@ use self::coords::{CoordReductionSpec, reduce_coordinates_and_beams};
 use self::region::SubimageSelection;
 use super::axes::StridedSection;
 use super::axes::stokes_for_axis;
-use super::image_output::Destination;
-use super::selected_image::{SelectedMask, check, merge_mask_tile, prepare_mask, publish};
+use super::lel_mask::{evaluate_mask, evaluate_strided_mask};
 
 /// A region as CASA text, a region filename, or a casacore region record.
 #[derive(Clone, Copy)]
@@ -411,88 +411,99 @@ impl SubimagePlan {
         mask_expression: Option<&str>,
         stretch: bool,
     ) -> Result<(), ImageError> {
-        self.copy_to_with_cancellation(image, output, mask_expression, stretch, None, None)
+        self.copy_to_with_check(image, output, mask_expression, stretch, || Ok(()))
     }
 
-    pub(super) fn copy_to_with_cancellation<T: ImagePixel + Copy>(
+    pub(super) fn copy_to_with_check<T: ImagePixel + Copy>(
         &self,
         image: &dyn ImageInterface<T>,
         output: &mut dyn MutableImageInterface<T>,
         mask_expression: Option<&str>,
         stretch: bool,
-        destination: Option<&Path>,
-        cancellation: Option<&Cancellation>,
+        check: impl Fn() -> Result<(), ImageError>,
     ) -> Result<(), ImageError> {
-        check(cancellation)?;
+        check()?;
         self.copy_metadata(image, output)?;
-        self.copy_selected_tiles(
-            image,
-            output,
-            (mask_expression, stretch),
-            destination,
-            cancellation,
-        )
+        let selection = &self.selection;
+        if let Some(stride) = selection.stride.as_deref() {
+            return self.copy_strided_to(image, output, mask_expression, stretch, stride, check);
+        }
+        let mut mask =
+            image.get_mask_slice(&selection.start, &selection.shape, &vec![1; image.ndim()])?;
+        selection.apply_selection_masks(&mut mask);
+        if let Some(expression) = evaluate_mask(
+            mask_expression,
+            image.shape(),
+            image.coordinates(),
+            stretch,
+            (&selection.start, &selection.shape),
+        )? {
+            and_opt_mask(&mut mask, expression);
+        }
+        self.write_selection_mask(output, mask)?;
+        let spec = TraversalSpec::tiles().section(selection.start.clone(), selection.shape.clone());
+        let mut chunks = TraversalIter::new(image, spec);
+        loop {
+            check()?;
+            let Some(chunk) = chunks.next() else { break };
+            let chunk = chunk?;
+            let position = self
+                .kept_axes
+                .iter()
+                .map(|&axis| chunk.cursor.position[axis] - selection.start[axis])
+                .collect::<Vec<_>>();
+            output.put_slice(&self.squeeze(chunk.data), &position)?;
+        }
+        Ok(())
     }
 
-    fn copy_selected_tiles<T: ImagePixel + Copy>(
+    fn copy_strided_to<T: ImagePixel + Copy>(
         &self,
         image: &dyn ImageInterface<T>,
         output: &mut dyn MutableImageInterface<T>,
-        (mask_expression, stretch): (Option<&str>, bool),
-        destination: Option<&Path>,
-        cancellation: Option<&Cancellation>,
+        mask_expression: Option<&str>,
+        stretch: bool,
+        stride: &[usize],
+        check: impl Fn() -> Result<(), ImageError>,
     ) -> Result<(), ImageError> {
-        let selection = &self.selection;
-        let ones = vec![1; image.ndim()];
-        let stride = selection.stride.as_deref().unwrap_or(&ones);
-        let packed_shape = selection.packed_shape();
+        let packed_shape = self.selection.packed_shape();
         let section = StridedSection {
-            start: &selection.start,
+            start: &self.selection.start,
             shape: &packed_shape,
             stride,
         };
-        let explicit = prepare_mask(
-            image,
-            &section,
+        let mut mask = evaluate_strided_mask(
             mask_expression,
+            image.shape(),
+            image.coordinates(),
             stretch,
-            destination,
-            cancellation,
+            &section,
         )?;
-        let reader = read_window::PixelSections {
-            image,
-            selection,
-            mask: None,
-        };
-        let cursor_shape = casa_images::bounded_read_cursor(image.nice_cursor_shape())?;
-        let mut validity = SelectedMask::new(&self.shape);
-        for cursor in section.cursors(cursor_shape) {
-            check(cancellation)?;
+        for cursor in section.cursors(image.nice_cursor_shape()) {
+            check()?;
             let cursor = cursor?;
-            let origin = section.source_start(&cursor.position);
-            let (values, mut mask) = reader.read(&origin, &cursor.shape, stride)?;
-            merge_mask_tile(
-                &mut mask,
-                explicit.as_ref(),
-                &cursor.position,
-                &cursor.shape,
-            );
+            let source = section.source_start(&cursor.position);
+            if let Some(inherited) = image.get_mask_slice(&source, &cursor.shape, stride)? {
+                let target =
+                    mask.get_or_insert_with(|| ArrayD::from_elem(IxDyn(&packed_shape), true));
+                let mut tile = target.slice_each_axis_mut(|axis| {
+                    let index = axis.axis.index();
+                    let start = cursor.position[index];
+                    Slice::from(start..start + cursor.shape[index])
+                });
+                Zip::from(&mut tile)
+                    .and(&inherited)
+                    .for_each(|out, &valid| *out &= valid);
+            }
+            let values = image.get_slice(&source, &cursor.shape, stride)?;
             let destination = self
                 .kept_axes
                 .iter()
                 .map(|&axis| cursor.position[axis])
                 .collect::<Vec<_>>();
             output.put_slice(&self.squeeze(values), &destination)?;
-            validity.record(&destination, mask.map(|mask| self.squeeze(mask)).as_ref());
-            #[cfg(feature = "selected-image-test-hooks")]
-            crate::selected_image_test_hooks::observe(if selection.stride.is_some() {
-                crate::selected_image_test_hooks::Checkpoint::StridedSubimageTile
-            } else {
-                crate::selected_image_test_hooks::Checkpoint::SubimageTile
-            });
         }
-        validity.finish(output, cancellation)?;
-        Ok(())
+        self.write_selection_mask(output, mask)
     }
 
     /// Copy the selected real and imaginary sections into a complex image.
@@ -682,9 +693,7 @@ impl<T: ImagePixel> SourceData<T> {
 
 pub(in crate::analysis) fn run(
     request: &ImsubimageRequest,
-    cancellation: Option<&Cancellation>,
 ) -> Result<ImageSubimageSummary, ImageError> {
-    check(cancellation)?;
     let out_str = request.outfile.to_string_lossy();
     if out_str.trim().is_empty() {
         return Err(ImageError::InvalidMetadata(
@@ -699,17 +708,8 @@ pub(in crate::analysis) fn run(
         )));
     }
 
-    ensure_artifacts_do_not_overlap(&request.outfile, &request.imagename)?;
-    let path = std::path::absolute(&request.outfile).map_err(output_io)?;
-    let parent = path.parent().ok_or(ImageError::NotPersistent)?;
-    let name = path.file_name().ok_or(ImageError::NotPersistent)?;
-    let destination = Destination::inspect(
-        &parent.canonicalize().map_err(output_io)?.join(name),
-        request.overwrite,
-    )?;
-
     if request.imagename.is_file() {
-        return run_fits_input(request, &destination, cancellation);
+        return run_fits_input(request);
     }
 
     let history = image_history_entries(&request.imagename)?;
@@ -719,28 +719,28 @@ pub(in crate::analysis) fn run(
                 image: Box::new(img),
                 history,
             };
-            run_typed(&src, request, &destination, cancellation)
+            run_typed(&src, request)
         }
         AnyPagedImage::Float64(img) => {
             let src = SourceData::Paged {
                 image: Box::new(img),
                 history,
             };
-            run_typed(&src, request, &destination, cancellation)
+            run_typed(&src, request)
         }
         AnyPagedImage::Complex32(img) => {
             let src = SourceData::Paged {
                 image: Box::new(img),
                 history,
             };
-            run_typed(&src, request, &destination, cancellation)
+            run_typed(&src, request)
         }
         AnyPagedImage::Complex64(img) => {
             let src = SourceData::Paged {
                 image: Box::new(img),
                 history,
             };
-            run_typed(&src, request, &destination, cancellation)
+            run_typed(&src, request)
         }
     }
 }
@@ -836,14 +836,9 @@ fn resolve_artifact_path(path: &Path) -> Result<std::path::PathBuf, ImageError> 
     Ok(resolved)
 }
 
-fn run_fits_input(
-    request: &ImsubimageRequest,
-    destination: &Destination,
-    cancellation: Option<&Cancellation>,
-) -> Result<ImageSubimageSummary, ImageError> {
+fn run_fits_input(request: &ImsubimageRequest) -> Result<ImageSubimageSummary, ImageError> {
     let history = image_history_entries(&request.imagename)?;
     let fits = read_fits_image(&request.imagename)?;
-    check(cancellation)?;
     let mask = fits
         .pixels
         .iter()
@@ -863,8 +858,6 @@ fn run_fits_input(
             history,
         },
         request,
-        destination,
-        cancellation,
     )
 }
 
@@ -891,10 +884,7 @@ fn build_fits_temp<T: ImagePixel>(
 fn run_typed<T: ImagePixel + Copy>(
     source: &SourceData<T>,
     request: &ImsubimageRequest,
-    destination: &Destination,
-    cancellation: Option<&Cancellation>,
 ) -> Result<ImageSubimageSummary, ImageError> {
-    check(cancellation)?;
     let img = source.as_interface();
     let region = request
         .region
@@ -925,27 +915,28 @@ fn run_typed<T: ImagePixel + Copy>(
         None,
     )?;
 
-    let stage = destination.stage(".casa-rs-selected-image-")?;
+    let destination = std::path::absolute(&request.outfile).map_err(output_io)?;
+    let parent = destination.parent().ok_or_else(|| {
+        ImageError::InvalidMetadata("outfile must name an image directory".into())
+    })?;
+    let stage = tempfile::tempdir_in(parent).map_err(output_io)?;
     let product = stage.path().join("image");
     let mut output =
         PagedImage::<T>::create(plan.shape.clone(), plan.coordinates.clone(), &product)?;
     if let Some(record) = &plan.coordinate_record {
         output.set_coords_record_keyword(record.clone());
     }
-    plan.copy_to_with_cancellation(
-        img,
-        &mut output,
-        request.mask.as_deref(),
-        request.stretch,
-        Some(destination.path()),
-        cancellation,
-    )?;
-    check(cancellation)?;
+    plan.copy_to(img, &mut output, request.mask.as_deref(), request.stretch)?;
     output.save()?;
     drop(output);
     write_output_history(&product, source.history(), request)?;
 
-    publish(destination, stage, &product, cancellation, |_| Ok(()))?;
+    match rename_without_replacing(&product, &destination) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && request.overwrite => {
+            exchange_directories(&product, &destination).map_err(output_io)?;
+        }
+        result => result.map_err(output_io)?,
+    }
 
     let (blc, trc) = plan.bounds();
     Ok(ImageSubimageSummary {

@@ -340,16 +340,7 @@ pub fn impv(request: &ImpvRequest) -> Result<PvImageSummary, ImageError> {
 /// Extract a CASA `imsubimage` section across pixel/world boxes, CRTF and
 /// saved regions, channel/Stokes selections, LEL masks, and `dropdeg`/`keepaxes`.
 pub fn imsubimage(request: &ImsubimageRequest) -> Result<ImageSubimageSummary, ImageError> {
-    imsubimage_with_cancellation(request, None)
-}
-
-/// Extract and publish a subimage, observing cancellation while preparing its tiles.
-/// An interrupted task leaves the destination unchanged before acceptance.
-pub fn imsubimage_with_cancellation(
-    request: &ImsubimageRequest,
-    cancellation: Option<&casa_core::cancellation::Cancellation>,
-) -> Result<ImageSubimageSummary, ImageError> {
-    imsubimage::run(request, cancellation)
+    imsubimage::run(request)
 }
 
 /// Evaluate CASA `immath` across `evalexpr`, `spix`, `pola`, `poli`, `lpoli`, and `tpoli` modes.

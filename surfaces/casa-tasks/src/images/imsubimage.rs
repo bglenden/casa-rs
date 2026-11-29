@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
-use casa_imageanalysis::{ImsubimageRequest, imsubimage_with_cancellation};
+use casa_imageanalysis::{ImsubimageRequest, imsubimage};
 
 use super::front_end::{image_task_front_end, image_task_success};
 use super::task_contract::ImageAnalysisTaskResult;
@@ -34,13 +34,8 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         stretch: task.flag("stretch")?,
         keepaxes: task.integers("keepaxes")?,
     };
-    let summary = imsubimage_with_cancellation(&request, task.cancellation()).map_err(|error| {
-        if matches!(error, casa_images::ImageError::Interrupted) {
-            TaskFailure::interrupted("imsubimage interrupted")
-        } else {
-            TaskFailure::execution(error.to_string())
-        }
-    })?;
+    let summary =
+        imsubimage(&request).map_err(|error| TaskFailure::execution(error.to_string()))?;
     let msg = format!(
         "Created subimage '{}' with shape {:?}",
         summary.outfile, summary.shape

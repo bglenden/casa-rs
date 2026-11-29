@@ -9,10 +9,6 @@ use std::rc::Rc;
 pub enum Checkpoint {
     /// One primary-beam correction tile has been written privately.
     PbcorTile,
-    /// One contiguous subimage tile has been written privately.
-    SubimageTile,
-    /// One strided subimage tile has been written privately.
-    StridedSubimageTile,
     /// The staged image and HISTORY are ready for the final cancellation check.
     BeforePublication,
     /// The final cancellation check accepted publication.

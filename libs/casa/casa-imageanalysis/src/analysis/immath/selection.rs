@@ -1077,7 +1077,7 @@ fn materialize_subimage<T: RealMathPixel>(
             plan.coordinates.clone(),
             TempStoragePolicy::Memory,
         )?;
-        plan.copy_to_with_cancellation(img, &mut output, None, false, None, cancellation)?;
+        plan.copy_to_with_check(img, &mut output, None, false, || check(cancellation))?;
         let mut mask = output.default_mask()?;
         if let Some(override_mask) = window_mask_override {
             let sampled = override_mask
