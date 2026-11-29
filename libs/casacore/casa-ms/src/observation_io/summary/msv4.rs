@@ -764,6 +764,12 @@ mod tests {
             .collect();
         large.field_per_time = small.field_per_time.repeat(repeats);
         large.scan_per_time = small.scan_per_time.repeat(repeats);
+        let centroids = [&large, &small].map(|grid| {
+            grid.times_s
+                .iter()
+                .flat_map(|&offset| std::iter::repeat_n(offset, grid.baselines.len()))
+                .collect::<Vec<_>>()
+        });
 
         let path = root.join("uneven.ps.zarr");
         let set = Msv4ProcessingSetWriter::create(&path).expect("create set");
@@ -786,7 +792,10 @@ mod tests {
             panic!("expected the trial payload");
         };
         assert_eq!(batch.times(), 12);
-        for (partition, name, grid) in [(first, "large", &large), (PartitionId(1), "small", &small)]
+        for ((partition, name, grid), centroids) in
+            [(first, "large", &large), (PartitionId(1), "small", &small)]
+                .into_iter()
+                .zip(&centroids)
         {
             let storage = Msv4StorageOptions {
                 dataset_name: name.into(),
@@ -798,11 +807,11 @@ mod tests {
             let mut writer = set
                 .dataset(&catalogue, partition, &["base"], grid, &storage)
                 .expect("declare window");
-            for offsets in grid.times_s.chunks_exact(batch.times()) {
-                let centroids: Vec<_> = offsets
-                    .iter()
-                    .flat_map(|&offset| std::iter::repeat_n(offset, batch.samples_per_time()))
-                    .collect();
+            for (offsets, centroids) in grid
+                .times_s
+                .chunks_exact(batch.times())
+                .zip(centroids.chunks_exact(batch.samples()))
+            {
                 let mut shifted = batch;
                 shifted.partition = partition;
                 shifted.time =
@@ -810,7 +819,7 @@ mod tests {
                 shifted.timing.centroid = Some(EpochView::new(
                     grid.time_scale,
                     grid.time_origin,
-                    ArrayView1::from(centroids.as_slice()),
+                    ArrayView1::from(centroids),
                 ));
                 writer
                     .write_batch(&shifted)
