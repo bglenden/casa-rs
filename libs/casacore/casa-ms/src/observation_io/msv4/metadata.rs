@@ -36,6 +36,13 @@ impl super::Msv4Observation {
 }
 
 #[cfg(unix)]
+const DECLARED_TELESCOPE_MISSING: &str =
+    "MSv4 requires a declared overall_telescope_name in each antenna_xds";
+#[cfg(unix)]
+const DECLARED_TELESCOPE_CONFLICT: &str =
+    "MSv4 requires a consistent declared overall_telescope_name for each observation";
+
+#[cfg(unix)]
 impl super::Msv4Observation {
     /// The declared telescope of each observing session, in catalogue order.
     /// The callback admits both retained names and the current antenna dataset
@@ -49,7 +56,7 @@ impl super::Msv4Observation {
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<Vec<String>, ObservationError> {
         const MISSING: ObservationError = ObservationError::Unsupported {
-            what: "MSv4 requires a declared overall_telescope_name in each antenna_xds",
+            what: DECLARED_TELESCOPE_MISSING,
         };
         let mut retained = self
             .catalogue
@@ -77,7 +84,7 @@ impl super::Msv4Observation {
                 *known = name.to_string();
             } else if known != name {
                 return Err(ObservationError::Unsupported {
-                    what: "MSv4 requires a consistent declared overall_telescope_name for each observation",
+                    what: DECLARED_TELESCOPE_CONFLICT,
                 });
             }
         }
@@ -85,6 +92,27 @@ impl super::Msv4Observation {
             return Err(MISSING);
         }
         Ok(names)
+    }
+
+    /// For an output with an OBSERVATION table, use XRADIO's declared
+    /// overall telescope for that column. Older stores without an
+    /// unambiguous declaration retain their constituent telescope label.
+    pub(in crate::observation_io) fn use_declared_observation_telescopes(
+        &mut self,
+        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+    ) -> Result<(), ObservationError> {
+        let names = match self.declared_telescopes(grant) {
+            Ok(names) => names,
+            Err(ObservationError::Unsupported {
+                what: DECLARED_TELESCOPE_MISSING | DECLARED_TELESCOPE_CONFLICT,
+            }) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let catalogue = Arc::get_mut(&mut self.catalogue).expect("unshared creation input");
+        for (observation, name) in catalogue.observations.iter_mut().zip(names) {
+            observation.telescope = name;
+        }
+        Ok(())
     }
 }
 

@@ -310,6 +310,11 @@ fn render_appended_datasets<'s>(
     let date = casa_core::quanta::time::utc_now_iso8601();
     let resources = &session.options().resources;
     let old_datasets = source.source.catalogue().partitions.len();
+    // CASA leaves a reopened simulator's new OBSERVATION release date at
+    // MJD 0 and its overall telescope unset. XRADIO represents those
+    // values without changing the inherited physical antenna coordinates.
+    let new_observation =
+        (!metadata.retain_observation).then_some(("1858-11-17T00:00:00.000000", "Unknown"));
     let mut flagged = false;
     for (index, plan) in plans.iter().enumerate() {
         let scan = planned[plan.scan_index];
@@ -330,8 +335,13 @@ fn render_appended_datasets<'s>(
         )?;
         set.finish().map_err(&error)?;
         let continued = path.join(&name);
-        let bytes = Msv4ProcessingSetWriter::session_metadata_bytes(stage, &inherited, &continued)
-            .map_err(&error)?;
+        let bytes = Msv4ProcessingSetWriter::session_metadata_bytes(
+            stage,
+            &inherited,
+            &continued,
+            new_observation.is_some(),
+        )
+        .map_err(&error)?;
         let _attributes = admit(
             resources.host(),
             resources.policy(),
@@ -345,7 +355,7 @@ fn render_appended_datasets<'s>(
             stage,
             &inherited,
             &continued,
-            metadata.retain_observation,
+            new_observation,
         )
         .map_err(&error)?;
         casa_tables::publication::rename_without_replacing(&continued, &stage.join(name))

@@ -460,8 +460,16 @@ def test_msv4_append_creates_one_new_observing_session(
     assert all(record["observation_info"] == info for record in headers)
     assert info["project_UID"] == project
     assert info["observer"] == ["CASA simulator"]
+    assert info["release_date"] == "1858-11-17T00:00:00.000000"
+    assert all(record["creation_date"] != info["release_date"] for record in headers)
     assert info["session_reference_UID"] != before.get("session_reference_UID")
     assert all(set(record["data_groups"]) == {"base", "corrected", "model"} for record in headers)
+    original_antennas = _stored_msv4_files(existing / "antenna_xds")
+    for child in appended:
+        antennas = _stored_msv4_files(child / "antenna_xds")
+        assert json.loads(antennas.pop(Path("zarr.json")))["attributes"]["overall_telescope_name"] == "Unknown"
+        assert antennas == {key: value for key, value in original_antennas.items()
+                            if key != Path("zarr.json")}
 
     reopened = simulator(backend="cpu")
     assert reopened.openfromms(str(path))
@@ -484,8 +492,24 @@ def test_msv4_append_creates_one_new_observing_session(
         np.testing.assert_array_equal(np.unique(scans[~old]), [3, 4] if many else [3])
     with closing(open_table(vis / "OBSERVATION")) as table:
         assert read_column(table, "PROJECT") == ["CASA simulation", project]
+        assert read_column(table, "TELESCOPE_NAME") == ["ALMA", "Unknown"]
+        assert read_column(table, "RELEASE_DATE")[1] == 0.0
     with closing(open_table(vis / "POINTING")) as table:
         assert table.nrows() == (64 if many else 48)
+
+
+@needs_measures
+def test_msv4_conversion_keeps_telescope_without_optional_declaration(tmp_path: Path) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    header, = path.glob("*/antenna_xds/zarr.json")
+    metadata = json.loads(header.read_text())
+    del metadata["attributes"]["overall_telescope_name"]
+    header.write_text(json.dumps(metadata))
+    vis = tmp_path / "native.ms"
+    report = casars.tasks.msconvert(vis=str(path), outputvis=str(vis), outformat="msv2")
+    assert report.successful, report.describe()
+    with closing(open_table(vis / "OBSERVATION")) as table:
+        assert read_column(table, "TELESCOPE_NAME") == ["ALMA"]
 
 
 @needs_measures
