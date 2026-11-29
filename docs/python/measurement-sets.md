@@ -75,9 +75,11 @@ or inclusive range. The filters intersect. A disjoint combination returns
 an empty selected summary.
 
 For example, a field stored as `target_0` by XRADIO's MSv2 converter can
-be selected with `field="target", scan="1"`. The report keeps the stored
-label. If a selector matches a stored name and another name after removing
-its numeric suffix, the task asks for an unambiguous catalogue ID or name.
+be selected with `field="target", scan="1"` when `target` identifies one
+catalogue field. The report keeps the stored label. An alias removes only
+a canonical decimal suffix such as `_0` or `_12`. If more than one field
+has the alias, or the alias also matches another stored name, use an
+unambiguous stored name or catalogue ID.
 Field patterns, other selectors, edits, plots, and output files require a
 different workflow on MSv4.
 

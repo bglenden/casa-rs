@@ -59,7 +59,7 @@ def test_plain_msexplore_preserves_msv2_native_state_ids(tmp_path):
     assert {intent for item in groups for intent in item["scan_intents"]} == {cells["OBS_MODE"]}
 
 
-def uncompressed_trial_msv4(tmp_path):
+def uncompressed_trial_msv4(tmp_path, *, time_chunk=0):
     source = trial_store(tmp_path, "ms_trial.ps.zarr")
     path = tmp_path / "trial.ps.zarr"
     result = tasks.msconvert(
@@ -68,7 +68,7 @@ def uncompressed_trial_msv4(tmp_path):
         outformat="msv4",
         withpointing=False,
         codec="none",
-        chunks=[0, 0, 0, 0],
+        chunks=[time_chunk, 0, 0, 0],
     )
     assert result.successful, result.describe()
     return path
@@ -145,10 +145,7 @@ def test_msexplore_selects_field_and_scan_acquisitions(tmp_path, suffix, stored_
     assert empty["observations"] == empty["fields"] == empty["scans"] == []
 
 
-def test_msexplore_refuses_ambiguous_xradio_field_alias(tmp_path):
-    path = uncompressed_trial_msv4(tmp_path)
-    original, = plain_summary(path)["fields"]
-    name = original["name"]
+def duplicate_trial_partition(path):
     weight, = path.glob("*/WEIGHT")
     dataset = weight.parent
     second = path / f"{dataset.name}_second"
@@ -157,10 +154,22 @@ def test_msexplore_refuses_ambiguous_xradio_field_alias(tmp_path):
     layout = zarr_metadata(frequency)
     layout["attributes"]["spectral_window_name"] = "second_window"
     put_zarr_metadata(frequency, layout)
-    group = zarr_metadata(second)["attributes"]["data_groups"]["base"]
-    for coordinate in (second / "field_name", second / group["field_and_source"] / "field_name"):
-        layout = zarr_metadata(coordinate)
-        write_labels(coordinate, [f"{name}_9"] * layout["shape"][0])
+    return dataset, second
+
+
+def write_field_name(dataset, name):
+    group = zarr_metadata(dataset)["attributes"]["data_groups"]["base"]
+    for coordinate in (dataset / "field_name", dataset / group["field_and_source"] / "field_name"):
+        count, = zarr_metadata(coordinate)["shape"]
+        write_labels(coordinate, [name] * count)
+
+
+def test_msexplore_refuses_ambiguous_xradio_field_alias(tmp_path):
+    path = uncompressed_trial_msv4(tmp_path)
+    original, = plain_summary(path)["fields"]
+    name = original["name"]
+    _, second = duplicate_trial_partition(path)
+    write_field_name(second, f"{name}_9")
     assert {field["name"] for field in plain_summary(path)["fields"]} == {name, f"{name}_9"}
     with pytest.raises(tasks.TaskParameterError, match="parameter 'field'.*both a stored MSv4 name"):
         plain_summary(path, selectdata=True, field=name)
@@ -175,6 +184,26 @@ def test_msexplore_refuses_ambiguous_xradio_field_alias(tmp_path):
     diagnostic = str(error.value)
     assert 'parameter: Some("scan")' in diagnostic
     assert "is inactive for the resolved values" in diagnostic
+
+
+@pytest.mark.parametrize(
+    ("names", "alias", "refusal"),
+    [
+        (("target_7", "target_9"), "target", "ambiguous XRADIO alias"),
+        (("literal_+7", "literal_007"), "literal", "did not match any existing MSv4 fields"),
+    ],
+)
+def test_msexplore_requires_a_unique_canonical_field_alias(tmp_path, names, alias, refusal):
+    path = uncompressed_trial_msv4(tmp_path)
+    for dataset, name in zip(duplicate_trial_partition(path), names, strict=True):
+        write_field_name(dataset, name)
+    assert {field["name"] for field in plain_summary(path)["fields"]} == set(names)
+    with pytest.raises(tasks.TaskParameterError, match=f"parameter 'field'.*{refusal}"):
+        plain_summary(path, selectdata=True, field=alias)
+    for name in names:
+        selected = plain_summary(path, selectdata=True, field=name)
+        assert selected["measurement_set"]["row_count"] == 120
+        assert [field["name"] for field in selected["fields"]] == [name]
 
 
 def test_plain_msexplore_refuses_nonfinite_acquisition_timestamp(tmp_path):
@@ -202,6 +231,26 @@ def test_plain_msexplore_refuses_nonfinite_acquisition_timestamp(tmp_path):
     write_labels(dataset.parent / "scan_name", ["3" if i == 1 else "1" for i in range(12)])
     assert plain_summary(path, selectdata=True, scan="1")["measurement_set"]["row_count"] == 110
     with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*nonfinite timestamp"):
+        plain_summary(path, selectdata=True, scan="3")
+
+
+def test_msexplore_skips_weight_chunks_outside_the_selected_scan(tmp_path):
+    path = uncompressed_trial_msv4(tmp_path, time_chunk=1)
+    assert plain_summary(path)["measurement_set"]["row_count"] == 120
+    weights, = path.glob("*/WEIGHT")
+    layout = zarr_metadata(weights)
+    assert layout["chunk_grid"]["configuration"]["chunk_shape"] == [1, 10, 8, 4]
+    assert [codec["name"] for codec in layout["codecs"]] == ["bytes"]
+    write_labels(weights.parent / "scan_name", ["3" if i == 1 else "1" for i in range(12)])
+    assert plain_summary(path, selectdata=True, scan="3")["measurement_set"]["row_count"] == 10
+    chunk = weights / "c/1/0/0/0"
+    assert chunk.stat().st_size == 1280
+    chunk.write_bytes(b"bad")
+
+    selected = plain_summary(path, selectdata=True, scan="1")
+    assert selected["measurement_set"]["row_count"] == 110
+    assert {scan["scan_number"] for scan in selected["scans"]} == {1}
+    with pytest.raises(tasks.TaskExecutionError, match="decoded chunk is 3, expected 1280"):
         plain_summary(path, selectdata=True, scan="3")
 
 

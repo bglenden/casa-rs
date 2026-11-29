@@ -21,7 +21,6 @@ use super::{
 use crate::TARGET_BATCH_BYTES;
 use crate::listobs::{MainUsage, ScanSummary};
 use crate::observation_io::creation::{catalogue_subtables, default_memory_bytes, subtables_bytes};
-use crate::observation_io::field_namespace::xradio_field_base;
 use crate::observation_io::update::storage;
 use crate::observation_io::{Msv4Observation, has_finite_weight};
 use crate::selection::syntax::parse_numeric_id_ranges;
@@ -272,13 +271,15 @@ impl<'a> SummarySelection<'a> {
                         .into(),
                 ));
             }
-            let (mut exact, mut alias) = (false, false);
-            for field in &catalogue.fields {
+            let (mut exact, mut alias, mut ambiguous_alias) = (false, None, false);
+            for (id, field) in catalogue.fields.iter().enumerate() {
                 let name = field.name.trim();
                 exact |= name == text;
-                alias |= xradio_field_base(name) == Some(text);
+                if xradio_field_base(name) == Some(text) {
+                    ambiguous_alias |= alias.replace(FieldId(id as u32)).is_some();
+                }
             }
-            if exact && alias {
+            if exact && alias.is_some() {
                 return Err(error(
                     "field",
                     format!(
@@ -286,13 +287,24 @@ impl<'a> SummarySelection<'a> {
                     ),
                 ));
             }
-            if !exact && !alias {
+            if ambiguous_alias {
                 return Err(error(
                     "field",
-                    format!("field selector {text:?} did not match any existing MSv4 fields"),
+                    format!(
+                        "field {text:?} is an ambiguous XRADIO alias for multiple MSv4 fields; use a stored field name or catalogue ID"
+                    ),
                 ));
             }
-            Field::Name(text)
+            if exact {
+                Field::Name(text)
+            } else {
+                Field::Id(alias.ok_or_else(|| {
+                    error(
+                        "field",
+                        format!("field selector {text:?} did not match any existing MSv4 fields"),
+                    )
+                })?)
+            }
         };
         let scans = parse_numeric_id_ranges(options.scan.as_deref().unwrap_or(""), "scan")
             .map_err(|source| error("scan", source.to_string()))?;
@@ -309,10 +321,7 @@ impl<'a> SummarySelection<'a> {
             let field_matches = match self.field {
                 Field::All => true,
                 Field::Id(id) => field == id,
-                Field::Name(text) => {
-                    let name = catalogue.fields[field.0 as usize].name.trim();
-                    name == text || xradio_field_base(name) == Some(text)
-                }
+                Field::Name(text) => catalogue.fields[field.0 as usize].name.trim() == text,
             };
             field_matches
                 && self.scan_matches(
@@ -330,6 +339,15 @@ impl<'a> SummarySelection<'a> {
                 .get(self.scans.partition_point(|&(_, end)| end < number))
                 .is_some_and(|&(start, _)| start <= number)
     }
+}
+
+/// XRADIO's MSv2 converter appends the FIELD_ID in canonical decimal form.
+fn xradio_field_base(name: &str) -> Option<&str> {
+    let (base, suffix) = name.rsplit_once('_')?;
+    let canonical = (suffix == "0" || !suffix.starts_with('0'))
+        && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        && suffix.parse::<u32>().is_ok();
+    canonical.then_some(base)
 }
 
 fn directory_generation(metadata: &std::fs::Metadata) -> (u64, u64, i64, i64) {

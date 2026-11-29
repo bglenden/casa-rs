@@ -286,13 +286,10 @@ pub(super) fn fixed_direction(
 }
 
 fn names_agree(msv4: &str, calibration: &str) -> bool {
-    msv4 == calibration || xradio_field_base(msv4) == Some(calibration)
-}
-
-/// The name before the decimal FIELD_ID suffix used by XRADIO's MSv2 converter.
-pub(super) fn xradio_field_base(name: &str) -> Option<&str> {
-    let (base, suffix) = name.rsplit_once('_')?;
-    suffix.parse::<u32>().ok().map(|_| base)
+    msv4 == calibration
+        || msv4
+            .rsplit_once('_')
+            .is_some_and(|(base, suffix)| base == calibration && suffix.parse::<u32>().is_ok())
 }
 
 pub(super) fn same_direction(a: &MDirection, b: &MDirection) -> bool {
