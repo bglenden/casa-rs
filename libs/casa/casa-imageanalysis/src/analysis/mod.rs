@@ -29,7 +29,7 @@ mod expression_workspace;
 mod extrema;
 pub use expression_workspace::with_image_expression_workspace;
 mod feather;
-pub use feather::feather;
+pub use feather::{feather, feather_with_cancellation};
 mod image_output;
 mod imhead_fits;
 mod imhead_masks;
@@ -327,10 +327,23 @@ pub fn immoments_with_cancellation(
 /// # Errors
 /// Returns an error for an invalid strip, selection, coordinate system, or output.
 pub fn impv(request: &ImpvRequest) -> Result<PvImageSummary, ImageError> {
+    impv_with_cancellation(request, None)
+}
+
+/// Extract a position-velocity image with cooperative cancellation during
+/// selection and sampling, up to acceptance of the staged output.
+///
+/// # Errors
+/// Returns [`ImageError::Interrupted`] on cancellation or the same errors as [`impv`].
+pub fn impv_with_cancellation(
+    request: &ImpvRequest,
+    cancellation: Option<&Cancellation>,
+) -> Result<PvImageSummary, ImageError> {
+    selected_image::check(cancellation)?;
     let image = AnyPagedImage::open(&request.imagename)?;
     match &image {
-        AnyPagedImage::Float32(image) => impv::run(image, request),
-        AnyPagedImage::Float64(image) => impv::run(image, request),
+        AnyPagedImage::Float32(image) => impv::run(image, request, cancellation),
+        AnyPagedImage::Float64(image) => impv::run(image, request, cancellation),
         AnyPagedImage::Complex32(_) | AnyPagedImage::Complex64(_) => Err(
             ImageError::InvalidMetadata("impv currently supports real-valued images".to_string()),
         ),

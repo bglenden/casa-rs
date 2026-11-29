@@ -280,17 +280,17 @@ pub(super) fn combined_selection_mask<T: ImagePixel>(
     selection: &imsubimage::region::SubimageSelection,
     mask_expr: Option<&str>,
     stretch: bool,
+    cancellation: Option<&casa_core::cancellation::Cancellation>,
 ) -> Result<Option<ArrayD<bool>>, ImageError> {
+    super::selected_image::check(cancellation)?;
     let mut base =
         image.get_mask_slice(&selection.start, &selection.shape, &vec![1; image.ndim()])?;
-    let expression = lel_mask::evaluate_mask(
-        mask_expr,
-        image.shape(),
-        image.coordinates(),
-        stretch,
-        (&selection.start, &selection.shape),
-    )?;
-    if let Some(expression) = expression {
+    super::selected_image::check(cancellation)?;
+    if let Some(mut mask) =
+        lel_mask::PreparedMask::new(mask_expr, image.shape(), image.coordinates(), stretch)?
+    {
+        mask.set_cancellation(cancellation);
+        let expression = mask.window(&selection.start, &selection.shape)?;
         if let Some(base) = &mut base {
             Zip::from(base)
                 .and(&expression)

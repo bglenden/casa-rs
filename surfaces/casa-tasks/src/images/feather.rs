@@ -3,7 +3,7 @@
 //! images, on the shared task front end.
 
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
-use casa_imageanalysis::{FeatherRequest, feather};
+use casa_imageanalysis::{FeatherRequest, feather_with_cancellation};
 
 use super::front_end::{image_task_front_end, image_task_success};
 use super::task_contract::ImageAnalysisTaskResult;
@@ -24,5 +24,9 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         lowpassfiltersd: task.flag("lowpassfiltersd")?,
         overwrite: task.flag("overwrite")?,
     };
-    image_task_success(feather(&request).map(ImageAnalysisTaskResult::Feather))
+    let result = feather_with_cancellation(&request, task.cancellation());
+    if matches!(result, Err(casa_images::ImageError::Interrupted)) {
+        return Err(TaskFailure::interrupted("feather interrupted"));
+    }
+    image_task_success(result.map(ImageAnalysisTaskResult::Feather))
 }

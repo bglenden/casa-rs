@@ -11518,7 +11518,7 @@
           },
           "reviewed_homonym": {
             "review_id": "ADR-0006",
-            "reason": "simobserve selects the format of a predicted observation. Its MSv4 profile admits ordinary interferometric creation; importvla selects archive import and msconvert can infer the opposite input format."
+            "reason": "simobserve selects the format of a fresh interferometric or single-dish prediction, or the format of a project continuation. importvla selects archive import and msconvert can infer the opposite input format."
           }
         }
       ]

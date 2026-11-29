@@ -473,10 +473,10 @@ impl<'a> Run<'a> {
         self.directory.join(format!("{}{suffix}", self.stem))
     }
 
-    /// The MeasurementSet observed: `<stem>.ms`, or `<stem>.sd.ms` for a
-    /// single dish.
+    /// The observation store, with an `.sd` marker for a single dish.
     fn measurement_set(&self) -> PathBuf {
         let suffix = match self.parameters.outformat {
+            crate::SimulatorFormat::Msv4 if self.parameters.obsmode == "sd" => ".sd.ps.zarr",
             crate::SimulatorFormat::Msv4 => ".ps.zarr",
             crate::SimulatorFormat::Msv2 if self.uvmode => ".ms",
             crate::SimulatorFormat::Msv2 => ".sd.ms",
