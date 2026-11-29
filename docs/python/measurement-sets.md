@@ -12,7 +12,7 @@ in `.ps.zarr`.
 | `tools.simulator.openfromms(ms=…)` | Append scans, predict or add thermal noise to an existing observation at `close()` | Yes | [Append](#append-to-an-existing-observation), [component prediction](#predict-into-an-existing-observation) and [thermal noise](#add-thermal-noise-to-an-existing-observation) | [Append][simulator-append-tests], [prediction][simulator-reopen-tests] and [thermal noise][simulator-thermal-tests] |
 | `tasks.simobserve(project=…, outformat=…)` | Create or continue a simulated observation in the project | Default or `outformat="msv2"` | `outformat="msv4"` for [interferometric and single-dish projects](#simulate-a-project), including interferometric Tsys noise and graphics | [Creation][simobserve-tests], [noise, graphics and total power][simobserve-graphics-tests], and [continuation][simobserve-thermal-tests] |
 | `tasks.simalma(project=…, outformat=…)` | Create simulated ALMA observations | Default or `outformat="msv2"` | [One interferometric array](#simulate-and-image-one-alma-array) with `image=False` and no total power | [Single-array simulation and imaging][simalma-format-tests] |
-| `tasks.simanalyze(vis=…)` | Read stored observations for imaging | Yes | [One explicit interferometric input](#simulate-and-image-one-alma-array) with one fixed field and window, `image=True`, `analyze=False` and `graphics="none"` | [Single-array simulation and imaging][simalma-format-tests] |
+| `tasks.simanalyze(vis=…)` | Read stored observations for imaging | Yes | [One interferometric input](#simulate-and-image-one-alma-array), named or discovered, with one fixed field and window, `image=True`, `analyze=False` and `graphics="none"` | [Single-array simulation and imaging][simalma-format-tests] |
 | `tasks.importvla(vis=…, outformat=…)` | Create a MeasurementSet from a VLA archive | Default or `outformat="msv2"` | `outformat="msv4"` with [archive limits](#import-vla-archives) | [CASA and XRADIO archive checks][importvla-tests] |
 | `tasks.msconvert(vis=…)` | Read an existing MeasurementSet | Yes | Yes | [All four input/output pairings][format-tests] |
 | `tasks.msconvert(outputvis=…, outformat=…)` | Create a new MeasurementSet | `outformat="msv2"` | `outformat="msv4"` | [All four input/output pairings][format-tests] |
@@ -199,10 +199,12 @@ tasks.simanalyze(
 ```
 
 For MSv4, select one interferometric array and leave total power disabled.
-If thermal noise is enabled, select the `.noisy.ps.zarr` product to image
-the noisy observation. The explicit MSv4 imaging input needs one fixed field
-and one spectral window. Use MSv2 for concatenation, total-power inputs,
-or analysis plots.
+The imaging input needs one fixed field and one spectral window. In an MSv4
+project, omit `vis` to discover a single `.ps.zarr` observation. If the clean
+and `.noisy.ps.zarr` products both exist, discovery selects the noisy product.
+Name the clean product explicitly to image it. Projects with discoverable
+MSv2 inputs retain the usual MSv2 selection. Use MSv2 for concatenation,
+total-power inputs, or analysis plots.
 
 ## Import VLA archives
 
