@@ -202,21 +202,25 @@ def _multiple_dish_formats(root, pwv):
         assert list(project.iterdir()) == [marker] and marker.read_text() == "keep"
 
 
-def test_fresh_single_dish_simobserve_writes_atmospheric_noise(tmp_path):
+@pytest.mark.parametrize("thermalnoise", ["tsys-atm", "tsys-manual"])
+def test_fresh_single_dish_simobserve_writes_tsys_noise(tmp_path, thermalnoise):
     _simalma_fixture(tmp_path)
-    subprocess.run([sys.executable, __file__, str(tmp_path), "noisy_dish"], check=True)
+    subprocess.run([sys.executable, __file__, str(tmp_path), "noisy_dish", thermalnoise],
+                   check=True)
 
 
-def _fresh_dish_atmospheric_formats(root):
+def _fresh_dish_tsys_formats(root, thermalnoise):
     inputs = root / "inputs"
     tp = inputs / "alma/simmos/aca.tp.cfg"
     beam = 1.13 * 0.2997924 / 230.0 / 12.0 * 3600.0 * 180.0 / math.pi
+    atmosphere = (dict(tau0=0.1, t_sky=240.0) if thermalnoise == "tsys-manual"
+                  else dict(user_pwv=0.8))
     params = dict(project="dish", skymodel=str(inputs / "model.image"),
                   direction="J2000 10h00m00 -30d00m00", obsmode="sd", sdantlist=str(tp), sdant=0,
                   maptype="square", pointingspacing=f"{beam * 0.96 / (3.0 * 1.13)}arcsec",
                   mapsize=f"{12 + beam}arcsec", integration="2.4s", totaltime="60s",
-                  thermalnoise="tsys-atm", user_pwv=0.8, correlator="ACASpec", seed=617,
-                  graphics="none", hourangle="35s")
+                  thermalnoise=thermalnoise, correlator="ACASpec", seed=617,
+                  graphics="none", hourangle="35s", **atmosphere)
     results = {}
     for fmt, suffix in (("msv2", ".ms"), ("msv4", ".ps.zarr")):
         workspace = root / fmt
@@ -575,6 +579,6 @@ def _default_noisy_formats(root, params):
 
 if __name__ == "__main__":
     cases = {"multiple": _multiple_array_formats, "multiple_dishes": _multiple_dish_formats,
-             "noisy_dish": _fresh_dish_atmospheric_formats}
+             "noisy_dish": _fresh_dish_tsys_formats}
     run = cases[sys.argv[2]] if len(sys.argv) > 2 else _single_array_formats
     run(Path(sys.argv[1]), *sys.argv[3:])
