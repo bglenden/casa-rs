@@ -645,6 +645,27 @@ def test_msv4_append_predicts_before_selected_simple_noise(tmp_path: Path) -> No
     assert _stored_msv4_files(sibling) == preserved
 
 
+def _apply_ordered_append_steps(output: str, component: str, *steps: str) -> None:
+    field, window = ("target_0", "band6_0") if output.endswith(".ps.zarr") else ("target", "band6")
+    sm = simulator(backend="cpu", workers=1)
+    assert sm.openfromms(output)
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    assert sm.observe(field, window, starttime="40s", stoptime="60s")
+    assert sm.setdata(fieldid=[0], spwid=[0])
+    for step in steps:
+        if step == "noise":
+            assert sm.setseed(617)
+            assert sm.setnoise(mode="simplenoise", simplenoise="2e-8Jy")
+            assert sm.corrupt()
+        else:
+            if step == "predict-zero":
+                assert sm.setdata(fieldid=[0], spwid=[0],
+                                  msselect="SCAN_NUMBER < 3 AND real(DATA[1,1]) == 0")
+            assert sm.predict(complist=component, incremental=True)
+    assert sm.close()
+
+
 @needs_measures
 @pytest.mark.parametrize("outformat", ["msv2", "msv4"])
 def test_append_applies_selected_simple_noise_before_incremental_prediction(
@@ -655,7 +676,6 @@ def test_append_applies_selected_simple_noise_before_incremental_prediction(
     native = _msv2_scratch_append_fixture(tmp_path)
     fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
     component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
-    field, window = ("target_0", "band6_0") if outformat == "msv4" else ("target", "band6")
     suffix = ".ps.zarr" if outformat == "msv4" else ".ms"
     columns = (
         "TIME", "ANTENNA1", "ANTENNA2", "FIELD_ID", "SCAN_NUMBER", "UVW", "FLAG",
@@ -664,20 +684,18 @@ def test_append_applies_selected_simple_noise_before_incremental_prediction(
 
     def run(name: str, steps: tuple[str, ...]) -> dict[str, np.ndarray]:
         output = shutil.copytree(source, tmp_path / (name + suffix))
-        sm = simulator(backend="cpu", workers=1)
-        assert sm.openfromms(str(output))
-        assert sm.settimes(integrationtime="10s", usehourangle=False,
-                           referencetime="UTC 2024/06/01/00:00:00")
-        assert sm.observe(field, window, starttime="40s", stoptime="60s")
-        assert sm.setdata(fieldid=[0], spwid=[0])
-        for step in steps:
-            if step == "noise":
-                assert sm.setseed(617)
-                assert sm.setnoise(mode="simplenoise", simplenoise="2e-8Jy")
-                assert sm.corrupt()
-            else:
-                assert sm.predict(complist=str(component), incremental=True)
-        assert sm.close()
+        arguments = (str(output), str(component), *steps)
+        if outformat == "msv2":
+            # The native writer charges process-wide caches. Small-budget
+            # MSv4 tests in this process must start without that charge.
+            subprocess.run(
+                [sys.executable, "-c",
+                 "from sys import argv\nfrom test_tools_simulator import _apply_ordered_append_steps\n"
+                 "_apply_ordered_append_steps(*argv[1:])", *arguments],
+                cwd=Path(__file__).parent, check=True,
+            )
+        else:
+            _apply_ordered_append_steps(*arguments)
         if outformat == "msv4":
             vis = tmp_path / f"{name}.ms"
             report = casars.tasks.msconvert(
@@ -736,6 +754,15 @@ def test_append_applies_selected_simple_noise_before_incremental_prediction(
             np.testing.assert_array_equal(reverse[key][~selected], cancellation[key][~selected])
         else:
             np.testing.assert_array_equal(reverse[key], forward[key], err_msg=key)
+    if outformat == "msv2":
+        queried = run("queried", ("noise", "predict", "predict-zero"))
+        visits = selected & ~appended & (reverse["DATA"][:, 0, 0].real == 0)
+        assert 0 < np.count_nonzero(visits) < 72
+        changed = np.any(queried["DATA"] != reverse["DATA"], axis=(1, 2))
+        np.testing.assert_array_equal(changed, visits)
+        np.testing.assert_array_equal(queried["CORRECTED_DATA"][~visits],
+                                      reverse["CORRECTED_DATA"][~visits])
+        np.testing.assert_array_equal(queried["MODEL_DATA"], reverse["MODEL_DATA"])
 
 
 @needs_measures

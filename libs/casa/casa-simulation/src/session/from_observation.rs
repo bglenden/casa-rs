@@ -264,14 +264,15 @@ impl Simulator {
     pub(super) fn write_observation_append(
         &self,
         source: OpenedObservation,
-        simple_noise_and_components: bool,
     ) -> SimulatorResult<Vec<casa_ms::observation_io::creation::Loss>> {
         let patch = (!self.data_plan.is_empty()).then_some(self);
         if patch.is_some()
             && (self.data_plan.has_query()
                 || !(self.data_plan.components_only()
                     || self.data_plan.direct_thermal_only()
-                    || simple_noise_and_components))
+                    || self
+                        .data_plan
+                        .append_simple_noise_and_components(self.scans.len())))
         {
             return Err(append_refusal(
                 "append permits component-list prediction, direct thermal noise, or one incremental component prediction and one simple-noise application with the same field and window selection and scan extent",

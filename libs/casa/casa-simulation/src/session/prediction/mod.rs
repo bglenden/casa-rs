@@ -688,8 +688,15 @@ impl Simulator {
                 }
             }
         }
-        self.data_plan.begin_prediction(spec.incremental);
         let scans = self.scans.len();
+        let append_component_scans = (spec.incremental
+            && components.is_some()
+            && predictions.is_empty()
+            && total_predictions.is_empty()
+            && self.is_appending())
+        .then_some(scans);
+        self.data_plan
+            .begin_prediction(spec.incremental, append_component_scans);
         for prediction in total_predictions {
             self.data_plan
                 .predict_single_dish(Arc::new(prediction), scans);

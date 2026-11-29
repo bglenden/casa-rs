@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Ordered DATA phases. Each phase keeps one selection and the existing
-//! fused prediction/corruption plan. A partial replacement or an addition
-//! after Jones starts a new phase; an all-row replacement discards previous
-//! phases. Thus ordinary all-row workloads retain their single fused pass.
+//! fused prediction/corruption plan. Partial replacement, addition after
+//! Jones and an append prediction after simple noise start a new phase.
+//! All-row replacement discards previous phases.
 
 mod phase;
+use phase::DataStep;
 pub(crate) use phase::{DataPhase, NoiseTerm};
 
 use std::sync::Arc;
@@ -46,12 +47,19 @@ impl DataPlan {
         self.selection = DataSelection::All;
     }
 
-    pub(crate) fn begin_prediction(&mut self, incremental: bool) {
+    pub(crate) fn begin_prediction(
+        &mut self,
+        incremental: bool,
+        append_component_scans: Option<usize>,
+    ) {
         if !incremental && self.selection.is_all() {
             self.phases.clear();
             self.replaced = true;
         }
+        let after_append_noise =
+            append_component_scans.is_some_and(|scans| self.has_append_noise_phase(scans));
         let can_fuse = incremental
+            && !after_append_noise
             && self.phases.last().is_some_and(|phase| {
                 phase.selection == self.selection && !phase.corrupts_by_jones()
             });
@@ -59,6 +67,17 @@ impl DataPlan {
             self.phases
                 .push(DataPhase::new(self.selection.clone(), !incremental));
         }
+    }
+
+    /// Preserve the rounded noisy DATA before recording the prediction.
+    /// Captured TaQL selections and close both execute the recorded phases.
+    fn has_append_noise_phase(&self, scans: usize) -> bool {
+        let [phase] = self.phases() else {
+            return false;
+        };
+        phase.selection == self.selection
+            && append_phase(phase)
+            && matches!(phase.steps_for_scan(0), [step] if append_simple_noise(phase, step, scans))
     }
 
     fn prediction_phase(&mut self) -> &mut DataPhase {
@@ -135,52 +154,27 @@ impl DataPlan {
             })
     }
 
-    /// Recognize the combined append profile. With noise first, keep the
-    /// prediction in a second phase so it adds to the rounded noisy DATA.
-    pub(super) fn prepare_append_simple_noise_and_components(&mut self, scans: usize) -> bool {
-        use phase::DataStep::{Corrupt, PredictComponents};
-        let [phase] = self.phases.as_mut_slice() else {
-            return false;
-        };
-        let [first, second] = phase.steps_for_scan(0) else {
-            return false;
-        };
-        let reverse = matches!(first, Corrupt { .. });
-        let (prediction, corruption) = if reverse {
-            (second, first)
-        } else {
-            (first, second)
-        };
-        let (
-            PredictComponents {
-                scans: predicted, ..
-            },
-            Corrupt {
-                scans: corrupted,
-                jones,
-                ..
-            },
-        ) = (prediction, corruption)
-        else {
-            return false;
-        };
-        let [noise] = phase.noise_for_scan(0) else {
-            return false;
-        };
-        if phase.replace
-            || phase.selection.has_query()
-            || *predicted != scans
-            || *corrupted != scans
-            || !jones.is_empty()
-            || noise.uniform().is_none()
-        {
-            return false;
+    /// One incremental component prediction and one simple-noise corruption
+    /// over the same selected scans, in either recorded call order.
+    pub(super) fn append_simple_noise_and_components(&self, scans: usize) -> bool {
+        use DataStep::PredictComponents;
+        match self.phases() {
+            [phase] if append_phase(phase) => matches!(
+                phase.steps_for_scan(0),
+                [PredictComponents { scans: prediction, .. }, noise]
+                    if *prediction == scans && append_simple_noise(phase, noise, scans)
+            ),
+            [noise, prediction]
+                if append_phase(noise)
+                    && append_phase(prediction)
+                    && noise.selection == prediction.selection =>
+            {
+                matches!((noise.steps_for_scan(0), prediction.steps_for_scan(0)),
+                    ([step], [PredictComponents { scans: prediction, .. }])
+                        if *prediction == scans && append_simple_noise(noise, step, scans))
+            }
+            _ => false,
         }
-        if reverse {
-            let prediction = phase.split_last_prediction();
-            self.phases.push(prediction);
-        }
-        true
     }
 
     pub(crate) fn updates_acquisition(&self, index: usize, scan: &super::observe::Scan) -> bool {
@@ -237,4 +231,14 @@ impl DataPlan {
     pub(crate) fn has_query(&self) -> bool {
         self.phases.iter().any(|phase| phase.selection.has_query())
     }
+}
+
+fn append_phase(phase: &DataPhase) -> bool {
+    !phase.replace && !phase.selection.has_query()
+}
+
+fn append_simple_noise(phase: &DataPhase, step: &DataStep, scans: usize) -> bool {
+    matches!(step, DataStep::Corrupt { scans: corrupted, jones, .. }
+        if *corrupted == scans && jones.is_empty())
+        && matches!(phase.noise_for_scan(0), [noise] if noise.uniform().is_some())
 }
