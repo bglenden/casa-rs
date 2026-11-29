@@ -15,14 +15,12 @@ from casars import tasks
 from casars.tools import table
 
 
-TRIAL = (
-    Path(__file__).resolve().parents[4]
-    / "libs/casacore/casa-ms/tests/fixtures/ms_trial"
-)
+FIXTURES = Path(__file__).resolve().parents[4] / "libs/casacore/casa-ms/tests/fixtures"
+TRIAL = FIXTURES / "ms_trial"
 
 
-def trial_store(directory, name):
-    with tarfile.open(TRIAL / f"{name}.tgz") as archive:
+def trial_store(directory, name, *, fixtures=TRIAL):
+    with tarfile.open(fixtures / f"{name}.tgz") as archive:
         options = {"filter": "data"} if sys.version_info >= (3, 12) else {}
         archive.extractall(directory, **options)
     return directory / name
@@ -126,7 +124,8 @@ def test_plain_msexplore_counts_sparse_msv4_acquisitions(tmp_path):
     [("ms", "J1617-7717"), ("ps.zarr", "J1617-7717_0")],
 )
 def test_msexplore_selects_field_and_scan_acquisitions(tmp_path, suffix, stored_field):
-    path = trial_store(tmp_path, f"mssel_test_small.{suffix}")
+    fixtures = FIXTURES if suffix == "ms" else TRIAL
+    path = trial_store(tmp_path, f"mssel_test_small.{suffix}", fixtures=fixtures)
     assert plain_summary(path)["measurement_set"]["row_count"] == 1058
 
     # Pinned CASA 6.7.6.14 msselect on this MSv2 independently selects 322
@@ -170,8 +169,11 @@ def test_msexplore_refuses_ambiguous_xradio_field_alias(tmp_path):
         plain_summary(path, selectdata=True, field="*")
     with pytest.raises(tasks.TaskParameterError, match="parameter 'scan'.*numeric id or range"):
         plain_summary(path, selectdata=True, scan="wrong")
-    with pytest.raises(tasks.TaskParameterError, match="parameter 'selectdata'.*cannot be combined"):
+    with pytest.raises(
+        ValueError, match='parameter "scan" is inactive for the resolved values'
+    ) as error:
         plain_summary(path, selectdata=False, scan="1")
+    assert type(error.value) is ValueError
 
 
 def test_plain_msexplore_refuses_nonfinite_acquisition_timestamp(tmp_path):
