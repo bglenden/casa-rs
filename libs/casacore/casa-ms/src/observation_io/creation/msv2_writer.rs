@@ -21,7 +21,7 @@ use crate::write_session::{
     MeasurementSetWriteTelemetry, ScalarColumnId, VisibilityColumns,
     standard_main_scalar_column_plans,
 };
-use crate::{MeasurementSet, MeasurementSetBuilder, SubtableColumnOverrides};
+use crate::{MeasurementSet, MeasurementSetBuilder, MsError, SubtableColumnOverrides};
 
 /// The native MAIN cells of one acquisition. The producer's metadata must
 /// supply the referenced subtable rows and the measure frames and units.
@@ -69,6 +69,28 @@ pub struct Msv2MainWriter {
 }
 
 impl Msv2MainWriter {
+    /// Write an MSv2 with no MAIN rows at the caller's private staging path.
+    /// The producer configures MAIN metadata and subtables in `describe`,
+    /// returning any generated subtable columns. MAIN uses its declared
+    /// array dimensionality without creating any tiled visibility cubes.
+    /// The caller publishes the completed stage.
+    ///
+    /// # Errors
+    /// Returns the producer's error from `describe` or the mapped error
+    /// from creating the descriptor or saving the configured set.
+    pub fn write_empty<E>(
+        path: &Path,
+        builder: MeasurementSetBuilder,
+        describe: impl FnOnce(&mut MeasurementSet) -> Result<SubtableColumnOverrides, E>,
+        create_error: impl FnOnce(MsError) -> E,
+        save_error: impl FnOnce(MsError) -> E,
+    ) -> Result<(), E> {
+        let mut ms = MeasurementSet::create(path, builder).map_err(create_error)?;
+        let generated = describe(&mut ms)?;
+        ms.save_with_column_overrides(&ColumnOverrides::for_row_count(0), &generated)
+            .map_err(save_error)
+    }
+
     /// Construct the metadata and start the MAIN writers at the caller's
     /// staging path. The caller populates metadata, then finalizes with
     /// [`Self::finish`] before publishing its stage.

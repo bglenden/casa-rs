@@ -174,10 +174,26 @@ fn alternating_shapes_prepare_each_scan_a_bounded_number_of_times() {
 
 #[test]
 fn empty_mixed_observations_close_and_reopen() {
+    empty_observations_close_and_reopen(true);
+}
+
+#[test]
+fn configured_simulator_closes_and_reopens_without_scans() {
+    empty_observations_close_and_reopen(false);
+}
+
+fn empty_observations_close_and_reopen(mixed: bool) {
     use casa_core::measures::{EpochRef, MEpoch};
+    use casa_ms::schema::SubtableId;
     use casa_simulation::{ArrayConfig, CoordinateSystem, SimulatorOptions};
+    use casa_tables::{ArrayShapeContract, ColumnType};
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("empty.ms");
+    let product = if mixed {
+        "empty.ms"
+    } else {
+        "empty-unobserved.ms"
+    };
+    let path = directory.path().join(product);
     let resources = support::resources(1, 512 << 20);
     let options = SimulatorOptions {
         measures: casa_test_support::deterministic_measures_provider(),
@@ -199,7 +215,9 @@ fn empty_mixed_observations_close_and_reopen() {
     })
     .unwrap();
     sm.set_feed("perfect X Y", &[], &[], &[]).unwrap();
-    for (name, stokes) in [("band6", "XX YY"), ("mixed", "XX XY YX YY")] {
+    let windows = [("band6", "XX YY"), ("mixed", "XX XY YX YY")];
+    let window_count = if mixed { 2 } else { 1 };
+    for &(name, stokes) in &windows[..window_count] {
         sm.set_spectral_window(&SpectralWindowSpec {
             name: name.into(),
             start_frequency_hz: 230e9,
@@ -229,18 +247,43 @@ fn empty_mixed_observations_close_and_reopen() {
     )
     .unwrap();
     sm.set_auto(0.);
-    add_scan(&mut sm, "target", 0., 10., "band6");
-    add_scan(&mut sm, "target", 10., 20., "mixed");
+    if mixed {
+        add_scan(&mut sm, "target", 0., 10., "band6");
+        add_scan(&mut sm, "target", 10., 20., "mixed");
+    }
     sm.close().unwrap();
     let ms = casa_ms::MeasurementSet::open(&path).unwrap();
     assert_eq!(ms.main_table().row_count(), 0);
+    assert_eq!(ms.main_table().info().sub_type, "simulator");
+    let data = ms.main_table().schema().unwrap().column("DATA").unwrap();
+    assert_eq!(data.data_type(), Some(casa_core::PrimitiveType::Complex32));
+    assert_eq!(
+        data.column_type(),
+        &ColumnType::Array(ArrayShapeContract::Variable { ndim: Some(2) })
+    );
+    for (subtable, rows) in [
+        (SubtableId::Antenna, 1),
+        (SubtableId::Field, 1),
+        (SubtableId::Source, 1),
+        (SubtableId::SpectralWindow, window_count),
+        (SubtableId::DataDescription, window_count),
+    ] {
+        assert_eq!(
+            ms.subtable(subtable).unwrap().row_count(),
+            rows,
+            "{subtable:?}"
+        );
+    }
+    if !mixed {
+        assert_eq!(ms.subtable(SubtableId::Pointing).unwrap().row_count(), 0);
+    }
     drop(ms);
     Simulator::open_from_ms(&path, options)
         .unwrap()
         .close()
         .unwrap();
     if let Some(export) = std::env::var_os("CASA_RS_MIXED_CREATION_OUT") {
-        copy(&path, &Path::new(&export).join("empty.ms"));
+        copy(&path, &Path::new(&export).join(product));
     }
 }
 

@@ -153,14 +153,12 @@ fn empty(session: &Simulator, planned: &[PlannedScan<'_>]) -> SimulatorResult<()
     .map_err(SimulatorError::admission)?;
     let target = MeasurementSetCreateTarget::prepare(session.path(), true)
         .map_err(write_error("prepare the empty MeasurementSet"))?;
-    let mut ms = create_empty_ms(session, target.staging_path())?;
-    let generated = subtables::subtable_overrides(session, planned)?;
-    // The ordinary empty-table save preserves declared array dimensionality.
-    // Streamed TiledShape columns need a populated shape to define a hypercube.
-    ms.save_with_column_overrides(&ColumnOverrides::for_row_count(0), &generated)
-        .map_err(|error| {
-            SimulatorError::raised(format!("save the empty MeasurementSet: {error}"))
-        })?;
+    write_empty_ms(
+        session,
+        target.staging_path(),
+        || subtables::subtable_overrides(session, planned),
+        "save the empty MeasurementSet",
+    )?;
     target
         .commit()
         .map_err(write_error("publish the empty MeasurementSet"))

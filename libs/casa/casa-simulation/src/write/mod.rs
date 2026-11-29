@@ -46,7 +46,7 @@ use casa_ms::{
     MeasurementSet, MeasurementSetBuilder, MeasurementSetCreateTarget, MeasurementSetWritePlan,
     MeasurementSetWriteTelemetry, OptionalMainColumn, ScalarColumnId, VisibilityColumns,
 };
-use casa_tables::{ColumnOverrides, StreamedScalarValues, TableInfo};
+use casa_tables::{StreamedScalarValues, TableInfo};
 
 use crate::session::Simulator;
 use crate::session::error::{SimulatorError, SimulatorResult};
@@ -111,13 +111,12 @@ pub(crate) fn write_measurement_set(session: &Simulator) -> SimulatorResult<()> 
             };
             write_main((session, &planned), &main, &shape, (admission, prediction))?;
         }
-        None => {
-            let mut ms = create_empty_ms(session, &staging)?;
-            ms.save_with_column_overrides(&ColumnOverrides::for_row_count(0), &generated)
-                .map_err(|error| {
-                    SimulatorError::raised(format!("save the MeasurementSet: {error}"))
-                })?;
-        }
+        None => write_empty_ms(
+            session,
+            &staging,
+            || Ok(generated),
+            "save the MeasurementSet",
+        )?,
     }
     target
         .commit()
@@ -130,24 +129,25 @@ fn ms_builder() -> MeasurementSetBuilder {
         .with_optional_subtable(SubtableId::Source)
 }
 
-fn create_empty_ms(
+fn write_empty_ms(
     session: &Simulator,
     staging: &std::path::Path,
-) -> SimulatorResult<MeasurementSet> {
-    let mut ms = MeasurementSet::create(staging, ms_builder())
-        .map_err(|error| SimulatorError::raised(format!("create the MeasurementSet: {error}")))?;
-    prepare_descriptor(session, staging, &mut ms)?;
-    Ok(ms)
+    generated: impl FnOnce() -> SimulatorResult<casa_ms::SubtableColumnOverrides>,
+    save_context: &str,
+) -> SimulatorResult<()> {
+    Msv2MainWriter::write_empty(
+        staging,
+        ms_builder(),
+        |ms| {
+            prepare_descriptor(session, ms)?;
+            generated()
+        },
+        |error| SimulatorError::raised(format!("create the MeasurementSet: {error}")),
+        |error| SimulatorError::raised(format!("{save_context}: {error}")),
+    )
 }
 
-fn prepare_descriptor(
-    session: &Simulator,
-    staging: &std::path::Path,
-    ms: &mut MeasurementSet,
-) -> SimulatorResult<()> {
-    std::fs::create_dir_all(staging).map_err(|error| {
-        SimulatorError::raised(format!("create {}: {error}", staging.display()))
-    })?;
+fn prepare_descriptor(session: &Simulator, ms: &mut MeasurementSet) -> SimulatorResult<()> {
     let info = ms.main_table().info().clone();
     ms.main_table_mut().set_info(TableInfo {
         table_type: info.table_type,
@@ -479,7 +479,10 @@ impl MainWriter {
         }
         let (mut ms, writer) = Msv2MainWriter::create(staging, builder, plan)
             .map_err(creation_error("start the MeasurementSet creation"))?;
-        prepare_descriptor(simulator, staging, &mut ms)?;
+        std::fs::create_dir_all(staging).map_err(|error| {
+            SimulatorError::raised(format!("create {}: {error}", staging.display()))
+        })?;
+        prepare_descriptor(simulator, &mut ms)?;
         Ok((ms, Self::from_session(writer)?))
     }
 
