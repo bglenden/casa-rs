@@ -113,20 +113,28 @@ def main():
             sm.close()
             count += 1
     print(f"CASA C++ read {count} native simulator MeasurementSets")
-    empty = args.native / "empty.ms"
-    if empty.exists():
+    for product, windows in (("empty.ms", 2), ("empty-unobserved.ms", 1)):
+        empty = args.native / product
+        if not empty.exists():
+            continue
         tb = table()
         tb.open(str(empty))
         assert tb.nrows() == 0 and "DATA" in tb.colnames(), empty
+        assert tb.getcoldesc("DATA")["ndim"] == 2, empty
+        assert tb.info()["subType"] == "simulator", empty
         tb.close()
-        for name, rows in (("ANTENNA", 1), ("SPECTRAL_WINDOW", 2), ("DATA_DESCRIPTION", 2)):
-            tb.open(str(empty/name))
+        expected = {"ANTENNA": 1, "FIELD": 1, "SOURCE": 1,
+                    "SPECTRAL_WINDOW": windows, "DATA_DESCRIPTION": windows}
+        if windows == 1:
+            expected["POINTING"] = 0
+        for name, rows in expected.items():
+            tb.open(str(empty / name))
             assert tb.nrows() == rows, (empty, name)
             tb.close()
         sm = simulator()
         assert sm.openfromms(str(empty))
         sm.close()
-        print("CASA C++ reads/reopens empty mixed-shape MS")
+        print(f"CASA C++ reads/reopens {product}")
 
 
 if __name__ == "__main__":
