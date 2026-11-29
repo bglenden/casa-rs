@@ -125,6 +125,11 @@ one `simplenoise` corruption after scheduling the append. That corruption
 can use a different field and window selection and can update the selected
 new acquisitions. MODEL is updated only where the prediction runs.
 
+One `simplenoise` corruption recorded before append affects only selected
+original acquisitions. An incremental component-list prediction after the
+append adds to that noisy DATA where the selections overlap. Selected new
+acquisitions receive the prediction alone.
+
 After scheduling those scans, a component-list `predict` or direct
 `setnoise` followed by `corrupt()` can update the selected old and new
 acquisitions. To combine them, use one incremental component-list `predict`
