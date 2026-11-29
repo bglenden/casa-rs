@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(report.spectral_window_ids.len(), 2);
         let parts = events.borrow();
         assert_eq!(parts.len(), 4);
-        let counters = parts.chunks_exact(2).map(|pair| {
+        let counters = parts.as_chunks::<2>().0.iter().map(|pair| {
             let [Checkpoint::ObservationReadStarted(partition, budget, batch_cap),
                  Checkpoint::ObservationReadFinished(finished, io)] = pair else {
                 panic!("unexpected observation checkpoints: {pair:?}");
