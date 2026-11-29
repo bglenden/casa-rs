@@ -583,7 +583,62 @@ def test_append_then_simple_noise_updates_selected_old_and_new_rows(tmp_path: Pa
 
 
 @needs_measures
-def test_msv4_append_refuses_prediction_with_simple_noise(tmp_path: Path) -> None:
+def test_msv4_append_predicts_before_selected_simple_noise(tmp_path: Path) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    sibling = shutil.copytree(path, tmp_path / "sibling.ps.zarr")
+    preserved = _stored_msv4_files(sibling)
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    products = []
+    for label in ("predicted", "combined"):
+        output = shutil.copytree(path, tmp_path / f"{label}.ps.zarr")
+        original = _stored_msv4_files(output)
+        sm = simulator(backend="cpu", workers=1)
+        assert sm.openfromms(str(output))
+        assert sm.settimes(integrationtime="10s", usehourangle=False,
+                           referencetime="UTC 2024/06/01/00:00:00")
+        assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+        assert sm.setdata(fieldid=[0], spwid=[0])
+        assert sm.predict(complist=str(component), incremental=True)
+        if label == "combined":
+            assert sm.setseed(617)
+            assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
+            assert sm.corrupt()
+        assert _stored_msv4_files(output) == original
+        assert sm.close()
+        vis = tmp_path / f"{label}.ms"
+        report = casars.tasks.msconvert(
+            vis=str(output), outputvis=str(vis), outformat="msv2", padding="omitted",
+            datagroups=["base", "corrected", "model"],
+        )
+        assert report.successful, report.describe()
+        with closing(open_table(vis)) as table:
+            assert table.nrows() == 216
+            order = np.lexsort(tuple(read_column(table, col) for col in ("ANTENNA2", "ANTENNA1", "TIME")))
+            products.append({col: read_column(table, col)[order] for col in (
+                "TIME", "ANTENNA1", "ANTENNA2", "FIELD_ID", "DATA_DESC_ID", "SCAN_NUMBER",
+                "UVW", "FLAG", "WEIGHT", "EXPOSURE", "DATA", "CORRECTED_DATA", "MODEL_DATA",
+            )})
+    predicted, combined = products
+    selected = predicted["FIELD_ID"] == 0
+    appended = predicted["SCAN_NUMBER"] == 3
+    assert (selected & appended).sum() == (selected & ~appended).sum() == 72
+    assert (~selected).sum() == 72
+    for column in predicted:
+        if column in ("DATA", "CORRECTED_DATA"):
+            np.testing.assert_array_equal(combined[column][~selected], predicted[column][~selected])
+        else:
+            np.testing.assert_array_equal(combined[column], predicted[column], err_msg=column)
+    noise = (combined["DATA"] - predicted["DATA"])[selected]
+    assert np.all(np.any(noise != 0, axis=(1, 2)))
+    assert 0.08 < noise.real.std() < 0.12
+    assert 0.08 < noise.imag.std() < 0.12
+    np.testing.assert_array_equal(combined["CORRECTED_DATA"][selected], combined["DATA"][selected])
+    assert _stored_msv4_files(sibling) == preserved
+
+
+@needs_measures
+def test_msv4_append_refuses_simple_noise_before_prediction(tmp_path: Path) -> None:
     path = _msv4_scratch_append_fixture(tmp_path)
     fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
     component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
@@ -593,11 +648,12 @@ def test_msv4_append_refuses_prediction_with_simple_noise(tmp_path: Path) -> Non
     assert sm.settimes(integrationtime="10s", usehourangle=False,
                        referencetime="UTC 2024/06/01/00:00:00")
     assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
-    assert sm.predict(complist=str(component), incremental=True)
+    assert sm.setdata(fieldid=[0], spwid=[0])
     assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
     assert sm.corrupt()
+    assert sm.predict(complist=str(component), incremental=True)
     before = set(tmp_path.iterdir())
-    with pytest.raises(NotImplementedError, match="either component-list prediction or direct thermal noise"):
+    with pytest.raises(NotImplementedError, match="incremental component prediction followed by"):
         sm.close()
     assert _stored_msv4_files(path) == previous
     assert set(tmp_path.iterdir()) == before
