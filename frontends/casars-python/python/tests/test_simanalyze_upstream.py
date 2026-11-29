@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Runnable native counterpart of upstream's disabled combined-imaging case."""
+from contextlib import closing
 import gzip
 import json
 import os
@@ -14,6 +15,7 @@ import pytest
 
 from casars import tasks
 from casars._native_image import NativeImageView
+from _table_readback import open_table, read_column
 
 
 def test_upstream_combined_imaging_produces_if_tp_and_feather_images(tmp_path):
@@ -48,16 +50,103 @@ def test_upstream_combined_imaging_produces_if_tp_and_feather_images(tmp_path):
     assert nrms <= 1e-3
 
 
-def test_single_array_simalma_and_simanalyze_accept_both_formats(tmp_path):
+def _simalma_fixture(tmp_path):
     fixtures = Path(__file__).resolve().parents[4] / "libs/casa/casa-simulation/tests/data"
     with tarfile.open(fixtures / "simalma_inputs.tar.gz") as archive:
         options = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
         archive.extractall(tmp_path, **options)
     inputs = tmp_path / "inputs"
     shutil.copyfile(inputs / "alma.test.cfg", inputs / "alma.cycle1.1.cfg")
+    return inputs
+
+
+def test_single_array_simalma_and_simanalyze_accept_both_formats(tmp_path):
+    _simalma_fixture(tmp_path)
     # The imaging cache lasts for its process. Keep this workflow's cache
     # outside the test runner's resource-admission checks.
     subprocess.run([sys.executable, __file__, str(tmp_path)], check=True)
+
+
+def test_multiple_array_simalma_keeps_each_array_and_noise_product(tmp_path):
+    inputs = _simalma_fixture(tmp_path)
+    shutil.copyfile(inputs / "aca.test.cfg", inputs / "aca.cycle1.cfg")
+    subprocess.run([sys.executable, __file__, str(tmp_path), "multiple"], check=True)
+
+
+def _multiple_array_formats(root):
+    inputs = root / "inputs"
+    configs = [str(inputs / name) for name in ("alma.cycle1.1.cfg", "aca.cycle1.cfg")]
+    params = dict(dryrun=False, skymodel=str(inputs / "model.image"), antennalist=configs,
+                  integration="10s", totaltime=["60s", "80s"], mapsize="12arcsec",
+                  tpnant=0, image=False, graphics="none")
+    results = {}
+    layouts = {"alma.cycle1.1": (168, 6), "aca.cycle1": (224, 8)}
+    for fmt, suffix, header in (("msv2", ".ms", "table.dat"),
+                               ("msv4", ".ps.zarr", "zarr.json")):
+        workspace = root / fmt
+        workspace.mkdir()
+        os.chdir(workspace)
+        for label, settings in (("clean", {"pwv": 0.0}), ("default", {})):
+            assert tasks.simalma(project=label, outformat=fmt, **params, **settings) is None
+            project = workspace / label
+            expected = {f"{label}.{array}{suffix}": layout for array, layout in layouts.items()}
+            if label == "default":
+                expected.update({f"{label}.{array}.noisy{suffix}": layout
+                                 for array, layout in layouts.items()})
+            assert {path.name for path in project.glob(f"*{suffix}")} == expected.keys()
+            assert not list(project.glob("*.image"))
+            for name, (rows, integrations) in expected.items():
+                vis = project / name
+                assert (vis / header).is_file()
+                if fmt == "msv4":
+                    reopened = workspace / f"{name.removesuffix(suffix)}.reopened.ms"
+                    report = tasks.msconvert(vis=str(vis), outputvis=str(reopened),
+                                             outformat="msv2", padding="omitted")
+                    assert report.successful, report.describe()
+                    vis = reopened
+                columns = ("TIME", "ANTENNA1", "ANTENNA2", "FLAG", "DATA", "WEIGHT",
+                           "UVW", "EXPOSURE", "INTERVAL")
+                with closing(open_table(vis)) as table:
+                    assert table.nrows() == rows
+                    values = {key: read_column(table, key) for key in columns}
+                    assert len(np.unique(values["TIME"])) == integrations
+                    assert not values["FLAG"].any() and np.any(values["DATA"] != 0)
+                    order = np.lexsort((values["ANTENNA2"], values["ANTENNA1"], values["TIME"]))
+                    results[fmt, name.removesuffix(suffix)] = {key: values[key][order] for key in columns}
+    for (fmt, name), old in results.items():
+        if fmt == "msv2":
+            for key, value in results["msv4", name].items():
+                if key in ("DATA", "UVW"):
+                    np.testing.assert_allclose(value, old[key], rtol=1e-6, atol=1e-6, err_msg=f"{name} {key}")
+                else:
+                    np.testing.assert_array_equal(value, old[key], err_msg=f"{name} {key}")
+
+    for array in layouts:
+        clean = results["msv4", f"default.{array}"]
+        noisy = results["msv4", f"default.{array}.noisy"]
+        for key in clean:
+            if key == "DATA":
+                assert np.any(clean[key] != noisy[key])
+            else:
+                np.testing.assert_array_equal(noisy[key], clean[key], err_msg=f"{array} {key}")
+
+    kept = Path("kept")
+    kept.mkdir()
+    marker = kept / "sentinel"
+    marker.write_text("keep")
+    alias = inputs / "alma.cycle1.1.noisy.cfg"
+    shutil.copyfile(configs[0], alias)
+    collisions = (dict(antennalist=[configs[0], configs[0]], pwv=0.0),
+                  dict(antennalist=[configs[0], str(alias)]))
+    for settings in collisions:
+        with pytest.raises(tasks.TaskParameterError, match="parameter 'antennalist'.*distinct"):
+            tasks.simalma(project="kept", overwrite=True, outformat="msv4", **dict(params, **settings))
+        assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
+    sys.modules["matplotlib"] = None
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'outformat'.*graphics='none'"):
+        tasks.simalma(project="kept", overwrite=True, outformat="msv4",
+                      **dict(params, pwv=0.0, graphics="file"))
+    assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
 
 
 def _single_array_formats(root):
@@ -173,4 +262,5 @@ def _default_noisy_formats(root, params):
 
 
 if __name__ == "__main__":
-    _single_array_formats(Path(sys.argv[1]))
+    run = _multiple_array_formats if sys.argv[2:] == ["multiple"] else _single_array_formats
+    run(Path(sys.argv[1]))

@@ -12,6 +12,7 @@ use crate::{
 use casa_components::ComponentList;
 use casa_images::AnyPagedImage;
 use casa_imaging_runtime::{Demand, admit};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub(super) struct Array {
@@ -84,15 +85,20 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         tp_minutes,
         tp_configuration,
     } = super::configuration::select(p, request, &directory, &project, &model, primary_beam)?;
+    let multiple_arrays = arrays.len() > 1;
     let outformat = match p.text("outformat") {
         "msv2" => crate::SimulatorFormat::Msv2,
-        "msv4" if !p.flag("image") && arrays.len() == 1 && tp_antennas == 0 => {
+        "msv4"
+            if !p.flag("image")
+                && tp_antennas == 0
+                && (!multiple_arrays || p.text("graphics") == "none") =>
+        {
             crate::SimulatorFormat::Msv4
         }
         "msv4" => {
             return Err(SimobserveError::Parameter {
                 name: "outformat",
-                reason: "MSv4 simalma requires one interferometric array, image=False and no total power (#1055)",
+                reason: "MSv4 simalma requires image=False and no total power, with graphics='none' for multiple arrays (#1055)",
             });
         }
         _ => {
@@ -102,6 +108,11 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
             });
         }
     };
+    let noisy = p.0["pwv"].as_f64().unwrap() > 0.;
+    let multiple_msv4 = multiple_arrays && outformat == crate::SimulatorFormat::Msv4;
+    if multiple_msv4 {
+        check_array_output_names(&arrays, noisy)?;
+    }
     protect_pointings(p, &request.workspace, &directory, &arrays)?;
     if model.cell[0] == 0. {
         let cell = arrays
@@ -123,7 +134,6 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         1 => Directions::One(directions[0].clone()),
         _ => Directions::List(directions),
     };
-    let noisy = p.0["pwv"].as_f64().unwrap() > 0.;
     let observation = SimobserveParameters {
         project: directory.to_string_lossy().into_owned(),
         skymodel: p.text("skymodel").to_owned(),
@@ -152,7 +162,9 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         calflux: "0Jy".into(),
         graphics: "none".into(),
         verbose: p.flag("verbose"),
-        overwrite: true,
+        // The task creates the project before iterating its arrays. None of
+        // the child writes may replace another array's output.
+        overwrite: !multiple_msv4,
         outformat,
         ..Default::default()
     };
@@ -171,6 +183,22 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         noisy,
         primary_beam,
     })
+}
+
+fn check_array_output_names(arrays: &[Array], noisy: bool) -> Result<(), SimobserveError> {
+    let mut names = HashSet::new();
+    for array in arrays {
+        // Also reject case-only aliases before publishing to a case-folding
+        // filesystem. The child writer enforces no replacement at publish.
+        let stem = array.stem.to_lowercase();
+        if (noisy && !names.insert(format!("{stem}.noisy"))) || !names.insert(stem) {
+            return Err(SimobserveError::Parameter {
+                name: "antennalist",
+                reason: "MSv4 arrays require distinct clean and noisy output names (#1055)",
+            });
+        }
+    }
+    Ok(())
 }
 
 fn model(p: &Parameters, request: &SimalmaRequest) -> Result<Model, SimobserveError> {
