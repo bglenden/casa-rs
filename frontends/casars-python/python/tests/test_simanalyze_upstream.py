@@ -171,11 +171,64 @@ def _multiple_array_formats(root):
     assert not list(Path.cwd().glob(".simalma-output-*"))
     assert [path.read_bytes() for path in unicode_configs] == original
     assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
+    _check_simalma_linked_inputs(inputs, params, configs)
     sys.modules["matplotlib"] = None
     with pytest.raises(tasks.TaskParameterError, match="parameter 'outformat'.*graphics='none'"):
         tasks.simalma(project="kept", overwrite=True, outformat="msv4",
                       **dict(params, pwv=0.0, graphics="file"))
     assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
+
+
+def _check_simalma_linked_inputs(inputs, params, configs):
+    project = Path("linked")
+    project.mkdir()
+    marker = project / "sentinel"
+    marker.write_text("keep")
+    original_config = Path(configs[0])
+    fallback = Path("alma.link.cfg")
+    # The project entry selects eight antennas. A second lookup after
+    # replacement could succeed with only these four workspace antennas.
+    fallback.write_text("".join(original_config.read_text().splitlines(keepends=True)[:6]))
+    link = project / fallback.name
+    link.symlink_to(original_config)
+    nested = project / "nested"
+    nested.mkdir()
+    nested_config = nested / "alma.ancestor.cfg"
+    nested_config.symlink_to(original_config)
+    alias = Path("outside")
+    alias.symlink_to(nested.resolve())
+    leaf_alias = Path("alma.outer.cfg")
+    leaf_alias.symlink_to(link.absolute())
+    sky = project / "sky"
+    sky.symlink_to(inputs)
+    component_link = project / "points.cl"
+    component_link.symlink_to(inputs / "point.cl")
+    pointing_input = inputs / "pointings.txt"
+    pointing_input.write_text("J2000 10h00m00 -30d00m00 10\n")
+    pointing_link = project / "pointings.txt"
+    pointing_link.symlink_to(pointing_input)
+    pointing_alias = Path("outer-pointings.txt")
+    pointing_alias.symlink_to(pointing_link.absolute())
+    entries = set(project.rglob("*"))
+    links = {path: path.readlink() for path in entries if path.is_symlink()}
+    before = set(Path.cwd().iterdir())
+    original = {path: path.read_bytes() for path in (original_config, fallback, pointing_input)}
+    cases = [
+        (dict(antennalist=[str(fallback), configs[1]]), "configuration"),
+        (dict(antennalist=[str(alias / nested_config.name), configs[1]]), "configuration"),
+        (dict(antennalist=[str(leaf_alias), configs[1]]), "configuration"),
+        (dict(skymodel=str(sky / "model.image")), "skymodel"),
+        (dict(skymodel="", complist=str(component_link), compwidth="1MHz"), "complist"),
+        (dict(setpointings=False, ptgfile=str(pointing_alias)), "pointing input .*"),
+    ]
+    for settings, diagnostic in cases:
+        with pytest.raises(tasks.TaskExecutionError, match=f"{diagnostic} would be deleted"):
+            tasks.simalma(project=str(project), overwrite=True, outformat="msv4",
+                          **dict(params, pwv=0.0, **settings))
+        assert set(project.rglob("*")) == entries and marker.read_text() == "keep"
+        assert {path: path.readlink() for path in links} == links
+        assert set(Path.cwd().iterdir()) == before
+        assert {path: path.read_bytes() for path in original} == original
 
 
 def _single_array_formats(root):

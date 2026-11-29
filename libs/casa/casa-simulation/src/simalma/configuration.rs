@@ -2,7 +2,7 @@
 //! CASA array classification and scalar/vector exposure allocation.
 use super::{
     Parameters, SimalmaRequest, failure,
-    plan::{Array, Model},
+    plan::{Array, Model, input_uses_project},
 };
 use crate::{
     simobserve::{SimobserveError, antennas},
@@ -47,7 +47,7 @@ pub(super) fn select(
         .find(|path| path.is_file())
         .ok_or_else(|| failure(format!("configuration {configuration} not found")))?;
         let input = std::fs::canonicalize(&path).map_err(failure)?;
-        if std::fs::canonicalize(directory).is_ok_and(|project| input.starts_with(project)) {
+        if input_uses_project(&path, &input, directory)? {
             return Err(failure(
                 "antenna configuration would be deleted with the existing project",
             ));

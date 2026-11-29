@@ -67,13 +67,13 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         return Err(failure("project directory already exists"));
     }
     for key in ["skymodel", "complist"] {
-        if let Ok(input) = std::fs::canonicalize(p.text(key)) {
-            let output = std::fs::canonicalize(&directory).unwrap_or(directory.clone());
-            if input.starts_with(output) {
-                return Err(failure(format!(
-                    "{key} would be deleted with the existing project"
-                )));
-            }
+        let path = Path::new(p.text(key));
+        if let Ok(input) = std::fs::canonicalize(path)
+            && input_uses_project(path, &input, &directory)?
+        {
+            return Err(failure(format!(
+                "{key} would be deleted with the existing project"
+            )));
         }
     }
     let mut model = model(p, request)?;
@@ -180,6 +180,40 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         noisy,
         primary_beam,
     })
+}
+
+/// An input outside the project can still depend on directory or symlink
+/// entries that project replacement removes.
+pub(super) fn input_uses_project(
+    path: &Path,
+    canonical_input: &Path,
+    directory: &Path,
+) -> Result<bool, SimobserveError> {
+    let Ok(project) = std::fs::canonicalize(directory) else {
+        return Ok(false);
+    };
+    if canonical_input.starts_with(&project) {
+        return Ok(true);
+    }
+    let mut pending = vec![std::path::absolute(path).map_err(failure)?];
+    let mut links = HashSet::new();
+    while let Some(access) = pending.pop() {
+        for prefix in access.ancestors() {
+            if prefix.starts_with(directory)
+                || std::fs::canonicalize(prefix)
+                    .is_ok_and(|resolved| resolved.starts_with(&project))
+            {
+                return Ok(true);
+            }
+            if let (Some(parent), Ok(target)) = (prefix.parent(), std::fs::read_link(prefix)) {
+                let target = parent.join(target);
+                if links.insert(target.clone()) {
+                    pending.push(target);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn check_array_output_names(plan: &Plan) -> Result<(), SimobserveError> {
@@ -326,7 +360,6 @@ fn protect_pointings(
     if p.flag("setpointings") {
         return Ok(());
     }
-    let project = std::fs::canonicalize(directory).unwrap_or(directory.to_path_buf());
     for array in arrays {
         let name = p.text("ptgfile").replace("$project", &array.stem);
         let in_workspace = workspace.join(&name);
@@ -336,7 +369,7 @@ fn protect_pointings(
             directory.join(name)
         };
         let input = std::fs::canonicalize(&path).map_err(failure)?;
-        if path.starts_with(directory) || input.starts_with(&project) {
+        if input_uses_project(&path, &input, directory)? {
             return Err(failure(format!(
                 "pointing input {} would be deleted with the existing project",
                 path.display()
