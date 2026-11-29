@@ -36,7 +36,7 @@ pub use field_namespace::{
     FieldNamespace, Msv2FieldSelection, Msv4FieldSelection, with_field_namespace,
 };
 #[cfg(unix)]
-pub use geometry::visit_stored_uvw;
+pub use geometry::{visit_stored_uvw, visit_stored_uvw_until};
 pub use msv2::catalogue::{Feeds, read_feeds};
 pub use msv2::integrations::{
     INTEGRATION_SCAN_BYTES, Msv2Acquisitions, Msv2Integration, visit_msv2_integrations,

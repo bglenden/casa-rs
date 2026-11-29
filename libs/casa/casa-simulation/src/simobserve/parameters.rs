@@ -96,7 +96,8 @@ pub struct SimobserveParameters {
     pub leakage: f64,
     /// ALMA's correlator, for the correlator efficiency (`correlator`).
     pub correlator: String,
-    /// `both`, `screen`, `file` or `none` (`graphics`).
+    /// `both`, `screen`, `file` or `none` (`graphics`). MSv4 supports `none`
+    /// and `file`, with `file` available for new interferometric observations.
     pub graphics: String,
     /// Log more, and apply the shadow and elevation limits (`verbose`).
     pub verbose: bool,
@@ -127,9 +128,10 @@ impl SimobserveParameters {
         if !continuing_thermal_noise && (!self.thermalnoise.is_empty() || self.leakage > 0.0) {
             return Some("MSv4 simobserve creation requires thermalnoise='' and leakage=0 (#1055)");
         }
-        if !matches!(self.graphics.as_str(), "" | "none") {
+        let file_graphics = self.obsmode == "int" && self.graphics == "file";
+        if !file_graphics && !matches!(self.graphics.as_str(), "" | "none") {
             return Some(
-                "MSv4 simobserve requires graphics='none' until its observation plots support MSv4 (#1055)",
+                "MSv4 simobserve supports graphics='none', or graphics='file' for a new interferometric observation (#1055)",
             );
         }
         None

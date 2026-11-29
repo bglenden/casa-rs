@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_ms::MeasurementSet;
-use casa_ms::observation_io::{Msv4Observation, ObservationError, OpenOptions, visit_stored_uvw};
+use casa_ms::observation_io::{
+    Msv4Observation, ObservationError, OpenOptions, visit_stored_uvw, visit_stored_uvw_until,
+};
 use casa_tables::{TableError, TableWriteLock};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
@@ -76,6 +79,21 @@ fn stored_msv2_uvw_visits_flagged_rows_across_an_admitted_batch_boundary() {
         ),
         Err(ObservationError::OverBudget { budget: 1, .. })
     ));
+}
+
+#[test]
+fn a_stopped_geometry_consumer_receives_no_more_uvw_in_either_store() {
+    let root = tempfile::tempdir().unwrap();
+    for name in ["ms_trial.ms", "ms_trial.ps.zarr"] {
+        let path = fixture(root.path(), name);
+        let mut rows = 0;
+        visit_stored_uvw_until(&path, usize::MAX, &mut |_| Ok(()), &mut |_| {
+            rows += 1;
+            ControlFlow::Break(())
+        })
+        .unwrap();
+        assert_eq!(rows, 1);
+    }
 }
 
 const LOCK_PROBE: &str = "CASARS_TEST_UVW_WRITER_PATH";

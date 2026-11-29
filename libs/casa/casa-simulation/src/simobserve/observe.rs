@@ -48,21 +48,22 @@ pub(super) fn observe(
         )));
     }
     let resources = &run.request.options.resources;
-    let created = |path: &Path| -> Result<Vec<Loss>, SimobserveError> {
-        let losses = render(run, sky, array, pointings, calibrator, path)?;
+    let created = |path: &Path| {
+        let observation = render(run, sky, array, pointings, calibrator, path)?;
         check_baselines(path, &ms, run.uvmode, resources)?;
-        Ok(losses)
+        Ok::<_, SimobserveError>(observation)
     };
-    let losses = if run.parameters.outformat == SimulatorFormat::Msv4 {
+    let observation = if run.parameters.outformat == SimulatorFormat::Msv4 {
         publish_msv4(&ms, run.parameters.overwrite, |path| {
-            let losses = created(path)?;
+            let observation = created(path)?;
             check_cancel(cancel)?;
-            Ok(losses)
+            Ok(observation)
         })?
     } else {
         created(&ms)?
     };
-    for loss in losses {
+    run.observed_time_range_s = observation.time_range_s;
+    for loss in observation.losses {
         let warning = format!("MSv4: {loss}");
         tracing::warn!("{warning}");
         run.warnings.push(warning);
@@ -72,6 +73,11 @@ pub(super) fn observe(
     Ok(())
 }
 
+struct RenderedObservation {
+    losses: Vec<Loss>,
+    time_range_s: Option<[f64; 2]>,
+}
+
 fn render(
     run: &Run<'_>,
     sky: &Sky,
@@ -79,7 +85,7 @@ fn render(
     pointings: &Pointings,
     calibrator: Option<&Calibrator>,
     path: &Path,
-) -> Result<Vec<Loss>, SimobserveError> {
+) -> Result<RenderedObservation, SimobserveError> {
     let model = &sky.model;
     if run.parameters.verbose {
         tracing::warn!("preparing empty measurement set");
@@ -107,15 +113,23 @@ fn render(
     tracing::info!("done setting up observations (blank visibilities)");
     predict(run, &mut sm, sky, calibrator)?;
     sm.set_output_reference_frequency(qa::value_in(&model.specrefval, "Hz")?);
-    sm.close_with_report().map_err(Into::into)
+    let time_range_s = sm
+        .observations()
+        .iter()
+        .map(|observation| observation.time_range_s)
+        .reduce(|[first, last], [start, end]| [first.min(start), last.max(end)]);
+    Ok(RenderedObservation {
+        losses: sm.close_with_report()?,
+        time_range_s,
+    })
 }
 
 /// Keep the existing set in place while its replacement is prepared.
-pub(super) fn publish_msv4(
+pub(super) fn publish_msv4<T>(
     destination: &Path,
     overwrite: bool,
-    create: impl FnOnce(&Path) -> Result<Vec<Loss>, SimobserveError>,
-) -> Result<Vec<Loss>, SimobserveError> {
+    create: impl FnOnce(&Path) -> Result<T, SimobserveError>,
+) -> Result<T, SimobserveError> {
     let error = |value: casa_ms::observation_io::ObservationError| SimobserveError::Table {
         table: destination.to_path_buf(),
         reason: value.to_string(),
@@ -126,8 +140,8 @@ pub(super) fn publish_msv4(
         None
     };
     let stage = Stage::reserve(destination, "simobserve").map_err(error)?;
-    let losses = match create(stage.path()) {
-        Ok(losses) => losses,
+    let created = match create(stage.path()) {
+        Ok(created) => created,
         Err(error) => {
             stage.remove();
             return Err(error);
@@ -143,7 +157,7 @@ pub(super) fn publish_msv4(
     } else {
         stage.release();
     }
-    Ok(losses)
+    Ok(created)
 }
 
 /// `setconfig`, `setspwindow`, `setfeed`, `setlimits` (only when
@@ -491,7 +505,7 @@ pub(super) mod tests {
         fs::write(destination.join("sentinel"), "late MSv4").unwrap();
         let result = publish_msv4(&destination, false, |stage| {
             install_fixture(stage, "ms_trial.ps.zarr");
-            Ok(Vec::new())
+            Ok(())
         });
         assert!(result.is_err());
         assert_eq!(
@@ -512,7 +526,7 @@ pub(super) mod tests {
             install_fixture(&destination, "ms_trial.ms");
             fs::write(destination.join("sentinel"), "foreign MSv2").unwrap();
             install_fixture(stage, "ms_trial.ps.zarr");
-            Ok(Vec::new())
+            Ok(())
         });
         assert!(result.is_err());
         assert!(is_measurement_set(&destination));

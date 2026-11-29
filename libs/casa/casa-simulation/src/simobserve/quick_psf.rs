@@ -10,11 +10,10 @@ use std::path::Path;
 use casa_images::{ImageBeamSet, PagedImage};
 use casa_imaging::{BackendRequest as ImagingBackend, Cancel, ImagingRequest, RunContext, execute};
 use casa_imaging_runtime::charge_process_caches;
-use casa_ms::MeasurementSet;
-use casa_ms::columns::uvw_column::UvwColumn;
 use serde_json::json;
 
 use super::sky::Sky;
+use super::visit_simulation_uvw;
 use super::{Run, SimobserveError, make_way};
 use crate::simutil::qa;
 
@@ -23,8 +22,8 @@ fn failure(error: impl std::fmt::Display) -> SimobserveError {
 }
 
 /// CASA deliberately uses the largest positive u or v, rather than the
-/// longest absolute baseline. Preserve that sizing rule. MAIN is read a
-/// row at a time, so this survey does not retain every UV point.
+/// longest absolute baseline. The held UVW survey streams both formats
+/// without retaining every UV point.
 fn image_size(
     ms: &Path,
     cell_arcsec: f64,
@@ -32,16 +31,14 @@ fn image_size(
     resources: crate::SessionResources,
 ) -> Result<usize, SimobserveError> {
     charge_process_caches(resources.host(), resources.policy()).map_err(failure)?;
-    let ms = MeasurementSet::open(ms).map_err(failure)?;
-    let uvw = UvwColumn::new(ms.main_table());
     let mut maximum = f64::NEG_INFINITY;
-    for row in 0..ms.main_table().row_count() {
-        let [u, v, _] = uvw.get(row).map_err(failure)?;
+    visit_simulation_uvw(ms, &resources, &mut |[u, v, _]| {
         if !u.is_finite() || !v.is_finite() {
             return Err(failure("nonfinite UVW"));
         }
         maximum = maximum.max(u).max(v);
-    }
+        Ok(())
+    })?;
     if maximum <= 0.0 {
         return Err(failure("an interferometric PSF needs positive u or v"));
     }

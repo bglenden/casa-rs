@@ -86,6 +86,8 @@ mod sky;
 mod tests;
 mod uvw;
 
+pub use uvw::visit_simulation_uvw;
+
 pub use parameters::SimobserveParameters;
 
 use std::path::{Path, PathBuf};
@@ -302,6 +304,7 @@ pub fn simobserve_with_controls<'a, 'b>(
             measures: run.request.options.measures.clone(),
             refdate_mjd,
             measurement_set: run.measurement_set(),
+            observed_time_range_s: run.observed_time_range_s,
             quick_psf: run.file(".quick.psf"),
             resources: run.request.options.resources,
         })?;
@@ -338,6 +341,8 @@ struct Run<'a> {
     uvmode: bool,
     /// `antennalist`, as the run resolves it.
     antennalist: String,
+    /// The session's actual planned OBSERVATION extent in UTC MJD seconds.
+    observed_time_range_s: Option<[f64; 2]>,
     /// The files written.
     products: Vec<PathBuf>,
     /// The outcome's warnings.
@@ -395,6 +400,7 @@ impl<'a> Run<'a> {
             predict,
             uvmode,
             antennalist,
+            observed_time_range_s: None,
             products: Vec::new(),
             warnings: Vec::new(),
         };

@@ -2,6 +2,7 @@
 //! Antenna layout and every positive/negative UV point in the observation.
 
 use casa_ms::{MeasurementSet, columns::uvw_column::UvwColumn};
+use casa_simulation::simobserve::visit_simulation_uvw;
 use casa_simulation::{
     SimobservePlotInput, simobserve::SimobserveError, simutil::baselines::itrf_to_local,
 };
@@ -113,7 +114,9 @@ pub(super) fn uv(
     input: &SimobservePlotInput<'_>,
     payload: &mut PlotPayloadWriter,
 ) -> Result<PlotDocumentPanel, SimobserveError> {
-    uv_panel(&input.measurement_set, input.sky_specrefval_ghz, payload)
+    render_uv_panel(input.sky_specrefval_ghz, payload, |visit| {
+        visit_simulation_uvw(&input.measurement_set, &input.resources, visit)
+    })
 }
 
 pub(crate) fn uv_panel(
@@ -121,14 +124,28 @@ pub(crate) fn uv_panel(
     frequency_ghz: f64,
     payload: &mut PlotPayloadWriter,
 ) -> Result<PlotDocumentPanel, SimobserveError> {
-    let ms = MeasurementSet::open(path).map_err(failure)?;
-    let uvw = UvwColumn::new(ms.main_table());
-    let rows = ms.main_table().row_count() as u64;
+    render_uv_panel(frequency_ghz, payload, |visit| {
+        let ms = MeasurementSet::open(path).map_err(failure)?;
+        let uvw = UvwColumn::new(ms.main_table());
+        for row in 0..ms.main_table().row_count() {
+            visit(uvw.get(row).map_err(failure)?)?;
+        }
+        Ok(())
+    })
+}
+
+fn render_uv_panel(
+    frequency_ghz: f64,
+    payload: &mut PlotPayloadWriter,
+    read: impl FnOnce(
+        &mut dyn FnMut([f64; 3]) -> Result<(), SimobserveError>,
+    ) -> Result<(), SimobserveError>,
+) -> Result<PlotDocumentPanel, SimobserveError> {
     let scale = 300.0 / frequency_ghz;
     let start = payload.position();
     let (mut xmax, mut ymax) = (0.0_f64, 0.0_f64);
-    for row in 0..ms.main_table().row_count() {
-        let [u, v, _] = uvw.get(row).map_err(failure)?;
+    let mut rows = 0;
+    read(&mut |[u, v, _]| {
         let (u, v) = (u / scale, v / scale);
         if !u.is_finite() || !v.is_finite() {
             return Err(failure("nonfinite UV plot coordinate"));
@@ -138,7 +155,9 @@ pub(crate) fn uv_panel(
         }
         xmax = xmax.max(u.abs());
         ymax = ymax.max(v.abs());
-    }
+        rows += 1;
+        Ok(())
+    })?;
     // Matplotlib expands an all-zero coordinate to +/-0.05, then adds
     // its 5% autoscale margin. TP's zero-spacing panel follows that range.
     if xmax == 0. {

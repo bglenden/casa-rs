@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! A geometry-only survey of a persisted observation.
 
+use std::ops::ControlFlow;
 use std::path::Path;
 
 use casa_core::PrimitiveType;
@@ -31,6 +32,23 @@ pub fn visit_stored_uvw(
     reserve: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     visit: &mut dyn FnMut([f64; 3]),
 ) -> Result<(), ObservationError> {
+    visit_stored_uvw_until(path, budget, reserve, &mut |uvw| {
+        visit(uvw);
+        ControlFlow::Continue(())
+    })
+}
+
+/// As [`visit_stored_uvw`], with successful early termination when the
+/// visitor returns [`ControlFlow::Break`]. No further batches are read.
+///
+/// # Errors
+/// As [`visit_stored_uvw`] for the part of the store visited.
+pub fn visit_stored_uvw_until(
+    path: &Path,
+    budget: usize,
+    reserve: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+    visit: &mut dyn FnMut([f64; 3]) -> ControlFlow<()>,
+) -> Result<(), ObservationError> {
     let mut grant = |required| {
         if required > budget {
             return Err(over_budget(required, budget));
@@ -60,7 +78,7 @@ fn msv2_uvw(
     path: &Path,
     budget: usize,
     grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
-    visit: &mut dyn FnMut([f64; 3]),
+    visit: &mut dyn FnMut([f64; 3]) -> ControlFlow<()>,
 ) -> Result<(), ObservationError> {
     const COLUMN: &str = "UVW";
     const CELL: usize = size_of::<[f64; 3]>();
@@ -121,7 +139,9 @@ fn msv2_uvw(
             });
         }
         for &[u, v, w] in uvw.as_chunks::<3>().0 {
-            visit([u, v, w]);
+            if visit([u, v, w]).is_break() {
+                return Ok(());
+            }
         }
     }
     Ok(())
@@ -132,7 +152,7 @@ fn msv4_uvw(
     path: &Path,
     budget: usize,
     grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
-    visit: &mut dyn FnMut([f64; 3]),
+    visit: &mut dyn FnMut([f64; 3]) -> ControlFlow<()>,
 ) -> Result<(), ObservationError> {
     use super::{Msv4Observation, OpenOptions};
     use casa_observation::{
@@ -183,7 +203,9 @@ fn msv4_uvw(
             if let ReadEvent::Batch(batch) = event {
                 let uvw = batch.group.uvw.expect("UVW was requested").metres();
                 for row in uvw.rows() {
-                    visit([row[0], row[1], row[2]]);
+                    if visit([row[0], row[1], row[2]]).is_break() {
+                        return Ok(());
+                    }
                 }
             }
         }

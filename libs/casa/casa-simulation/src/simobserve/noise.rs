@@ -163,10 +163,8 @@ fn stage_msv4_noise(
             return Err(refuse().into());
         }
         apply(stage)?;
-        verify_directory(source, &held)?;
-        Ok(Vec::new())
-    })?;
-    Ok(())
+        Ok(verify_directory(source, &held)?)
+    })
 }
 
 fn apply_noise(

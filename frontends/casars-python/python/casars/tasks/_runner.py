@@ -2000,8 +2000,8 @@ def _execute(
 ) -> TaskCompletion:
     use_payload = task in {"simobserve", "simanalyze", "simalma"} and resolved.get("graphics") in {"file", "screen", "both"}
     if task == "simobserve" and resolved.get("outformat") == "msv4":
-        # Let the native provider diagnose unsupported MSv4 graphics.
-        use_payload = False
+        # The MSv4 renderer accepts file output for new interferometric runs.
+        use_payload = resolved.get("graphics") == "file" and resolved.get("obsmode") == "int"
     if task == "plotms":
         path = resolved.get("plotfile") or ""
         export = resolved.get("expformat") or Path(path).suffix.lstrip(".")
