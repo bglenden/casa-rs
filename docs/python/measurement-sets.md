@@ -19,6 +19,7 @@ in `.ps.zarr`.
 | `tasks.rerefant(vis=…)` | Read antenna metadata for re-referencing a calibration table | Yes | Yes | [Read and verify the output calibration table][rerefant-tests] |
 | `tasks.smoothcal(vis=…)` | Read field metadata for smoothing a calibration table | Yes | Yes | [Verify field-specific smoothing on both stores][smoothcal-tests] |
 | `tasks.gaincal(vis=…)` | Read visibilities for a time-binned per-receptor G gain solve | Yes | [Point-source mode below](#solve-time-binned-gains) | [Verify gains for both stores][gaincal-tests] |
+| `tasks.bandpass(vis=…)` | Solve per-channel B gains in time bins | Yes | [Point-source B solve](#solve-time-binned-bandpass) | [Verify per-channel gains and format limits][bandpass-tests] |
 | `tasks.gencal(vis=…)` | Read metadata for explicit calibration prescriptions | Yes | `amp`, `ph`, `sbd`, `mbd`, `opac`, [manual antenna offsets](#prescribe-calibration-values) | [Create and accumulate priors on both stores][gencal-tests] |
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
 | `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Unselected summary](#summarize-an-observation) with `preset="none"` | [Verify sparse counts and scan metadata][msexplore-tests] |
@@ -39,6 +40,7 @@ in `.ps.zarr`.
 [rerefant-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_rerefant_formats.py
 [smoothcal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_smoothcal_formats.py
 [gaincal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_gaincal_formats.py
+[bandpass-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_bandpass_formats.py
 [gencal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_gencal_formats.py
 [listcal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_listcal_formats.py
 [msexplore-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py
@@ -407,6 +409,29 @@ and each solution group must be contained in one observation partition.
 The task writes a CASA-format calibration table. MSv4 uses the processing
 set's stored weights. MSv2 uses weights derived from its stored sigmas,
 following CASA.
+
+## Solve time-binned bandpass
+
+```python
+from casars import tasks
+
+tasks.bandpass(
+    vis="target.ps.zarr", caltable="bandpass.cal", bandtype="B", solint="60s",
+    combine="", smodel=[1, 0, 0, 0], refant="0", minblperant=2, fillgaps=0,
+)
+```
+
+This MSv4 profile solves an explicit unpolarized point source in positive
+time bins. It solves each spectral window separately across its full channel
+axis, including windows with different channel counts. Use the default data
+selection, no prior calibration tables, and default normalization,
+parallactic-angle, and correlation-dependent flagging controls. Each scan name
+must map to a distinct decimal scan number and each solution group must fit
+within one observation partition.
+
+The task writes a CASA-format B Jones calibration table. MSv4 inputs outside
+this profile, including BPOLY, append, combined windows, frequency binning, and
+nonzero `fillgaps`, raise a typed `vis` error before publishing an output.
 
 ## Prescribe calibration values
 
