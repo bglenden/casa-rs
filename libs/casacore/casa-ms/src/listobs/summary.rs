@@ -189,6 +189,10 @@ impl ListObsSummary {
                 summary.end_mjd_seconds = None;
             }
         }
+        if options.has_selection() {
+            observations
+                .retain(|session| usage.used_observation_ids.contains(&session.observation_id));
+        }
         let (mut summary, directions) = Self::from_facts(
             ms,
             options,

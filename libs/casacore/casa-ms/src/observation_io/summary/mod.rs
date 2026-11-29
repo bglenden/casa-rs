@@ -29,23 +29,33 @@ pub enum PlainSummaryError {
     /// A store feature could not be represented by this summary or read.
     #[error(transparent)]
     Observation(#[from] ObservationError),
+    /// A supported MSv4 summary selector could not be resolved.
+    #[error("{reason}")]
+    Selector {
+        /// The name of the task parameter to report.
+        parameter: &'static str,
+        /// The specific syntax or identity the request could not use.
+        reason: String,
+    },
 }
 
-/// Summarize an unselected store without reading visibility or FLAG values.
+/// Summarize a store without reading visibility or FLAG values, optionally
+/// selecting by field and scan.
 /// MSv2 reads its scalar rows in native order, including those with identical
 /// coordinates or different STATE rows of the same intent. An MSv4 summary
 /// uses base-group acquisitions and the catalogue's equivalent metadata.
 ///
 /// # Errors
-/// The store cannot be opened or summarized, the request selects rows or
-/// requests an unflagged fraction, or MSv4 cannot provide the required identities.
+/// The store cannot be opened or summarized, the request selects by other
+/// axes or requests an unflagged fraction, or MSv4 cannot provide the required
+/// identities.
 pub fn summarize_plain(
     path: &Path,
     options: &ListObsOptions,
 ) -> Result<ListObsSummary, PlainSummaryError> {
-    if options.has_selection() || options.listunfl {
+    if !options.has_only_field_scan_selection() || options.listunfl {
         return Err(ObservationError::Unsupported {
-            what: "selections or unflagged counts in the plain observation summary",
+            what: "selectors other than field and scan, or unflagged counts in the plain observation summary",
         }
         .into());
     }

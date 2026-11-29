@@ -5,6 +5,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use casa_observation::TimeRuns;
 use casa_observation::{
     AccessRequest, BatchArrays, BatchBuffers, BatchHeader, Catalogue, IoCounters, NaturalBlocks,
     ObservationError, PartitionEstimate, PartitionId, ResolvedRequest, Roles, Sharing,
@@ -114,8 +115,10 @@ impl Msv4Observation {
     pub(in crate::observation_io) fn bind_held_summary(
         &self,
         request: &AccessRequest,
+        selected_times: Option<TimeRuns>,
     ) -> Result<Traversal<'_>, ObservationError> {
-        let (estimate, resolved) = estimate(self, request, request.partitions[0])?;
+        let (estimate, resolved) =
+            estimate_with_times(self, request, request.partitions[0], selected_times)?;
         let mut cursor = Msv4Cursor::bind(self, request, estimate.clone(), resolved)?;
         let storage = Arc::new(ReplacingStore::new(self.directory.clone()).map_err(storage)?);
         cursor.held_summary = Some(Box::new(HeldSummaryArrays {
@@ -276,13 +279,27 @@ pub(super) fn estimate(
     request: &AccessRequest,
     id: PartitionId,
 ) -> Result<(PartitionEstimate, ResolvedRequest), ObservationError> {
+    estimate_with_times(observation, request, id, None)
+}
+
+fn estimate_with_times(
+    observation: &Msv4Observation,
+    request: &AccessRequest,
+    id: PartitionId,
+    selected_times: Option<TimeRuns>,
+) -> Result<(PartitionEstimate, ResolvedRequest), ObservationError> {
     let (dataset, entry) = observation.dataset(id)?;
     // The requested group's field at each time; a request naming no group
     // of the partition is refused by the resolution.
     let fields = entry
         .data_group(&request.data_group)
         .map_or(&[][..], |(index, _)| &dataset.groups[index].fields);
-    let resolved = request.resolve(entry, &dataset.times, fields)?;
+    let mut resolved = request.resolve(entry, &dataset.times, fields)?;
+    if let Some(times) = selected_times {
+        debug_assert_eq!(request.times, casa_observation::TimeSelection::All);
+        debug_assert_eq!(request.fields, casa_observation::FieldSelection::All);
+        resolved.times = times;
+    }
     let arrays = &dataset.groups[resolved.data_group];
     let roles = request.roles;
     if roles.time_centroid && dataset.centroid_extra_precision {
