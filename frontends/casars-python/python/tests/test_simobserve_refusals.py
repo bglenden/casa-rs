@@ -21,14 +21,13 @@ def test_integer_type_refusal_matches_casa(case: dict) -> None:
 
 @pytest.mark.parametrize("values, diagnostic", [
     ({"obsmode": ""}, "obsmode='int'"),
-    ({"thermalnoise": "tsys-atm"}, "thermalnoise='' and leakage=0"),
-    ({"leakage": 0.01}, "thermalnoise='' and leakage=0"),
+    ({"obsmode": "sd", "thermalnoise": "tsys-manual"}, "Tsys thermal noise on interferometric"),
+    ({"leakage": 0.01}, "leakage=0"),
     (dict(obsmode="", sdantlist="", thermalnoise="tsys-manual", graphics="screen"), "graphics='none'"),
     (dict(obsmode="", sdantlist="", thermalnoise="tsys-atm", graphics="both"), "graphics='none'"),
     ({"obsmode": "sd", "graphics": "screen"}, "graphics='none' or 'file'"),
-    ({"obsmode": "sd", "graphics": "file", "thermalnoise": "tsys-atm"}, "thermalnoise='' and leakage=0"),
-    ({"graphics": "file", "thermalnoise": "tsys-atm"}, "thermalnoise='' and leakage=0"),
-    ({"graphics": "file", "leakage": 0.01}, "thermalnoise='' and leakage=0"),
+    ({"obsmode": "sd", "graphics": "file", "thermalnoise": "tsys-atm"}, "Tsys thermal noise on interferometric"),
+    ({"graphics": "file", "thermalnoise": "tsys-atm", "leakage": 0.01}, "leakage=0"),
 ])
 def test_msv4_incompatible_options_refuse_before_the_project(tmp_path, monkeypatch, values, diagnostic):
     from casars.tasks import _runner
@@ -46,9 +45,9 @@ def test_msv4_incompatible_options_refuse_before_the_project(tmp_path, monkeypat
     assert not project.exists()
 
 
-@pytest.mark.parametrize("graphics", [None, "both", "screen"])
+@pytest.mark.parametrize(("graphics", "thermalnoise"), [(None, None), (None, ""), ("both", ""), ("screen", "")])
 def test_fresh_msv4_interactive_modes_require_the_renderer_before_creating_products(
-    tmp_path, monkeypatch, graphics,
+    tmp_path, monkeypatch, graphics, thermalnoise,
 ):
     from casars.tasks import _runner
 
@@ -56,7 +55,9 @@ def test_fresh_msv4_interactive_modes_require_the_renderer_before_creating_produ
         raise ModuleNotFoundError("matplotlib")
 
     monkeypatch.setattr(_runner, "_require_plotting", renderer_unavailable)
-    parameters = dict(project=str(tmp_path / "sim"), outformat="msv4", thermalnoise="")
+    parameters = dict(project=str(tmp_path / "sim"), outformat="msv4")
+    if thermalnoise is not None:
+        parameters["thermalnoise"] = thermalnoise
     if graphics is not None:
         parameters["graphics"] = graphics
     with pytest.raises(ModuleNotFoundError, match="matplotlib"):

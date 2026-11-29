@@ -117,16 +117,24 @@ impl SimobserveParameters {
             return None;
         }
         // CASA applies leakage only on a new prediction.
-        let continuing_thermal_noise = self.obsmode.is_empty()
-            && self.sdantlist.is_empty()
-            && matches!(self.thermalnoise.as_str(), "tsys-manual" | "tsys-atm");
+        let tsys_noise = matches!(self.thermalnoise.as_str(), "tsys-manual" | "tsys-atm");
+        let continuing_thermal_noise =
+            self.obsmode.is_empty() && self.sdantlist.is_empty() && tsys_noise;
         if !continuing_thermal_noise && !matches!(self.obsmode.as_str(), "int" | "sd") {
             return Some(
                 "MSv4 simobserve creates observations with obsmode='int' or 'sd' or adds Tsys noise to an existing interferometric observation (#1055)",
             );
         }
-        if !continuing_thermal_noise && (!self.thermalnoise.is_empty() || self.leakage > 0.0) {
-            return Some("MSv4 simobserve creation requires thermalnoise='' and leakage=0 (#1055)");
+        if !continuing_thermal_noise && self.leakage > 0.0 {
+            return Some("MSv4 simobserve creation requires leakage=0 (#1055)");
+        }
+        if !continuing_thermal_noise
+            && !self.thermalnoise.is_empty()
+            && (self.obsmode != "int" || !tsys_noise)
+        {
+            return Some(
+                "MSv4 simobserve supports Tsys thermal noise on interferometric observations (#1055)",
+            );
         }
         if continuing_thermal_noise && !matches!(self.graphics.as_str(), "" | "none") {
             return Some("MSv4 simobserve continuation requires graphics='none' (#1055)");
