@@ -84,6 +84,24 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         tp_minutes,
         tp_configuration,
     } = super::configuration::select(p, request, &directory, &project, &model, primary_beam)?;
+    let outformat = match p.text("outformat") {
+        "msv2" => crate::SimulatorFormat::Msv2,
+        "msv4" if !p.flag("image") && arrays.len() == 1 && tp_antennas == 0 => {
+            crate::SimulatorFormat::Msv4
+        }
+        "msv4" => {
+            return Err(SimobserveError::Parameter {
+                name: "outformat",
+                reason: "MSv4 simalma requires one interferometric array, image=False and no total power (#1055)",
+            });
+        }
+        _ => {
+            return Err(SimobserveError::Parameter {
+                name: "outformat",
+                reason: "outformat must be msv2 or msv4",
+            });
+        }
+    };
     protect_pointings(p, &request.workspace, &directory, &arrays)?;
     if model.cell[0] == 0. {
         let cell = arrays
@@ -135,6 +153,7 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         graphics: "none".into(),
         verbose: p.flag("verbose"),
         overwrite: true,
+        outformat,
         ..Default::default()
     };
     let tp_stem = antennas::stem(&project, &tp_configuration)?;

@@ -4,15 +4,53 @@
 use std::ops::ControlFlow;
 use std::path::Path;
 
-use casa_core::PrimitiveType;
+use casa_core::{ArrayValue, PrimitiveType, ScalarValue};
 use casa_tables::{
-    ArrayShapeContract, ColumnType, LockMode, LockOptions, SelectedArray1DCellsMut, Table,
-    TableOptions,
+    ArrayShapeContract, ColumnType, LockMode, LockOptions, SelectedArray1DCellsMut,
+    SelectedReadFootprint, Table, TableOptions,
 };
 
 use super::msv2::{catalogue::require_units, held::table_opening_bytes};
 use super::{ObservationError, is_msv4_store};
-use crate::TARGET_BATCH_BYTES;
+use crate::{MeasurementSet, MsError, SubtableId, TARGET_BATCH_BYTES};
+
+/// The MSv2 source rows with the requested code and the first stored
+/// spectral window's channel count. The simulation imager uses CASA's
+/// original SOURCE row count, including repeated rows for one field.
+/// `None` means the optional SOURCE subtable is absent.
+/// # Errors
+/// The MeasurementSet or requested subtable columns cannot be read.
+pub fn msv2_source_count_and_channels(
+    path: &Path,
+    code: &str,
+) -> Result<Option<(usize, i32)>, MsError> {
+    let ms = MeasurementSet::open(path)?;
+    let Some(source) = ms.subtable(SubtableId::Source) else {
+        return Ok(None);
+    };
+    let codes = source.column_accessor("CODE")?;
+    let sources = (0..source.row_count())
+        .filter(|&row| matches!(codes.scalar_cell(row), Ok(ScalarValue::String(value)) if value == code))
+        .count();
+    let channels = ms.spectral_window()?.num_chan(0)?;
+    Ok(Some((sources, channels)))
+}
+
+/// Whether an MSv2 antenna table identifies the observation as total
+/// power on its own: one antenna, or the first stored name contains TP.
+/// # Errors
+/// The MeasurementSet or its antenna names cannot be read.
+pub fn msv2_total_power_antenna(path: &Path) -> Result<bool, MsError> {
+    let ms = MeasurementSet::open(path)?;
+    let antennas = ms.antenna()?;
+    let count = antennas.row_count();
+    let mut first_has_tp = false;
+    for row in 0..count {
+        let name = antennas.name(row)?;
+        first_has_tp |= row == 0 && name.contains("TP");
+    }
+    Ok(count == 1 || first_has_tp)
+}
 
 /// Visit stored UVW triples in metres, including flagged samples. Order is
 /// native to each store. MSv4 visits the `base` UVW, including its NaNs for
@@ -94,28 +132,43 @@ fn msv2_uvw(
     if table.row_count() == 0 {
         return Ok(());
     }
-    let supported_shape = table
+    let shape = table
         .schema()
         .and_then(|schema| schema.column(COLUMN))
-        .is_some_and(|column| {
-            column.data_type() == Some(PrimitiveType::Float64)
-                && matches!(column.column_type(), ColumnType::Array(ArrayShapeContract::Fixed { shape }) if shape == &[3])
-        });
-    if !supported_shape {
-        return Err(ObservationError::InvalidStore {
-            reason: "MAIN.UVW must declare a fixed Float64 triple".to_string(),
-        });
-    }
+        .filter(|column| column.data_type() == Some(PrimitiveType::Float64))
+        .map(|column| column.column_type());
+    let fixed_triples = match shape {
+        Some(ColumnType::Array(ArrayShapeContract::Fixed { shape })) if shape == &[3] => true,
+        Some(ColumnType::Array(ArrayShapeContract::Variable {
+            ndim: Some(1) | None,
+        })) => false,
+        _ => return Err(invalid_uvw()),
+    };
     let column = table.column_accessor(COLUMN).map_err(table_error)?;
     require_units(&table, COLUMN, "m")?;
-    let footprint = table.selected_cell_read_footprint(COLUMN);
-    let tiles = table.array_column_tile_bytes(COLUMN).map_err(table_error)?;
+    let (footprint, workspace) = if fixed_triples {
+        let tiles = table.array_column_tile_bytes(COLUMN).map_err(table_error)?;
+        (
+            table.selected_cell_read_footprint(COLUMN),
+            tiles.unwrap_or(0).saturating_mul(2),
+        )
+    } else {
+        (
+            SelectedReadFootprint::WholeCells,
+            column.array_cell_read_buffer_bytes().map_err(table_error)?,
+        )
+    };
     let fixed = opening
-        .saturating_add(tiles.unwrap_or(0).saturating_mul(2))
+        .saturating_add(workspace)
         .saturating_add(footprint.staging_fixed_bytes(CELL).unwrap_or(usize::MAX));
-    let per_row = (CELL + size_of::<usize>())
-        .saturating_add(footprint.staging_bytes_per_row(CELL).unwrap_or(usize::MAX));
-    let batch = budget.saturating_sub(fixed).min(TARGET_BATCH_BYTES);
+    let output_bytes = CELL + size_of::<usize>();
+    let payload_bytes = footprint.staging_bytes_per_row(CELL).unwrap_or(usize::MAX);
+    // The header pass drains before reading payloads. One selected shape
+    // and its row bookkeeping fit within the charged whole-cell slot.
+    let per_row = output_bytes.saturating_add(payload_bytes);
+    let batch = budget
+        .saturating_sub(fixed)
+        .min(TARGET_BATCH_BYTES.max(per_row));
     let rows = (batch / per_row).min(table.row_count());
     if rows == 0 {
         return Err(over_budget(fixed.saturating_add(per_row), budget));
@@ -127,16 +180,38 @@ fn msv2_uvw(
         row_ids.clear();
         row_ids.extend(first..first.saturating_add(rows).min(table.row_count()));
         uvw.clear();
-        let shape = column
-            .fill_array_cells_1d_typed_uncached(
-                &row_ids,
-                SelectedArray1DCellsMut::Float64(&mut uvw),
-            )
-            .map_err(table_error)?;
-        if shape.axis0_count != 3 || shape.row_count != row_ids.len() {
-            return Err(ObservationError::InvalidStore {
-                reason: "MAIN.UVW must have one defined triple per row".to_string(),
-            });
+        if fixed_triples {
+            let shape = column
+                .fill_array_cells_1d_typed_uncached(
+                    &row_ids,
+                    SelectedArray1DCellsMut::Float64(&mut uvw),
+                )
+                .map_err(table_error)?;
+            if shape.axis0_count != 3 || shape.row_count != row_ids.len() {
+                return Err(invalid_uvw());
+            }
+        } else {
+            let shapes = column
+                .array_shapes_uncached(&row_ids)
+                .map_err(table_error)?;
+            if shapes.len() != row_ids.len()
+                || shapes.iter().any(|shape| shape.as_deref() != Some(&[3]))
+            {
+                return Err(invalid_uvw());
+            }
+            drop(shapes);
+            for cell in column
+                .array_cells_owned_uncached(&row_ids)
+                .map_err(table_error)?
+            {
+                let Some(ArrayValue::Float64(cell)) = cell else {
+                    return Err(invalid_uvw());
+                };
+                if cell.shape() != [3] {
+                    return Err(invalid_uvw());
+                }
+                uvw.extend(cell.iter().copied());
+            }
         }
         for &[u, v, w] in uvw.as_chunks::<3>().0 {
             if visit([u, v, w]).is_break() {
@@ -145,6 +220,12 @@ fn msv2_uvw(
         }
     }
     Ok(())
+}
+
+fn invalid_uvw() -> ObservationError {
+    ObservationError::InvalidStore {
+        reason: "MAIN.UVW must have one defined Float64 triple per row".to_string(),
+    }
 }
 
 #[cfg(feature = "msv4")]

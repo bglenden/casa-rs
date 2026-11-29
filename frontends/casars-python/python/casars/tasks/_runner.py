@@ -1995,6 +1995,25 @@ def _require_plotting() -> None:
     from matplotlib import pyplot as _plt  # noqa: F401
 
 
+def _simanalyze_msv4_input(resolved: SurfaceParameters, workspace: Path) -> bool:
+    vis = resolved.get("vis")
+    project = workspace / resolved.get("project")
+    if vis == "default":
+        return not any(project.glob("*.ms")) and any(
+            marker.is_file() for marker in project.glob("*/zarr.json")
+        )
+    if not isinstance(vis, str) or not vis:
+        return False
+    for name in vis.split(","):
+        name = name.strip().replace("$project", project.name)
+        path = project / name
+        if not path.exists():
+            path = workspace / name
+        if (path / "zarr.json").is_file():
+            return True
+    return False
+
+
 def _execute(
     task: str, resolved: SurfaceParameters, workspace: Path, *, value_only: bool = False,
 ) -> TaskCompletion:
@@ -2012,6 +2031,15 @@ def _execute(
             and isinstance(leakage, (int, float))
             and not leakage > 0.0
         )
+    if use_payload and task == "simalma" and resolved.get("outformat") == "msv4":
+        arrays = resolved.get("antennalist")
+        use_payload = (
+            not resolved.get("image")
+            and not resolved.get("tpnant")
+            and (not isinstance(arrays, (list, tuple)) or len(arrays) == 1)
+        )
+    if use_payload and task == "simanalyze" and _simanalyze_msv4_input(resolved, workspace):
+        use_payload = False
     if task == "plotms":
         path = resolved.get("plotfile") or ""
         export = resolved.get("expformat") or Path(path).suffix.lstrip(".")

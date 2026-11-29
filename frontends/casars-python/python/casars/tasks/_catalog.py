@@ -1477,6 +1477,8 @@ def simalma(
     graphics: Literal['', 'both', 'file', 'none', 'screen'] = 'both',
     verbose: bool = False,
     overwrite: bool = False,
+    *,
+    outformat: Literal['msv2', 'msv4'] = 'msv2',
 ) -> Any:
     """Simulate ALMA and ACA observations and combine their images
 

@@ -11,6 +11,8 @@ in `.ps.zarr`.
 | `tools.simulator.open(ms=…, outformat=…)` | Create a simulated observation at `close()` | Default or `outformat="msv2"` | `outformat="msv4"` with [simulation limits](#simulate-an-observation), including single-antenna SDGrid | [CASA and XRADIO simulation checks][simulator-tests] and [SDGrid creation][simulator-tp-tests] |
 | `tools.simulator.openfromms(ms=…)` | Append scans, predict or add thermal noise to an existing observation at `close()` | Yes | [Append](#append-to-an-existing-observation), [component prediction](#predict-into-an-existing-observation) and [thermal noise](#add-thermal-noise-to-an-existing-observation) | [Append][simulator-append-tests], [prediction][simulator-reopen-tests] and [thermal noise][simulator-thermal-tests] |
 | `tasks.simobserve(project=…, outformat=…)` | Create or continue a simulated observation in the project | Default or `outformat="msv2"` | `outformat="msv4"` for [interferometric and single-dish projects](#simulate-a-project), including interferometric Tsys noise and graphics | [Creation][simobserve-tests], [noise, graphics and total power][simobserve-graphics-tests], and [continuation][simobserve-thermal-tests] |
+| `tasks.simalma(project=…, outformat=…)` | Create simulated ALMA observations | Default or `outformat="msv2"` | [One interferometric array](#simulate-and-image-one-alma-array) with `image=False` and no total power | [Single-array simulation and imaging][simalma-format-tests] |
+| `tasks.simanalyze(vis=…)` | Read stored observations for imaging | Yes | [One explicit interferometric input](#simulate-and-image-one-alma-array) with one fixed field and window, `image=True`, `analyze=False` and `graphics="none"` | [Single-array simulation and imaging][simalma-format-tests] |
 | `tasks.importvla(vis=…, outformat=…)` | Create a MeasurementSet from a VLA archive | Default or `outformat="msv2"` | `outformat="msv4"` with [archive limits](#import-vla-archives) | [CASA and XRADIO archive checks][importvla-tests] |
 | `tasks.msconvert(vis=…)` | Read an existing MeasurementSet | Yes | Yes | [All four input/output pairings][format-tests] |
 | `tasks.msconvert(outputvis=…, outformat=…)` | Create a new MeasurementSet | `outformat="msv2"` | `outformat="msv4"` | [All four input/output pairings][format-tests] |
@@ -23,6 +25,7 @@ in `.ps.zarr`.
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
 [simulator-tp-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_simulator.py
 [simulator-append-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_simulator.py
+[simalma-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_simanalyze_upstream.py
 [simulator-thermal-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_thermal_formats_oracle.py
 [simobserve-thermal-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/simobserve_corruption_oracle.py
 [simulator-reopen-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_reopen_formats_oracle.py
@@ -178,6 +181,28 @@ To continue an existing MSv4 interferometric project, set
 `<project>.<configuration>.noisy.ps.zarr` and preserves the original
 processing set. Use the default `outformat="msv2"` for single-dish
 thermal noise, leakage, or interactive single-dish graphics.
+
+## Simulate and image one ALMA array
+
+```python
+from casars import tasks
+
+tasks.simalma(
+    project="trial", skymodel="sky.image", antennalist=["alma.cycle1.1.cfg"],
+    totaltime="60s", mapsize="12arcsec", dryrun=False, image=False, pwv=0,
+    graphics="none", outformat="msv4",
+)
+tasks.simanalyze(
+    project="trial", vis="trial.alma.cycle1.1.ps.zarr",
+    image=True, analyze=False, imsize=[64, 64], cell="0.75arcsec", graphics="none",
+)
+```
+
+For MSv4, select one interferometric array and leave total power disabled.
+If thermal noise is enabled, select the `.noisy.ps.zarr` product to image
+the noisy observation. The explicit MSv4 imaging input needs one fixed field
+and one spectral window. Use MSv2 for concatenation, total-power inputs,
+or analysis plots.
 
 ## Import VLA archives
 

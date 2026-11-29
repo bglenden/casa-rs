@@ -26,6 +26,9 @@ pub(super) fn execute(
     resources: SessionResources,
     cancel: &Cancel,
 ) -> Result<Vec<PathBuf>, SimobserveError> {
+    if let Some(input) = &plan.inputs.msv4 {
+        crate::session::from_observation::verify_directory(&plan.ms, &input.directory)?;
+    }
     preflight::check(p, plan)?;
     let mut products = Vec::new();
     let mut parameters = plan.imaging.clone();
@@ -105,7 +108,14 @@ pub(super) fn execute(
         let mut request =
             ImagingRequest::from_tclean_with_defaults(&parameters).map_err(failure)?;
         request.backend = initial.backend;
-        casa_imaging::execute(&request, context(resources, cancel)).map_err(failure)?;
+        let context = context(resources, cancel);
+        match &plan.inputs.msv4 {
+            Some(input) => {
+                casa_imaging::execute_with_expected_msv4(&request, context, &input.directory)
+            }
+            None => casa_imaging::execute(&request, context),
+        }
+        .map_err(failure)?;
     }
     Ok(products)
 }
