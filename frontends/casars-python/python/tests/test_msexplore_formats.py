@@ -169,11 +169,12 @@ def test_msexplore_refuses_ambiguous_xradio_field_alias(tmp_path):
         plain_summary(path, selectdata=True, field="*")
     with pytest.raises(tasks.TaskParameterError, match="parameter 'scan'.*numeric id or range"):
         plain_summary(path, selectdata=True, scan="wrong")
-    with pytest.raises(
-        ValueError, match='parameter "scan" is inactive for the resolved values'
-    ) as error:
+    with pytest.raises(ValueError, match="code: InactiveParameter") as error:
         plain_summary(path, selectdata=False, scan="1")
     assert type(error.value) is ValueError
+    diagnostic = str(error.value)
+    assert 'parameter: Some("scan")' in diagnostic
+    assert "is inactive for the resolved values" in diagnostic
 
 
 def test_plain_msexplore_refuses_nonfinite_acquisition_timestamp(tmp_path):
