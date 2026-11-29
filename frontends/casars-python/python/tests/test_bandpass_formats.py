@@ -155,6 +155,6 @@ def test_bandpass_float_only_msv2_keeps_the_legacy_diagnostic(tmp_path, monkeypa
         assert "FLOAT_DATA" in table.colnames() and "DATA" not in table.colnames()
     finally:
         assert table.close()
-    with pytest.raises(tasks.TaskExecutionError, match="column DATA does not exist"):
+    with pytest.raises(tasks.TaskExecutionError, match='column "DATA" does not exist in schema'):
         tasks.bandpass(vis=store, caltable="solved.cal", **POINT_SOURCE)
     assert not Path("solved.cal").exists()
