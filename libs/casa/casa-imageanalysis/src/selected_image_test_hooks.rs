@@ -11,6 +11,8 @@ pub enum Checkpoint {
     PbcorTile,
     /// One block of offsets in a public PV plane has been sampled.
     PvOffsetBatch,
+    /// One direction comparison block has matched on the aligned regrid path.
+    AlignedDirectionBlock,
     /// One block of Gaussian feather filter pixels has been evaluated.
     FeatherFilterBlock,
     /// One block of Fourier pixels has been combined.

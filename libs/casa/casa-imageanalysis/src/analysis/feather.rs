@@ -429,18 +429,26 @@ fn single_dish_filter(
     let target = GaussianBeam::new(width, width, 0.0);
     let kernel = dish_kernel(target, low_beam)?;
     let mut psf = gaussian_psf(nx, ny, kernel, coordinates, cancellation)?;
-    check(cancellation)?;
-    let volume: f32 = psf.t().iter().map(|value| value.re).sum();
+    // Sum in the same first-axis-fastest order as the transposed PSF.
+    let transpose = psf.t();
+    let mut values = transpose.iter();
+    let mut volume = 0.0_f32;
+    for _ in (0..psf.len()).step_by(PIXEL_BATCH) {
+        check(cancellation)?;
+        volume = values
+            .by_ref()
+            .take(PIXEL_BATCH)
+            .fold(volume, |sum, value| sum + value.re);
+    }
     if !volume.is_finite() || volume == 0.0 {
         return Err(invalid(
             "single-dish smoothing kernel has zero or nonfinite volume",
         ));
     }
-    check(cancellation)?;
-    psf.mapv_inplace(|value| value / volume);
+    map_filter(&mut psf, cancellation, |value| value / volume)?;
     // The CASA real FFT convolution flips by ceil(n/2) on its way back
     // to the image, placing the kernel one pixel earlier on odd axes.
-    let psf = shifted_plane(&psf, [nx % 2, ny % 2]);
+    let psf = shifted_plane(&psf, [nx % 2, ny % 2], cancellation)?;
     Ok((target, Some(centered_fft2(&psf, cancellation)?)))
 }
 
@@ -482,15 +490,26 @@ fn feather_crossover_weight(
     // The crossover PSF is made by convolving an impulse at 2*(n/4),
     // with integer division, instead of the usual FFT origin at n/2.
     let crossover_shift = |size| size / 2 - 2 * (size / 4) + size % 2;
-    let psf = shifted_plane(&psf, [crossover_shift(nx), crossover_shift(ny)]);
-    let transformed = centered_fft2(&psf, cancellation)?;
-    let peak = transformed
-        .iter()
-        .map(|value| value.norm())
-        .fold(0.0_f32, f32::max)
-        .max(1.0e-20);
-    check(cancellation)?;
-    Ok(transformed.mapv(|value| Complex32::new(1.0, 0.0) - value / peak))
+    let psf = shifted_plane(
+        &psf,
+        [crossover_shift(nx), crossover_shift(ny)],
+        cancellation,
+    )?;
+    let mut transformed = centered_fft2(&psf, cancellation)?;
+    let mut peak = 0.0_f32;
+    for batch in transformed
+        .as_slice()
+        .expect("contiguous FFT")
+        .chunks(PIXEL_BATCH)
+    {
+        check(cancellation)?;
+        peak = batch.iter().map(|value| value.norm()).fold(peak, f32::max);
+    }
+    let peak = peak.max(1.0e-20);
+    map_filter(&mut transformed, cancellation, |value| {
+        Complex32::new(1.0, 0.0) - value / peak
+    })?;
+    Ok(transformed)
 }
 
 const PIXEL_BATCH: usize = 4096;
@@ -568,7 +587,7 @@ fn centered_fft2(
     cancellation: Option<&Cancellation>,
 ) -> Result<Array2<Complex32>, ImageError> {
     check(cancellation)?;
-    let mut shifted = ifftshift2(input);
+    let mut shifted = shift2(input, true, cancellation)?;
     check(cancellation)?;
     let mut fft = Fft2::<f32>::with_threads([shifted.shape()[0], shifted.shape()[1]], 1)
         .expect("valid feather FFT shape");
@@ -578,7 +597,7 @@ fn centered_fft2(
     )
     .expect("valid feather FFT plan");
     check(cancellation)?;
-    Ok(fftshift2(&shifted))
+    shift2(&shifted, false, cancellation)
 }
 
 fn centered_ifft2(
@@ -586,7 +605,7 @@ fn centered_ifft2(
     cancellation: Option<&Cancellation>,
 ) -> Result<Array2<Complex32>, ImageError> {
     check(cancellation)?;
-    let mut shifted = ifftshift2(input);
+    let mut shifted = shift2(input, true, cancellation)?;
     check(cancellation)?;
     let mut fft = Fft2::<f32>::with_threads([shifted.shape()[0], shifted.shape()[1]], 1)
         .expect("valid feather FFT shape");
@@ -597,29 +616,54 @@ fn centered_ifft2(
     .expect("valid feather FFT plan");
     check(cancellation)?;
     let scale = 1.0 / (input.shape()[0] * input.shape()[1]) as f32;
-    shifted.mapv_inplace(|value| value * scale);
-    Ok(fftshift2(&shifted))
+    map_filter(&mut shifted, cancellation, |value| value * scale)?;
+    shift2(&shifted, false, cancellation)
 }
 
-fn fftshift2(input: &Array2<Complex32>) -> Array2<Complex32> {
-    shift2(input, false)
+fn map_filter(
+    filter: &mut Array2<Complex32>,
+    cancellation: Option<&Cancellation>,
+    map: impl Fn(Complex32) -> Complex32,
+) -> Result<(), ImageError> {
+    for batch in filter
+        .as_slice_mut()
+        .expect("contiguous filter")
+        .chunks_mut(PIXEL_BATCH)
+    {
+        check(cancellation)?;
+        for value in batch {
+            *value = map(*value);
+        }
+    }
+    Ok(())
 }
 
-fn ifftshift2(input: &Array2<Complex32>) -> Array2<Complex32> {
-    shift2(input, true)
+fn shift2(
+    input: &Array2<Complex32>,
+    inverse: bool,
+    cancellation: Option<&Cancellation>,
+) -> Result<Array2<Complex32>, ImageError> {
+    let [x, y] =
+        [input.shape()[0], input.shape()[1]].map(|n| if inverse { n / 2 } else { n.div_ceil(2) });
+    shifted_plane(input, [x, y], cancellation)
 }
 
-fn shift2(input: &Array2<Complex32>, inverse: bool) -> Array2<Complex32> {
-    let nx = input.shape()[0];
-    let ny = input.shape()[1];
-    let x_shift = if inverse { nx / 2 } else { nx.div_ceil(2) };
-    let y_shift = if inverse { ny / 2 } else { ny.div_ceil(2) };
-    shifted_plane(input, [x_shift, y_shift])
-}
-
-fn shifted_plane(input: &Array2<Complex32>, [x_shift, y_shift]: [usize; 2]) -> Array2<Complex32> {
+fn shifted_plane(
+    input: &Array2<Complex32>,
+    [x_shift, y_shift]: [usize; 2],
+    cancellation: Option<&Cancellation>,
+) -> Result<Array2<Complex32>, ImageError> {
     let (nx, ny) = input.dim();
-    Array2::from_shape_fn((nx, ny), |(x, y)| {
-        input[((x + x_shift) % nx, (y + y_shift) % ny)]
-    })
+    let mut shifted = Vec::with_capacity(input.len());
+    for x in 0..nx {
+        let source_x = (x + x_shift) % nx;
+        for start in (0..ny).step_by(PIXEL_BATCH) {
+            check(cancellation)?;
+            shifted.extend(
+                (start..(start + PIXEL_BATCH).min(ny))
+                    .map(|y| input[(source_x, (y + y_shift) % ny)]),
+            );
+        }
+    }
+    Ok(Array2::from_shape_vec((nx, ny), shifted).expect("valid FFT shape"))
 }

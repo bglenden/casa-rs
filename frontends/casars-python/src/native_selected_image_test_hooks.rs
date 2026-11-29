@@ -25,6 +25,7 @@ pub(crate) fn _arm_selected_image_test(surface: &str, stage: &str) -> PyResult<(
     let checkpoint = match (surface, stage) {
         ("impbcor", "tile") => Checkpoint::PbcorTile,
         ("impv", "offset-batch") => Checkpoint::PvOffsetBatch,
+        ("feather", "aligned-direction-block") => Checkpoint::AlignedDirectionBlock,
         ("feather", "filter-block") => Checkpoint::FeatherFilterBlock,
         ("feather", "combine-block") => Checkpoint::FeatherCombineBlock,
         (_, "before-publication") => Checkpoint::BeforePublication,

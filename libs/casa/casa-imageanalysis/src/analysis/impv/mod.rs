@@ -80,7 +80,7 @@ where
     check(cancellation)?;
     let input = image.get_slice(&selection.start, &selection.shape)?;
     let (data, valid) = sample(&input, mask.as_ref(), plane, &strip, cancellation)?;
-    if !valid.iter().any(|&bit| bit) {
+    if !contains_flag(&valid, true, cancellation)? {
         return Err(ImageError::CasaSelection(
             "All selected pixels are masked".into(),
         ));
@@ -120,7 +120,7 @@ where
     output.set_misc_info(misc)?;
     output.put_slice(&data, &vec![0; shape.len()])?;
     check(cancellation)?;
-    if valid.iter().any(|bit| !bit) {
+    if contains_flag(&valid, false, cancellation)? {
         output.put_mask("mask0", &valid)?;
         output.set_default_mask("mask0")?;
     }
@@ -215,6 +215,25 @@ fn resolve_selection<T: ImagePixel>(
 }
 
 const WIDTH_BATCH: usize = 4096;
+
+fn contains_flag(
+    flags: &ArrayD<bool>,
+    value: bool,
+    cancellation: Option<&Cancellation>,
+) -> Result<bool, ImageError> {
+    for batch in flags
+        .as_slice_memory_order()
+        .expect("contiguous PV mask")
+        .chunks(WIDTH_BATCH)
+    {
+        check(cancellation)?;
+        if batch.contains(&value) {
+            return Ok(true);
+        }
+    }
+    check(cancellation)?;
+    Ok(false)
+}
 
 fn offset_batch_size(width: usize) -> usize {
     (WIDTH_BATCH / width).clamp(1, 64)

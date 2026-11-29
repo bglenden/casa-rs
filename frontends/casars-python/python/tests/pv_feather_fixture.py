@@ -58,10 +58,17 @@ def main():
     high, low = sky(192, 144)
     make_image("high.im", high, HIGH_BEAM, mask=("highmask", 0.8))
     make_image("low.im", low, LOW_BEAM, longitude_shift=0.25)
+    make_image("low-aligned.im", low, LOW_BEAM)
     assert impv(**pv_parameters(), outfile="casa-pv.im") is None
     assert feather(**feather_parameters(), imagename="casa-feather.im") is None
-    for task, name in [("impv", "casa-pv.im"), ("feather", "casa-feather.im")]:
-        Path(f"{task}.json").write_text(json.dumps(readback(task, name), allow_nan=False))
+    assert feather(**dict(feather_parameters(), lowres="low-aligned.im"),
+                   imagename="casa-feather-aligned.im") is None
+    for task, label, name in [
+        ("impv", "impv", "casa-pv.im"),
+        ("feather", "feather", "casa-feather.im"),
+        ("feather", "feather-aligned", "casa-feather-aligned.im"),
+    ]:
+        Path(f"{label}.json").write_text(json.dumps(readback(task, name), allow_nan=False))
 
 
 if __name__ == "__main__":

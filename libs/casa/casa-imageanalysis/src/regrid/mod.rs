@@ -180,6 +180,12 @@ fn same_axis_grid(
         if !progress::coordinate_batch(start, cancellation, || Ok((start..end).all(&mut equal)))? {
             return Ok(false);
         }
+        #[cfg(feature = "selected-image-test-hooks")]
+        if a.coordinate_type() == CoordinateType::Direction {
+            crate::selected_image_test_hooks::observe(
+                crate::selected_image_test_hooks::Checkpoint::AlignedDirectionBlock,
+            );
+        }
     }
     Ok(true)
 }
@@ -206,6 +212,7 @@ fn plan_axes<'a>(
     input: &'a CoordinateSystem,
     input_shape: &[usize],
     template: &'a RegridTemplate,
+    cancellation: Option<&Cancellation>,
 ) -> Result<AxesPlan<'a>, ImageError> {
     let refuse = |why: String| ImageError::InvalidMetadata(format!("regrid: {why}"));
     if input_shape.len() != template.shape.len()
@@ -235,6 +242,7 @@ fn plan_axes<'a>(
     let mut template_coordinates = true;
     let mut spectral = None;
     for k in 0..input.n_coordinates() {
+        progress::check(cancellation)?;
         let ours = input.coordinate(k);
         let theirs = template.coordinates.coordinate(k);
         if k == in_index {
@@ -254,7 +262,7 @@ fn plan_axes<'a>(
         let out_shape: Vec<_> = visible.iter().map(|&axis| template.shape[axis]).collect();
         let equivalent = || {
             if visible.len() == axes.len() {
-                return same_axes(ours, theirs, &in_shape);
+                return same_axes_with_cancellation(ours, theirs, &in_shape, cancellation);
             }
             let mut input_pixel = input.local_reference_pixel(k);
             let mut target_pixel = template.coordinates.local_reference_pixel(k);
@@ -262,7 +270,7 @@ fn plan_axes<'a>(
                 .iter()
                 .enumerate()
                 .filter_map(|(local, axis)| axis.map(|_| local));
-            same_axis_grid(ours, theirs, &in_shape, None, |pixel| {
+            same_axis_grid(ours, theirs, &in_shape, cancellation, |pixel| {
                 for (local, &value) in local.clone().zip(pixel) {
                     input_pixel[local] = value;
                     target_pixel[local] = value;
@@ -271,16 +279,15 @@ fn plan_axes<'a>(
                     .ok()
                     .zip(theirs.to_world(&target_pixel).ok())
             })
-            .expect("no cancellation token")
         };
         let degenerate = in_shape.iter().chain(&out_shape).all(|n| *n == 1);
         if degenerate && ours.coordinate_type() == theirs.coordinate_type() {
             // Not regridded: the output keeps the input's coordinate.
-            if !equivalent() {
+            if !equivalent()? {
                 coordinates.replace_coordinate(k, ours.clone());
                 template_coordinates = false;
             }
-        } else if in_shape != out_shape || !equivalent() {
+        } else if in_shape != out_shape || !equivalent()? {
             if !along_frequency {
                 return Err(refuse(format!(
                     "the {} axes differ between the input and the template; casa-rs regrids the \
@@ -486,7 +493,7 @@ pub fn check_regrid(
     shape: &[usize],
     template: &RegridTemplate,
 ) -> Result<(), ImageError> {
-    plan_axes(false, coordinates, shape, template).map(drop)
+    plan_axes(false, coordinates, shape, template, None).map(drop)
 }
 
 /// Whether [`regrid_along_frequency`] can regrid an image of `coordinates`
@@ -501,7 +508,7 @@ pub fn check_regrid_along_frequency(
     shape: &[usize],
     template: &RegridTemplate,
 ) -> Result<bool, ImageError> {
-    plan_axes(true, coordinates, shape, template).map(|plan| plan.spectral.is_some())
+    plan_axes(true, coordinates, shape, template, None).map(|plan| plan.spectral.is_some())
 }
 
 /// Regrid `input`'s direction axes onto `template` by `method`.
@@ -582,7 +589,13 @@ where
 {
     progress::check(cancellation)?;
     let input_shape = input.shape().to_vec();
-    let plan = plan_axes(along_frequency, input.coordinates(), &input_shape, template)?;
+    let plan = plan_axes(
+        along_frequency,
+        input.coordinates(),
+        &input_shape,
+        template,
+        cancellation,
+    )?;
     let ((input_direction, in_axis), (output_direction, out_axis)) = (plan.input, plan.output);
     let scale = jy_per_pixel_scale(input.units(), input_direction, output_direction);
     let in_plane = in_axis.map(|axis| input_shape[axis]);
@@ -594,12 +607,14 @@ where
         && input_shape == template.shape
         && in_axis == out_axis
         && plan.spectral.is_none()
-        && same_axes(
+        && same_axes_with_cancellation(
             &CoordinateModel::Direction(input_direction.clone()),
             &CoordinateModel::Direction(output_direction.clone()),
             &in_plane,
-        )
+            cancellation,
+        )?
     {
+        progress::check(cancellation)?;
         let data = input.get()?;
         progress::check(cancellation)?;
         return Ok(Regridded {
@@ -992,7 +1007,7 @@ mod tests {
             coordinates: output,
             shape: vec![4, 4],
         };
-        let error = plan_axes(false, &input, &[4, 4], &template)
+        let error = plan_axes(false, &input, &[4, 4], &template, None)
             .err()
             .expect("frame mismatch");
         assert!(error.to_string().contains("conversion frames differ"));

@@ -28,16 +28,25 @@ def copy_input(path):
     shutil.copytree(path, path.name, ignore=shutil.ignore_patterns("table.lock"))
 
 
-def prepare(task, oracle):
+def prepare(task, oracle, aligned=False):
     if task == "impv":
         if oracle:
             copy_input(oracle / "pv-input.im")
         else:
             make_pv_input(tools.image)
         return pv_parameters(), ("pv-input.im",), "outfile"
-    for name in ("high.im", "low.im"):
-        copy_input((oracle or FEATHER_DATA) / name)
-    return feather_parameters(), ("high.im", "low.im"), "imagename"
+    request = feather_parameters()
+    if aligned:
+        request["lowres"] = "low-aligned.im"
+        if not oracle:
+            make_pv_input(tools.image)
+            shutil.copytree("pv-input.im", "high.im")
+            shutil.copytree("pv-input.im", request["lowres"])
+    names = ("high.im", request["lowres"])
+    if oracle or not aligned:
+        for name in names:
+            copy_input((oracle or FEATHER_DATA) / name)
+    return request, names, "imagename"
 
 
 def assert_native_product(task, path):
@@ -61,7 +70,7 @@ def assert_native_product(task, path):
         assert image.done()
 
 
-def assert_casa_product(task, path, oracle):
+def assert_casa_product(task, path, oracle, label):
     probe = """
 import json
 from pathlib import Path
@@ -79,7 +88,7 @@ Path(sys.argv[4]).write_text(json.dumps(readback(sys.argv[2], sys.argv[3]), allo
     )
     assert result.returncode == 0, result.stdout + result.stderr
     actual = json.loads(result_path.read_text())
-    expected = json.loads((oracle / f"{task}.json").read_text())
+    expected = json.loads((oracle / f"{label}.json").read_text())
     for field in ("shape", "units", "mask"):
         assert actual[field] == expected[field], field
     values = np.asarray(actual["pixels"], dtype=float)
@@ -102,6 +111,7 @@ Path(sys.argv[4]).write_text(json.dumps(readback(sys.argv[2], sys.argv[3]), allo
     pytest.param("impv", "offset-batch", "PvOffsetBatch", False, id="pv-no-second-offset-batch"),
     pytest.param("impv", "before-publication", "BeforePublication", True, id="pv-before-overwrite"),
     pytest.param("impv", "publication-accepted", "PublicationAccepted", True, id="pv-accepted-overwrite"),
+    pytest.param("feather", "aligned-direction-block", "AlignedDirectionBlock", False, id="feather-no-second-aligned-direction-block"),
     pytest.param("feather", "filter-block", "FeatherFilterBlock", False, id="feather-no-second-filter-block"),
     pytest.param("feather", "combine-block", "FeatherCombineBlock", True, id="feather-no-second-combine-block"),
     pytest.param("feather", "before-publication", "BeforePublication", True, id="feather-before-overwrite"),
@@ -111,7 +121,8 @@ def test_pv_feather_sigint(tmp_path, monkeypatch, task, stage, event, overwrite)
     monkeypatch.chdir(tmp_path)
     oracle = os.environ.get("CASA_RS_PV_FEATHER_FIXTURES")
     oracle = Path(oracle).resolve() if oracle else None
-    request, names, output_arg = prepare(task, oracle)
+    aligned = stage == "aligned-direction-block"
+    request, names, output_arg = prepare(task, oracle, aligned)
     output = tmp_path / "output.im"
     if overwrite:
         sentinel = tools.image()
@@ -150,7 +161,7 @@ def test_pv_feather_sigint(tmp_path, monkeypatch, task, stage, event, overwrite)
     assert invoke(**request) is None
     assert_native_product(task, output)
     if oracle:
-        assert_casa_product(task, output, oracle)
+        assert_casa_product(task, output, oracle, "feather-aligned" if aligned else task)
     for name, prior in prior_inputs.items():
         assert image_contents(tmp_path / name) == prior
     assert not list(tmp_path.glob(f".casa-rs-{task}-*"))
@@ -161,11 +172,14 @@ def test_new_destination_competitor_is_preserved(tmp_path, monkeypatch, task):
     monkeypatch.chdir(tmp_path)
     request, _, output_arg = prepare(task, None)
     output = tmp_path / "output.im"
-    competing = output / "unrelated-file"
+    competing = tmp_path / "competing.im"
+    image = tools.image()
+    assert image.fromarray(str(competing), np.full((5, 7), -31, dtype=np.float32))
+    assert image.done()
+    original = image_contents(competing)
 
     def create_destination(_signum, _frame):
-        output.mkdir()
-        competing.write_bytes(b"competing data")
+        competing.rename(output)
 
     previous = signal.signal(signal.SIGINT, create_destination)
     try:
@@ -174,5 +188,30 @@ def test_new_destination_competitor_is_preserved(tmp_path, monkeypatch, task):
             getattr(tasks, task)(**request, **{output_arg: str(output), "overwrite": True})
     finally:
         signal.signal(signal.SIGINT, previous)
-    assert competing.read_bytes() == b"competing data"
+    assert image_contents(output) == original
+    assert not competing.exists()
     assert not list(tmp_path.glob(f".casa-rs-{task}-*"))
+
+
+def test_pv_interrupt_after_last_masked_batch(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    request, _, _ = prepare("impv", None)
+    request.update(start=[16, 70], end=[20, 70], width=1, chans="0",
+                   mask='"pv-input.im" < -100', outfile="output.im")
+    trace = tmp_path / "native.logtable"
+    monkeypatch.setenv("CASA_RS_LOG_STDERR_PRIORITY", "off")
+    monkeypatch.setenv("CASA_RS_LOG_TABLE_PRIORITY", "DEBUG")
+    monkeypatch.setenv("CASA_RS_LOG_TABLE", str(trace))
+
+    _core._arm_selected_image_test("impv", "offset-batch")
+    with pytest.raises(KeyboardInterrupt):
+        tasks.impv(**request)
+    log = messages(trace)
+    assert log.count("selected image test checkpoint PvOffsetBatch") == 1
+    assert "impv interrupted task=impv reason=impv interrupted" in log
+    assert not Path("output.im").exists()
+    with pytest.raises(tasks.TaskExecutionError, match="All selected pixels are masked"):
+        tasks.impv(**request)
+    assert not Path("output.im").exists()
+    assert tasks.impv(**pv_parameters(), outfile="output.im") is None
+    assert_native_product("impv", Path("output.im"))
