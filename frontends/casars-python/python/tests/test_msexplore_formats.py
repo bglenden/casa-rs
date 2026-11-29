@@ -277,10 +277,25 @@ def test_msexplore_uv_refuses_oversized_native_flag_before_replacing_output(tmp_
     assert reader.open(str(path), nomodify=False)
     assert not reader.getcell("FLAG_ROW", 345)
     assert reader.getcell("FLAG", 345).shape == (4, 64)
-    assert reader.putcell("FLAG", 345, np.zeros((4, 65), dtype=bool))
+    original = reader.getvarcol("FLAG")
+    flags = {f"r{row}": original[f"r{row}"] for row in range(1, reader.nrows() + 1)}
+    flags["r346"] = np.pad(flags["r346"], ((0, 0), (0, 1), (0, 0)))
+    # Persist the malformed full cell in a variable-shape manager.
+    # The original TiledShapeStMan cube disallows resizing its defined row.
+    descriptor = dict(
+        reader.getcoldesc("FLAG"), ndim=2, option=0,
+        dataManagerType="StandardStMan", dataManagerGroup="UVTestFlag",
+    )
+    descriptor.pop("shape", None)
+    assert reader.removecols("FLAG")
+    assert reader.addcols({"FLAG": descriptor})
+    assert reader.putvarcol("FLAG", flags)
     reader.close()
     assert reader.open(str(path))
+    flag_manager, = (manager for manager in reader.getdminfo().values() if "FLAG" in manager["COLUMNS"])
+    assert flag_manager["TYPE"] == "StandardStMan"
     assert reader.getcell("FLAG", 345).shape == (4, 65)
+    np.testing.assert_array_equal(reader.getcell("FLAG", 346), original["r347"][..., 0])
     reader.close()
 
     with pytest.raises(tasks.TaskExecutionError, match="stored FLAG cell does not match"):
