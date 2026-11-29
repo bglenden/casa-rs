@@ -269,6 +269,29 @@ pub(crate) fn solve_calibration_with_activity(
                     }).into());
                 }
             }
+            #[cfg(unix)]
+            if let CalibrationSolveRequest::Bandpass(bandpass) = &request
+                && activity.is_none()
+                && !options.legacy_iterator
+            {
+                if crate::bandpass::observation::supports(bandpass, mode) {
+                    if let Some(report) = crate::bandpass::observation::solve(
+                        &path,
+                        bandpass,
+                        mode,
+                        options.bandpass,
+                        options.control,
+                    )? {
+                        return Ok(CalibrationSolveResult::Bandpass(report));
+                    }
+                } else if casa_ms::observation_io::is_msv4_store(&path) {
+                    return Err(BandpassSolveError::from(GainSolveError::from(
+                        casa_observation::ObservationError::Unsupported {
+                            what: "an MSv4 bandpass solve outside the time-binned B point-source mode (#1055)",
+                        },
+                    )).into());
+                }
+            }
             let open_phase = crate::timing::Phase::start("open_ms");
             let measurement_set = MeasurementSet::open(&path).map_err(|source| {
                 CalibrationError::OpenMeasurementSet {

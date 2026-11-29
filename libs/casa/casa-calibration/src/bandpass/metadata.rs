@@ -3,7 +3,7 @@
 use super::{BandpassFrequencyInterval, BandpassSolveError};
 use crate::solve::grouping::SelectedSolveRow;
 use casa_core::{ArrayValue, ScalarValue, Value};
-use casa_ms::{ChannelSelection, MeasurementSet};
+use casa_ms::{ChannelSelection, MeasurementSet, SubtableId};
 use casa_tables::{Table, TableOptions};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -59,7 +59,48 @@ pub(crate) fn write(
     selected_rows: &[SelectedSolveRow],
     combine_windows: bool,
 ) -> Result<(), BandpassSolveError> {
-    let mut table = Table::open(TableOptions::new(path)).map_err(metadata_error)?;
+    let table = Table::open(TableOptions::new(path)).map_err(metadata_error)?;
+    write_table(
+        table,
+        path,
+        solution_windows,
+        channel_bin_widths,
+        selected_rows,
+        combine_windows,
+    )
+}
+
+pub(super) fn write_from_source(
+    ms: &MeasurementSet,
+    path: &Path,
+    solution_windows: &BTreeSet<i32>,
+    channel_bin_widths: &BTreeMap<i32, usize>,
+    selected_rows: &[SelectedSolveRow],
+    combine_windows: bool,
+) -> Result<(), BandpassSolveError> {
+    let table = ms
+        .subtable(SubtableId::SpectralWindow)
+        .ok_or_else(|| metadata_error("missing MeasurementSet SPECTRAL_WINDOW"))?
+        .to_memory()
+        .map_err(metadata_error)?;
+    write_table(
+        table,
+        path,
+        solution_windows,
+        channel_bin_widths,
+        selected_rows,
+        combine_windows,
+    )
+}
+
+fn write_table(
+    mut table: Table,
+    path: &Path,
+    solution_windows: &BTreeSet<i32>,
+    channel_bin_widths: &BTreeMap<i32, usize>,
+    selected_rows: &[SelectedSolveRow],
+    combine_windows: bool,
+) -> Result<(), BandpassSolveError> {
     let selections = selected_rows
         .iter()
         .map(|row| (row.data_spw_id, row.channel_selection.as_ref()))

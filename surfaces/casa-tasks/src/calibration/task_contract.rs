@@ -21,8 +21,8 @@ use casa_calibration::{
         plan_apply_from_path,
     },
     bandpass::{
-        BandpassFrequencyInterval, BandpassSolveCombine, BandpassSolveCuts, BandpassSolveRequest,
-        BandpassType,
+        BandpassFrequencyInterval, BandpassSolveCombine, BandpassSolveCuts, BandpassSolveError,
+        BandpassSolveRequest, BandpassType,
     },
     fluxscale::FluxScaleRequest,
     gencal::GencalRequest,
@@ -670,7 +670,7 @@ impl CalibrationTaskRequest {
                     _ => unreachable!("gain request result"),
                 })
                 .map(CalibrationTaskResult::SolveGain)
-                .map_err(|error| gain_failure(error, interruption))
+                .map_err(|error| solve_failure(error, interruption))
             }
             Self::SolveBandpass(request) => {
                 casa_calibration::solve::solve_calibration_with_cancellation(
@@ -701,12 +701,7 @@ impl CalibrationTaskRequest {
                     _ => unreachable!("bandpass request result"),
                 })
                 .map(CalibrationTaskResult::SolveBandpass)
-                .map_err(|error| match error {
-                    CalibrationError::Interrupted => {
-                        TaskFailure::interrupted("bandpass interrupted")
-                    }
-                    error => TaskFailure::execution(error.to_string()),
-                })
+                .map_err(|error| solve_failure(error, "bandpass interrupted"))
             }
             Self::FluxScale(request) => casa_calibration::fluxscale::fluxscale_with_output_mode(
                 request,
@@ -722,17 +717,23 @@ impl CalibrationTaskRequest {
     }
 }
 
-fn gain_failure(error: CalibrationError, interruption: &'static str) -> TaskFailure {
+fn solve_failure(error: CalibrationError, interruption: &'static str) -> TaskFailure {
     if matches!(error, CalibrationError::Interrupted) {
         return TaskFailure::interrupted(interruption);
     }
+    let gain_error = match &error {
+        CalibrationError::Gain(source) => Some(source.as_ref()),
+        CalibrationError::Bandpass(source) => match source.as_ref() {
+            BandpassSolveError::SharedSolve(source) => Some(source),
+            _ => None,
+        },
+        _ => None,
+    };
     if matches!(
-        &error,
-        CalibrationError::Gain(source)
-            if matches!(
-                source.as_ref(),
-                GainSolveError::Observation(casa_observation::ObservationError::Unsupported { .. })
-            )
+        gain_error,
+        Some(GainSolveError::Observation(
+            casa_observation::ObservationError::Unsupported { .. }
+        ))
     ) {
         TaskFailure::validation(error.to_string()).at("vis")
     } else {

@@ -64,7 +64,10 @@ pub use namespace::{
     calibration_subtables_with_declared_telescopes, persisted_namespace,
 };
 #[cfg(unix)]
-pub use namespace::{CalibrationObservation, CalibrationPartition, with_calibration_observation};
+pub use namespace::{
+    CalibrationObservation, CalibrationPartition, with_bandpass_observation,
+    with_calibration_observation,
+};
 #[cfg(all(unix, feature = "msv4"))]
 pub use summary::Msv4SummarySource;
 pub use summary::{PlainSummaryError, summarize_plain};
