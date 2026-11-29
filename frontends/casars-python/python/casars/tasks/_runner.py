@@ -2004,9 +2004,11 @@ def _execute(
         # importing an optional renderer.
         leakage = resolved.get("leakage")
         obsmode = resolved.get("obsmode")
+        thermalnoise = resolved.get("thermalnoise")
+        interferometric = obsmode == "int" and thermalnoise in ("", "tsys-manual", "tsys-atm")
+        single_dish = obsmode == "sd" and thermalnoise == "" and resolved.get("graphics") == "file"
         use_payload = (
-            (obsmode == "int" or (obsmode == "sd" and resolved.get("graphics") == "file"))
-            and resolved.get("thermalnoise") == ""
+            (interferometric or single_dish)
             and isinstance(leakage, (int, float))
             and not leakage > 0.0
         )

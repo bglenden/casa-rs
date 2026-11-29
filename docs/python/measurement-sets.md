@@ -10,7 +10,7 @@ in `.ps.zarr`.
 | --- | --- | --- | --- | --- |
 | `tools.simulator.open(ms=…, outformat=…)` | Create a simulated observation at `close()` | Default or `outformat="msv2"` | `outformat="msv4"` with [simulation limits](#simulate-an-observation), including single-antenna SDGrid | [CASA and XRADIO simulation checks][simulator-tests] and [SDGrid creation][simulator-tp-tests] |
 | `tools.simulator.openfromms(ms=…)` | Predict or add thermal noise to an existing observation at `close()` | Yes | [Component prediction](#predict-into-an-existing-observation) and [thermal noise](#add-thermal-noise-to-an-existing-observation) | [Prediction][simulator-reopen-tests] and [thermal noise][simulator-thermal-tests] |
-| `tasks.simobserve(project=…, outformat=…)` | Create or continue a simulated observation in the project | Default or `outformat="msv2"` | `outformat="msv4"` for [interferometric and single-dish projects](#simulate-a-project), with all fresh interferometric graphics modes and single-dish file graphics | [Creation][simobserve-tests], [graphics and total power][simobserve-graphics-tests], and [continuation][simobserve-thermal-tests] |
+| `tasks.simobserve(project=…, outformat=…)` | Create or continue a simulated observation in the project | Default or `outformat="msv2"` | `outformat="msv4"` for [interferometric and single-dish projects](#simulate-a-project), including interferometric Tsys noise and graphics | [Creation][simobserve-tests], [noise, graphics and total power][simobserve-graphics-tests], and [continuation][simobserve-thermal-tests] |
 | `tasks.importvla(vis=…, outformat=…)` | Create a MeasurementSet from a VLA archive | Default or `outformat="msv2"` | `outformat="msv4"` with [archive limits](#import-vla-archives) | [CASA and XRADIO archive checks][importvla-tests] |
 | `tasks.msconvert(vis=…)` | Read an existing MeasurementSet | Yes | Yes | [All four input/output pairings][format-tests] |
 | `tasks.msconvert(outputvis=…, outformat=…)` | Create a new MeasurementSet | `outformat="msv2"` | `outformat="msv4"` | [All four input/output pairings][format-tests] |
@@ -129,12 +129,17 @@ within one opened session.
 
 ## Simulate a project
 
-Set `outformat="msv4"` on `tasks.simobserve` with `obsmode="int"`,
-`thermalnoise=""`, and `leakage=0`. The task writes
+Set `outformat="msv4"` on `tasks.simobserve` with `obsmode="int"` and
+`leakage=0`. The task writes
 `<project>.<configuration>.ps.zarr` inside the project and returns `None`.
 It stores the sky model's spectral reference frequency separately from
 the first channel and reports the [MSv4 simulation losses](#simulate-an-observation)
 in the task log.
+
+The default atmospheric Tsys model (`thermalnoise="tsys-atm"`) and
+`thermalnoise="tsys-manual"` also write
+`<project>.<configuration>.noisy.ps.zarr` using the clean observation's
+geometry and flags. Set `thermalnoise=""` to create just the clean store.
 
 Install `casa-rs-python[plot]` to render the sky-model and observation
 figures. `graphics="file"` saves both figures as PNG files, `"screen"`
@@ -153,8 +158,8 @@ To continue an existing MSv4 interferometric project, set
 `obsmode=""`, `sdantlist=""`, `graphics="none"`, and
 `thermalnoise="tsys-manual"` or `"tsys-atm"`. The task writes
 `<project>.<configuration>.noisy.ps.zarr` and preserves the original
-processing set. Use the default `outformat="msv2"` for noise during
-creation, leakage, or interactive single-dish graphics.
+processing set. Use the default `outformat="msv2"` for single-dish
+thermal noise, leakage, or interactive single-dish graphics.
 
 ## Import VLA archives
 
