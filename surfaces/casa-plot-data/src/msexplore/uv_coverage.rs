@@ -179,6 +179,10 @@ fn reduce(
             .map_or_else(|| format!("FIELD {field}"), |row| row.name.clone());
         let (series_key, label, color_group) =
             scatter_series_identity(MsAxis::V, false, &key, &label);
+        let mut points: Vec<_> = group.iter().map(|&(_, _, uv)| uv).collect();
+        // Match the direct averaged plot's U ordering before sampling, with
+        // equal U values in their existing logical order.
+        points.sort_by(|left, right| left.0.total_cmp(&right.0));
         series.insert(
             series_key,
             MsScatterSeries {
@@ -186,7 +190,7 @@ fn reduce(
                 color_group,
                 y_axis: MsAxis::V,
                 y_index: 0,
-                points: group.iter().map(|&(_, _, uv)| uv).collect(),
+                points,
                 provenance: Vec::new(),
                 plotms_metadata: Vec::new(),
                 plotms_reporting_frequencies_hz: Vec::new(),

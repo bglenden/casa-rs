@@ -187,7 +187,7 @@ def uv_coverage(path, output, **options):
     assert "# x_axis=u\n" in header and "# y_axis=v\n" in header
     entries = [line.split("\t") for line in rows.splitlines()]
     labels = {label for _, label, _, _ in entries}
-    uv = sorted((float(u), float(v)) for _, _, u, v in entries)
+    uv = [(float(u), float(v)) for _, _, u, v in entries]
     return result.value, labels, uv
 
 
@@ -203,10 +203,15 @@ def test_msexplore_exports_whole_window_uv_coverage(tmp_path, suffix, label):
     # Independent CASA 6.7.6.14 plotms text, with a rounding tolerance
     # for its five to six significant digits. Both physical windows remain.
     assert len(uv) == 46
+    assert uv == sorted(uv, key=lambda point: point[0])
     np.testing.assert_allclose(uv[:2], [(-3964.56, 2938.0)] * 2, rtol=0, atol=0.01)
     np.testing.assert_allclose(uv[-2:], [(4781.23, -3727.02)] * 2, rtol=0, atol=0.01)
     assert min(v for _, v in uv) == pytest.approx(-3897.2, abs=0.01)
     assert max(v for _, v in uv) == pytest.approx(3108.19, abs=0.01)
+    capped = tmp_path / "capped-uv.txt"
+    assert uv_coverage(path, capped, max_points=4) == (
+        result, labels, [uv[index] for index in (0, 15, 30, 45)]
+    )
     before = output.read_bytes()
     with pytest.raises(tasks.TaskParameterError, match="refusing to overwrite existing output"):
         uv_coverage(path, output)
