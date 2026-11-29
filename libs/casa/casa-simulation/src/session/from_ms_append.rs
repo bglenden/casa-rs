@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Reconstruct append bookkeeping from an opened MS; keep its stored cells.
 use super::*;
+use crate::SessionResources;
 use crate::session::feeds::Feed;
 use crate::session::observe::{PlannedRows, ScanRows, StateSpec};
 use casa_core::ArrayValue;
