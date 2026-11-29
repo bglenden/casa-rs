@@ -22,7 +22,7 @@ in `.ps.zarr`.
 | `tasks.bandpass(vis=…)` | Solve per-channel B gains in time bins | Yes | [Point-source B solve](#solve-time-binned-bandpass) | [Verify per-channel gains and format limits][bandpass-tests] |
 | `tasks.gencal(vis=…)` | Read metadata for explicit calibration prescriptions | Yes | `amp`, `ph`, `sbd`, `mbd`, `opac`, [manual antenna offsets](#prescribe-calibration-values) | [Create and accumulate priors on both stores][gencal-tests] |
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
-| `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Summary with optional field, scan, time and spectral-window filters](#summarize-an-observation) and `preset="none"` | [Verify selection, sparse counts and scan metadata][msexplore-tests] |
+| `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Summary with optional field, scan, time and spectral-window filters](#summarize-an-observation), `preset="none"` and optional JSON or text file | [Verify selection, file output and scan metadata][msexplore-tests] |
 | `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
 | `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary | Yes | [Read-only unselected summary](#summarize-an-observation) | [Verify the held summary and reopen][ms-tool-summary-tests] |
 | `tools.msmetadata.open(msfile=…)` | Read the stored antenna, field and observing-session catalogue | Yes | [Basic catalogue queries](#read-the-stored-catalogue) | [Verify names, counts and attachment lifecycle][msmetadata-format-tests] |
@@ -69,9 +69,9 @@ source, window, and data-description IDs belong to the base-group summary's
 namespace.
 The observation-level time range remains unset when the store does not
 declare it. Field times inferred from the acquisitions use the existing
-conversion convention. MSv4 summary supports terminal and structured output
-with `preset="none"`. With `selectdata=True`, it accepts one literal
-`field` name or summary-catalogue field ID, a numeric `scan` or `spw` ID,
+conversion convention. MSv4 summary supports terminal output and JSON or
+text files named by `output` with `preset="none"`. With `selectdata=True`,
+it accepts one literal `field` name or summary-catalogue field ID, a numeric `scan` or `spw` ID,
 list or inclusive range, and one strict `timerange` comparison. The filters
 intersect. A disjoint combination returns an empty selected summary.
 
@@ -95,8 +95,8 @@ catalogue field. The report keeps the stored label. An alias removes only
 a canonical decimal suffix such as `_0` or `_12`. If more than one field
 has the alias, or the alias also matches another stored name, use an
 unambiguous stored name or catalogue ID.
-Field patterns, other selectors, edits and summary output files require a
-different workflow on MSv4.
+Field patterns, other selectors and edits require a different workflow on
+MSv4.
 
 For the CASA tool's per-field summary record, open the store in read-only
 mode and use `summary()` with its default report controls.

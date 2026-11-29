@@ -32,6 +32,59 @@ def plain_summary(path, **selection):
     return result.value
 
 
+@pytest.mark.parametrize(("suffix", "spw"), [("ms", "1"), ("ps.zarr", "0")])
+@pytest.mark.parametrize("report_format", ["json", "text"])
+def test_msexplore_plain_summary_file_preserves_result_and_output_contract(
+    tmp_path, monkeypatch, capsys, suffix, spw, report_format
+):
+    fixtures = FIXTURES if suffix == "ms" else TRIAL
+    path = trial_store(tmp_path, f"mssel_test_small.{suffix}", fixtures=fixtures)
+    monkeypatch.chdir(tmp_path)
+    Path("reports").mkdir()
+    selection = {
+        "selectdata": True,
+        "field": "J1617-7717",
+        "scan": "1",
+        "timerange": "<2014/09/20/10:37:40.800000",
+        "spw": spw,
+    }
+    for name, rows, controls in [("all", 1058, {}), ("selected", 161, selection)]:
+        expected = plain_summary(path, **controls)
+        assert expected["measurement_set"]["row_count"] == rows
+        output = Path("reports") / f"{name}.{report_format}"
+        args = dict(vis=path, preset="none", format=report_format, output=output, **controls)
+        capsys.readouterr()
+        completion = tasks.msexplore(**args)
+        assert capsys.readouterr().out == ""
+        assert completion.successful and completion.value == expected
+        product, = completion.products
+        assert product.id == "output" and product.resource_kind.name == "FILE"
+        assert product.exists and Path(product.path) == tmp_path / output
+        written = output.read_bytes()
+        if report_format == "json":
+            assert json.loads(written) == expected
+        else:
+            report = written.decode("utf-8")
+            assert f"MeasurementSet Name:  {path}" in report
+            assert f"Data records: {rows} " in report
+
+        output.write_text("keep the previous report")
+        with pytest.raises(tasks.TaskParameterError, match="refusing to overwrite existing output"):
+            tasks.msexplore(**args)
+        assert output.read_text() == "keep the previous report"
+        if suffix == "ps.zarr":
+            with pytest.raises(tasks.TaskParameterError, match="parameter 'scan'"):
+                tasks.msexplore(**(args | {"scan": "invalid", "selectdata": True, "overwrite": True}))
+            assert output.read_text() == "keep the previous report"
+        assert tasks.msexplore(**args, overwrite=True).value == expected
+        assert output.read_bytes() == written
+
+    missing = Path("missing") / "summary"
+    with pytest.raises(tasks.TaskExecutionError):
+        tasks.msexplore(vis=path, preset="none", format=report_format, output=missing)
+    assert not missing.parent.exists()
+
+
 def test_plain_msexplore_preserves_msv2_native_state_ids(tmp_path):
     path = trial_store(tmp_path, "ms_trial.ms")
     reader = table()
