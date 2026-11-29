@@ -2,6 +2,8 @@
 //! Schema-backed CLI support for `msexplore`.
 
 mod plotms_options;
+#[cfg(unix)]
+mod uv_coverage;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -571,6 +573,8 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
     .map_err(refused)?;
     let flag_edit = build_flag_edit_spec(&options).map_err(refused)?;
     let summary_options = options.selection.to_summary_options();
+    #[cfg(unix)]
+    let uv_output = uv_coverage::output(&options, plain_summary);
     if plain_summary {
         let plain =
             super::task_contract::shared_summary_selection(&options.selection, &summary_options)
@@ -586,25 +590,13 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
         if plain {
             return run_plain_summary(&options, &summary_options);
         }
-        #[cfg(unix)]
-        if options.preset == Some(MsPlotPreset::UvCoverage)
-            && options.page_spec.is_none()
-            && options.summary_output.is_none()
-            && options.flag_output.is_none()
-            && options.flag_action.is_none()
-            && let Some(path) = &options.plot_output
-        {
-            let spec = build_explore_spec(&options, false, false).map_err(refused)?;
-            if let Some((result, text)) = super::task_contract::export_whole_window_uv(&spec, path)?
-            {
-                return Ok(RunOutcome {
-                    result,
-                    text,
-                    note: None,
-                });
-            }
-        }
         if is_msv4_store(&options.ms_path) {
+            #[cfg(unix)]
+            if let Some(path) = uv_output
+                && let Some(outcome) = uv_coverage::msv4(&options, &summary_options, path)?
+            {
+                return Ok(outcome);
+            }
             return Err(TaskFailure::validation(MSV4_PROFILE).at("vis"));
         }
     }
@@ -618,6 +610,12 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
 
     let summary = MeasurementSetSummary::from_ms_with_options(&ms, &summary_options)
         .map_err(|error| failed(error.to_string()))?;
+    #[cfg(unix)]
+    if let Some((path, spec)) = uv_output.zip(explore_spec.as_ref())
+        && let Some(outcome) = uv_coverage::native(spec, path, &ms, &summary)?
+    {
+        return Ok(outcome);
+    }
     let summary_text = summary
         .render(options.summary_format)
         .map_err(|error| failed(error.to_string()))?;

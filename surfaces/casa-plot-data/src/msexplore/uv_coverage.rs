@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Nonspanning UV coverage averages over the packed observation projection.
 
-use casa_ms::observation_io::{PlainSummaryError, UvCoverageSample, summarize_uv_coverage};
+use casa_ms::observation_io::{
+    PlainSummaryError, UvCoverageSample, UvCoverageSource, summarize_uv_coverage,
+};
 
 use super::*;
 use crate::msexplore::average_keys::time_average_bucket;
@@ -45,17 +47,17 @@ pub fn uses_observation_uv_coverage(spec: &MsExploreSpec) -> bool {
 /// # Errors
 /// When the observation cannot supply usable geometry, the read is refused,
 /// or its requested output cannot be prepared.
-pub fn build_observation_uv_coverage(
+pub fn build_observation_uv_coverage<'a>(
     spec: &MsExploreSpec,
-) -> Result<Option<(ListObsSummary, MsPlotPayload)>, PlainSummaryError> {
+    source: UvCoverageSource<'a>,
+) -> Result<Option<(Cow<'a, ListObsSummary>, MsPlotPayload)>, PlainSummaryError> {
     let plot = &spec.plots[0];
     let mut samples = Vec::new();
     let retained_per_sample = 3 * size_of::<UvCoverageSample>()
         + casa_core::memory::btree_node_bytes::<i64, UvMean>(1)
         + 2 * size_of::<(Scope, i64, (f64, f64))>();
     let summary = summarize_uv_coverage(
-        &spec.ms_path,
-        &spec.selection.to_summary_options(),
+        source,
         plot.averaging.avgchannel.expect("admitted channel bin"),
         retained_per_sample,
         &mut |sample| samples.push(sample),
@@ -121,6 +123,7 @@ struct Scope {
     scan: i32,
     window: u32,
     baseline: [i32; 2],
+    observation: i32,
 }
 
 impl From<UvCoverageSample> for Scope {
@@ -130,6 +133,7 @@ impl From<UvCoverageSample> for Scope {
             scan: sample.scan,
             window: sample.window,
             baseline: sample.baseline,
+            observation: sample.observation,
         }
     }
 }
@@ -155,11 +159,14 @@ fn reduce(
             .fold(f64::INFINITY, f64::min);
         let mut bins = BTreeMap::<i64, UvMean>::new();
         for sample in group {
+            let Some([u, v]) = sample.uv_m else {
+                continue;
+            };
             let bin = bins
                 .entry(time_average_bucket(sample.time_s, origin, interval))
                 .or_default();
-            bin.uv[0] += sample.uv_m[0];
-            bin.uv[1] += sample.uv_m[1];
+            bin.uv[0] += u;
+            bin.uv[1] += v;
             bin.count += 1;
         }
         points.extend(bins.into_iter().map(|(bucket, mean)| {

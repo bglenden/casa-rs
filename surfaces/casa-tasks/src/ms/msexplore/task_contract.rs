@@ -12,6 +12,8 @@ use casa_contracts::{
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 
+#[cfg(unix)]
+use casa_ms::observation_io::UvCoverageSource;
 use casa_ms::observation_io::{PlainSummaryError, is_msv4_store, summarize_plain};
 use casa_ms::{ListObsOptions, MeasurementSet, MeasurementSetSummary, MsSelection};
 use casa_plot_data::msexplore::{
@@ -123,15 +125,25 @@ impl MsExploreRunTaskRequest {
             return Ok(MsExploreRunTaskResult::plain(summary));
         }
         #[cfg(unix)]
-        if self.flag_edit.is_none()
-            && self.summary_output_path.is_none()
-            && let Some(plot) = &self.plot_export
-            && let Some((result, _)) = export_whole_window_uv(&self.spec, &plot.output_path)
-                .map_err(|error| error.message)?
-        {
-            return Ok(result);
-        }
+        let uv_output = self
+            .plot_export
+            .as_ref()
+            .filter(|_| self.flag_edit.is_none() && self.summary_output_path.is_none());
         if is_msv4_store(&self.spec.ms_path) {
+            #[cfg(unix)]
+            if let Some(plot) = uv_output
+                && let Some((result, _)) = export_whole_window_uv(
+                    &self.spec,
+                    &plot.output_path,
+                    UvCoverageSource::Msv4 {
+                        path: &self.spec.ms_path,
+                        options: &options,
+                    },
+                )
+                .map_err(|error| error.message)?
+            {
+                return Ok(result);
+            }
             return Err(MSV4_PROFILE.into());
         }
         let mut ms = MeasurementSet::open(&self.spec.ms_path)
@@ -139,6 +151,20 @@ impl MsExploreRunTaskRequest {
 
         let summary = MeasurementSetSummary::from_ms_with_options(&ms, &options)
             .map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        if let Some(plot) = uv_output
+            && let Some((result, _)) = export_whole_window_uv(
+                &self.spec,
+                &plot.output_path,
+                UvCoverageSource::Native {
+                    ms: &ms,
+                    summary: &summary,
+                },
+            )
+            .map_err(|error| error.message)?
+        {
+            return Ok(result);
+        }
         let flag_edit_preview = match &self.flag_edit {
             Some(flag_edit) if flag_edit.apply => {
                 Some(casa_plot_data::apply_msexplore_flag_edit_for_request(
@@ -203,13 +229,15 @@ pub(super) const MSV4_PROFILE: &str = "msexplore supports MSv4 plain summaries w
 pub(super) fn export_whole_window_uv(
     spec: &MsExploreSpec,
     path: &Path,
+    source: UvCoverageSource<'_>,
 ) -> Result<Option<(MsExploreRunTaskResult, String)>, TaskFailure> {
     use casa_ms::observation_io::ObservationError;
 
     if !uses_observation_uv_coverage(spec) {
         return Ok(None);
     }
-    let product = build_observation_uv_coverage(spec).map_err(|error| match error {
+    let msv4 = matches!(source, UvCoverageSource::Msv4 { .. });
+    let product = build_observation_uv_coverage(spec, source).map_err(|error| match error {
         PlainSummaryError::Open(error) => {
             TaskFailure::execution(open_error_message(&spec.ms_path, error))
         }
@@ -218,7 +246,7 @@ pub(super) fn export_whole_window_uv(
         }
         PlainSummaryError::Observation(
             ObservationError::Unsupported { .. } | ObservationError::InvalidRequest { .. },
-        ) if is_msv4_store(&spec.ms_path) => TaskFailure::validation(error.to_string()).at("vis"),
+        ) if msv4 => TaskFailure::validation(error.to_string()).at("vis"),
         error => TaskFailure::execution(error.to_string()),
     })?;
     let Some((summary, payload)) = product else {
@@ -228,7 +256,7 @@ pub(super) fn export_whole_window_uv(
         .render(spec.summary_format)
         .map_err(|error| TaskFailure::execution(error.to_string()))?;
     export_msexplore_plot(&payload, path).map_err(TaskFailure::execution)?;
-    let mut result = MsExploreRunTaskResult::plain(summary);
+    let mut result = MsExploreRunTaskResult::plain(summary.into_owned());
     result.plot_export = Some(MsExplorePlotArtifact {
         output_path: path.to_path_buf(),
         format: MsExportFormat::Txt,

@@ -268,6 +268,154 @@ def test_msexplore_uv_mean_uses_all_correlations_for_acquisition_flag(tmp_path):
     assert mark_counts(masked) == (1, 1)
 
 
+def test_msexplore_uv_refuses_oversized_native_flag_before_replacing_output(tmp_path):
+    path = trial_store(tmp_path, "mssel_test_small.ms", fixtures=FIXTURES)
+    output = tmp_path / "uv.txt"
+    output.write_text("preserve this report")
+
+    reader = table()
+    assert reader.open(str(path), nomodify=False)
+    assert not reader.getcell("FLAG_ROW", 345)
+    assert reader.getcell("FLAG", 345).shape == (4, 64)
+    assert reader.putcell("FLAG", 345, np.zeros((4, 65), dtype=bool))
+    reader.close()
+    assert reader.open(str(path))
+    assert reader.getcell("FLAG", 345).shape == (4, 65)
+    reader.close()
+
+    with pytest.raises(tasks.TaskExecutionError, match="stored FLAG cell does not match"):
+        uv_coverage(path, output, overwrite=True)
+    assert output.read_text() == "preserve this report"
+
+
+def test_msexplore_uv_reads_native_whole_and_partial_bins_without_a_main_lock(tmp_path):
+    path = trial_store(tmp_path, "ms_trial.ms")
+    lock = path / "table.lock"
+    lock.unlink(missing_ok=True)
+    original_permissions = path.stat().st_mode & 0o777
+    path.chmod(0o555)
+    try:
+        for width in (10000, 2):
+            result, _, uv = uv_coverage(path, tmp_path / f"width-{width}.txt", avgchannel=width)
+            assert result["measurement_set"]["row_count"] == 120
+            assert uv
+        assert not lock.exists()
+    finally:
+        path.chmod(original_permissions)
+
+
+def test_msexplore_uv_ignores_wholly_padded_wide_windows(tmp_path):
+    path = trial_store(tmp_path, "mssel_test_small.ps.zarr")
+    output = tmp_path / "uv.txt"
+    with pytest.raises(tasks.TaskParameterError, match="parameter 'avgchannel'.*each used window"):
+        uv_coverage(path, output, avgchannel=2)
+    assert not output.exists()
+
+    n_wide = 0
+    for weights in path.glob("*/WEIGHT"):
+        layout = zarr_metadata(weights)
+        if layout["shape"][2] <= 2:
+            continue
+        assert layout["fill_value"] == "NaN"
+        shutil.rmtree(weights / "c")
+        n_wide += 1
+        for role in ("FLAG", "UVW"):
+            chunk = next(
+                item for item in (weights.parent / role / "c").rglob("*") if item.is_file()
+            )
+            chunk.write_bytes(b"unused role")
+    assert n_wide > 0
+    result, labels, uv = uv_coverage(path, output, avgchannel=2)
+    assert result == plain_summary(path)
+    assert result["measurement_set"]["row_count"] == 529
+    assert labels == {"J1423-7829_1"}
+    assert len(uv) == 23
+
+
+def uv_trial_grid(dataset, times, points):
+    weights = np.full((12, 10, 8, 4), np.nan, dtype="<f4")
+    weights[times, 0] = 1
+    weights.tofile(dataset / "WEIGHT/c/0/0/0/0")
+    flags = np.zeros_like(weights, dtype=bool)
+    flags.tofile(dataset / "FLAG/c/0/0/0/0")
+    uvw = np.zeros((12, 10, 3), dtype="<f8")
+    uvw[times, 0, :2] = points
+    uvw.tofile(dataset / "UVW/c/0/0/0")
+    return flags
+
+
+def test_msexplore_uv_keeps_occupied_time_anchor_and_groups_by_session(tmp_path):
+    path = uncompressed_trial_msv4(tmp_path)
+    weights, = path.glob("*/WEIGHT")
+    dataset = weights.parent
+    output = tmp_path / "uv.txt"
+    time = dataset / "time"
+    offsets = np.array([0, 6, 11, *range(20, 110, 10)], dtype="<f8")
+    write_raw_coordinate(time, zarr_metadata(time), offsets.tobytes())
+    flags = uv_trial_grid(dataset, [0, 1, 2], [(100, 30), (200, 60), (300, 90)])
+
+    # Pinned CASA 6.7.6.14 uses the time of the flagged first acquisition
+    # to place the two later centres in separate ten-second bins.
+    result, _, uv = uv_coverage(path, output, avgtime=10)
+    assert result["measurement_set"]["row_count"] == 3
+    assert uv == [(150, 45), (300, 90)]
+    flags[0, 0] = True
+    flags.tofile(dataset / "FLAG/c/0/0/0/0")
+    result, _, uv = uv_coverage(path, output, avgtime=10, overwrite=True)
+    assert result["measurement_set"]["row_count"] == 3
+    assert uv == [(200, 60), (300, 90)]
+
+    # Two physical partitions contribute to one mean until their stored
+    # session identities differ. Both keep the same numeric scan.
+    second = dataset.with_name(dataset.name + "_second")
+    shutil.copytree(dataset, second)
+    uv_trial_grid(dataset, [0], [(100, 30)])
+    uv_trial_grid(second, [2], [(300, 90)])
+    result, _, uv = uv_coverage(path, output, overwrite=True)
+    assert result["measurement_set"]["observation_count"] == 1
+    assert uv == [(200, 60)]
+    metadata = zarr_metadata(second)
+    metadata["attributes"]["observation_info"]["project_UID"] = "second UV coverage session"
+    put_zarr_metadata(second, metadata)
+    result, _, uv = uv_coverage(path, output, overwrite=True)
+    assert result["measurement_set"]["observation_count"] == 2
+    assert uv == [(100, 30), (300, 90)]
+
+
+def test_msexplore_uv_native_row_mask_keeps_its_time_anchor(tmp_path):
+    path = trial_store(tmp_path, "ms_trial.ms")
+    reader = table()
+    assert reader.open(str(path), nomodify=False)
+    times = reader.getcol("TIME")
+    first = int(np.argmin(times))
+    same_scope = np.ones(reader.nrows(), dtype=bool)
+    for column in ("OBSERVATION_ID", "FIELD_ID", "SCAN_NUMBER", "DATA_DESC_ID", "ANTENNA1", "ANTENNA2"):
+        values = reader.getcol(column)
+        same_scope &= values == values[first]
+    ordered = np.argsort(times, kind="stable")
+    rows = [int(row) for row in ordered if same_scope[row]][:3]
+    assert len(rows) == 3
+    # Leave every other acquisition occupied but masked, and start the
+    # test scope at the earliest recorded centre.
+    assert reader.putcol("FLAG_ROW", np.ones(reader.nrows(), dtype=bool))
+    for row, offset, u in zip(rows, (0, 6, 11), (100, 200, 300), strict=True):
+        assert reader.putcell("TIME", row, float(times[first]) + offset)
+        assert reader.putcell("UVW", row, np.array([u, u * 0.3, 0]))
+        assert reader.putcell("FLAG", row, np.zeros_like(reader.getcell("FLAG", row)))
+        assert reader.putcell("FLAG_ROW", row, False)
+    reader.close()
+
+    output = tmp_path / "uv.txt"
+    assert uv_coverage(path, output, avgtime=10)[2] == [(150, 45), (300, 90)]
+    assert reader.open(str(path), nomodify=False)
+    assert reader.putcell("FLAG_ROW", rows[0], True)
+    assert not reader.getcell("FLAG", rows[0]).any()
+    reader.close()
+    result, _, uv = uv_coverage(path, output, avgtime=10, overwrite=True)
+    assert result["measurement_set"]["row_count"] == 120
+    assert uv == [(200, 60), (300, 90)]
+
+
 def test_msexplore_time_comparison_skips_the_exact_boundary_chunk(tmp_path):
     path = uncompressed_trial_msv4(tmp_path, time_chunk=1)
     weights, = path.glob("*/WEIGHT")

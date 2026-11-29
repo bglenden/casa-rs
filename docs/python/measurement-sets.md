@@ -134,10 +134,12 @@ tasks.msexplore(
 This profile uses the unselected base group and reports U and V in metres.
 Choose a channel bin that covers the widest used spectral window and a
 positive time averaging interval. Each average uses one field, scan,
-spectral window and ordered baseline. An acquisition contributes once
-when at least one channel and correlation is unflagged. Native MSv2
-also applies the stored row flag. The accompanying summary still counts
-every stored acquisition, including fully flagged acquisitions.
+observing session, spectral window and ordered baseline. The first
+occupied acquisition anchors the time bins even when flagged. Each
+acquisition with an unflagged channel–correlation pair contributes once.
+Native MSv2 also applies the stored row flag to the entire acquisition.
+The summary still counts fully flagged acquisitions. MSv4 padding with
+only nonfinite weights supplies neither an anchor nor a contribution.
 Use MSv2 for unaveraged plots, partial channel bins, explicit row
 selectors and other plot axes or averaging modes.
 
