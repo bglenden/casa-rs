@@ -122,3 +122,31 @@ fn an_msv4_continuation_keeps_the_interferometric_store_name() {
         directory.path().join("p/p.single.ps.zarr")
     );
 }
+
+#[test]
+fn a_child_output_stem_keeps_logical_sky_input_substitution() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("p");
+    let model = directory.path().join("p.aca.tp.image");
+    std::fs::create_dir(&model).unwrap();
+    let request = request(SimobserveParameters {
+        project: project.display().to_string(),
+        skymodel: directory
+            .path()
+            .join("$project.image")
+            .display()
+            .to_string(),
+        obsmode: "sd".to_owned(),
+        sdantlist: "aca.tp.cfg".to_owned(),
+        outformat: crate::SimulatorFormat::Msv4,
+        ..SimobserveParameters::default()
+    });
+    let run = Run::start(&request, false, Some("p.aca.tp.Ant1")).unwrap();
+    assert_eq!(run.stem, "p.aca.tp");
+    assert_eq!(run.skymodel(), model.display().to_string());
+    assert_eq!(
+        run.measurement_set(),
+        project.join("p.aca.tp.Ant1.sd.ps.zarr")
+    );
+    assert_eq!(run.file(".ptg.txt"), project.join("p.aca.tp.Ant1.ptg.txt"));
+}

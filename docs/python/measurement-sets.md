@@ -222,7 +222,8 @@ sets one duration per configuration.
 With `tptime="60s"`, `pwv=0` and `tpnant=1`, the task also writes a separate
 `.sd.ps.zarr` for the total-power dish. For multiple dishes it writes one
 `.AntN.sd.ps.zarr` per dish, where `N` starts at zero. Each dish has its own
-pointing file, sky model and visibilities.
+pointing file, sky model and visibilities. Their stored project and field
+names stay shared across the dishes.
 
 The imaging input needs one fixed field and one spectral window. In an MSv4
 project, omit `vis` to discover a single `.ps.zarr` observation. If the clean

@@ -126,6 +126,17 @@ def _multiple_dish_formats(root):
                 np.testing.assert_array_equal(values[key], 0, err_msg=key)
             np.testing.assert_allclose(values["EXPOSURE"], 2.4, rtol=0, atol=1e-12)
             assert np.isfinite(values["DATA"]).all() and np.any(values["DATA"] != 0)
+            with closing(open_table(vis / "OBSERVATION")) as table:
+                assert read_column(table, "PROJECT") == ["pair.aca.tp"]
+            logical_fields = {f"pair.aca.tp_{index}" for index in range(25)}
+            with closing(open_table(vis / "FIELD")) as table:
+                field_names = read_column(table, "NAME")
+                if fmt == "msv4":
+                    field_names = [name.rsplit("_", 1)[0] for name in field_names]
+                assert set(field_names) == logical_fields
+            if fmt == "msv2":
+                with closing(open_table(vis / "SOURCE")) as table:
+                    assert set(read_column(table, "NAME")) == logical_fields
             with closing(open_table(vis / "ANTENNA")) as table:
                 assert read_column(table, "NAME") == [f"T70{dish + 1}"]
                 values["position"] = read_column(table, "POSITION")
@@ -146,12 +157,12 @@ def _multiple_dish_formats(root):
     project.mkdir()
     marker = project / "sentinel"
     marker.write_text("keep")
-    for name in ("aca.tp.Ant0.sd.cfg", "aca.tp.Ant0.cfg"):
+    for dishes, name in ((1, "aca.tp.cfg"), (2, "aca.tp.Ant0.sd.cfg"), (2, "aca.tp.Ant0.cfg")):
         alias = inputs / name
         shutil.copyfile(configs[1], alias)
         with pytest.raises(tasks.TaskParameterError, match="parameter 'antennalist'.*distinct"):
             tasks.simalma(project="kept", overwrite=True, outformat="msv4",
-                          **dict(params, antennalist=[configs[0], str(alias)]))
+                          **dict(params, tpnant=dishes, antennalist=[configs[0], str(alias)]))
         assert list(project.iterdir()) == [marker] and marker.read_text() == "keep"
         assert alias.read_bytes() == Path(configs[1]).read_bytes()
         assert not list(workspace.glob(".simalma-output-*"))

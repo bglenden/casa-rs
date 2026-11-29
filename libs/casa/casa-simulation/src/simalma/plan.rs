@@ -252,19 +252,15 @@ fn check_array_output_names(plan: &Plan) -> Result<(), SimobserveError> {
             .map_or(Cow::Borrowed(plan.tp_stem.as_str()), Cow::Owned);
         (stem, tp_suffixes.as_slice())
     });
-    // The multi-dish stems also name each child's sky model and pointing
-    // file. Probe those entries before removing an existing project.
-    let ancillary: &[&str] = if plan.tp_antennas > 1 {
-        &[".skymodel", ".skymodel.flat", ".ptg.txt"]
-    } else {
-        &[]
-    };
+    // Interferometric and total-power children can have different store
+    // suffixes but share a stem for their sky model and pointing files.
+    let ancillary = [".skymodel", ".skymodel.flat", ".ptg.txt"];
     let outputs = interferometers
         .chain(total_power)
         .flat_map(|(stem, suffixes)| {
             suffixes
                 .iter()
-                .chain(ancillary)
+                .chain(&ancillary)
                 .map(move |suffix| format!("{stem}{suffix}"))
         });
     for name in outputs {
