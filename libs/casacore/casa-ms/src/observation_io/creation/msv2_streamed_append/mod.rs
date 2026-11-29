@@ -3,7 +3,13 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+mod paths;
 mod sources;
+
+#[cfg(test)]
+mod tests;
+
+pub use paths::copy_tree;
 
 use casa_observation::ObservationError;
 
@@ -14,27 +20,6 @@ use casa_tables::{
 
 fn error(value: impl std::fmt::Display) -> ObservationError {
     ObservationError::Storage(format!("append simulated observations: {value}").into())
-}
-
-/// Copy native tables into a private stage, skipping the source lock files.
-///
-/// # Errors
-/// The source or destination cannot be read or written.
-pub fn copy_tree(source: &Path, target: &Path) -> Result<(), ObservationError> {
-    std::fs::create_dir_all(target).map_err(error)?;
-    for entry in std::fs::read_dir(source).map_err(error)? {
-        let entry = entry.map_err(error)?;
-        if entry.file_name() == "table.lock" {
-            continue;
-        }
-        let destination = target.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_tree(&entry.path(), &destination)?;
-        } else {
-            std::fs::copy(entry.path(), destination).map_err(error)?;
-        }
-    }
-    Ok(())
 }
 
 struct RowsCopy<R> {
@@ -187,11 +172,12 @@ fn join_table<R: Send + 'static>(
 
 /// Initialize the MODEL_DATA and CORRECTED_DATA roles selected by `present`.
 ///
-/// Existing columns are copied in bounded blocks. Each grant returned by
-/// `reserve` stays live for the storage it admits.
+/// `path` is an existing private table. `shape` has two dimensions when
+/// either scratch role is selected. Its zero array is admitted separately
+/// for each selected role, and its grant stays live through the save.
 ///
 /// # Errors
-/// A bound is rejected or the staged table cannot be read or saved.
+/// A shape is invalid, a bound is rejected, or the table cannot be read or saved.
 pub fn initialize_scratch<R: Send + 'static>(
     path: &Path,
     present: [bool; 2],
@@ -201,12 +187,47 @@ pub fn initialize_scratch<R: Send + 'static>(
     use casa_core::{ArrayValue, Complex32, PrimitiveType};
     use casa_tables::ColumnSchema;
     use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+    let mut scratch_grants = [None, None];
+    let bytes = if present.into_iter().any(|present| present) {
+        let [correlations, channels] = shape else {
+            return Err(error("append scratch shape must have two dimensions"));
+        };
+        if *correlations > i32::MAX as usize || *channels > i32::MAX as usize {
+            return Err(error(
+                "append scratch dimensions exceed the stored i32 shape",
+            ));
+        }
+        // Even an empty array must have representable dimensions and strides.
+        let Some(capacity) = (*correlations)
+            .max(1)
+            .checked_mul((*channels).max(1))
+            .and_then(|elements| elements.checked_mul(size_of::<Complex32>()))
+            .filter(|&bytes| bytes <= isize::MAX as usize)
+        else {
+            return Err(error("append scratch allocation size overflows"));
+        };
+        if *correlations == 0 || *channels == 0 {
+            0
+        } else {
+            capacity
+        }
+    } else {
+        0
+    };
     let rows = Table::rows_on_disk(path).map_err(error)?;
-    let mut copy = RowsCopy::new(path, path, rows, reserve)?;
-    for (name, present) in ["MODEL_DATA", "CORRECTED_DATA"].into_iter().zip(present) {
+    let mut copy = RowsCopy::new(path, path, rows, reserve.clone())?;
+    for ((name, present), grant) in ["MODEL_DATA", "CORRECTED_DATA"]
+        .into_iter()
+        .zip(present)
+        .zip(&mut scratch_grants)
+    {
         if !present {
             continue;
         }
+        *grant = Some(reserve(
+            "initializing appended simulator scratch columns",
+            bytes,
+        )?);
         copy.template
             .add_column(
                 ColumnSchema::array_variable(name, PrimitiveType::Complex32, Some(2)),
@@ -230,25 +251,35 @@ pub fn initialize_scratch<R: Send + 'static>(
 /// Write a private MSv2 with the old MAIN and POINTING followed by the
 /// segment's rows. Append only the segment's new OBSERVATION and STATE tails.
 ///
-/// The caller keeps the source stable and publishes the completed stage.
-/// Each grant returned by `reserve` stays live for the storage it admits.
+/// The segment's MAIN and POINTING contain only new rows. Their references
+/// must already use the final combined subtable row IDs. Its OBSERVATION and STATE must begin with the
+/// old tables' rows in the same ID order. The copy skips each prefix by its
+/// old row count and checks that the donor has enough rows. It compares no
+/// prefix cells and does no foreign-key remapping or validation.
+///
+/// The caller keeps both input trees stable and publishes the completed
+/// stage. The output's parent must exist, and the caller owns any partial
+/// stage on I/O failure. Grants stay live for the storage they admit.
 ///
 /// # Errors
-/// A bound is rejected or the source, donor or stage cannot be read or written.
+/// An existing or overlapping destination, directory cycle, rejected bound,
+/// short donor prefix, or a source, donor or stage I/O failure.
 pub fn merge<R: Send + 'static>(
     old: &Path,
     segment: &Path,
     output: &Path,
     reserve: impl Fn(&'static str, usize) -> Result<R, ObservationError> + Clone + Send + Sync + 'static,
 ) -> Result<(), ObservationError> {
-    std::fs::create_dir_all(output).map_err(error)?;
+    let output = paths::create_output(output, &[old, segment])?;
     for entry in std::fs::read_dir(old).map_err(error)? {
         let entry = entry.map_err(error)?;
-        if entry.path().is_dir() {
-            copy_tree(&entry.path(), &output.join(entry.file_name()))?;
+        if entry.file_name() != "table.lock" && entry.path().is_dir() {
+            let target = output.join(entry.file_name());
+            std::fs::create_dir(&target).map_err(error)?;
+            paths::copy_contents(&entry.path(), &target)?;
         }
     }
-    join_table(old, segment, 0, output, reserve.clone())?;
+    join_table(old, segment, 0, &output, reserve.clone())?;
     for name in ["POINTING", "OBSERVATION", "STATE"] {
         let source = old.join(name);
         let skip = if name == "POINTING" {
