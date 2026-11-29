@@ -25,13 +25,12 @@ use zarrs::group::Group;
 
 use super::cursor::Msv4Cursor;
 use super::ephemeris;
-use super::held;
 use super::metadata::{
     DataGroupRecord, SCHEMA_VERSION, WindowMetadata, data_groups, direction_frame, frequency_frame,
     has_node, invalid, numbers, open_array, require_layout, require_units, storage, strings, text,
     time_reference, visibility_units,
 };
-use super::opening;
+use super::opening::{self, open_processing_set};
 use crate::observation_io::OpenOptions;
 use crate::observation_io::msv2::{metres, radians};
 
@@ -115,102 +114,6 @@ pub struct Msv4Observation {
 }
 
 impl Msv4Observation {
-    /// Open the processing set at `path`.
-    ///
-    /// Decoding runs on the calling thread: the codec options fix zarrs'
-    /// concurrency target at one rather than its default of the global rayon
-    /// pool's size.
-    ///
-    /// # Errors
-    ///
-    /// When the store is not a processing set of the supported profile.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, ObservationError> {
-        Self::open_with(path, &OpenOptions::default())
-    }
-
-    /// [`Self::open`] with `options`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::open`].
-    pub fn open_with(
-        path: impl AsRef<Path>,
-        options: &OpenOptions,
-    ) -> Result<Self, ObservationError> {
-        Self::open_granted(path, options, &mut |_| Ok(()))
-    }
-
-    /// [`Self::open_with`], asking `grant` for the bytes the opening will
-    /// hold: metadata before it is parsed, then before decoding any dataset
-    /// what each dataset holds once
-    /// open and, beyond, the largest dataset's decoding, projected from the
-    /// arrays' shapes and element sizes (the `opening` module). The
-    /// processing set's metadata documents and the projection are read
-    /// first. An error from `grant` refuses the opening with nothing more
-    /// decoded. What the opened observation holds is
-    /// [`Self::held_bytes`], to which a caller that admitted the grant
-    /// trims or raises its charge.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::open`], and whatever `grant` returns.
-    pub fn open_granted(
-        path: impl AsRef<Path>,
-        options: &OpenOptions,
-        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
-    ) -> Result<Self, ObservationError> {
-        #[cfg(unix)]
-        let directory = Arc::new(std::fs::File::open(path.as_ref()).map_err(storage)?);
-        let metadata = held::metadata_bytes(path.as_ref());
-        grant(metadata)?;
-        let (store, names) = open_processing_set(path.as_ref())?;
-        let projections: Vec<opening::Projection> = names
-            .iter()
-            .map(|name| opening::project(&store, &format!("/{name}")))
-            .collect();
-        let decoded = names
-            .iter()
-            .map(|name| held::dataset_bytes(&store, path.as_ref(), &format!("/{name}")))
-            .sum::<Result<usize, _>>()?;
-        grant(metadata.saturating_add(opening::opening_bytes(&projections).max(decoded)))?;
-        let mut observation = Self {
-            root: path.as_ref().to_path_buf(),
-            #[cfg(unix)]
-            directory,
-            store: store.clone(),
-            catalogue: Arc::new(Catalogue::default()),
-            datasets: Vec::new(),
-            options: super::codec_options(),
-            open: options.clone(),
-        };
-        let (antennas, per_dataset, receptors) = dataset_antennas(&store, &names)?;
-        observation.catalogue_mut().antennas = antennas;
-        for ((name, antennas), receptors) in names.iter().zip(&per_dataset).zip(receptors) {
-            observation.add_dataset(
-                &store,
-                path.as_ref(),
-                &format!("/{name}"),
-                antennas,
-                receptors,
-            )?;
-        }
-        let last_times: Vec<(Vec<FieldId>, f64)> = observation
-            .datasets
-            .iter()
-            .zip(&observation.catalogue.partitions)
-            .filter_map(|(dataset, entry)| {
-                let origin = entry.time_origin.day() + entry.time_origin.frac();
-                let last = dataset.times.last()?;
-                Some((
-                    entry.fields.clone(),
-                    origin + last / ephemeris::SECONDS_PER_DAY,
-                ))
-            })
-            .collect();
-        ephemeris::reach_last_tdb(&mut observation.catalogue_mut().fields, &last_times)?;
-        Ok(observation)
-    }
-
     /// The catalogue.
     #[must_use]
     pub fn catalogue(&self) -> &Arc<Catalogue> {
@@ -276,13 +179,13 @@ impl Msv4Observation {
 
     /// The catalogue while the store is being opened, before any batch or
     /// cursor shares it.
-    fn catalogue_mut(&mut self) -> &mut Catalogue {
+    pub(super) fn catalogue_mut(&mut self) -> &mut Catalogue {
         Arc::get_mut(&mut self.catalogue).expect("the catalogue is shared only after opening")
     }
 
     /// Add the dataset at `path`, whose `antenna_xds` names `antennas`
     /// (each with its catalogue id).
-    fn add_dataset(
+    pub(super) fn add_dataset(
         &mut self,
         store: &Arc<FilesystemStore>,
         root: &Path,
@@ -961,27 +864,6 @@ fn open_group(
     })
 }
 
-fn open_processing_set(
-    path: &Path,
-) -> Result<(Arc<FilesystemStore>, Vec<String>), ObservationError> {
-    let store = Arc::new(FilesystemStore::new(path).map_err(storage)?);
-    let root = Group::open(store.clone(), "/").map_err(storage)?;
-    if text(root.attributes(), "type", "the processing set")? != "processing_set" {
-        return Err(invalid("the root group is not a processing_set"));
-    }
-    let mut names = std::fs::read_dir(path)
-        .map_err(storage)?
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().join("zarr.json").is_file())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    names.sort();
-    if names.is_empty() {
-        return Err(invalid("the processing set has no visibility datasets"));
-    }
-    Ok((store, names))
-}
-
 /// The antennas of a processing set, in catalogue order, without opening
 /// its frequency, time, field or visibility arrays.
 pub(in crate::observation_io) fn antenna_catalogue(
@@ -1029,7 +911,7 @@ type DatasetReceptors = Vec<BTreeMap<AntennaId, Receptors>>;
 /// either converter wrote from an MSv2 numbers its antennas as the MSv2
 /// does wherever the datasets determine it, and no baseline's antennas
 /// change places.
-fn dataset_antennas(
+pub(super) fn dataset_antennas(
     store: &Arc<FilesystemStore>,
     names: &[String],
 ) -> Result<(Vec<AntennaEntry>, DatasetAntennas, DatasetReceptors), ObservationError> {

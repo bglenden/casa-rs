@@ -31,7 +31,7 @@ pub(super) fn discover(
 ) -> Result<Inputs, SimobserveError> {
     let requested = p.strings("vis");
     let default = requested.is_empty() || requested == ["default"];
-    let sets = if default {
+    let mut sets = if default {
         candidates
             .iter()
             .filter(|path| path.to_string_lossy().ends_with(".ms"))
@@ -51,9 +51,13 @@ pub(super) fn discover(
             .iter()
             .flat_map(|value| value.split(','))
             .map(|value| p.locate(directory, value.trim()))
-            .filter(|path| path.exists())
             .collect()
     };
+    if default && sets.is_empty() && candidates.iter().any(|path| is_msv4_store(path)) {
+        return Err(msv4_input_refusal(
+            "MSv4 simanalyze requires an explicit vis (#1055)",
+        ));
+    }
     let mut result = Inputs {
         synthesis: Vec::new(),
         total_power: None,
@@ -77,6 +81,7 @@ pub(super) fn discover(
         result.synthesis = sets;
         return Ok(result);
     }
+    sets.retain(|path| path.exists());
     if !default
         && p.flag("image")
         && let [path] = sets.as_slice()

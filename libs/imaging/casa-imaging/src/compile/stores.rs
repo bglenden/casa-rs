@@ -23,7 +23,7 @@ use casa_ms::observation_io::{Msv2Observation, PartitionScheme};
 use casa_observation::Catalogue;
 
 use super::envelope::{self, SpectralEnvelope};
-use super::opening::{OpenedStore, open_observation};
+use super::opening::{OpenedStore, open_expected_observation};
 use super::selection::{self, WindowChannels};
 use super::survey::Survey;
 use super::{Columns, PrepareError};
@@ -89,6 +89,7 @@ pub(super) fn survey_stores(
     request: &ImagingRequest,
     context: &RunContext,
     measures: &Arc<dyn MeasuresProvider>,
+    expected: Option<&std::fs::File>,
 ) -> Result<Vec<SurveyedStore>, PrepareError> {
     // CASA's visibility iterator groups each FIELD_ID before it orders by
     // TIME. A grid for one field can hold its row even when another field
@@ -101,10 +102,11 @@ pub(super) fn survey_stores(
         .vis
         .iter()
         .map(|selection| {
-            let opened = open_observation(
+            let opened = open_expected_observation(
                 &selection.vis,
                 partition_scheme,
                 (&context.host, &context.policy),
+                expected,
             )?;
             Ok((selection.clone(), opened))
         })

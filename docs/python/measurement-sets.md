@@ -189,11 +189,12 @@ from casars import tasks
 
 tasks.simalma(
     project="trial", skymodel="sky.image", antennalist=["alma.cycle1.1.cfg"],
-    dryrun=False, image=False, pwv=0, graphics="none", outformat="msv4",
+    totaltime="60s", mapsize="12arcsec", dryrun=False, image=False, pwv=0,
+    graphics="none", outformat="msv4",
 )
 tasks.simanalyze(
     project="trial", vis="trial.alma.cycle1.1.ps.zarr",
-    image=True, analyze=False, graphics="none",
+    image=True, analyze=False, imsize=[64, 64], cell="0.75arcsec", graphics="none",
 )
 ```
 

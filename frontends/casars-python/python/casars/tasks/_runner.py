@@ -1995,11 +1995,15 @@ def _require_plotting() -> None:
     from matplotlib import pyplot as _plt  # noqa: F401
 
 
-def _explicit_simanalyze_msv4(resolved: SurfaceParameters, workspace: Path) -> bool:
+def _simanalyze_msv4_input(resolved: SurfaceParameters, workspace: Path) -> bool:
     vis = resolved.get("vis")
-    if not isinstance(vis, str) or vis in {"", "default"}:
-        return False
     project = workspace / resolved.get("project")
+    if vis == "default":
+        return not any(project.glob("*.ms")) and any(
+            marker.is_file() for marker in project.glob("*/zarr.json")
+        )
+    if not isinstance(vis, str) or not vis:
+        return False
     for name in vis.split(","):
         name = name.strip().replace("$project", project.name)
         path = project / name
@@ -2034,7 +2038,7 @@ def _execute(
             and not resolved.get("tpnant")
             and (not isinstance(arrays, (list, tuple)) or len(arrays) == 1)
         )
-    if use_payload and task == "simanalyze" and _explicit_simanalyze_msv4(resolved, workspace):
+    if use_payload and task == "simanalyze" and _simanalyze_msv4_input(resolved, workspace):
         use_payload = False
     if task == "plotms":
         path = resolved.get("plotfile") or ""

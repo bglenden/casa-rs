@@ -77,11 +77,16 @@ def _single_array_formats(root):
         vis = project / f"single.alma.cycle1.1{suffix}"
         assert (vis / header).is_file()
         assert not list(project.glob("*.image"))
+        imaging = dict(project="single", skymodel=params["skymodel"], imsize=[64, 64],
+                       cell="0.75arcsec", niter=0, graphics="none", analyze=False)
+        if format == "msv4":
+            with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'"):
+                tasks.simanalyze(vis=f"{vis.name},absent.ps.zarr", **imaging)
+            assert not list(project.glob("*.image"))
         previous = {p.relative_to(vis): p.read_bytes() for p in vis.rglob("*")
                     if p.is_file() and p.name != "table.lock"}
-        assert tasks.simanalyze(project="single", vis=vis.name, skymodel=params["skymodel"],
-                                imsize=[64, 64], cell="0.75arcsec", niter=0,
-                                graphics="none", analyze=False) is None
+        selection = f"{vis.name},absent.ms" if format == "msv2" else vis.name
+        assert tasks.simanalyze(vis=selection, **imaging) is None
         result = NativeImageView.open(project / "single.alma.cycle1.1.image")
         assert list(result.shape) == [64, 64, 1, 1]
         pixels = result.get_slice([0] * 4, list(result.shape))
@@ -106,6 +111,8 @@ def _single_array_formats(root):
     assert marker.read_text() == "keep" and list(kept.iterdir()) == [marker]
     with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'"):
         tasks.simanalyze(project="single", vis=vis.name)
+    with pytest.raises(tasks.TaskParameterError, match="requires an explicit vis"):
+        tasks.simanalyze(project="single")
 
 
 if __name__ == "__main__":

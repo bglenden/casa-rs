@@ -101,12 +101,21 @@ fn stored_msv2_uvw_reads_indirect_vectors_only_after_admitting_their_extent() {
     main.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
         .unwrap();
     drop(main);
+    // A large, shared manager does not enlarge the UVW cell or its reader
+    // workspace. Sparse trailing storage gives a small, valid test fixture.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path.join("table.f0"))
+        .unwrap()
+        .set_len(300 << 20)
+        .unwrap();
+    let budget = 4 << 20;
 
     let mut grants = Vec::new();
     let mut actual = Vec::new();
     visit_stored_uvw(
         &path,
-        usize::MAX,
+        budget,
         &mut |bytes| {
             grants.push(bytes);
             Ok(())
@@ -115,10 +124,35 @@ fn stored_msv2_uvw_reads_indirect_vectors_only_after_admitting_their_extent() {
     )
     .unwrap();
     assert_eq!(actual, expected);
+    assert!(grants.iter().all(|&wanted| wanted <= budget));
     let budget = grants[0];
     assert!(matches!(
         visit_stored_uvw(&path, budget, &mut |_| Ok(()), &mut |_| panic!("unadmitted UVW")),
         Err(ObservationError::OverBudget { budget: actual, .. }) if actual == budget
+    ));
+}
+
+#[test]
+fn an_invalid_indirect_uvw_shape_is_refused_before_delivering_the_batch() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("bad.ms");
+    let uvw = ColumnSchema::array_variable("UVW", PrimitiveType::Float64, Some(1));
+    let mut main = Table::with_schema(TableSchema::new(vec![uvw]).unwrap());
+    for extent in [3, 1 << 20] {
+        let cell = ndarray::Array1::<f64>::zeros(extent).into_dyn();
+        main.add_row(RecordValue::new(vec![RecordField::new(
+            "UVW",
+            Value::Array(ArrayValue::Float64(cell)),
+        )]))
+        .unwrap();
+    }
+    main.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    drop(main);
+    let budget = 4 << 20;
+    assert!(matches!(
+        visit_stored_uvw(&path, budget, &mut |_| Ok(()), &mut |_| panic!("invalid UVW batch")),
+        Err(ObservationError::InvalidStore { reason }) if reason.contains("one defined Float64 triple")
     ));
 }
 

@@ -25,6 +25,42 @@ fn unpack(root: &Path, archive: &str, name: &str) -> PathBuf {
     root.join(name)
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_processing_set_exchanged_after_planning_cannot_supply_an_imaging_run() {
+    let root = tempfile::tempdir().unwrap();
+    let replacement_root = root.path().join("incoming");
+    std::fs::create_dir(&replacement_root).unwrap();
+    let fixture = "ms_trial/ms_trial.ps.zarr.tgz";
+    let store = "ms_trial.ps.zarr";
+    let path = unpack(root.path(), fixture, store);
+    let incoming = unpack(&replacement_root, fixture, store);
+    let captured = casa_tables::publication::open_directory_identity(&path).unwrap();
+    let imagename = root.path().join("image");
+    let request = crate::request::tests::request(json!({
+        "vis": path, "imagename": imagename,
+        "imsize": [64, 64], "cell": "5arcsec", "backend": "cpu", "niter": 0,
+    }));
+    let context = RunContext {
+        host: HostResources::detect().unwrap(),
+        policy: request.resource_policy(),
+        cancel: Cancel::default(),
+        summary: None,
+    };
+    casa_tables::publication::exchange_directories(&incoming, &path).unwrap();
+    assert!(casa_ms::observation_io::Msv4Observation::open(&path).is_ok());
+    let error = crate::execute_with_expected_msv4(&request, context, &captured)
+        .err()
+        .expect("the planned source was replaced");
+    assert!(matches!(error,
+        crate::ApplicationDispatchError::Preparation(crate::PrepareError::Opening(
+            casa_observation::ObservationError::InvalidStore { reason },
+        )) if reason.contains("directory changed")
+    ));
+    assert!(!imagename.with_extension("image").exists());
+    assert!(!imagename.with_extension("psf").exists());
+}
+
 /// Every MAIN row of the MeasurementSet matches its sample in XRADIO's
 /// conversion, and every row's geometry agrees to the law's tolerance,
 /// each channel's frequency included: window 1's channel `c` is compared

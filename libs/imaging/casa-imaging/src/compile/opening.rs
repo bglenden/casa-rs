@@ -60,12 +60,29 @@ impl OpenedStore {
 pub(crate) fn open_observation(
     path: &Path,
     partition_scheme: PartitionScheme,
-    (host, policy): (&HostResources, &ResourcePolicy),
+    limits: (&HostResources, &ResourcePolicy),
 ) -> Result<Admitted<OpenedStore>, PrepareError> {
-    if path.join("zarr.json").is_file() {
+    open_expected_observation(path, partition_scheme, limits, None)
+}
+
+pub(super) fn open_expected_observation(
+    path: &Path,
+    partition_scheme: PartitionScheme,
+    (host, policy): (&HostResources, &ResourcePolicy),
+    expected: Option<&std::fs::File>,
+) -> Result<Admitted<OpenedStore>, PrepareError> {
+    if expected.is_some() || path.join("zarr.json").is_file() {
         let Admitted { value, reservation } = admitted_opening(
             (0, "the MSv4 opening"),
-            |grant| Msv4Observation::open_granted(path, &OpenOptions::default(), grant),
+            |grant| {
+                let options = OpenOptions::default();
+                match expected {
+                    Some(directory) => {
+                        Msv4Observation::open_granted_matching(path, directory, &options, grant)
+                    }
+                    None => Msv4Observation::open_granted(path, &options, grant),
+                }
+            },
             (
                 |opened: &Msv4Observation| opened.held_bytes() as u64,
                 "observation opening",

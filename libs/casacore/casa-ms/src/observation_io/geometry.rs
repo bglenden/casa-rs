@@ -146,31 +146,26 @@ fn msv2_uvw(
     };
     let column = table.column_accessor(COLUMN).map_err(table_error)?;
     require_units(&table, COLUMN, "m")?;
-    let (footprint, cell_bytes, workspace) = if fixed_triples {
+    let (footprint, workspace) = if fixed_triples {
         let tiles = table.array_column_tile_bytes(COLUMN).map_err(table_error)?;
         (
             table.selected_cell_read_footprint(COLUMN),
-            CELL,
             tiles.unwrap_or(0).saturating_mul(2),
         )
     } else {
-        let extent = variable_uvw_extent(&table, path, COLUMN)?;
         (
             SelectedReadFootprint::WholeCells,
-            extent,
-            extent.saturating_mul(2),
+            column.array_cell_read_buffer_bytes().map_err(table_error)?,
         )
     };
-    let fixed = opening.saturating_add(workspace).saturating_add(
-        footprint
-            .staging_fixed_bytes(cell_bytes)
-            .unwrap_or(usize::MAX),
-    );
-    let per_row = (CELL + size_of::<usize>()).saturating_add(
-        footprint
-            .staging_bytes_per_row(cell_bytes)
-            .unwrap_or(usize::MAX),
-    );
+    let fixed = opening
+        .saturating_add(workspace)
+        .saturating_add(footprint.staging_fixed_bytes(CELL).unwrap_or(usize::MAX));
+    let output_bytes = CELL + size_of::<usize>();
+    let payload_bytes = footprint.staging_bytes_per_row(CELL).unwrap_or(usize::MAX);
+    // The header pass drains before reading payloads. One selected shape
+    // and its row bookkeeping fit within the charged whole-cell slot.
+    let per_row = output_bytes.saturating_add(payload_bytes);
     let batch = budget
         .saturating_sub(fixed)
         .min(TARGET_BATCH_BYTES.max(per_row));
@@ -196,6 +191,15 @@ fn msv2_uvw(
                 return Err(invalid_uvw());
             }
         } else {
+            let shapes = column
+                .array_shapes_uncached(&row_ids)
+                .map_err(table_error)?;
+            if shapes.len() != row_ids.len()
+                || shapes.iter().any(|shape| shape.as_deref() != Some(&[3]))
+            {
+                return Err(invalid_uvw());
+            }
+            drop(shapes);
             for cell in column
                 .array_cells_owned_uncached(&row_ids)
                 .map_err(table_error)?
@@ -222,41 +226,6 @@ fn invalid_uvw() -> ObservationError {
     ObservationError::InvalidStore {
         reason: "MAIN.UVW must have one defined Float64 triple per row".to_string(),
     }
-}
-
-fn variable_uvw_extent(
-    table: &Table,
-    path: &Path,
-    column: &str,
-) -> Result<usize, ObservationError> {
-    let storage = |error: std::io::Error| ObservationError::Storage(Box::new(error));
-    let manager = table
-        .data_manager_info()
-        .iter()
-        .find(|manager| manager.columns.iter().any(|name| name == column))
-        .ok_or_else(invalid_uvw)?;
-    let prefix = format!("table.f{}", manager.seq_nr);
-    // An indirect cell can occupy any portion of its manager's files, and
-    // multiple rows can identify the same cell. Allow the whole extent per
-    // selected row before decoding, even when the layout is packed.
-    let mut extent = 0usize;
-    for entry in std::fs::read_dir(path).map_err(storage)? {
-        let entry = entry.map_err(storage)?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name == "table.mf"
-            || name.strip_prefix(&prefix).is_some_and(|suffix| {
-                suffix.is_empty() || suffix == "i" || suffix.starts_with("_TSM")
-            })
-        {
-            let bytes = std::fs::metadata(entry.path()).map_err(storage)?.len();
-            extent = extent.saturating_add(usize::try_from(bytes).unwrap_or(usize::MAX));
-        }
-    }
-    if extent == 0 {
-        return Err(invalid_uvw());
-    }
-    Ok(extent)
 }
 
 #[cfg(feature = "msv4")]
