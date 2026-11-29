@@ -774,7 +774,6 @@ pub(in crate::analysis) fn run(
         )));
     }
 
-    ensure_artifacts_do_not_overlap(&request.outfile, &request.imagename)?;
     let path = std::path::absolute(&request.outfile).map_err(output_io)?;
     let parent = path.parent().ok_or(ImageError::NotPersistent)?;
     let name = path.file_name().ok_or(ImageError::NotPersistent)?;
@@ -782,6 +781,9 @@ pub(in crate::analysis) fn run(
         &parent.canonicalize().map_err(output_io)?.join(name),
         request.overwrite,
     )?;
+    if let Some(path) = destination.replacement_path() {
+        ensure_artifacts_do_not_overlap(path, &request.imagename)?;
+    }
     if request.imagename.is_file() {
         return run_fits_input(request, &destination, cancellation);
     }
@@ -1013,7 +1015,7 @@ fn run_typed<T: ImagePixel + Copy>(
         &mut output,
         request.mask.as_deref(),
         request.stretch,
-        Some(destination.path()),
+        destination.replacement_path(),
         cancellation,
     )?;
     check(cancellation)?;

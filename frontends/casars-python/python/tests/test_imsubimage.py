@@ -85,6 +85,23 @@ def test_imsubimage_errors_and_overwrite(workspace, capsys, monkeypatch):
     assert image.done()
 
 
+def test_imsubimage_new_output_inside_mask_source(workspace):
+    case = cases()["bare_lel"]
+    outfile = workspace / case["imagename"] / "child.im"
+    assert tasks.imsubimage(case["imagename"], outfile, overwrite=True, **case["params"]) is None
+
+    image = tools.image()
+    assert image.open(str(outfile))
+    try:
+        assert image.shape().tolist() == case["shape"]
+        assert_pixels(image.getchunk(), image.getchunk(getmask=True), case["pixels"], "fresh child")
+    finally:
+        assert image.done()
+
+    with pytest.raises(tasks.TaskExecutionError, match="is inside input image"):
+        tasks.imsubimage(case["imagename"], outfile, overwrite=True, **case["params"])
+
+
 def assert_metadata(actual, expected):
     if isinstance(expected, dict):
         assert actual.keys() == expected.keys()

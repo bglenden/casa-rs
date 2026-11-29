@@ -65,6 +65,11 @@ impl Destination {
         &self.path
     }
 
+    /// Returns the path only when this invocation captured an existing output.
+    pub(super) fn replacement_path(&self) -> Option<&Path> {
+        self.existing.is_some().then_some(self.path())
+    }
+
     pub(super) fn stage(&self, prefix: &str) -> Result<tempfile::TempDir, ImageError> {
         tempfile::Builder::new()
             .prefix(prefix)
