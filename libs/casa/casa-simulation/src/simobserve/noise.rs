@@ -120,15 +120,15 @@ fn add_noise(
             &noisy,
             run.parameters.overwrite,
             &run.request.options.resources,
-            |destination| {
-                apply_noise(run, sky, array, destination, &noisy)?;
+            |destination, interferometric| {
+                apply_noise(run, sky, array, destination, &noisy, interferometric)?;
                 check_cancel(cancel)
             },
         )?;
     } else {
         remove(&noisy)?;
         copy_tree(&source, &noisy)?;
-        apply_noise(run, sky, array, &noisy, &noisy)?;
+        apply_noise(run, sky, array, &noisy, &noisy, run.uvmode)?;
     }
     run.wrote(&noisy);
     if run.parameters.verbose {
@@ -142,7 +142,7 @@ fn stage_msv4_noise(
     destination: &Path,
     overwrite: bool,
     resources: &SessionResources,
-    apply: impl FnOnce(&Path) -> Result<(), SimobserveError>,
+    apply: impl FnOnce(&Path, bool) -> Result<(), SimobserveError>,
 ) -> Result<(), SimobserveError> {
     let held = casa_tables::publication::open_directory_identity(source)
         .map_err(SimobserveError::io(source))?;
@@ -159,10 +159,12 @@ fn stage_msv4_noise(
             table: source.to_path_buf(),
             reason: error.to_string(),
         })?;
-        if !is_msv4_store(stage) || !super::uvw::has_nonzero_uvw(stage, resources)? {
+        let interferometric =
+            is_msv4_store(stage) && super::uvw::has_nonzero_uvw(stage, resources)?;
+        if !interferometric {
             return Err(refuse().into());
         }
-        apply(stage)?;
+        apply(stage, interferometric)?;
         Ok(verify_directory(source, &held)?)
     })
 }
@@ -173,6 +175,7 @@ fn apply_noise(
     array: &Array,
     destination: &Path,
     product: &Path,
+    interferometric: bool,
 ) -> Result<(), SimobserveError> {
     let mut sm = Simulator::open_from_ms(destination, run.request.options.clone())?;
     let telescope = if run.predict {
@@ -198,7 +201,7 @@ fn apply_noise(
     let antenna = receiver.antenna();
     // `senscoeff`: 1/√2 (CASA's default, asked for by -1) for an
     // interferometer, 1 for a single dish.
-    let sensitivity = if run.uvmode { -1.0 } else { 1.0 };
+    let sensitivity = if interferometric { -1.0 } else { 1.0 };
     if parameters.verbose {
         tracing::info!("antenna efficiency    = {}", python(antenna));
         tracing::info!("spillover efficiency  = {}", python(receiver.spillover));
@@ -287,15 +290,22 @@ mod tests {
             fs::write(path.join("sentinel"), marker).unwrap();
         }
         let resources = SessionResources::from_controls(&ExecutionControls::default()).unwrap();
-        let failure = stage_msv4_noise(&source, &noisy, true, &resources, |stage| {
-            assert_eq!(
-                fs::read_to_string(stage.join("sentinel")).unwrap(),
-                "original"
-            );
-            fs::rename(&source, &displaced).unwrap();
-            fs::rename(&foreign, &source).unwrap();
-            Ok(())
-        })
+        let failure = stage_msv4_noise(
+            &source,
+            &noisy,
+            true,
+            &resources,
+            |stage, interferometric| {
+                assert!(interferometric);
+                assert_eq!(
+                    fs::read_to_string(stage.join("sentinel")).unwrap(),
+                    "original"
+                );
+                fs::rename(&source, &displaced).unwrap();
+                fs::rename(&foreign, &source).unwrap();
+                Ok(())
+            },
+        )
         .unwrap_err();
         assert!(failure.to_string().contains("MSv4 changed"));
         for (path, marker) in [

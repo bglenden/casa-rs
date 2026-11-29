@@ -73,8 +73,9 @@ channel and correlation counts across spectral windows. MSv4 carries the
 field phase centres, scan intents, and sampled antenna beam pointings.
 Single-antenna SDGrid prediction creates complex autocorrelations in MSv2
 `DATA` or MSv4 `VISIBILITY`. Real-valued `FLOAT_DATA` and `SPECTRUM` are
-separate layouts. MSv4 refuses multi-antenna SDGrid prediction, nonzero feed
-offsets, multiple feed IDs, or generated nonfinite weights before publication.
+separate layouts. MSv4 refuses multi-antenna SDGrid prediction, corruption
+of a fresh SDGrid observation, nonzero feed offsets, multiple feed IDs, or
+generated nonfinite weights before publication.
 
 At close, MSv4 reports individual MSv2 columns it cannot carry, including
 `SIGMA`, the stated observation extent, source line metadata, and the pointing

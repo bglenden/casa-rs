@@ -117,3 +117,46 @@ def test_simobserve_total_power_creates_its_store_without_an_interferometric_psf
     pngs = [path for path in paths if path.suffix == ".png"]
     assert len(pngs) == (2 if graphics == "file" else 0)
     assert all(path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") for path in pngs)
+
+
+def test_simobserve_msv4_continuation_uses_the_stored_interferometer(
+    simulation_inputs, tmp_path,
+):
+    model, config = simulation_inputs
+    rows = config.read_text().splitlines()
+    array_config = tmp_path / "compact" / config.name
+    dish_config = tmp_path / "one-dish" / config.name
+    array_config.parent.mkdir()
+    dish_config.parent.mkdir()
+    array_config.write_text("\n".join(rows[:6]) + "\n")
+    dish_config.write_text("\n".join(rows[:3]) + "\n")
+    arguments = dict(
+        project="continuation", skymodel=str(model.with_name("simulator_model.image")),
+        mapsize="1arcsec", incell="2.2arcsec", indirection="J2000 10h00m00 -30d00m00",
+        incenter="230GHz", inwidth="1GHz", integration="10s", totaltime="40s",
+        graphics="none", outformat="msv4",
+    )
+    tasks.run("simobserve", workspace=tmp_path, antennalist=str(array_config), thermalnoise="", **arguments)
+    project = tmp_path / "continuation"
+    clean = next(project.glob("*.ps.zarr"))
+
+    def visibility_chunks(path):
+        return {file.relative_to(path): file.read_bytes()
+                for file in path.glob("*/VISIBILITY/c/**/*") if file.is_file()}
+
+    original = visibility_chunks(clean)
+    assert original
+    for antenna_config in (array_config, dish_config):
+        result = tasks.run(
+            "simobserve", workspace=tmp_path, antennalist=str(antenna_config),
+            obsmode="", sdantlist="", thermalnoise="tsys-manual", seed=617, **arguments,
+        )
+        assert result.successful
+        noisy = next(project.glob("*.noisy.ps.zarr"))
+        samples = visibility_chunks(noisy)
+        assert samples.keys() == original.keys() and samples != original
+        assert visibility_chunks(clean) == original
+        if antenna_config == array_config:
+            reference = samples
+        else:
+            assert samples == reference

@@ -160,6 +160,10 @@ impl DataPlan {
         self.phases.iter().any(DataPhase::corrupts_by_jones)
     }
 
+    pub(crate) fn corrupts(&self) -> bool {
+        self.phases.iter().any(DataPhase::corrupts)
+    }
+
     pub(crate) fn has_selection(&self) -> bool {
         self.phases.iter().any(|phase| !phase.selection.is_all())
     }
