@@ -23,6 +23,7 @@ in `.ps.zarr`.
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
 | `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Unselected summary](#summarize-an-observation) with `preset="none"` | [Verify sparse counts and scan metadata][msexplore-tests] |
 | `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary | Yes | [Read-only unselected summary](#summarize-an-observation) | [Verify the held summary and reopen][ms-tool-summary-tests] |
+| `tools.msmetadata.open(msfile=…)` | Read the stored antenna, field and observing-session catalogue | Yes | [Basic catalogue queries](#read-the-stored-catalogue) | [Verify names, counts and attachment lifecycle][msmetadata-format-tests] |
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
 [simulator-tp-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_simulator.py
@@ -42,6 +43,7 @@ in `.ps.zarr`.
 [listcal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_listcal_formats.py
 [msexplore-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py
 [ms-tool-summary-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_ms_msv4_summary.py
+[msmetadata-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_msmetadata_formats.py
 
 ## Summarize an observation
 
@@ -89,6 +91,37 @@ occupied row counts and effective integration times. A scan number
 shared by distinct observing sessions is unavailable in the tool's
 scan-number-keyed record. For this attachment, the implemented operations
 are `open`, `summary`, `name`, `iswritable`, `close`, and `done`.
+
+## Read the stored catalogue
+
+```python
+from casars import tools
+
+metadata = tools.msmetadata()
+metadata.open("target.ps.zarr")
+try:
+    print(metadata.fieldnames(), metadata.antennanames(), metadata.projects())
+finally:
+    metadata.close()
+```
+
+For MSv4, this also supports `nantennas`, `nfields`, `nobservations`,
+`antennastations`, `observatorynames`, and `observers`. Counts and names come
+from the catalogue read at `open()` without reading visibility or weight
+chunks. Two fields with distinct stored identities can share a displayed
+name. Antenna names are returned as stored, including any station suffix.
+`antennanames` and `antennastations` accept catalogue indices in caller
+order. Antenna-name selectors and observation filters for `antennastations`
+raise `NotImplementedError` on MSv4, as do other catalogue or acquisition
+queries outside this set.
+
+`projects`, `observers`, and `observatorynames` return one entry per observing
+session. Multiple observers for a session are joined by a comma and space.
+Partitions with the same explicit session or execution identity and matching
+session metadata can share a session across constituent telescopes.
+`observatorynames` requires a consistent declared overall telescope for
+each session. `name()` returns the attachment path, including any alias.
+Reopen to see catalogue changes or to read from a replaced directory.
 
 ## Choose the output format
 

@@ -10,6 +10,7 @@
 
 #[cfg(unix)]
 mod bound_root;
+mod catalogue_source;
 #[cfg(unix)]
 mod copy;
 mod cursor;
@@ -25,6 +26,7 @@ pub(super) mod update;
 mod window;
 mod write;
 
+pub use catalogue_source::Msv4CatalogueSource;
 #[cfg(unix)]
 pub use copy::copy_held_msv4;
 pub use cursor::Msv4Cursor;

@@ -54,9 +54,9 @@ pub use msv2::{MainRowKeys, Msv2Cursor, Msv2Observation};
 pub use msv4::copy_held_msv4;
 #[cfg(feature = "msv4")]
 pub use msv4::{
-    Msv4Codec, Msv4Cursor, Msv4Observation, Msv4ProcessingSetWriter, Msv4StorageOptions,
-    Msv4WriteCounters, Msv4WriteScratch, Msv4Writer, STATION_NAMED, check_fields, kept_samples,
-    unix_times,
+    Msv4CatalogueSource, Msv4Codec, Msv4Cursor, Msv4Observation, Msv4ProcessingSetWriter,
+    Msv4StorageOptions, Msv4WriteCounters, Msv4WriteScratch, Msv4Writer, STATION_NAMED,
+    check_fields, kept_samples, unix_times,
 };
 pub use namespace::{
     AntennaNamespace, NamespaceAntenna, NamespaceField, NamespaceRows, NamespaceWindow,

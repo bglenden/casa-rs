@@ -233,6 +233,25 @@ pub struct ObservationEntry {
 /// an unstated member equals only an unstated one.
 impl PartialEq for ObservationEntry {
     fn eq(&self, other: &Self) -> bool {
+        self.telescope == other.telescope && self.same_metadata(other)
+    }
+}
+
+impl ObservationEntry {
+    /// Whether an explicit session or execution UID and all other session
+    /// metadata agree, independent of a dataset's constituent telescope.
+    /// Callers comparing overall telescope declarations must check them
+    /// separately.
+    #[must_use]
+    pub fn same_identified_session(&self, other: &Self) -> bool {
+        [&self.session_reference, &self.execution_block]
+            .into_iter()
+            .flatten()
+            .any(|uid| !uid.trim().is_empty())
+            && self.same_metadata(other)
+    }
+
+    fn same_metadata(&self, other: &Self) -> bool {
         let epoch = |a: &MEpoch, b: &MEpoch| {
             a.refer() == b.refer() && a.value().as_mjd() == b.value().as_mjd()
         };
@@ -246,8 +265,7 @@ impl PartialEq for ObservationEntry {
             (None, None) => true,
             _ => false,
         };
-        self.telescope == other.telescope
-            && self.observers == other.observers
+        self.observers == other.observers
             && self.project == other.project
             && self.execution_block == other.execution_block
             && self.session_reference == other.session_reference
@@ -256,9 +274,7 @@ impl PartialEq for ObservationEntry {
             && release
             && self.flagged == other.flagged
     }
-}
 
-impl ObservationEntry {
     /// Whether `other` can be the same session: the same telescope, project
     /// and observers, and the same archive identifier wherever both state
     /// one.

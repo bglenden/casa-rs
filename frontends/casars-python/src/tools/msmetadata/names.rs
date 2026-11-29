@@ -131,13 +131,26 @@ impl PyMsMetadata {
             Indices::Scalar(id) if id < 0 => Indices::Empty,
             ids => ids,
         };
-        self.with_ms(py, |ms| {
-            let antenna = ms.antenna()?;
-            ids.rows(antenna.row_count(), "Antenna ID")?
-                .into_iter()
-                .map(|row| antenna.name(row))
-                .collect()
-        })
+        self.query_catalogue(
+            py,
+            ids,
+            |ms, ids| {
+                let antenna = ms.antenna()?;
+                ids.rows(antenna.row_count(), "Antenna ID")?
+                    .into_iter()
+                    .map(|row| antenna.name(row))
+                    .collect()
+            },
+            |source, ids| {
+                let antennas = &source.catalogue().map_err(super::msv4_error)?.antennas;
+                Ok(ids
+                    .rows(antennas.len(), "Antenna ID")
+                    .map_err(super::runtime_error)?
+                    .into_iter()
+                    .map(|row| antennas[row].name.clone())
+                    .collect())
+            },
+        )
     }
 
     #[pyo3(signature = (fieldids = None), text_signature = "($self, fieldids='')")]
