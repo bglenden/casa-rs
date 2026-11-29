@@ -520,7 +520,20 @@ where
     T: ImagePixel + Into<f64> + From<f32> + Copy,
     I: ImageInterface<T>,
 {
-    regrid_with(false, input, template, method, false)
+    regrid_direction(input, template, method, None)
+}
+
+pub(crate) fn regrid_direction<T, I>(
+    input: &I,
+    template: &RegridTemplate,
+    method: RegridMethod,
+    cancellation: Option<&Cancellation>,
+) -> Result<Regridded<T>, ImageError>
+where
+    T: ImagePixel + Into<f64> + From<f32> + Copy,
+    I: ImageInterface<T>,
+{
+    regrid_with(false, input, template, method, false, cancellation)
 }
 
 /// CASA `LinearMosaic` regrids the weighted pointing inside the output
@@ -529,7 +542,7 @@ pub(crate) fn regrid_mosaic_pointing(
     input: &impl ImageInterface<f32>,
     template: &RegridTemplate,
 ) -> Result<Regridded<f32>, ImageError> {
-    regrid_with(false, input, template, RegridMethod::Linear, true)
+    regrid_with(false, input, template, RegridMethod::Linear, true, None)
 }
 
 /// Regrid `input`'s direction axes onto `template` by `method`, and its
@@ -552,7 +565,7 @@ where
     T: ImagePixel + Into<f64> + From<f32> + Copy,
     I: ImageInterface<T>,
 {
-    regrid_with(true, input, template, method, false)
+    regrid_with(true, input, template, method, false, None)
 }
 
 fn regrid_with<T, I>(
@@ -561,11 +574,13 @@ fn regrid_with<T, I>(
     template: &RegridTemplate,
     method: RegridMethod,
     mosaic_pointing: bool,
+    cancellation: Option<&Cancellation>,
 ) -> Result<Regridded<T>, ImageError>
 where
     T: ImagePixel + Into<f64> + From<f32> + Copy,
     I: ImageInterface<T>,
 {
+    progress::check(cancellation)?;
     let input_shape = input.shape().to_vec();
     let plan = plan_axes(along_frequency, input.coordinates(), &input_shape, template)?;
     let ((input_direction, in_axis), (output_direction, out_axis)) = (plan.input, plan.output);
@@ -585,8 +600,10 @@ where
             &in_plane,
         )
     {
+        let data = input.get()?;
+        progress::check(cancellation)?;
         return Ok(Regridded {
-            data: input.get()?,
+            data,
             mask: input
                 .default_mask()?
                 .unwrap_or_else(|| ArrayD::from_elem(IxDyn(&input_shape).f(), true)),
@@ -595,7 +612,7 @@ where
             scale,
         });
     }
-    let mut grid = positions(input_direction, output_direction, out_plane, None)?;
+    let mut grid = positions(input_direction, output_direction, out_plane, cancellation)?;
     let method = if mosaic_pointing
         && clip_pointing_grid(
             &mut grid,
@@ -611,7 +628,9 @@ where
     } else {
         method
     };
+    progress::check(cancellation)?;
     let data = input.get()?;
+    progress::check(cancellation)?;
     let mask = input.default_mask()?;
     let (mut out_data, mut out_mask) = sample_direction_planes(
         &data,
@@ -622,7 +641,7 @@ where
             positions: &grid,
             method,
             scale,
-            cancellation: None,
+            cancellation,
         },
         1,
         |value: T, _| value.into(),

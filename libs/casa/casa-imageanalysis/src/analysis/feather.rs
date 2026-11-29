@@ -4,19 +4,18 @@
 use std::{io, path::Path};
 
 use casa_coordinates::{CoordinateModel, CoordinateSystem, CoordinateType};
-use casa_core::{ArrayD, Value};
+use casa_core::{ArrayD, Value, cancellation::Cancellation};
 use casa_fft::Fft2;
-use casa_tables::publication::{
-    exchange_directories, lock_table_tree_for_replacement, rename_without_replacing,
-};
 use casa_tables::{Table, TableOptions};
 use ndarray::{Array2, IxDyn, ShapeBuilder, Zip};
 use num_complex::Complex32;
 
 use super::axes::direction_plane_axes;
+use super::image_output::Destination;
+use super::selected_image::{check, publish};
 use super::{SPEED_OF_LIGHT_M_S, ensure_outfile_does_not_alias_input, patch_saved_coords_keyword};
 use crate::plane::PlaneIndex;
-use crate::regrid::{RegridTemplate, Regridded, regrid};
+use crate::regrid::{RegridTemplate, Regridded, regrid_direction};
 use crate::{FeatherRequest, FeatherSummary};
 use casa_images::resample::RegridMethod;
 use casa_images::{
@@ -25,11 +24,25 @@ use casa_images::{
 
 /// Feather high- and low-resolution images on the high-resolution grid.
 pub fn feather(request: &FeatherRequest) -> Result<FeatherSummary, ImageError> {
+    feather_with_cancellation(request, None)
+}
+
+/// Feather images with cooperative cancellation during regridding and Fourier
+/// combination, up to acceptance of the staged output.
+///
+/// # Errors
+/// Returns [`ImageError::Interrupted`] on cancellation or the same errors as [`feather`].
+pub fn feather_with_cancellation(
+    request: &FeatherRequest,
+    cancellation: Option<&Cancellation>,
+) -> Result<FeatherSummary, ImageError> {
+    check(cancellation)?;
     let high = AnyPagedImage::open(&request.highres)?;
+    check(cancellation)?;
     let low = AnyPagedImage::open(&request.lowres)?;
     match (&high, &low) {
         (AnyPagedImage::Float32(high), AnyPagedImage::Float32(low)) => {
-            feather_typed(high, low, request)
+            feather_typed(high, low, request, cancellation)
         }
         _ => Err(ImageError::InvalidMetadata(
             "feather tutorial support currently requires f32 high/low images".to_string(),
@@ -41,12 +54,14 @@ fn feather_typed(
     high: &PagedImage<f32>,
     low: &PagedImage<f32>,
     request: &FeatherRequest,
+    cancellation: Option<&Cancellation>,
 ) -> Result<FeatherSummary, ImageError> {
     if request.imagename.as_os_str().is_empty() {
         return Err(invalid("feather requires an output image name"));
     }
     let destination = std::path::absolute(&request.imagename).map_err(output_io)?;
     check_output(request, &destination)?;
+    let destination = Destination::inspect(&destination, request.overwrite)?;
     let high_shape = high.shape().to_vec();
     let high_info = high.image_info()?;
     let low_info = low.image_info()?;
@@ -56,14 +71,15 @@ fn feather_typed(
         return Err(invalid("feather requires restoring beams on both images"));
     }
     let mut template = RegridTemplate::of(high);
+    check(cancellation)?;
     let low_regridded = if high_beams.is_multi() || low_beams.is_multi() {
         // CASA pairs channel and polarization planes by pixel index before it
         // regrids the low-resolution sky plane. Retain those low-image axes.
         let paired_shape = pair_nonspatial_axes(&mut template, low)?;
         let paired = SubImage::new(low, vec![0; low.ndim()], paired_shape)?;
-        regrid(&paired, &template, RegridMethod::Linear)?
+        regrid_direction(&paired, &template, RegridMethod::Linear, cancellation)?
     } else {
-        regrid(low, &template, RegridMethod::Linear)?
+        regrid_direction(low, &template, RegridMethod::Linear, cancellation)?
     };
     let Regridded {
         data: mut low_data,
@@ -71,13 +87,17 @@ fn feather_typed(
         ..
     } = low_regridded;
     let origin = vec![0; high.ndim()];
+    check(cancellation)?;
     let mut high_data = high.get_slice(&origin, &high_shape)?;
+    check(cancellation)?;
     let high_mask = high.get_mask_slice(&origin, &high_shape, &vec![1; high.ndim()])?;
     let low_mask_name = low.default_mask_name();
     let low_mask = low_mask_name.as_ref().map(|_| low_mask);
     // CASA copies each default mask and replaces its invalid samples with zero
     // before they can contribute to the Fourier transform.
+    check(cancellation)?;
     clear_masked_pixels(&mut high_data, high_mask.as_ref());
+    check(cancellation)?;
     clear_masked_pixels(&mut low_data, low_mask.as_ref());
     if high_shape.len() < 2 {
         return Err(ImageError::InvalidMetadata(
@@ -92,13 +112,23 @@ fn feather_typed(
     let common = high_beams
         .single_beam()
         .zip(low_beams.single_beam())
-        .map(|beams| plane_transfer([nx, ny], beams, high.coordinates(), 0, request))
+        .map(|beams| {
+            plane_transfer(
+                [nx, ny],
+                beams,
+                high.coordinates(),
+                0,
+                request,
+                cancellation,
+            )
+        })
         .transpose()?;
     let beam_axes =
         [CoordinateType::Spectral, CoordinateType::Stokes].map(|kind| high.find_axis(kind));
     let mut output_data = ArrayD::<f32>::zeros(IxDyn(&high_shape).f());
     let mut output_mask = ArrayD::<bool>::from_elem(IxDyn(&high_shape).f(), true);
     for plane in 0..planes.count() {
+        check(cancellation)?;
         let plane_filter;
         let transfer = if let Some(common) = &common {
             common
@@ -113,46 +143,61 @@ fn feather_typed(
                 high.coordinates(),
                 channel,
                 request,
+                cancellation,
             )?;
             &plane_filter
         };
+        check(cancellation)?;
         let high_fft = centered_fft2(
             &planes
                 .view(plane, &high_data)
                 .mapv(|value| Complex32::new(value, 0.0)),
-        );
+            cancellation,
+        )?;
         let low_fft = centered_fft2(
             &planes
                 .view(plane, &low_data)
                 .mapv(|value| Complex32::new(value, 0.0)),
-        );
+            cancellation,
+        )?;
         let mut combined = Array2::<Complex32>::zeros((nx, ny));
         for x in 0..nx {
-            for y in 0..ny {
-                let high_weight = transfer.crossover[(x, y)];
-                let low_value = transfer
-                    .low_filter
-                    .as_ref()
-                    .map_or(low_fft[(x, y)], |filter| low_fft[(x, y)] * filter[(x, y)]);
-                combined[(x, y)] = high_fft[(x, y)] * high_weight + low_value * transfer.low_scale;
+            for start in (0..ny).step_by(PIXEL_BATCH) {
+                check(cancellation)?;
+                for y in start..(start + PIXEL_BATCH).min(ny) {
+                    let high_weight = transfer.crossover[(x, y)];
+                    let low_value = transfer
+                        .low_filter
+                        .as_ref()
+                        .map_or(low_fft[(x, y)], |filter| low_fft[(x, y)] * filter[(x, y)]);
+                    combined[(x, y)] =
+                        high_fft[(x, y)] * high_weight + low_value * transfer.low_scale;
+                }
+                #[cfg(feature = "selected-image-test-hooks")]
+                crate::selected_image_test_hooks::observe(
+                    crate::selected_image_test_hooks::Checkpoint::FeatherCombineBlock,
+                );
             }
         }
-        let image_plane = centered_ifft2(&combined);
+        let image_plane = centered_ifft2(&combined, cancellation)?;
         Zip::from(planes.view_mut(plane, &mut output_data))
             .and(&image_plane)
             .for_each(|out, value| *out = value.re);
     }
+    check(cancellation)?;
     clear_masked_pixels(&mut output_data, high_mask.as_ref().or(low_mask.as_ref()));
     for mask in [high_mask.as_ref(), low_mask.as_ref()]
         .into_iter()
         .flatten()
     {
+        check(cancellation)?;
         Zip::from(&mut output_mask)
             .and(mask)
             .for_each(|out, valid| {
                 *out = *out && *valid;
             });
     }
+    check(cancellation)?;
     let mut output = TempImage::<f32>::new(
         high_shape.clone(),
         high.coordinates().clone(),
@@ -166,32 +211,46 @@ fn feather_typed(
     output.set_image_info(&high_info)?;
     output.set_misc_info(high.misc_info())?;
     output.put_slice(&output_data, &vec![0; output.ndim()])?;
+    check(cancellation)?;
     if let Some(name) = high.default_mask_name().or(low_mask_name) {
         output.put_mask(&name, &output_mask)?;
         output.set_default_mask(&name)?;
     }
-    let stage = tempfile::tempdir_in(destination.parent().ok_or(ImageError::NotPersistent)?)
+    check(cancellation)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".casa-rs-feather-")
+        .tempdir_in(
+            destination
+                .path()
+                .parent()
+                .ok_or(ImageError::NotPersistent)?,
+        )
         .map_err(output_io)?;
     let product = stage.path().join("image");
     output.save_as(&product)?;
+    check(cancellation)?;
     if let Some(Value::Record(coords)) = legacy_coordinates {
         patch_saved_coords_keyword(&product, coords)?;
     }
-    match rename_without_replacing(&product, &destination) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && request.overwrite => {
-            check_output(request, &destination)?;
-            let _locks = lock_table_tree_for_replacement(&destination)?;
-            exchange_directories(&product, &destination).map_err(output_io)?;
-        }
-        result => result.map_err(output_io)?,
+    let mut valid_pixels = 0;
+    for batch in output_mask
+        .as_slice_memory_order()
+        .expect("contiguous feather output mask")
+        .chunks(PIXEL_BATCH)
+    {
+        check(cancellation)?;
+        valid_pixels += batch.iter().filter(|value| **value).count();
     }
+    publish(&destination, stage, &product, cancellation, |existing| {
+        require_image(existing, destination.path())
+    })?;
     Ok(FeatherSummary {
         highres: request.highres.display().to_string(),
         lowres: request.lowres.display().to_string(),
         imagename: request.imagename.display().to_string(),
         shape: high_shape,
         sdfactor: request.sdfactor,
-        valid_pixels: output_mask.iter().filter(|value| **value).count(),
+        valid_pixels,
     })
 }
 
@@ -228,17 +287,23 @@ fn check_output(request: &FeatherRequest, destination: &Path) -> Result<(), Imag
             "feather output already exists: {}",
             destination.display()
         ))),
-        Ok(metadata)
-            if metadata.is_dir()
-                && Table::open_metadata_only(TableOptions::new(destination))
-                    .is_ok_and(|table| table.info().table_type == "Image") =>
-        {
-            Ok(())
-        }
-        Ok(_) => Err(invalid(format!(
+        Ok(_) => require_image(destination, destination),
+    }
+}
+
+fn require_image(entry: &Path, destination: &Path) -> Result<(), ImageError> {
+    if entry
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir())
+        && Table::open_metadata_only(TableOptions::new(entry))
+            .is_ok_and(|table| table.info().table_type == "Image")
+    {
+        Ok(())
+    } else {
+        Err(invalid(format!(
             "{} is not a CASA image directory",
             destination.display()
-        ))),
+        )))
     }
 }
 
@@ -313,9 +378,11 @@ fn plane_transfer(
     coordinates: &CoordinateSystem,
     channel: usize,
     request: &FeatherRequest,
+    cancellation: Option<&Cancellation>,
 ) -> Result<PlaneTransfer, ImageError> {
-    let (low, low_filter) = single_dish_filter(shape, low, coordinates, channel, request)?;
-    let crossover = feather_crossover_weight(shape[0], shape[1], low, coordinates)?;
+    let (low, low_filter) =
+        single_dish_filter(shape, low, coordinates, channel, request, cancellation)?;
+    let crossover = feather_crossover_weight(shape[0], shape[1], low, coordinates, cancellation)?;
     let low_scale = request.sdfactor * (high.area() / low.area()) as f32;
     Ok(PlaneTransfer {
         crossover,
@@ -330,6 +397,7 @@ fn single_dish_filter(
     coordinates: &CoordinateSystem,
     channel: usize,
     request: &FeatherRequest,
+    cancellation: Option<&Cancellation>,
 ) -> Result<(GaussianBeam, Option<Array2<Complex32>>), ImageError> {
     if !request.effdishdiam.is_finite() {
         return Err(invalid("effective dish diameter must be finite"));
@@ -360,18 +428,20 @@ fn single_dish_filter(
     let width = diffraction / f64::from(diameter);
     let target = GaussianBeam::new(width, width, 0.0);
     let kernel = dish_kernel(target, low_beam)?;
-    let mut psf = gaussian_psf(nx, ny, kernel, coordinates)?;
+    let mut psf = gaussian_psf(nx, ny, kernel, coordinates, cancellation)?;
+    check(cancellation)?;
     let volume: f32 = psf.t().iter().map(|value| value.re).sum();
     if !volume.is_finite() || volume == 0.0 {
         return Err(invalid(
             "single-dish smoothing kernel has zero or nonfinite volume",
         ));
     }
+    check(cancellation)?;
     psf.mapv_inplace(|value| value / volume);
     // The CASA real FFT convolution flips by ceil(n/2) on its way back
     // to the image, placing the kernel one pixel earlier on odd axes.
     let psf = shifted_plane(&psf, [nx % 2, ny % 2]);
-    Ok((target, Some(centered_fft2(&psf))))
+    Ok((target, Some(centered_fft2(&psf, cancellation)?)))
 }
 
 fn dish_kernel(target: GaussianBeam, low: GaussianBeam) -> Result<GaussianBeam, ImageError> {
@@ -406,26 +476,31 @@ fn feather_crossover_weight(
     ny: usize,
     low_beam: GaussianBeam,
     coordinates: &CoordinateSystem,
+    cancellation: Option<&Cancellation>,
 ) -> Result<Array2<Complex32>, ImageError> {
-    let psf = gaussian_psf(nx, ny, low_beam, coordinates)?;
+    let psf = gaussian_psf(nx, ny, low_beam, coordinates, cancellation)?;
     // The crossover PSF is made by convolving an impulse at 2*(n/4),
     // with integer division, instead of the usual FFT origin at n/2.
     let crossover_shift = |size| size / 2 - 2 * (size / 4) + size % 2;
     let psf = shifted_plane(&psf, [crossover_shift(nx), crossover_shift(ny)]);
-    let transformed = centered_fft2(&psf);
+    let transformed = centered_fft2(&psf, cancellation)?;
     let peak = transformed
         .iter()
         .map(|value| value.norm())
         .fold(0.0_f32, f32::max)
         .max(1.0e-20);
+    check(cancellation)?;
     Ok(transformed.mapv(|value| Complex32::new(1.0, 0.0) - value / peak))
 }
+
+const PIXEL_BATCH: usize = 4096;
 
 fn gaussian_psf(
     nx: usize,
     ny: usize,
     beam: GaussianBeam,
     coordinates: &CoordinateSystem,
+    cancellation: Option<&Cancellation>,
 ) -> Result<Array2<Complex32>, ImageError> {
     let mut psf = Array2::<Complex32>::zeros((nx, ny));
     let (x_inc, y_inc, x_ref, y_ref) = direction_axis_geometry(coordinates)?;
@@ -437,18 +512,25 @@ fn gaussian_psf(
     let cos_pa = pa.cos();
     let sin_pa = pa.sin();
     for x in 0..nx {
-        for y in 0..ny {
-            let dx = (x as f64 - x_ref) * x_inc.abs();
-            let dy = (y as f64 - y_ref) * y_inc.abs();
-            let major = dx * cos_pa + dy * sin_pa;
-            let minor = -dx * sin_pa + dy * cos_pa;
-            let radius = major_scale * major.powi(2) + minor_scale * minor.powi(2);
-            let value = if radius < 20.0 {
-                (-radius).exp() as f32
-            } else {
-                0.0
-            };
-            psf[(x, y)] = Complex32::new(value, 0.0);
+        for start in (0..ny).step_by(PIXEL_BATCH) {
+            check(cancellation)?;
+            for y in start..(start + PIXEL_BATCH).min(ny) {
+                let dx = (x as f64 - x_ref) * x_inc.abs();
+                let dy = (y as f64 - y_ref) * y_inc.abs();
+                let major = dx * cos_pa + dy * sin_pa;
+                let minor = -dx * sin_pa + dy * cos_pa;
+                let radius = major_scale * major.powi(2) + minor_scale * minor.powi(2);
+                let value = if radius < 20.0 {
+                    (-radius).exp() as f32
+                } else {
+                    0.0
+                };
+                psf[(x, y)] = Complex32::new(value, 0.0);
+            }
+            #[cfg(feature = "selected-image-test-hooks")]
+            crate::selected_image_test_hooks::observe(
+                crate::selected_image_test_hooks::Checkpoint::FeatherFilterBlock,
+            );
         }
     }
     Ok(psf)
@@ -481,8 +563,13 @@ fn direction_axis_geometry(
     ))
 }
 
-fn centered_fft2(input: &Array2<Complex32>) -> Array2<Complex32> {
+fn centered_fft2(
+    input: &Array2<Complex32>,
+    cancellation: Option<&Cancellation>,
+) -> Result<Array2<Complex32>, ImageError> {
+    check(cancellation)?;
     let mut shifted = ifftshift2(input);
+    check(cancellation)?;
     let mut fft = Fft2::<f32>::with_threads([shifted.shape()[0], shifted.shape()[1]], 1)
         .expect("valid feather FFT shape");
     fft.transform(
@@ -490,11 +577,17 @@ fn centered_fft2(input: &Array2<Complex32>) -> Array2<Complex32> {
         false,
     )
     .expect("valid feather FFT plan");
-    fftshift2(&shifted)
+    check(cancellation)?;
+    Ok(fftshift2(&shifted))
 }
 
-fn centered_ifft2(input: &Array2<Complex32>) -> Array2<Complex32> {
+fn centered_ifft2(
+    input: &Array2<Complex32>,
+    cancellation: Option<&Cancellation>,
+) -> Result<Array2<Complex32>, ImageError> {
+    check(cancellation)?;
     let mut shifted = ifftshift2(input);
+    check(cancellation)?;
     let mut fft = Fft2::<f32>::with_threads([shifted.shape()[0], shifted.shape()[1]], 1)
         .expect("valid feather FFT shape");
     fft.transform(
@@ -502,9 +595,10 @@ fn centered_ifft2(input: &Array2<Complex32>) -> Array2<Complex32> {
         true,
     )
     .expect("valid feather FFT plan");
+    check(cancellation)?;
     let scale = 1.0 / (input.shape()[0] * input.shape()[1]) as f32;
     shifted.mapv_inplace(|value| value * scale);
-    fftshift2(&shifted)
+    Ok(fftshift2(&shifted))
 }
 
 fn fftshift2(input: &Array2<Complex32>) -> Array2<Complex32> {

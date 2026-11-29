@@ -64,7 +64,7 @@ pub(super) fn coordinate_batch<T>(
     Ok(result)
 }
 
-pub(super) fn read_plane<A, B>(
+pub(crate) fn read_plane<A, B>(
     source: ArrayView2<'_, A>,
     into: &mut [B],
     convert: impl Fn(&A) -> B,

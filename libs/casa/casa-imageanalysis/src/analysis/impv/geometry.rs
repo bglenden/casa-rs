@@ -6,7 +6,10 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use casa_coordinates::{Coordinate, DirectionCoordinate};
 use ndarray::array;
 
+use casa_core::cancellation::Cancellation;
 use casa_images::ImageError;
+
+use super::{WIDTH_BATCH, check, offset_batch_size};
 
 pub(super) struct Strip {
     source: DirectionCoordinate,
@@ -96,14 +99,28 @@ impl Strip {
         self.rotation.is_some()
     }
 
-    pub(super) fn input_offsets(&self) -> Result<Vec<Vec<[f64; 2]>>, ImageError> {
-        (0..self.shape[0])
-            .map(|step| {
-                (0..self.shape[1])
-                    .map(|across| self.input_pixel(step, across))
-                    .collect()
-            })
-            .collect()
+    pub(super) fn input_offsets(
+        &self,
+        cancellation: Option<&Cancellation>,
+    ) -> Result<Vec<Vec<[f64; 2]>>, ImageError> {
+        let mut offsets = Vec::with_capacity(self.shape[0]);
+        let batch_size = offset_batch_size(self.shape[1]);
+        for range in (0..self.shape[0]).step_by(batch_size) {
+            check(cancellation)?;
+            for step in range..(range + batch_size).min(self.shape[0]) {
+                let mut section = Vec::with_capacity(self.shape[1]);
+                for across in (0..self.shape[1]).step_by(WIDTH_BATCH) {
+                    if self.shape[1] > WIDTH_BATCH {
+                        check(cancellation)?;
+                    }
+                    for row in across..(across + WIDTH_BATCH).min(self.shape[1]) {
+                        section.push(self.input_pixel(step, row)?);
+                    }
+                }
+                offsets.push(section);
+            }
+        }
+        Ok(offsets)
     }
 
     pub(super) fn input_pixel(&self, x: usize, y: usize) -> Result<[f64; 2], ImageError> {
