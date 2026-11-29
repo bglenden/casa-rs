@@ -9,7 +9,7 @@ in `.ps.zarr`.
 | Public Python parameter | Operation | MSv2 | MSv4 | End-to-end tests |
 | --- | --- | --- | --- | --- |
 | `tools.simulator.open(ms=…, outformat=…)` | Create a simulated observation at `close()` | Default or `outformat="msv2"` | `outformat="msv4"` with [simulation limits](#simulate-an-observation), including single-antenna SDGrid | [CASA and XRADIO simulation checks][simulator-tests] and [SDGrid creation][simulator-tp-tests] |
-| `tools.simulator.openfromms(ms=…)` | Predict or add thermal noise to an existing observation at `close()` | Yes | [Component prediction](#predict-into-an-existing-observation) and [thermal noise](#add-thermal-noise-to-an-existing-observation) | [Prediction][simulator-reopen-tests] and [thermal noise][simulator-thermal-tests] |
+| `tools.simulator.openfromms(ms=…)` | Append scans, predict or add thermal noise to an existing observation at `close()` | Yes | [Append](#append-to-an-existing-observation), [component prediction](#predict-into-an-existing-observation) and [thermal noise](#add-thermal-noise-to-an-existing-observation) | [Append][simulator-append-tests], [prediction][simulator-reopen-tests] and [thermal noise][simulator-thermal-tests] |
 | `tasks.simobserve(project=…, outformat=…)` | Create or continue a simulated observation in the project | Default or `outformat="msv2"` | `outformat="msv4"` for [interferometric and single-dish projects](#simulate-a-project), including interferometric Tsys noise and graphics | [Creation][simobserve-tests], [noise, graphics and total power][simobserve-graphics-tests], and [continuation][simobserve-thermal-tests] |
 | `tasks.importvla(vis=…, outformat=…)` | Create a MeasurementSet from a VLA archive | Default or `outformat="msv2"` | `outformat="msv4"` with [archive limits](#import-vla-archives) | [CASA and XRADIO archive checks][importvla-tests] |
 | `tasks.msconvert(vis=…)` | Read an existing MeasurementSet | Yes | Yes | [All four input/output pairings][format-tests] |
@@ -22,6 +22,7 @@ in `.ps.zarr`.
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
 [simulator-tp-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_simulator.py
+[simulator-append-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_simulator.py
 [simulator-thermal-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_thermal_formats_oracle.py
 [simobserve-thermal-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/simobserve_corruption_oracle.py
 [simulator-reopen-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_reopen_formats_oracle.py
@@ -102,8 +103,22 @@ units for every group it updates. Earlier stores with the `unkown` units
 attribute still open. Component writes refuse an unsupported unit before
 changing any group. Prediction updates the selected acquisitions, including
 flagged samples, and keeps any existing corrected and model groups in step
-with the base group. Use MSv2 for TaQL, image or beam prediction, single-dish
-sampling, or appending with `observe` and `observemany`.
+with the base group. Use MSv2 for TaQL, image or beam prediction and
+single-dish sampling.
+
+## Append to an existing observation
+
+MSv4 accepts one `observe` or `observemany` call after `openfromms`.
+The existing store must have one observing session and a base Jy group.
+Existing corrected and model groups also need Jy units and must share
+the base flag, weight, UVW and field/source datasets. The append can
+continue the current session or add one new session with
+`add_observation=True`.
+
+After scheduling those scans, a component-list `predict` can update the
+selected old and new acquisitions. `close()` publishes the new scans and
+the prediction together. Use MSv2 to combine append with corruption or to
+predict before scheduling the added scans.
 
 ## Add thermal noise to an existing observation
 

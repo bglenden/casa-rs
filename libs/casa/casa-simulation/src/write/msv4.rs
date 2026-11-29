@@ -99,6 +99,7 @@ pub(crate) fn write_processing_set(session: &Simulator) -> SimulatorResult<Vec<L
 pub(crate) fn append_processing_set(
     session: &Simulator,
     source: &OpenedObservation,
+    patch: Option<&Simulator>,
 ) -> SimulatorResult<Vec<Loss>> {
     let resources = &session.options().resources;
     let old = source.source.catalogue();
@@ -156,11 +157,23 @@ pub(crate) fn append_processing_set(
         .map_err(SimulatorError::admission)?,
     );
     let stage = Stage::reserve(path, "simulation-append").map_err(&error)?;
-    let rendered =
-        render_appended_datasets(session, &planned, &plans, &metadata, source, stage.path());
-    let flagged = match rendered
-        .and_then(|flagged| verify_directory(path, &source.directory).map(|()| flagged))
-    {
+    let mut appended = Vec::new();
+    let rendered = render_appended_datasets(
+        session,
+        &planned,
+        &plans,
+        &metadata,
+        source,
+        stage.path(),
+        patch.map(|_| &mut appended),
+    );
+    let flagged = match rendered.and_then(|flagged| {
+        if let Some(patch) = patch {
+            super::observation_patch::patch_append(patch, source, stage.path(), &appended)?;
+        }
+        verify_directory(path, &source.directory)?;
+        Ok(flagged)
+    }) {
         Ok(flagged) => flagged,
         Err(failure) => {
             stage.remove();
@@ -305,6 +318,7 @@ fn render_appended_datasets<'s>(
     metadata: &AppendMetadata,
     source: &OpenedObservation,
     stage: &std::path::Path,
+    mut appended: Option<&mut Vec<(usize, String)>>,
 ) -> SimulatorResult<bool> {
     let storage = |e: std::io::Error| SimulatorError::raised(format!("stage the MSv4 append: {e}"));
     use std::os::unix::fs::PermissionsExt;
@@ -365,8 +379,11 @@ fn render_appended_datasets<'s>(
             new_observation,
         )
         .map_err(&error)?;
-        casa_tables::publication::rename_without_replacing(&continued, &stage.join(name))
+        casa_tables::publication::rename_without_replacing(&continued, &stage.join(&name))
             .map_err(storage)?;
+        if let Some(scans) = appended.as_deref_mut() {
+            scans.push((source.stored_scans.len() + plan.scan_index, name));
+        }
     }
     Ok(flagged)
 }
