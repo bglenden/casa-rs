@@ -118,6 +118,10 @@ the base flag, weight, UVW and field/source datasets. The append can
 continue the current session or add one new session with
 `add_observation=True`.
 
+With one pending incremental component-list `predict` recorded before the
+append, `close()` updates only the selected original acquisitions and leaves
+the appended visibility groups as created.
+
 After scheduling those scans, a component-list `predict` or direct
 `setnoise` followed by `corrupt()` can update the selected old and new
 acquisitions. To combine them, use one incremental component-list `predict`
@@ -126,9 +130,8 @@ Both call orders are supported. With corruption first, the prediction adds
 to the already rounded noisy visibilities. Direct noise without prediction
 also supports `tsys-manual` and `tsys-atm`, which require stored effective
 integration times for the selected acquisitions. `close()` publishes the
-scans and updates together. Use MSv2
-for calibration corruption, other prediction/corruption sequences, or
-prediction before scheduling the added scans.
+scans and updates together. Use MSv2 for calibration corruption and other
+prediction or corruption sequences.
 
 ## Add thermal noise to an existing observation
 

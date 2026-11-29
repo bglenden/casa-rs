@@ -182,9 +182,18 @@ impl Simulator {
             .as_ref()
             .expect("held processing set");
         let catalogue = opened.source.catalogue();
-        if !self.data_plan.is_empty() || self.scans.iter().any(|scan| scan.planned().is_some()) {
+        if self.scans.iter().any(|scan| scan.planned().is_some()) {
             return Err(append_refusal(
-                "one observe or observemany call without DATA operations is supported",
+                "one observe or observemany call is supported",
+            ));
+        }
+        if !self.data_plan.is_empty()
+            && !self
+                .data_plan
+                .single_incremental_component_prediction(opened.stored_scans.len())
+        {
+            return Err(append_refusal(
+                "before observe or observemany, only one incremental component-list prediction with field and window selection is supported",
             ));
         }
         check_append_groups(&opened.source)?;
@@ -265,6 +274,16 @@ impl Simulator {
         &self,
         source: OpenedObservation,
     ) -> SimulatorResult<Vec<casa_ms::observation_io::creation::Loss>> {
+        let original_scans = source.stored_scans.len();
+        if self.data_plan.has_steps_before_append(original_scans)
+            && !self
+                .data_plan
+                .single_incremental_component_prediction(original_scans)
+        {
+            return Err(append_refusal(
+                "one incremental component-list prediction on the original scans is supported before append, with no additional DATA operations",
+            ));
+        }
         let patch = (!self.data_plan.is_empty()).then_some(self);
         if patch.is_some()
             && (self.data_plan.has_query()

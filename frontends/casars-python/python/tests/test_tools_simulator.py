@@ -788,6 +788,91 @@ def test_msv4_append_refuses_noise_and_prediction_with_different_selections(tmp_
     assert set(tmp_path.iterdir()) == before
 
 
+def _existing_scratch_append_session(path: Path) -> simulator:
+    sm = simulator(backend="cpu", workers=1)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    return sm
+
+
+@needs_measures
+def test_msv4_prediction_before_append_updates_only_original_selection(tmp_path: Path) -> None:
+    source = _msv4_scratch_append_fixture(tmp_path)
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    original = _stored_msv4_files(source)
+    dataset = next(path for path in original if len(path.parts) == 2 and path.name == "zarr.json")
+    groups = json.loads(original[dataset])["attributes"]["data_groups"]
+    visibility = {group["correlated_data"] for group in groups.values()}
+    observations = []
+    for predict in (False, True):
+        label = "predicted" if predict else "append-only"
+        output = shutil.copytree(source, tmp_path / f"{label}.ps.zarr")
+        sm = _existing_scratch_append_session(output)
+        if predict:
+            assert sm.setdata(fieldid=[0], spwid=[0])
+            assert sm.predict(complist=str(component), incremental=True)
+        assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+        assert _stored_msv4_files(output) == original
+        assert sm.close()
+        after = _stored_msv4_files(output)
+        for key, contents in original.items():
+            if len(key.parts) < 3 or key.parts[1] not in visibility or key.name == "zarr.json":
+                assert after[key] == contents, key
+        path = tmp_path / f"{label}.ms"
+        report = casars.tasks.msconvert(
+            vis=str(output), outputvis=str(path), outformat="msv2", padding="omitted",
+            datagroups=["base", "corrected", "model"],
+        )
+        assert report.successful, report.describe()
+        with closing(open_table(path)) as table:
+            assert table.nrows() == 216
+            order = np.lexsort(tuple(read_column(table, key) for key in ("ANTENNA2", "ANTENNA1", "TIME")))
+            observations.append({key: read_column(table, key)[order] for key in (
+                "TIME", "FIELD_ID", "SCAN_NUMBER", "ANTENNA1", "ANTENNA2", "DATA_DESC_ID",
+                "UVW", "WEIGHT", "FLAG", "EXPOSURE", "DATA", "CORRECTED_DATA", "MODEL_DATA",
+            )})
+
+    plain, predicted = observations
+    appended = plain["SCAN_NUMBER"] == 3
+    selected = (plain["FIELD_ID"] == 0) & ~appended
+    assert selected.sum() == appended.sum() == 72
+    for key, actual in predicted.items():
+        if key in ("DATA", "CORRECTED_DATA", "MODEL_DATA"):
+            assert np.all(np.any(actual[selected] != plain[key][selected], axis=(1, 2))), key
+            np.testing.assert_array_equal(actual[~selected], plain[key][~selected], err_msg=key)
+            np.testing.assert_array_equal(actual[appended], 0, err_msg=key)
+        else:
+            np.testing.assert_array_equal(actual, plain[key], err_msg=key)
+    assert _stored_msv4_files(source) == original
+
+
+@needs_measures
+@pytest.mark.parametrize("profile", ["replace", "mixed-scan-extents"])
+def test_msv4_prediction_before_append_refuses_other_profiles(tmp_path: Path, profile: str) -> None:
+    source = _msv4_scratch_append_fixture(tmp_path)
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    sibling = shutil.copytree(source, tmp_path / "sibling.ps.zarr")
+    before = set(tmp_path.iterdir())
+    original = _stored_msv4_files(source)
+    sm = _existing_scratch_append_session(source)
+    assert sm.setdata(fieldid=[0], spwid=[0])
+    assert sm.predict(complist=str(component), incremental=profile != "replace")
+    if profile == "replace":
+        with pytest.raises(NotImplementedError, match="before observe or observemany"):
+            sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+    else:
+        assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+        assert sm.setdata(fieldid=[0], spwid=[0])
+        assert sm.predict(complist=str(component), incremental=True)
+        with pytest.raises(NotImplementedError, match="no additional DATA operations"):
+            sm.close()
+    assert _stored_msv4_files(source) == _stored_msv4_files(sibling) == original
+    assert set(tmp_path.iterdir()) == before
+
+
 @needs_measures
 @pytest.mark.parametrize(("mode", "settings"), [
     ("tsys-manual", {"tau": 0.065, "tatmos": 20.0, "tground": 275.0, "senscoeff": -1.0}),
