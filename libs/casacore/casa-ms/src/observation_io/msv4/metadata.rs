@@ -36,6 +36,13 @@ impl super::Msv4Observation {
 }
 
 #[cfg(unix)]
+const DECLARED_TELESCOPE_MISSING: &str =
+    "MSv4 requires a declared overall_telescope_name in each antenna_xds";
+#[cfg(unix)]
+const DECLARED_TELESCOPE_CONFLICT: &str =
+    "MSv4 requires a consistent declared overall_telescope_name for each observation";
+
+#[cfg(unix)]
 impl super::Msv4Observation {
     /// The declared telescope of each observing session, in catalogue order.
     /// The callback admits both retained names and the current antenna dataset
@@ -48,17 +55,47 @@ impl super::Msv4Observation {
         &self,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<Vec<String>, ObservationError> {
+        self.read_overall_telescopes(grant, true)
+    }
+
+    /// For an output with an OBSERVATION table, use XRADIO's declared
+    /// overall telescope for that column. An observation without an
+    /// unambiguous declaration retains its constituent telescope label.
+    pub(in crate::observation_io) fn use_declared_observation_telescopes(
+        &mut self,
+        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+    ) -> Result<(), ObservationError> {
+        let names = self.read_overall_telescopes(grant, false)?;
+        let catalogue = Arc::get_mut(&mut self.catalogue).expect("unshared creation input");
+        for (observation, name) in catalogue.observations.iter_mut().zip(names) {
+            if !name.is_empty() {
+                observation.telescope = name;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_overall_telescopes(
+        &self,
+        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+        required: bool,
+    ) -> Result<Vec<String>, ObservationError> {
         const MISSING: ObservationError = ObservationError::Unsupported {
-            what: "MSv4 requires a declared overall_telescope_name in each antenna_xds",
+            what: DECLARED_TELESCOPE_MISSING,
         };
-        let mut retained = self
-            .catalogue
-            .observations
-            .len()
-            .saturating_mul(size_of::<String>());
+        let count = self.catalogue.observations.len();
+        let conflict_slots = if required { 0 } else { count };
+        let mut retained = count
+            .saturating_mul(size_of::<String>())
+            .saturating_add(conflict_slots.saturating_mul(size_of::<bool>()));
         grant(retained)?;
-        let mut names = vec![String::new(); self.catalogue.observations.len()];
+        let mut names = vec![String::new(); count];
+        let mut conflicts = vec![false; conflict_slots];
         for (dataset, partition) in self.datasets.iter().zip(&self.catalogue.partitions) {
+            let session = partition.observation.0 as usize;
+            if conflicts.get(session) == Some(&true) {
+                continue;
+            }
             let path = format!("{}/antenna_xds", dataset.path);
             let directory = self.root.join(path.trim_start_matches('/'));
             let header_bytes = super::held::group_metadata_bytes(&directory);
@@ -68,20 +105,30 @@ impl super::Msv4Observation {
                 .attributes()
                 .get("overall_telescope_name")
                 .and_then(Value::as_str)
-                .filter(|name| !name.trim().is_empty())
-                .ok_or(MISSING)?;
-            let known = &mut names[partition.observation.0 as usize];
+                .filter(|name| !name.trim().is_empty());
+            let Some(name) = name else {
+                if required {
+                    return Err(MISSING);
+                }
+                continue;
+            };
+            let known = &mut names[session];
             if known.is_empty() {
                 retained = retained.saturating_add(name.len());
                 grant(retained.saturating_add(header_bytes))?;
                 *known = name.to_string();
             } else if known != name {
-                return Err(ObservationError::Unsupported {
-                    what: "MSv4 requires a consistent declared overall_telescope_name for each observation",
-                });
+                if required {
+                    return Err(ObservationError::Unsupported {
+                        what: DECLARED_TELESCOPE_CONFLICT,
+                    });
+                }
+                retained = retained.saturating_sub(known.capacity());
+                *known = String::new();
+                conflicts[session] = true;
             }
         }
-        if names.is_empty() || names.iter().any(String::is_empty) {
+        if required && (names.is_empty() || names.iter().any(String::is_empty)) {
             return Err(MISSING);
         }
         Ok(names)

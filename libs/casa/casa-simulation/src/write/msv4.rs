@@ -18,8 +18,8 @@ use casa_ms::observation_io::{
 };
 use casa_observation::{
     AntennaId, AntennaPointing, BatchBuffers, BatchHeader, Catalogue, CorrelationAxis, FieldId,
-    ObservationId, OrderedBaseline, PartitionId, PointingSeries, Roles, ScanEntry, ScanId, Sharing,
-    TimeBaselineGrid, VisibilityUnits, WeightRule,
+    ObservationEntry, ObservationId, OrderedBaseline, PartitionId, PointingSeries, Roles,
+    ScanEntry, ScanId, Sharing, TimeBaselineGrid, VisibilityUnits, WeightRule,
 };
 
 use super::*;
@@ -105,14 +105,28 @@ pub(crate) fn append_processing_set(
     )
     .map_err(SimulatorError::admission)?;
     let _metadata = admit_metadata(session, resources)?;
+    let _session_info = session
+        .observations()
+        .get(old.observations.len())
+        .map(|added| {
+            // The catalogue and JSON each copy the strings, and JSON escapes
+            // a control byte to as many as six encoded bytes.
+            let bytes = added.project.len().saturating_add(added.observer.len());
+            admit(
+                resources.host(),
+                resources.policy(),
+                &Demand {
+                    phase: "the new MSv4 observing session's header",
+                    memory: (bytes as u64).saturating_mul(16),
+                },
+            )
+            .map_err(SimulatorError::admission)
+        })
+        .transpose()?;
     let planned = PlannedScan::of_all(session.scans())
-        .ok_or_else(|| unsupported("append requires one planned scan"))?;
-    let [scan] = planned.as_slice() else {
-        return Err(unsupported("append requires one planned scan"));
-    };
+        .ok_or_else(|| unsupported("append requires planned scans"))?;
     let mut plans = dataset_plans(&planned)?;
-    let plan = &mut plans[0];
-    let (catalogue, template) = append_catalogue(old, session, *scan, plan)?;
+    let metadata = append_catalogue(old, session, &planned, &mut plans)?;
     let path = session.path();
     verify_directory(path, &source.directory)?;
     let error = msv4_error("publish the appended MSv4 dataset");
@@ -134,17 +148,9 @@ pub(crate) fn append_processing_set(
         )
         .map_err(SimulatorError::admission)?,
     );
-    let name = append_dataset_name(path, old.partitions.len(), scan.scan.scan_number)?;
     let stage = Stage::reserve(path, "simulation-append").map_err(&error)?;
-    let rendered = render_appended_dataset(
-        session,
-        (&planned, *scan),
-        plan,
-        &catalogue,
-        source,
-        stage.path(),
-        (source.source.dataset_name(template), &name),
-    );
+    let rendered =
+        render_appended_datasets(session, &planned, &plans, &metadata, source, stage.path());
     let flagged = match rendered
         .and_then(|flagged| verify_directory(path, &source.directory).map(|()| flagged))
     {
@@ -157,11 +163,14 @@ pub(crate) fn append_processing_set(
     if let Some(leftover) = replacement.publish(stage).map_err(error)? {
         tracing::warn!(path = %leftover.display(), "the replaced processing set could not be removed");
     }
-    Ok(if flagged {
-        vec![Loss::RowFlags]
-    } else {
-        Vec::new()
-    })
+    let mut losses = Vec::new();
+    if flagged {
+        losses.push(Loss::RowFlags);
+    }
+    if !metadata.retain_observation {
+        losses.push(Loss::Column("OBSERVATION.TIME_RANGE".into()));
+    }
+    Ok(losses)
 }
 
 fn append_dataset_name(
@@ -180,101 +189,178 @@ fn append_dataset_name(
     Err(unsupported("no unused dataset name for the append"))
 }
 
+struct AppendMetadata {
+    catalogue: Arc<Catalogue>,
+    template: PartitionId,
+    retain_observation: bool,
+}
+
 fn append_catalogue(
     original: &Catalogue,
     session: &Simulator,
-    scan: PlannedScan<'_>,
-    plan: &mut DatasetPlan,
-) -> SimulatorResult<(Arc<Catalogue>, PartitionId)> {
-    let number = scan.scan.scan_number;
-    if original
-        .scans
-        .iter()
-        .any(|known| known.number.is_some_and(|known| known >= number))
-    {
-        return Err(unsupported(
-            "the append scan number does not follow the stored scans",
-        ));
-    }
+    planned: &[PlannedScan<'_>],
+    plans: &mut [DatasetPlan],
+) -> SimulatorResult<AppendMetadata> {
+    let first = planned[plans[0].scan_index];
+    let window = first.scan.spectral_window_id;
     let index = original
         .partitions
         .iter()
-        .position(|entry| entry.window.0 as usize == scan.scan.spectral_window_id)
+        .position(|entry| entry.window.0 as usize == window)
         .ok_or_else(|| unsupported("the append window has no stored dataset"))?;
-    let mut partition = original.partitions[index].clone();
-    partition
+    let mut template = original.partitions[index].clone();
+    template
         .data_groups
         .sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    if partition.observation.0 as i32 != scan.rows.observation_id {
-        return Err(unsupported(
-            "the append must reuse the window's observing session",
-        ));
-    }
+    let observation = ObservationId(first.rows.observation_id as u32);
+    let retain_observation = template.observation == observation;
     let mut catalogue = original.clone();
-    let scan_id = ScanId(catalogue.scans.len() as u32);
-    let intents: Vec<_> = state_intents(session, scan).map(str::to_owned).collect();
-    catalogue.scans.push(ScanEntry {
-        name: number.to_string(),
-        number: Some(number),
-        intents: intents.clone(),
-    });
-    plan.grid.scan_per_time.fill(scan_id);
-    partition.scans = vec![scan_id];
-    partition.intents = intents;
-    partition.fields = vec![FieldId(scan.scan.field_id as u32)];
-    partition.baselines.clone_from(&plan.grid.baselines);
-    partition.time_origin = plan.grid.time_origin;
-    partition.time_scale = plan.grid.time_scale;
-    catalogue.partitions = vec![partition];
-    Ok((Arc::new(catalogue), PartitionId(index as u32)))
+    catalogue.partitions.clear();
+    if !retain_observation {
+        if observation.0 as usize != original.observations.len() {
+            return Err(unsupported(
+                "the append needs the stored or one new observing session",
+            ));
+        }
+        let added = &session.observations()[observation.0 as usize];
+        let created = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        catalogue.observations.push(ObservationEntry {
+            telescope: session.telescope().to_owned(),
+            observers: vec![added.observer.clone()],
+            project: added.project.clone(),
+            execution_block: None,
+            session_reference: Some(format!("urn:casa-rs:simulator:{created}:{}", observation.0)),
+            scheduling_block: None,
+            time_range: None,
+            release_date: None,
+            flagged: None,
+        });
+    }
+    let stored_max = original
+        .scans
+        .iter()
+        .filter_map(|entry| entry.number)
+        .max()
+        .unwrap_or(0);
+    let mut previous = None;
+    for plan in plans {
+        let scan = planned[plan.scan_index];
+        if scan.scan.spectral_window_id != window
+            || scan.rows.observation_id != first.rows.observation_id
+        {
+            return Err(unsupported(
+                "the appended scans must share the window and observing session",
+            ));
+        }
+        let number = scan.scan.scan_number;
+        if number <= stored_max {
+            return Err(unsupported(
+                "the append scan number does not follow the stored scans",
+            ));
+        }
+        let intents: Vec<_> = state_intents(session, scan).map(str::to_owned).collect();
+        let scan_id = if let Some((_, id)) = previous.filter(|(last, _)| *last == number) {
+            id
+        } else {
+            let id = ScanId(catalogue.scans.len() as u32);
+            catalogue.scans.push(ScanEntry {
+                name: number.to_string(),
+                number: Some(number),
+                intents: intents.clone(),
+            });
+            previous = Some((number, id));
+            id
+        };
+        plan.grid.scan_per_time.fill(scan_id);
+        let mut partition = template.clone();
+        partition.observation = observation;
+        partition.scans = vec![scan_id];
+        partition.intents = intents;
+        partition.fields = vec![FieldId(scan.scan.field_id as u32)];
+        partition.baselines.clone_from(&plan.grid.baselines);
+        partition.time_origin = plan.grid.time_origin;
+        partition.time_scale = plan.grid.time_scale;
+        catalogue.partitions.push(partition);
+    }
+    Ok(AppendMetadata {
+        catalogue: Arc::new(catalogue),
+        template: PartitionId(index as u32),
+        retain_observation,
+    })
 }
 
-fn render_appended_dataset<'s>(
+fn render_appended_datasets<'s>(
     session: &'s Simulator,
-    scans: (&[PlannedScan<'s>], PlannedScan<'s>),
-    plan: &DatasetPlan,
-    catalogue: &Arc<Catalogue>,
+    planned: &[PlannedScan<'s>],
+    plans: &[DatasetPlan],
+    metadata: &AppendMetadata,
     source: &OpenedObservation,
     stage: &std::path::Path,
-    (observed, name): (&str, &str),
 ) -> SimulatorResult<bool> {
     let storage = |e: std::io::Error| SimulatorError::raised(format!("stage the MSv4 append: {e}"));
     use std::os::unix::fs::PermissionsExt;
 
     let parent = stage.parent().expect("private stage parent");
     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).map_err(storage)?;
-    let donor = tempfile::tempdir_in(parent).map_err(storage)?;
-    let path = donor.path().join("dataset.ps.zarr");
     let error = msv4_error("stage the appended MSv4 dataset");
-    let set = Msv4ProcessingSetWriter::create(&path).map_err(&error)?;
-    let date = casa_core::quanta::time::utc_now_iso8601();
-    let flagged = write_dataset(
-        session,
-        scans,
-        plan,
-        (&set, catalogue, PartitionId(0)),
-        (name.to_string(), &date),
-    )?;
-    set.finish().map_err(&error)?;
     copy_held_msv4(&source.directory, stage, true).map_err(&error)?;
-    let inherited = stage.join(observed);
-    let continued = path.join(name);
-    let bytes = Msv4ProcessingSetWriter::session_metadata_bytes(stage, &inherited, &continued)
-        .map_err(&error)?;
+    let inherited = stage.join(source.source.dataset_name(metadata.template));
+    let date = casa_core::quanta::time::utc_now_iso8601();
     let resources = &session.options().resources;
-    let _attributes = admit(
-        resources.host(),
-        resources.policy(),
-        &Demand {
-            phase: "the continued MSv4 observing session",
-            memory: bytes as u64,
-        },
-    )
-    .map_err(SimulatorError::admission)?;
-    Msv4ProcessingSetWriter::inherit_staged_session(stage, &inherited, &continued)
+    let old_datasets = source.source.catalogue().partitions.len();
+    // CASA leaves a reopened simulator's new OBSERVATION release date at
+    // MJD 0 and its overall telescope unset. XRADIO represents those
+    // values without changing the inherited physical antenna coordinates.
+    let new_observation =
+        (!metadata.retain_observation).then_some(("1858-11-17T00:00:00.000000", "Unknown"));
+    let mut flagged = false;
+    for (index, plan) in plans.iter().enumerate() {
+        let scan = planned[plan.scan_index];
+        let name = append_dataset_name(
+            stage,
+            old_datasets.saturating_add(index),
+            scan.scan.scan_number,
+        )?;
+        let donor = tempfile::tempdir_in(parent).map_err(storage)?;
+        let path = donor.path().join("dataset.ps.zarr");
+        let set = Msv4ProcessingSetWriter::create(&path).map_err(&error)?;
+        flagged |= write_dataset(
+            session,
+            (planned, scan),
+            plan,
+            (&set, &metadata.catalogue, PartitionId(index as u32)),
+            (name.clone(), &date),
+        )?;
+        set.finish().map_err(&error)?;
+        let continued = path.join(&name);
+        let bytes = Msv4ProcessingSetWriter::session_metadata_bytes(
+            stage,
+            &inherited,
+            &continued,
+            new_observation.is_some(),
+        )
         .map_err(&error)?;
-    casa_tables::publication::rename_without_replacing(&continued, &stage.join(name))
-        .map_err(storage)?;
+        let _attributes = admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: "the continued MSv4 observing session",
+                memory: bytes as u64,
+            },
+        )
+        .map_err(SimulatorError::admission)?;
+        Msv4ProcessingSetWriter::inherit_staged_session(
+            stage,
+            &inherited,
+            &continued,
+            new_observation,
+        )
+        .map_err(&error)?;
+        casa_tables::publication::rename_without_replacing(&continued, &stage.join(name))
+            .map_err(storage)?;
+    }
     Ok(flagged)
 }
 
@@ -315,8 +401,16 @@ fn admit_metadata(
         .iter()
         .fold(catalogue_channels, |total, scan| {
             let channels = session.spectral_windows()[scan.spectral_window_id].channel_count as u64;
+            let intents = scan.planned().map_or(0, |rows| {
+                let mode = &session.states()[rows.state_id].obs_mode;
+                let terms = 1 + mode.bytes().filter(|&byte| byte == b',').count() as u64;
+                (mode.len() as u64)
+                    .saturating_mul(16)
+                    .saturating_add(terms.saturating_mul(6 * size_of::<String>() as u64))
+            });
             total
                 .saturating_add(channels.saturating_mul(96))
+                .saturating_add(intents)
                 .saturating_add(4096)
         });
     let metadata_rows = session.antennas().len()

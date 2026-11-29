@@ -165,21 +165,26 @@ impl Msv4ProcessingSetWriter {
         processing_set: &Path,
         source: &Path,
         continuation: &Path,
+        new_observation: bool,
     ) -> Result<usize, ObservationError> {
-        [processing_set, source, continuation].into_iter().try_fold(
-            GROUP_METADATA_OVERHEAD,
-            |total, dataset| {
+        let antenna = source.join("antenna_xds");
+        [processing_set, source, continuation]
+            .into_iter()
+            .chain(new_observation.then_some(antenna.as_path()))
+            .try_fold(GROUP_METADATA_OVERHEAD, |total, dataset| {
                 let bytes = std::fs::metadata(dataset.join("zarr.json"))
                     .map_err(storage)?
                     .len();
                 Ok(total.saturating_add(decoded_group_metadata_bytes(bytes)))
-            },
-        )
+            })
     }
 
-    /// Carry the existing session's standard observation, processor and
-    /// antenna representation to the continuation in private staging. Its
-    /// creation time, acquisition axes and payload describe the new dataset.
+    /// Carry the existing processor and antenna representation into a
+    /// privately staged continuation. Retain exact observing metadata when
+    /// it continues the same session. A new session uses its generated
+    /// observing metadata and the supplied (release date, overall telescope).
+    /// Its constituent antennas remain those of the source. The dataset
+    /// keeps its own creation time, axes and payload in either case.
     /// The caller holds the workspace for the group documents and has
     /// checked that both datasets use the same antenna identities.
     ///
@@ -191,6 +196,7 @@ impl Msv4ProcessingSetWriter {
         processing_set: &Path,
         source: &Path,
         continuation: &Path,
+        new_observation: Option<(&str, &str)>,
     ) -> Result<(), ObservationError> {
         let open = |path: &Path| -> Result<Group<FilesystemStore>, ObservationError> {
             let store = Arc::new(FilesystemStore::new(path).map_err(storage)?);
@@ -216,15 +222,23 @@ impl Msv4ProcessingSetWriter {
         }
         let mut source_group = open(source)?;
         let mut continuation_group = open(continuation)?;
-        let observation = source_group
-            .attributes_mut()
-            .remove("observation_info")
-            .filter(|info| info.is_object() && info["release_date"].is_string())
-            .ok_or_else(|| {
-                request_error("a continuation needs the stored observation and release date")
-            })?;
         let attributes = continuation_group.attributes_mut();
-        attributes.insert("observation_info".into(), observation);
+        if let Some((release_date, _)) = new_observation {
+            let info = attributes
+                .get_mut("observation_info")
+                .and_then(serde_json::Value::as_object_mut)
+                .ok_or_else(|| request_error("a new session needs generated observation info"))?;
+            info.insert("release_date".into(), release_date.into());
+        } else {
+            let observation = source_group
+                .attributes_mut()
+                .remove("observation_info")
+                .filter(|info| info.is_object() && info["release_date"].is_string())
+                .ok_or_else(|| {
+                    request_error("a continuation needs the stored observation and release date")
+                })?;
+            attributes.insert("observation_info".into(), observation);
+        }
         attributes.remove("processor_info");
         if let Some(processor) = source_group.attributes_mut().remove("processor_info") {
             attributes.insert("processor_info".into(), processor);
@@ -236,7 +250,15 @@ impl Msv4ProcessingSetWriter {
                 .map_err(storage)?;
         let generated = continuation.join("antenna_xds");
         std::fs::remove_dir_all(&generated).map_err(storage)?;
-        crate::observation_io::copy_held_msv4(&original, &generated, true)
+        crate::observation_io::copy_held_msv4(&original, &generated, true)?;
+        if let Some((_, telescope)) = new_observation {
+            let mut antennas = open(&generated)?;
+            antennas
+                .attributes_mut()
+                .insert("overall_telescope_name".into(), telescope.into());
+            antennas.store_metadata().map_err(storage)?;
+        }
+        Ok(())
     }
 
     /// Publish the processing set: every declared dataset must be complete

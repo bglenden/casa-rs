@@ -552,6 +552,34 @@ impl Simulator {
     /// No antennas, spectral window or field, or none of the given names
     /// (CASA logs the error and returns `False`).
     pub fn observe(&mut self, spec: &ObserveSpec) -> SimulatorResult<()> {
+        let _request = if self.opened_observation.is_some() {
+            // The one-pointing request owns copies while the common planner
+            // admits the separate metadata that the session will retain.
+            let bytes = [
+                size_of::<observe::Pointing>(),
+                spec.source.len(),
+                spec.spectral_window.len(),
+                spec.state.obs_mode.len(),
+                spec.observer.len(),
+                spec.project.len(),
+            ]
+            .into_iter()
+            .fold(0_usize, usize::saturating_add);
+            let resources = &self.options.resources;
+            Some(
+                casa_imaging_runtime::admit(
+                    resources.host(),
+                    resources.policy(),
+                    &casa_imaging_runtime::Demand {
+                        phase: "the MSv4 simulator's appended scan plan request",
+                        memory: bytes as u64,
+                    },
+                )
+                .map_err(SimulatorError::admission)?,
+            )
+        } else {
+            None
+        };
         self.observe_many(&ObserveManySpec::from(spec))
     }
 
@@ -566,11 +594,11 @@ impl Simulator {
     /// an epoch and position.
     pub fn observe_many(&mut self, spec: &ObserveManySpec) -> SimulatorResult<()> {
         if self.opened_observation.is_some() {
-            self.prepare_observation_append(spec)?;
+            self.plan_observation_append(spec)
         } else {
             self.prepare_existing_append()?;
+            self.plan_pointings(spec)
         }
-        self.plan_pointings(spec)
     }
 
     /// `sm.setdata(spwid, fieldid, msselect)`: select the rows the next
