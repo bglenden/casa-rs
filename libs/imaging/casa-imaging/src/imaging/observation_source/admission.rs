@@ -286,6 +286,8 @@ pub(crate) fn admit_batches(
             memory: source as u64 + passes(rows),
         },
     )?;
+    #[cfg(test)]
+    super::aggregation_probe::record_grant(reservation.memory(), rows, &times_per_batch);
     Ok(Admitted {
         value: Batching {
             times_per_batch,
