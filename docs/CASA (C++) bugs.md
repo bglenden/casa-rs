@@ -11251,6 +11251,23 @@ at zero seconds (#1055).
 [casacore MAIN columns](https://casacore.github.io/casacore/classcasacore_1_1MSMainEnums.html)
 [CASA plotting documentation](https://casadocs.readthedocs.io/en/v6.7.4/notebooks/data_examination.html)
 
+## PlotMS can export native POINTING directions at the wrong angular scale
+
+In CASA 6.7.6.14, export Time versus Antenna Declination as text for one
+autocorrelation in J2000 with nearest interpolation. Store the two
+axes of the native `POINTING.DIRECTION` coefficients in degrees and
+declare `QuantumUnits=["deg","deg"]`. For physical declinations of
+−28°, −25° and −32°, PlotMS exports approximately −0.48869, −0.43633
+and −0.55851 as degrees. The same synthetic observation encoded in
+radians exports the expected declinations.
+
+casa-rs interprets each direction axis using its declared unit before
+interpolation. Both encodings of the same physical track therefore
+export the same declinations. The installed regression also uses a
+radian longitude with a degree latitude to check per-axis units
+(#1055).
+[Casacore MeasurementSet units and measures](https://casacore.github.io/casacore-notes/264.html)
+
 ## PlotMS can terminate while exporting Real from FLOAT_DATA
 
 With CASA 6.7.6.14 and casaplotms 2.9.1, select XX and channels 1 through
