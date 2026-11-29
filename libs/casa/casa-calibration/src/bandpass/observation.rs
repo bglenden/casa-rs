@@ -226,13 +226,10 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn bandpass_keeps_channelized_bins_across_read_fragments() {
-        let root = trial_ms();
-        let path = root.path().join("ms_trial.ms");
-        let mut request = BandpassSolveRequest {
+    fn point_source_request(output_table: std::path::PathBuf) -> BandpassSolveRequest {
+        BandpassSolveRequest {
             selection: Default::default(),
-            output_table: root.path().join("whole.cal"),
+            output_table,
             refant: RefAntSelector::Expression {
                 selection: "0".to_owned(),
                 strict: false,
@@ -253,7 +250,102 @@ mod tests {
                 min_baselines_per_antenna: 2,
                 ..BandpassSolveCuts::CASA_DEFAULTS
             }),
-        };
+        }
+    }
+
+    #[cfg(feature = "solve-test-hooks")]
+    #[test]
+    #[ignore = "requires the independent interleaved-window XRADIO fixture"]
+    fn measure_msv4_bandpass_aggregation() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::time::Instant;
+
+        use crate::solve_test_hooks::{Checkpoint, with_observer};
+        use serde_json::json;
+
+        let path = std::path::PathBuf::from(std::env::var_os("CASA_RS_AGGREGATE_INPUT").unwrap());
+        let output =
+            std::path::PathBuf::from(std::env::var_os("CASA_RS_AGGREGATE_OUTPUT").unwrap());
+        let batch = std::env::var("CASA_RS_AGGREGATE_BATCH").unwrap();
+        assert!(batch == "small" || batch == "large");
+        let trace = std::env::var_os("CASA_RS_AGGREGATE_TRACE").is_some();
+        assert!(is_msv4_store(&path));
+        let mut request = point_source_request(output);
+        if let Ok(snr) = std::env::var("CASA_RS_AGGREGATE_MIN_SNR") {
+            request.cuts.as_mut().unwrap().min_snr = snr.parse().unwrap();
+        }
+        let events = Rc::new(RefCell::new(Vec::with_capacity(4)));
+        let measured = Rc::clone(&events);
+        if trace {
+            eprintln!("bandpass_aggregation_solve_begin");
+        }
+        let start = Instant::now();
+        let report = with_observer(
+            move |event| {
+                match event {
+                    Checkpoint::ObservationReadStarted(partition, ..) => {
+                        if trace {
+                            eprintln!("bandpass_aggregation_begin {partition}");
+                        }
+                    }
+                    Checkpoint::ObservationReadFinished(partition, _) => {
+                        if trace {
+                            eprintln!("bandpass_aggregation_end {partition}");
+                        }
+                    }
+                    _ => return,
+                }
+                measured.borrow_mut().push(event);
+            },
+            batch == "small",
+            || {
+                solve(
+                    &path,
+                    &request,
+                    CalibrationOutputMode::Create,
+                    BandpassSolveControls::default(),
+                    SolveControl::default(),
+                )
+                .expect("channelized observation solve")
+                .expect("shared observation route")
+            },
+        );
+        let seconds = start.elapsed().as_secs_f64();
+        if trace {
+            eprintln!("bandpass_aggregation_solve_end");
+        }
+        assert_eq!(report.solution_row_count, 20);
+        assert_eq!(report.spectral_window_ids.len(), 2);
+        let parts = events.borrow();
+        assert_eq!(parts.len(), 4);
+        let counters = parts.chunks_exact(2).map(|pair| {
+            let [Checkpoint::ObservationReadStarted(partition, budget, batch_cap),
+                 Checkpoint::ObservationReadFinished(finished, io)] = pair else {
+                panic!("unexpected observation checkpoints: {pair:?}");
+            };
+            assert_eq!(partition, finished);
+            assert_eq!(io.batches, if batch == "small" { 12 } else { 1 });
+            json!({
+                "partition": partition, "admitted_bytes": budget, "batch_cap": batch_cap,
+                "batches": io.batches, "variable_reads": io.read_calls,
+                "modeled_decode_units": io.decode_units, "delivered_bytes": io.delivered_bytes,
+                "adapter_copied_elements": io.copied_elements, "buffer_growths": io.buffer_growths,
+            })
+        }).collect::<Vec<_>>();
+        println!(
+            "bandpass_aggregation {}",
+            json!({
+                "batch": batch, "solve_seconds": seconds, "partitions": counters, "report": report,
+            })
+        );
+    }
+
+    #[test]
+    fn bandpass_keeps_channelized_bins_across_read_fragments() {
+        let root = trial_ms();
+        let path = root.path().join("ms_trial.ms");
+        let mut request = point_source_request(root.path().join("whole.cal"));
         with_bandpass_observation(&path, admit_bandpass_msv2, |input| {
             let controls = BandpassSolveControls::default();
             let mode = CalibrationOutputMode::Create;
