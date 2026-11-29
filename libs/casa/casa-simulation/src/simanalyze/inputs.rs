@@ -53,9 +53,17 @@ pub(super) fn discover(
             .map(|value| p.locate(directory, value.trim()))
             .collect()
     };
-    if default && sets.is_empty() && candidates.iter().any(|path| is_msv4_store(path)) {
+    let discover_processing_sets = default && sets.is_empty();
+    if discover_processing_sets {
+        sets = default_processing_sets(candidates);
+    }
+    let includes_msv4 = sets.iter().any(|path| is_msv4_store(path));
+    if default
+        && ((includes_msv4 && !discover_processing_sets)
+            || (sets.is_empty() && candidates.iter().any(|path| is_msv4_store(path))))
+    {
         return Err(msv4_input_refusal(
-            "MSv4 simanalyze requires an explicit vis (#1055)",
+            "MSv4 simanalyze default discovery requires a .ps.zarr input; name other inputs explicitly (#1055)",
         ));
     }
     let mut result = Inputs {
@@ -64,15 +72,14 @@ pub(super) fn discover(
         msv4: None,
         maximum_uv_m: None,
     };
-    if sets.iter().any(|path| is_msv4_store(path)) {
-        if default
-            || sets.len() != 1
+    if includes_msv4 {
+        if sets.len() != 1
             || !p.flag("image")
             || p.flag("analyze")
             || !matches!(p.text("graphics"), "" | "none")
         {
             return Err(msv4_input_refusal(
-                "MSv4 simanalyze requires one explicit vis, image=True, analyze=False and graphics='none' (#1055)",
+                "MSv4 simanalyze requires one vis, image=True, analyze=False and graphics='none' (#1055)",
             ));
         }
         let (input, maximum) = msv4_imaging_input(&sets[0], resources)?;
@@ -122,6 +129,21 @@ pub(super) fn discover(
         return Err(failure("No MS found to image"));
     }
     Ok(result)
+}
+
+fn default_processing_sets(candidates: &[PathBuf]) -> Vec<PathBuf> {
+    candidates
+        .iter()
+        .filter_map(|path| {
+            let stem = path.file_name()?.to_str()?.strip_suffix(".ps.zarr")?;
+            if !is_msv4_store(path) {
+                return None;
+            }
+            let has_noisy_sibling = !stem.ends_with(".noisy")
+                && is_msv4_store(&path.with_file_name(format!("{stem}.noisy.ps.zarr")));
+            (!has_noisy_sibling).then(|| path.clone())
+        })
+        .collect()
 }
 
 fn msv4_imaging_input(

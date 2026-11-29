@@ -87,12 +87,15 @@ def _single_array_formats(root):
                     if p.is_file() and p.name != "table.lock"}
         selection = f"{vis.name},absent.ms" if format == "msv2" else vis.name
         assert tasks.simanalyze(vis=selection, **imaging) is None
-        result = NativeImageView.open(project / "single.alma.cycle1.1.image")
-        assert list(result.shape) == [64, 64, 1, 1]
-        pixels = result.get_slice([0] * 4, list(result.shape))
-        mask = result.get_mask_slice([0] * 4, list(result.shape))
+        image = project / "single.alma.cycle1.1.image"
+        pixels, mask = _image_content(image)
         assert np.any(mask) and np.any(pixels[mask] != 0)
         images.append((pixels, mask))
+        if format == "msv4":
+            # An empty prospective sibling with the expected name is no MS.
+            (project / "single.alma.cycle1.1.noisy.ps.zarr").mkdir()
+            assert tasks.simanalyze(**imaging) is None
+            _assert_same_image(image, pixels, mask)
         assert {p.relative_to(vis): p.read_bytes() for p in vis.rglob("*")
                 if p.is_file() and p.name != "table.lock"} == previous
 
@@ -100,6 +103,9 @@ def _single_array_formats(root):
     np.testing.assert_array_equal(xradio_mask, legacy_mask)
     assert np.linalg.norm((xradio - legacy)[legacy_mask]) / np.linalg.norm(legacy[legacy_mask]) < 1e-6
 
+    _default_noisy_formats(root, dict(params, pwv=0.5))
+
+    os.chdir(root / "msv4")
     sys.modules["matplotlib"] = None
     kept = Path("kept")
     kept.mkdir()
@@ -111,8 +117,59 @@ def _single_array_formats(root):
     assert marker.read_text() == "keep" and list(kept.iterdir()) == [marker]
     with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'"):
         tasks.simanalyze(project="single", vis=vis.name)
-    with pytest.raises(tasks.TaskParameterError, match="requires an explicit vis"):
+    with pytest.raises(tasks.TaskParameterError, match="graphics='none'"):
         tasks.simanalyze(project="single")
+
+
+def _image_content(image):
+    result = NativeImageView.open(image)
+    shape = list(result.shape)
+    assert shape == [64, 64, 1, 1]
+    return result.get_slice([0] * 4, shape), result.get_mask_slice([0] * 4, shape)
+
+
+def _assert_same_image(image, pixels, mask):
+    actual_pixels, actual_mask = _image_content(image)
+    np.testing.assert_array_equal(actual_mask, mask)
+    np.testing.assert_array_equal(actual_pixels, pixels)
+
+
+def _default_noisy_formats(root, params):
+    imaging = dict(project="noisy", skymodel=params["skymodel"], imsize=[64, 64],
+                   cell="0.75arcsec", niter=0, graphics="none", analyze=False)
+    stored = {}
+    for format, suffix in (("msv2", ".ms"), ("msv4", ".ps.zarr")):
+        os.chdir(root / format)
+        assert tasks.simalma(project="noisy", outformat=format, **params) is None
+        project = Path.cwd() / "noisy"
+        clean = project / f"noisy.alma.cycle1.1{suffix}"
+        noisy = project / f"noisy.alma.cycle1.1.noisy{suffix}"
+        assert clean.is_dir() and noisy.is_dir()
+        stored[format] = noisy
+        header = "table.dat" if format == "msv2" else "zarr.json"
+        assert (clean / header).is_file() and (noisy / header).is_file()
+        assert tasks.simanalyze(**imaging) is None
+        image, = project.glob("*.image")
+        assert image.name == "noisy.alma.cycle1.1.noisy.image"
+        pixels, mask = _image_content(image)
+        assert tasks.simanalyze(vis=noisy.name, **imaging) is None
+        _assert_same_image(image, pixels, mask)
+        if format == "msv4":
+            # A second independent observation is ambiguous under this profile.
+            shutil.copytree(noisy, project / "other.ps.zarr")
+            with pytest.raises(tasks.TaskParameterError, match="requires one vis"):
+                tasks.simanalyze(**imaging)
+            assert list(project.glob("*.image")) == [image]
+            _assert_same_image(image, pixels, mask)
+
+    os.chdir(root / "msv2")
+    legacy = stored["msv2"]
+    foreign = legacy.parent / "foreign.ps.zarr"
+    shutil.copytree(stored["msv4"], foreign)
+    assert tasks.simanalyze(**imaging) is None
+    assert [p.name for p in legacy.parent.glob("*.image")] == ["noisy.alma.cycle1.1.noisy.image"]
+    with pytest.raises(tasks.TaskParameterError, match="requires one vis"):
+        tasks.simanalyze(vis=f"{legacy.name},{foreign.name}", **imaging)
 
 
 if __name__ == "__main__":
