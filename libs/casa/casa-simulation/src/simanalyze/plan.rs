@@ -7,10 +7,9 @@ use crate::{
     simutil::{analysis, qa},
 };
 use casa_coordinates::{Coordinate, CoordinateModel};
-use casa_core::{ScalarValue, quanta::Quantity};
+use casa_core::quanta::Quantity;
 use casa_images::PagedImage;
-use casa_ms::columns::uvw_column::UvwColumn;
-use casa_ms::{MeasurementSet, SubtableId};
+use casa_ms::observation_io::msv2_source_count_and_channels;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
@@ -122,7 +121,7 @@ pub(super) fn prepare(
         )));
     }
     let candidates = files(&directory)?;
-    let inputs = inputs::discover(p, &directory, &candidates)?;
+    let inputs = inputs::discover(p, &directory, &candidates, resources)?;
     let concat_weights = if inputs.synthesis.len() > 1 {
         inputs::concat_weights(&inputs.synthesis)?
     } else {
@@ -139,6 +138,11 @@ pub(super) fn prepare(
             .cloned()
             .unwrap_or_default()
     };
+    let visibility_suffix = if inputs.msv4.is_some() {
+        ".ps.zarr"
+    } else {
+        ".ms"
+    };
     let stem = if p.flag("image") {
         if inputs.synthesis.is_empty() {
             format!("{project}.sd")
@@ -146,7 +150,7 @@ pub(super) fn prepare(
             ms.file_name()
                 .unwrap()
                 .to_string_lossy()
-                .trim_end_matches(".ms")
+                .trim_end_matches(visibility_suffix)
                 .to_owned()
         }
     } else if matches!(p.text("imagename"), "" | "default") {
@@ -181,7 +185,11 @@ pub(super) fn prepare(
         .first()
         .or(inputs.total_power.as_ref())
         .and_then(|path| path.file_name())
-        .map(|name| name.to_string_lossy().trim_end_matches(".ms").to_owned())
+        .map(|name| {
+            name.to_string_lossy()
+                .trim_end_matches(visibility_suffix)
+                .to_owned()
+        })
         .unwrap_or_else(|| stem.clone());
     models.sort_by_key(|path| {
         (
@@ -265,14 +273,21 @@ fn imaging(
         size.push(size[0]);
     }
     let frequency = model.coordinates().coordinate(2).reference_value()[0];
-    let minimum = inputs
-        .synthesis
-        .iter()
-        .map(|path| minimum_size(path, cell[0], frequency, resources))
-        .try_fold(None::<f64>, |value, next| {
-            next.map(|next| Some(value.map_or(next, |old| old.min(next))))
-        })?
-        .unwrap_or(0.);
+    let minimum = if let Some(maximum) = inputs.maximum_uv_m {
+        minimum_size(maximum, cell[0], frequency)?
+    } else {
+        inputs
+            .synthesis
+            .iter()
+            .map(|path| {
+                let (maximum, _) = inputs::uv_geometry(path, resources)?;
+                minimum_size(maximum, cell[0], frequency)
+            })
+            .try_fold(None::<f64>, |value, next| {
+                next.map(|next| Some(value.map_or(next, |old| old.min(next))))
+            })?
+            .unwrap_or(0.)
+    };
     let size = planned_sizes(&size, model.shape(), model_cell, cell, minimum, resources)?;
     let size = if inputs.synthesis.is_empty() {
         size
@@ -284,20 +299,14 @@ fn imaging(
         .first()
         .or(inputs.total_power.as_ref())
         .expect("image input");
-    let ms = MeasurementSet::open(input).map_err(failure)?;
-    let source = ms
-        .subtable(SubtableId::Source)
-        .ok_or_else(|| failure("MS has no SOURCE table"))?;
-    let codes = source.column_accessor("CODE").map_err(failure)?;
-    let fields = (0..source.row_count())
-        .filter(|&row| matches!(codes.scalar_cell(row), Ok(ScalarValue::String(v)) if v=="OBJ"))
-        .count();
+    let (fields, nchan) = if let Some(input) = &inputs.msv4 {
+        (1, input.channels)
+    } else {
+        msv2_source_count_and_channels(input, "OBJ")
+            .map_err(failure)?
+            .ok_or_else(|| failure("MS has no SOURCE table"))?
+    };
     let startmodel = p.locate(directory, p.text("modelimage"));
-    let nchan = ms
-        .spectral_window()
-        .map_err(failure)?
-        .num_chan(0)
-        .map_err(failure)?;
     Ok(json!({ "vis": ms_path, "selectdata": false, "imagename": root,
         "cell": cell.map(|v|format!("{v}rad")), "imsize": size,
         "phasecenter": if p.text("imdirection").is_empty() {refdir.as_str()} else {p.text("imdirection")},
@@ -312,21 +321,7 @@ fn imaging(
     }).as_object().unwrap().clone())
 }
 
-fn minimum_size(
-    path: &Path,
-    cell: f64,
-    frequency: f64,
-    resources: SessionResources,
-) -> Result<f64, SimobserveError> {
-    casa_imaging_runtime::charge_process_caches(resources.host(), resources.policy())
-        .map_err(failure)?;
-    let ms = MeasurementSet::open(path).map_err(failure)?;
-    let uvw = UvwColumn::new(ms.main_table());
-    let mut maximum = 0f64;
-    for row in 0..ms.main_table().row_count() {
-        let [u, v, _] = uvw.get(row).map_err(failure)?;
-        maximum = maximum.max(u).max(v);
-    }
+fn minimum_size(maximum: f64, cell: f64, frequency: f64) -> Result<f64, SimobserveError> {
     if maximum <= 0. {
         return Err(failure("an interferometric image needs positive u or v"));
     }

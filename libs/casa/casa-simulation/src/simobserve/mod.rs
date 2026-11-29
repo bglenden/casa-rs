@@ -151,6 +151,14 @@ pub enum SimobserveError {
     /// What CASA's task raises, with its message.
     #[error("{0}")]
     Raised(String),
+    /// A requested parameter cannot represent the selected workflow.
+    #[error("{reason}")]
+    Parameter {
+        /// The public parameter.
+        name: &'static str,
+        /// The unsupported input or output feature.
+        reason: &'static str,
+    },
     /// A quantity or direction the `simutil` helpers refuse.
     #[error(transparent)]
     Simutil(#[from] SimutilError),

@@ -90,7 +90,8 @@ pub fn default_parameters() -> Map<String, Value> {
         "threshold": "0.0001Jy",
         "graphics": "both",
         "verbose": false,
-        "overwrite": false
+        "overwrite": false,
+        "outformat": "msv2"
     });
     match value {
         Value::Object(map) => map,

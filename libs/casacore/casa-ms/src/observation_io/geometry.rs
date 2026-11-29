@@ -4,7 +4,7 @@
 use std::ops::ControlFlow;
 use std::path::Path;
 
-use casa_core::PrimitiveType;
+use casa_core::{PrimitiveType, ScalarValue};
 use casa_tables::{
     ArrayShapeContract, ColumnType, LockMode, LockOptions, SelectedArray1DCellsMut, Table,
     TableOptions,
@@ -12,7 +12,45 @@ use casa_tables::{
 
 use super::msv2::{catalogue::require_units, held::table_opening_bytes};
 use super::{ObservationError, is_msv4_store};
-use crate::TARGET_BATCH_BYTES;
+use crate::{MeasurementSet, MsError, SubtableId, TARGET_BATCH_BYTES};
+
+/// The MSv2 source rows with the requested code and the first stored
+/// spectral window's channel count. The simulation imager uses CASA's
+/// original SOURCE row count, including repeated rows for one field.
+/// `None` means the optional SOURCE subtable is absent.
+/// # Errors
+/// The MeasurementSet or requested subtable columns cannot be read.
+pub fn msv2_source_count_and_channels(
+    path: &Path,
+    code: &str,
+) -> Result<Option<(usize, i32)>, MsError> {
+    let ms = MeasurementSet::open(path)?;
+    let Some(source) = ms.subtable(SubtableId::Source) else {
+        return Ok(None);
+    };
+    let codes = source.column_accessor("CODE")?;
+    let sources = (0..source.row_count())
+        .filter(|&row| matches!(codes.scalar_cell(row), Ok(ScalarValue::String(value)) if value == code))
+        .count();
+    let channels = ms.spectral_window()?.num_chan(0)?;
+    Ok(Some((sources, channels)))
+}
+
+/// Whether an MSv2 antenna table identifies the observation as total
+/// power on its own: one antenna, or the first stored name contains TP.
+/// # Errors
+/// The MeasurementSet or its antenna names cannot be read.
+pub fn msv2_total_power_antenna(path: &Path) -> Result<bool, MsError> {
+    let ms = MeasurementSet::open(path)?;
+    let antennas = ms.antenna()?;
+    let count = antennas.row_count();
+    let mut first_has_tp = false;
+    for row in 0..count {
+        let name = antennas.name(row)?;
+        first_has_tp |= row == 0 && name.contains("TP");
+    }
+    Ok(count == 1 || first_has_tp)
+}
 
 /// Visit stored UVW triples in metres, including flagged samples. Order is
 /// native to each store. MSv4 visits the `base` UVW, including its NaNs for

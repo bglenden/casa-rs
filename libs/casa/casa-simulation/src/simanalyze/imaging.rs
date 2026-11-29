@@ -26,6 +26,9 @@ pub(super) fn execute(
     resources: SessionResources,
     cancel: &Cancel,
 ) -> Result<Vec<PathBuf>, SimobserveError> {
+    if let Some(input) = &plan.inputs.msv4 {
+        crate::session::from_observation::verify_directory(&plan.ms, &input.directory)?;
+    }
     preflight::check(p, plan)?;
     let mut products = Vec::new();
     let mut parameters = plan.imaging.clone();

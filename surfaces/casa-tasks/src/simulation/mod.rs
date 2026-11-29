@@ -293,7 +293,7 @@ pub(crate) fn run_task(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFai
         payload.as_deref(),
         &cancel,
     )
-    .map_err(|error| simulation_failure(&cancel, error))?;
+    .map_err(|error| simulation_failure(&cancel, SimobserveError::Raised(error)))?;
     let text = format!(
         "Wrote {} products of {} in {}\n",
         result.artifacts.len(),
@@ -321,9 +321,11 @@ fn cancellation(task: &TaskInvocation<'_>) -> Cancel {
     task.cancellation().cloned().unwrap_or_default()
 }
 
-fn simulation_failure(cancel: &Cancel, error: impl ToString) -> TaskFailure {
+fn simulation_failure(cancel: &Cancel, error: SimobserveError) -> TaskFailure {
     if cancel.is_cancelled() {
         TaskFailure::interrupted(error.to_string())
+    } else if let SimobserveError::Parameter { name, reason } = error {
+        TaskFailure::validation(reason).at(name)
     } else {
         TaskFailure::execution(error.to_string())
     }
