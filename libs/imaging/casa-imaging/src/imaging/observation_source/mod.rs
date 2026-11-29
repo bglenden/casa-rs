@@ -19,6 +19,8 @@
 //! (`compile::partitions`).
 
 mod admission;
+#[cfg(test)]
+mod aggregation_probe;
 mod keys;
 mod pack;
 mod pointing;
@@ -517,8 +519,17 @@ impl<'a> ObservationSource<'a> {
         let partition = &route.stores[key.store].selection.partitions[key.partition];
         let single_time = self.packer.problem.visibility_transform().is_some()
             || self.compact_bands(partition, content, prediction).is_some();
+        #[cfg(test)]
+        let single_time = single_time || aggregation_probe::one_integration();
         let values = content == SampleContent::Visibilities;
         let (request, layout) = route.request(key, window, values, prediction, single_time)?;
+        #[cfg(test)]
+        aggregation_probe::read_begin(
+            key,
+            &request,
+            route.batching.times_per_batch(key.store, key.partition),
+            single_time,
+        );
         let traversal = route.stores[key.store].observation().bind_read(&request)?;
         if writing && let Some(write_back) = route.write_back() {
             write_back.deliver(Delivered::Partition {
@@ -617,6 +628,8 @@ impl<'a> ObservationSource<'a> {
             // CASA omits channels outside a time's bands before interpolation.
             let bands = self.compact_bands(partition, stream.content, stream.prediction);
             let Some(event) = traversal.next(&mut self.buffers)? else {
+                #[cfg(test)]
+                aggregation_probe::read_end(*key, traversal.counters());
                 stream.current = None;
                 continue;
             };
