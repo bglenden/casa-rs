@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use casa_core::Complex32;
 use casa_ms::MeasurementSet;
 
+use super::control::SolveControl;
 use super::grouping::{
     PriorCalibrationMode, SelectedSolveRow, SolveAccumulator, SolveGroupOptions, SolveInputRows,
-    build_solve_groups, median_with_even_mean, polynomial,
+    build_solve_groups_with_control, median_with_even_mean, polynomial,
 };
 use super::kernel::SolutionRow;
 use super::writer::{GainChannelGrid, write_baseline_caltable};
@@ -17,7 +18,7 @@ use super::{
     GainSolveRequest, GainType, RefAntSelector, SolvedGains,
 };
 use crate::bandpass::solution_frequency_bin_widths;
-use crate::session::prepare_calibration_solve;
+use crate::session::prepare_calibration_solve_with_control;
 use crate::solve_stats::{IntervalStages, SolveStatsBuilder, ToolSolveActivity};
 use crate::{
     apply::ApplyPlanError, bandpass::BandpassFrequencyInterval, output::CalibrationOutputMode,
@@ -36,7 +37,7 @@ pub(crate) fn solve(
     ms: &MeasurementSet,
     request: &GainSolveRequest,
     family: Family,
-    mode: CalibrationOutputMode,
+    (mode, control): (CalibrationOutputMode, SolveControl<'_>),
     activity: Option<&mut ToolSolveActivity>,
     legacy_iterator: bool,
 ) -> Result<GainSolveReport, GainSolveError> {
@@ -69,20 +70,23 @@ pub(crate) fn solve(
     let track_gather = direct && !legacy_iterator;
     let corrdepflags = track_gather && request.correlation_dependent_flags;
     let input = crate::timing::Phase::start("blcal_select_read");
-    let context = prepare_calibration_solve(
+    let context = prepare_calibration_solve_with_control(
         ms,
         &request.selection,
         &RefAntSelector::Unspecified,
         &request.prior_calibration_tables,
         request.parang,
         true,
-        if additive {
-            PriorCalibrationMode::Data
-        } else {
-            PriorCalibrationMode::Baseline {
-                share_input_flags: !corrdepflags,
-            }
-        },
+        (
+            if additive {
+                PriorCalibrationMode::Data
+            } else {
+                PriorCalibrationMode::Baseline {
+                    share_input_flags: !corrdepflags,
+                }
+            },
+            control,
+        ),
     )
     .map_err(setup_error)?;
     let bin_widths = solution_frequency_bin_widths(ms, &context.rows, frequency_interval)
@@ -113,7 +117,7 @@ pub(crate) fn solve(
     } else {
         (request.model_source, request.smodel)
     };
-    let groups = build_solve_groups(
+    let groups = build_solve_groups_with_control(
         ms,
         &context.rows,
         context.preapplied_rows.as_ref(),
@@ -133,6 +137,7 @@ pub(crate) fn solve(
             channelized: frequency_dependent,
             polynomial_bandpass: false,
         },
+        control,
     )?;
     drop(input);
     let fitting = crate::timing::Phase::start("blcal_fit");
@@ -162,6 +167,7 @@ pub(crate) fn solve(
         None
     };
     for group in groups.into_values() {
+        control.check()?;
         let attempted = if let Some(stats) = &mut stats {
             stats.interval(&IntervalStages::of(&group, 0));
             group.gather_attempted()
@@ -184,9 +190,10 @@ pub(crate) fn solve(
         solved.attempted_spw_ids.insert(group.spw_id);
         let antennas = &context.available_antennas;
         let mode = request.solve_mode;
-        let rows = group
-            .legacy_baseline_solutions(antennas, mode)
-            .unwrap_or_else(|| solve_group(&group, antennas, mode));
+        let rows = match group.legacy_baseline_solutions(antennas, mode) {
+            Some(rows) => rows,
+            None => solve_group(&group, antennas, mode, control)?,
+        };
         solved.rows.extend(rows);
         if let Some(stats) = &mut stats {
             stats.record_success(group.spw_id, true);
@@ -201,14 +208,23 @@ pub(crate) fn solve(
             &mut solved.rows,
             frequency_dependent,
             request.normalization_type,
-        );
+            control,
+        )?;
     }
     drop(fitting);
     let channels = frequency_dependent.then_some(GainChannelGrid {
         bin_widths: &bin_widths,
         selected_rows: &context.rows,
     });
-    write_baseline_caltable(ms, request, &solved, mode, subtype, channels, legacy_gather)
+    write_baseline_caltable(
+        ms,
+        request,
+        &solved,
+        (mode, control),
+        subtype,
+        channels,
+        legacy_gather,
+    )
 }
 
 fn legacy_binned_windows(
@@ -272,7 +288,8 @@ fn solve_group(
     group: &SolveAccumulator,
     antennas: &BTreeSet<i32>,
     mode: GainSolveMode,
-) -> Vec<SolutionRow> {
+    control: SolveControl<'_>,
+) -> Result<Vec<SolutionRow>, GainSolveError> {
     let cells = group.solution_channels * 2;
     let mut baseline = BTreeMap::<(i32, i32), Vec<Response>>::new();
     let origin = group.min_time;
@@ -283,7 +300,10 @@ fn solve_group(
     let mut spectra = group.delay_spectra().collect::<Vec<_>>();
     spectra
         .sort_unstable_by_key(|spectrum| (spectrum.buffer, spectrum.antennas, spectrum.receptor));
-    for spectrum in spectra {
+    for (_index, spectrum) in spectra.into_iter().enumerate() {
+        control.check()?;
+        #[cfg(feature = "solve-test-hooks")]
+        control.observe(crate::solve_test_hooks::Checkpoint::BaselineSpectrumStarted(_index));
         let (p, q) = spectrum.antennas;
         let mut responses = spectrum.parallel_hand.then(|| {
             baseline
@@ -292,6 +312,9 @@ fn solve_group(
         });
         let mut spectrum_weight = 0.0_f64;
         for (channel, (sum, weight)) in spectrum.channels().enumerate() {
+            if channel != 0 && channel.is_multiple_of(256) {
+                control.check()?;
+            }
             if weight <= 0.0 {
                 continue;
             }
@@ -316,6 +339,8 @@ fn solve_group(
         }
         offset_sum += (spectrum.time_seconds - origin) * spectrum_weight;
         total_weight += spectrum_weight;
+        #[cfg(feature = "solve-test-hooks")]
+        control.observe(crate::solve_test_hooks::Checkpoint::BaselineSpectrumFinished(_index));
     }
     let time = if total_weight > 0. {
         origin + offset_sum / total_weight
@@ -327,6 +352,7 @@ fn solve_group(
         .iter()
         .flat_map(|&p| antennas.range(p..).map(move |&q| (p, q)))
         .map(|(p, q)| {
+            control.check()?;
             let values = baseline
                 .remove(&(p, q))
                 .unwrap_or_else(|| vec![Response::default(); cells]);
@@ -340,7 +366,7 @@ fn solve_group(
                     }
                 })
                 .unzip();
-            SolutionRow {
+            Ok(SolutionRow {
                 time_seconds: time,
                 field_id: group.field_id,
                 spw_id: group.spw_id,
@@ -353,7 +379,7 @@ fn solve_group(
                 param_errors: vec![0.; cells],
                 snrs: vec![0.; cells],
                 weights: Vec::new(),
-            }
+            })
         })
         .collect()
 }
@@ -362,9 +388,11 @@ pub(super) fn normalize(
     rows: &mut [SolutionRow],
     frequency_dependent: bool,
     method: GainNormalization,
-) {
+    control: SolveControl<'_>,
+) -> Result<(), GainSolveError> {
     if frequency_dependent {
         for row in rows {
+            control.check()?;
             for receptor in 0..2 {
                 if let Some(factor) = channel_normalization(row, receptor, method) {
                     row.gains
@@ -378,6 +406,7 @@ pub(super) fn normalize(
     } else {
         let mut windows = BTreeMap::<i32, ResponseNormalization>::new();
         for row in rows.iter() {
+            control.check()?;
             let normalization = windows
                 .entry(row.spw_id)
                 .or_insert_with(|| ResponseNormalization::new(method));
@@ -392,11 +421,13 @@ pub(super) fn normalize(
             .filter_map(|(spw, normalization)| Some((spw, normalization.factor()?)))
             .collect::<BTreeMap<_, _>>();
         for row in rows {
+            control.check()?;
             if let Some(&factor) = factors.get(&row.spw_id) {
                 row.gains.iter_mut().for_each(|value| *value /= factor);
             }
         }
     }
+    Ok(())
 }
 
 struct ResponseNormalization {

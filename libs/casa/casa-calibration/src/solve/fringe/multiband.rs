@@ -9,6 +9,7 @@ use casa_fft::Fft2;
 use super::search::{FringePeak, GridSpec, NoiseWeights};
 use super::{FringeParameters, FringeSample, Window, error};
 use crate::solve::GainSolveError;
+use crate::solve::control::SolveControl;
 
 const PADDING: usize = 4;
 
@@ -68,25 +69,32 @@ impl MultibandSearch {
         &mut self,
         samples: &[FringeSample],
         sign: f64,
+        control: SolveControl<'_>,
     ) -> Result<Option<FringePeak>, GainSolveError> {
         let [channels, times] = self.fft.shape();
         let mut weights = NoiseWeights::default();
         for band in &mut self.bands {
+            control.check()?;
             band.spectrum.fill(Complex32::default());
-            for sample in samples
-                .iter()
-                .filter(|sample| sample.data_description == band.description)
-            {
-                band.spectrum[sample.local_channel * times + sample.integration] =
-                    sample.weighted_unit_visibility();
-                weights.add(sample.weight);
+            for batch in samples.chunks(256) {
+                control.check()?;
+                for sample in batch
+                    .iter()
+                    .filter(|sample| sample.data_description == band.description)
+                {
+                    band.spectrum[sample.local_channel * times + sample.integration] =
+                        sample.weighted_unit_visibility();
+                    weights.add(sample.weight);
+                }
             }
+            control.check()?;
             self.fft
                 .transform(&mut band.spectrum, false)
                 .map_err(error)?;
         }
-        let [time, channel] = self.grid_peak(channels, times);
-        let evaluate = |[time, channel]: [f64; 2]| {
+        let [time, channel] = self.grid_peak(channels, times, control)?;
+        let evaluate = |[time, channel]: [f64; 2]| -> Result<Complex32, GainSolveError> {
+            control.check()?;
             let time = if time < 0. { time + times as f64 } else { time };
             let channel = if channel < 0. {
                 channel + channels as f64
@@ -97,21 +105,21 @@ impl MultibandSearch {
             let channel_weights = interpolation_weights(channel, channels);
             self.bands
                 .iter()
-                .map(|band| {
+                .try_fold(Complex32::default(), |combined, band| {
                     let rotation = phasor(-TAU * band.offset * channel.fract());
                     let mut sum = Complex32::default();
                     for (channel, &channel_weight) in channel_weights.iter().enumerate() {
+                        control.check()?;
                         for (time, &time_weight) in time_weights.iter().enumerate() {
                             sum += band.spectrum[channel * times + time]
                                 * ((rotation * time_weight) * channel_weight);
                         }
                     }
-                    sum
+                    Ok(combined + sum)
                 })
-                .sum::<Complex32>()
         };
-        let point = refine_peak([time, channel], |point| -evaluate(point).norm());
-        let amplitude = evaluate(point);
+        let point = refine_peak([time, channel], |point| Ok(-evaluate(point)?.norm()))?;
+        let amplitude = evaluate(point)?;
         if amplitude.norm_sqr() == 0. {
             return Ok(None);
         }
@@ -132,7 +140,12 @@ impl MultibandSearch {
         }))
     }
 
-    fn grid_peak(&self, channels: usize, times: usize) -> [f64; 2] {
+    fn grid_peak(
+        &self,
+        channels: usize,
+        times: usize,
+        control: SolveControl<'_>,
+    ) -> Result<[f64; 2], GainSolveError> {
         let extent = self.bands.iter().map(|band| band.offset).fold(0., f64::max);
         let bins = (extent + 1.5) as usize;
         let mut best = [0., 0.];
@@ -145,6 +158,7 @@ impl MultibandSearch {
                 .map(|band| phasor(-TAU * band.offset * fraction))
                 .collect::<Vec<_>>();
             for time in 0..times {
+                control.check()?;
                 for channel in 0..channels {
                     let index = channel * times + time;
                     let combined = self
@@ -161,7 +175,7 @@ impl MultibandSearch {
                 }
             }
         }
-        best
+        Ok(best)
     }
 }
 
@@ -195,25 +209,28 @@ fn folded_bin(index: f64, extent: usize) -> f64 {
     }
 }
 
-fn refine_peak(start: [f64; 2], cost: impl Fn([f64; 2]) -> f32) -> [f64; 2] {
+fn refine_peak(
+    start: [f64; 2],
+    cost: impl Fn([f64; 2]) -> Result<f32, GainSolveError>,
+) -> Result<[f64; 2], GainSolveError> {
     // A short Nelder–Mead refinement of the fractional delay and rate bins.
+    let score = |point| Ok::<_, GainSolveError>((point, cost(point)?));
     let mut points = [
-        start,
-        [start[0] + 0.01, start[1]],
-        [start[0], start[1] + 0.01],
-    ]
-    .map(|point| (point, cost(point)));
+        score(start)?,
+        score([start[0] + 0.01, start[1]])?,
+        score([start[0], start[1] + 0.01])?,
+    ];
     for _ in 0..5 {
         points.sort_by(|left, right| left.1.total_cmp(&right.1));
         let [best, second, worst] = points;
         let center = std::array::from_fn::<_, 2, _>(|i| (best.0[i] + second.0[i]) * 0.5);
         let trial = |scale, point: [f64; 2]| {
             let point = std::array::from_fn(|i| center[i] + scale * (point[i] - center[i]));
-            (point, cost(point))
+            score(point)
         };
-        let reflected = trial(-1., worst.0);
+        let reflected = trial(-1., worst.0)?;
         if reflected.1 < best.1 {
-            let expanded = trial(-2., worst.0);
+            let expanded = trial(-2., worst.0)?;
             points[2] = if expanded.1 < best.1 {
                 expanded
             } else {
@@ -225,22 +242,22 @@ fn refine_peak(start: [f64; 2], cost: impl Fn([f64; 2]) -> f32) -> [f64; 2] {
             } else {
                 worst
             };
-            let contracted = trial(0.5, closer.0);
+            let contracted = trial(0.5, closer.0)?;
             if contracted.1 <= closer.1 {
                 points[2] = contracted;
             } else {
                 for vertex in &mut points[1..] {
                     let midpoint = std::array::from_fn(|i| (best.0[i] + vertex.0[i]) * 0.5);
-                    *vertex = (midpoint, cost(midpoint));
+                    *vertex = score(midpoint)?;
                 }
             }
         } else {
             points[2] = reflected;
         }
     }
-    points
+    Ok(points
         .into_iter()
         .min_by(|left, right| left.1.total_cmp(&right.1))
         .unwrap()
-        .0
+        .0)
 }

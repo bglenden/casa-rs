@@ -7,7 +7,7 @@ use casa_core::Complex32;
 use casa_ms::MeasurementSet;
 
 use super::{SolutionRow, error};
-use crate::solve::GainSolveError;
+use crate::solve::{GainSolveError, control::SolveControl};
 
 pub(super) fn connect_intervals(
     ms: &MeasurementSet,
@@ -15,6 +15,7 @@ pub(super) fn connect_intervals(
     antenna_count: usize,
     preferences: impl Iterator<Item = i32>,
     strict: bool,
+    control: SolveControl<'_>,
 ) -> Result<(), GainSolveError> {
     if rows.is_empty() {
         return Ok(());
@@ -60,6 +61,7 @@ pub(super) fn connect_intervals(
         .map(|row| row.spw_id)
         .collect::<BTreeSet<_>>();
     for rows in intervals {
+        control.check()?;
         let spw = rows[0].spw_id;
         let hands = usize::from(second_hand_windows.contains(&spw)) + 1;
         let prior = previous

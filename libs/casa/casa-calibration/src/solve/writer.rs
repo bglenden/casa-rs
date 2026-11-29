@@ -80,7 +80,7 @@ pub(super) fn write_new_style_gain_caltable(
     ms: &MeasurementSet,
     request: &GainSolveRequest,
     solved: &SolvedGains,
-    mode: crate::output::CalibrationOutputMode,
+    publication: (crate::output::CalibrationOutputMode, SolveControl<'_>),
     subtype: &'static str,
 ) -> Result<GainSolveReport, GainSolveError> {
     let name = ms.path().map_or_else(
@@ -92,7 +92,7 @@ pub(super) fn write_new_style_gain_caltable(
         name,
         request,
         solved,
-        (mode, SolveControl::default()),
+        publication,
         subtype,
         GainTableSpectrum::Collapsed,
     )
@@ -158,7 +158,7 @@ pub(super) fn write_baseline_caltable(
     ms: &MeasurementSet,
     request: &GainSolveRequest,
     solved: &SolvedGains,
-    mode: crate::output::CalibrationOutputMode,
+    publication: (crate::output::CalibrationOutputMode, SolveControl<'_>),
     subtype: &'static str,
     channels: Option<GainChannelGrid<'_>>,
     legacy: bool,
@@ -172,15 +172,7 @@ pub(super) fn write_baseline_caltable(
     } else {
         channels.map_or(GainTableSpectrum::Collapsed, GainTableSpectrum::Channelized)
     };
-    write_gain_table(
-        ms,
-        name,
-        request,
-        solved,
-        (mode, SolveControl::default()),
-        subtype,
-        spectrum,
-    )
+    write_gain_table(ms, name, request, solved, publication, subtype, spectrum)
 }
 
 fn write_gain_table(

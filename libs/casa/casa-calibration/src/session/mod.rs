@@ -325,7 +325,7 @@ fn solve_open_dataset(
                 .map_err(CalibrationError::from)
         }
         CalibrationSolveRequest::Fringe { gain, controls } => {
-            fringe::solve(measurement_set, &gain, controls, mode, None)
+            fringe::solve(measurement_set, &gain, controls, mode, None, control)
                 .map(CalibrationSolveResult::Gain)
                 .map_err(CalibrationError::from)
         }
@@ -343,6 +343,7 @@ fn solve_open_dataset(
                 legacy_iterator,
                 activity,
             }),
+            control,
         )
         .map(CalibrationSolveResult::Gain)
         .map_err(CalibrationError::from),
@@ -353,6 +354,7 @@ fn solve_open_dataset(
             activity,
             legacy_iterator,
             invalid_mode,
+            control,
         )
         .map(CalibrationSolveResult::Gain)
         .map_err(CalibrationError::from),
@@ -367,17 +369,17 @@ fn solve_open_dataset(
                 frequency_dependent,
                 frequency_interval,
             },
-            mode,
+            (mode, control),
             activity,
             legacy_iterator,
         )
         .map(CalibrationSolveResult::Gain)
-        .map_err(|error| CalibrationError::Gain(Box::new(error))),
+        .map_err(CalibrationError::from),
         CalibrationSolveRequest::AdditiveMueller(gain) => crate::solve::baseline::solve(
             measurement_set,
             &gain,
             crate::solve::baseline::Family::Additive,
-            mode,
+            (mode, SolveControl::default()),
             activity,
             legacy_iterator,
         )

@@ -6,24 +6,26 @@ use std::f64::consts::TAU;
 use super::search::FringePeak;
 use super::{FringeBaseline, FringeParameters, FringeSample};
 use crate::solve::normal::{NormalBand, Term};
+use crate::solve::{GainSolveError, control::SolveControl};
 
 // Rates occupy a much smaller numerical range than coefficients in radians
 // and nanoseconds. Solve in comparable units and convert at the table boundary.
 const SCALE: [f64; 4] = [1., 1., 1e-12, 1e6];
 
-pub(super) struct FitOptions {
+pub(super) struct FitOptions<'a> {
     pub(super) reference_antenna: usize,
     pub(super) first_time_seconds: f64,
     pub(super) first_frequency_hz: f64,
     pub(super) active_parameters: [bool; 4],
     pub(super) iterations: usize,
+    pub(super) control: SolveControl<'a>,
 }
 
 pub(super) fn refine(
     baselines: &[FringeBaseline],
     estimates: &mut [Option<FringePeak>],
-    options: &FitOptions,
-) -> Option<()> {
+    options: &FitOptions<'_>,
+) -> Result<bool, GainSolveError> {
     let mut state = Vec::new();
     let indices = estimates
         .iter()
@@ -47,11 +49,13 @@ pub(super) fn refine(
         })
         .collect::<Vec<_>>();
     if state.is_empty() {
-        return Some(());
+        return Ok(true);
     }
 
     let initial = state.clone();
-    let mut normal = NormalBand::new(state.len(), state.len())?;
+    let Some(mut normal) = NormalBand::new(state.len(), state.len()) else {
+        return Ok(false);
+    };
     visit_samples(
         baselines,
         &indices,
@@ -61,14 +65,16 @@ pub(super) fn refine(
             normal.accumulate(&terms[..count], 0., weight);
         },
         options,
-    );
+    )?;
     let objective = Objective {
         baselines,
         indices: &indices,
         options,
     };
-    optimize(&objective, &mut normal, &mut state)?;
-    let precision = signal_to_noise(baselines, &indices, &state, &initial, options);
+    if !optimize(&objective, &mut normal, &mut state)? {
+        return Ok(false);
+    }
+    let precision = signal_to_noise(baselines, &indices, &state, &initial, options)?;
     for (estimate, indices) in estimates.iter_mut().zip(&indices) {
         if let (Some(estimate), Some(indices)) = (estimate, indices)
             && let Some(phase) = indices[0]
@@ -79,7 +85,7 @@ pub(super) fn refine(
             estimate.snr = precision[phase];
         }
     }
-    Some(())
+    Ok(true)
 }
 
 type ParameterIndices = [Option<usize>; 4];
@@ -87,11 +93,15 @@ type ParameterIndices = [Option<usize>; 4];
 struct Objective<'a> {
     baselines: &'a [FringeBaseline],
     indices: &'a [Option<ParameterIndices>],
-    options: &'a FitOptions,
+    options: &'a FitOptions<'a>,
 }
 
 impl Objective<'_> {
-    fn evaluate(&self, state: &[f64], mut right_hand_side: Option<&mut NormalBand>) -> f64 {
+    fn evaluate(
+        &self,
+        state: &[f64],
+        mut right_hand_side: Option<&mut NormalBand>,
+    ) -> Result<f64, GainSolveError> {
         let mut cost = 0.;
         visit_samples(
             self.baselines,
@@ -107,8 +117,8 @@ impl Objective<'_> {
                 }
             },
             self.options,
-        );
-        cost
+        )?;
+        Ok(cost)
     }
 }
 
@@ -116,32 +126,37 @@ fn optimize(
     objective: &Objective<'_>,
     normal: &mut NormalBand,
     state: &mut Vec<f64>,
-) -> Option<()> {
-    let mut scratch = NormalBand::new(state.len(), state.len())?;
+) -> Result<bool, GainSolveError> {
+    let Some(mut scratch) = NormalBand::new(state.len(), state.len()) else {
+        return Ok(false);
+    };
     let mut trial = state.clone();
     let mut damping = 0.001;
-    let mut cost = objective.evaluate(state, Some(normal));
+    let mut cost = objective.evaluate(state, Some(normal))?;
     // CASA always attempts an initial step, including when niter is zero.
     // Subsequent iterations stop at its fractional objective tolerance.
     for iteration in 0..objective.options.iterations.max(1) {
         let mut growth = 2.;
         let mut accepted = false;
         for _ in 0..16 {
-            let (step, reduction) = normal.damped_step(&mut scratch, damping)?;
+            objective.options.control.check()?;
+            let Some((step, reduction)) = normal.damped_step(&mut scratch, damping) else {
+                return Ok(false);
+            };
             for ((value, &previous), &delta) in trial.iter_mut().zip(state.iter()).zip(step) {
                 *value = previous + delta;
             }
-            let trial_cost = objective.evaluate(&trial, None);
+            let trial_cost = objective.evaluate(&trial, None)?;
             let improvement = cost - trial_cost;
             if improvement > 0. && reduction > 0. {
                 let ratio = improvement / reduction;
                 damping *= (1. - (2. * ratio - 1.).powi(3)).max(1. / 3.);
                 std::mem::swap(state, &mut trial);
                 if iteration >= 1 && improvement < 5e-6 * cost {
-                    return Some(());
+                    return Ok(true);
                 }
                 normal.clear_rhs();
-                cost = objective.evaluate(state, Some(normal));
+                cost = objective.evaluate(state, Some(normal))?;
                 accepted = true;
                 break;
             }
@@ -152,26 +167,30 @@ fn optimize(
             break;
         }
     }
-    Some(())
+    Ok(true)
 }
 
 fn visit_samples(
     baselines: &[FringeBaseline],
     indices: &[Option<ParameterIndices>],
     mut visit: impl FnMut(&FringeSample, [ParameterIndices; 2], [f64; 4]),
-    options: &FitOptions,
-) {
+    options: &FitOptions<'_>,
+) -> Result<(), GainSolveError> {
     for baseline in baselines {
         let [Some(left), Some(right)] = baseline.antennas.map(|antenna| indices[antenna]) else {
             continue;
         };
-        for sample in baseline.samples.iter().filter(|sample| sample.weight > 0.) {
-            visit(sample, [left, right], design(sample, options));
+        for batch in baseline.samples.chunks(256) {
+            options.control.check()?;
+            for sample in batch.iter().filter(|sample| sample.weight > 0.) {
+                visit(sample, [left, right], design(sample, options));
+            }
         }
     }
+    Ok(())
 }
 
-fn design(sample: &FringeSample, options: &FitOptions) -> [f64; 4] {
+fn design(sample: &FringeSample, options: &FitOptions<'_>) -> [f64; 4] {
     let frequency = sample.frequency_hz as f32;
     let [low, high] = sample.window_edges_hz;
     // The dispersive basis drops the straight line through each window's ends.
@@ -219,8 +238,8 @@ fn signal_to_noise(
     indices: &[Option<ParameterIndices>],
     state: &[f64],
     initial: &[f64],
-    options: &FitOptions,
-) -> Vec<f32> {
+    options: &FitOptions<'_>,
+) -> Result<Vec<f32>, GainSolveError> {
     let size = state.len();
     let mut covariance = vec![0.; size * size];
     let mut observations = 0;
@@ -277,17 +296,18 @@ fn signal_to_noise(
             }
         },
         options,
-    );
+    )?;
     let mut snr = vec![0.; size];
     if observations <= size || total_weight <= 0. {
-        return snr;
+        return Ok(snr);
     }
-    let Some(pivot) = factor(&mut covariance, size) else {
-        return snr;
+    let Some(pivot) = factor(&mut covariance, size, options.control)? else {
+        return Ok(snr);
     };
     let sigma2 = squared_error.max(1e-25) / (observations - size) as f64 * observations as f64
         / total_weight;
     for phase in indices.iter().flatten().filter_map(|indices| indices[0]) {
+        options.control.check()?;
         let variance = inverse_entry(&covariance, &pivot, phase);
         let error = (0.5 * sigma2 * variance).sqrt();
         let error = if error > 9999.999 { 9999.999 } else { error };
@@ -297,21 +317,28 @@ fn signal_to_noise(
             error as f32
         };
     }
-    snr
+    Ok(snr)
 }
 
-fn factor(matrix: &mut [f64], size: usize) -> Option<Vec<usize>> {
+fn factor(
+    matrix: &mut [f64],
+    size: usize,
+    control: SolveControl<'_>,
+) -> Result<Option<Vec<usize>>, GainSolveError> {
     let mut permutation = (0..size).collect::<Vec<_>>();
     for column in 0..size {
+        control.check()?;
         let index = |row: usize| row * size + column;
-        let pivot = (column..size).max_by(|&left, &right| {
+        let Some(pivot) = (column..size).max_by(|&left, &right| {
             matrix[index(left)]
                 .abs()
                 .total_cmp(&matrix[index(right)].abs())
-        })?;
+        }) else {
+            return Ok(None);
+        };
         let diagonal = matrix[index(pivot)];
         if !diagonal.is_finite() || diagonal.abs() < f64::EPSILON {
-            return None;
+            return Ok(None);
         }
         permutation.swap(column, pivot);
         for col in 0..size {
@@ -325,7 +352,7 @@ fn factor(matrix: &mut [f64], size: usize) -> Option<Vec<usize>> {
             }
         }
     }
-    Some(permutation)
+    Ok(Some(permutation))
 }
 
 fn inverse_entry(matrix: &[f64], permutation: &[usize], index: usize) -> f64 {

@@ -232,8 +232,11 @@ pub(crate) fn run_task(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFai
             .map(CalibrationTaskResult::Gencal)
             .map_err(gencal_failure)?
     } else {
-        let cancellation = if matches!(task.surface(), "gaincal" | "bandpass") {
-            task.native_options().map(|options| &options.cancel)
+        let cancellation = if matches!(
+            task.surface(),
+            "gaincal" | "bandpass" | "accor" | "fringefit" | "blcal"
+        ) {
+            task.cancellation()
         } else {
             None
         };
