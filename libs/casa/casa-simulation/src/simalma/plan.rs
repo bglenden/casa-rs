@@ -110,9 +110,6 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
     };
     let noisy = p.0["pwv"].as_f64().unwrap() > 0.;
     let multiple_msv4 = multiple_arrays && outformat == crate::SimulatorFormat::Msv4;
-    if multiple_msv4 {
-        check_array_output_names(&arrays, noisy)?;
-    }
     protect_pointings(p, &request.workspace, &directory, &arrays)?;
     if model.cell[0] == 0. {
         let cell = arrays
@@ -185,20 +182,48 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
     })
 }
 
-fn check_array_output_names(arrays: &[Array], noisy: bool) -> Result<(), SimobserveError> {
+fn check_array_output_names(plan: &Plan) -> Result<(), SimobserveError> {
+    // New output directories will live on the nearest existing parent's
+    // filesystem. Use its name lookup before removing an existing project.
+    let parent = plan
+        .directory
+        .ancestors()
+        .skip(1)
+        .find(|ancestor| ancestor.is_dir())
+        .ok_or_else(|| failure("the project has no existing parent directory"))?;
+    let probe = tempfile::Builder::new()
+        .prefix(".simalma-output-")
+        .tempdir_in(parent)
+        .map_err(SimobserveError::io(parent))?;
     let mut names = HashSet::new();
-    for array in arrays {
-        // Also reject case-only aliases before publishing to a case-folding
-        // filesystem. The child writer enforces no replacement at publish.
-        let stem = array.stem.to_lowercase();
-        if (noisy && !names.insert(format!("{stem}.noisy"))) || !names.insert(stem) {
-            return Err(SimobserveError::Parameter {
-                name: "antennalist",
-                reason: "MSv4 arrays require distinct clean and noisy output names (#1055)",
-            });
+    let suffixes: &[&str] = if plan.noisy {
+        &[".ps.zarr", ".noisy.ps.zarr"]
+    } else {
+        &[".ps.zarr"]
+    };
+    for array in &plan.arrays {
+        for suffix in suffixes {
+            let name = format!("{}{suffix}", array.stem);
+            let path = probe.path().join(&name);
+            // Keep names distinct on case-folding volumes and also check
+            // aliases specific to this filesystem, including Unicode forms.
+            let collision = !names.insert(name.to_lowercase())
+                || match std::fs::create_dir(&path) {
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => true,
+                    result => {
+                        result.map_err(SimobserveError::io(&path))?;
+                        false
+                    }
+                };
+            if collision {
+                return Err(SimobserveError::Parameter {
+                    name: "antennalist",
+                    reason: "MSv4 arrays require distinct clean and noisy output names (#1055)",
+                });
+            }
         }
     }
-    Ok(())
+    probe.close().map_err(SimobserveError::io(parent))
 }
 
 fn model(p: &Parameters, request: &SimalmaRequest) -> Result<Model, SimobserveError> {
@@ -274,6 +299,9 @@ fn model(p: &Parameters, request: &SimalmaRequest) -> Result<Model, SimobserveEr
 }
 
 pub(super) fn publish_directory(p: &Parameters, plan: &Plan) -> Result<(), SimobserveError> {
+    if plan.observation.outformat == crate::SimulatorFormat::Msv4 && plan.arrays.len() > 1 {
+        check_array_output_names(plan)?;
+    }
     if std::fs::symlink_metadata(&plan.directory).is_ok() {
         if !p.flag("overwrite") {
             return Err(failure("project directory already exists"));

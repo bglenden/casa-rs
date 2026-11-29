@@ -142,6 +142,35 @@ def _multiple_array_formats(root):
         with pytest.raises(tasks.TaskParameterError, match="parameter 'antennalist'.*distinct"):
             tasks.simalma(project="kept", overwrite=True, outformat="msv4", **dict(params, **settings))
         assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
+    spellings = ("alma.café", "alma.cafe\u0301")
+    unicode_configs = []
+    for label, name in zip(("nfc", "nfd"), spellings, strict=True):
+        folder = inputs / label
+        folder.mkdir()
+        path = folder / f"{name}.cfg"
+        shutil.copyfile(configs[0], path)
+        unicode_configs.append(path)
+    original = [path.read_bytes() for path in unicode_configs]
+    alias_probe = inputs / "filesystem-alias"
+    alias_probe.mkdir()
+    (alias_probe / f"kept.{spellings[0]}.ps.zarr").mkdir()
+    unicode_params = dict(params, antennalist=[str(path) for path in unicode_configs], pwv=0.0)
+    before = set(Path.cwd().iterdir())
+    assert tasks.simalma(project="unused/nested", outformat="msv4",
+                         **dict(unicode_params, dryrun=True)) is None
+    assert set(Path.cwd().iterdir()) == before
+    if (alias_probe / f"kept.{spellings[1]}.ps.zarr").is_dir():
+        with pytest.raises(tasks.TaskParameterError, match="parameter 'antennalist'.*distinct"):
+            tasks.simalma(project="kept", overwrite=True, outformat="msv4", **unicode_params)
+        assert set(Path.cwd().iterdir()) == before
+    else:
+        assert tasks.simalma(project="unicode", outformat="msv4", **unicode_params) is None
+        assert {path.name for path in Path("unicode").glob("*.ps.zarr")} == {
+            f"unicode.{name}.ps.zarr" for name in spellings
+        }
+    assert not list(Path.cwd().glob(".simalma-output-*"))
+    assert [path.read_bytes() for path in unicode_configs] == original
+    assert list(kept.iterdir()) == [marker] and marker.read_text() == "keep"
     sys.modules["matplotlib"] = None
     with pytest.raises(tasks.TaskParameterError, match="parameter 'outformat'.*graphics='none'"):
         tasks.simalma(project="kept", overwrite=True, outformat="msv4",
