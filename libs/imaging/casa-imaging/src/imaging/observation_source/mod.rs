@@ -391,6 +391,8 @@ impl<'a> ObservationSource<'a> {
         if !(bounds[0].is_finite() && bounds[1].is_finite() && bounds[0] != bounds[1]) {
             return Err("a wave's frequency bounds are empty or not finite".into());
         }
+        #[cfg(test)]
+        aggregation_probe::record_restriction(planes, bounds);
         let surveys = self.surveyed(true)?;
         Ok(route
             .partitions()
@@ -520,6 +522,8 @@ impl<'a> ObservationSource<'a> {
         let single_time = self.packer.problem.visibility_transform().is_some()
             || self.compact_bands(partition, content, prediction).is_some();
         #[cfg(test)]
+        let production_single_time = single_time;
+        #[cfg(test)]
         let single_time = single_time || aggregation_probe::one_integration();
         let values = content == SampleContent::Visibilities;
         let (request, layout) = route.request(key, window, values, prediction, single_time)?;
@@ -527,7 +531,9 @@ impl<'a> ObservationSource<'a> {
         aggregation_probe::read_begin(
             key,
             &request,
+            partition.channels_for(values, prediction),
             route.batching.times_per_batch(key.store, key.partition),
+            production_single_time,
             single_time,
         );
         let traversal = route.stores[key.store].observation().bind_read(&request)?;
