@@ -127,19 +127,11 @@ impl DataPlan {
     }
 
     pub(crate) fn direct_thermal_only(&self) -> bool {
-        self.thermal_only(NoiseApplication::direct_thermal)
-    }
-
-    pub(in crate::session) fn direct_simple_noise_only(&self) -> bool {
-        self.thermal_only(|term| term.uniform().is_some())
-    }
-
-    fn thermal_only(&self, supported: impl Fn(&NoiseApplication) -> bool) -> bool {
         !self.is_empty()
             && self.phases.iter().all(|phase| {
                 phase.steps_for_scan(0).iter().all(|step| {
                 matches!(step, phase::DataStep::Corrupt { jones, .. } if jones.is_empty())
-                }) && phase.noise_for_scan(0).iter().all(&supported)
+                }) && phase.noise_for_scan(0).iter().all(NoiseApplication::direct_thermal)
             })
     }
 

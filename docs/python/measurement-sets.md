@@ -115,12 +115,13 @@ the base flag, weight, UVW and field/source datasets. The append can
 continue the current session or add one new session with
 `add_observation=True`.
 
-After scheduling those scans, either a component-list `predict` or
-`setnoise(mode="simplenoise")` followed by `corrupt()` can update the
-selected old and new acquisitions. `close()` publishes the scans and updates
-together. Use MSv2 to combine append with Tsys or calibration corruption,
-to predict and corrupt in the same append session, or to predict before
-scheduling the added scans.
+After scheduling those scans, either a component-list `predict` or direct
+`setnoise` followed by `corrupt()` can update the selected old and new
+acquisitions. Direct noise supports `simplenoise`, `tsys-manual` and
+`tsys-atm`. Tsys requires stored effective integration times for the selected
+acquisitions. `close()` publishes the scans and updates together. Use MSv2
+to combine append with calibration corruption, to predict and corrupt in
+the same append session, or to predict before scheduling the added scans.
 
 ## Add thermal noise to an existing observation
 
