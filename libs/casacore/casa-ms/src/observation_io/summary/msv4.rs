@@ -1019,7 +1019,7 @@ fn reduction_bytes(
     )
 }
 
-fn grant(required: usize, budget: usize) -> Result<(), ObservationError> {
+pub(super) fn grant(required: usize, budget: usize) -> Result<(), ObservationError> {
     if required > budget {
         Err(ObservationError::OverBudget {
             what: "the MSv4 observation summary",
@@ -1032,11 +1032,13 @@ fn grant(required: usize, budget: usize) -> Result<(), ObservationError> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ReadKind {
+pub(super) enum ReadKind {
     Summary,
     Uv,
     WidthCheck,
     FlagReport,
+    RowCount,
+    UnflaggedRows,
 }
 
 fn read_kind(catalogue: &Catalogue, id: PartitionId, uv: Option<&UvRead<'_>>) -> ReadKind {
@@ -1049,7 +1051,7 @@ fn read_kind(catalogue: &Catalogue, id: PartitionId, uv: Option<&UvRead<'_>>) ->
     }
 }
 
-fn request(
+pub(super) fn request(
     observation: &Msv4Observation,
     id: PartitionId,
     fixed: usize,
@@ -1065,7 +1067,7 @@ fn request(
         data_group: "base".into(),
         roles: Roles {
             values: false,
-            flags: uv || flag_report,
+            flags: uv || flag_report || kind == ReadKind::UnflaggedRows,
             weights: true,
             uvw: uv,
             time_centroid: false,

@@ -10,7 +10,7 @@ import tarfile
 import numpy as np
 import pytest
 
-from casars import tools
+from casars import tasks, tools
 from test_msexplore_formats import FIXTURES, trial_store, uncompressed_trial_msv4, write_labels
 
 
@@ -103,7 +103,6 @@ def test_msmetadata_catalogue_reads_both_formats_without_visibility(tmp_path):
     for operation in (
         lambda: metadata.antennastations(obsid=0),
         lambda: metadata.antennastations("W08_W08"),
-        metadata.nrows,
         metadata.nstates,
     ):
         with pytest.raises(NotImplementedError, match=r"MSv4.*#1055"):
@@ -317,18 +316,98 @@ def test_msmetadata_alias_and_replaced_directory_require_reopen(tmp_path):
     assert metadata.open(str(alias))
     assert metadata.name() == str(alias)
     assert metadata.projects() == [PROJECT]
+    assert metadata.nrows() == 120.0
     displaced = tmp_path / "displaced.ps.zarr"
     original.rename(displaced)
     replacement.rename(original)
     with pytest.raises(RuntimeError, match="MSv4 catalogue directory changed"):
         metadata.projects()
+    with pytest.raises(RuntimeError, match="MSv4 catalogue directory changed"):
+        metadata.nrows()
     assert metadata.name() == str(alias)
     assert metadata.close()
     assert metadata.open(str(alias))
     assert metadata.projects() == ["replacement"]
+    assert metadata.nrows() == 120.0
     assert metadata.done()
     assert stored_entries(displaced) == before
     assert stored_entries(original) == after
+
+
+@pytest.mark.parametrize("suffix", ["ms", "ps.zarr"])
+def test_msmetadata_counts_physical_bandwidth_in_descending_channels(tmp_path, suffix):
+    source = trial_store(tmp_path, f"mssel_test_small.{suffix}", fixtures=FIXTURES if suffix == "ms" else TRIAL)
+    metadata = tools.msmetadata()
+    assert metadata.open(str(source))
+    # The native and XRADIO flag cells are identical by frequency. CASA
+    # mistakenly subtracts the usable bandwidth of two descending rows.
+    for autoc in (True, False):
+        assert metadata.nrows(autoc=autoc) == 1058.0
+        assert metadata.nrows(autoc=autoc, flagged=False) == 689.9921875
+    assert metadata.done()
+
+
+def test_msmetadata_row_totals_and_fractions_with_autocorrelations(tmp_path):
+    source = unpack(tmp_path, "ms_trial.ms")
+    table = tools.table()
+    assert table.open(str(source), nomodify=False)
+    first, second = table.getcol("ANTENNA1"), table.getcol("ANTENNA2").copy()
+    _, auto = np.unique(table.getcol("TIME"), return_index=True)
+    assert len(auto) == 12 and np.all(first != second)
+    second[auto] = first[auto]
+    assert table.putcol("ANTENNA2", second)
+    cross = np.flatnonzero(first != second)
+    flags = np.zeros_like(table.getcol("FLAG"))
+    flags[0, :2, auto[0]] = True
+    flags[1, :, cross[0]] = True
+    flags[:, :, cross[1]] = True
+    assert table.putcol("FLAG", flags)
+    assert table.putcol("FLAG_ROW", np.zeros(120, dtype=bool))
+    assert table.done()
+
+    msv4 = tmp_path / "row-count.ps.zarr"
+    converted = tasks.msconvert(vis=source, outputvis=msv4, outformat="msv4", withpointing=False)
+    assert converted.successful, converted.describe()
+    metadata = tools.msmetadata()
+    for path in (source, msv4):
+        assert metadata.open(str(path))
+        assert metadata.nrows() == 120.0
+        assert metadata.nrows(autoc=False) == 108.0
+        assert metadata.nrows(flagged=False) == 118.6875
+        assert metadata.nrows(autoc=False, flagged=False) == 106.75
+        assert metadata.done()
+
+
+def test_msmetadata_counts_padding_and_reads_flag_payload_only_when_needed(tmp_path):
+    source = uncompressed_trial_msv4(tmp_path)
+    weight, = source.glob("*/WEIGHT")
+    flag = weight.parent / "FLAG"
+    shape = (12, 10, 8, 4)
+    weights = np.ones(shape, dtype="<f4")
+    weights[0, 0] = 0.0
+    weights[0, 0, 0, 0] = np.nan
+    weights[0, 1] = np.nan
+    raw_flags = np.zeros(shape, dtype=np.uint8)
+    raw_flags[0, 2, 0, 1] = 1
+    (weight / "c/0/0/0/0").write_bytes(weights.tobytes())
+    (flag / "c/0/0/0/0").write_bytes(raw_flags.tobytes())
+    chunk = next(file for file in (weight.parent / "VISIBILITY/c").rglob("*") if file.is_file())
+    chunk.write_bytes(b"invalid payload")
+    before = stored_entries(source)
+
+    metadata = tools.msmetadata()
+    assert metadata.open(str(source))
+    assert metadata.nrows() == metadata.nrows(autoc=False) == 119.0
+    assert metadata.nrows(flagged=False) == 118.96875
+    assert metadata.done()
+    assert stored_entries(source) == before
+
+    (flag / "c/0/0/0/0").write_bytes(b"invalid payload")
+    assert metadata.open(str(source))
+    assert metadata.nrows() == 119.0
+    with pytest.raises(RuntimeError, match="decoded chunk"):
+        metadata.nrows(flagged=False)
+    assert metadata.done()
 
 
 def test_msmetadata_one_explicit_session_across_constituent_telescopes(tmp_path):

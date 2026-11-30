@@ -11,7 +11,7 @@ use casa_observation::{Catalogue, ObservationError};
 #[cfg(unix)]
 use super::{Msv4Observation, metadata::storage, opening::directory_generation};
 #[cfg(unix)]
-use crate::observation_io::creation::default_memory_bytes;
+use crate::observation_io::{creation::default_memory_bytes, heap, summary::count_acquired_rows};
 
 #[cfg(unix)]
 struct CatalogueDirectory {
@@ -51,7 +51,7 @@ pub struct Msv4CatalogueSource {
     #[cfg(unix)]
     generation: (u64, u64, i64, i64),
     #[cfg(unix)]
-    _directory: File,
+    directory: File,
     catalogue: Arc<Catalogue>,
     telescopes: Result<Vec<String>, &'static str>,
 }
@@ -95,7 +95,7 @@ impl Msv4CatalogueSource {
         Ok(Self {
             path,
             generation,
-            _directory: directory.handle,
+            directory: directory.handle,
             catalogue: Arc::clone(observation.catalogue()),
             telescopes,
         })
@@ -123,6 +123,47 @@ impl Msv4CatalogueSource {
     pub fn catalogue(&self) -> Result<&Catalogue, ObservationError> {
         self.verify()?;
         Ok(&self.catalogue)
+    }
+
+    /// Count the acquired base-group rows, optionally restricting to cross
+    /// correlations. When flagged cells are excluded, each row contributes
+    /// the unflagged fraction of its stored correlation and channel cells.
+    /// An all-nonfinite weight row denotes absent padding.
+    ///
+    /// # Errors
+    /// The directory changed, a required array could not be read, or the
+    /// retained catalogue and read workspace exceed the observation budget.
+    #[cfg(unix)]
+    pub fn row_count(
+        &self,
+        include_autocorrelations: bool,
+        include_flagged: bool,
+    ) -> Result<f64, ObservationError> {
+        self.verify()?;
+        let retained = (size_of::<Self>() + size_of::<Catalogue>() + 2 * size_of::<usize>())
+            .saturating_add(self.path.capacity())
+            .saturating_add(heap::catalogue_bytes(&self.catalogue))
+            .saturating_add(self.telescopes.as_ref().map_or(0, heap::strings));
+        let budget = default_memory_bytes()?.saturating_sub(retained);
+        let count = count_acquired_rows(
+            &self.path,
+            &self.directory,
+            budget,
+            include_autocorrelations,
+            include_flagged,
+        );
+        self.verify()?;
+        count
+    }
+
+    /// Row counts require a held MSv4 directory.
+    /// # Errors
+    /// This build cannot bind the MSv4 directory identity.
+    #[cfg(not(unix))]
+    pub fn row_count(&self, _: bool, _: bool) -> Result<f64, ObservationError> {
+        Err(ObservationError::Unsupported {
+            what: "an MSv4 row count in this build",
+        })
     }
 
     /// Each session's declared overall telescope, in catalogue order.

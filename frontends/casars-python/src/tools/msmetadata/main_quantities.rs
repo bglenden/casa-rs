@@ -12,7 +12,7 @@ use pyo3::prelude::*;
 use super::main_scalar_batches::main_scalar_batches;
 use super::names::checked_row;
 use super::scan_index::Time;
-use super::{PyMsMetadata, Source};
+use super::{Binding, PyMsMetadata, Source, msv4_error, runtime_error};
 use crate::convert::value::CasaValue;
 use crate::tools::{LogLine, emit};
 
@@ -364,21 +364,24 @@ fn effective_exposure(ms: &MeasurementSet) -> MsResult<CasaValue> {
 impl PyMsMetadata {
     #[pyo3(signature = (autoc = true, flagged = true), text_signature = "($self, autoc=True, flagged=True)")]
     fn nrows(&self, py: Python<'_>, autoc: bool, flagged: bool) -> PyResult<f64> {
-        if flagged && autoc {
-            return self.with_attachment(py, |attached| {
+        self.with_binding(py, |binding| match binding {
+            Binding::Msv4(source) => source.row_count(autoc, flagged).map_err(msv4_error),
+            Binding::Native(attached) if flagged && autoc => {
                 let count = match &attached.source {
                     Source::Open(snapshot) => snapshot.ms.row_count(),
-                    Source::Linked(link) => link.row_count()?,
+                    Source::Linked(link) => link.row_count().map_err(runtime_error)?,
                 };
                 Ok(count as f64)
-            });
-        }
-        self.with_ms(py, |ms| {
-            if flagged {
-                cross_rows(ms).map(|count| count as f64)
-            } else {
-                unflagged_rows(ms, autoc)
             }
+            Binding::Native(attached) => attached
+                .query_snapshot(|ms| {
+                    if flagged {
+                        cross_rows(ms).map(|count| count as f64)
+                    } else {
+                        unflagged_rows(ms, autoc)
+                    }
+                })
+                .map_err(runtime_error),
         })
     }
 

@@ -19,6 +19,7 @@ CASA behaviours casa-rs follows for parity:
 [`datacolumn='corrected'` without `CORRECTED_DATA`](#tclean-images-data-when-corrected_data-is-missing-and-says-nothing),
 [W projection's sectioned grid edge](#w-projection-grids-a-support-the-grids-edge-cuts-and-never-its-last-row-and-column).
 CASA behaviours casa-rs does not follow:
+[signed channel widths in unflagged row counts](#msmetadata-counts-signed-channel-widths-for-partially-flagged-rows),
 [a non-finite rest frequency](#coordsyssetrestfrequency-can-store-an-infinite-frequency),
 [a whitespace-only rest-frequency string](#coordsyssetrestfrequency-can-crash-on-a-whitespace-only-string),
 [a masked coordinate reference-location edit](#coordsyssetreferencelocation-can-crash-when-an-axis-is-masked),
@@ -12740,3 +12741,19 @@ and a SPECTRAL_WINDOW row that declares 511 channels. Changing the first
 `UV_DATA.SOURCE_ID` to 311 separately yields MAIN.FIELD_ID 310 with only two
 FIELD rows. casa-rs checks each visibility layout against the frequency and
 source tables and rejects either file before publishing the result.
+
+## msmetadata counts signed channel widths for partially flagged rows
+
+CASA 6.7.6.14 returns `689.0078125` from `msmetadata.nrows(flagged=False)`
+on `mssel_test_small.ms` in the repository's MeasurementSet test fixtures.
+It counts `1058` acquired rows. Rows 345 and 346 each have one flag in a
+64-channel, four-correlation window with `CHAN_WIDTH=-31250000 Hz` and
+`TOTAL_BANDWIDTH=2000000000 Hz`. The change in channel order leaves each
+row with `255/256` of its physical bandwidth unflagged.
+
+`MSMetaData::_getUnflaggedRowStats` sums signed widths for the partially
+flagged correlation and adds the positive total bandwidth for each fully
+unflagged correlation. It counts each affected row as `0.50390625`.
+Summing widths by magnitude yields `0.99609375` per affected row and
+`689.9921875` row equivalents in both the native fixture and its XRADIO
+conversion. Casa-rs uses physical bandwidth for this fraction.

@@ -235,6 +235,13 @@ observation ID. The intent queries use the declarations in the selected
 sessions. Scan queries that return numbers require decimal scan names.
 MSv4 stores omit native array IDs, so use the default `arrayid=-1`.
 
+`nrows()` counts acquired rows. `nrows(autoc=False)` restricts the count
+to cross-correlations. With `flagged=False`, each row contributes its
+unflagged fraction by physical bandwidth. In MSv4, those fractions use
+the stored element flags. A row with at least one finite weight,
+including zero, counts as an acquisition. A row whose weights are all
+nonfinite is padding.
+
 ## Choose the output format
 
 ```python
