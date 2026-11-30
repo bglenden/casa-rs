@@ -29,6 +29,8 @@ mod model;
 mod normal;
 #[cfg(unix)]
 pub(crate) mod observation_gain;
+#[cfg(unix)]
+pub(crate) mod observation_selection;
 #[cfg(test)]
 mod solnorm_tests;
 mod trace;

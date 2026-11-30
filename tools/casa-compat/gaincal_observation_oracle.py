@@ -218,8 +218,93 @@ def phase_flags(root, native, options):
     return results
 
 
+def field_scan_spw_stores(root, native):
+    source = extract_trial(root)
+    with editable(source/'FIELD') as tool:
+        assert tool.nrows() == 1
+        assert tool.copyrows(str(source/'FIELD'), startrowin=0, startrowout=1, nrow=1)
+        assert tool.putcell('NAME', 1, 'second-field')
+    with editable(source/'SPECTRAL_WINDOW') as tool:
+        assert tool.nrows() == 1
+        assert tool.copyrows(str(source/'SPECTRAL_WINDOW'), startrowin=0, startrowout=1, nrow=1)
+        assert tool.putcell('NAME', 0, 'low_band')
+        assert tool.putcell('NAME', 1, 'high_band')
+        assert tool.putcell('CHAN_FREQ', 1, tool.getcell('CHAN_FREQ', 0) + 1.0e9)
+        assert tool.putcell('REF_FREQUENCY', 1, float(tool.getcell('REF_FREQUENCY', 0)) + 1.0e9)
+    with editable(source/'DATA_DESCRIPTION') as tool:
+        assert tool.nrows() == 1
+        assert tool.copyrows(str(source/'DATA_DESCRIPTION'), startrowin=0, startrowout=1, nrow=1)
+        assert tool.putcell('SPECTRAL_WINDOW_ID', 1, 1)
+    with editable(source) as tool:
+        _, times = np.unique(tool.getcol('TIME'), return_inverse=True)
+        positions = times % 4
+        for column, pattern in [('FIELD_ID', [0, 1, 0, 1]),
+                                ('SCAN_NUMBER', [1, 2, 1, 2]),
+                                ('DATA_DESC_ID', [0, 0, 1, 1])]:
+            assert tool.putcol(column, np.array(pattern, dtype=np.int32)[positions])
+
+    converted = root/'converted_multi.ps.zarr'
+    native.msconvert(vis=str(source), outputvis=str(converted), outformat='msv4', withpointing=False)
+    return source, converted
+
+
+def spw_flag_rows(caltable):
+    tool = table()
+    assert tool.open(str(caltable / 'SPECTRAL_WINDOW'))
+    try:
+        return list(tool.getcol('FLAG_ROW'))
+    finally:
+        tool.close()
+
+
+def field_scan_spw_selection(root, native, options):
+    source, converted = field_scan_spw_stores(root, native)
+    cases = (
+        ('name_spw', dict(field='trial*', scan='1', spw='high_band*'), [1], 15),
+        ('freq_spw', dict(field='second*', scan='2', spw='45GHz~46GHz'), [1], 15),
+        ('scan_disabled', dict(field='0', scan='2', spw='0', selectdata=False), [0], 15),
+        ('both_spws', dict(field='0~1', scan='1,2', spw='0~1'), [0, 1], 60),
+    )
+    results = {'gaincal': {}, 'bandpass': {}}
+    for task_name, task_options in [
+        ('gaincal', options | dict(solint='15s')),
+        ('bandpass', dict(bandtype='B', combine='', solint='15s', refant='0', minsnr=0., minblperant=2)),
+    ]:
+        for name, selectors, expected_spws, row_count in cases:
+            settings = task_options | selectors
+            def run(label, engine, vis):
+                path = root/f'{task_name}-{name}-{label}.cal'
+                fn = getattr(engine, task_name)
+                reply = fn(vis=str(vis), caltable=str(path), smodel=[1., 0., 0., 0.], **settings)
+                return contents(path), reply['selectvis'], spw_flag_rows(path)
+
+            expected, selection, expected_flags = run('CASA', casa, source)
+            assert expected['TIME'].size == row_count
+            assert expected_flags == [idx not in expected_spws for idx in range(2)]
+            results[task_name][name] = {}
+            for fmt, vis in [('MSv2', source), ('MSv4', converted)]:
+                actual, reported, actual_flags = run(fmt, native, vis)
+                np.testing.assert_equal(reported, selection)
+                assert actual_flags == expected_flags
+                results[task_name][name][fmt] = compare_gains(actual, expected)
+    disjoint_settings = dict(bandtype='B', combine='', solint='15s', refant='0',
+                             minsnr=0., minblperant=2, field='trial*', scan='2')
+    casa_skipped = casa.bandpass(vis=str(source), caltable=str(root/'bp-disjoint-CASA.cal'),
+                                 smodel=[1., 0., 0., 0.], **disjoint_settings)
+    assert len(casa_skipped['solve_tables']) == 0
+    results['bandpass']['disjoint'] = {}
+    for fmt, vis in [('MSv2', source), ('MSv4', converted)]:
+        path = root/f'bp-disjoint-{fmt}.cal'
+        native_skipped = native.bandpass(vis=str(vis), caltable=str(path),
+                                         smodel=[1., 0., 0., 0.], **disjoint_settings)
+        assert not path.exists()
+        np.testing.assert_equal(native_skipped, casa_skipped)
+        results['bandpass']['disjoint'][fmt] = {'skipped': True}
+    return results
+
+
 CASES = (mixed_weights, legacy_yy_append, legacy_yy_reference, observed_field_scan_pairs,
-         phase_flags, field_scan_selection)
+         phase_flags, field_scan_selection, field_scan_spw_selection)
 
 
 def main():
