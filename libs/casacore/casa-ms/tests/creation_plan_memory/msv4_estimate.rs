@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! A long contiguous selection does not allocate an array of batch ranges.
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use casa_ms::observation_io::Msv4Observation;
 use casa_observation::{
@@ -16,30 +14,10 @@ use serde_json::Value;
 use zarrs::array::{Array, ArraySubset};
 use zarrs_filesystem::FilesystemStore;
 
-#[global_allocator]
-static HEAP: RecordingHeap = RecordingHeap;
-
-struct RecordingHeap;
-static LARGEST: AtomicUsize = AtomicUsize::new(0);
-
-// SAFETY: forwards the allocator operations with the original arguments.
-unsafe impl GlobalAlloc for RecordingHeap {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        LARGEST.fetch_max(layout.size(), Ordering::Relaxed);
-        // SAFETY: the caller meets System's allocation requirements.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: the caller supplies a matching pointer and layout.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
 /// Expand the grid without writing visibility chunks: estimation only uses
 /// coordinates and array geometry.
 fn long_store(root: &Path, times: usize) -> PathBuf {
-    let fixture = include_bytes!("fixtures/ms_trial/ms_trial.ps.zarr.tgz");
+    let fixture = include_bytes!("../fixtures/ms_trial/ms_trial.ps.zarr.tgz");
     tar::Archive::new(flate2::read::GzDecoder::new(fixture.as_slice()))
         .unpack(root)
         .expect("unpack trial");
@@ -82,11 +60,9 @@ fn long_store(root: &Path, times: usize) -> PathBuf {
     path
 }
 
-#[test]
-fn the_estimator_does_not_keep_one_range_per_batch() {
+pub(super) fn holds_batch_estimate_workspace(root: &Path) {
     const TIMES: usize = 4096;
-    let root = tempfile::tempdir().expect("root");
-    let observation = Msv4Observation::open(long_store(root.path(), TIMES)).expect("open");
+    let observation = Msv4Observation::open(long_store(root, TIMES)).expect("open");
     let mut request = AccessRequest {
         partitions: vec![PartitionId(0)],
         data_group: "base".into(),
@@ -109,14 +85,11 @@ fn the_estimator_does_not_keep_one_range_per_batch() {
         .expect("whole estimate")
         .partitions[0]
         .held_bytes_per_time();
-    LARGEST.store(0, Ordering::Relaxed);
-    let estimate = observation
-        .estimate(&request)
-        .expect("one-integration batches");
-    let largest = LARGEST.load(Ordering::Relaxed);
+    let (estimate, peak) = super::peak_of(|| observation.estimate(&request));
+    let estimate = estimate.expect("one-integration batches");
     assert_eq!(estimate.partitions[0].batches, TIMES);
     assert!(
-        largest < TIMES * size_of::<std::ops::Range<usize>>() / 2,
-        "estimation allocated {largest} bytes in a single block"
+        peak < (TIMES * size_of::<std::ops::Range<usize>>() / 2) as u64,
+        "estimate exceeded its workspace with a {peak} byte transient peak"
     );
 }
