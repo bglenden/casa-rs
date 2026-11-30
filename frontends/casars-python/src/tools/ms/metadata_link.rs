@@ -12,6 +12,7 @@ use casa_tables::{Table, TableOptions, TablePartNames};
 use pyo3::prelude::*;
 use tempfile::TempDir;
 
+use super::attachment::AttachmentState;
 use super::attachment_info::PlainRows;
 use super::{AttachedMs, PyMsTool, runtime_error};
 use crate::tools::msmetadata::PyMsMetadata;
@@ -415,10 +416,21 @@ impl PyMsTool {
         let megabytes = cachesize
             .and_then(|value| value.extract::<f32>().ok())
             .unwrap_or(50.0);
-        let link = self.attachment_info(py, |attached| {
-            Ok(attached.map(AttachedMs::working_metadata_link))
+        let metadata = py.detach(|| {
+            let attached = self.attached.lock_state()?;
+            match &*attached {
+                AttachmentState::Native(attached) => {
+                    let link = attached.as_ref().map(AttachedMs::working_metadata_link);
+                    Ok(PyMsMetadata::from_ms(link, megabytes.into()))
+                }
+                #[cfg(unix)]
+                AttachmentState::Msv4 { name, reader } => reader
+                    .catalogue_attachment(name)
+                    .map(PyMsMetadata::from_msv4)
+                    .map_err(super::attachment::msv4_error),
+            }
         })?;
-        Py::new(py, PyMsMetadata::from_ms(link, megabytes.into()))
+        Py::new(py, metadata)
     }
 
     #[pyo3(signature = (), text_signature = "($self)")]

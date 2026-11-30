@@ -34,8 +34,8 @@ use zarrs::storage::byte_range::ByteRangeIterator;
 #[cfg(unix)]
 use zarrs::storage::byte_range::{ByteRange, InvalidByteRangeError};
 use zarrs::storage::{
-    Bytes, MaybeBytesIterator, OffsetBytesIterator, ReadableStorageTraits, StorageError, StoreKey,
-    StorePrefix, WritableStorageTraits,
+    Bytes, MaybeBytes, MaybeBytesIterator, OffsetBytesIterator, ReadableStorageTraits,
+    StorageError, StoreKey, StorePrefix, WritableStorageTraits,
 };
 
 /// Where an injected failure strikes a replacement (tests only).
@@ -157,14 +157,17 @@ impl ReplacingStore {
     }
 
     #[cfg(unix)]
-    fn object(&self, key: &StoreKey) -> Result<Option<File>, StorageError> {
-        let (path, name) = object_parts(key)?;
-        match bound_root::subdirectory(&self.directory, path, false)
-            .and_then(|(directory, _)| bound_root::read(&directory, name))
-        {
-            Ok(file) => Ok(Some(file)),
+    fn object(&self, key: &StoreKey) -> Result<Option<(File, u64)>, StorageError> {
+        match bound_root::read_key(&self.directory, Path::new(key.as_str())) {
+            Ok(object) => Ok(Some(object)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(io(error)),
+        }
+    }
+
+    fn count_read(&self, key: &StoreKey) {
+        if key.as_str().contains("/c/") {
+            self.counters.chunk_reads.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -240,23 +243,41 @@ fn injected_failure() -> StorageError {
     io(std::io::Error::other("injected replacement failure"))
 }
 
+#[cfg(unix)]
+fn read_bytes(file: &File, offset: u64, length: usize) -> Result<Bytes, StorageError> {
+    let mut bytes = vec![0; length];
+    file.read_exact_at(&mut bytes, offset).map_err(io)?;
+    Ok(Bytes::from(bytes))
+}
+
 impl ReadableStorageTraits for ReplacingStore {
+    fn get(&self, key: &StoreKey) -> Result<MaybeBytes, StorageError> {
+        self.count_read(key);
+        #[cfg(not(unix))]
+        return self.inner.get(key);
+        #[cfg(unix)]
+        self.object(key)?
+            .map(|(file, size)| {
+                let length = usize::try_from(size)
+                    .map_err(|_| StorageError::Other("the Zarr object is too large".into()))?;
+                read_bytes(&file, 0, length)
+            })
+            .transpose()
+    }
+
     fn get_partial_many<'a>(
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<MaybeBytesIterator<'a>, StorageError> {
-        if key.as_str().contains("/c/") {
-            self.counters.chunk_reads.fetch_add(1, Ordering::Relaxed);
-        }
+        self.count_read(key);
         #[cfg(not(unix))]
         return self.inner.get_partial_many(key, byte_ranges);
         #[cfg(unix)]
         {
-            let Some(file) = self.object(key)? else {
+            let Some((file, size)) = self.object(key)? else {
                 return Ok(None);
             };
-            let size = file.metadata().map_err(io)?.len();
             let chunks = byte_ranges
                 .map(|range| {
                     let (offset, length) = match range {
@@ -268,9 +289,7 @@ impl ReadableStorageTraits for ReplacingStore {
                     let length = length
                         .and_then(|length| usize::try_from(length).ok())
                         .ok_or_else(|| InvalidByteRangeError::new(range, size))?;
-                    let mut bytes = vec![0; length];
-                    file.read_exact_at(&mut bytes, offset).map_err(io)?;
-                    Ok(Bytes::from(bytes))
+                    read_bytes(&file, offset, length)
                 })
                 .collect::<Vec<_>>();
             Ok(Some(Box::new(chunks.into_iter())))
@@ -281,9 +300,7 @@ impl ReadableStorageTraits for ReplacingStore {
         #[cfg(not(unix))]
         return self.inner.size_key(key);
         #[cfg(unix)]
-        self.object(key)?
-            .map(|file| file.metadata().map(|metadata| metadata.len()).map_err(io))
-            .transpose()
+        Ok(self.object(key)?.map(|(_, size)| size))
     }
 
     fn supports_get_partial(&self) -> bool {

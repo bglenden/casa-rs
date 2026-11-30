@@ -20,6 +20,7 @@ mod metadata;
 mod opening;
 mod pointing;
 mod read;
+mod read_store;
 mod sources;
 pub(super) mod store;
 pub(super) mod update;

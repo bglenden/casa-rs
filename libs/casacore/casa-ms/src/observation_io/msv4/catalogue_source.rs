@@ -95,8 +95,28 @@ impl Msv4CatalogueSource {
     /// Builds without held directory support refuse this attachment.
     #[cfg(unix)]
     pub fn open(path: PathBuf) -> Result<Self, ObservationError> {
-        let budget = default_memory_bytes()?;
         let directory = CatalogueDirectory::capture(&path)?;
+        Self::open_captured(path, directory)
+    }
+
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn open_matching(
+        path: PathBuf,
+        expected: (u64, u64, i64, i64),
+    ) -> Result<Self, ObservationError> {
+        let directory = CatalogueDirectory::capture(&path)?;
+        if directory.generation != expected {
+            return Err(changed_catalogue_directory());
+        }
+        Self::open_captured(path, directory)
+    }
+
+    #[cfg(unix)]
+    fn open_captured(
+        path: PathBuf,
+        directory: CatalogueDirectory,
+    ) -> Result<Self, ObservationError> {
+        let budget = default_memory_bytes()?;
         let generation = directory.generation;
         let mut grant = |required| {
             if required > budget {
@@ -354,11 +374,16 @@ fn verify_generation(
     generation: (u64, u64, i64, i64),
 ) -> Result<(), ObservationError> {
     if !metadata(path).is_ok_and(|now| directory_generation(&now) == generation) {
-        return Err(ObservationError::InvalidStore {
-            reason: "the MSv4 catalogue directory changed after attachment".into(),
-        });
+        return Err(changed_catalogue_directory());
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn changed_catalogue_directory() -> ObservationError {
+    ObservationError::InvalidStore {
+        reason: "the MSv4 catalogue directory changed after attachment".into(),
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -380,6 +405,47 @@ mod tests {
             .unpack(root)
             .expect("unpack trial");
         root.join("ms_trial.ps.zarr")
+    }
+
+    #[test]
+    fn catalogue_reads_from_the_held_store_during_an_ancestor_swap() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let ancestor = scratch.path().join("a");
+        let replacement = scratch.path().join("b");
+        let parked = scratch.path().join("parked");
+        let a = unpack(&ancestor);
+        let b = unpack(&replacement);
+        let attributes = b.join("ms_trial_0/antenna_xds/zarr.json");
+        let mut metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(&attributes).expect("antenna metadata"))
+                .expect("antenna JSON");
+        metadata["attributes"]["overall_telescope_name"] = "ACA".into();
+        fs::write(&attributes, metadata.to_string()).expect("different overall telescope");
+        let captured = CatalogueDirectory::capture(&a).expect("capture A");
+        let read_during_swap = |observation: &Msv4Observation| {
+            let mut grants = 0;
+            let declared = observation.declared_telescopes(&mut |_| {
+                grants += 1;
+                if grants == 2 {
+                    fs::rename(&ancestor, &parked).expect("park A's ancestor");
+                    fs::rename(&replacement, &ancestor).expect("substitute B's ancestor");
+                } else if grants == 3 {
+                    fs::rename(&ancestor, &replacement).expect("remove B's ancestor");
+                    fs::rename(&parked, &ancestor).expect("restore A's ancestor");
+                }
+                Ok(())
+            });
+            assert_eq!(grants, 3);
+            verify_generation(&a, captured.generation).expect("the restored path still names A");
+            declared.expect("read declared telescope")
+        };
+        // The path-backed reader sees B during the same interleaving even
+        // though both the before and after identity checks succeed.
+        let by_path = Msv4Observation::open_summary_base(&a, &captured.handle, &mut |_| Ok(()))
+            .expect("open A by path");
+        assert_eq!(read_during_swap(&by_path), ["ACA"]);
+        let held = captured.open(&mut |_| Ok(())).expect("open held A");
+        assert_eq!(read_during_swap(&held), ["VLA"]);
     }
 
     #[test]

@@ -18,13 +18,15 @@ use std::sync::Arc;
 
 use casa_observation::{Catalogue, FieldId, ObservationError, OrderedBaseline, ScanId};
 use zarrs::array::Array;
-use zarrs::filesystem::FilesystemStore;
 use zarrs::group::Group;
 
 use super::ephemeris::{self, EPHEMERIS_DATASET};
 use super::held;
-use super::metadata::{has_node, invalid, open_array, selected_data_groups, storage, text};
+use super::metadata::{
+    has_node, invalid, open_array, optional_array, selected_data_groups, storage, text,
+};
 use super::read::{Dataset, GroupArrays, Msv4Observation, dataset_antennas};
+use super::read_store::ReadStore;
 use crate::observation_io::OpenOptions;
 
 #[derive(Clone, Copy)]
@@ -175,9 +177,17 @@ impl Msv4Observation {
                 what: "a bound MSv4 directory identity",
             });
         }
-        let metadata = held::metadata_bytes(path);
+        #[cfg(unix)]
+        let store = Arc::new(if matches!(profile, OpeningProfile::Catalogue) {
+            ReadStore::open_held(directory.clone())?
+        } else {
+            ReadStore::open_path(path)?
+        });
+        #[cfg(not(unix))]
+        let store = Arc::new(ReadStore::open_path(path)?);
+        let metadata = held::metadata_bytes(&store)?;
         grant(metadata)?;
-        let (store, names) = open_processing_set(path)?;
+        let names = processing_set_names(&store)?;
         let only_group = profile.only_group();
         let projections: Vec<Projection> = names
             .iter()
@@ -185,7 +195,7 @@ impl Msv4Observation {
             .collect();
         let decoded = names
             .iter()
-            .map(|name| held::dataset_bytes(&store, path, &format!("/{name}"), only_group))
+            .map(|name| held::dataset_bytes(&store, &format!("/{name}"), only_group))
             .sum::<Result<usize, _>>()?;
         grant(metadata.saturating_add(opening_bytes(&projections).max(decoded)))?;
         let mut observation = Self {
@@ -201,14 +211,7 @@ impl Msv4Observation {
         let (antennas, per_dataset, receptors) = dataset_antennas(&store, &names)?;
         observation.catalogue_mut().antennas = antennas;
         for ((name, antennas), receptors) in names.iter().zip(&per_dataset).zip(receptors) {
-            observation.add_dataset(
-                &store,
-                path,
-                &format!("/{name}"),
-                antennas,
-                receptors,
-                profile,
-            )?;
+            observation.add_dataset(&store, &format!("/{name}"), antennas, receptors, profile)?;
         }
         let last_times: Vec<(Vec<FieldId>, f64)> = observation
             .datasets
@@ -266,23 +269,29 @@ fn changed_directory() -> ObservationError {
 
 pub(super) fn open_processing_set(
     path: &Path,
-) -> Result<(Arc<FilesystemStore>, Vec<String>), ObservationError> {
-    let store = Arc::new(FilesystemStore::new(path).map_err(storage)?);
+) -> Result<(Arc<ReadStore>, Vec<String>), ObservationError> {
+    let store = Arc::new(ReadStore::open_path(path)?);
+    let names = processing_set_names(&store)?;
+    Ok((store, names))
+}
+
+fn processing_set_names(store: &Arc<ReadStore>) -> Result<Vec<String>, ObservationError> {
     let root = Group::open(store.clone(), "/").map_err(storage)?;
     if text(root.attributes(), "type", "the processing set")? != "processing_set" {
         return Err(invalid("the root group is not a processing_set"));
     }
-    let mut names = std::fs::read_dir(path)
-        .map_err(storage)?
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().join("zarr.json").is_file())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
+    let mut names = Vec::new();
+    store.visit_directories("", |name| {
+        if has_node(store, &format!("/{name}"))? {
+            names.push(name.to_owned());
+        }
+        Ok(())
+    })?;
     names.sort();
     if names.is_empty() {
         return Err(invalid("the processing set has no visibility datasets"));
     }
-    Ok((store, names))
+    Ok(names)
 }
 
 /// What decoding holds besides the arrays it decodes, at most: the codecs'
@@ -324,14 +333,23 @@ pub(super) fn opening_bytes(projections: &[Projection]) -> usize {
 /// Dataset `path`'s opening, projected from its metadata. A dataset whose
 /// metadata does not state a shape projects nothing for it: opening refuses
 /// it, with the reason, before decoding it.
-fn project(store: &Arc<FilesystemStore>, path: &str, only_group: Option<&str>) -> Projection {
+fn project(store: &Arc<ReadStore>, path: &str, only_group: Option<&str>) -> Projection {
     let length = |name: &str| shape(store, &format!("{path}/{name}"), 0);
     let times = length("time");
     let baselines = length("baseline_id");
     let channels = length("frequency");
-    let names = string_bytes(store, &format!("{path}/field_name"), times);
-    let scans = has_node(store, &format!("{path}/scan_name")).unwrap_or(false);
-    let scan_names = string_bytes(store, &format!("{path}/scan_name"), times);
+    let names = string_bytes(
+        open_array(store, &format!("{path}/field_name"))
+            .ok()
+            .as_ref(),
+        times,
+    );
+    let (scans, scan_names) = {
+        let array = optional_array(store, &format!("{path}/scan_name"))
+            .ok()
+            .flatten();
+        (array.is_some(), string_bytes(array.as_ref(), times))
+    };
     let records = Group::open(store.clone(), path)
         .ok()
         .and_then(|group| selected_data_groups(group.attributes(), only_group).ok())
@@ -348,8 +366,9 @@ fn project(store: &Arc<FilesystemStore>, path: &str, only_group: Option<&str>) -
         let moving = Group::open(store.clone(), &dataset).is_ok_and(|group| {
             text(group.attributes(), "type", &dataset).is_ok_and(|kind| kind == EPHEMERIS_DATASET)
         });
-        let fields = shape(store, &format!("{dataset}/field_name"), 0);
-        ephemeris_transient += 2 * string_bytes(store, &format!("{dataset}/field_name"), fields);
+        let names = open_array(store, &format!("{dataset}/field_name")).ok();
+        let fields = names.as_ref().and_then(first_extent).unwrap_or(0);
+        ephemeris_transient += 2 * string_bytes(names.as_ref(), fields);
         if moving {
             let samples = shape(store, &format!("{dataset}/time_ephemeris"), times);
             // Times, directions (and their pairs), distances and radial
@@ -375,22 +394,23 @@ fn project(store: &Arc<FilesystemStore>, path: &str, only_group: Option<&str>) -
 
 /// The length of the one-dimensional array at `path`, or `missing` when it
 /// has none.
-fn shape(store: &Arc<FilesystemStore>, path: &str, missing: usize) -> usize {
+fn shape(store: &Arc<ReadStore>, path: &str, missing: usize) -> usize {
     open_array(store, path)
         .ok()
-        .and_then(|array| array.shape().first().copied())
-        .and_then(|length| usize::try_from(length).ok())
+        .as_ref()
+        .and_then(first_extent)
         .unwrap_or(missing)
 }
 
-/// What decoding `elements` names of the `fixed_length_utf32` array at
-/// `path` holds at its peak: the stored code units, each name's `Vec<char>`
+fn first_extent(array: &Array<ReadStore>) -> Option<usize> {
+    usize::try_from(*array.shape().first()?).ok()
+}
+
+/// What decoding `elements` names of a `fixed_length_utf32` array
+/// holds at its peak: the stored code units, each name's `Vec<char>`
 /// and its `String`.
-fn string_bytes(store: &Arc<FilesystemStore>, path: &str, elements: usize) -> usize {
-    let Some(fixed) = open_array(store, path)
-        .ok()
-        .and_then(|array| array.data_type().fixed_size())
-    else {
+fn string_bytes(array: Option<&Array<ReadStore>>, elements: usize) -> usize {
+    let Some(fixed) = array.and_then(|array| array.data_type().fixed_size()) else {
         return 0;
     };
     elements * (3 * fixed + size_of::<Vec<char>>() + size_of::<String>())
@@ -406,7 +426,7 @@ pub(super) fn handle_bytes<S>(array: &Array<S>) -> usize {
 }
 
 pub(super) fn handle_bytes_from_document(encoded: usize) -> usize {
-    (size_of::<Array<FilesystemStore>>() + HANDLE_BYTES)
+    (size_of::<Array<ReadStore>>() + HANDLE_BYTES)
         .saturating_add(METADATA_FACTOR.saturating_mul(encoded))
 }
 
