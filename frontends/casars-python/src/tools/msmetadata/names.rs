@@ -182,13 +182,26 @@ impl PyMsMetadata {
             Indices::EmptyString | Indices::BooleanVector => Indices::Empty,
             ids => ids,
         };
-        self.with_ms(py, |ms| {
-            let windows = ms.spectral_window()?;
-            ids.rows(windows.row_count(), "Spectral window ID")?
-                .into_iter()
-                .map(|row| windows.name(row))
-                .collect()
-        })
+        self.query_catalogue(
+            py,
+            ids,
+            |ms, ids| {
+                let windows = ms.spectral_window()?;
+                ids.rows(windows.row_count(), "Spectral window ID")?
+                    .into_iter()
+                    .map(|row| windows.name(row))
+                    .collect()
+            },
+            |source, ids| {
+                let windows = &source.catalogue().map_err(super::msv4_error)?.windows;
+                Ok(ids
+                    .rows(windows.len(), "Spectral window ID")
+                    .map_err(super::runtime_error)?
+                    .into_iter()
+                    .map(|row| windows[row].name.clone())
+                    .collect())
+            },
+        )
     }
 
     #[pyo3(signature = (spw = None), text_signature = "($self, spw=-1)")]

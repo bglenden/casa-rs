@@ -4,15 +4,21 @@ use casa_core::measures::record::frequency_to_record;
 use casa_core::quanta::{Dimension, Quantity, Unit, UnitDim, casacore, constants};
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_ms::columns::frequency_columns::ChanFreqColumn;
+use casa_ms::observation_io::Msv4CatalogueSource;
 use casa_ms::{MsError, MsResult, MsSpectralWindow, SubTable};
 use numpy::IntoPyArray;
 use pyo3::prelude::*;
 
-use super::{PyMsMetadata, Source};
+use super::{
+    Attachment, Binding, PyMsMetadata, Source, msv4_error, runtime_error, unsupported_msv4,
+};
 use crate::convert::value::CasaValue;
 
 pub(super) fn spw_row(spw: &MsSpectralWindow<'_>, id: i64) -> MsResult<usize> {
-    let count = spw.row_count();
+    spectral_window_index(spw.row_count(), id)
+}
+
+fn spectral_window_index(count: usize, id: i64) -> MsResult<usize> {
     usize::try_from(id)
         .ok()
         .filter(|&row| row < count)
@@ -24,10 +30,17 @@ pub(super) fn spw_row(spw: &MsSpectralWindow<'_>, id: i64) -> MsResult<usize> {
 }
 
 pub(super) fn water_vapor_windows(spw: &MsSpectralWindow<'_>) -> MsResult<Vec<usize>> {
+    water_vapor_windows_by_name((0..spw.row_count()).map(|row| spw.name(row)))
+}
+
+fn water_vapor_windows_by_name<N: AsRef<str>>(
+    names: impl Iterator<Item = MsResult<N>>,
+) -> MsResult<Vec<usize>> {
     let mut all = Vec::new();
     let mut nominal = Vec::new();
-    for row in 0..spw.row_count() {
-        let name = spw.name(row)?;
+    for (row, name) in names.enumerate() {
+        let name = name?;
+        let name = name.as_ref();
         if name.contains("WVR") {
             all.push(row);
             if name == "WVR#NOMINAL" {
@@ -36,6 +49,61 @@ pub(super) fn water_vapor_windows(spw: &MsSpectralWindow<'_>) -> MsResult<Vec<us
         }
     }
     Ok(if nominal.is_empty() { all } else { nominal })
+}
+
+fn msv4_wvr_name(name: &str) -> &str {
+    if let Some(("WVR#NOMINAL", suffix)) = name.rsplit_once('_')
+        && (suffix == "0" || !suffix.starts_with('0'))
+        && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        && suffix.parse::<u32>().is_ok()
+    {
+        return "WVR#NOMINAL";
+    }
+    name
+}
+
+fn msv4_water_vapor_windows(source: &Msv4CatalogueSource) -> PyResult<(usize, Vec<usize>)> {
+    let windows = &source.catalogue().map_err(msv4_error)?.windows;
+    let wvr =
+        water_vapor_windows_by_name(windows.iter().map(|window| Ok(msv4_wvr_name(&window.name))))
+            .map_err(runtime_error)?;
+    Ok((windows.len(), wvr))
+}
+
+fn wvr_result(total: usize, wvr: Vec<usize>, complement: bool) -> Vec<i64> {
+    let selected = if complement {
+        (0..total)
+            .filter(|index| wvr.binary_search(index).is_err())
+            .collect()
+    } else {
+        wvr
+    };
+    selected.into_iter().map(|id| id as i64).collect()
+}
+
+struct ChannelAxes<'a> {
+    frequencies: &'a [f64],
+    widths: &'a [f64],
+}
+
+fn msv4_channels(source: &Msv4CatalogueSource, spw: i64) -> PyResult<ChannelAxes<'_>> {
+    let catalogue = source.catalogue().map_err(msv4_error)?;
+    let index = spectral_window_index(catalogue.windows.len(), spw).map_err(runtime_error)?;
+    // Opening has already checked agreement between partitions of this window.
+    let partition = catalogue
+        .partitions
+        .iter()
+        .find(|partition| partition.window.0 as usize == index)
+        .ok_or_else(|| unsupported_msv4("the channel axis of a window without a dataset"))?;
+    Ok(ChannelAxes {
+        frequencies: &partition.frequencies_hz,
+        widths: &partition.channel_widths_hz,
+    })
+}
+
+fn convert_hertz(values: &mut [f64], unit: &str, conformant: bool) -> PyResult<()> {
+    let hertz = casacore::casacore_unit("Hz").map_err(runtime_error)?;
+    convert_units(values, hertz, unit, conformant).map_err(runtime_error)
 }
 
 fn column_unit(spw: &MsSpectralWindow<'_>, column: &str) -> MsResult<Unit> {
@@ -98,10 +166,45 @@ fn convert_units(
 
 fn mean_frequency(windows: &MsSpectralWindow<'_>, row: usize) -> MsResult<f64> {
     let values = windows.chan_freq(row)?;
+    mean_channel_frequency(&values)
+}
+
+fn mean_channel_frequency(values: &[f64]) -> MsResult<f64> {
     if values.is_empty() {
         return Err(MsError::InvalidInput("No channel frequencies".into()));
     }
     Ok(values.iter().sum::<f64>() / values.len() as f64)
+}
+
+fn native_window_count(attached: &mut Attachment, includewvr: bool) -> MsResult<usize> {
+    let known = attached.spectral_windows;
+    let (total, excluded) = if includewvr {
+        let total = match &attached.source {
+            Source::Linked(link) => {
+                link.verify_directory()?;
+                match known {
+                    Some(total) => total,
+                    None => link.spectral_window_count()?,
+                }
+            }
+            Source::Open(snapshot) => snapshot.ms.spectral_window()?.row_count(),
+        };
+        (total, 0)
+    } else {
+        attached.query_snapshot(|ms| {
+            let windows = ms.spectral_window()?;
+            let total = known.unwrap_or_else(|| windows.row_count());
+            let excluded = water_vapor_windows(&windows)?
+                .into_iter()
+                .filter(|&id| id < total)
+                .count();
+            Ok((total, excluded))
+        })?
+    };
+    if total > 0 {
+        attached.spectral_windows = Some(total);
+    }
+    Ok(total - excluded)
 }
 
 fn channel_resolution(
@@ -145,94 +248,103 @@ fn channel_resolution(
 impl PyMsMetadata {
     #[pyo3(signature = (includewvr = true), text_signature = "($self, includewvr=True)")]
     fn nspw(&self, py: Python<'_>, includewvr: bool) -> PyResult<usize> {
-        self.with_attachment(py, |attached| {
-            let known = attached.spectral_windows;
-            let (total, excluded) = if includewvr {
-                let total = match &attached.source {
-                    Source::Linked(link) => {
-                        link.verify_directory()?;
-                        match known {
-                            Some(total) => total,
-                            None => link.spectral_window_count()?,
-                        }
-                    }
-                    Source::Open(snapshot) => snapshot.ms.spectral_window()?.row_count(),
-                };
-                (total, 0)
-            } else {
-                attached.query_snapshot(|ms| {
-                    let windows = ms.spectral_window()?;
-                    let total = known.unwrap_or_else(|| windows.row_count());
-                    let excluded = water_vapor_windows(&windows)?
-                        .into_iter()
-                        .filter(|&id| id < total)
-                        .count();
-                    Ok((total, excluded))
-                })?
-            };
-            if total > 0 {
-                attached.spectral_windows = Some(total);
+        self.with_binding(py, |binding| match binding {
+            Binding::Native(attached) => {
+                native_window_count(attached, includewvr).map_err(runtime_error)
             }
-            Ok(total - excluded)
+            Binding::Msv4(source) if includewvr => {
+                Ok(source.catalogue().map_err(msv4_error)?.windows.len())
+            }
+            Binding::Msv4(source) => {
+                let (total, wvr) = msv4_water_vapor_windows(source)?;
+                Ok(total - wvr.len())
+            }
         })
     }
 
     #[pyo3(signature = (complement = false), text_signature = "($self, complement=False)")]
     fn wvrspws(&self, py: Python<'_>, complement: bool) -> PyResult<Py<PyAny>> {
-        let ids = self.with_ms(py, |ms| {
-            let windows = ms.spectral_window()?;
-            let wvr = water_vapor_windows(&windows)?;
-            let selected = if complement {
-                (0..windows.row_count())
-                    .filter(|index| wvr.binary_search(index).is_err())
-                    .collect::<Vec<_>>()
-            } else {
-                wvr
-            };
-            Ok(selected.into_iter().map(|id| id as i64).collect::<Vec<_>>())
-        })?;
+        let ids = self.query_catalogue(
+            py,
+            complement,
+            |ms, complement| {
+                let windows = ms.spectral_window()?;
+                Ok(wvr_result(
+                    windows.row_count(),
+                    water_vapor_windows(&windows)?,
+                    complement,
+                ))
+            },
+            |source, complement| {
+                let (total, wvr) = msv4_water_vapor_windows(source)?;
+                Ok(wvr_result(total, wvr, complement))
+            },
+        )?;
         Ok(ids.into_pyarray(py).into_any().unbind())
     }
 
     #[pyo3(signature = (spw), text_signature = "($self, spw)")]
     fn nchan(&self, py: Python<'_>, spw: i64) -> PyResult<usize> {
-        self.with_ms(py, |ms| {
-            let windows = ms.spectral_window()?;
-            let row = spw_row(&windows, spw)?;
-            let widths = windows.table().cell_accessor(row, "CHAN_WIDTH")?.array()?;
-            Ok(widths.len())
-        })
+        self.query_catalogue(
+            py,
+            spw,
+            |ms, spw| {
+                let windows = ms.spectral_window()?;
+                let row = spw_row(&windows, spw)?;
+                let widths = windows.table().cell_accessor(row, "CHAN_WIDTH")?.array()?;
+                Ok(widths.len())
+            },
+            |source, spw| Ok(msv4_channels(source, spw)?.frequencies.len()),
+        )
     }
 
     #[pyo3(signature = (spw, unit = "Hz"), text_signature = "($self, spw, unit='Hz')")]
     fn chanfreqs(&self, py: Python<'_>, spw: i64, unit: &str) -> PyResult<Py<PyAny>> {
-        let frequencies = self.with_ms(py, |ms| {
-            let windows = ms.spectral_window()?;
-            let mut values = windows.chan_freq(spw_row(&windows, spw)?)?;
-            convert_units(
-                &mut values,
-                column_unit(&windows, "CHAN_FREQ")?,
-                unit,
-                false,
-            )?;
-            Ok(values)
-        })?;
+        let frequencies = self.query_catalogue(
+            py,
+            (spw, unit),
+            |ms, (spw, unit)| {
+                let windows = ms.spectral_window()?;
+                let mut values = windows.chan_freq(spw_row(&windows, spw)?)?;
+                convert_units(
+                    &mut values,
+                    column_unit(&windows, "CHAN_FREQ")?,
+                    unit,
+                    false,
+                )?;
+                Ok(values)
+            },
+            |source, (spw, unit)| {
+                let mut values = msv4_channels(source, spw)?.frequencies.to_vec();
+                convert_hertz(&mut values, unit, false)?;
+                Ok(values)
+            },
+        )?;
         Ok(frequencies.into_pyarray(py).into_any().unbind())
     }
 
     #[pyo3(signature = (spw, unit = "Hz"), text_signature = "($self, spw, unit='Hz')")]
     fn chanwidths(&self, py: Python<'_>, spw: i64, unit: &str) -> PyResult<Py<PyAny>> {
-        let widths = self.with_ms(py, |ms| {
-            let windows = ms.spectral_window()?;
-            let mut values = windows.chan_width(spw_row(&windows, spw)?)?;
-            convert_units(
-                &mut values,
-                column_unit(&windows, "CHAN_WIDTH")?,
-                unit,
-                true,
-            )?;
-            Ok(values)
-        })?;
+        let widths = self.query_catalogue(
+            py,
+            (spw, unit),
+            |ms, (spw, unit)| {
+                let windows = ms.spectral_window()?;
+                let mut values = windows.chan_width(spw_row(&windows, spw)?)?;
+                convert_units(
+                    &mut values,
+                    column_unit(&windows, "CHAN_WIDTH")?,
+                    unit,
+                    true,
+                )?;
+                Ok(values)
+            },
+            |source, (spw, unit)| {
+                let mut values = msv4_channels(source, spw)?.widths.to_vec();
+                convert_hertz(&mut values, unit, true)?;
+                Ok(values)
+            },
+        )?;
         Ok(widths.into_pyarray(py).into_any().unbind())
     }
 
@@ -272,17 +384,27 @@ impl PyMsMetadata {
 
     #[pyo3(signature = (spw, unit = "Hz"), text_signature = "($self, spw, unit='Hz')")]
     fn meanfreq(&self, py: Python<'_>, spw: i64, unit: &str) -> PyResult<f64> {
-        self.with_ms(py, |ms| {
-            let windows = ms.spectral_window()?;
-            let mut mean = mean_frequency(&windows, spw_row(&windows, spw)?)?;
-            convert_units(
-                std::slice::from_mut(&mut mean),
-                column_unit(&windows, "CHAN_FREQ")?,
-                unit,
-                false,
-            )?;
-            Ok(mean)
-        })
+        self.query_catalogue(
+            py,
+            (spw, unit),
+            |ms, (spw, unit)| {
+                let windows = ms.spectral_window()?;
+                let mut mean = mean_frequency(&windows, spw_row(&windows, spw)?)?;
+                convert_units(
+                    std::slice::from_mut(&mut mean),
+                    column_unit(&windows, "CHAN_FREQ")?,
+                    unit,
+                    false,
+                )?;
+                Ok(mean)
+            },
+            |source, (spw, unit)| {
+                let mut mean = mean_channel_frequency(msv4_channels(source, spw)?.frequencies)
+                    .map_err(runtime_error)?;
+                convert_hertz(std::slice::from_mut(&mut mean), unit, false)?;
+                Ok(mean)
+            },
+        )
     }
 
     #[pyo3(signature = (spw), text_signature = "($self, spw)")]
@@ -299,12 +421,26 @@ impl PyMsMetadata {
 
     #[pyo3(signature = (spw = -1), text_signature = "($self, spw=-1)")]
     fn reffreq(&self, py: Python<'_>, spw: i64) -> PyResult<Py<PyAny>> {
-        let frequency = self.with_ms(py, |ms| {
-            let windows = ms.spectral_window()?;
-            let row = spw_row(&windows, spw)?;
-            let frequency = ChanFreqColumn::new(windows.table()).get_ref_frequency(row)?;
-            Ok(frequency_to_record(&frequency))
-        })?;
+        let frequency = self.query_catalogue(
+            py,
+            spw,
+            |ms, spw| {
+                let windows = ms.spectral_window()?;
+                let row = spw_row(&windows, spw)?;
+                let frequency = ChanFreqColumn::new(windows.table()).get_ref_frequency(row)?;
+                Ok(frequency_to_record(&frequency))
+            },
+            |source, spw| {
+                let catalogue = source.catalogue().map_err(msv4_error)?;
+                let row =
+                    spectral_window_index(catalogue.windows.len(), spw).map_err(runtime_error)?;
+                let frequency = catalogue.windows[row]
+                    .reference_frequency
+                    .as_ref()
+                    .ok_or_else(|| unsupported_msv4("a missing frequency.reference_frequency"))?;
+                Ok(frequency_to_record(frequency))
+            },
+        )?;
         CasaValue::from_record(&frequency).into_python(py)
     }
 }
