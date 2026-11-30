@@ -174,7 +174,7 @@ fn scientific(value: f64) -> String {
     format!("{mantissa}e{exponent:+03}")
 }
 
-/// LatticeHistograms<float> accumulates its bin-centre values by repeated
+/// `LatticeHistograms<float>` accumulates its bin-centre values by repeated
 /// float additions. Preserve that rounding, plus simutil.statim's unusual
 /// low-count guard; it keeps sparse sky models from clipping every source.
 fn histogram_range(

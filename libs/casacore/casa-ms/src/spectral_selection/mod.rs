@@ -250,6 +250,8 @@ pub struct CubeSpectralSetup {
     pub source_freq_ref: FrequencyRef,
     /// Output spectral frame for the cube axis.
     pub output_freq_ref: FrequencyRef,
+    /// Spectral-cube mode controlling whether runtime frame conversion applies.
+    pub specmode: CubeSpecMode,
     /// Spectral interpolation policy for mapping source samples into cube planes.
     pub interpolation: CubeInterpolation,
     /// Whether interpolation should use native source-channel frequencies
@@ -450,6 +452,7 @@ impl CubeSpectralSetup {
         Ok(Self {
             source_freq_ref,
             output_freq_ref,
+            specmode: axis_config.specmode,
             interpolation: axis_config.interpolation,
             interpolation_uses_native_source_frequencies: uses_native_source_interpolation(
                 axis_config,
@@ -582,6 +585,7 @@ impl CubeSpectralSetup {
         Ok(Self {
             source_freq_ref,
             output_freq_ref,
+            specmode: axis_config.specmode,
             interpolation: axis_config.interpolation,
             interpolation_uses_native_source_frequencies: uses_native_source_interpolation(
                 axis_config,
@@ -618,93 +622,78 @@ impl CubeSpectralSetup {
                 source_channel_widths_hz.len()
             )));
         }
-        let (source_spectral_frame, output_spectral_frame) =
-            self.row_and_output_spectral_frames(row_time_mjd_sec, row_field_id, derived_engine)?;
-        let source_frequencies_for_interpolation =
-            if self.interpolation_uses_native_source_frequencies {
-                source_frequencies_hz.to_vec()
-            } else {
-                source_frequencies_hz
-                    .iter()
-                    .copied()
-                    .map(|source_frequency_hz| {
-                        convert_frequency_to_frame_with_frames(
-                            self.source_freq_ref,
-                            self.output_freq_ref,
-                            source_frequency_hz,
-                            source_spectral_frame.as_ref(),
-                            output_spectral_frame.as_ref(),
-                        )
-                    })
-                    .collect::<MsResult<Vec<_>>>()?
-            };
-        let source_channel_widths_for_interpolation = if interpolation == CubeInterpolation::Nearest
-            || self.interpolation_uses_native_source_frequencies
-        {
-            source_channel_widths_hz.to_vec()
-        } else {
-            match (
-                source_spectral_frame.as_ref(),
-                output_spectral_frame.as_ref(),
-            ) {
-                (Some(source_frame), Some(output_frame)) => {
-                    convert_channel_widths_to_frame_with_frames(
-                        self.source_freq_ref,
-                        self.output_freq_ref,
-                        source_frequencies_hz,
-                        source_channel_widths_hz,
-                        source_frame,
-                        output_frame,
-                    )?
-                }
-                (None, None) => source_channel_widths_hz.to_vec(),
-                _ => unreachable!("source and output spectral frames are paired"),
-            }
-        };
+        let RowSourceInputs {
+            source_frame: source_spectral_frame,
+            output_frame: output_spectral_frame,
+            same_frame_lsrk_factor,
+            frequencies_hz: source_frequencies_for_interpolation,
+            widths_hz: source_channel_widths_for_interpolation,
+        } = self.row_source_inputs_for_interpolation(
+            source_frequencies_hz,
+            source_channel_widths_hz,
+            interpolation,
+            row_time_mjd_sec,
+            row_field_id,
+            derived_engine,
+        )?;
         let output_frequencies_for_interpolation =
             if self.interpolation_uses_native_source_frequencies {
-                match (
-                    source_spectral_frame.as_ref(),
-                    output_spectral_frame.as_ref(),
-                ) {
-                    (Some(source_frame), Some(output_frame)) => self
-                        .output_channel_frequencies_hz
+                if let Some(factor) = same_frame_lsrk_factor {
+                    self.output_channel_frequencies_hz
                         .iter()
-                        .copied()
-                        .map(|output_frequency_hz| {
-                            convert_frequency_to_frame_with_frames(
-                                self.output_freq_ref,
-                                self.source_freq_ref,
-                                output_frequency_hz,
-                                Some(output_frame),
-                                Some(source_frame),
-                            )
-                        })
-                        .collect::<MsResult<Vec<_>>>()?,
-                    (None, None) => self.output_channel_frequencies_hz.clone(),
-                    _ => unreachable!("source and output spectral frames are paired"),
+                        .map(|&hz| hz / factor)
+                        .collect()
+                } else {
+                    match (
+                        source_spectral_frame.as_ref(),
+                        output_spectral_frame.as_ref(),
+                    ) {
+                        (Some(source_frame), Some(output_frame)) => self
+                            .output_channel_frequencies_hz
+                            .iter()
+                            .copied()
+                            .map(|output_frequency_hz| {
+                                convert_frequency_to_frame_with_frames(
+                                    self.output_freq_ref,
+                                    self.source_freq_ref,
+                                    output_frequency_hz,
+                                    Some(output_frame),
+                                    Some(source_frame),
+                                )
+                            })
+                            .collect::<MsResult<Vec<_>>>()?,
+                        (None, None) => self.output_channel_frequencies_hz.clone(),
+                        _ => unreachable!("source and output spectral frames are paired"),
+                    }
                 }
             } else {
                 self.output_channel_frequencies_hz.clone()
             };
         let output_channel_widths_for_interpolation =
             if self.interpolation_uses_native_source_frequencies {
-                match (
-                    source_spectral_frame.as_ref(),
-                    output_spectral_frame.as_ref(),
-                ) {
-                    (Some(source_frame), Some(output_frame)) => {
-                        convert_channel_widths_to_frame_with_frames(
-                            self.output_freq_ref,
-                            self.source_freq_ref,
-                            &self.output_channel_frequencies_hz,
-                            &self.output_channel_widths_hz,
-                            output_frame,
-                            source_frame,
-                        )?
+                if let Some(factor) = same_frame_lsrk_factor {
+                    self.output_channel_widths_hz
+                        .iter()
+                        .map(|&width| width / factor)
+                        .collect()
+                } else {
+                    match (
+                        source_spectral_frame.as_ref(),
+                        output_spectral_frame.as_ref(),
+                    ) {
+                        (Some(source_frame), Some(output_frame)) => {
+                            convert_channel_widths_to_frame_with_frames(
+                                self.output_freq_ref,
+                                self.source_freq_ref,
+                                &self.output_channel_frequencies_hz,
+                                &self.output_channel_widths_hz,
+                                output_frame,
+                                source_frame,
+                            )?
+                        }
+                        (None, None) => self.output_channel_widths_hz.clone(),
+                        _ => unreachable!("source and output spectral frames are paired"),
                     }
-                    (None, None) => self.output_channel_widths_hz.clone(),
-                    _ => unreachable!("source and output spectral frames are paired"),
                 }
             } else {
                 self.output_channel_widths_hz.clone()
@@ -794,6 +783,14 @@ impl CubeSpectralSetup {
         if self.interpolation_uses_native_source_frequencies {
             return Ok(source_frequencies_hz.to_vec());
         }
+        if let Some(factor) =
+            self.same_frame_lsrk_factor(row_time_mjd_sec, row_field_id, derived_engine)?
+        {
+            return Ok(source_frequencies_hz
+                .iter()
+                .map(|&hz| hz * factor)
+                .collect());
+        }
         let (source_spectral_frame, output_spectral_frame) =
             self.row_and_output_spectral_frames(row_time_mjd_sec, row_field_id, derived_engine)?;
         source_frequencies_hz
@@ -854,15 +851,23 @@ impl CubeSpectralSetup {
         .map(|contributions| contributions.source_channel_model_contributions)
     }
 
-    fn row_and_output_spectral_frames(
+    fn converts_same_frame_through_lsrk(&self, row_time_mjd_sec: f64, row_field_id: usize) -> bool {
+        self.specmode == CubeSpecMode::Cube
+            && self.source_freq_ref == self.output_freq_ref
+            && matches!(
+                self.output_freq_ref,
+                FrequencyRef::TOPO | FrequencyRef::BARY
+            )
+            && (row_time_mjd_sec != self.output_frame_reference_time_mjd_sec
+                || row_field_id != self.output_frame_field_id)
+    }
+
+    fn build_source_and_output_frames(
         &self,
         row_time_mjd_sec: f64,
         row_field_id: usize,
         derived_engine: &MsCalEngine,
-    ) -> MsResult<(Option<MeasFrame>, Option<MeasFrame>)> {
-        if self.source_freq_ref == self.output_freq_ref {
-            return Ok((None, None));
-        }
+    ) -> MsResult<(MeasFrame, MeasFrame)> {
         let source_spectral_frame = derived_engine
             .spectral_frame_observatory(row_time_mjd_sec, row_field_id)
             .map_err(|error| {
@@ -881,6 +886,136 @@ impl CubeSpectralSetup {
                     self.output_frame_field_id
                 ))
             })?;
+        Ok((source_spectral_frame, output_spectral_frame))
+    }
+
+    fn same_frame_lsrk_factor(
+        &self,
+        row_time_mjd_sec: f64,
+        row_field_id: usize,
+        derived_engine: &MsCalEngine,
+    ) -> MsResult<Option<f64>> {
+        if !self.converts_same_frame_through_lsrk(row_time_mjd_sec, row_field_id) {
+            return Ok(None);
+        }
+        let (source_frame, output_frame) =
+            self.build_source_and_output_frames(row_time_mjd_sec, row_field_id, derived_engine)?;
+        let source_to_lsrk = prepare_frequency_conversion(
+            self.source_freq_ref,
+            FrequencyRef::LSRK,
+            Some(&source_frame),
+            Some(&source_frame),
+        )?
+        .convert_hz(1.0);
+        let output_to_lsrk = prepare_frequency_conversion(
+            self.output_freq_ref,
+            FrequencyRef::LSRK,
+            Some(&output_frame),
+            Some(&output_frame),
+        )?
+        .convert_hz(1.0);
+        Ok(Some(source_to_lsrk / output_to_lsrk))
+    }
+
+    fn row_source_inputs_for_interpolation(
+        &self,
+        source_frequencies_hz: &[f64],
+        source_channel_widths_hz: &[f64],
+        interpolation: CubeInterpolation,
+        row_time_mjd_sec: f64,
+        row_field_id: usize,
+        derived_engine: &MsCalEngine,
+    ) -> MsResult<RowSourceInputs> {
+        let same_frame_lsrk_factor =
+            self.same_frame_lsrk_factor(row_time_mjd_sec, row_field_id, derived_engine)?;
+        if let Some(factor) = same_frame_lsrk_factor {
+            let (frequencies_hz, widths_hz) = if self.interpolation_uses_native_source_frequencies {
+                (
+                    source_frequencies_hz.to_vec(),
+                    source_channel_widths_hz.to_vec(),
+                )
+            } else {
+                let frequencies_hz = source_frequencies_hz
+                    .iter()
+                    .map(|&hz| hz * factor)
+                    .collect();
+                let widths_hz = if interpolation == CubeInterpolation::Nearest {
+                    source_channel_widths_hz.to_vec()
+                } else {
+                    source_channel_widths_hz
+                        .iter()
+                        .map(|&width| width * factor)
+                        .collect()
+                };
+                (frequencies_hz, widths_hz)
+            };
+            return Ok(RowSourceInputs {
+                source_frame: None,
+                output_frame: None,
+                same_frame_lsrk_factor: Some(factor),
+                frequencies_hz,
+                widths_hz,
+            });
+        }
+        let (source_frame, output_frame) =
+            self.row_and_output_spectral_frames(row_time_mjd_sec, row_field_id, derived_engine)?;
+        let frequencies_hz = if self.interpolation_uses_native_source_frequencies {
+            source_frequencies_hz.to_vec()
+        } else {
+            source_frequencies_hz
+                .iter()
+                .copied()
+                .map(|source_frequency_hz| {
+                    convert_frequency_to_frame_with_frames(
+                        self.source_freq_ref,
+                        self.output_freq_ref,
+                        source_frequency_hz,
+                        source_frame.as_ref(),
+                        output_frame.as_ref(),
+                    )
+                })
+                .collect::<MsResult<Vec<_>>>()?
+        };
+        let widths_hz = if interpolation == CubeInterpolation::Nearest
+            || self.interpolation_uses_native_source_frequencies
+        {
+            source_channel_widths_hz.to_vec()
+        } else {
+            match (source_frame.as_ref(), output_frame.as_ref()) {
+                (Some(source_frame), Some(output_frame)) => {
+                    convert_channel_widths_to_frame_with_frames(
+                        self.source_freq_ref,
+                        self.output_freq_ref,
+                        source_frequencies_hz,
+                        source_channel_widths_hz,
+                        source_frame,
+                        output_frame,
+                    )?
+                }
+                (None, None) => source_channel_widths_hz.to_vec(),
+                _ => unreachable!("source and output spectral frames are paired"),
+            }
+        };
+        Ok(RowSourceInputs {
+            source_frame,
+            output_frame,
+            same_frame_lsrk_factor: None,
+            frequencies_hz,
+            widths_hz,
+        })
+    }
+
+    fn row_and_output_spectral_frames(
+        &self,
+        row_time_mjd_sec: f64,
+        row_field_id: usize,
+        derived_engine: &MsCalEngine,
+    ) -> MsResult<(Option<MeasFrame>, Option<MeasFrame>)> {
+        if self.specmode == CubeSpecMode::Cubedata || self.source_freq_ref == self.output_freq_ref {
+            return Ok((None, None));
+        }
+        let (source_spectral_frame, output_spectral_frame) =
+            self.build_source_and_output_frames(row_time_mjd_sec, row_field_id, derived_engine)?;
         Ok((Some(source_spectral_frame), Some(output_spectral_frame)))
     }
 }
@@ -963,6 +1098,14 @@ impl CubeSpectralSetup {
             frequencies_hz: window_frequencies_hz[first_index..=last_index].to_vec(),
         })
     }
+}
+
+struct RowSourceInputs {
+    source_frame: Option<MeasFrame>,
+    output_frame: Option<MeasFrame>,
+    same_frame_lsrk_factor: Option<f64>,
+    frequencies_hz: Vec<f64>,
+    widths_hz: Vec<f64>,
 }
 
 #[cfg(test)]

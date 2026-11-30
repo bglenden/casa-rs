@@ -707,4 +707,349 @@ mod locked {
         reader.unlock().expect("unlock");
         std::fs::remove_dir_all(&root).expect("cleanup test dir");
     }
+
+    #[test]
+    fn removing_a_column_from_shared_stman_aipsio_preserves_surviving_cells_and_reloads_readers() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::scalar("drop_me", PrimitiveType::Float64),
+            ColumnSchema::array_fixed("fixed", PrimitiveType::Float32, vec![2]),
+            ColumnSchema::array_variable("vary", PrimitiveType::Int32, None),
+            ColumnSchema::record("meta"),
+        ])
+        .expect("schema");
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("id", Value::Scalar(ScalarValue::Int32(10))),
+                RecordField::new("drop_me", Value::Scalar(ScalarValue::Float64(1.5))),
+                RecordField::new(
+                    "fixed",
+                    Value::Array(ArrayValue::from_f32_vec(vec![1.0, 2.0])),
+                ),
+                RecordField::new("vary", Value::Array(ArrayValue::from_i32_vec(vec![7, 8]))),
+                RecordField::new(
+                    "meta",
+                    Value::Record(RecordValue::new(vec![RecordField::new(
+                        "k",
+                        Value::Scalar(ScalarValue::String("a".to_string())),
+                    )])),
+                ),
+            ]))
+            .expect("row 0");
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("id", Value::Scalar(ScalarValue::Int32(20))),
+                RecordField::new("drop_me", Value::Scalar(ScalarValue::Float64(2.5))),
+                RecordField::new(
+                    "fixed",
+                    Value::Array(ArrayValue::from_f32_vec(vec![3.0, 4.0])),
+                ),
+                RecordField::new(
+                    "meta",
+                    Value::Record(RecordValue::new(vec![RecordField::new(
+                        "k",
+                        Value::Scalar(ScalarValue::String("b".to_string())),
+                    )])),
+                ),
+            ]))
+            .expect("row 1 with undefined vary");
+
+        let root = unique_test_dir("remove_shared_stman_aipsio");
+        std::fs::create_dir_all(&root).expect("create test dir");
+        let options = TableOptions::new(&root)
+            .with_data_manager(DataManagerKind::StManAipsIO)
+            .with_data_manager_group("SharedGroup")
+            .with_endian_format(crate::EndianFormat::LittleEndian);
+        table.save(options).expect("save");
+        // Populate a non-empty StManAipsIO manager header name to verify name preservation
+        // alongside little-endian `table.dat` / big-endian `StManAipsIO` interop.
+        let TableDatResult::Plain(dat) =
+            read_table_dat_dispatch(&root.join(crate::storage::TABLE_CONTROL_FILE))
+                .expect("read table.dat")
+        else {
+            panic!("expected plain table.dat");
+        };
+        let saved_rows: Vec<_> = (0..table.row_count())
+            .map(|row| table.row(row).expect("saved row").to_owned())
+            .collect();
+        crate::storage::stman_aipsio::write_named_stman_file(
+            &root.join("table.f0"),
+            0,
+            &dat.table_desc.columns,
+            &saved_rows,
+            casa_aipsio::ByteOrder::BigEndian,
+            "CustomAipsMan",
+        )
+        .expect("write named StManAipsIO file");
+
+        let mut reader = locked(&root, LockMode::UserLocking);
+        assert!(reader.lock(LockType::Read, 1).expect("read lock"));
+        let initial_name = reader.data_manager_info()[0].name.clone();
+        assert_eq!(initial_name, "CustomAipsMan");
+        assert!(
+            reader.data_manager_info()[0]
+                .columns
+                .contains(&"drop_me".to_string())
+        );
+        reader.unlock().expect("unlock so writer can proceed");
+
+        let mut writer = locked(&root, LockMode::AutoLocking);
+        writer
+            .remove_columns_preserving_managers(&["drop_me"])
+            .expect("remove shared StManAipsIO column");
+        drop(writer);
+
+        assert!(reader.lock(LockType::Read, 1).expect("resync read lock"));
+        assert_eq!(reader.data_manager_info().len(), 1);
+        assert_eq!(reader.data_manager_info()[0].dm_type, "StManAipsIO");
+        assert_eq!(reader.data_manager_info()[0].seq_nr, 0);
+        assert_eq!(reader.data_manager_info()[0].name, initial_name);
+        assert_eq!(
+            reader.data_manager_info()[0].columns,
+            vec!["id", "fixed", "vary", "meta"]
+        );
+        assert_eq!(
+            reader
+                .column_accessor("id")
+                .unwrap()
+                .scalar_cells_owned_for_rows(&[0, 1])
+                .unwrap(),
+            vec![Some(ScalarValue::Int32(10)), Some(ScalarValue::Int32(20)),]
+        );
+        assert_eq!(
+            reader
+                .column_accessor("fixed")
+                .unwrap()
+                .array_cells_owned_uncached(&[0, 1])
+                .unwrap(),
+            vec![
+                Some(ArrayValue::from_f32_vec(vec![1.0, 2.0])),
+                Some(ArrayValue::from_f32_vec(vec![3.0, 4.0])),
+            ]
+        );
+        assert_eq!(
+            reader
+                .column_accessor("vary")
+                .unwrap()
+                .array_cells_owned_uncached(&[0, 1])
+                .unwrap(),
+            vec![Some(ArrayValue::from_i32_vec(vec![7, 8])), None]
+        );
+        assert_eq!(
+            reader
+                .column_accessor("meta")
+                .unwrap()
+                .record_cell(1)
+                .unwrap()
+                .get("k"),
+            Some(&Value::Scalar(ScalarValue::String("b".to_string())))
+        );
+        reader.unlock().expect("unlock");
+        let reopened = open(&root);
+        assert_eq!(reopened.data_manager_info()[0].name, "CustomAipsMan");
+        assert_eq!(reopened.data_manager_info()[0].seq_nr, 0);
+        assert!(root.join("table.f0i").exists());
+        drop(reopened);
+
+        // Removing all remaining indirect/record columns removes stale `table.f0i`
+        // while keeping surviving scalar columns readable at `seq_nr == 0`.
+        let mut writer = locked(&root, LockMode::AutoLocking);
+        writer
+            .remove_columns_preserving_managers(&["fixed", "vary", "meta"])
+            .expect("remove remaining indirect StManAipsIO columns");
+        drop(writer);
+        assert!(!root.join("table.f0i").exists());
+        assert!(
+            reader
+                .lock(LockType::Read, 1)
+                .expect("resync after indirect removal")
+        );
+        assert_eq!(reader.data_manager_info()[0].seq_nr, 0);
+        assert_eq!(reader.data_manager_info()[0].name, "CustomAipsMan");
+        assert_eq!(reader.data_manager_info()[0].columns, vec!["id"]);
+        assert_eq!(
+            reader
+                .column_accessor("id")
+                .unwrap()
+                .scalar_cells_owned_for_rows(&[0, 1])
+                .unwrap(),
+            vec![Some(ScalarValue::Int32(10)), Some(ScalarValue::Int32(20))]
+        );
+        reader.unlock().expect("unlock");
+        std::fs::remove_dir_all(&root).expect("cleanup test dir");
+    }
+
+    #[test]
+    fn removing_columns_from_shared_standard_stman_preserves_seq_bucket_and_cleans_indirect_file() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::scalar("drop_me", PrimitiveType::Float64),
+            ColumnSchema::array_variable("vary", PrimitiveType::Int32, None),
+        ])
+        .expect("schema");
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("id", Value::Scalar(ScalarValue::Int32(11))),
+                RecordField::new("drop_me", Value::Scalar(ScalarValue::Float64(1.5))),
+                RecordField::new("vary", Value::Array(ArrayValue::from_i32_vec(vec![3, 4]))),
+            ]))
+            .expect("row 0");
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("id", Value::Scalar(ScalarValue::Int32(22))),
+                RecordField::new("drop_me", Value::Scalar(ScalarValue::Float64(2.5))),
+                RecordField::new("vary", Value::Array(ArrayValue::from_i32_vec(vec![5]))),
+            ]))
+            .expect("row 1");
+
+        let root = unique_test_dir("remove_shared_standard_stman");
+        std::fs::create_dir_all(&root).expect("create test dir");
+        table
+            .save(
+                TableOptions::new(&root)
+                    .with_data_manager(DataManagerKind::StandardStMan)
+                    .with_data_manager_group("CustomSsm"),
+            )
+            .expect("save");
+        let initial_spec = open(&root)
+            .data_manager_spec(0)
+            .expect("spec")
+            .expect("ssm");
+        assert!(root.join("table.f0i").exists());
+
+        let mut writer = locked(&root, LockMode::AutoLocking);
+        writer
+            .remove_columns_preserving_managers(&["drop_me"])
+            .expect("remove scalar column from StandardStMan");
+        assert_eq!(writer.data_manager_info()[0].seq_nr, 0);
+        assert_eq!(writer.data_manager_info()[0].name, "CustomSsm");
+        assert_eq!(
+            writer.data_manager_spec(0).expect("spec").expect("ssm"),
+            initial_spec
+        );
+        assert!(root.join("table.f0i").exists());
+        assert_eq!(
+            writer
+                .column_accessor("vary")
+                .unwrap()
+                .array_cells_owned_uncached(&[0, 1])
+                .unwrap(),
+            vec![
+                Some(ArrayValue::from_i32_vec(vec![3, 4])),
+                Some(ArrayValue::from_i32_vec(vec![5])),
+            ]
+        );
+
+        writer
+            .remove_columns_preserving_managers(&["vary"])
+            .expect("remove indirect column from StandardStMan");
+        drop(writer);
+        assert!(!root.join("table.f0i").exists());
+        let reopened = open(&root);
+        assert_eq!(reopened.data_manager_info()[0].seq_nr, 0);
+        assert_eq!(reopened.data_manager_info()[0].name, "CustomSsm");
+        assert_eq!(reopened.data_manager_info()[0].columns, vec!["id"]);
+        assert_eq!(
+            reopened.data_manager_spec(0).expect("spec").expect("ssm"),
+            initial_spec
+        );
+        assert!(reopened.single_rewrite_options().expect("opts").is_some());
+        assert_eq!(
+            reopened
+                .column_accessor("id")
+                .unwrap()
+                .scalar_cells_owned_for_rows(&[0, 1])
+                .unwrap(),
+            vec![Some(ScalarValue::Int32(11)), Some(ScalarValue::Int32(22))]
+        );
+        std::fs::remove_dir_all(&root).expect("cleanup test dir");
+    }
+
+    #[test]
+    fn failed_manager_replacement_rolls_back_files_and_keeps_handle_state_and_lock_counter() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::array_variable("vary", PrimitiveType::Int32, None),
+        ])
+        .expect("schema");
+        let mut table = Table::with_schema(schema);
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("id", Value::Scalar(ScalarValue::Int32(7))),
+                RecordField::new("vary", Value::Array(ArrayValue::from_i32_vec(vec![9, 10]))),
+            ]))
+            .expect("row 0");
+        let root = unique_test_dir("rollback_manager_replacement");
+        std::fs::create_dir_all(&root).expect("create test dir");
+        table
+            .save(TableOptions::new(&root).with_data_manager(DataManagerKind::StandardStMan))
+            .expect("save");
+
+        let modify_counter = || {
+            crate::lock::LockFile::create_or_open(&root, false, 1.0, false)
+                .expect("lock file")
+                .read_sync_data()
+                .expect("sync")
+                .map_or(0, |sync| sync.modify_counter)
+        };
+
+        // Case 1: clean handle — failed apply() + successful restore() leaves disk
+        // intact and does not mark `unpublished_write`, so unlock() does not bump `modify_counter`.
+        let mut clean = locked(&root, LockMode::UserLocking);
+        assert!(clean.lock(LockType::Write, 1).expect("write lock"));
+        let dat_before = std::fs::read(root.join("table.dat")).expect("dat");
+        let f0_before = std::fs::read(root.join("table.f0")).expect("f0");
+        let f0i_before = std::fs::read(root.join("table.f0i")).expect("f0i");
+        let counter_before = modify_counter();
+
+        crate::storage::row_changes::FAIL_AFTER_UPDATES.set(Some(1));
+        let failure = clean.remove_columns_preserving_managers(&["vary"]);
+        crate::storage::row_changes::FAIL_AFTER_UPDATES.set(None);
+        assert!(failure.is_err());
+
+        assert_eq!(
+            std::fs::read(root.join("table.dat")).expect("dat"),
+            dat_before
+        );
+        assert_eq!(std::fs::read(root.join("table.f0")).expect("f0"), f0_before);
+        assert_eq!(
+            std::fs::read(root.join("table.f0i")).expect("f0i"),
+            f0i_before
+        );
+        assert!(!clean.holds_unflushed_changes());
+        assert_eq!(modify_counter(), counter_before);
+        clean.unlock().expect("unlock clean");
+        assert_eq!(modify_counter(), counter_before);
+        drop(clean);
+
+        // Case 2: dirty handle — failed apply() + restore() keeps pre-existing unsaved edits.
+        let mut dirty = locked(&root, LockMode::UserLocking);
+        assert!(dirty.lock(LockType::Write, 1).expect("write lock"));
+        dirty
+            .keywords_mut()
+            .push(RecordField::new("k", Value::Scalar(ScalarValue::Int32(42))));
+        assert!(dirty.holds_unflushed_changes());
+
+        crate::storage::row_changes::FAIL_AFTER_UPDATES.set(Some(1));
+        let failure = dirty.remove_columns_preserving_managers(&["vary"]);
+        crate::storage::row_changes::FAIL_AFTER_UPDATES.set(None);
+        assert!(failure.is_err());
+
+        assert_eq!(
+            std::fs::read(root.join("table.dat")).expect("dat"),
+            dat_before
+        );
+        assert_eq!(std::fs::read(root.join("table.f0")).expect("f0"), f0_before);
+        assert_eq!(
+            std::fs::read(root.join("table.f0i")).expect("f0i"),
+            f0i_before
+        );
+        assert!(dirty.holds_unflushed_changes());
+
+        dirty.unlock().expect("unlock dirty");
+        drop(dirty);
+        std::fs::remove_dir_all(&root).expect("cleanup test dir");
+    }
 }

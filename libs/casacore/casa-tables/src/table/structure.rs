@@ -22,6 +22,7 @@ use std::cell::RefCell;
 
 use super::*;
 use crate::storage::StorageError;
+use crate::storage::row_changes::StagedEdit;
 use crate::storage::standard_stman::{dm_name_from_blob, rewrite_ssm_columns};
 use crate::storage::table_control::{ColumnDescContents, TableDatContents, TableDatResult};
 
@@ -243,7 +244,7 @@ impl Table {
                 dat.names_on_file.insert(new.to_string(), on_file);
             }
             rename_in_hypercolumns(&mut dat.table_desc.private_keywords, old, new);
-            Ok(Vec::new())
+            Ok((Vec::new(), None))
         })
     }
 
@@ -262,12 +263,12 @@ impl Table {
         self.remove_persisted_columns(names, false)
     }
 
-    /// Remove persisted columns, allowing shared StandardStMan managers.
-    /// A shared StandardStMan is rebuilt from its surviving columns while
-    /// other managers keep their existing files and bindings. A compressed
-    /// virtual column and its backing columns may be removed together.
-    /// Shared groups whose storage managers cannot remove individual
-    /// columns are refused before the table is changed.
+    /// Remove persisted columns, allowing shared `StandardStMan` and
+    /// `StManAipsIO` managers. A shared manager is rebuilt from its surviving
+    /// columns while other managers keep their existing files and bindings.
+    /// A compressed virtual column and its backing columns may be removed
+    /// together. Shared groups whose storage managers cannot remove
+    /// individual columns are refused before the table is changed.
     pub fn remove_columns_preserving_managers(&mut self, names: &[&str]) -> Result<(), TableError> {
         self.remove_persisted_columns(names, true)
     }
@@ -275,11 +276,11 @@ impl Table {
     fn remove_persisted_columns(
         &mut self,
         names: &[&str],
-        allow_shared_standard: bool,
+        allow_shared_managers: bool,
     ) -> Result<(), TableError> {
         self.edit_structure_in_place(
             "remove_columns_in_place",
-            allow_shared_standard,
+            allow_shared_managers,
             |table, dat, path| {
                 let mut indices = names
                     .iter()
@@ -287,13 +288,15 @@ impl Table {
                     .collect::<Result<Vec<_>, _>>()?;
                 indices.sort_unstable();
                 indices.dedup();
-                let (mut gone, shared) = removal_groups(dat, &indices, allow_shared_standard)?;
-                if allow_shared_standard {
+                let (gone, shared) = removal_groups(dat, &indices, allow_shared_managers)?;
+                let staged = if allow_shared_managers {
                     check_virtual_dependencies(table, dat, names)?;
-                    gone.extend(rewrite_standard_groups(table, dat, path, &shared)?);
-                }
+                    rewrite_shared_groups(table, dat, path, &shared)?
+                } else {
+                    None
+                };
                 detach_columns(dat, indices, names, &gone);
-                Ok(gone)
+                Ok((gone, staged))
             },
         )
     }
@@ -306,7 +309,12 @@ impl Table {
         &mut self,
         operation: &str,
         allow_persisted_virtual: bool,
-        edit: impl FnOnce(&Self, &mut TableDatContents, &Path) -> Result<Vec<u32>, TableError>,
+        edit: impl for<'a> FnOnce(
+            &Self,
+            &mut TableDatContents,
+            &'a Path,
+        )
+            -> Result<(Vec<u32>, Option<(StagedEdit<'a>, Vec<u32>)>), TableError>,
     ) -> Result<(), TableError> {
         if self.kind != TableKind::Plain {
             return Err(TableError::Storage(format!(
@@ -349,10 +357,29 @@ impl Table {
             let persisted_rows = self.require_persisted_rows(&path, &table_dat)?;
             table_dat.raise_row_count(persisted_rows);
             let control = crate::storage::table_control::StagedTableDat::for_existing_table(&path)?;
-            let removed_managers = edit(self, &mut table_dat, &path)?;
-            self.note_persisted_write(&path);
-            wrote = true;
-            control.publish(&table_dat)?;
+            let (removed_managers, staged) = edit(self, &mut table_dat, &path)?;
+            if let Some((staged_edit, replaced_seqs)) = staged {
+                let mut reversible =
+                    staged_edit.prepare_manager_replacement(control, &table_dat, &replaced_seqs)?;
+                if let Err(error) = reversible.apply() {
+                    if let Err(recovery) = reversible.restore() {
+                        self.note_persisted_write(&path);
+                        wrote = true;
+                        let preserved = reversible.preserve();
+                        return Err(TableError::Storage(format!(
+                            "table update failed: {error}; recovery failed: {recovery}; original files at {}",
+                            preserved.display()
+                        )));
+                    }
+                    return Err(error.into());
+                }
+                self.note_persisted_write(&path);
+                wrote = true;
+            } else {
+                control.publish(&table_dat)?;
+                self.note_persisted_write(&path);
+                wrote = true;
+            }
             for seq_nr in removed_managers {
                 remove_manager_files(&path, seq_nr).map_err(StorageError::from)?;
             }
@@ -375,13 +402,13 @@ impl Table {
     }
 }
 
-type SharedStandardGroup = (u32, Vec<usize>);
+type SharedManagerGroup = (u32, Vec<usize>);
 
 fn removal_groups(
     dat: &TableDatContents,
     removed: &[usize],
-    allow_shared_standard: bool,
-) -> Result<(Vec<u32>, Vec<SharedStandardGroup>), TableError> {
+    allow_shared_managers: bool,
+) -> Result<(Vec<u32>, Vec<SharedManagerGroup>), TableError> {
     let mut drop_managers = Vec::new();
     let mut shared = Vec::new();
     for manager in &dat.column_set.data_managers {
@@ -398,7 +425,9 @@ fn removal_groups(
         }
         if retain.is_empty() {
             drop_managers.push(manager.seq_nr);
-        } else if allow_shared_standard && manager.type_name == "StandardStMan" {
+        } else if allow_shared_managers
+            && matches!(manager.type_name.as_str(), "StandardStMan" | "StManAipsIO")
+        {
             shared.push((manager.seq_nr, retain));
         } else {
             let name = &dat.table_desc.columns[discard[0]].col_name;
@@ -475,20 +504,17 @@ fn detach_columns(dat: &mut TableDatContents, indices: Vec<usize>, names: &[&str
     }
 }
 
-fn rewrite_standard_groups(
+fn rewrite_shared_groups<'a>(
     table: &Table,
     dat: &mut TableDatContents,
-    path: &Path,
-    groups: &[SharedStandardGroup],
-) -> Result<Vec<u32>, TableError> {
-    let mut next_seq = dat
-        .column_set
-        .data_managers
-        .iter()
-        .map(|entry| entry.seq_nr)
-        .max()
-        .map_or(0, |seq| seq + 1);
-    let mut new_managers = Vec::new();
+    path: &'a Path,
+    groups: &[SharedManagerGroup],
+) -> Result<Option<(StagedEdit<'a>, Vec<u32>)>, TableError> {
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    let edit = StagedEdit::new(path)?;
+    let mut replaced = Vec::with_capacity(groups.len());
     for (seq_nr, indices) in groups {
         let columns: Vec<_> = indices
             .iter()
@@ -497,59 +523,89 @@ fn rewrite_standard_groups(
         let manager = dat
             .column_set
             .data_managers
-            .iter()
+            .iter_mut()
             .find(|manager| manager.seq_nr == *seq_nr)
-            .expect("shared StandardStMan is present");
-        let name = dm_name_from_blob(&manager.data)
-            .unwrap_or_else(|| columns[0].data_manager_group.clone());
-        let staged = path.join(format!("table.f{next_seq}"));
+            .expect("shared storage manager is present");
         let source = path.join(format!("table.f{seq_nr}"));
-        let cache = RefCell::new((usize::MAX, 0, Vec::new()));
-        let result = rewrite_ssm_columns(
-            &source,
-            &staged,
-            &columns,
-            table.row_count(),
-            &name,
-            |column, row| {
-                let mut slot = cache.borrow_mut();
-                if slot.0 != column || row < slot.1 || row - slot.1 >= slot.2.len() {
-                    let values = structural_cells(table, &columns[column], row)
-                        .map_err(|error| StorageError::FormatMismatch(error.to_string()))?;
-                    *slot = (column, row, values);
-                }
-                let offset = row - slot.1;
-                Ok(slot.2[offset].take())
-            },
-        );
-        let data = match result {
-            Ok(data) => data,
-            Err(error) => {
-                for (entry, _) in &new_managers {
-                    let _ = remove_manager_files(path, *entry);
-                }
-                let _ = remove_manager_files(path, next_seq);
-                return Err(error.into());
-            }
-        };
-        new_managers.push((
-            next_seq,
-            crate::storage::table_control::DataManagerEntry {
-                seq_nr: next_seq,
-                type_name: manager.type_name.clone(),
-                data,
-            },
-        ));
-        for &index in indices {
-            dat.column_set.columns[index].dm_seq_nr = next_seq;
-        }
-        next_seq += 1;
+        let staged = edit.stage_path().join(format!("table.f{seq_nr}"));
+        let data = rewrite_shared_group(table, manager, &columns, (&source, &staged, *seq_nr))?;
+        manager.data = data;
+        replaced.push(*seq_nr);
     }
-    dat.column_set
-        .data_managers
-        .extend(new_managers.into_iter().map(|(_, manager)| manager));
-    dat.column_set.seq_count = next_seq.max(dat.column_set.seq_count);
-    Ok(groups.iter().map(|(seq, _)| *seq).collect())
+    Ok(Some((edit, replaced)))
+}
+
+fn rewrite_shared_group(
+    table: &Table,
+    manager: &crate::storage::table_control::DataManagerEntry,
+    columns: &[ColumnDescContents],
+    (source, staged, next_seq): (&Path, &Path, u32),
+) -> Result<Vec<u8>, TableError> {
+    match manager.type_name.as_str() {
+        "StandardStMan" => {
+            let name = dm_name_from_blob(&manager.data)
+                .unwrap_or_else(|| columns[0].data_manager_group.clone());
+            let cache = RefCell::new((usize::MAX, 0, Vec::new()));
+            rewrite_ssm_columns(
+                source,
+                staged,
+                columns,
+                table.row_count(),
+                &name,
+                |column, row| {
+                    let mut slot = cache.borrow_mut();
+                    if slot.0 != column || row < slot.1 || row - slot.1 >= slot.2.len() {
+                        let values = structural_cells(table, &columns[column], row)
+                            .map_err(|error| StorageError::FormatMismatch(error.to_string()))?;
+                        *slot = (column, row, values);
+                    }
+                    let offset = row - slot.1;
+                    Ok(slot.2[offset].take())
+                },
+            )
+            .map_err(TableError::from)
+        }
+        "StManAipsIO" => {
+            let name = crate::storage::stman_aipsio::name_from_file(source)
+                .unwrap_or_else(|| columns[0].data_manager_group.clone());
+            let rows = collect_stman_rows(table, columns)?;
+            crate::storage::stman_aipsio::write_named_stman_file(
+                staged,
+                next_seq,
+                columns,
+                &rows,
+                casa_aipsio::ByteOrder::BigEndian,
+                &name,
+            )?;
+            Ok(manager.data.clone())
+        }
+        other => Err(TableError::Storage(format!(
+            "cannot rewrite shared storage manager {other}"
+        ))),
+    }
+}
+
+fn collect_stman_rows(
+    table: &Table,
+    columns: &[ColumnDescContents],
+) -> Result<Vec<RecordValue>, TableError> {
+    let row_count = table.row_count();
+    let mut row_fields = vec![Vec::with_capacity(columns.len()); row_count];
+    for column in columns {
+        let mut row = 0;
+        while row < row_count {
+            let chunk = structural_cells(table, column, row)?;
+            let count = chunk.len();
+            debug_assert!(count > 0);
+            for (offset, value) in chunk.into_iter().enumerate() {
+                if let Some(value) = value {
+                    row_fields[row + offset].push(RecordField::new(&column.col_name, value));
+                }
+            }
+            row += count;
+        }
+    }
+    Ok(row_fields.into_iter().map(RecordValue::new).collect())
 }
 
 fn structural_cells(

@@ -1095,10 +1095,6 @@ fn tally_references(rows: &[kernel::SolutionRow], stats: &mut SolveStatsBuilder)
     }
 }
 
-/// Solve one complete group whose accumulation is finalized
-/// ([`grouping::SolveAccumulator::finalize_for_solve`]). An interval CASA
-/// cannot solve gets no rows (`Calibrater::genericGatherAndSolve` keeps a
-/// solution only after one succeeds).
 /// The antennas other than `refant_id`, nearest it first: the alternates
 /// `SolvableVisJones::applyRefAnt` tries when the reference antenna is flagged.
 pub(crate) fn refant_distance_order(
