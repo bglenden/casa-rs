@@ -68,6 +68,9 @@ def test_ms_metadata_on_genuine_multi_ms(native_dataset, tmp_path):
     assert table.open(str(b / "FIELD"), nomodify=False)
     assert table.putcell("NAME", 0, "SECOND")
     assert table.done()
+    assert table.open(str(b), nomodify=False)
+    assert table.putcol("SCAN_NUMBER", table.getcol("SCAN_NUMBER") + 10)
+    assert table.done()
 
     mms = tmp_path / "combined.mms"
     creator = casa.ms()
@@ -76,6 +79,13 @@ def test_ms_metadata_on_genuine_multi_ms(native_dataset, tmp_path):
     )
     assert creator.done()
     assert not (mms / "FIELD").exists()
+    assert table.open(str(mms))
+    scans = table.getcol("SCAN_NUMBER")
+    fields = table.getcol("FIELD_ID")
+    times = table.getcol("TIME")
+    assert table.done()
+    expected_scans = np.unique(scans).astype(np.int64)
+    assert expected_scans.size == 2
 
     for api in (casa, tools):
         ms = api.ms()
@@ -84,6 +94,13 @@ def test_ms_metadata_on_genuine_multi_ms(native_dataset, tmp_path):
         metadata = ms.metadata(cachesize=0.0)
         assert metadata.fieldnames() == ["F", "SECOND"]
         assert metadata.nrows() == original_rows
+        np.testing.assert_array_equal(metadata.scannumbers(), expected_scans, strict=True)
+        for scan in expected_scans:
+            rows = scans == scan
+            np.testing.assert_array_equal(
+                metadata.fieldsforscan(int(scan)), np.unique(fields[rows]).astype(np.int64), strict=True
+            )
+            np.testing.assert_array_equal(metadata.timesforscan(int(scan)), np.unique(times[rows]), strict=True)
         assert ms.msselect({"baseline": "A1&A2"})
         assert 0 < ms.nrow(True) < original_rows
         assert metadata.nrows() == ms.nrow(True)
