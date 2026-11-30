@@ -287,6 +287,19 @@ def field_scan_spw_selection(root, native, options):
                 np.testing.assert_equal(reported, selection)
                 assert actual_flags == expected_flags
                 results[task_name][name][fmt] = compare_gains(actual, expected)
+    disjoint_settings = dict(bandtype='B', combine='', solint='15s', refant='0',
+                             minsnr=0., minblperant=2, field='trial*', scan='2')
+    casa_skipped = casa.bandpass(vis=str(source), caltable=str(root/'bp-disjoint-CASA.cal'),
+                                 smodel=[1., 0., 0., 0.], **disjoint_settings)
+    assert len(casa_skipped['solve_tables']) == 0
+    results['bandpass']['disjoint'] = {}
+    for fmt, vis in [('MSv2', source), ('MSv4', converted)]:
+        path = root/f'bp-disjoint-{fmt}.cal'
+        native_skipped = native.bandpass(vis=str(vis), caltable=str(path),
+                                         smodel=[1., 0., 0., 0.], **disjoint_settings)
+        assert not path.exists()
+        np.testing.assert_equal(native_skipped, casa_skipped)
+        results['bandpass']['disjoint'][fmt] = {'skipped': True}
     return results
 
 

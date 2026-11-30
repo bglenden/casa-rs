@@ -236,3 +236,34 @@ def test_bandpass_refuses_invalid_or_unavailable_msv4_selectors(tmp_path, monkey
         tasks.bandpass(vis=store, caltable="solved.cal", **(POINT_SOURCE | selectors))
     assert failure.value.completion.parameter == parameter
     assert not Path("solved.cal").exists()
+
+
+@pytest.mark.parametrize(("spw", "expected_spws"), [("0:1~4", [0]), ("(0)", [0, 1])])
+def test_bandpass_falls_back_to_legacy_msv2_for_channels_and_parenthesized_spw(
+    tmp_path, monkeypatch, spw, expected_spws,
+):
+    v2, _ = prepare_multi_spw_stores(tmp_path, monkeypatch)
+    result = tasks.bandpass(
+        vis=v2, caltable="fallback.bcal", **(POINT_SOURCE | dict(solint="15s", spw=spw)),
+    )
+    np.testing.assert_array_equal(result["selectvis"]["spw"], expected_spws)
+    assert Path("fallback.bcal").is_dir()
+
+
+@pytest.mark.parametrize("store", ["ms_trial.ms", "ms_trial.ps.zarr"])
+def test_bandpass_skips_disjoint_selection_without_output_on_both_formats(
+    tmp_path, monkeypatch, store,
+):
+    v2, v4 = prepare_multi_spw_stores(tmp_path, monkeypatch)
+    vis = v2 if store.endswith(".ms") else v4
+    result = tasks.bandpass(
+        vis=vis, caltable="disjoint.bcal",
+        **(POINT_SOURCE | dict(solint="15s", field="trial*", scan="2")),
+    )
+    assert set(result) == {"apply_tables", "selectvis", "solve_tables"}
+    assert len(result["solve_tables"]) == 0
+    assert len(result["apply_tables"]) == 0
+    np.testing.assert_array_equal(result["selectvis"]["field"], [0, 1])
+    np.testing.assert_array_equal(result["selectvis"]["scan"], [1, 2])
+    np.testing.assert_array_equal(result["selectvis"]["spw"], [0, 1])
+    assert not Path("disjoint.bcal").exists()

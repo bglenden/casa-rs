@@ -360,3 +360,67 @@ def test_gaincal_refuses_unsupported_or_invalid_msv4_spw_selectors(tmp_path, mon
         tasks.gaincal(vis=store, caltable="solved.cal", solint="60s", spw=spw, smodel=[1, 0, 0, 0])
     assert failure.value.completion.parameter == parameter
     assert not Path("solved.cal").exists()
+
+
+@pytest.mark.parametrize(("spw", "expected_spws"), [("0:1~4", [0]), ("(0)", [0, 1])])
+def test_gaincal_falls_back_to_legacy_msv2_for_channels_and_parenthesized_spw(
+    tmp_path, monkeypatch, spw, expected_spws,
+):
+    v2, _ = prepare_multi_spw_stores(tmp_path, monkeypatch)
+    result = tasks.gaincal(
+        vis=v2, caltable="fallback.cal", gaintype="G", calmode="ap", solint="15s",
+        spw=spw, refant="0", smodel=[1.0, 0.0, 0.0, 0.0], minblperant=2,
+    )
+    np.testing.assert_array_equal(result["selectvis"]["spw"], expected_spws)
+    assert Path("fallback.cal").is_dir()
+
+
+def test_gaincal_handles_flagged_spw_flagged_ddid_multi_ddid_and_disjoint_selectors(
+    tmp_path, monkeypatch,
+):
+    v2, v4 = prepare_multi_spw_stores(tmp_path, monkeypatch)
+
+    # Disjoint valid selectors refuse with TaskExecutionError without output on both stores.
+    for fmt, vis in [("msv2", v2), ("msv4", v4)]:
+        with pytest.raises(tasks.TaskExecutionError):
+            tasks.gaincal(
+                vis=vis, caltable=f"disjoint-{fmt}.cal", solint="15s",
+                field="trial*", scan="2", smodel=[1.0, 0.0, 0.0, 0.0],
+            )
+        assert not Path(f"disjoint-{fmt}.cal").exists()
+
+    # Multiple DDIDs sharing SPW 0 plus a flagged DDID / SPW on MSv2.
+    table = tools.table()
+    assert table.open(f"{v2}/DATA_DESCRIPTION", nomodify=False)
+    try:
+        assert table.copyrows(f"{v2}/DATA_DESCRIPTION", startrowin=0, startrowout=2, nrow=1)
+        assert table.putcell("SPECTRAL_WINDOW_ID", 2, 0)
+        assert table.putcell("FLAG_ROW", 1, True)
+    finally:
+        assert table.close()
+
+    assert table.open(f"{v2}/SPECTRAL_WINDOW", nomodify=False)
+    try:
+        assert table.putcell("FLAG_ROW", 1, True)
+    finally:
+        assert table.close()
+
+    assert table.open(v2, nomodify=False)
+    try:
+        ddid = table.getcol("DATA_DESC_ID")
+        ddid[ddid == 1] = 2
+        assert table.putcol("DATA_DESC_ID", ddid)
+    finally:
+        assert table.close()
+
+    res = tasks.gaincal(
+        vis=v2, caltable="multi-ddid.cal", solint="15s", spw="low_band",
+        refant="0", smodel=[1.0, 0.0, 0.0, 0.0], minblperant=2,
+    )
+    np.testing.assert_array_equal(res["selectvis"]["spw"], [0])
+    with pytest.raises(tasks.TaskExecutionError):
+        tasks.gaincal(
+            vis=v2, caltable="flagged-spw.cal", solint="15s", spw="high_band",
+            refant="0", smodel=[1.0, 0.0, 0.0, 0.0],
+        )
+    assert not Path("flagged-spw.cal").exists()

@@ -317,34 +317,106 @@ pub(crate) fn selector_bytes(
                     .saturating_mul(size_of::<ScanId>()),
             )
     });
-    let spws = spw.map_or(0, |selector| {
-        let partition_meta = catalogue
-            .partitions
-            .iter()
-            .map(|partition| partition.frequencies_hz.len().saturating_mul(16))
-            .fold(0usize, usize::saturating_add);
-        let window_meta = catalogue
-            .windows
-            .iter()
-            .map(|window| 96usize.saturating_add(window.name.len()))
-            .fold(0usize, usize::saturating_add)
-            .saturating_add(partition_meta);
-        let ddid_meta = input
-            .partitions
-            .len()
-            .max(catalogue.windows.len())
-            .saturating_mul(16);
-        let term_estimate = selector
-            .split(',')
-            .count()
-            .max(4)
-            .saturating_mul(64)
-            .saturating_add(selector.len());
-        window_meta
-            .saturating_add(ddid_meta)
-            .saturating_add(term_estimate)
-    });
+    let spws = spw.map_or(0, |selector| spw_selector_bytes(input, catalogue, selector));
     fields.saturating_add(scans).saturating_add(spws)
+}
+
+fn spw_selector_bytes(
+    input: &CalibrationObservation<'_>,
+    catalogue: &Catalogue,
+    selector: &str,
+) -> usize {
+    let spw_table = input.subtables.spectral_window().ok();
+    let spw_rows = spw_table
+        .as_ref()
+        .map_or(catalogue.windows.len(), |table| table.row_count());
+    let window_meta = match &spw_table {
+        Some(table) => (0..table.row_count())
+            .map(|row| {
+                let channels = table.num_chan(row).ok().unwrap_or(0).max(0) as usize;
+                let name_len = table.name(row).map_or(0, |name| name.len());
+                96usize
+                    .saturating_add(channels.saturating_mul(16))
+                    .saturating_add(name_len)
+            })
+            .fold(0usize, usize::saturating_add),
+        None => {
+            let partition_meta = catalogue
+                .partitions
+                .iter()
+                .map(|partition| partition.frequencies_hz.len().saturating_mul(16))
+                .fold(0usize, usize::saturating_add);
+            catalogue
+                .windows
+                .iter()
+                .map(|window| 96usize.saturating_add(window.name.len()))
+                .fold(0usize, usize::saturating_add)
+                .saturating_add(partition_meta)
+        }
+    };
+    let dd_rows = input
+        .subtables
+        .data_description()
+        .ok()
+        .map_or_else(|| input.partitions.len().max(spw_rows), |t| t.row_count());
+    let ddid_meta = dd_rows.saturating_mul(size_of::<casa_ms::DataDescriptionRow>());
+
+    let mut parsed_workspace = selector.len();
+    for clause in selector.split(',') {
+        let (win_part, chan_part) = clause.split_once(':').unwrap_or((clause, ""));
+        let win_terms = win_part.split(';').count().max(1);
+        let chan_terms = if chan_part.is_empty() {
+            1
+        } else {
+            chan_part.split(';').count().max(1)
+        };
+        let has_freq = win_part.to_ascii_lowercase().contains("hz");
+        let mixed_bytes = if has_freq && win_terms > 1 {
+            estimate_mixed_window_bytes(win_part)
+        } else {
+            0
+        };
+        let range_count = spw_rows.max(1).saturating_mul(chan_terms);
+        let clause_bytes = win_terms
+            .saturating_add(chan_terms)
+            .saturating_mul(64)
+            .saturating_add(range_count.saturating_mul(64))
+            .saturating_add(mixed_bytes);
+        parsed_workspace = parsed_workspace.saturating_add(clause_bytes);
+    }
+
+    window_meta
+        .saturating_add(ddid_meta)
+        .saturating_add(parsed_workspace)
+}
+
+fn estimate_mixed_window_bytes(win_part: &str) -> usize {
+    const MIXED_LIMIT: u64 = 1 << 24;
+    let mut elements = 0u64;
+    for term in win_part.split(';') {
+        let trimmed = term.trim();
+        if trimmed.is_empty() || trimmed.to_ascii_lowercase().contains("hz") {
+            continue;
+        }
+        let (range_part, step_part) = trimmed.split_once('^').unwrap_or((trimmed, "1"));
+        let step = step_part.trim().parse::<u64>().unwrap_or(1).max(1);
+        if let Some((start, stop)) = range_part.split_once('~') {
+            if let (Ok(start), Ok(stop)) = (start.trim().parse::<u64>(), stop.trim().parse::<u64>())
+                && stop >= start
+            {
+                elements = elements.saturating_add((stop - start) / step + 1);
+            }
+        } else {
+            elements = elements.saturating_add(1);
+        }
+        if elements > MIXED_LIMIT {
+            elements = MIXED_LIMIT;
+            break;
+        }
+    }
+    usize::try_from(elements)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(size_of::<i64>())
 }
 
 #[cfg(test)]
@@ -478,6 +550,85 @@ mod tests {
             );
             assert!(matches!(
                 over_budget,
+                Err(GainSolveError::Observation(
+                    ObservationError::OverBudget { .. }
+                ))
+            ));
+
+            // Semicolon window/channel lists and mixed frequency+range lists are bounded
+            // before calling `resolve_spw_selector`.
+            input.available_bytes = 12 * 1_024;
+            let semi_win = vec!["0"; 1_025].join(";");
+            assert!(matches!(
+                GainObservationSelection::resolve(
+                    &input,
+                    &MsSelection {
+                        spw: Some(semi_win),
+                        ..MsSelection::default()
+                    },
+                ),
+                Err(GainSolveError::Observation(
+                    ObservationError::OverBudget { required, budget: 12_288, .. }
+                )) if required >= 60 * 1_024
+            ));
+            let semi_chan = format!("*:{}", vec!["0"; 1_025].join(";"));
+            assert!(matches!(
+                GainObservationSelection::resolve(
+                    &input,
+                    &MsSelection {
+                        spw: Some(semi_chan),
+                        ..MsSelection::default()
+                    },
+                ),
+                Err(GainSolveError::Observation(
+                    ObservationError::OverBudget { required, budget: 12_288, .. }
+                )) if required >= 60 * 1_024
+            ));
+            assert!(matches!(
+                GainObservationSelection::resolve(
+                    &input,
+                    &MsSelection {
+                        spw: Some("1GHz~2GHz;0~16777215".to_owned()),
+                        ..MsSelection::default()
+                    },
+                ),
+                Err(GainSolveError::Observation(
+                    ObservationError::OverBudget { required, budget: 12_288, .. }
+                )) if required >= (1 << 24) * size_of::<i64>()
+            ));
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn spw_selector_charges_unreferenced_spw_and_ddid_rows_on_msv2() {
+        use casa_tables::{Table, TableOptions};
+
+        let root = trial_ms();
+        let ms_path = root.path().join("ms_trial.ms");
+        {
+            let spw_path = ms_path.join("SPECTRAL_WINDOW");
+            let mut tbl = Table::open(TableOptions::new(&spw_path)).unwrap();
+            let row = tbl.rows().unwrap()[0].clone();
+            for _ in 0..400 {
+                tbl.add_row(row.clone()).unwrap();
+            }
+            tbl.save(TableOptions::new(&spw_path)).unwrap();
+        }
+        with_calibration_observation(&ms_path, admit_msv2, |mut input| {
+            let catalogue = input.observation.catalogue();
+            // Even though MAIN only references 1 partition, subtables hold 401 SPW rows.
+            let charged = selector_bytes(&input, catalogue, None, None, Some("0"));
+            assert!(charged > 400 * 96);
+            input.available_bytes = 32 * 1_024;
+            assert!(matches!(
+                GainObservationSelection::resolve(
+                    &input,
+                    &MsSelection {
+                        spw: Some("0".to_owned()),
+                        ..MsSelection::default()
+                    },
+                ),
                 Err(GainSolveError::Observation(
                     ObservationError::OverBudget { .. }
                 ))

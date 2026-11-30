@@ -88,16 +88,10 @@ pub(crate) fn solve(
                 Ok(None)
             };
         }
-        match solve_open(
+        solve_open(
             path, request, mode, controls, &input, &selection, budget, control,
-        ) {
-            Err(BandpassSolveError::SharedSolve(GainSolveError::EmptySelection))
-                if !is_msv4 && selection.has_any() =>
-            {
-                Ok(None)
-            }
-            outcome => outcome.map(Some),
-        }
+        )
+        .map(Some)
     });
     match read {
         Ok(Err(BandpassSolveError::SharedSolve(
@@ -150,10 +144,11 @@ fn solve_open(
     let refant_id = refants.next().unwrap_or(-1);
     let antennas = all_antenna_ids(ms)?;
     let mut solver = BandpassIntervals::new(ms, request, controls, &antennas, refant_id, false)?;
+    let options = group_options(request, controls);
     let selection = read_groups(
         input,
         batch_bytes,
-        group_options(request, controls),
+        options,
         input.is_msv4,
         filter,
         control,
@@ -167,6 +162,26 @@ fn solve_open(
     )?;
     control.check()?;
     if selection.is_empty() {
+        if input.is_msv4 && filter.has_any() {
+            let full_selection = read_groups(
+                input,
+                batch_bytes,
+                options,
+                true,
+                &GainObservationSelection::default(),
+                control,
+                |_| Ok::<(), BandpassSolveError>(()),
+            )?;
+            return Ok(BandpassSolveReport {
+                selection_failed: true,
+                ..empty_report(
+                    request,
+                    -1,
+                    full_selection.finish(ms)?,
+                    SolveStats::default(),
+                )
+            });
+        }
         return Err(GainSolveError::EmptySelection.into());
     }
     let selected_data = selection.finish(ms)?;
@@ -524,6 +539,136 @@ mod tests {
             assert_eq!(report.solution_row_count, 0);
             assert_eq!(report.selected_data, direct.selected_data);
             assert!(!missing_refant.output_table.exists());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn bandpass_subsets_multi_spw_across_fragments_and_skips_disjoint_intersection() {
+        use casa_core::{ScalarValue, Value};
+
+        let root = trial_ms();
+        let path = root.path().join("ms_trial.ms");
+        {
+            let sub = path.join("FIELD");
+            let mut tbl = Table::open(TableOptions::new(&sub)).unwrap();
+            let row = tbl.rows().unwrap()[0].clone();
+            tbl.add_row(row).unwrap();
+            tbl.cell_accessor_mut(1, "NAME")
+                .and_then(|mut c| c.set(Value::Scalar(ScalarValue::String("second-field".into()))))
+                .unwrap();
+            tbl.save(TableOptions::new(&sub)).unwrap();
+        }
+        {
+            let sub = path.join("SPECTRAL_WINDOW");
+            let mut tbl = Table::open(TableOptions::new(&sub)).unwrap();
+            let row = tbl.rows().unwrap()[0].clone();
+            tbl.add_row(row).unwrap();
+            tbl.cell_accessor_mut(1, "NAME")
+                .and_then(|mut c| c.set(Value::Scalar(ScalarValue::String("high_band".into()))))
+                .unwrap();
+            tbl.save(TableOptions::new(&sub)).unwrap();
+        }
+        {
+            let sub = path.join("DATA_DESCRIPTION");
+            let mut tbl = Table::open(TableOptions::new(&sub)).unwrap();
+            let row = tbl.rows().unwrap()[0].clone();
+            tbl.add_row(row).unwrap();
+            tbl.cell_accessor_mut(1, "SPECTRAL_WINDOW_ID")
+                .and_then(|mut c| c.set(Value::Scalar(ScalarValue::Int32(1))))
+                .unwrap();
+            tbl.save(TableOptions::new(&sub)).unwrap();
+        }
+        {
+            let mut tbl = Table::open(TableOptions::new(&path)).unwrap();
+            let rows = tbl.rows().unwrap().len();
+            let per_time = rows / 12;
+            for r in 0..rows {
+                let pos = (r / per_time) % 4;
+                let (field, scan, ddid) = ([0, 1, 0, 1][pos], [1, 2, 1, 2][pos], [0, 0, 1, 1][pos]);
+                for (col, val) in [
+                    ("FIELD_ID", field),
+                    ("SCAN_NUMBER", scan),
+                    ("DATA_DESC_ID", ddid),
+                ] {
+                    tbl.cell_accessor_mut(r, col)
+                        .and_then(|mut c| c.set(Value::Scalar(ScalarValue::Int32(val))))
+                        .unwrap();
+                }
+            }
+            tbl.save(TableOptions::new(&path)).unwrap();
+        }
+
+        let mut request = point_source_request(root.path().join("subset.cal"));
+        request.solve_interval = GainSolveInterval::Seconds(15.0);
+        request.selection.field = Some("trial*".to_owned());
+        request.selection.scan = Some("1".to_owned());
+        request.selection.spw = Some("high_band".to_owned());
+
+        let direct = solve(
+            &path,
+            &request,
+            CalibrationOutputMode::Create,
+            BandpassSolveControls::default(),
+            SolveControl::default(),
+        )
+        .unwrap()
+        .expect("admitted on shared observation path");
+        assert_eq!(direct.solution_row_count, 15);
+        assert_eq!(direct.field_ids, vec![0]);
+        assert_eq!(direct.spectral_window_ids, vec![1]);
+        assert_eq!(direct.selected_data.fields, vec![0]);
+        assert_eq!(direct.selected_data.scans, vec![1]);
+        assert_eq!(direct.selected_data.spectral_windows, vec![1]);
+
+        with_bandpass_observation(&path, admit_bandpass_msv2, |input| {
+            let filter = GainObservationSelection::resolve(&input, &request.selection).unwrap();
+            request.output_table = root.path().join("split.cal");
+            let split = solve_open(
+                &path,
+                &request,
+                CalibrationOutputMode::Create,
+                BandpassSolveControls::default(),
+                &input,
+                &filter,
+                one_integration_bytes(&input) + 512,
+                Default::default(),
+            )
+            .unwrap();
+            assert_eq!(split.solution_row_count, 15);
+            assert_eq!(split.selected_data, direct.selected_data);
+            assert_eq!(split.solve_stats, direct.solve_stats);
+
+            let mut disjoint = request.clone();
+            disjoint.output_table = root.path().join("disjoint.cal");
+            disjoint.selection.field = Some("trial*".to_owned());
+            disjoint.selection.scan = Some("2".to_owned());
+            disjoint.selection.spw = None;
+            let disjoint_filter =
+                GainObservationSelection::resolve(&input, &disjoint.selection).unwrap();
+            let msv4_input = CalibrationObservation {
+                observation: input.observation,
+                subtables: input.subtables,
+                partitions: input.partitions,
+                is_msv4: true,
+                available_bytes: input.available_bytes,
+            };
+            let skipped = solve_open(
+                &path,
+                &disjoint,
+                CalibrationOutputMode::Create,
+                BandpassSolveControls::default(),
+                &msv4_input,
+                &disjoint_filter,
+                input.available_bytes,
+                Default::default(),
+            )
+            .unwrap();
+            assert!(skipped.selection_failed);
+            assert_eq!(skipped.solution_row_count, 0);
+            assert_eq!(skipped.selected_data.fields, vec![0, 1]);
+            assert_eq!(skipped.selected_data.spectral_windows, vec![0, 1]);
+            assert!(!disjoint.output_table.exists());
         })
         .unwrap();
     }
