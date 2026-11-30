@@ -19,6 +19,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(feature = "msv4")]
+#[path = "creation_memory_cases/msv4_estimate.rs"]
+mod msv4_estimate;
+
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_ms::observation_io::creation::{
     CreationInput, CreationOptions, CreationPlan, Destination, HistoryRow, LossKind, MemoryCharges,
@@ -454,4 +458,7 @@ fn a_creation_plan_holds_what_it_admits() {
     ))];
     warm(&long);
     holds_its_charges(&long, &destination, &options(1 << 24, generous));
+
+    #[cfg(feature = "msv4")]
+    msv4_estimate::holds_batch_estimate_workspace(root.path());
 }

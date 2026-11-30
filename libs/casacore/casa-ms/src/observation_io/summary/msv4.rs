@@ -1039,6 +1039,7 @@ pub(super) enum ReadKind {
     FlagReport,
     RowCount,
     UnflaggedRows,
+    ScanTimes,
 }
 
 fn read_kind(catalogue: &Catalogue, id: PartitionId, uv: Option<&UvRead<'_>>) -> ReadKind {
@@ -1073,7 +1074,7 @@ pub(super) fn request(
             time_centroid: false,
             interval: summary,
             exposure: summary && observation.has_exposure(id),
-            scan: summary || flag_report,
+            scan: summary || flag_report || kind == ReadKind::ScanTimes,
         },
         weights: WeightRequest::Stored,
         channels: 0..partition.frequencies_hz.len(),

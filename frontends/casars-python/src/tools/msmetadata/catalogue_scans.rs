@@ -36,43 +36,11 @@ pub(super) fn stored_scans(
     observation: i64,
     array: i64,
 ) -> PyResult<impl Iterator<Item = StoredScan<'_>>> {
-    scans_in_partitions(source, observation, array, |_| true)
-}
-
-pub(super) fn stored_acquisition_scans(
-    source: &Msv4CatalogueSource,
-    observation: i64,
-    array: i64,
-) -> PyResult<impl Iterator<Item = StoredScan<'_>>> {
-    scans_in_partitions(source, observation, array, move |id| {
-        source.partition_has_samples(id)
-    })
-}
-
-fn scans_in_partitions<'a>(
-    source: &'a Msv4CatalogueSource,
-    observation: i64,
-    array: i64,
-    includes: impl Fn(usize) -> bool + Clone + 'a,
-) -> PyResult<impl Iterator<Item = StoredScan<'a>>> {
     let catalogue = source.catalogue().map_err(msv4_error)?;
-    if observation >= catalogue.observations.len() as i64 {
-        return Err(runtime_error(format!(
-            "Observation ID {observation} out of range, must be less than {}",
-            catalogue.observations.len()
-        )));
-    }
-    if array >= 0 {
-        return Err(unsupported_msv4("array IDs for scan queries"));
-    }
-    let partitions = catalogue
-        .partitions
-        .iter()
-        .enumerate()
-        .filter(move |(id, partition)| {
-            (observation < 0 || observation == i64::from(partition.observation.0)) && includes(*id)
-        })
-        .map(|(_, partition)| partition);
+    check_scan_scope(catalogue.observations.len(), observation, array)?;
+    let partitions = catalogue.partitions.iter().filter(move |partition| {
+        observation < 0 || observation == i64::from(partition.observation.0)
+    });
     if partitions
         .clone()
         .any(|partition| partition.scans.is_empty())
@@ -91,6 +59,18 @@ fn scans_in_partitions<'a>(
             intents: &partition.intents,
         })
     }))
+}
+
+pub(super) fn check_scan_scope(count: usize, observation: i64, array: i64) -> PyResult<()> {
+    if observation >= count as i64 {
+        return Err(runtime_error(format!(
+            "Observation ID {observation} out of range, must be less than {count}",
+        )));
+    }
+    if array >= 0 {
+        return Err(unsupported_msv4("array IDs for scan queries"));
+    }
+    Ok(())
 }
 
 pub(super) fn numbered_scans<'a>(
