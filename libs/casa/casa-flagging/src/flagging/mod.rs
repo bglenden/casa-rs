@@ -517,6 +517,15 @@ pub enum FlaggingError {
     #[error("no flagdata summary report for the selected correlations")]
     MissingCorrelationSummary,
 
+    /// A supported MSv4 flag summary selector could not be resolved.
+    #[error("{reason}")]
+    Msv4SummarySelector {
+        /// The task parameter responsible for the refusal.
+        parameter: &'static str,
+        /// The selector's diagnostic.
+        reason: String,
+    },
+
     /// A calibration-table row or channel selector was refused.
     #[error("{0}")]
     CalibrationSelection(String),

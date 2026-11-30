@@ -15,7 +15,7 @@ use crate::{MeasurementSet, MsError, MsReadPlan, MsResult, MsSelectionIoBudget};
 #[cfg(all(unix, feature = "msv4"))]
 mod msv4;
 #[cfg(all(unix, feature = "msv4"))]
-pub use msv4::{Msv4FlagRow, Msv4SummarySource, visit_msv4_flag_rows};
+pub use msv4::{Msv4FlagRow, Msv4FlagSelection, Msv4SummarySource, visit_msv4_flag_rows};
 #[cfg(unix)]
 mod uv_coverage;
 #[cfg(unix)]

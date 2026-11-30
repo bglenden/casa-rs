@@ -71,7 +71,7 @@ pub use namespace::{
     with_calibration_observation,
 };
 #[cfg(all(unix, feature = "msv4"))]
-pub use summary::{Msv4FlagRow, Msv4SummarySource, visit_msv4_flag_rows};
+pub use summary::{Msv4FlagRow, Msv4FlagSelection, Msv4SummarySource, visit_msv4_flag_rows};
 pub use summary::{PlainSummaryError, summarize_plain};
 #[cfg(unix)]
 pub use summary::{UvCoverageSample, UvCoverageSource, summarize_uv_coverage};

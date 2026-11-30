@@ -891,6 +891,7 @@ fn stored_flag_summary_needs_no_release_date_and_distinguishes_padding() {
     let mut counts = (0, 0);
     let status = visit_msv4_flag_rows(
         &store,
+        Default::default(),
         true,
         true,
         None,
@@ -909,24 +910,31 @@ fn stored_flag_summary_needs_no_release_date_and_distinguishes_padding() {
 #[test]
 fn stored_flag_summary_reports_cancellation_and_applies_result_reservation() {
     use casa_core::cancellation::Cancellation;
-    use casa_ms::observation_io::visit_msv4_flag_rows;
+    use casa_ms::observation_io::{PlainSummaryError, visit_msv4_flag_rows};
 
     let root = tempfile::tempdir().expect("root");
     let store = fixture(root.path(), "ms_trial.ps.zarr");
     let refused = visit_msv4_flag_rows(
         &store,
+        Default::default(),
         true,
         true,
         None,
         |_, _| usize::MAX,
         |_| panic!("insufficient result reservation reached the payload"),
     );
-    assert!(matches!(refused, Err(ObservationError::OverBudget { .. })));
+    assert!(matches!(
+        refused,
+        Err(PlainSummaryError::Observation(
+            ObservationError::OverBudget { .. }
+        ))
+    ));
 
     let cancel = Cancellation::default();
     let mut visited = 0;
     let status = visit_msv4_flag_rows(
         &store,
+        Default::default(),
         false,
         false,
         Some(&cancel),
