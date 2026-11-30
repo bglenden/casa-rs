@@ -309,7 +309,8 @@ def test_msmetadata_reads_selected_rows_from_casa_reference_ms(native_dataset, t
     table = casatools.table()
     assert table.open(str(native_dataset))
     selected = table.query("ROWNUMBER() < 3", name=str(reference))
-    assert 0 < selected.nrows() < table.nrows()
+    selected_rows = selected.nrows()
+    assert 0 < selected_rows < table.nrows()
     selected.done()
     assert table.done()
     assert not (reference / "FIELD").exists()
@@ -323,6 +324,9 @@ def test_msmetadata_reads_selected_rows_from_casa_reference_ms(native_dataset, t
             assert metadata.nscans() == scans.size == 1
             results.append((scans, metadata.fieldsforscans(scans),
                             metadata.antennasforscan(int(scans[0])), metadata.baselines()))
+            summary = metadata.summary()
+            assert summary["nrows"] == selected_rows
+            assert summary["observationID=0"]["arrayID=0"][f"scan={scans[0]}"]["nrows"] == selected_rows
         finally:
             assert metadata.done()
     for expected, actual in zip(*results):
@@ -1063,6 +1067,11 @@ def test_msmetadata_exposure_with_multiple_polarizations(native_dataset):
             assert metadata.exposuretime(scan=scan, polid=1) == {"unit": "s", "value": 10.0}
             with pytest.raises(RuntimeError):
                 metadata.exposuretime(scan=scan, polid=2)
+            summary = metadata.summary()
+            np.testing.assert_array_equal(summary["data descriptions"]["spectral windows"], [0, 0], strict=True)
+            subscan = summary["observationID=0"]["arrayID=0"][f"scan={scan}"]["fieldID=0"]
+            np.testing.assert_array_equal(subscan["data description IDs"], [0, 1], strict=True)
+            np.testing.assert_array_equal(subscan["0"]["data description IDs"], [0, 1], strict=True)
         finally:
             assert metadata.done()
 

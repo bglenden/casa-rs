@@ -122,6 +122,33 @@ pub fn visit_msv2_scan_samples(
     let windows = (0..descriptions.row_count())
         .map(|row| descriptions.spectral_window_id(row))
         .collect::<MsResult<Vec<_>>>()?;
+    visit_msv2_main_blocks(ms, |rows| {
+        visit(Msv2ScanSamples {
+            rows,
+            windows: &windows,
+        })
+    })
+}
+
+/// Visit the stored scalar acquisition keys through a held MeasurementSet,
+/// in its row order. Reference and concatenated tables resolve their own
+/// row mappings. Raw data-description IDs are preserved for CASA records
+/// that distinguish descriptions sharing the same spectral window.
+///
+/// # Errors
+///
+/// A required column cannot be read or the visitor returns an error.
+pub fn visit_msv2_main_rows(
+    ms: &MeasurementSet,
+    mut visit: impl FnMut(MainRowKeys) -> MsResult<()>,
+) -> MsResult<()> {
+    visit_msv2_main_blocks(ms, |block| block.keys().try_for_each(&mut visit))
+}
+
+fn visit_msv2_main_blocks(
+    ms: &MeasurementSet,
+    mut visit: impl FnMut(&MainRowBlock) -> MsResult<()>,
+) -> MsResult<()> {
     let main = ms.main_table();
     let direct = if let Some(path) = ms.path() {
         !main.is_reference_table()? && Table::concatenated_source_paths(path)?.is_none()
@@ -133,10 +160,7 @@ pub fn visit_msv2_scan_samples(
     for start in (0..rows).step_by(METADATA_ROWS_PER_BLOCK) {
         let end = (start + METADATA_ROWS_PER_BLOCK).min(rows);
         block.read(main, start..end, direct)?;
-        visit(Msv2ScanSamples {
-            rows: &block,
-            windows: &windows,
-        })?;
+        visit(&block)?;
     }
     Ok(())
 }

@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use casa_ms::observation_io::visit_msv2_main_rows;
 use casa_ms::{MeasurementSet, MsError, MsResult};
 use pyo3::prelude::*;
 
 use super::PyMsMetadata;
-use super::main_scalar_batches::main_scalar_batches;
 use super::scan_index::{ScanKey, Time};
 use super::scan_queries::int_array;
 use crate::convert::value::CasaValue;
@@ -117,51 +117,33 @@ fn summary(ms: &MeasurementSet) -> MsResult<CasaValue> {
     let mut scan_data = BTreeMap::<ScanKey, Scan>::new();
     let mut time_min = f64::INFINITY;
     let mut time_max = f64::NEG_INFINITY;
-    main_scalar_batches(
-        ms,
-        [
-            "OBSERVATION_ID",
-            "ARRAY_ID",
-            "SCAN_NUMBER",
-            "FIELD_ID",
-            "ANTENNA1",
-            "ANTENNA2",
-            "DATA_DESC_ID",
-            "STATE_ID",
-        ],
-        ["TIME"],
-        false,
-        1 << 16,
-        |rows, [observation, array, scan, field, a1, a2, ddid, state], [time], _| {
-            for i in 0..rows.len() {
-                let time = time[i];
-                if !time.is_finite() {
-                    return Err(MsError::InvalidInput("MAIN.TIME must be finite".into()));
-                }
-                time_min = time_min.min(time);
-                time_max = time_max.max(time);
-                let key = ScanKey {
-                    observation: observation[i],
-                    array: array[i],
-                    number: scan[i],
-                };
-                let subscan = scan_data
-                    .entry(key)
-                    .or_default()
-                    .fields
-                    .entry(field[i])
-                    .or_default();
-                subscan.rows += 1;
-                subscan.antennas.extend([a1[i], a2[i]]);
-                subscan.data_descriptions.insert(ddid[i]);
-                subscan.states.insert(state[i]);
-                let timestamp = subscan.times.entry(Time(time)).or_default();
-                timestamp.count += 1;
-                timestamp.data_descriptions.insert(ddid[i]);
-            }
-            Ok(())
-        },
-    )?;
+    visit_msv2_main_rows(ms, |row| {
+        let time = row.time_s;
+        if !time.is_finite() {
+            return Err(MsError::InvalidInput("MAIN.TIME must be finite".into()));
+        }
+        time_min = time_min.min(time);
+        time_max = time_max.max(time);
+        let key = ScanKey {
+            observation: row.observation,
+            array: row.array,
+            number: row.scan,
+        };
+        let subscan = scan_data
+            .entry(key)
+            .or_default()
+            .fields
+            .entry(row.field)
+            .or_default();
+        subscan.rows += 1;
+        subscan.antennas.extend([row.antenna1, row.antenna2]);
+        subscan.data_descriptions.insert(row.data_description);
+        subscan.states.insert(row.state);
+        let timestamp = subscan.times.entry(Time(time)).or_default();
+        timestamp.count += 1;
+        timestamp.data_descriptions.insert(row.data_description);
+        Ok(())
+    })?;
 
     if ms.row_count() == 0 {
         return Err(MsError::InvalidInput(

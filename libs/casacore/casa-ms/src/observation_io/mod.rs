@@ -53,7 +53,7 @@ pub use msv2::packed::{
 };
 pub use msv2::{
     MainRowKeys, Msv2Cursor, Msv2Observation, Msv2ScanSample, Msv2ScanSamples,
-    visit_msv2_scan_samples,
+    visit_msv2_main_rows, visit_msv2_scan_samples,
 };
 #[cfg(all(unix, feature = "msv4"))]
 pub use msv4::copy_held_msv4;
