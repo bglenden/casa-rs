@@ -572,16 +572,15 @@ impl CompositeStorage {
             })
             .collect();
         let parent_rows = parent.row_count as u64;
+        let check_selected_rows = reference.parent_nrrow > parent_rows;
         // A parent descriptor can trail the casacore synchronization record.
         // Use the same published row count as a direct Table::open.
-        let parent_rows = if metadata_only && reference.parent_nrrow > parent_rows {
+        let parent_rows = if metadata_only && check_selected_rows {
             parent_rows.max(published_row_count(&parent_path).unwrap_or(0))
         } else {
             parent_rows
         };
-        if reference.parent_nrrow > parent_rows
-            && reference.row_map.iter().any(|&row| row >= parent_rows)
-        {
+        if check_selected_rows && reference.row_map.iter().any(|&row| row >= parent_rows) {
             return Err(StorageError::FormatMismatch(format!(
                 "RefTable references a row beyond its parent ({parent_rows} rows)"
             )));
@@ -802,6 +801,24 @@ impl CompositeStorage {
         fs::write(&info_path, table_info.to_string())?;
         Ok(())
     }
+}
+
+/// A whole-column read needs the published extent when a selected row
+/// lies beyond both the descriptor and the caller's retained row hint.
+pub(super) fn row_hint_for_selected_rows(
+    table: &Path,
+    descriptor: &TableDatContents,
+    selected_rows: &[usize],
+    row_hint: Option<u64>,
+) -> Option<u64> {
+    let known_rows = descriptor
+        .nrrow
+        .max(descriptor.column_set.nrrow)
+        .max(row_hint.unwrap_or(0));
+    if selected_rows.iter().any(|&row| row as u64 >= known_rows) {
+        return row_hint.max(published_row_count(table));
+    }
+    row_hint
 }
 
 fn published_row_count(table: &Path) -> Option<u64> {
