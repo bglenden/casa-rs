@@ -242,6 +242,10 @@ by catalogue window ID. Empty windows return an empty array in
 `timesforspws()`. An MSv4 integration is acquired when any base-group
 weight is finite, including zero. These queries use the attached catalogue
 and read the base-group weight chunks that cover the selected integrations.
+`timesforintent()` uses one exact stored intent label.
+`fieldsfortimes()` returns fields with an acquired centre within
+`time ± tol`. `scansfortimes()` uses the span from the first to last
+acquired centre in each session, including gaps inside that scan.
 
 `nrows()` counts acquired rows. `nrows(autoc=False)` restricts the count
 to cross-correlations. With `flagged=False`, each row contributes its

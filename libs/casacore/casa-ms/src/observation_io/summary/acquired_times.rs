@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Occupied integrations in a held MSv4 base group.
 
-use std::ops::Range;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{Range, RangeInclusive};
 
-use casa_core::{measures::MjdHighPrec, memory::btree_node_bytes};
-use casa_observation::{BatchBuffers, ObservationError, PartitionId, ReadEvent, TimeRuns};
-use ndarray::Axis;
+use casa_core::{
+    measures::{EpochView, MjdHighPrec},
+    memory::btree_node_bytes,
+};
+use casa_observation::{
+    BatchBuffers, ObservationError, PartitionId, ReadEvent, TimeRuns, VisibilityBatch,
+};
+use ndarray::{ArrayView1, Axis};
 
 use super::msv4::{ReadKind, grant, request};
 use crate::observation_io::{Msv4Observation, Msv4TimeSelection, has_finite_weight};
@@ -15,47 +21,163 @@ pub(in crate::observation_io) fn read_acquired_times(
     budget: usize,
     selection: Msv4TimeSelection<'_>,
 ) -> Result<Vec<(usize, f64)>, ObservationError> {
+    let plan = plan_times(observation, budget, selection, |count| {
+        let window_entries = if matches!(selection, Msv4TimeSelection::Scans { .. }) {
+            count.min(observation.catalogue().windows.len())
+        } else {
+            0
+        };
+        // Retain pairs and leave room for the sorted public projection.
+        count
+            .saturating_mul(3 * size_of::<(usize, f64)>())
+            .saturating_add(window_entries.saturating_mul(256))
+    })?;
+    let mut times = Vec::with_capacity(plan.count);
+    visit_acquired(
+        observation,
+        plan,
+        selection,
+        ReadKind::RowCount,
+        |batch, _, time| {
+            let window = batch.catalogue.partition(batch.partition).window.0 as usize;
+            times.push((window, time));
+            Ok(())
+        },
+    )?;
+    Ok(times)
+}
+
+pub(in crate::observation_io) fn fields_at_times(
+    observation: &Msv4Observation,
+    budget: usize,
+    range: &RangeInclusive<f64>,
+) -> Result<Vec<i32>, ObservationError> {
+    let selection = Msv4TimeSelection::InRange(range);
+    let plan = plan_times(observation, budget, selection, |count| {
+        identifier_projection_bytes(count.min(observation.catalogue().fields.len()))
+    })?;
+    let mut fields = BTreeSet::new();
+    visit_acquired(
+        observation,
+        plan,
+        selection,
+        ReadKind::RowCount,
+        |batch, index, _| {
+            fields.insert(batch.field[index].0 as i32);
+            Ok(())
+        },
+    )?;
+    Ok(fields.into_iter().collect())
+}
+
+pub(in crate::observation_io) fn scans_at_times(
+    observation: &Msv4Observation,
+    budget: usize,
+    range: &RangeInclusive<f64>,
+    session: Option<usize>,
+) -> Result<Vec<i32>, ObservationError> {
+    let numbers = BTreeSet::new();
+    let selection = Msv4TimeSelection::Scans {
+        observation: session,
+        numbers: &numbers,
+    };
+    let catalogue = observation.catalogue();
+    let entries = selected_partitions(observation, selection).fold(0_usize, |sum, id| {
+        sum.saturating_add(catalogue.partition(id).scans.len())
+    });
+    let plan = plan_times(observation, budget, selection, |count| {
+        let entries = entries.min(count);
+        btree_node_bytes::<(u32, i32), (f64, f64)>(entries).saturating_add(
+            identifier_projection_bytes(entries.min(catalogue.scans.len())),
+        )
+    })?;
+    let mut spans = BTreeMap::<_, (f64, f64)>::new();
+    visit_acquired(
+        observation,
+        plan,
+        selection,
+        ReadKind::ScanTimes,
+        |batch, index, time| {
+            let scan = batch.scan.expect("the scan-time query requests scan IDs")[index];
+            let number =
+                catalogue.scans[scan.0 as usize]
+                    .number
+                    .ok_or(ObservationError::Unsupported {
+                        what: "a nonnumeric scan name",
+                    })?;
+            let session = catalogue.partition(batch.partition).observation.0;
+            let span = spans.entry((session, number)).or_insert((time, time));
+            span.0 = span.0.min(time);
+            span.1 = span.1.max(time);
+            Ok(())
+        },
+    )?;
+    let matching: BTreeSet<_> = spans
+        .into_iter()
+        .filter(|(_, (start, end))| *end >= *range.start() && *start <= *range.end())
+        .map(|((_, scan), _)| scan)
+        .collect();
+    Ok(matching.into_iter().collect())
+}
+
+fn identifier_projection_bytes(entries: usize) -> usize {
+    btree_node_bytes::<i32, ()>(entries)
+        .saturating_add(entries.saturating_mul(size_of::<i32>() + 2 * size_of::<i64>()))
+}
+
+struct AcquisitionPlan {
+    count: usize,
+    budget: usize,
+    fixed: usize,
+}
+
+fn plan_times(
+    observation: &Msv4Observation,
+    budget: usize,
+    selection: Msv4TimeSelection<'_>,
+    reserve: impl FnOnce(usize) -> usize,
+) -> Result<AcquisitionPlan, ObservationError> {
     let selection_bytes = match selection {
-        Msv4TimeSelection::Field(_) => 0,
+        Msv4TimeSelection::Field(_) | Msv4TimeSelection::InRange(_) => 0,
+        Msv4TimeSelection::Intent(name) => name.len(),
         Msv4TimeSelection::Windows(ids) => ids.len().saturating_mul(size_of::<usize>() + 256),
         Msv4TimeSelection::Scans { numbers, .. } => btree_node_bytes::<i64, ()>(numbers.len()),
     };
     let budget = budget.saturating_sub(selection_bytes);
-    let catalogue = observation.catalogue();
-    let partitions = (0..catalogue.partitions.len())
-        .map(|index| PartitionId(index as u32))
-        .filter(|&id| includes_partition(observation, id, selection));
-    let (count, largest) =
-        partitions
-            .clone()
-            .try_fold((0_usize, 0_usize), |(total, largest), id| {
-                let (count, runs) = time_filter(observation, id, selection)?.measure();
-                Ok::<_, ObservationError>((total.saturating_add(count), largest.max(runs)))
-            })?;
-    // Retain the result and leave room for its sorted, deduplicated public
-    // projection. One selected partition's run list and its cursor/estimate
-    // copies can also overlap the decode buffers.
-    let window_entries = if matches!(selection, Msv4TimeSelection::Scans { .. }) {
-        count.min(catalogue.windows.len())
-    } else {
-        0
-    };
-    let fixed = count
-        .saturating_mul(3 * size_of::<(usize, f64)>())
-        .saturating_add(window_entries.saturating_mul(256))
-        .saturating_add(largest.max(4).saturating_mul(6 * size_of::<Range<usize>>()));
+    let (count, largest) = selected_partitions(observation, selection).try_fold(
+        (0_usize, 0_usize),
+        |(total, largest), id| {
+            let (count, runs) = time_filter(observation, id, selection)?.measure();
+            Ok::<_, ObservationError>((total.saturating_add(count), largest.max(runs)))
+        },
+    )?;
+    // One partition's runs, cursor and estimate can overlap the decode buffers.
+    let fixed =
+        reserve(count).saturating_add(largest.max(4).saturating_mul(6 * size_of::<Range<usize>>()));
     grant(fixed, budget)?;
-    let mut times = Vec::with_capacity(count);
-    for id in partitions {
+    Ok(AcquisitionPlan {
+        count,
+        budget,
+        fixed,
+    })
+}
+
+fn visit_acquired(
+    observation: &Msv4Observation,
+    plan: AcquisitionPlan,
+    selection: Msv4TimeSelection<'_>,
+    kind: ReadKind,
+    mut visit: impl FnMut(&VisibilityBatch<'_>, usize, f64) -> Result<(), ObservationError>,
+) -> Result<(), ObservationError> {
+    let origin = MjdHighPrec::new(0.0, 0.0);
+    for id in selected_partitions(observation, selection) {
         let selected = time_filter(observation, id, selection)?.into_runs();
         if selected.as_ref().is_some_and(TimeRuns::is_empty) {
             continue;
         }
-        let window = catalogue.partition(id).window.0 as usize;
-        let request = request(observation, id, fixed, budget, ReadKind::RowCount)?;
+        let request = request(observation, id, plan.fixed, plan.budget, kind)?;
         let mut traversal = observation.bind_held_summary(&request, selected)?;
         let mut buffers = BatchBuffers::with_envelope(traversal.estimate.peak_buffer_bytes());
-        let origin = MjdHighPrec::new(0.0, 0.0);
         while let Some(event) = traversal.next(&mut buffers)? {
             let ReadEvent::Batch(batch) = event else {
                 continue;
@@ -73,12 +195,21 @@ pub(in crate::observation_io) fn read_acquired_times(
                             reason: "a nonfinite time for an acquired MSv4 integration".into(),
                         });
                     }
-                    times.push((window, time));
+                    visit(&batch, index, time)?;
                 }
             }
         }
     }
-    Ok(times)
+    Ok(())
+}
+
+fn selected_partitions<'a>(
+    observation: &'a Msv4Observation,
+    selection: Msv4TimeSelection<'a>,
+) -> impl Iterator<Item = PartitionId> + 'a {
+    (0..observation.catalogue().partitions.len())
+        .map(|index| PartitionId(index as u32))
+        .filter(move |&id| includes_partition(observation, id, selection))
 }
 
 fn includes_partition(
@@ -93,6 +224,8 @@ fn includes_partition(
     let part = catalogue.partition(id);
     match selection {
         Msv4TimeSelection::Field(field) => part.fields.iter().any(|id| id.0 as usize == field),
+        Msv4TimeSelection::InRange(_) => true,
+        Msv4TimeSelection::Intent(name) => part.intents.iter().any(|intent| intent == name),
         Msv4TimeSelection::Windows(windows) => {
             windows.binary_search(&(part.window.0 as usize)).is_ok()
         }
@@ -142,26 +275,41 @@ fn time_filter<'a>(
             .ok_or(ObservationError::Unsupported {
                 what: "an MSv4 acquisition query without a base data group",
             })?;
-    let (field, numbered) = match selection {
-        Msv4TimeSelection::Field(field) => (Some(field), None),
+    let (field, numbered, in_range) = match selection {
+        Msv4TimeSelection::Field(field) => (Some(field), None, None),
         Msv4TimeSelection::Scans { numbers, .. } if !numbers.is_empty() => {
             let scans = scans.ok_or(ObservationError::Unsupported {
                 what: "an MSv4 acquisition query without scan_name",
             })?;
-            (None, Some((scans, numbers)))
+            (None, Some((scans, numbers)), None)
         }
-        _ => (None, None),
+        Msv4TimeSelection::InRange(range) => {
+            let partition = catalogue.partition(id);
+            let times = EpochView::new(
+                partition.time_scale,
+                partition.time_origin,
+                ArrayView1::from(observation.time_offsets_s(id)?),
+            );
+            (None, None, Some((range, times)))
+        }
+        _ => (None, None, None),
     };
+    let origin = MjdHighPrec::new(0.0, 0.0);
     Ok(TimeFilter {
         range: 0..fields.len(),
-        predicate: (field.is_some() || numbered.is_some()).then_some(move |time: usize| {
-            field.is_none_or(|field| fields[time].0 as usize == field)
-                && numbered.is_none_or(|(scans, numbers)| {
-                    catalogue.scans[scans[time].0 as usize]
-                        .number
-                        .is_some_and(|n| numbers.contains(&i64::from(n)))
-                })
-        }),
+        predicate: (field.is_some() || numbered.is_some() || in_range.is_some()).then_some(
+            move |time: usize| {
+                field.is_none_or(|field| fields[time].0 as usize == field)
+                    && numbered.is_none_or(|(scans, numbers)| {
+                        catalogue.scans[scans[time].0 as usize]
+                            .number
+                            .is_some_and(|n| numbers.contains(&i64::from(n)))
+                    })
+                    && in_range.as_ref().is_none_or(|(range, times)| {
+                        range.contains(&times.seconds_since(time, origin))
+                    })
+            },
+        ),
     })
 }
 

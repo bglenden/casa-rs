@@ -12,7 +12,7 @@ use super::names::selector_text;
 use super::scan_index::Sample;
 use super::scan_queries::{FieldSelector, fields_result, int_array, matching_scan};
 use super::spw_membership::checked_spw;
-use super::time_state_queries::times_array;
+use super::time_state_queries::{acquired_times_array, times_array};
 use super::{PyMsMetadata, msv4_error, runtime_error};
 
 #[derive(Default)]
@@ -309,15 +309,24 @@ impl PyMsMetadata {
     #[pyo3(signature = (intent = Intent::default()), text_signature = "($self, intent='')")]
     fn timesforintent(&self, py: Python<'_>, intent: Intent) -> PyResult<Py<PyAny>> {
         let intent = intent.0.as_str();
-        self.with_scan_index(py, |ms, index| {
-            let states = StateIntents::read(ms)?.selected_states(intent, false)?;
-            let times = index
-                .samples()
-                .filter(|sample| matches_state(&states, sample.state))
-                .map(|sample| sample.time)
-                .collect();
-            Ok(times_array(times))
-        })?
+        self.query_scan_catalogue(
+            py,
+            |ms, index| {
+                let states = StateIntents::read(ms)?.selected_states(intent, false)?;
+                let times = index
+                    .samples()
+                    .filter(|sample| matches_state(&states, sample.state))
+                    .map(|sample| sample.time)
+                    .collect();
+                Ok(times_array(times))
+            },
+            |source| {
+                let times = source
+                    .acquired_times(casa_ms::observation_io::Msv4TimeSelection::Intent(intent))
+                    .map_err(msv4_error)?;
+                Ok(acquired_times_array(times))
+            },
+        )?
         .into_python(py)
     }
 }

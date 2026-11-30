@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 #[cfg(unix)]
 use std::fs::{File, metadata};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use casa_observation::{Catalogue, ObservationError};
@@ -15,7 +16,7 @@ use super::{metadata::storage, opening::directory_generation};
 use crate::observation_io::{
     creation::default_memory_bytes,
     heap,
-    summary::{count_acquired_rows, read_acquired_times},
+    summary::{count_acquired_rows, fields_at_times, read_acquired_times, scans_at_times},
 };
 
 /// A restriction on acquired base-group integration centres.
@@ -25,6 +26,10 @@ pub enum Msv4TimeSelection<'a> {
     Field(usize),
     /// Spectral windows in the retained catalogue, in ascending order.
     Windows(&'a [usize]),
+    /// The inclusive range of integration centres in seconds from MJD zero.
+    InRange(&'a RangeInclusive<f64>),
+    /// An exact intent label stored on the partition.
+    Intent(&'a str),
     /// Numeric scan names, optionally restricted to one observing session.
     Scans {
         /// A session in the retained catalogue. None includes all sessions.
@@ -173,16 +178,14 @@ impl Msv4CatalogueSource {
         include_autocorrelations: bool,
         include_flagged: bool,
     ) -> Result<f64, ObservationError> {
-        self.verify()?;
-        let count = count_acquired_rows(
-            &self.observation,
-            self.read_budget()?,
-            include_autocorrelations,
-            include_flagged,
-        );
-        verify_generation(&self.directory.physical, self.directory.generation)?;
-        self.verify()?;
-        count
+        self.with_bound_reader(|observation, budget| {
+            count_acquired_rows(
+                observation,
+                budget,
+                include_autocorrelations,
+                include_flagged,
+            )
+        })
     }
 
     /// Row counts require a held MSv4 directory.
@@ -208,11 +211,9 @@ impl Msv4CatalogueSource {
         &self,
         selection: Msv4TimeSelection<'_>,
     ) -> Result<Vec<(usize, f64)>, ObservationError> {
-        self.verify()?;
-        let times = read_acquired_times(&self.observation, self.read_budget()?, selection);
-        verify_generation(&self.directory.physical, self.directory.generation)?;
-        self.verify()?;
-        times
+        self.with_bound_reader(|observation, budget| {
+            read_acquired_times(observation, budget, selection)
+        })
     }
 
     /// Acquired times require a held MSv4 directory.
@@ -226,6 +227,69 @@ impl Msv4CatalogueSource {
         Err(ObservationError::Unsupported {
             what: "MSv4 acquired times in this build",
         })
+    }
+
+    /// Sorted catalogue fields with an acquired time inside the inclusive
+    /// range in seconds from MJD zero.
+    /// # Errors
+    /// The attached store changed, a required payload cannot be read, or
+    /// the read and its result cannot be admitted to the observation budget.
+    #[cfg(unix)]
+    pub fn fields_at_times(
+        &self,
+        range: &RangeInclusive<f64>,
+    ) -> Result<Vec<i32>, ObservationError> {
+        self.with_bound_reader(|observation, budget| fields_at_times(observation, budget, range))
+    }
+
+    /// Field time queries require a held MSv4 directory.
+    /// # Errors
+    /// This build cannot bind the MSv4 directory identity.
+    #[cfg(not(unix))]
+    pub fn fields_at_times(&self, _: &RangeInclusive<f64>) -> Result<Vec<i32>, ObservationError> {
+        Err(ObservationError::Unsupported {
+            what: "MSv4 fields at times in this build",
+        })
+    }
+
+    /// Sorted numeric scans whose acquired time span intersects the
+    /// inclusive range. Scan bounds are tracked by observing session.
+    /// # Errors
+    /// The attached store changed, a required payload or numeric scan
+    /// cannot be read, or the read and result exceed the observation budget.
+    #[cfg(unix)]
+    pub fn scans_at_times(
+        &self,
+        range: &RangeInclusive<f64>,
+        observation: Option<usize>,
+    ) -> Result<Vec<i32>, ObservationError> {
+        self.with_bound_reader(|source, budget| scans_at_times(source, budget, range, observation))
+    }
+
+    /// Scan time queries require a held MSv4 directory.
+    /// # Errors
+    /// This build cannot bind the MSv4 directory identity.
+    #[cfg(not(unix))]
+    pub fn scans_at_times(
+        &self,
+        _: &RangeInclusive<f64>,
+        _: Option<usize>,
+    ) -> Result<Vec<i32>, ObservationError> {
+        Err(ObservationError::Unsupported {
+            what: "MSv4 scans at times in this build",
+        })
+    }
+
+    #[cfg(unix)]
+    fn with_bound_reader<T>(
+        &self,
+        read: impl FnOnce(&Msv4Observation, usize) -> Result<T, ObservationError>,
+    ) -> Result<T, ObservationError> {
+        self.verify()?;
+        let result = read(&self.observation, self.read_budget()?);
+        verify_generation(&self.directory.physical, self.directory.generation)?;
+        self.verify()?;
+        result
     }
 
     #[cfg(unix)]

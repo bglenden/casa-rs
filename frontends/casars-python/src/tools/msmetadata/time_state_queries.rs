@@ -50,7 +50,7 @@ pub(super) fn times_array(times: BTreeSet<Time>) -> CasaValue {
     CasaValue::floats(times.into_iter().map(|time| time.0).collect())
 }
 
-fn acquired_times_array(mut times: Vec<(usize, f64)>) -> CasaValue {
+pub(super) fn acquired_times_array(mut times: Vec<(usize, f64)>) -> CasaValue {
     times.sort_unstable_by(|left, right| left.1.total_cmp(&right.1));
     times.dedup_by(|left, right| left.1 == right.1);
     CasaValue::floats(times.into_iter().map(|(_, time)| time).collect())
@@ -195,15 +195,23 @@ fn native_window_times(index: &ScanIndex, ids: Vec<usize>) -> CasaValue {
 impl PyMsMetadata {
     #[pyo3(signature = (time = -1.0, tol = 0.0), text_signature = "($self, time=-1.0, tol=0.0)")]
     fn fieldsfortimes(&self, py: Python<'_>, time: f64, tol: f64) -> PyResult<Py<PyAny>> {
-        self.with_scan_index(py, |_, index| {
-            let range = interval(time, tol)?;
-            let fields: BTreeSet<_> = index
-                .samples()
-                .filter(|sample| range.contains(&sample.time.0))
-                .map(|sample| sample.field)
-                .collect();
-            Ok(int_array(fields))
-        })?
+        self.query_scan_catalogue(
+            py,
+            |_, index| {
+                let range = interval(time, tol)?;
+                let fields: BTreeSet<_> = index
+                    .samples()
+                    .filter(|sample| range.contains(&sample.time.0))
+                    .map(|sample| sample.field)
+                    .collect();
+                Ok(int_array(fields))
+            },
+            |source| {
+                let range = interval(time, tol).map_err(runtime_error)?;
+                let fields = source.fields_at_times(&range).map_err(msv4_error)?;
+                Ok(int_array(fields))
+            },
+        )?
         .into_python(py)
     }
 
@@ -216,25 +224,36 @@ impl PyMsMetadata {
         obsid: i64,
         arrayid: i64,
     ) -> PyResult<Py<PyAny>> {
-        self.with_scan_index(py, |ms, index| {
-            index.check_scope(ms, obsid, arrayid, false)?;
-            let range = interval(time, tol)?;
-            let scans: BTreeSet<_> = index
-                .matching(obsid, arrayid)
-                .filter(|(_, scan)| {
-                    let start = scan
-                        .samples
-                        .first()
-                        .expect("a scan has observations")
-                        .time
-                        .0;
-                    let end = scan.samples.last().expect("a scan has observations").time.0;
-                    end >= *range.start() && start <= *range.end()
-                })
-                .map(|(key, _)| key.number)
-                .collect();
-            Ok(int_array(scans))
-        })?
+        self.query_scan_catalogue(
+            py,
+            |ms, index| {
+                index.check_scope(ms, obsid, arrayid, false)?;
+                let range = interval(time, tol)?;
+                let scans: BTreeSet<_> = index
+                    .matching(obsid, arrayid)
+                    .filter(|(_, scan)| {
+                        let start = scan
+                            .samples
+                            .first()
+                            .expect("a scan has observations")
+                            .time
+                            .0;
+                        let end = scan.samples.last().expect("a scan has observations").time.0;
+                        end >= *range.start() && start <= *range.end()
+                    })
+                    .map(|(key, _)| key.number)
+                    .collect();
+                Ok(int_array(scans))
+            },
+            |source| {
+                numbered_scans(stored_acquisition_scans(source, obsid, arrayid)?)?;
+                let range = interval(time, tol).map_err(runtime_error)?;
+                let scans = source
+                    .scans_at_times(&range, usize::try_from(obsid).ok())
+                    .map_err(msv4_error)?;
+                Ok(int_array(scans))
+            },
+        )?
         .into_python(py)
     }
 
