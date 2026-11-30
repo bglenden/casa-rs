@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use casa_ms::{MeasurementSet, MsError, MsResult};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use regex::Regex;
 
-use super::PyMsMetadata;
+use super::catalogue_scans::{numbered_scans, stored_scans};
 use super::names::selector_text;
 use super::scan_index::Sample;
 use super::scan_queries::{FieldSelector, fields_result, int_array, matching_scan};
 use super::spw_membership::checked_spw;
 use super::time_state_queries::times_array;
+use super::{PyMsMetadata, msv4_error, runtime_error};
 
 #[derive(Default)]
 struct Intent(String);
@@ -71,11 +72,9 @@ impl StateIntents {
             .by_state
             .iter()
             .map(|intents| {
-                intents.iter().any(|intent| {
-                    regex
-                        .as_ref()
-                        .map_or_else(|| intent == text, |regex| regex.is_match(intent))
-                })
+                intents
+                    .iter()
+                    .any(|intent| matches_intent(intent, text, regex.as_ref()))
             })
             .collect())
     }
@@ -99,19 +98,37 @@ fn matches_state(selected: &[bool], state: i32) -> bool {
     selected.get(state as usize).copied().unwrap_or(false)
 }
 
+fn matches_intent(actual: &str, selector: &str, pattern: Option<&Regex>) -> bool {
+    pattern.map_or_else(|| actual == selector, |regex| regex.is_match(actual))
+}
+
 #[pymethods]
 impl PyMsMetadata {
     #[pyo3(signature = (), text_signature = "($self)")]
     fn intents(&self, py: Python<'_>) -> PyResult<Vec<String>> {
-        self.with_ms(py, |ms| {
-            Ok(StateIntents::read(ms)?
-                .by_state
-                .into_iter()
-                .flatten()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect())
-        })
+        self.query_catalogue(
+            py,
+            (),
+            |ms, ()| {
+                Ok(StateIntents::read(ms)?
+                    .by_state
+                    .into_iter()
+                    .flatten()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect())
+            },
+            |source, ()| {
+                let scans = &source.catalogue().map_err(msv4_error)?.scans;
+                Ok(scans
+                    .iter()
+                    .flat_map(|scan| &scan.intents)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .cloned()
+                    .collect())
+            },
+        )
     }
 
     #[pyo3(signature = (field = FieldSelector::Id(0)), text_signature = "($self, field=0)")]
@@ -154,17 +171,36 @@ impl PyMsMetadata {
         obsid: i64,
         arrayid: i64,
     ) -> PyResult<Vec<String>> {
-        self.with_scan_index(py, |ms, index| {
-            if scan < 0 {
-                return Err(MsError::InvalidInput(
-                    "Scan number must be nonnegative".into(),
-                ));
-            }
-            let intents = StateIntents::read(ms)?;
-            let samples =
-                matching_scan(index, ms, scan, obsid, arrayid)?.flat_map(|scan| &scan.samples);
-            Ok(intents.for_samples(samples))
-        })
+        self.query_scan_catalogue(
+            py,
+            |ms, index| {
+                if scan < 0 {
+                    return Err(MsError::InvalidInput(
+                        "Scan number must be nonnegative".into(),
+                    ));
+                }
+                let intents = StateIntents::read(ms)?;
+                let samples =
+                    matching_scan(index, ms, scan, obsid, arrayid)?.flat_map(|scan| &scan.samples);
+                Ok(intents.for_samples(samples))
+            },
+            |source| {
+                if scan < 0 {
+                    return Err(runtime_error("Scan number must be nonnegative"));
+                }
+                let scans = stored_scans(source, obsid, arrayid)?;
+                let mut intents = BTreeSet::new();
+                let mut identities = BTreeMap::new();
+                for row in scans.filter(|row| row.number.map(i64::from) == Some(scan)) {
+                    row.check_number(&mut identities)?;
+                    intents.extend(row.intents);
+                }
+                if identities.is_empty() {
+                    return Err(runtime_error("No matching scans found"));
+                }
+                Ok(intents.into_iter().cloned().collect())
+            },
+        )
     }
 
     #[pyo3(signature = (spw = -1), text_signature = "($self, spw=-1)")]
@@ -209,25 +245,49 @@ impl PyMsMetadata {
         arrayid: i64,
     ) -> PyResult<Py<PyAny>> {
         let intent = intent.0.as_str();
-        self.with_scan_index(py, |ms, index| {
-            index.check_scope(ms, obsid, arrayid, false)?;
-            let states = StateIntents::read(ms)?.selected_states(intent, true)?;
-            if !intent.contains('*') && !states.iter().any(|&selected| selected) {
-                return Err(MsError::InvalidInput(format!(
-                    "Intent {intent} is not present in this dataset"
-                )));
-            }
-            let scans: BTreeSet<_> = index
-                .matching(obsid, arrayid)
-                .filter(|(_, scan)| {
-                    scan.samples
+        self.query_scan_catalogue(
+            py,
+            |ms, index| {
+                index.check_scope(ms, obsid, arrayid, false)?;
+                let states = StateIntents::read(ms)?.selected_states(intent, true)?;
+                if !intent.contains('*') && !states.iter().any(|&selected| selected) {
+                    return Err(MsError::InvalidInput(format!(
+                        "Intent {intent} is not present in this dataset"
+                    )));
+                }
+                let scans: BTreeSet<_> = index
+                    .matching(obsid, arrayid)
+                    .filter(|(_, scan)| {
+                        scan.samples
+                            .iter()
+                            .any(|sample| matches_state(&states, sample.state))
+                    })
+                    .map(|(key, _)| key.number)
+                    .collect();
+                Ok(int_array(scans))
+            },
+            |source| {
+                let scans = stored_scans(source, obsid, arrayid)?;
+                let pattern = wildcard_pattern(intent).map_err(runtime_error)?;
+                if pattern.is_none()
+                    && !source
+                        .catalogue()
+                        .map_err(msv4_error)?
+                        .scans
                         .iter()
-                        .any(|sample| matches_state(&states, sample.state))
-                })
-                .map(|(key, _)| key.number)
-                .collect();
-            Ok(int_array(scans))
-        })?
+                        .any(|scan| scan.intents.iter().any(|label| label == intent))
+                {
+                    return Err(runtime_error(format!(
+                        "Intent {intent} is not present in this dataset"
+                    )));
+                }
+                Ok(int_array(numbered_scans(scans.filter(|scan| {
+                    scan.intents
+                        .iter()
+                        .any(|label| matches_intent(label, intent, pattern.as_ref()))
+                }))?))
+            },
+        )?
         .into_python(py)
     }
 

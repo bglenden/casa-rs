@@ -9,6 +9,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyComplex, PyComplexMethods, PyFloat, PyInt, PyList, PyString};
 
 use super::PyMsMetadata;
+use super::catalogue_scans::{numbered_scans, stored_scans};
 use super::names::selector_text;
 use super::scan_index::{Scan, ScanIndex, ScanKey};
 use crate::convert::{nested_sequence_items, value::CasaValue};
@@ -240,19 +241,36 @@ impl PyMsMetadata {
 
     #[pyo3(signature = (), text_signature = "($self)")]
     fn nscans(&self, py: Python<'_>) -> PyResult<usize> {
-        self.with_scan_index(py, |_, index| Ok(index.scans.len()))
+        self.query_scan_catalogue(
+            py,
+            |_, index| Ok(index.scans.len()),
+            |source| {
+                let scans = stored_scans(source, -1, -1)?
+                    .map(|scan| (scan.observation, scan.id))
+                    .collect::<BTreeSet<_>>();
+                Ok(scans.len())
+            },
+        )
     }
 
     #[pyo3(signature = (obsid = -1, arrayid = -1), text_signature = "($self, obsid=-1, arrayid=-1)")]
     fn scannumbers(&self, py: Python<'_>, obsid: i64, arrayid: i64) -> PyResult<Py<PyAny>> {
-        self.with_scan_index(py, |ms, index| {
-            index.check_scope(ms, obsid, arrayid, false)?;
-            let scans = index
-                .matching(obsid, arrayid)
-                .map(|(key, _)| key.number)
-                .collect::<BTreeSet<_>>();
-            Ok(int_array(scans))
-        })?
+        self.query_scan_catalogue(
+            py,
+            |ms, index| {
+                index.check_scope(ms, obsid, arrayid, false)?;
+                let scans = index
+                    .matching(obsid, arrayid)
+                    .map(|(key, _)| key.number)
+                    .collect::<BTreeSet<_>>();
+                Ok(int_array(scans))
+            },
+            |source| {
+                Ok(int_array(numbered_scans(stored_scans(
+                    source, obsid, arrayid,
+                )?)?))
+            },
+        )?
         .into_python(py)
     }
 
