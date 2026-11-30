@@ -1,17 +1,38 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Held read-only access to an MSv4 catalogue for metadata tools.
 
+use std::collections::BTreeSet;
 #[cfg(unix)]
 use std::fs::{File, metadata};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use casa_observation::{Catalogue, ObservationError};
 
+use super::Msv4Observation;
 #[cfg(unix)]
-use super::{Msv4Observation, metadata::storage, opening::directory_generation};
+use super::{metadata::storage, opening::directory_generation};
 #[cfg(unix)]
-use crate::observation_io::{creation::default_memory_bytes, heap, summary::count_acquired_rows};
+use crate::observation_io::{
+    creation::default_memory_bytes,
+    heap,
+    summary::{count_acquired_rows, read_acquired_times},
+};
+
+/// A restriction on acquired base-group integration centres.
+#[derive(Clone, Copy)]
+pub enum Msv4TimeSelection<'a> {
+    /// A field in the retained catalogue.
+    Field(usize),
+    /// Spectral windows in the retained catalogue, in ascending order.
+    Windows(&'a [usize]),
+    /// Numeric scan names, optionally restricted to one observing session.
+    Scans {
+        /// A session in the retained catalogue. None includes all sessions.
+        observation: Option<usize>,
+        /// The requested scan numbers. An empty set includes all scans.
+        numbers: &'a BTreeSet<i64>,
+    },
+}
 
 #[cfg(unix)]
 struct CatalogueDirectory {
@@ -42,23 +63,6 @@ impl CatalogueDirectory {
         verify_generation(&self.physical, self.generation)?;
         observation
     }
-
-    fn count_rows(
-        &self,
-        budget: usize,
-        include_autocorrelations: bool,
-        include_flagged: bool,
-    ) -> Result<f64, ObservationError> {
-        let count = count_acquired_rows(
-            &self.physical,
-            &self.handle,
-            budget,
-            include_autocorrelations,
-            include_flagged,
-        );
-        verify_generation(&self.physical, self.generation)?;
-        count
-    }
 }
 
 /// The catalogue read at attachment time from one MSv4 processing set.
@@ -67,8 +71,10 @@ pub struct Msv4CatalogueSource {
     path: PathBuf,
     #[cfg(unix)]
     directory: CatalogueDirectory,
-    catalogue: Arc<Catalogue>,
+    observation: Box<Msv4Observation>,
     telescopes: Result<Vec<String>, &'static str>,
+    #[cfg(unix)]
+    retained_bytes: usize,
 }
 
 impl Msv4CatalogueSource {
@@ -96,7 +102,11 @@ impl Msv4CatalogueSource {
         let observation = directory.open(&mut grant);
         verify_generation(&path, generation)?;
         let observation = observation?;
-        let retained = observation.held_bytes();
+        let retained = observation
+            .held_bytes()
+            .saturating_add(size_of::<Self>() + size_of::<Msv4Observation>())
+            .saturating_add(path.capacity())
+            .saturating_add(directory.physical.capacity());
         grant(retained)?;
         let telescopes =
             observation.declared_telescopes(&mut |bytes| grant(retained.saturating_add(bytes)));
@@ -107,11 +117,14 @@ impl Msv4CatalogueSource {
             Err(ObservationError::Unsupported { what }) => Err(what),
             Err(error) => return Err(error),
         };
+        let retained_bytes = retained.saturating_add(telescopes.as_ref().map_or(0, heap::strings));
+        grant(retained_bytes)?;
         Ok(Self {
             path,
             directory,
-            catalogue: Arc::clone(observation.catalogue()),
+            observation: Box::new(observation),
             telescopes,
+            retained_bytes,
         })
     }
 
@@ -136,7 +149,14 @@ impl Msv4CatalogueSource {
     /// The attachment path no longer names the captured directory.
     pub fn catalogue(&self) -> Result<&Catalogue, ObservationError> {
         self.verify()?;
-        Ok(&self.catalogue)
+        Ok(self.observation.catalogue())
+    }
+
+    /// Whether a partition of the retained catalogue has a time, baseline,
+    /// channel and correlation grid that can contain acquired samples.
+    #[must_use]
+    pub fn partition_has_samples(&self, index: usize) -> bool {
+        self.observation.partition_has_samples(index)
     }
 
     /// Count the acquired base-group rows, optionally restricting to cross
@@ -154,15 +174,13 @@ impl Msv4CatalogueSource {
         include_flagged: bool,
     ) -> Result<f64, ObservationError> {
         self.verify()?;
-        let retained = (size_of::<Self>() + size_of::<Catalogue>() + 2 * size_of::<usize>())
-            .saturating_add(self.path.capacity())
-            .saturating_add(self.directory.physical.capacity())
-            .saturating_add(heap::catalogue_bytes(&self.catalogue))
-            .saturating_add(self.telescopes.as_ref().map_or(0, heap::strings));
-        let budget = default_memory_bytes()?.saturating_sub(retained);
-        let count = self
-            .directory
-            .count_rows(budget, include_autocorrelations, include_flagged);
+        let count = count_acquired_rows(
+            &self.observation,
+            self.read_budget()?,
+            include_autocorrelations,
+            include_flagged,
+        );
+        verify_generation(&self.directory.physical, self.directory.generation)?;
         self.verify()?;
         count
     }
@@ -175,6 +193,44 @@ impl Msv4CatalogueSource {
         Err(ObservationError::Unsupported {
             what: "an MSv4 row count in this build",
         })
+    }
+
+    /// Read one (catalogue window, MJD seconds) pair per selected integration
+    /// in each partition with at least one finite base-group weight.
+    /// The result is in partition and time order and can repeat across
+    /// partitions. Visibility and stored flags are not read.
+    ///
+    /// # Errors
+    /// The directory changed, a required array could not be read, or the
+    /// retained observation, result and read workspace exceed the grant.
+    #[cfg(unix)]
+    pub fn acquired_times(
+        &self,
+        selection: Msv4TimeSelection<'_>,
+    ) -> Result<Vec<(usize, f64)>, ObservationError> {
+        self.verify()?;
+        let times = read_acquired_times(&self.observation, self.read_budget()?, selection);
+        verify_generation(&self.directory.physical, self.directory.generation)?;
+        self.verify()?;
+        times
+    }
+
+    /// Acquired times require a held MSv4 directory.
+    /// # Errors
+    /// This build cannot bind the MSv4 directory identity.
+    #[cfg(not(unix))]
+    pub fn acquired_times(
+        &self,
+        _: Msv4TimeSelection<'_>,
+    ) -> Result<Vec<(usize, f64)>, ObservationError> {
+        Err(ObservationError::Unsupported {
+            what: "MSv4 acquired times in this build",
+        })
+    }
+
+    #[cfg(unix)]
+    fn read_budget(&self) -> Result<usize, ObservationError> {
+        Ok(default_memory_bytes()?.saturating_sub(self.retained_bytes))
     }
 
     /// Each session's declared overall telescope, in catalogue order.
@@ -217,6 +273,7 @@ fn verify_generation(
 mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
+    use std::sync::Arc;
 
     use zarrs::array::{Array, ArraySubset};
     use zarrs_filesystem::FilesystemStore;
@@ -300,10 +357,13 @@ mod tests {
         );
         // Interleave the retargeting after row_count's initial alias check.
         // The held reader must still use A's baseline identities and weights.
-        let held_rows = attached
-            .directory
-            .count_rows(default_memory_bytes().unwrap(), false, true)
-            .expect("cross rows from A while the alias names B");
+        let held_rows = count_acquired_rows(
+            &attached.observation,
+            attached.read_budget().unwrap(),
+            false,
+            true,
+        )
+        .expect("cross rows from A while the alias names B");
         fs::remove_file(&alias).expect("drop replacement alias");
         symlink(&a, &alias).expect("restore alias to A");
         verify_generation(&alias, captured.generation).expect("restored alias matches A");

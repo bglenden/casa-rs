@@ -13,6 +13,10 @@ use crate::tool_scan_summary::{take_double, take_integer};
 use crate::{MeasurementSet, MsError, MsReadPlan, MsResult, MsSelectionIoBudget};
 
 #[cfg(all(unix, feature = "msv4"))]
+mod acquired_times;
+#[cfg(all(unix, feature = "msv4"))]
+pub(super) use acquired_times::read_acquired_times;
+#[cfg(all(unix, feature = "msv4"))]
 mod msv4;
 #[cfg(all(unix, feature = "msv4"))]
 pub use msv4::{Msv4FlagRow, Msv4FlagSelection, Msv4SummarySource, visit_msv4_flag_rows};

@@ -222,6 +222,106 @@ def test_msmetadata_keeps_equal_scan_numbers_separate_across_sessions(tmp_path):
     assert metadata.done()
 
 
+@pytest.mark.parametrize("suffix", ["ms", "ps.zarr"])
+def test_msmetadata_reads_acquired_times(tmp_path, suffix):
+    store = unpack(tmp_path, f"ms_trial.{suffix}")
+    # Pinned CASA's TIME values for the twelve integrations.
+    expected = 4895231290.733246 + 10.0 * np.arange(12)
+    metadata = tools.msmetadata()
+    assert metadata.open(str(store))
+    for result in (metadata.timesforfield(0), metadata.timesforscan(1, obsid=0),
+                   metadata.timesforscans([1]), metadata.timesforspws(),
+                   metadata.timesforscan(1, perspw=True)["0"],
+                   metadata.timesforspws([0, 0])["0"]):
+        np.testing.assert_array_equal(result, expected, strict=True)
+    with pytest.raises(RuntimeError, match="No matching scans found"):
+        metadata.timesforscan(2)
+    assert metadata.done()
+
+
+def test_msmetadata_uses_only_occupied_times_and_requested_scan_runs(tmp_path):
+    store = uncompressed_trial_msv4(tmp_path, time_chunk=1)
+    dataset, = (path.parent for path in store.glob("*/WEIGHT"))
+    weights = dataset / "WEIGHT/c"
+    scans = dataset / "scan_name"
+    write_labels(scans, ["1"] * 11 + ["2"])
+    padded = np.full((1, 10, 8, 4), np.nan, dtype="<f4")
+    (weights / "1/0/0/0").write_bytes(padded.tobytes())
+    padded[0, 0, 0, 0] = 0
+    (weights / "0/0/0/0").write_bytes(padded.tobytes())
+    (weights / "11/0/0/0").write_bytes(b"invalid weights in scan 2")
+    for role in ("VISIBILITY", "FLAG"):
+        for chunk in (dataset / role / "c").rglob("*"):
+            if chunk.is_file():
+                chunk.write_bytes(b"invalid payload")
+    persisted = stored_entries(store)
+
+    expected = 4895231290.733246 + 10.0 * np.array([0, *range(2, 11)])
+    metadata = tools.msmetadata()
+    assert metadata.open(str(store))
+    np.testing.assert_array_equal(metadata.timesforscan(1), expected, strict=True)
+    np.testing.assert_array_equal(metadata.timesforscans([1]), expected, strict=True)
+    with pytest.raises(RuntimeError, match="decoded chunk"):
+        metadata.timesforscan(2)
+    with pytest.raises(NotImplementedError, match="array IDs for scan queries"):
+        metadata.timesforscan(1, arrayid=0)
+    assert metadata.done()
+    assert stored_entries(store) == persisted
+
+    (weights / "11/0/0/0").write_bytes(np.ones((1, 10, 8, 4), dtype="<f4").tobytes())
+    expected = np.append(expected, 4895231400.733246)
+    shutil.rmtree(scans)
+    assert metadata.open(str(store))
+    np.testing.assert_array_equal(metadata.timesforfield(0), expected, strict=True)
+    np.testing.assert_array_equal(metadata.timesforspws(0), expected, strict=True)
+    with pytest.raises(NotImplementedError, match="partition without scan_name"):
+        metadata.timesforscan(1)
+    assert metadata.done()
+
+
+def test_msmetadata_time_queries_use_the_attached_scan_coordinate(tmp_path):
+    store = uncompressed_trial_msv4(tmp_path)
+    coordinate, = store.glob("*/scan_name")
+    metadata = tools.msmetadata()
+    expected = 4895231290.733246 + 10.0 * np.arange(12)
+    assert metadata.open(str(store))
+    np.testing.assert_array_equal(metadata.timesforscan(1), expected, strict=True)
+    generation = (store.stat().st_ino, store.stat().st_ctime_ns)
+
+    write_labels(coordinate, ["2"] * 12)
+    assert (store.stat().st_ino, store.stat().st_ctime_ns) == generation
+    np.testing.assert_array_equal(metadata.scannumbers(), [1])
+    np.testing.assert_array_equal(metadata.timesforscan(1), expected, strict=True)
+    with pytest.raises(RuntimeError, match="No matching scans found"):
+        metadata.timesforscan(2)
+    assert metadata.done()
+
+    assert metadata.open(str(store))
+    np.testing.assert_array_equal(metadata.scannumbers(), [2])
+    np.testing.assert_array_equal(metadata.timesforscan(2), expected, strict=True)
+    assert metadata.done()
+
+
+def test_msmetadata_scan_time_queries_skip_empty_time_grids(tmp_path):
+    store = uncompressed_trial_msv4(tmp_path)
+    original, = store.glob("*/WEIGHT")
+    empty = store / "empty_time_grid"
+    shutil.copytree(original.parent, empty)
+    for header in empty.glob("*/zarr.json"):
+        layout = json.loads(header.read_text())
+        dimensions = layout.get("dimension_names", [])
+        if "time" in dimensions:
+            layout["shape"][dimensions.index("time")] = 0
+            header.write_text(json.dumps(layout))
+
+    metadata = tools.msmetadata()
+    assert metadata.open(str(store))
+    expected = 4895231290.733246 + 10.0 * np.arange(12)
+    np.testing.assert_array_equal(metadata.timesforscan(1), expected, strict=True)
+    np.testing.assert_array_equal(metadata.timesforscans([1]), expected, strict=True)
+    assert metadata.done()
+
+
 def test_msmetadata_refuses_ambiguous_numeric_scan_names(tmp_path):
     store = uncompressed_trial_msv4(tmp_path)
     scan_name, = store.glob("*/scan_name")
@@ -431,6 +531,7 @@ def test_msmetadata_skips_partitions_with_empty_sample_axes(tmp_path):
     assert metadata.open(str(store))
     assert metadata.nspw() == 3
     assert metadata.nrows() == metadata.nrows(flagged=False) == 120.0
+    assert sorted(len(times) for times in metadata.timesforspws().values()) == [0, 0, 12]
     assert metadata.done()
 
 
@@ -452,10 +553,22 @@ def test_msmetadata_one_explicit_session_across_constituent_telescopes(tmp_path)
         name.encode("utf-32-le").ljust(width, b"\0") for name in names
     ))
 
+    first_times = 4895231290.733246 + 10.0 * np.arange(12)
+    second_times = first_times + 1000.0
+    time_header = second / "time/zarr.json"
+    time_layout = json.loads(time_header.read_text())
+    assert time_layout["chunk_grid"]["configuration"]["chunk_shape"] == [12]
+    assert time_layout["codecs"][0]["name"] == "bytes"
+    time_layout["codecs"] = time_layout["codecs"][:1]
+    time_header.write_text(json.dumps(time_layout))
+    (second / "time/c/0").write_bytes((second_times - 40587 * 86400).astype("<f8").tobytes())
+
     metadata = tools.msmetadata()
     assert metadata.open(str(store))
     # Without an explicit identity, keep the established telescope distinction.
     assert metadata.nobservations() == 2
+    np.testing.assert_array_equal(metadata.timesforscan(1, obsid=0), first_times, strict=True)
+    np.testing.assert_array_equal(metadata.timesforscan(1, obsid=1), second_times, strict=True)
     info = json.loads((first / "zarr.json").read_text())["attributes"]["observation_info"]
     info.update(session_reference_UID="uid://A001/X1/X3", execution_block_UID="uid://A001/X1/X2")
     for dataset in (first, second):
@@ -465,6 +578,9 @@ def test_msmetadata_one_explicit_session_across_constituent_telescopes(tmp_path)
     assert metadata.projects() == [PROJECT]
     assert metadata.observers() == ["casa-rs"]
     assert metadata.observatorynames() == ["VLA"]
+    np.testing.assert_array_equal(
+        metadata.timesforscan(1, obsid=0), np.concatenate((first_times, second_times)), strict=True
+    )
 
     # The same session cannot supply two contradictory overall declarations.
     update_attributes(second / "antenna_xds", overall_telescope_name="ACA")

@@ -120,6 +120,16 @@ impl Msv4Observation {
         &self.catalogue
     }
 
+    pub(in crate::observation_io) fn partition_has_samples(&self, index: usize) -> bool {
+        self.datasets.get(index).is_some_and(|dataset| {
+            let part = &self.catalogue.partitions[index];
+            !dataset.times.is_empty()
+                && !part.baselines.is_empty()
+                && !part.frequencies_hz.is_empty()
+                && !part.correlations.is_empty()
+        })
+    }
+
     /// The processing set's directory.
     #[must_use]
     pub fn path(&self) -> &Path {
@@ -1254,9 +1264,18 @@ impl Msv4Observation {
         &self,
         id: PartitionId,
     ) -> Option<(&[FieldId], &[ScanId])> {
+        let (fields, scans) = self.base_fields_and_scans(id)?;
+        Some((fields, scans?))
+    }
+
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn base_fields_and_scans(
+        &self,
+        id: PartitionId,
+    ) -> Option<(&[FieldId], Option<&[ScanId]>)> {
         let (dataset, partition) = self.dataset(id).ok()?;
         let (group, _) = partition.data_group("base")?;
-        Some((&dataset.groups[group].fields, dataset.scans.as_deref()?))
+        Some((&dataset.groups[group].fields, dataset.scans.as_deref()))
     }
 
     /// Held integration times in seconds from the partition's stored origin.
