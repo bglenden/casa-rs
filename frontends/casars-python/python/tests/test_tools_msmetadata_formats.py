@@ -7,9 +7,11 @@ import shutil
 import sys
 import tarfile
 
+import numpy as np
 import pytest
 
 from casars import tools
+from test_msexplore_formats import FIXTURES, trial_store
 
 
 TRIAL = (
@@ -67,6 +69,8 @@ def test_msmetadata_catalogue_reads_both_formats_without_visibility(tmp_path):
     assert metadata.observatorynames() == ["VLA"]
     assert metadata.observers() == ["casa-rs"]
     assert metadata.projects() == [PROJECT]
+    assert metadata.nspw() == 1
+    assert metadata.nchan(0) == metadata.chanfreqs(0).size == metadata.chanwidths(0).size == 8
     assert metadata.nrows() == 120
 
     invalid = tmp_path / "invalid.ps.zarr"
@@ -89,6 +93,8 @@ def test_msmetadata_catalogue_reads_both_formats_without_visibility(tmp_path):
     assert metadata.observatorynames() == ["VLA"]
     assert metadata.observers() == ["casa-rs"]
     assert metadata.projects() == [PROJECT]
+    assert metadata.nspw() == 1
+    assert metadata.nchan(0) == metadata.chanfreqs(0).size == metadata.chanwidths(0).size == 8
 
     with pytest.raises(RuntimeError, match="Antenna ID 5 out of range"):
         metadata.antennanames(5)
@@ -97,7 +103,6 @@ def test_msmetadata_catalogue_reads_both_formats_without_visibility(tmp_path):
         lambda: metadata.antennastations("W08_W08"),
         metadata.nrows,
         metadata.nstates,
-        metadata.nspw,
     ):
         with pytest.raises(NotImplementedError, match=r"MSv4.*#1055"):
             operation()
@@ -110,6 +115,71 @@ def test_msmetadata_catalogue_reads_both_formats_without_visibility(tmp_path):
     with pytest.raises(RuntimeError, match="not attached"):
         metadata.projects()
     assert stored_entries(store) == persisted
+
+
+@pytest.mark.parametrize("suffix", ["ms", "ps.zarr"])
+def test_msmetadata_spectral_axes_follow_the_stored_window_order(tmp_path, suffix):
+    native = suffix == "ms"
+    source = trial_store(
+        tmp_path, f"mssel_test_small.{suffix}", fixtures=FIXTURES if native else TRIAL,
+    )
+    before = stored_entries(source) if not native else None
+    metadata = tools.msmetadata()
+    assert metadata.open(str(source))
+    assert metadata.nspw() == (3 if native else 2)
+    assert metadata.nspw(includewvr=False) == 2
+    np.testing.assert_array_equal(metadata.wvrspws(), [0] if native else [])
+    np.testing.assert_array_equal(metadata.wvrspws(complement=True), [1, 2] if native else [0, 1])
+
+    full, average = (1, 2) if native else (0, 1)
+    base_name = "ALMA_RB_03#BB_1#SW-01#"
+    full_name, average_name = base_name + "FULL_RES", base_name + "CH_AVG"
+    assert metadata.namesforspws([average, full, average]) == (
+        [average_name, full_name, average_name] if native
+        else [average_name + "_2", full_name + "_1", average_name + "_2"]
+    )
+    # Independently read from CASA's native window and XRADIO's frequency coordinate.
+    centres_hz = 84321554999.9 + np.arange(64) * 31250000.0
+    expected = centres_hz[::-1] if native else centres_hz
+    assert metadata.nchan(full) == 64
+    np.testing.assert_allclose(metadata.chanfreqs(full), expected, atol=1e-4, rtol=0)
+    np.testing.assert_array_equal(metadata.chanwidths(full, "MHz"), np.full(64, -31.25 if native else 31.25))
+    assert metadata.meanfreq(full, "GHz") == pytest.approx(expected.mean() / 1e9, rel=1e-12)
+    assert metadata.reffreq(full) == {
+        "m0": {"unit": "Hz", "value": 86305929999.9}, "refer": "TOPO", "type": "frequency",
+    }
+
+    assert metadata.nchan(average) == 1
+    np.testing.assert_array_equal(metadata.chanfreqs(average), [85290304999.9])
+    np.testing.assert_array_equal(metadata.chanwidths(average), [1812500000.0])
+    assert metadata.reffreq(average)["m0"]["value"] == 86196554999.9
+    with pytest.raises(RuntimeError, match="Spectral window ID .* out of range"):
+        metadata.nchan(metadata.nspw())
+    assert metadata.done()
+    if before is not None:
+        assert stored_entries(source) == before
+
+
+def test_msmetadata_msv4_prefers_nominal_wvr_and_reports_an_unstated_reference(tmp_path):
+    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    first, second = store / "ms_trial_0", store / "ms_trial_1"
+    shutil.copytree(first, second)
+    update_attributes(first / "frequency", spectral_window_name="WVR#NOMINAL_0")
+    update_attributes(second / "frequency", spectral_window_name="WVR#OTHER_1")
+    header = first / "frequency/zarr.json"
+    contents = json.loads(header.read_text())
+    del contents["attributes"]["reference_frequency"]
+    header.write_text(json.dumps(contents))
+
+    metadata = tools.msmetadata()
+    assert metadata.open(str(store))
+    assert metadata.nspw() == 2
+    assert metadata.nspw(includewvr=False) == 1
+    np.testing.assert_array_equal(metadata.wvrspws(), [0])
+    assert metadata.nchan(0) == 8
+    with pytest.raises(NotImplementedError, match=r"missing frequency.reference_frequency.*#1055"):
+        metadata.reffreq(0)
+    assert metadata.done()
 
 
 def test_msmetadata_declared_telescope_and_multiple_observers_per_session(tmp_path):

@@ -27,7 +27,7 @@ in `.ps.zarr`.
 | `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
 | `tasks.plotms(vis=…)` | Export time versus antenna declination | Yes | [Nearest J2000 pointing for one named autocorrelation](#export-antenna-declination), TXT | [Verify pointing, flags and text columns][plotms-format-tests] |
 | `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary | Yes | [Read-only unselected summary](#summarize-an-observation) | [Verify the held summary and reopen][ms-tool-summary-tests] |
-| `tools.msmetadata.open(msfile=…)` | Read the stored antenna, field and observing-session catalogue | Yes | [Basic catalogue queries](#read-the-stored-catalogue) | [Verify names, counts and attachment lifecycle][msmetadata-format-tests] |
+| `tools.msmetadata.open(msfile=…)` | Read stored antenna, field, observing-session and spectral-window metadata | Yes | [Catalogue and channel-axis queries](#read-the-stored-catalogue) | [Verify names, counts, frequencies and attachment lifecycle][msmetadata-format-tests] |
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
 [simulator-tp-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_simulator.py
@@ -209,8 +209,7 @@ chunks. Two fields with distinct stored identities can share a displayed
 name. Antenna names are returned as stored, including any station suffix.
 `antennanames` and `antennastations` accept catalogue indices in caller
 order. Antenna-name selectors and observation filters for `antennastations`
-raise `NotImplementedError` on MSv4, as do other catalogue or acquisition
-queries outside this set.
+raise `NotImplementedError` on MSv4.
 
 `projects`, `observers`, and `observatorynames` return one entry per observing
 session. Multiple observers for a session are joined by a comma and space.
@@ -219,6 +218,14 @@ session metadata can share a session across constituent telescopes.
 `observatorynames` requires a consistent declared overall telescope for
 each session. `name()` returns the attachment path, including any alias.
 Reopen to see catalogue changes or to read from a replaced directory.
+
+Use `nspw()` and `namesforspws()` to discover the stored spectral windows.
+`nchan`, `chanfreqs`, `chanwidths`, `meanfreq`, and `reffreq` take the
+catalogue window ID. Frequencies and signed widths follow the input's
+stored channel order. `wvrspws()` finds stored water-vapour radiometer
+windows by name. XRADIO conversions can omit unused MSv2 windows and
+renumber the remaining ones. `reffreq` raises `NotImplementedError` when
+the store omits the reference frequency.
 
 ## Choose the output format
 
