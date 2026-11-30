@@ -83,6 +83,10 @@ def test_ms_metadata_on_genuine_multi_ms(native_dataset, tmp_path):
     scans = table.getcol("SCAN_NUMBER")
     fields = table.getcol("FIELD_ID")
     times = table.getcol("TIME")
+    reference = tmp_path / "mms-reference.ms"
+    selected = table.selectrows(np.array([0, table.nrows() - 1], dtype=np.int64), str(reference))
+    assert selected.nrows() == 2
+    assert selected.done()
     assert table.done()
     expected_scans = np.unique(scans).astype(np.int64)
     assert expected_scans.size == 2
@@ -107,6 +111,21 @@ def test_ms_metadata_on_genuine_multi_ms(native_dataset, tmp_path):
         assert ms.reset()
         assert metadata.nrows() == original_rows
         assert metadata.done() and ms.done()
+
+        for source, selected_rows in ((mms, original_rows), (reference, 2)):
+            standalone = api.msmetadata()
+            assert standalone.open(str(source))
+            try:
+                assert standalone.name() == str(source)
+                assert standalone.fieldnames() == ["F", "SECOND"]
+                assert standalone.nrows() == selected_rows
+                summary = standalone.summary()
+                np.testing.assert_array_equal(summary["fields"], ["F", "SECOND"], strict=True)
+                descriptions = summary["data descriptions"]
+                np.testing.assert_array_equal(descriptions["spectral windows"], [0, 0], strict=True)
+                np.testing.assert_array_equal(descriptions["polarization ids"], [0, 0], strict=True)
+            finally:
+                assert standalone.done()
 
     native = tools.ms()
     assert native.open(str(mms))

@@ -37,7 +37,7 @@ pub(in crate::tools) struct MetadataLink {
 pub(in crate::tools) struct MetadataSnapshot {
     pub(in crate::tools) ms: MeasurementSet,
     // The lazy MS table keeps the selection descriptors alive while reading.
-    view: Option<Arc<MetadataView>>,
+    view: Arc<MetadataView>,
 }
 
 type SourceAndRows = (Arc<MetadataSnapshot>, Option<Arc<[usize]>>);
@@ -61,12 +61,15 @@ pub(super) struct MetadataView {
 }
 
 impl MetadataSnapshot {
-    pub(in crate::tools) fn from_open(ms: MeasurementSet) -> Self {
-        Self { ms, view: None }
-    }
-
-    pub(super) fn open(path: &Path) -> MsResult<Self> {
-        Self::from_view(Arc::new(MetadataView::new(path, None)?))
+    pub(in crate::tools) fn open(path: &Path) -> MsResult<Self> {
+        let (view, main) = MetadataView::prepare(path, None)?;
+        let view = Arc::new(view);
+        if let Some(main) = main {
+            let links = view.links.as_ref().expect("a concatenated view has links");
+            let ms = MeasurementSet::with_open_main(main, view.path.clone(), links)?;
+            return Ok(Self { ms, view });
+        }
+        Self::from_view(view)
     }
 
     fn from_view(view: Arc<MetadataView>) -> MsResult<Self> {
@@ -74,10 +77,7 @@ impl MetadataSnapshot {
             Some(links) => MeasurementSet::open_with_subtable_paths(&view.path, links)?,
             None => MeasurementSet::open(&view.path)?,
         };
-        Ok(Self {
-            ms,
-            view: Some(view),
-        })
+        Ok(Self { ms, view })
     }
 }
 
@@ -216,10 +216,7 @@ impl MetadataLink {
     ) -> MsResult<Arc<MetadataSnapshot>> {
         let view = self.working_view()?;
         if let Some(snapshot) = cached
-            && snapshot
-                .view
-                .as_ref()
-                .is_some_and(|previous| Arc::ptr_eq(previous, &view))
+            && Arc::ptr_eq(&snapshot.view, &view)
         {
             return Ok(Arc::clone(snapshot));
         }
@@ -252,13 +249,20 @@ impl MetadataView {
     }
 
     fn new(main: &Path, selected: Option<&[usize]>) -> MsResult<Self> {
-        let concatenated = contains_concatenation(main)?;
+        Self::prepare(main, selected).map(|(view, _)| view)
+    }
+
+    fn prepare(main: &Path, selected: Option<&[usize]>) -> MsResult<(Self, Option<Table>)> {
+        let concatenated = Table::has_concatenated_parts(main)?;
         if selected.is_none() && !concatenated {
-            return Ok(Self {
-                path: main.to_path_buf(),
-                links: None,
-                _scratch: None,
-            });
+            return Ok((
+                Self {
+                    path: main.to_path_buf(),
+                    links: None,
+                    _scratch: None,
+                },
+                None,
+            ));
         }
         let source = Table::open(TableOptions::new(main))?;
         let view = tempfile::Builder::new()
@@ -277,11 +281,14 @@ impl MetadataView {
         } else {
             None
         };
-        Ok(Self {
-            path,
-            links,
-            _scratch: Some(view),
-        })
+        Ok((
+            Self {
+                path,
+                links,
+                _scratch: Some(view),
+            },
+            selected.is_none().then_some(source),
+        ))
     }
 }
 
@@ -302,20 +309,6 @@ pub(super) fn same_directory(expected: &Metadata, current: &Metadata) -> bool {
             .zip(current.created().ok())
             .is_some_and(|(expected, current)| expected == current)
     }
-}
-
-fn contains_concatenation(path: &Path) -> MsResult<bool> {
-    let mut path = path.to_path_buf();
-    for _ in 0..128 {
-        match Table::immediate_part_names(&path, &path)? {
-            TablePartNames::Reference(parent) => path = parent,
-            TablePartNames::Concatenation { .. } => return Ok(true),
-            TablePartNames::Plain(_) => return Ok(false),
-        }
-    }
-    Err(MsError::InvalidInput(
-        "MeasurementSet reference chain is too deep".into(),
-    ))
 }
 
 fn concatenated_subtables(main: &Table, scratch: &Path) -> MsResult<HashMap<SubtableId, PathBuf>> {

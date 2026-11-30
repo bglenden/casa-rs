@@ -278,9 +278,12 @@ impl PyMsMetadata {
             let binding = if is_msv4_store(&path) {
                 Binding::Msv4(Msv4CatalogueSource::open(path).map_err(msv4_error)?)
             } else {
-                let ms = MeasurementSet::open(path).map_err(runtime_error)?;
-                ms.check_referential_integrity().map_err(runtime_error)?;
-                let source = Source::Open(Arc::new(MetadataSnapshot::from_open(ms)));
+                let snapshot = MetadataSnapshot::open(&path).map_err(runtime_error)?;
+                snapshot
+                    .ms
+                    .check_referential_integrity()
+                    .map_err(runtime_error)?;
+                let source = Source::Open(Arc::new(snapshot));
                 Binding::Native(Attachment::new(source, maxcache))
             };
             *attached = Some(binding);
