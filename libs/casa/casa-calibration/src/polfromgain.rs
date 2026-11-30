@@ -9,16 +9,55 @@ use casa_core::{
     ArrayValue, Complex32, Value,
     measures::{EpochRef, MEpoch},
 };
-use casa_ms::{MeasurementSet, derived::engine::MsCalEngine, subtables::MsField};
+use casa_ms::{
+    MeasurementSet, SubtableId,
+    derived::engine::MsCalEngine,
+    observation_io::{NamespaceRows, ObservationError, calibration_subtables},
+    subtables::MsField,
+};
 use casa_tables::{RequiredScalarColumnValues, Table, TableOptions};
 
 use crate::output::CalibrationOutputMode;
 use crate::paths::{overlap, subtable_owner};
+use crate::rerefant::{names_agree, same_antenna};
 use crate::solution_edit::{error_text, stage_calibration_table_edit_with_mode};
 
 type Stokes = [f64; 4];
 /// Per-field and per-spectral-window fractional Stokes polarization derived from gain solutions.
 pub type FractionalPolarization = BTreeMap<String, BTreeMap<String, Stokes>>;
+
+/// Failures when opening the observation, verifying MSv4 identities, or
+/// fitting fractional polarization from gain solutions.
+#[derive(Debug, thiserror::Error)]
+pub enum PolFromGainError {
+    /// Opening or converting the observation namespace failed.
+    #[error(transparent)]
+    Observation(#[from] Box<ObservationError>),
+    /// An MSv4 entity's ordinal does not describe the calibration subtable row.
+    #[error("incompatible MSv4 calibration {axis} identity: {reason}")]
+    Identity {
+        /// The entity axis being bound to the calibration table.
+        axis: &'static str,
+        /// Why the selected physical identity cannot be bound.
+        reason: String,
+    },
+    /// Reading calibration solutions or fitting polarization failed.
+    #[error("{0}")]
+    Calibration(String),
+}
+
+impl From<String> for PolFromGainError {
+    fn from(message: String) -> Self {
+        Self::Calibration(message)
+    }
+}
+
+fn invalid_identity(axis: &'static str, reason: impl std::fmt::Display) -> PolFromGainError {
+    PolFromGainError::Identity {
+        axis,
+        reason: reason.to_string(),
+    }
+}
 
 /// Estimates source fractional linear polarization from gain amplitude ratios and the observing
 /// geometry, optionally publishing normalized gain solutions.
@@ -28,29 +67,31 @@ pub fn polarization_from_gain(
     output: Option<&Path>,
     angle_offset_degrees: f64,
     coverage_degrees: f64,
-) -> Result<FractionalPolarization, String> {
-    let ms = MeasurementSet::open(ms_path).map_err(error_text)?;
+) -> Result<FractionalPolarization, PolFromGainError> {
+    let ms = calibration_subtables(ms_path).map_err(Box::new)?;
     let geometry = FeedGeometry::new(&ms, angle_offset_degrees * PI / 180.0)?;
     let coverage = coverage_degrees * PI / 180.0;
     let mut result = BTreeMap::new();
     if let Some(output) = output {
         if overlap(ms_path, output).map_err(error_text)? {
-            return Err("the output calibration table overlaps the MeasurementSet".into());
+            return Err("the output calibration table overlaps the MeasurementSet"
+                .to_owned()
+                .into());
         }
         stage_calibration_table_edit_with_mode(
             input,
             output,
             CalibrationOutputMode::Create,
             |table, stage| {
-                result = estimate(table, stage, &geometry, coverage, true)?;
+                result = estimate(table, stage, &ms, &geometry, coverage, true)?;
                 table
                     .save_metadata_only(TableOptions::new(stage))
-                    .map_err(error_text)
+                    .map_err(|error| PolFromGainError::Calibration(error_text(error)))
             },
         )?;
     } else {
         let mut table = Table::open(TableOptions::new(input)).map_err(error_text)?;
-        result = estimate(&mut table, input, &geometry, coverage, false)?;
+        result = estimate(&mut table, input, &ms, &geometry, coverage, false)?;
     }
     Ok(result)
 }
@@ -58,41 +99,67 @@ pub fn polarization_from_gain(
 struct FeedGeometry {
     measures: MsCalEngine,
     fields: Vec<String>,
-    angles: Vec<Vec<f64>>,
+    angles: Vec<Vec<Option<f64>>>,
     window_count: usize,
     offset: f64,
+    is_msv4: bool,
 }
 
 impl FeedGeometry {
-    fn new(ms: &MeasurementSet, offset: f64) -> Result<Self, String> {
+    fn new(ms: &MeasurementSet, offset: f64) -> Result<Self, PolFromGainError> {
+        let is_msv4 = ms.path().is_none();
         let fields = ms.field().map_err(error_text)?;
         let fields = (0..fields.row_count())
             .map(|id| fields.name(id).map_err(error_text))
             .collect::<Result<Vec<_>, _>>()?;
         let count = ms.spectral_window().map_err(error_text)?.row_count();
         let measures = MsCalEngine::for_calibration(ms).map_err(error_text)?;
-        let mut angles = vec![vec![0.0; count]; measures.num_antennas()];
+        let mut angles = vec![vec![None; count]; measures.num_antennas()];
         let feed = ms.feed().map_err(error_text)?;
         for row in 0..feed.row_count() {
-            let antenna = feed.i32(row, "ANTENNA_ID").map_err(error_text)?;
+            let antenna = usize::try_from(feed.i32(row, "ANTENNA_ID").map_err(error_text)?)
+                .map_err(|_| "FEED contains an unknown antenna or spectral window".to_owned())?;
             let window = feed.i32(row, "SPECTRAL_WINDOW_ID").map_err(error_text)?;
-            // CASA indexes the feed array directly, making -1 the last slot.
-            let window = if window == -1 {
-                count.saturating_sub(1)
-            } else {
-                window as usize
-            };
             let ArrayValue::Float64(values) =
                 feed.array(row, "RECEPTOR_ANGLE").map_err(error_text)?
             else {
-                return Err("FEED RECEPTOR_ANGLE must contain doubles".into());
+                return Err("FEED RECEPTOR_ANGLE must contain doubles".to_owned().into());
             };
-            let angle = values.get([0]).ok_or("FEED RECEPTOR_ANGLE is empty")?;
-            let cell = angles
-                .get_mut(antenna as usize)
-                .and_then(|windows| windows.get_mut(window))
-                .ok_or("FEED contains an unknown antenna or spectral window")?;
-            *cell = *angle;
+            let Some(&angle) = values.get([0]) else {
+                return Err(if is_msv4 {
+                    PolFromGainError::Observation(Box::new(ObservationError::Unsupported {
+                        what: "polfromgain requires stored MSv4 receptor angles",
+                    }))
+                } else {
+                    "FEED RECEPTOR_ANGLE is empty".to_owned().into()
+                });
+            };
+            if window == -1 {
+                if is_msv4 {
+                    let windows = angles.get_mut(antenna).ok_or_else(|| {
+                        "FEED contains an unknown antenna or spectral window".to_owned()
+                    })?;
+                    windows.fill(Some(angle));
+                } else {
+                    // CASA indexes the feed array directly, making -1 the last slot.
+                    let slot = count.saturating_sub(1);
+                    let cell = angles
+                        .get_mut(antenna)
+                        .and_then(|windows| windows.get_mut(slot))
+                        .ok_or_else(|| {
+                            "FEED contains an unknown antenna or spectral window".to_owned()
+                        })?;
+                    *cell = Some(angle);
+                }
+            } else {
+                let window = usize::try_from(window).ok();
+                let cell = window
+                    .and_then(|slot| angles.get_mut(antenna).and_then(|wins| wins.get_mut(slot)))
+                    .ok_or_else(|| {
+                        "FEED contains an unknown antenna or spectral window".to_owned()
+                    })?;
+                *cell = Some(angle);
+            }
         }
         Ok(Self {
             measures,
@@ -100,6 +167,7 @@ impl FeedGeometry {
             angles,
             window_count: count,
             offset,
+            is_msv4,
         })
     }
 
@@ -109,7 +177,18 @@ impl FeedGeometry {
         antenna: usize,
         window: usize,
         direction: [f64; 2],
-    ) -> Result<f64, String> {
+    ) -> Result<f64, PolFromGainError> {
+        let receptor_angle = match self.angles[antenna][window] {
+            Some(angle) => angle,
+            None if self.is_msv4 => {
+                return Err(PolFromGainError::Observation(Box::new(
+                    ObservationError::Unsupported {
+                        what: "polfromgain requires stored MSv4 receptor angles for every solved antenna and window",
+                    },
+                )));
+            }
+            None => 0.0,
+        };
         let [right_ascension, declination] = direction;
         let frame = self
             .measures
@@ -117,7 +196,7 @@ impl FeedGeometry {
             .map_err(error_text)?;
         let latitude = frame
             .position()
-            .ok_or("antenna frame lacks a position")?
+            .ok_or_else(|| "antenna frame lacks a position".to_owned())?
             .latitude_rad();
         let local_time = MEpoch::from_mjd_seconds(time, EpochRef::UTC)
             .convert_to(EpochRef::LAST, &frame)
@@ -131,7 +210,7 @@ impl FeedGeometry {
         if latitude < declination && angle < 0.0 {
             angle += TAU;
         }
-        Ok(angle + self.angles[antenna][window] + self.offset)
+        Ok(angle + receptor_angle + self.offset)
     }
 }
 
@@ -164,14 +243,19 @@ impl SolutionRows {
             groups: BTreeMap::new(),
         };
         for (row, time) in times.into_iter().enumerate() {
-            let (field, window, antenna) = (
-                fields[row] as usize,
-                windows[row] as usize,
-                antennas[row] as usize,
-            );
-            if field >= geometry.fields.len()
-                || window >= geometry.window_count
-                || antenna >= geometry.angles.len()
+            let (Ok(field), Ok(window), Ok(antenna)) = (
+                usize::try_from(fields[row]),
+                usize::try_from(windows[row]),
+                usize::try_from(antennas[row]),
+            ) else {
+                return Err(
+                    "calibration solution refers to an unknown field, window or antenna".into(),
+                );
+            };
+            if !geometry.is_msv4
+                && (field >= geometry.fields.len()
+                    || window >= geometry.window_count
+                    || antenna >= geometry.angles.len())
             {
                 return Err(
                     "calibration solution refers to an unknown field, window or antenna".into(),
@@ -190,24 +274,123 @@ impl SolutionRows {
     }
 }
 
+fn open_caltable_subtable(table: &Table, owner: &Path, name: &str) -> Result<Table, String> {
+    let subtable_path = table
+        .keywords()
+        .get(name)
+        .and_then(Value::as_table_ref)
+        .map_or_else(
+            || owner.join(name),
+            |link| casa_tables::add_directory(link, owner),
+        );
+    Table::open(TableOptions::new(subtable_path)).map_err(error_text)
+}
+
+fn validate_msv4_identities(
+    ms: &MeasurementSet,
+    table: &Table,
+    owner: &Path,
+    field_table: &Table,
+    rows: &SolutionRows,
+) -> Result<(), PolFromGainError> {
+    let subtable = |id, axis: &'static str| {
+        ms.subtable(id)
+            .ok_or_else(|| invalid_identity(axis, format!("the observation has no {id:?} table")))
+    };
+    let obs_field = subtable(SubtableId::Field, "field")?;
+    for &field in &rows.fields {
+        if field >= obs_field.row_count() || field >= field_table.row_count() {
+            return Err(invalid_identity(
+                "field",
+                format!("field {field} required for estimation is absent in one input"),
+            ));
+        }
+        if !NamespaceRows::same_fixed_field(obs_field, field_table, field)
+            .map_err(|error| invalid_identity("field", error))?
+        {
+            return Err(invalid_identity(
+                "field",
+                format!("field {field} does not describe the calibration field in that row"),
+            ));
+        }
+    }
+
+    let obs_antenna = subtable(SubtableId::Antenna, "antenna")?;
+    let cal_antenna = open_caltable_subtable(table, owner, "ANTENNA")?;
+    let used_antennas: BTreeSet<usize> = rows
+        .groups
+        .values()
+        .flat_map(|by_antenna| by_antenna.keys().copied())
+        .collect();
+    for antenna in used_antennas {
+        if antenna >= obs_antenna.row_count() || antenna >= cal_antenna.row_count() {
+            return Err(invalid_identity(
+                "antenna",
+                format!("antenna {antenna} required for estimation is absent in one input"),
+            ));
+        }
+        let expected = NamespaceRows::antenna_at(obs_antenna, antenna)
+            .map_err(|error| invalid_identity("antenna", error))?;
+        let actual = NamespaceRows::antenna_at(&cal_antenna, antenna)
+            .map_err(|error| invalid_identity("antenna", error))?;
+        if !same_antenna(&expected, &actual, 0.0) || !names_agree(&expected, &actual) {
+            return Err(invalid_identity(
+                "antenna",
+                format!(
+                    "antenna {antenna} ({}) does not describe calibration antenna {}",
+                    expected.name, actual.name,
+                ),
+            ));
+        }
+    }
+
+    let obs_spw = subtable(SubtableId::SpectralWindow, "spectral-window")?;
+    let cal_spw = open_caltable_subtable(table, owner, "SPECTRAL_WINDOW")?;
+    let obs_reader = NamespaceRows::spectral_window_reader(obs_spw)
+        .map_err(|error| invalid_identity("spectral-window", error))?;
+    let cal_reader = NamespaceRows::spectral_window_reader(&cal_spw)
+        .map_err(|error| invalid_identity("spectral-window", error))?;
+    for &window in &rows.windows {
+        if window >= obs_spw.row_count() || window >= cal_spw.row_count() {
+            return Err(invalid_identity(
+                "spectral-window",
+                format!("window {window} required for estimation is absent in one input"),
+            ));
+        }
+        let row_error =
+            |error| invalid_identity("spectral-window", format!("window {window}: {error}"));
+        let expected = obs_reader(window).map_err(row_error)?;
+        let actual = cal_reader(window).map_err(row_error)?;
+        if !expected.matches_persisted_name(&actual, window)
+            || (!expected.describes_solution_axis(&actual)
+                && !expected.describes_middle_channel_axis(&actual))
+        {
+            return Err(invalid_identity(
+                "spectral-window",
+                format!(
+                    "window {window} ({}) does not describe calibration window {}",
+                    expected.name, actual.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn estimate(
     table: &mut Table,
     path: &Path,
+    ms: &MeasurementSet,
     geometry: &FeedGeometry,
     coverage: f64,
     correct: bool,
-) -> Result<FractionalPolarization, String> {
+) -> Result<FractionalPolarization, PolFromGainError> {
     let rows = SolutionRows::read(table, geometry)?;
     let owner = subtable_owner(table, path).map_err(error_text)?;
-    let field_path = table
-        .keywords()
-        .get("FIELD")
-        .and_then(Value::as_table_ref)
-        .map_or_else(
-            || owner.join("FIELD"),
-            |link| casa_tables::add_directory(link, &owner),
-        );
-    let field_table = Table::open(TableOptions::new(field_path)).map_err(error_text)?;
+    let field_table = open_caltable_subtable(table, &owner, "FIELD")?;
+    if geometry.is_msv4 {
+        validate_msv4_identities(ms, table, &owner, &field_table, &rows)?;
+    }
     let fields = MsField::new(&field_table);
     let mut result = BTreeMap::new();
     let mut changed_rows = Vec::new();
@@ -223,7 +406,7 @@ fn estimate(
                         .iter()
                         .map(|&(row, epoch)| {
                             let angle = geometry.angle(epoch, antenna, window, direction)?;
-                            read_sample(table, row, angle)
+                            read_sample(table, row, angle).map_err(PolFromGainError::Calibration)
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     let coefficients = fit_antenna(&samples, coverage)?;

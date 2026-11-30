@@ -20,8 +20,10 @@ in `.ps.zarr`.
 | `tasks.smoothcal(vis=…)` | Read field metadata for smoothing a calibration table | Yes | Yes | [Verify field-specific smoothing on both stores][smoothcal-tests] |
 | `tasks.gaincal(vis=…)` | Read visibilities for a time-binned per-receptor G gain solve | Yes | [Point-source mode below](#solve-time-binned-gains) | [Verify gains for both stores][gaincal-tests] |
 | `tasks.bandpass(vis=…)` | Solve per-channel B gains in time bins | Yes | [Point-source B solve](#solve-time-binned-bandpass) | [Verify per-channel gains and format limits][bandpass-tests] |
+| `tasks.fluxscale(vis=…)` | Bind reference and transfer fields for scaling calibration gains | Yes | [Fixed fields bound to the calibration table](#transfer-a-flux-density-scale) | [Verify flux densities, increments, and format limits][fluxscale-tests] |
 | `tasks.gencal(vis=…)` | Read metadata for explicit calibration prescriptions | Yes | `amp`, `ph`, `sbd`, `mbd`, `opac`, [manual antenna offsets](#prescribe-calibration-values) | [Create and accumulate priors on both stores][gencal-tests] |
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
+| `tasks.polfromgain(vis=…)` | Read observation geometry and receptor angles for gain polarization estimation | Yes | [Fixed fields and stored receptor angles](#estimate-fractional-polarization-from-gains) | [Verify Stokes estimates, normalized tables, and format limits][polfromgain-tests] |
 | `tasks.flagdata(vis=…, mode="summary")` | Count flagged samples | Yes | [Read-only summary](#summarize-flags) with field, scan and whole-window selection, and optional channel and correlation counts | [Verify installed reports and preservation][flagdata-format-tests] |
 | `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Summary with optional field, scan, time and spectral-window filters](#summarize-an-observation), `preset="none"` and optional JSON or text file | [Verify selection, file output and scan metadata][msexplore-tests] |
 | `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
@@ -44,8 +46,10 @@ in `.ps.zarr`.
 [smoothcal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_smoothcal_formats.py
 [gaincal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_gaincal_formats.py
 [bandpass-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_bandpass_formats.py
+[fluxscale-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_fluxscale_formats.py
 [gencal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_gencal_formats.py
 [listcal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_listcal_formats.py
+[polfromgain-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_polfromgain_formats.py
 [flagdata-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_flagdata_formats.py
 [msexplore-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py
 [plotms-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_plotms_formats.py
@@ -621,3 +625,29 @@ the same rows of that calibration table. Explicit spectral-window selections
 must agree at the selected windows and channel grids. With an empty or `"*"`
 `spw`, every window referenced by a calibration solution must agree. The task
 reports identity conflicts before printing or writing a listing.
+
+## Transfer a flux density scale
+
+For `tasks.fluxscale` with an MSv4 input, `reference` and `transfer` select
+rows of `caltable`'s `FIELD` subtable. The task verifies that each selected
+reference field and each selected (or implicit non-reference) transfer field
+identifies a unique fixed MSv4 field by name (allowing XRADIO's `_N` conversion
+suffix) and phase centre in the same reference frame. It refuses missing,
+ambiguous, indirect or polynomial calibration fields and ephemeris-tracking MSv4
+fields before publishing a scaled table, and leaves the MSv4 processing set
+unchanged (without writing MSv2 `HISTORY` rows). With `incremental=True` on an
+MSv4 input, the output copies its subtables from the MSv4 observation and
+therefore also checks that every field, antenna, and spectral window referenced
+in `caltable` matches the MSv4 entity at that row index before writing. With
+MSv2, selectors resolve against the MeasurementSet's `FIELD` subtable.
+
+## Estimate fractional polarization from gains
+
+`tasks.polfromgain` accepts fixed-field MSv4 observations that supply stored
+receptor angles (`ANTENNA_RECEPTOR_ANGLE` in `antenna_xds`) for every solved antenna and
+spectral window. It returns per-field fractional Stokes dictionaries keyed by the
+observation's stored field names and optionally writes a normalized CASA
+calibration table without modifying the MSv4 store. Before solving or writing,
+it checks that every field, antenna and spectral window referenced by the input
+calibration solutions agrees physically with the MSv4 store, refusing mismatched
+or moving identities with a typed `vis` parameter error.
