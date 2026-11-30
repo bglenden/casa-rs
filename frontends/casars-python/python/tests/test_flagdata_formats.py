@@ -102,6 +102,7 @@ def test_flagdata_summary_intersects_field_scan_and_whole_window(
         assert all(key.startswith(f"{window}:") for key in selected[axis])
         assert {key: sum(item[key] for item in selected[axis].values()) for key in counts} == counts
     assert tasks.flagdata(**args, field="0", scan=">0&<2", spw=window) == selected
+    assert tasks.flagdata(**args, field="0", scan="1é", spw=window) == selected
     other = tasks.flagdata(**args, scan="3", spw=window)
     assert (other["flagged"], other["total"]) == (5890, 94208)
     # XRADIO stores this descending MSv2 window in increasing frequency order.
@@ -112,6 +113,9 @@ def test_flagdata_summary_intersects_field_scan_and_whole_window(
         tasks.flagdata(**args, field="J1617-7717", scan="3")
     with pytest.raises(RuntimeError, match="No Spw ID"):
         tasks.flagdata(**args, spw="99")
+    for invalid in (f"{int(window) + 1}~{window}", f"{window},"):
+        with pytest.raises(RuntimeError, match="(?i)spw expression|invalid spw selector"):
+            tasks.flagdata(**args, spw=invalid)
     assert not source.with_name(source.name + ".flagversions").exists()
     if before is not None:
         with pytest.raises(tasks.TaskExecutionError, match="channel qualifiers") as refusal:

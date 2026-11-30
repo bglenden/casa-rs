@@ -12,8 +12,8 @@ use casa_core::measures::MjdHighPrec;
 use casa_core::memory::btree_node_bytes;
 use casa_observation::{
     AccessRequest, BatchBuffers, Catalogue, CorrelationRequest, FieldId, FieldSelection, Grouping,
-    OrderedBaseline, PartitionId, ReadEvent, Roles, ScanId, TimeRuns, TimeSelection,
-    VisibilityBatch, WeightRequest,
+    OrderedBaseline, PartitionEntry, PartitionId, ReadEvent, Roles, ScanId, TimeRuns,
+    TimeSelection, VisibilityBatch, WeightRequest,
 };
 use ndarray::Axis;
 
@@ -26,8 +26,11 @@ use crate::listobs::{MainUsage, ScanSummary};
 use crate::observation_io::creation::{catalogue_subtables, default_memory_bytes, subtables_bytes};
 use crate::observation_io::update::storage;
 use crate::observation_io::{Msv4Observation, has_finite_weight};
+use crate::selection::flagdata_lexer_prefix;
 use crate::selection::parser::{AbsoluteTimeComparison, resolve_absolute_time_comparison};
-use crate::selection::syntax::{parse_numeric_id_ranges, parse_numeric_row_id_ranges};
+use crate::selection::syntax::{
+    parse_flag_summary_window_ranges, parse_numeric_id_ranges, parse_numeric_row_id_ranges,
+};
 use crate::subtables::MetadataDirection;
 
 const UNAVAILABLE_ARRAY: i32 = -1;
@@ -119,7 +122,6 @@ pub fn visit_msv4_flag_rows(
     let source = Msv4SummarySource::bind(path)?;
     let observation = source.open_base()?;
     let catalogue = observation.catalogue();
-    let (entries, key_bytes) = flag_report_size(catalogue, per_channel, per_correlation);
     let fixed = observation
         .held_bytes()
         .saturating_add(
@@ -128,7 +130,6 @@ pub fn visit_msv4_flag_rows(
                 .len()
                 .saturating_mul(size_of::<Option<i32>>()),
         )
-        .saturating_add(reserve_report(entries, key_bytes))
         .saturating_add(selectors.workspace_bytes());
     grant(fixed, source.budget)?;
     let windows = flag_summary_window_rows(catalogue)?;
@@ -136,28 +137,49 @@ pub fn visit_msv4_flag_rows(
         .is_selected()
         .then(|| SummarySelection::resolve_flag_report(catalogue, selectors))
         .transpose()?;
-    if let Some(selection) = &selection
-        && !selection.windows.is_empty()
-        && !windows
-            .iter()
-            .flatten()
-            .any(|&window| matches_number(&selection.windows, window))
+    let window_selected = |window: i32| {
+        selection
+            .as_ref()
+            .is_none_or(|selection| matches_number(&selection.windows, window))
+    };
+    let selected_windows = windows
+        .iter()
+        .flatten()
+        .filter(|&&window| window_selected(window))
+        .count();
+    if selected_windows == 0
+        && selection
+            .as_ref()
+            .is_some_and(|selection| !selection.windows.is_empty())
     {
         return Err(PlainSummaryError::Selector {
             parameter: "spw",
             reason: "No Spw ID(s) matched specifications".into(),
         });
     }
+    let window_ids = |partition: &PartitionEntry| {
+        windows[partition.window.0 as usize].expect("catalogue window is in use")
+    };
+    let partitions = catalogue
+        .partitions
+        .iter()
+        .filter(|partition| window_selected(window_ids(partition)));
+    let (entries, key_bytes) = flag_report_size(
+        catalogue,
+        partitions,
+        selected_windows,
+        per_channel,
+        per_correlation,
+    );
+    let fixed = fixed.saturating_add(reserve_report(entries, key_bytes));
+    grant(fixed, source.budget)?;
     for id in catalogue.partition_ids() {
         if cancelled() {
             return Ok(ControlFlow::Break(()));
         }
         let partition = catalogue.partition(id);
-        let window = windows[partition.window.0 as usize].expect("catalogue window is in use");
-        if selection
-            .as_ref()
-            .is_some_and(|selection| !matches_number(&selection.windows, window))
-        {
+        let window = window_ids(partition);
+        if !window_selected(window) {
             continue;
         }
         let mut partition_fixed = fixed;
@@ -269,8 +291,10 @@ fn visit_flag_batch(
     Ok(true)
 }
 
-fn flag_report_size(
+fn flag_report_size<'a>(
     catalogue: &Catalogue,
+    partitions: impl Iterator<Item = &'a PartitionEntry>,
+    windows: usize,
     per_channel: bool,
     per_correlation: bool,
 ) -> (usize, usize) {
@@ -279,8 +303,8 @@ fn flag_report_size(
         .saturating_add(catalogue.fields.len())
         .saturating_add(catalogue.scans.len())
         .saturating_add(catalogue.observations.len())
-        .saturating_add(catalogue.windows.len());
-    for partition in &catalogue.partitions {
+        .saturating_add(windows);
+    for partition in partitions {
         entries = entries
             .saturating_add(partition.correlations.len())
             .saturating_add(if per_channel {
@@ -655,13 +679,27 @@ impl<'a> SummarySelection<'a> {
         let field = resolve_summary_field(catalogue, selectors.field)?;
         let scans = selectors
             .scan
-            .map(|text| parse_numeric_row_id_ranges(text, "scan"))
+            .map(|text| parse_numeric_row_id_ranges(flagdata_lexer_prefix(text), "scan"))
             .transpose()
             .map_err(|error| PlainSummaryError::Selector {
                 parameter: "scan",
                 reason: error.to_string(),
             })?;
-        let windows = resolve_summary_windows(selectors.spw)?;
+        let windows = selectors.spw
+            .map(|text| {
+                if text.contains(':') {
+                    return Err(PlainSummaryError::Selector {
+                        parameter: "spw",
+                        reason: "channel qualifiers are unavailable in an MSv4 flag summary; use whole spectral-window IDs".into(),
+                    });
+                }
+                parse_flag_summary_window_ranges(text).map_err(|error| PlainSummaryError::Selector {
+                    parameter: "spw",
+                    reason: error.to_string(),
+                })
+            })
+            .transpose()?
+            .unwrap_or_default();
         Ok(Self {
             field,
             scans,
