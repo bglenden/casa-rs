@@ -100,6 +100,60 @@ fn stale_table(root: &Path) {
     lock.write_sync_data(&sync).expect("publish the rows");
 }
 
+#[test]
+fn reference_reads_rows_published_beyond_its_parent_descriptor() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let parent = scratch.path().join("parent.tab");
+    let reference = scratch.path().join("reference.tab");
+    stale_table(&parent);
+
+    let main = Table::open(TableOptions::new(&parent)).expect("open parent");
+    assert_eq!(main.row_count(), ROWS as usize);
+    main.select_rows(&[3, 1])
+        .expect("select published rows")
+        .save(TableOptions::new(&reference))
+        .expect("save reference");
+    drop(main);
+
+    let parent_files = ["table.dat", "table.lock"].map(|name| parent.join(name));
+    let before = parent_files
+        .each_ref()
+        .map(|file| std::fs::read(file).unwrap());
+    let view = Table::open(TableOptions::new(&reference)).expect("open saved reference");
+    assert_eq!(view.row_count(), 2);
+    for (index, expected) in [3.0, 1.0].into_iter().enumerate() {
+        let ArrayValue::Complex32(values) = table_array(&view, index, "DATA").unwrap() else {
+            panic!("read the complex array");
+        };
+        assert!(
+            values
+                .iter()
+                .all(|value| *value == Complex32::new(expected, 0.0))
+        );
+    }
+    assert_eq!(view.rows().expect("materialize reference rows").len(), 2);
+    drop(view);
+    assert_eq!(
+        parent_files
+            .each_ref()
+            .map(|file| std::fs::read(file).unwrap()),
+        before
+    );
+    assert_eq!(table_dat_rows(&parent), (STALE_ROWS, STALE_ROWS));
+    assert_eq!(published_rows(&parent), ROWS);
+
+    let lock = LockFile::create_or_open(&parent, false, 5.0, false).expect("table.lock");
+    let mut sync = lock.read_sync_data().unwrap().unwrap();
+    sync.nrrow = ROWS - 1;
+    lock.write_sync_data(&sync)
+        .expect("publish a shorter parent");
+    drop(lock);
+    assert!(matches!(
+        Table::open(TableOptions::new(&reference)),
+        Err(TableError::Storage(message)) if message.contains("beyond its parent (3 rows)")
+    ));
+}
+
 /// An unsaved change to the rows of an open table.
 #[derive(Debug, Clone, Copy)]
 enum Reshape {
