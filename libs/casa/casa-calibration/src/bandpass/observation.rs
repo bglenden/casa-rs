@@ -12,9 +12,9 @@ use crate::output::CalibrationOutputMode;
 use crate::solve::control::SolveControl;
 use crate::solve::grouping::{SolveGroupOptions, SolveInputRows, all_antenna_ids, resolve_refants};
 use crate::solve::observation_gain::{
-    GainObservationSelection, admit_msv2, read_groups, supports_point_source_bins,
-    unrepresented_layout,
+    admit_msv2, read_groups, supports_point_source_bins, unrepresented_layout,
 };
+use crate::solve::observation_selection::GainObservationSelection;
 
 use crate::solve::{GainSolveCombine, GainSolveError, GainType, RefAntSelector};
 use crate::solve_stats::SolveStats;
@@ -40,7 +40,6 @@ pub(crate) fn supports(request: &BandpassSolveRequest, mode: CalibrationOutputMo
             request.solve_interval,
             request.model_source,
             request.smodel,
-            false,
         )
 }
 
@@ -66,11 +65,20 @@ pub(crate) fn solve(
         {
             return Ok(None);
         }
+        let Some(selection) =
+            GainObservationSelection::resolve_for_store(&input, &request.selection, is_msv4)
+                .map_err(BandpassSolveError::from)?
+        else {
+            return Ok(None);
+        };
+        let budget = input
+            .available_bytes
+            .saturating_sub(selection.retained_bytes());
         if let Some(what) = unrepresented_layout(
             input.observation.catalogue(),
             input.partitions,
-            input.available_bytes,
-            &GainObservationSelection::default(),
+            budget,
+            &selection,
         )
         .map_err(GainSolveError::from)?
         {
@@ -80,16 +88,16 @@ pub(crate) fn solve(
                 Ok(None)
             };
         }
-        solve_open(
-            path,
-            request,
-            mode,
-            controls,
-            &input,
-            input.available_bytes,
-            control,
-        )
-        .map(Some)
+        match solve_open(
+            path, request, mode, controls, &input, &selection, budget, control,
+        ) {
+            Err(BandpassSolveError::SharedSolve(GainSolveError::EmptySelection))
+                if !is_msv4 && selection.has_any() =>
+            {
+                Ok(None)
+            }
+            outcome => outcome.map(Some),
+        }
     });
     match read {
         Ok(Err(BandpassSolveError::SharedSolve(
@@ -116,12 +124,14 @@ fn admit_bandpass_msv2(ms: &MeasurementSet) -> Result<(), ObservationError> {
     admit_msv2(ms)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn solve_open(
     path: &Path,
     request: &BandpassSolveRequest,
     mode: CalibrationOutputMode,
     controls: BandpassSolveControls,
     input: &CalibrationObservation<'_>,
+    filter: &GainObservationSelection,
     batch_bytes: usize,
     control: SolveControl<'_>,
 ) -> Result<BandpassSolveReport, BandpassSolveError> {
@@ -145,7 +155,7 @@ fn solve_open(
         batch_bytes,
         group_options(request, controls),
         input.is_msv4,
-        &GainObservationSelection::default(),
+        filter,
         control,
         |group| {
             if skip {
@@ -353,12 +363,14 @@ mod tests {
         with_bandpass_observation(&path, admit_bandpass_msv2, |input| {
             let controls = BandpassSolveControls::default();
             let mode = CalibrationOutputMode::Create;
+            let all = GainObservationSelection::default();
             let whole = solve_open(
                 &path,
                 &request,
                 mode,
                 controls,
                 &input,
+                &all,
                 input.available_bytes,
                 Default::default(),
             )
@@ -370,6 +382,7 @@ mod tests {
                 mode,
                 controls,
                 &input,
+                &all,
                 one_integration_bytes(&input),
                 Default::default(),
             )
@@ -422,6 +435,95 @@ mod tests {
                     assert!(squared_difference <= squared_reference * 1e-12, "{column}");
                 }
             }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn bandpass_selects_field_scan_and_spw_across_fragments_and_skips_missing_refant() {
+        let root = trial_ms();
+        let path = root.path().join("ms_trial.ms");
+        let whole_cal = root.path().join("whole.cal");
+        let split_cal = root.path().join("split.cal");
+        let mut request = point_source_request(whole_cal.clone());
+        request.selection.field = Some("trial*".to_owned());
+        request.selection.scan = Some("1".to_owned());
+        request.selection.spw = Some("0:0~7".to_owned());
+
+        let direct = solve(
+            &path,
+            &request,
+            CalibrationOutputMode::Create,
+            BandpassSolveControls::default(),
+            SolveControl::default(),
+        )
+        .unwrap()
+        .expect("admitted on shared observation path");
+        assert_eq!(direct.solution_row_count, 10);
+        assert_eq!(direct.spectral_window_ids, vec![0]);
+
+        with_bandpass_observation(&path, admit_bandpass_msv2, |input| {
+            let filter = GainObservationSelection::resolve(&input, &request.selection).unwrap();
+            request.output_table = split_cal.clone();
+            let split = solve_open(
+                &path,
+                &request,
+                CalibrationOutputMode::Create,
+                BandpassSolveControls::default(),
+                &input,
+                &filter,
+                one_integration_bytes(&input) + 512,
+                Default::default(),
+            )
+            .unwrap();
+            assert_eq!(direct.selected_data, split.selected_data);
+            assert_eq!(direct.solve_stats, split.solve_stats);
+            assert_eq!(split.solution_row_count, 10);
+
+            let mut missing_scan = request.clone();
+            missing_scan.output_table = root.path().join("empty.cal");
+            missing_scan.selection.scan = Some("99".to_owned());
+            assert!(matches!(
+                GainObservationSelection::resolve(&input, &missing_scan.selection),
+                Err(GainSolveError::ObservationSelector {
+                    parameter: "scan",
+                    ..
+                })
+            ));
+            assert!(
+                GainObservationSelection::resolve_for_store(&input, &missing_scan.selection, false)
+                    .unwrap()
+                    .is_none()
+            );
+
+            // Missing refant on MSv4 returns selected_data without writing a table.
+            let mut missing_refant = request.clone();
+            missing_refant.output_table = root.path().join("skipped.cal");
+            missing_refant.refant = RefAntSelector::Expression {
+                selection: "MISSING".to_owned(),
+                strict: false,
+            };
+            let msv4_input = CalibrationObservation {
+                observation: input.observation,
+                subtables: input.subtables,
+                partitions: input.partitions,
+                is_msv4: true,
+                available_bytes: input.available_bytes,
+            };
+            let report = solve_open(
+                &path,
+                &missing_refant,
+                CalibrationOutputMode::Create,
+                BandpassSolveControls::default(),
+                &msv4_input,
+                &filter,
+                input.available_bytes,
+                Default::default(),
+            )
+            .unwrap();
+            assert_eq!(report.solution_row_count, 0);
+            assert_eq!(report.selected_data, direct.selected_data);
+            assert!(!missing_refant.output_table.exists());
         })
         .unwrap();
     }

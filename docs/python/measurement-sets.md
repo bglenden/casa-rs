@@ -541,9 +541,11 @@ binding individual field identities across stores.
 For an MSv4 input, `tasks.gaincal` supports `gaintype="G"` with
 `calmode="ap"`, `calmode="p"` or `calmode="a"`. Give a positive duration
 such as `solint="60s"` and an explicit unpolarized point source such as
-`smodel=[1, 0, 0, 0]`. Select with `field` and numeric `scan` expressions.
-Use the field names in the input store. With `selectdata=False`, `field`
-applies and `scan` is ignored. Use defaults for the other selection controls,
+`smodel=[1, 0, 0, 0]`. Select with `field`, numeric `scan`, and whole-window
+`spw` expressions. Use the field and spectral-window names in the input store.
+With `selectdata=False`, `field` and `spw` apply and `scan` is ignored.
+Channel sub-selections and parenthesized `spw` expressions require MSv2. Use
+defaults for the other selection controls,
 omit prior calibration tables, and keep averaging, flagging, combination,
 normalization, and robust fitting at their defaults. Each MSv4 scan name
 must map to a distinct decimal scan number,
@@ -565,17 +567,22 @@ tasks.bandpass(
 
 This MSv4 profile solves an explicit unpolarized point source in positive
 time bins. It solves each spectral window separately across its full channel
-axis, including windows with different channel counts. Use the default data
-selection, no prior calibration tables, and default normalization,
-parallactic-angle, and correlation-dependent flagging controls. Each scan name
+axis, including windows with different channel counts. Select with `field`,
+numeric `scan`, and whole-window `spw` expressions; with `selectdata=False`,
+`field` and `spw` apply while `scan` is ignored. Channel sub-selections and
+parenthesized `spw` expressions require MSv2. Keep the other data-selection
+controls at their defaults, omit prior calibration tables, and keep
+normalization, parallactic-angle, and correlation-dependent flagging controls at
+their defaults. Each scan name
 must map to a distinct decimal scan number and each solution group must fit
 within one observation partition. The store must supply `TIME_CENTROID` and
 `time.integration_time` for each dataset. Fields that follow an ephemeris
 are unavailable for this solve.
 
 The task writes a CASA-format B Jones calibration table. MSv4 inputs outside
-this profile, including BPOLY, append, combined windows, frequency binning, and
-nonzero `fillgaps`, raise a typed `vis` error before publishing an output.
+this profile, including BPOLY, append, combined windows, frequency binning,
+channel sub-selections, and nonzero `fillgaps`, raise a typed parameter error
+before publishing an output.
 
 ## Prescribe calibration values
 

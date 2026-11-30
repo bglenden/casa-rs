@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from casars import tasks, tools
-from test_gaincal_formats import TRIAL, prepare_store
+from test_gaincal_formats import TRIAL, prepare_multi_spw_stores, prepare_store
 from test_msexplore_formats import put_zarr_metadata, uncompressed_trial_msv4, zarr_metadata
 
 
@@ -157,4 +157,82 @@ def test_bandpass_float_only_msv2_keeps_the_legacy_diagnostic(tmp_path, monkeypa
         assert table.close()
     with pytest.raises(tasks.TaskExecutionError, match='column "DATA" does not exist in schema'):
         tasks.bandpass(vis=store, caltable="solved.cal", **POINT_SOURCE)
+    assert not Path("solved.cal").exists()
+
+
+@pytest.mark.parametrize(
+    ("selectors", "expected_fields", "expected_scans", "expected_spws", "expected_rows"),
+    [
+        (dict(field="trial*", scan="1", spw="high_band*"), [0], [1], [1], 15),
+        (dict(field="second*", scan="2", spw="1"), [1], [2], [1], 15),
+        (dict(field="0", scan="2", spw="0", selectdata=False), [0], [1], [0], 15),
+    ],
+)
+def test_bandpass_selects_field_scan_and_whole_spw_on_both_formats(
+    tmp_path, monkeypatch, selectors, expected_fields, expected_scans, expected_spws, expected_rows,
+):
+    v2, v4 = prepare_multi_spw_stores(tmp_path, monkeypatch)
+    outputs = {}
+    for fmt, vis in [("msv2", v2), ("msv4", v4)]:
+        table_path = f"{fmt}.bcal"
+        result = tasks.bandpass(
+            vis=vis, caltable=table_path, bandtype="B", combine="", solint="15s",
+            smodel=[1.0, 0.0, 0.0, 0.0], refant="0", minblperant=2, **selectors,
+        )
+        np.testing.assert_array_equal(result["selectvis"]["field"], expected_fields)
+        np.testing.assert_array_equal(result["selectvis"]["scan"], expected_scans)
+        np.testing.assert_array_equal(result["selectvis"]["spw"], expected_spws)
+
+        reader = tools.table()
+        assert reader.open(table_path)
+        try:
+            assert reader.nrows() == expected_rows
+            outputs[fmt] = {col: reader.getcol(col) for col in ("TIME", "FIELD_ID", "SCAN_NUMBER", "SPECTRAL_WINDOW_ID", "CPARAM", "FLAG")}
+            assert outputs[fmt]["CPARAM"].shape == (2, 8, expected_rows)
+        finally:
+            assert reader.close()
+
+        spw_table = tools.table()
+        assert spw_table.open(f"{table_path}/SPECTRAL_WINDOW")
+        try:
+            assert list(spw_table.getcol("FLAG_ROW")) == [idx not in expected_spws for idx in range(2)]
+        finally:
+            assert spw_table.close()
+
+    for col in ("FIELD_ID", "SCAN_NUMBER", "SPECTRAL_WINDOW_ID", "FLAG"):
+        np.testing.assert_array_equal(outputs["msv4"][col], outputs["msv2"][col], err_msg=col)
+    np.testing.assert_allclose(outputs["msv4"]["CPARAM"], outputs["msv2"]["CPARAM"], rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("store", ["ms_trial.ms", "ms_trial.ps.zarr"])
+def test_bandpass_unknown_reference_preserves_selected_axes_without_output(tmp_path, monkeypatch, store):
+    v2, v4 = prepare_multi_spw_stores(tmp_path, monkeypatch)
+    vis = v2 if store.endswith(".ms") else v4
+    result = tasks.bandpass(
+        vis=vis, caltable="skipped.cal",
+        **(POINT_SOURCE | {"refant": "MISSING", "field": "second*", "scan": "2", "spw": "1"}),
+    )
+    assert len(result["solve_tables"]) == 0
+    np.testing.assert_array_equal(result["selectvis"]["field"], [1])
+    np.testing.assert_array_equal(result["selectvis"]["scan"], [2])
+    np.testing.assert_array_equal(result["selectvis"]["spw"], [1])
+    assert not Path("skipped.cal").exists()
+
+
+@pytest.mark.parametrize(
+    ("selectors", "parameter"),
+    [
+        (dict(field="missing-field*"), "field"),
+        (dict(scan="999"), "scan"),
+        (dict(spw="99"), "spw"),
+        (dict(spw="0:1~4"), "vis"),
+        (dict(spw="(0)"), "vis"),
+    ],
+)
+def test_bandpass_refuses_invalid_or_unavailable_msv4_selectors(tmp_path, monkeypatch, selectors, parameter):
+    store = "ms_trial.ps.zarr"
+    prepare_store(tmp_path, monkeypatch, store)
+    with pytest.raises(tasks.TaskParameterError) as failure:
+        tasks.bandpass(vis=store, caltable="solved.cal", **(POINT_SOURCE | selectors))
+    assert failure.value.completion.parameter == parameter
     assert not Path("solved.cal").exists()

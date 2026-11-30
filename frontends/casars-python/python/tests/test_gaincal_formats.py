@@ -25,6 +25,54 @@ def prepare_store(tmp_path, monkeypatch, store):
     monkeypatch.chdir(tmp_path)
 
 
+def prepare_multi_spw_stores(tmp_path, monkeypatch):
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
+    source = "ms_trial.ms"
+    table = tools.table()
+
+    assert table.open(f"{source}/FIELD", nomodify=False)
+    try:
+        assert table.copyrows(f"{source}/FIELD", startrowin=0, startrowout=1, nrow=1)
+        assert table.putcell("NAME", 1, "second-field")
+    finally:
+        assert table.close()
+
+    assert table.open(f"{source}/SPECTRAL_WINDOW", nomodify=False)
+    try:
+        assert table.copyrows(f"{source}/SPECTRAL_WINDOW", startrowin=0, startrowout=1, nrow=1)
+        assert table.putcell("NAME", 0, "low_band")
+        assert table.putcell("NAME", 1, "high_band")
+        freq0 = table.getcell("CHAN_FREQ", 0)
+        assert table.putcell("CHAN_FREQ", 1, freq0 + 1.0e9)
+        assert table.putcell("REF_FREQUENCY", 1, float(table.getcell("REF_FREQUENCY", 0)) + 1.0e9)
+    finally:
+        assert table.close()
+
+    assert table.open(f"{source}/DATA_DESCRIPTION", nomodify=False)
+    try:
+        assert table.copyrows(f"{source}/DATA_DESCRIPTION", startrowin=0, startrowout=1, nrow=1)
+        assert table.putcell("SPECTRAL_WINDOW_ID", 1, 1)
+    finally:
+        assert table.close()
+
+    assert table.open(source, nomodify=False)
+    try:
+        _, times = np.unique(table.getcol("TIME"), return_inverse=True)
+        positions = times % 4
+        for column, pattern in [
+            ("FIELD_ID", [0, 1, 0, 1]),
+            ("SCAN_NUMBER", [1, 2, 1, 2]),
+            ("DATA_DESC_ID", [0, 0, 1, 1]),
+        ]:
+            assert table.putcol(column, np.array(pattern, dtype=np.int32)[positions])
+    finally:
+        assert table.close()
+
+    converted = "ms_trial_multi.ps.zarr"
+    tasks.msconvert(vis=source, outputvis=converted, outformat="msv4", withpointing=False)
+    return source, converted
+
+
 @pytest.mark.parametrize("store", ["ms_trial.ms", "ms_trial.ps.zarr"])
 @pytest.mark.parametrize("calmode", ["ap", "p", "a"])
 def test_time_binned_point_source_gaincal(tmp_path, monkeypatch, store, calmode):
@@ -251,4 +299,64 @@ def test_gaincal_refuses_unrepresentable_msv4_scans(tmp_path, monkeypatch, scan_
         )
 
     assert failure.value.completion.parameter == "vis"
+    assert not Path("solved.cal").exists()
+
+
+@pytest.mark.parametrize(
+    ("selectors", "expected_fields", "expected_scans", "expected_spws", "expected_rows"),
+    [
+        (dict(field="trial*", scan="1", spw="high_band*"), [0], [1], [1], 15),
+        (dict(field="second*", scan="2", spw="45GHz~46GHz"), [1], [2], [1], 15),
+        (dict(field="0", scan="2", spw="0", selectdata=False), [0], [1], [0], 15),
+    ],
+)
+def test_gaincal_selects_field_scan_and_whole_spw_on_both_formats(
+    tmp_path, monkeypatch, selectors, expected_fields, expected_scans, expected_spws, expected_rows,
+):
+    v2, v4 = prepare_multi_spw_stores(tmp_path, monkeypatch)
+    outputs = {}
+    for fmt, vis in [("msv2", v2), ("msv4", v4)]:
+        table_path = f"{fmt}.cal"
+        result = tasks.gaincal(
+            vis=vis, caltable=table_path, gaintype="G", calmode="ap", solint="15s",
+            refant="0", smodel=[1.0, 0.0, 0.0, 0.0], minblperant=2, **selectors,
+        )
+        np.testing.assert_array_equal(result["selectvis"]["field"], expected_fields)
+        np.testing.assert_array_equal(result["selectvis"]["scan"], expected_scans)
+        np.testing.assert_array_equal(result["selectvis"]["spw"], expected_spws)
+
+        reader = tools.table()
+        assert reader.open(table_path)
+        try:
+            assert reader.nrows() == expected_rows
+            outputs[fmt] = {
+                col: reader.getcol(col)
+                for col in ("TIME", "FIELD_ID", "SCAN_NUMBER", "SPECTRAL_WINDOW_ID", "CPARAM", "FLAG")
+            }
+        finally:
+            assert reader.close()
+
+        spw_table = tools.table()
+        assert spw_table.open(f"{table_path}/SPECTRAL_WINDOW")
+        try:
+            flags = spw_table.getcol("FLAG_ROW")
+            assert list(flags) == [idx not in expected_spws for idx in range(2)]
+        finally:
+            assert spw_table.close()
+
+    for col in ("FIELD_ID", "SCAN_NUMBER", "SPECTRAL_WINDOW_ID", "FLAG"):
+        np.testing.assert_array_equal(outputs["msv4"][col], outputs["msv2"][col], err_msg=col)
+    np.testing.assert_allclose(outputs["msv4"]["CPARAM"], outputs["msv2"]["CPARAM"], rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("spw", "parameter"),
+    [("0:1~4", "vis"), ("(0)", "vis"), ("99", "spw"), ("   ", "spw")],
+)
+def test_gaincal_refuses_unsupported_or_invalid_msv4_spw_selectors(tmp_path, monkeypatch, spw, parameter):
+    store = "ms_trial.ps.zarr"
+    prepare_store(tmp_path, monkeypatch, store)
+    with pytest.raises(tasks.TaskParameterError) as failure:
+        tasks.gaincal(vis=store, caltable="solved.cal", solint="60s", spw=spw, smodel=[1, 0, 0, 0])
+    assert failure.value.completion.parameter == parameter
     assert not Path("solved.cal").exists()
