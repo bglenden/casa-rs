@@ -513,8 +513,7 @@ fn lazy_plain_rows_reload_after_resync() {
             Value::Scalar(ScalarValue::Int32(2)),
         )]))
         .expect("append row");
-    writer.publish_writes().expect("publish second row");
-    writer.unlock().expect("unlock writer");
+    writer.unlock().expect("flush and publish second row");
 
     assert!(reader.resync_locked().expect("resync reader"));
     assert!(reader.inner.has_cached_control_metadata());
@@ -551,4 +550,27 @@ fn locked_open_handles_saved_reference_tables() {
         rows[0].get("id"),
         Some(&Value::Scalar(ScalarValue::Int32(1)))
     );
+}
+
+#[test]
+fn locked_open_rechecks_reference_when_metadata_not_cached() {
+    let first = one_row_table("locked_concat_first");
+    let second = one_row_table("locked_concat_second");
+    let concat_path = first.path.with_file_name("concat.table");
+    let concat = Table::concat(vec![
+        Table::open(first).expect("open first"),
+        Table::open(second).expect("open second"),
+    ])
+    .expect("concat tables");
+    concat
+        .save(TableOptions::new(&concat_path))
+        .expect("save concat");
+
+    let opened = Table::open_with_lock(
+        TableOptions::new(&concat_path),
+        LockOptions::new(LockMode::AutoLocking),
+    )
+    .expect("open locked concat");
+    assert!(!opened.inner.has_cached_control_metadata());
+    assert_eq!(opened.rows().expect("concat rows").len(), 2);
 }

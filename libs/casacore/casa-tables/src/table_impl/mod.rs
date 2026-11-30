@@ -974,6 +974,7 @@ impl TableImpl {
             .is_some_and(|cached| cached.get().is_some())
     }
 
+    #[cfg(any(unix, test))]
     pub(crate) fn has_cached_control_metadata(&self) -> bool {
         self.lazy_rows
             .as_ref()
