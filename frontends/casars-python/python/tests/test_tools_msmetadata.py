@@ -308,7 +308,12 @@ def test_msmetadata_reads_selected_rows_from_casa_reference_ms(native_dataset, t
     reference = tmp_path / "selected.ms"
     table = casatools.table()
     assert table.open(str(native_dataset))
-    selected = table.query("ROWNUMBER() < 3", name=str(reference))
+    parent_times = table.getcol("TIME")
+    later_rows = np.flatnonzero(parent_times > parent_times[:2].max())
+    rows = later_rows[[0, -1]]
+    expected_times = np.unique(parent_times[rows])
+    assert expected_times.size == 2
+    selected = table.selectrows(rows, str(reference))
     selected_rows = selected.nrows()
     assert 0 < selected_rows < table.nrows()
     selected.done()
@@ -326,7 +331,11 @@ def test_msmetadata_reads_selected_rows_from_casa_reference_ms(native_dataset, t
                             metadata.antennasforscan(int(scans[0])), metadata.baselines()))
             summary = metadata.summary()
             assert summary["nrows"] == selected_rows
-            assert summary["observationID=0"]["arrayID=0"][f"scan={scans[0]}"]["nrows"] == selected_rows
+            scan = summary["observationID=0"]["arrayID=0"][f"scan={scans[0]}"]
+            assert scan["nrows"] == selected_rows
+            field = scan["fieldID=0"]
+            times = [field[str(index)]["time"] for index in range(expected_times.size)]
+            np.testing.assert_array_equal(times, expected_times, strict=True)
         finally:
             assert metadata.done()
     for expected, actual in zip(*results):

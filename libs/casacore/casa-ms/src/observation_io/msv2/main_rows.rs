@@ -31,7 +31,7 @@ const INTEGER_KEYS: [&str; 8] = [
 /// The key columns of one MAIN row a row-level selection tests.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MainRowKeys {
-    /// The physical row.
+    /// The zero-based row in the MAIN table or view being visited.
     pub row: usize,
     /// `FIELD_ID`.
     pub field: i32,
@@ -132,8 +132,9 @@ pub fn visit_msv2_scan_samples(
 
 /// Visit the stored scalar acquisition keys through a held MeasurementSet,
 /// in its row order. Reference and concatenated tables resolve their own
-/// row mappings. Raw data-description IDs are preserved for CASA records
-/// that distinguish descriptions sharing the same spectral window.
+/// row mappings. The returned row index is local to the supplied table or
+/// view. Raw data-description IDs are preserved for CASA records that
+/// distinguish descriptions sharing the same spectral window.
 ///
 /// # Errors
 ///
