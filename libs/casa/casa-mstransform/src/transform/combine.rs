@@ -24,7 +24,7 @@ use super::time_projection::{TimeGroupRead, TimeProjection};
 use super::visibility_columns::VisibilityColumns;
 use super::{
     CompactSpectralMetadata, MsTransformError, MsTransformRequest, PreparedTransformInputView,
-    STANDARD_SPECTRA, TransformChannelSelection, scalar_bool, scalar_f64, scalar_i32,
+    STANDARD_SPECTRA, TimeWork, TransformChannelSelection, scalar_bool, scalar_f64,
     select_channels, transform_flag_category_channels,
 };
 
@@ -359,6 +359,7 @@ pub(super) fn group_rows(
     ddid_to_spw: &BTreeMap<i32, i32>,
     windows: &BTreeMap<i32, usize>,
     projection: Option<(&[f64], &[TimeGroup])>,
+    work: TimeWork<'_>,
 ) -> Result<Vec<Group>, MsTransformError> {
     let error = |source: TableError| MsTransformError::MutateMeasurementSet {
         path: input
@@ -387,10 +388,9 @@ pub(super) fn group_rows(
     ];
     let mut keys = vec![[0; 9]; rows.len()];
     for (axis, name) in columns.into_iter().enumerate() {
-        let values = read(name).map_err(error)?;
-        for ((key, value), &row) in keys.iter_mut().zip(values).zip(rows) {
-            key[axis] = scalar_i32(value.as_ref(), name, row)?;
-        }
+        work.visit_output_keys(table, name, rows, error, |index, value| {
+            keys[index][axis] = value;
+        })?;
     }
     let times = match projection {
         Some((times, _)) => times.to_vec(),
@@ -407,6 +407,9 @@ pub(super) fn group_rows(
         .map_err(|source| MsTransformError::Spectrum(source.to_string()))?;
     let mut pol_for_ddi = BTreeMap::new();
     for (pos, (&description, time)) in descriptions.iter().zip(times).enumerate() {
+        if pos % super::time_work::METADATA_ROWS == 0 {
+            work.check()?;
+        }
         let pol = match pol_for_ddi.get(&description) {
             Some(&value) => value,
             None => {
@@ -457,6 +460,7 @@ pub(super) fn projected_times(
     ddid_to_spw: &BTreeMap<i32, i32>,
     correlations: Option<&CorrelationSelection>,
     input_view: Option<&dyn PreparedTransformInputView>,
+    work: super::TimeWork<'_>,
 ) -> Result<Vec<f64>, MsTransformError> {
     let table_error = |source: TableError| MsTransformError::MutateMeasurementSet {
         path: input
@@ -475,6 +479,7 @@ pub(super) fn projected_times(
     groups
         .iter()
         .map(|group| {
+            work.check()?;
             let first = group.first.time;
             let mut last = group.rows.last().expect("time groups have rows").physical;
             if group.rows.len() > 1 {
@@ -485,6 +490,7 @@ pub(super) fn projected_times(
                 // selected sample unflagged, or the last input when all are flagged.
                 // Walk backwards so an ordinary group reads only one FLAG cell.
                 for member in group.rows.iter().rev() {
+                    work.check()?;
                     let indices = [member.physical];
                     let mut computed = input_view
                         .map(|view| view.read(table, &indices, &["FLAG"]))

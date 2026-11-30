@@ -5,7 +5,6 @@
 //! partitions in output-partition order and each partition's rows in time
 //! and baseline order.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use casa_core::measures::EpochRef;
@@ -27,10 +26,12 @@ use super::{
     CreationInput, CreationOptions, CreationReport, Destination, HistoryRow, Loss, PaddingRows,
     lockstep, losses, msv2_ephemeris, msv2_tables, occupancy, writing,
 };
+#[cfg(feature = "msv4")]
+use crate::MeasurementSet;
+use crate::OptionalMainColumn;
 use crate::observation_io::Msv2Observation;
 use crate::observation_io::update::{request_error, storage};
 use crate::write_session::MeasurementSetWritePlan;
-use crate::{MeasurementSet, OptionalMainColumn};
 
 /// A new MeasurementSet v2 planned from observations, checked before
 /// anything is written ([`CreationPlan::new`]) and then written
@@ -213,7 +214,7 @@ impl CreationPlan {
         found.dedup();
         losses::refuse_unaccepted(&found, &options.accept)?;
         for input in &inputs {
-            refuse_unwritable(input.observation().catalogue())?;
+            refuse_unwritable(input.observation().catalogue(), true)?;
         }
         // A conversion writes the ephemerides its fields follow (#942);
         // combining them, as concat merges ephemeris tables, is not done.
@@ -235,7 +236,8 @@ impl CreationPlan {
                 .iter()
                 .map(|input| catalogue_bytes(input.observation().catalogue()))
                 .sum(),
-        );
+        )
+        .saturating_add(combine::observation_order_bytes(&inputs));
         ledger.admit("merging the catalogues", merging)?;
         let combined = combine::combine(&inputs, &groups, &options.tolerance)?;
         ledger.trim("the merged catalogue", merging, combined_bytes(&combined))?;
@@ -251,7 +253,7 @@ impl CreationPlan {
                  acquisition of another",
             ));
         }
-        refuse_unwritable(&combined.catalogue)?;
+        refuse_unwritable(&combined.catalogue, true)?;
         found.extend(combined.losses.iter().cloned());
         found.extend(msv2_ephemeris::filled_rows(&combined.catalogue));
         found.extend(
@@ -428,9 +430,7 @@ impl CreationPlan {
         let optional: Vec<OptionalMainColumn> =
             self.columns.iter().map(|(column, _)| *column).collect();
         let builder = msv2_tables::builder(catalogue, &optional);
-        let mut ms = MeasurementSet::create(staging, builder).map_err(storage)?;
-        // The MAIN writers write into the directory before the save.
-        fs::create_dir_all(staging).map_err(storage)?;
+        let (mut ms, writer) = super::Msv2MainWriter::create(staging, builder, self.main.clone())?;
         for (column, unit) in &self.columns {
             if let Some(unit) = unit {
                 TableQuantumDesc::with_unit(column.name(), unit)
@@ -482,7 +482,7 @@ impl CreationPlan {
             .map(|column| column.name())
             .partition(|name| name.ends_with("_SPECTRUM"));
         let mut main = MainRows::start(
-            (staging, self.main.clone()),
+            writer,
             catalogue,
             (data, spectra),
             &self.occupancy,
@@ -600,7 +600,7 @@ fn unit(units: &VisibilityUnits) -> Option<String> {
 /// without channels, a field in another frame than J2000, what its
 /// subtables cannot say ([`msv2_tables::refuse_unwritable`]) and an
 /// ephemeris its table cannot hold ([`msv2_ephemeris::refuse_unwritable`]).
-fn refuse_unwritable(catalogue: &Catalogue) -> Result<(), ObservationError> {
+fn refuse_unwritable(catalogue: &Catalogue, preserve_scans: bool) -> Result<(), ObservationError> {
     if catalogue
         .fields
         .iter()
@@ -627,7 +627,7 @@ fn refuse_unwritable(catalogue: &Catalogue) -> Result<(), ObservationError> {
             });
         }
     }
-    msv2_tables::refuse_unwritable(catalogue)?;
+    msv2_tables::refuse_unwritable(catalogue, preserve_scans)?;
     msv2_ephemeris::refuse_unwritable(catalogue)
 }
 
@@ -713,8 +713,35 @@ fn written(
 pub(crate) fn catalogue_subtables(
     observation: &dyn casa_observation::Observation,
 ) -> Result<(MeasurementSet, Vec<(i32, i32)>), ObservationError> {
+    build_catalogue_subtables(observation, true)
+}
+
+/// A prescribed caltable has no scan identity. Its direction columns need
+/// physical directions; the persisted table carries no moving-field link.
+#[cfg(feature = "msv4")]
+pub(in crate::observation_io) fn prescribed_calibration_subtables(
+    observation: &dyn casa_observation::Observation,
+) -> Result<MeasurementSet, ObservationError> {
+    if observation
+        .catalogue()
+        .fields
+        .iter()
+        .any(|field| field.ephemeris.is_some())
+    {
+        return Err(ObservationError::Unsupported {
+            what: "a moving FIELD in an MSv4 calibration prescription",
+        });
+    }
+    build_catalogue_subtables(observation, false).map(|(ms, _)| ms)
+}
+
+#[cfg(feature = "msv4")]
+fn build_catalogue_subtables(
+    observation: &dyn casa_observation::Observation,
+    preserve_scans: bool,
+) -> Result<(MeasurementSet, Vec<(i32, i32)>), ObservationError> {
     let catalogue = observation.catalogue();
-    refuse_unwritable(catalogue)?;
+    refuse_unwritable(catalogue, preserve_scans)?;
     let spans = match catalogue
         .partitions
         .first()

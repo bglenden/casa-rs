@@ -95,6 +95,7 @@ pub(super) struct TransformArrayRows<'a> {
     pub(super) combined: Option<CombinedArrayRows<'a>>,
     pub(super) regrid: Option<&'a regrid::Plan>,
     pub(super) tile: Option<output_layout::OutputTiling>,
+    pub(super) metadata_work: TimeWork<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -114,6 +115,7 @@ pub(super) fn transform_array_write_plan(
         groups,
         output_rows,
         output_schema,
+        metadata_work,
         combined,
         regrid,
         tile,
@@ -126,7 +128,7 @@ pub(super) fn transform_array_write_plan(
     ),
     (visibility, spectra, view_bytes): (&VisibilityColumns, &SpectrumProjection, usize),
     resources: MeasurementSetWriteResources,
-) -> Result<(MeasurementSetWritePlan, usize), MsTransformError> {
+) -> Result<(MeasurementSetWritePlan, TransformInputBatches), MsTransformError> {
     let input_path = input.path().unwrap_or_else(|| Path::new("<memory>"));
     let mut dimensions = transform_array_dimensions(
         input,
@@ -156,7 +158,10 @@ pub(super) fn transform_array_write_plan(
     }
     let mut shape_counts = BTreeMap::<Vec<usize>, usize>::new();
     let mut weight_shape_counts = BTreeMap::<Vec<usize>, usize>::new();
-    for (&row, &ddid) in selected_rows.iter().zip(selected_ddids) {
+    for (index, (&row, &ddid)) in selected_rows.iter().zip(selected_ddids).enumerate() {
+        if index % time_work::METADATA_ROWS == 0 {
+            metadata_work.check()?;
+        }
         let shape = &dimensions[&ddid];
         let field_channels = regrid.and_then(|plan| plan.field_channel_count(row));
         let parts = field_channels
@@ -203,7 +208,7 @@ pub(super) fn transform_array_write_plan(
         selected_ddids,
         &dimensions,
         correlations.is_some() || polarization.is_some(),
-        (groups, metadata_budget),
+        (groups, metadata_budget, metadata_work),
         (combined, regrid),
     )?;
     let io_error = |error: MsSelectionError| MsTransformError::WriteMeasurementSet {
@@ -216,7 +221,7 @@ pub(super) fn transform_array_write_plan(
             selected_rows,
             selected_ddids,
             &dimensions,
-            (groups, metadata_budget),
+            (groups, metadata_budget, metadata_work),
         )?
     } else {
         (Vec::new(), 0)
@@ -237,6 +242,7 @@ pub(super) fn transform_array_write_plan(
             .regular_bytes_per_sample()
             .saturating_add(view_bytes),
         largest_input_category.saturating_add(maximum_lag_bytes),
+        metadata_work,
     )
     .map_err(io_error)?;
     let visibility_tile = shapes
@@ -440,6 +446,8 @@ pub(super) fn flag_filter_read_plan<'a>(
     rows: usize,
     mut budget: MsSelectionIoBudget,
     dimensions: impl Iterator<Item = &'a TransformArrayDimensions>,
+    work: TimeWork<'_>,
+    time_averaged: bool,
 ) -> Result<usize, MsSelectionError> {
     // FLAG is read at its original shape, even when only a few selected
     // channels or correlations will appear in the product.
@@ -454,7 +462,12 @@ pub(super) fn flag_filter_read_plan<'a>(
     budget.requested_bytes_per_row = flag_bytes.saturating_add(
         std::mem::size_of::<Option<ArrayValue>>() + std::mem::size_of::<Option<ScalarValue>>() + 32,
     );
-    Ok(MsReadPlan::new(rows, budget)?.rows_per_block)
+    let planned = MsReadPlan::new(rows, budget)?.rows_per_block;
+    Ok(if time_averaged {
+        work.read_rows(planned, budget.requested_bytes_per_row)
+    } else {
+        work.read_rows_without_test_limit(planned, budget.requested_bytes_per_row)
+    })
 }
 
 pub(super) struct SelectedFlagAxes<'a> {
@@ -495,6 +508,7 @@ pub(super) fn keep_unflagged_rows(
     descriptions: &[i32],
     rows_per_block: usize,
     selection: Option<&SelectedFlagAxes<'_>>,
+    work: TimeWork<'_>,
 ) -> Result<(Vec<usize>, Vec<i32>), MsTransformError> {
     let error = |source| MsTransformError::MutateMeasurementSet {
         path: input
@@ -513,6 +527,9 @@ pub(super) fn keep_unflagged_rows(
         .chunks(rows_per_block)
         .zip(descriptions.chunks(rows_per_block))
     {
+        work.check()?;
+        #[cfg(feature = "transform-test-hooks")]
+        test_hooks::notify(test_hooks::Checkpoint::FlagReadStarted(rows.len()));
         let flag_rows = flag_row.scalar_cells_owned_for_rows(rows).map_err(error)?;
         let flags = flag.array_cells_owned_uncached(rows).map_err(error)?;
         for (((&row, &ddid), flag_row), flags) in
@@ -530,8 +547,49 @@ pub(super) fn keep_unflagged_rows(
                 kept_descriptions.push(ddid);
             }
         }
+        #[cfg(feature = "transform-test-hooks")]
+        test_hooks::notify(test_hooks::Checkpoint::FlagReadFinished(rows.len()));
     }
+    work.check()?;
     Ok((kept_rows, kept_descriptions))
+}
+
+pub(super) struct TransformInputBatches {
+    pub(super) admitted: usize,
+    pub(super) cancellable: usize,
+}
+
+impl TransformInputBatches {
+    pub(super) fn output_batches(
+        &self,
+        writer: &MeasurementSetWritePlan,
+        combined: Option<&[combine::Group]>,
+        writes_rows: bool,
+        averaging_time: bool,
+    ) -> (usize, usize) {
+        let per_output = combined
+            .and_then(|groups| groups.iter().map(|group| group.members.len()).max())
+            .unwrap_or(1);
+        let output_rows = |input_rows: usize| {
+            let rows = if writes_rows {
+                writer.batch_rows().min((input_rows / per_output).max(1))
+            } else {
+                input_rows
+            };
+            #[cfg(feature = "transform-test-hooks")]
+            let rows = test_hooks::limit_batch_rows(rows);
+            rows
+        };
+        let visibility = output_rows(self.cancellable);
+        // Scalar streaming checks each column and admitted chunk. Keep its
+        // bulk read size when only visibility processing needs shorter batches.
+        let scalar = if averaging_time {
+            visibility
+        } else {
+            output_rows(self.admitted)
+        };
+        (visibility, scalar)
+    }
 }
 
 pub(super) fn transform_input_batch_rows<'a>(
@@ -541,7 +599,8 @@ pub(super) fn transform_input_batch_rows<'a>(
     spectrum_columns: usize,
     visibility_bytes_per_sample: usize,
     extra_array_bytes: usize,
-) -> Result<usize, MsSelectionError> {
+    work: TimeWork<'_>,
+) -> Result<TransformInputBatches, MsSelectionError> {
     // The input arrays are loaded before slicing, so a small output cell
     // does not imply a small source block. Allow space for array headers too.
     let elements = dimensions
@@ -568,7 +627,13 @@ pub(super) fn transform_input_batch_rows<'a>(
             storage_alignment_rows: None,
         },
     )?;
-    Ok(plan.rows_per_block)
+    // Preserve the planner's zero-row result.
+    Ok(TransformInputBatches {
+        admitted: plan.rows_per_block,
+        cancellable: work
+            .read_rows(plan.rows_per_block, bytes_per_row)
+            .min(plan.rows_per_block),
+    })
 }
 
 pub(super) fn plan_flag_category_shapes(
@@ -577,7 +642,11 @@ pub(super) fn plan_flag_category_shapes(
     selected_ddids: &[i32],
     dimensions: &BTreeMap<i32, TransformArrayDimensions>,
     correlation_subset: bool,
-    (groups, budget): (Option<&[time_average::TimeGroup]>, MsSelectionIoBudget),
+    (groups, budget, work): (
+        Option<&[time_average::TimeGroup]>,
+        MsSelectionIoBudget,
+        TimeWork<'_>,
+    ),
     (combined, regrid): (Option<CombinedArrayRows<'_>>, Option<&regrid::Plan>),
 ) -> Result<(Vec<MeasurementSetArrayShapePlan>, usize), MsTransformError> {
     let main = input.main_table();
@@ -597,6 +666,7 @@ pub(super) fn plan_flag_category_shapes(
             combined.source_time_groups,
             "FLAG_CATEGORY",
             budget,
+            work,
         )?;
         largest_input = source_shapes
             .iter()
@@ -615,9 +685,17 @@ pub(super) fn plan_flag_category_shapes(
             })
             .collect()
     } else {
-        optional_array_shapes(input, selected_rows, groups, "FLAG_CATEGORY", budget)?
+        optional_array_shapes(input, selected_rows, groups, "FLAG_CATEGORY", budget, work)?
     };
-    for ((original, ddid), &row) in shapes.into_iter().zip(selected_ddids).zip(selected_rows) {
+    for (index, ((original, ddid), &row)) in shapes
+        .into_iter()
+        .zip(selected_ddids)
+        .zip(selected_rows)
+        .enumerate()
+    {
+        if index % time_work::METADATA_ROWS == 0 {
+            work.check()?;
+        }
         let shape = &dimensions[ddid];
         let cell = match original.as_deref() {
             Some(&[corr, chan, categories]) if corr > 0 && chan > 0 && categories > 0 => {
@@ -672,13 +750,22 @@ pub(super) fn plan_lag_shapes(
     rows: &[usize],
     descriptions: &[i32],
     dimensions: &BTreeMap<i32, TransformArrayDimensions>,
-    (groups, budget): (Option<&[time_average::TimeGroup]>, MsSelectionIoBudget),
+    (groups, budget, work): (
+        Option<&[time_average::TimeGroup]>,
+        MsSelectionIoBudget,
+        TimeWork<'_>,
+    ),
 ) -> Result<(Vec<MeasurementSetArrayShapePlan>, usize), MsTransformError> {
     let path = input.path().unwrap_or_else(|| Path::new("<memory>"));
     let mut counts = BTreeMap::new();
     let mut max_bytes = 0;
-    let shapes = optional_array_shapes(input, rows, groups, "LAG_DATA", budget)?;
-    for ((&row, &description), shape) in rows.iter().zip(descriptions).zip(shapes) {
+    let shapes = optional_array_shapes(input, rows, groups, "LAG_DATA", budget, work)?;
+    for (index, ((&row, &description), shape)) in
+        rows.iter().zip(descriptions).zip(shapes).enumerate()
+    {
+        if index % time_work::METADATA_ROWS == 0 {
+            work.check()?;
+        }
         let output_correlations = dimensions[&description].output_correlations;
         let lags = match shape.as_deref() {
             Some(&[stored_correlations, lags]) if lags > 0 => {
@@ -716,6 +803,7 @@ pub(super) fn optional_array_shapes(
     groups: Option<&[time_average::TimeGroup]>,
     column: &str,
     budget: MsSelectionIoBudget,
+    work: TimeWork<'_>,
 ) -> Result<Vec<Option<Vec<usize>>>, MsTransformError> {
     let path = input.path().unwrap_or_else(|| Path::new("<memory>"));
     let table_error = |source| MsTransformError::MutateMeasurementSet {
@@ -745,24 +833,30 @@ pub(super) fn optional_array_shapes(
         .column_accessor(column)
         .map_err(table_error)?;
     let mut shapes: Vec<Option<Vec<usize>>> = vec![None; rows.len()];
+    let block_rows = work.read_rows(plan.rows_per_block, budget.requested_bytes_per_row);
     loop {
-        let block = members
-            .by_ref()
-            .take(plan.rows_per_block)
-            .collect::<Vec<_>>();
+        work.check()?;
+        let block = members.by_ref().take(block_rows).collect::<Vec<_>>();
         if block.is_empty() {
             return Ok(shapes);
         }
         let indices = block.iter().map(|&(_, row)| row).collect::<Vec<_>>();
-        let projected = accessor
-            .array_shapes_uncached(&indices)
-            .or_else(|_| {
-                indices
-                    .iter()
-                    .map(|&row| input.main_table().array_shape_uncached(row, column))
-                    .collect()
-            })
-            .map_err(table_error)?;
+        let projected = match accessor.array_shapes_uncached(&indices) {
+            Ok(shapes) => shapes,
+            Err(_) => {
+                let mut shapes = Vec::with_capacity(indices.len());
+                for &row in &indices {
+                    work.check()?;
+                    shapes.push(
+                        input
+                            .main_table()
+                            .array_shape_uncached(row, column)
+                            .map_err(table_error)?,
+                    );
+                }
+                shapes
+            }
+        };
         for ((index, row), found) in block.into_iter().zip(projected) {
             let Some(found) = found.filter(|shape| groups.is_none() || !shape.contains(&0)) else {
                 continue;

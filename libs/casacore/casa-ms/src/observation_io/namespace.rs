@@ -29,11 +29,13 @@ use casa_observation::{Catalogue, ObservationError, PartitionId};
 use casa_observation::{FieldId, Observation, ScanId};
 use casa_tables::{Table, TableOptions};
 
+use super::field_namespace::{fixed_direction, same_direction};
 use super::msv2::catalogue::{measure_reference, phase_frames, require_units};
 use super::update::storage;
 use super::{Msv2Observation, OpenOptions};
 use crate::columns::direction_columns::DirectionColumn;
 use crate::selection::antenna_expr::StoredAntennaRow;
+use crate::subtables::MsField;
 use crate::{MeasurementSet, MsError, SubtableId};
 
 /// One `ANTENNA` row, as content.
@@ -67,6 +69,48 @@ pub struct NamespaceWindow {
     pub frequencies_hz: Vec<f64>,
     /// `CHAN_WIDTH`, hertz.
     pub widths_hz: Vec<f64>,
+}
+
+impl NamespaceWindow {
+    /// Whether the persisted name is this window's name, including the
+    /// XRADIO converter's suffix for its source SPECTRAL_WINDOW row.
+    #[must_use]
+    pub fn matches_persisted_name(&self, persisted: &Self, row: usize) -> bool {
+        let base = match persisted.name.as_str() {
+            "" | "none" => "spw",
+            name => name,
+        };
+        self.name == persisted.name || self.name == format!("{base}_{row}")
+    }
+
+    /// Whether a calibration window holds this axis at the same frame:
+    /// the full channel grid, or one channel at its unweighted mean with
+    /// the sum of its widths. CASA can store decreasing-frequency channel
+    /// widths as positive. A relative tolerance of 1e-12 allows different
+    /// rounding when CASA sums the frequencies.
+    #[must_use]
+    pub fn describes_solution_axis(&self, calibration: &Self) -> bool {
+        if self.frame != calibration.frame {
+            return false;
+        }
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs());
+        let same = |a: &[f64], b: &[f64], value: fn(f64) -> f64| {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| close(value(*a), value(*b)))
+        };
+        if same(&self.frequencies_hz, &calibration.frequencies_hz, |hz| hz)
+            && same(&self.widths_hz, &calibration.widths_hz, f64::abs)
+        {
+            return true;
+        }
+        let channels = self.frequencies_hz.len();
+        if channels < 2 || calibration.frequencies_hz.len() != 1 || calibration.widths_hz.len() != 1
+        {
+            return false;
+        }
+        let mean = self.frequencies_hz.iter().sum::<f64>() / channels as f64;
+        let width = self.widths_hz.iter().map(|width| width.abs()).sum();
+        close(calibration.frequencies_hz[0], mean) && close(calibration.widths_hz[0].abs(), width)
+    }
 }
 
 /// The rows of a namespace's `ANTENNA`, `FIELD` and `SPECTRAL_WINDOW`
@@ -177,6 +221,8 @@ pub struct CalibrationObservation<'a> {
     /// The legacy IDs used for solution grouping and publication, in
     /// catalogue partition order.
     pub partitions: &'a [CalibrationPartition<'a>],
+    /// Whether the traversal supplies stored MSv4 weights and padding.
+    pub is_msv4: bool,
     /// The observation budget remaining once its reader and subtables are held.
     pub available_bytes: usize,
 }
@@ -196,6 +242,31 @@ pub fn with_calibration_observation<T>(
     admit_msv2: impl FnOnce(&MeasurementSet) -> Result<(), ObservationError>,
     query: impl FnOnce(CalibrationObservation<'_>) -> T,
 ) -> Result<T, ObservationError> {
+    with_calibration_layout(source, admit_msv2, query, false)
+}
+
+/// Open the observation for a B Jones solve. MSv4 fields and timing must
+/// be representable before the adapter projects calibration subtables.
+///
+/// # Errors
+/// As [`with_calibration_observation`], and when MSv4 contains a moving
+/// field or a dataset lacks the required stored timing.
+#[cfg(unix)]
+pub fn with_bandpass_observation<T>(
+    source: &Path,
+    admit_msv2: impl FnOnce(&MeasurementSet) -> Result<(), ObservationError>,
+    query: impl FnOnce(CalibrationObservation<'_>) -> T,
+) -> Result<T, ObservationError> {
+    with_calibration_layout(source, admit_msv2, query, true)
+}
+
+#[cfg(unix)]
+fn with_calibration_layout<T>(
+    source: &Path,
+    admit_msv2: impl FnOnce(&MeasurementSet) -> Result<(), ObservationError>,
+    query: impl FnOnce(CalibrationObservation<'_>) -> T,
+    require_bandpass_metadata: bool,
+) -> Result<T, ObservationError> {
     let budget = super::creation::default_memory_bytes()?;
     let mut grant = |required| {
         if required > budget {
@@ -213,6 +284,9 @@ pub fn with_calibration_observation<T>(
         {
             let observation =
                 super::Msv4Observation::open_granted(source, &OpenOptions::default(), &mut grant)?;
+            if require_bandpass_metadata {
+                observation.admit_bandpass()?;
+            }
             let catalogue = observation.catalogue();
             let held = observation
                 .held_bytes()
@@ -227,7 +301,7 @@ pub fn with_calibration_observation<T>(
                 .enumerate()
                 .map(|(index, (window, data_description))| {
                     let (base_fields, scans) =
-                        observation.calibration_fields_and_scans(PartitionId(index as u32));
+                        observation.calibration_field_scan_axes(PartitionId(index as u32));
                     CalibrationPartition {
                         window: window as u32,
                         data_description: data_description as u32,
@@ -241,22 +315,29 @@ pub fn with_calibration_observation<T>(
                 observation: &observation,
                 subtables: &subtables,
                 partitions: &partitions,
+                is_msv4: true,
                 available_bytes: budget - held,
             }));
         }
         #[cfg(not(feature = "msv4"))]
-        return Err(ObservationError::Unsupported {
-            what: "an MSv4 store's namespace without casa-ms's msv4 feature",
-        });
+        {
+            let _ = require_bandpass_metadata;
+            return Err(ObservationError::Unsupported {
+                what: "an MSv4 store's namespace without casa-ms's msv4 feature",
+            });
+        }
     }
     let described = Msv2Observation::opening_table_bytes(source);
     grant(described)?;
     let ms = MeasurementSet::open_retained_read(source).map_err(storage)?;
     admit_msv2(&ms)?;
-    let catalogue_rows = super::msv2::held::read_bytes(&ms);
-    grant(described.saturating_add(catalogue_rows.saturating_mul(2)))?;
-    super::msv2::held::prefetch_catalogue_rows(&ms);
-    let observation = Msv2Observation::open_granted_on(ms, &OpenOptions::default(), &mut grant)?;
+    let observation = Msv2Observation::open_described_on(
+        ms,
+        &OpenOptions::default(),
+        described,
+        true,
+        &mut grant,
+    )?;
     let held = observation
         .retained_bytes()
         .saturating_add(calibration_partition_bytes(observation.catalogue()));
@@ -280,6 +361,7 @@ pub fn with_calibration_observation<T>(
         observation: &observation,
         subtables: observation.measurement_set(),
         partitions: &partitions,
+        is_msv4: false,
         available_bytes: budget - held,
     }))
 }
@@ -295,16 +377,95 @@ fn validate_calibration_scan_numbers(catalogue: &Catalogue) -> Result<(), Observ
     for scan in &catalogue.scans {
         let Some(number) = scan.number else {
             return Err(ObservationError::Unsupported {
-                what: "MSv4 gaincal requires every scan_name to be a decimal scan number",
+                what: "MSv4 calibration requires every scan_name to be a decimal scan number",
             });
         };
         if !numbers.insert(number) {
             return Err(ObservationError::Unsupported {
-                what: "MSv4 gaincal cannot bind distinct scan_name values to the same CASA scan number",
+                what: "MSv4 calibration cannot bind distinct scan_name values to the same CASA scan number",
             });
         }
     }
     Ok(())
+}
+
+/// Open the subtables for a calibration that uses metadata alone.
+/// MSv2 retains its stored row numbers and columns. MSv4 supplies the
+/// CASA namespace its MSv2 conversion would persist. Neither route reads
+/// visibility values or requires the scan names to fit CASA scan numbers.
+///
+/// # Errors
+///
+/// When the store cannot be read, its namespace cannot be represented in
+/// CASA subtables, an MSv4 field moves with an ephemeris, or opening an
+/// MSv4 catalogue exceeds its memory grant.
+pub fn calibration_subtables(source: &Path) -> Result<MeasurementSet, ObservationError> {
+    calibration_subtables_with(source, false)
+}
+
+/// Open calibration subtables when a prescription depends on the stated
+/// telescope of each observation. MSv2 uses its own OBSERVATION subtable.
+/// In MSv4, each antenna dataset's `overall_telescope_name` supplies that
+/// identity, distinct from its constituent antennas' telescope coordinates.
+/// # Errors
+/// As [`calibration_subtables`], and when an MSv4 telescope declaration is
+/// missing or conflicting within one observing session.
+pub fn calibration_subtables_with_declared_telescopes(
+    source: &Path,
+) -> Result<MeasurementSet, ObservationError> {
+    calibration_subtables_with(source, true)
+}
+
+fn calibration_subtables_with(
+    source: &Path,
+    require_declared_telescopes: bool,
+) -> Result<MeasurementSet, ObservationError> {
+    if !super::is_msv4_store(source) {
+        return MeasurementSet::open(source).map_err(storage);
+    }
+    #[cfg(all(feature = "msv4", unix))]
+    {
+        let budget = super::creation::default_memory_bytes()?;
+        let mut grant = |required| {
+            if required > budget {
+                Err(ObservationError::OverBudget {
+                    what: "calibration subtables and their observation catalogue",
+                    required,
+                    budget,
+                })
+            } else {
+                Ok(())
+            }
+        };
+        let observation =
+            super::Msv4Observation::open_granted(source, &OpenOptions::default(), &mut grant)?;
+        let held = observation
+            .held_bytes()
+            .saturating_add(super::creation::subtables_bytes(observation.catalogue()));
+        grant(held)?;
+        let declared = require_declared_telescopes
+            .then(|| {
+                observation.declared_telescopes(&mut |bytes| grant(held.saturating_add(bytes)))
+            })
+            .transpose()?;
+        let mut subtables = super::creation::prescribed_calibration_subtables(&observation)?;
+        if let Some(telescopes) = declared {
+            let mut observation = subtables.observation_mut().map_err(storage)?;
+            for (row, name) in telescopes.into_iter().enumerate() {
+                observation
+                    .set_string(row, "TELESCOPE_NAME", name)
+                    .map_err(storage)?;
+            }
+        }
+        Ok(subtables)
+    }
+    #[cfg(not(all(feature = "msv4", unix)))]
+    {
+        let _ = require_declared_telescopes;
+        Err(ObservationError::Unsupported {
+            what: "an MSv4 calibration namespace without casa-ms's msv4 feature",
+        })
+    }
 }
 
 /// The namespace of the store at `source` as [`super::open`] opens it with
@@ -432,6 +593,76 @@ impl NamespaceRows {
         antennas(&table)
     }
 
+    /// Read one physical `ANTENNA` identity by its stored row number.
+    /// # Errors
+    /// When the row cannot be read or its position is outside the ITRF profile.
+    pub fn antenna_at(table: &Table, row: usize) -> Result<NamespaceAntenna, ObservationError> {
+        validate_position_column(table)?;
+        antenna_row(table, row)
+    }
+
+    /// Whether the same row in two `FIELD` tables has the same fixed identity.
+    /// The first table may use the XRADIO converter's suffix for the row.
+    /// # Errors
+    /// When a row is unreadable or uses an ephemeris or polynomial direction.
+    pub fn same_fixed_field(
+        observation: &Table,
+        calibration: &Table,
+        row: usize,
+    ) -> Result<bool, ObservationError> {
+        let read = |table| {
+            require_units(table, "PHASE_DIR", "rad")?;
+            let field = MsField::new(table);
+            let name = field.name(row).map_err(storage)?;
+            let direction =
+                fixed_direction(table, &field, row)?.ok_or(ObservationError::Unsupported {
+                    what: "matching a moving or polynomial FIELD by its fixed direction",
+                })?;
+            Ok::<_, ObservationError>((name, direction))
+        };
+        let (name, direction) = read(observation)?;
+        let (persisted, reference) = read(calibration)?;
+        Ok((name == persisted || name == format!("{persisted}_{row}"))
+            && same_direction(&direction, &reference))
+    }
+
+    /// Prepare a reader for physical `SPECTRAL_WINDOW` identities by stored
+    /// row number. It reads only the requested rows and shares the table's
+    /// frequency measure descriptors across them.
+    /// # Errors
+    /// Construction refuses invalid units. The reader reports bad frequency
+    /// metadata in the requested row.
+    pub fn spectral_window_reader(
+        table: &Table,
+    ) -> Result<impl Fn(usize) -> Result<NamespaceWindow, ObservationError> + '_, ObservationError>
+    {
+        require_units(table, "CHAN_FREQ", "Hz")?;
+        require_units(table, "CHAN_WIDTH", "Hz")?;
+        let frequency_refs = crate::columns::frequency_columns::ChanFreqColumn::new(table);
+        Ok(move |row| {
+            Ok(NamespaceWindow {
+                name: string(table, row, "NAME")?,
+                frame: frequency_refs.frequency_reference(row).map_err(storage)?,
+                frequencies_hz: floats(table, row, "CHAN_FREQ")?,
+                widths_hz: floats(table, row, "CHAN_WIDTH")?,
+            })
+        })
+    }
+
+    /// Read the physical spectral window identities of a persisted
+    /// calibration table in its row order.
+    ///
+    /// # Errors
+    /// When the SPECTRAL_WINDOW subtable is unreadable or its frequency metadata
+    /// is invalid.
+    pub fn read_spectral_windows(
+        directory: &Path,
+    ) -> Result<Vec<NamespaceWindow>, ObservationError> {
+        let table = Table::open(TableOptions::new(directory.join("SPECTRAL_WINDOW")))
+            .map_err(|error| storage(MsError::from(error)))?;
+        windows(&table)
+    }
+
     /// The rows of the `ANTENNA`, `FIELD` and `SPECTRAL_WINDOW` subtables
     /// of the table at `directory`: a calibration table, or a
     /// MeasurementSet.
@@ -504,27 +735,31 @@ fn floats(table: &Table, row: usize, column: &str) -> Result<Vec<f64>, Observati
 }
 
 fn antennas(table: &Table) -> Result<Vec<NamespaceAntenna>, ObservationError> {
+    validate_position_column(table)?;
+    (0..table.row_count())
+        .map(|row| antenna_row(table, row))
+        .collect()
+}
+
+fn validate_position_column(table: &Table) -> Result<(), ObservationError> {
     require_units(table, "POSITION", "m")?;
     match measure_reference(table, "POSITION")?.as_deref() {
-        None | Some("ITRF") => {}
-        Some(_) => {
-            return Err(ObservationError::Unsupported {
-                what: "antenna positions in other than ITRF",
-            });
-        }
+        None | Some("ITRF") => Ok(()),
+        Some(_) => Err(ObservationError::Unsupported {
+            what: "antenna positions in other than ITRF",
+        }),
     }
-    (0..table.row_count())
-        .map(|row| {
-            let position = floats(table, row, "POSITION")?;
-            let position_m = <[f64; 3]>::try_from(position.as_slice())
-                .map_err(|_| invalid("an ANTENNA POSITION is not three values"))?;
-            Ok(NamespaceAntenna {
-                name: string(table, row, "NAME")?,
-                station: string(table, row, "STATION")?,
-                position_m,
-            })
-        })
-        .collect()
+}
+
+fn antenna_row(table: &Table, row: usize) -> Result<NamespaceAntenna, ObservationError> {
+    let position = floats(table, row, "POSITION")?;
+    let position_m = <[f64; 3]>::try_from(position.as_slice())
+        .map_err(|_| invalid("an ANTENNA POSITION is not three values"))?;
+    Ok(NamespaceAntenna {
+        name: string(table, row, "NAME")?,
+        station: string(table, row, "STATION")?,
+        position_m,
+    })
 }
 
 fn fields(table: &Table) -> Result<Vec<NamespaceField>, ObservationError> {
@@ -542,17 +777,7 @@ fn fields(table: &Table) -> Result<Vec<NamespaceField>, ObservationError> {
 }
 
 fn windows(table: &Table) -> Result<Vec<NamespaceWindow>, ObservationError> {
-    require_units(table, "CHAN_FREQ", "Hz")?;
-    require_units(table, "CHAN_WIDTH", "Hz")?;
-    let frequency_refs = crate::columns::frequency_columns::ChanFreqColumn::new(table);
     (0..table.row_count())
-        .map(|row| {
-            Ok(NamespaceWindow {
-                name: string(table, row, "NAME")?,
-                frame: frequency_refs.frequency_reference(row).map_err(storage)?,
-                frequencies_hz: floats(table, row, "CHAN_FREQ")?,
-                widths_hz: floats(table, row, "CHAN_WIDTH")?,
-            })
-        })
+        .map(NamespaceRows::spectral_window_reader(table)?)
         .collect()
 }

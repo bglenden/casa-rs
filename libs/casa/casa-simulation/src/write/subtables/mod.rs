@@ -275,7 +275,10 @@ fn write_spectral_windows(ms: &mut MeasurementSet, session: &Simulator) -> Simul
                 ("NAME", scalar_string(&window.name)),
                 ("NET_SIDEBAND", scalar_i32(1)),
                 ("NUM_CHAN", scalar_i32(channels as i32)),
-                ("REF_FREQUENCY", scalar_f64(window.reference_frequency_hz)),
+                (
+                    "REF_FREQUENCY",
+                    scalar_f64(session.output_reference_frequency(window.reference_frequency_hz)),
+                ),
                 ("RESOLUTION", f64_array(&[channels], widths)),
                 ("TOTAL_BANDWIDTH", scalar_f64(window.total_bandwidth_hz)),
             ],
@@ -395,6 +398,7 @@ fn write_fields_and_sources(ms: &mut MeasurementSet, session: &Simulator) -> Sim
             ("TIME", scalar_f64(field.source_time_s)),
         ];
         if let Some(rest_frequency_hz) = field.rest_frequency_hz {
+            let rest_frequency_hz = session.output_reference_frequency(rest_frequency_hz);
             source.extend([
                 ("REST_FREQUENCY", f64_array(&[1], vec![rest_frequency_hz])),
                 ("TRANSITION", string_array(&["X"])),
@@ -452,6 +456,30 @@ fn write_states(ms: &mut MeasurementSet, session: &Simulator) -> SimulatorResult
         })
         .collect();
     add_rows(ms, SubtableId::State, rows)
+}
+
+/// Provide the small DATA_DESCRIPTION namespace of the in-memory creator.
+pub(super) fn populate_descriptions(
+    ms: &mut MeasurementSet,
+    session: &Simulator,
+) -> SimulatorResult<()> {
+    let descriptions = session
+        .data_descriptions()
+        .iter()
+        .map(|description| {
+            row(
+                SubtableId::DataDescription,
+                vec![
+                    ("SPECTRAL_WINDOW_ID", scalar_i32(description.window as i32)),
+                    (
+                        "POLARIZATION_ID",
+                        scalar_i32(description.polarization as i32),
+                    ),
+                ],
+            )
+        })
+        .collect();
+    add_rows(ms, SubtableId::DataDescription, descriptions)
 }
 
 /// The subtables the MeasurementSet's save writes from generated columns:

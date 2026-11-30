@@ -7,14 +7,18 @@
 
 pub(crate) mod bpoly;
 mod metadata;
+#[cfg(unix)]
+pub(crate) mod observation;
 pub(crate) use metadata::{
     GatherFrequencyLayout, bin_widths as solution_frequency_bin_widths, check_gather_frequency,
     write as write_solution_spectral_windows,
 };
 mod postprocess;
 
+use crate::solve::control::SolveControl;
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use casa_core::{ArrayValue, Complex32, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::MeasurementSet;
@@ -33,9 +37,10 @@ use crate::constants::{
     COL_WEIGHT,
 };
 use crate::selected_data::SelectedData;
-use crate::session::prepare_calibration_solve;
+use crate::session::{prepare_calibration_solve, prepare_calibration_solve_with_control};
 use crate::solve::grouping::{
-    SelectedSolveRow, SolveAccumulator, SolveGroupOptions, SolveInputRows, build_solve_groups,
+    SelectedSolveRow, SolveAccumulator, SolveGroupOptions, SolveInputRows,
+    build_solve_groups_with_control,
 };
 use crate::solve::kernel::{SolveGraphOptions, SolveStart, SolvedGraphs, solve_graphs};
 use crate::solve::spectral_window_ids;
@@ -387,7 +392,9 @@ pub(crate) fn solve_bandpass(
     mode: crate::output::CalibrationOutputMode,
     activity: Option<&mut ToolSolveActivity>,
     controls: BandpassSolveControls,
+    control: SolveControl<'_>,
 ) -> Result<BandpassSolveReport, BandpassSolveError> {
+    control.check()?;
     validate_bandpass_request(request)?;
     let use_casa_solve = request.band_type == BandpassType::B || request.cuts.is_some();
     let polynomial_bandpass = request.band_type == BandpassType::BPoly
@@ -395,21 +402,24 @@ pub(crate) fn solve_bandpass(
         && !controls.modern_polynomial;
     let rotate_model = request.parang && use_casa_solve;
     let input_phase = crate::timing::Phase::start("bandpass_select_read_average");
-    let context = prepare_calibration_solve(
+    let context = prepare_calibration_solve_with_control(
         ms,
         &request.selection,
         &request.refant,
         &request.prior_calibration_tables,
         request.parang,
         use_casa_solve,
-        if use_casa_solve {
-            crate::solve::grouping::PriorCalibrationMode::Bandpass {
-                share_input_flags: !request.correlation_dependent_flags && !polynomial_bandpass,
-                rotate_model,
-            }
-        } else {
-            crate::solve::grouping::PriorCalibrationMode::Data
-        },
+        (
+            if use_casa_solve {
+                crate::solve::grouping::PriorCalibrationMode::Bandpass {
+                    share_input_flags: !request.correlation_dependent_flags && !polynomial_bandpass,
+                    rotate_model,
+                }
+            } else {
+                crate::solve::grouping::PriorCalibrationMode::Data
+            },
+            control,
+        ),
     );
     let context = match context {
         Ok(context) => context,
@@ -428,7 +438,7 @@ pub(crate) fn solve_bandpass(
     // introduced by a prior remain on the affected correlations.
     let correlation_dependent_flags = request.correlation_dependent_flags
         || (use_casa_solve && context.preapplied_rows.is_some());
-    let groups = build_solve_groups(
+    let groups = build_solve_groups_with_control(
         ms,
         &context.rows,
         context.preapplied_rows.as_ref(),
@@ -459,6 +469,7 @@ pub(crate) fn solve_bandpass(
             robust_seed: false,
             correlation_dependent_flags,
         },
+        control,
     )?;
 
     if groups.is_empty() {
@@ -479,20 +490,104 @@ pub(crate) fn solve_bandpass(
             groups.into_values(),
             &channel_bin_widths,
             activity,
-            mode,
+            (mode, control),
         );
     }
     let kernel_phase = crate::timing::Phase::start("bandpass_solve");
-    let mut solution_rows = Vec::new();
-    let mut solve_stats = SolveStatsBuilder::new(
-        GainType::G.polarizations(),
-        spectral_window_ids(ms)?,
+    let mut solver = BandpassIntervals::new(
+        ms,
+        request,
+        controls,
         &context.available_antennas,
-    );
-    for mut group in groups.into_values() {
+        context.refant_id,
+        correlation_dependent_flags,
+    )?;
+    for group in groups.into_values() {
+        solver.solve(group, control)?;
+    }
+    control.check()?;
+    solver.stats.track_activity(activity);
+    drop(kernel_phase);
+    let _write_phase = crate::timing::Phase::start("bandpass_write");
+    if solver.rows.is_empty() {
+        return Ok(empty_report(
+            request,
+            context.refant_id,
+            context.selected_data,
+            solver.stats.finish(),
+        ));
+    }
+    let report = match request.band_type {
+        BandpassType::B => {
+            solver.finish_channelized(ms, context.refant_alternates)?;
+            write_bandpass_caltable(
+                (ms, ms.path()),
+                request,
+                context.refant_id,
+                &solver.rows,
+                &channel_bin_widths,
+                &context.rows,
+                (mode, control),
+            )
+        }
+        BandpassType::BPoly => {
+            write_bpoly_caltable(ms, request, context.refant_id, &solver.rows, mode, control)
+        }
+    }?;
+    Ok(BandpassSolveReport {
+        selected_data: context.selected_data,
+        solve_stats: solver.stats.finish(),
+        ..report
+    })
+}
+
+struct BandpassIntervals<'a> {
+    request: &'a BandpassSolveRequest,
+    controls: BandpassSolveControls,
+    available_antennas: &'a BTreeSet<i32>,
+    refant_id: i32,
+    correlation_dependent_flags: bool,
+    rows: Vec<BandpassSolutionRow>,
+    stats: SolveStatsBuilder,
+}
+
+impl<'a> BandpassIntervals<'a> {
+    fn new(
+        ms: &MeasurementSet,
+        request: &'a BandpassSolveRequest,
+        controls: BandpassSolveControls,
+        available_antennas: &'a BTreeSet<i32>,
+        refant_id: i32,
+        correlation_dependent_flags: bool,
+    ) -> Result<Self, BandpassSolveError> {
+        let stats = SolveStatsBuilder::new(
+            GainType::G.polarizations(),
+            spectral_window_ids(ms)?,
+            available_antennas,
+        );
+        Ok(Self {
+            request,
+            controls,
+            available_antennas,
+            refant_id,
+            correlation_dependent_flags,
+            rows: Vec::new(),
+            stats,
+        })
+    }
+
+    fn solve(
+        &mut self,
+        mut group: SolveAccumulator,
+        control: SolveControl<'_>,
+    ) -> Result<(), BandpassSolveError> {
+        control.check()?;
+        let request = self.request;
         match request.band_type {
-            BandpassType::B => group.finalize_bandpass(controls.solve_mode),
-            BandpassType::BPoly => group.finalize_for_solve(GainSolveMode::AmplitudePhase, false),
+            BandpassType::B => group.finalize(self.controls.solve_mode, false, true, control)?,
+            BandpassType::BPoly => {
+                group.finalize(GainSolveMode::AmplitudePhase, false, false, control)?
+            }
         }
         let mut stages = IntervalStages::of(
             &group,
@@ -503,18 +598,19 @@ pub(crate) fn solve_bandpass(
         if group.single_parallel_hand && request.band_type == BandpassType::B {
             stages.with_data[1] = stages.with_data[0].clone();
         }
-        solve_stats.interval(&stages);
+        self.stats.interval(&stages);
         let (mut rows, refants) = solve_bandpass_group(
             &group,
-            &context.available_antennas,
-            context.refant_id,
+            self.available_antennas,
+            self.refant_id,
             request,
-            controls.solve_mode,
+            self.controls.solve_mode,
             (
-                correlation_dependent_flags,
+                self.correlation_dependent_flags,
                 request.correlation_dependent_flags,
             ),
-        );
+            control,
+        )?;
         if request.band_type == BandpassType::BPoly && request.normalize_average_amplitude {
             normalize_bandpass_rows(&mut rows, group.solution_channels);
         }
@@ -530,67 +626,43 @@ pub(crate) fn solve_bandpass(
         if request.band_type == BandpassType::BPoly {
             for solution in &solutions {
                 if refants.contains(&solution.antenna_id) && solution.passed.contains(&true) {
-                    solve_stats.used_as_refant(group.spw_id, solution.antenna_id);
+                    self.stats.used_as_refant(group.spw_id, solution.antenna_id);
                 }
             }
         }
-        solve_stats.record_success(group.spw_id, !rows.is_empty());
-        solve_stats.solutions(group.spw_id, solutions);
-        solution_rows.extend(rows);
+        self.stats.record_success(group.spw_id, !rows.is_empty());
+        self.stats.solutions(group.spw_id, solutions);
+        self.rows.extend(rows);
+        Ok(())
     }
-    solve_stats.track_activity(activity);
-    drop(kernel_phase);
-    let _write_phase = crate::timing::Phase::start("bandpass_write");
-    if solution_rows.is_empty() {
-        return Ok(empty_report(
-            request,
-            context.refant_id,
-            context.selected_data,
-            solve_stats.finish(),
-        ));
-    }
-    let report = match request.band_type {
-        BandpassType::B => {
-            if context.refant_id >= 0 {
-                let strict = matches!(
-                    request.refant,
-                    RefAntSelector::Expression { strict: true, .. }
-                );
-                let mut alternates = context.refant_alternates;
-                if !strict {
-                    let last = alternates.last().copied().unwrap_or(context.refant_id);
-                    let mut nearby = crate::solve::refant_distance_order(ms, last)?;
-                    nearby.retain(|id| *id != context.refant_id && !alternates.contains(id));
-                    alternates.extend(nearby);
-                }
-                reference_bandpass_rows(
-                    &mut solution_rows,
-                    context.refant_id,
-                    &alternates,
-                    strict,
-                    &mut solve_stats,
-                );
+
+    fn finish_channelized(
+        &mut self,
+        ms: &MeasurementSet,
+        mut alternates: Vec<i32>,
+    ) -> Result<(), BandpassSolveError> {
+        if self.refant_id >= 0 {
+            let strict = matches!(
+                self.request.refant,
+                RefAntSelector::Expression { strict: true, .. }
+            );
+            if !strict {
+                let last = alternates.last().copied().unwrap_or(self.refant_id);
+                let mut nearby = crate::solve::refant_distance_order(ms, last)?;
+                nearby.retain(|id| *id != self.refant_id && !alternates.contains(id));
+                alternates.extend(nearby);
             }
-            postprocess::finish_bandpass_rows(&mut solution_rows, request, controls);
-            write_bandpass_caltable(
-                ms,
-                request,
-                context.refant_id,
-                &solution_rows,
-                &channel_bin_widths,
-                &context.rows,
-                mode,
-            )
+            reference_bandpass_rows(
+                &mut self.rows,
+                self.refant_id,
+                &alternates,
+                strict,
+                &mut self.stats,
+            );
         }
-        BandpassType::BPoly => {
-            write_bpoly_caltable(ms, request, context.refant_id, &solution_rows, mode)
-        }
-    }?;
-    Ok(BandpassSolveReport {
-        selected_data: context.selected_data,
-        solve_stats: solve_stats.finish(),
-        ..report
-    })
+        postprocess::finish_bandpass_rows(&mut self.rows, self.request, self.controls);
+        Ok(())
+    }
 }
 
 fn empty_report(
@@ -736,7 +808,8 @@ fn solve_bandpass_group(
     request: &BandpassSolveRequest,
     solve_mode: GainSolveMode,
     (correlation_dependent_flags, independent_input_flags): (bool, bool),
-) -> (Vec<BandpassSolutionRow>, BTreeSet<i32>) {
+    control: SolveControl<'_>,
+) -> Result<(Vec<BandpassSolutionRow>, BTreeSet<i32>), BandpassSolveError> {
     let BandpassSolveRequest {
         combine,
         cuts,
@@ -749,6 +822,11 @@ fn solve_bandpass_group(
     let mut solved_channels = vec![None; channel_count];
     let mut start = None::<SolvedGraphs>;
     for (channel, graphs) in group.channel_graphs.iter().enumerate().rev() {
+        control.check()?;
+        #[cfg(feature = "solve-test-hooks")]
+        control.observe(crate::solve_test_hooks::Checkpoint::BandpassChannelStarted(
+            channel,
+        ));
         let solved = solve_graphs(
             graphs,
             GainType::G,
@@ -760,6 +838,7 @@ fn solve_bandpass_group(
                 correlation_dependent_flags,
                 defer_reference: band_type == BandpassType::B,
                 robustness: None,
+                control,
             },
             if band_type == BandpassType::BPoly {
                 start
@@ -774,10 +853,13 @@ fn solve_bandpass_group(
                 SolveStart::PreviousChannel(start.as_ref())
             },
         );
+        control.check()?;
         if solved.is_some() || band_type == BandpassType::B {
             start.clone_from(&solved);
         }
         solved_channels[channel] = solved;
+        #[cfg(feature = "solve-test-hooks")]
+        control.observe(crate::solve_test_hooks::Checkpoint::BandpassChannelFinished(channel));
     }
     // The antennas the channel solves referred their gains to.
     let refants = solved_channels
@@ -786,7 +868,7 @@ fn solve_bandpass_group(
         .map(|solved| solved.refant_id)
         .collect::<BTreeSet<_>>();
     if refants.is_empty() {
-        return (Vec::new(), refants);
+        return Ok((Vec::new(), refants));
     }
     // CASA keeps the previous formal errors and SNR when a channel fails
     // to solve, while flagging its gains. It traverses the channels backward.
@@ -817,7 +899,9 @@ fn solve_bandpass_group(
 
     let mut solution_rows = Vec::new();
     for field_id in output_field_ids {
+        control.check()?;
         for antenna_id in antenna_ids.iter().copied() {
+            control.check()?;
             let mut gains = Vec::with_capacity(2 * channel_count);
             let mut flags = Vec::with_capacity(2 * channel_count);
             let mut param_errors = Vec::with_capacity(2 * channel_count);
@@ -867,18 +951,19 @@ fn solve_bandpass_group(
         }
     }
 
-    (solution_rows, refants)
+    Ok((solution_rows, refants))
 }
 
 fn write_bandpass_caltable(
-    ms: &MeasurementSet,
+    (ms, source): (&MeasurementSet, Option<&Path>),
     request: &BandpassSolveRequest,
     refant_id: i32,
     rows: &[BandpassSolutionRow],
     channel_bin_widths: &BTreeMap<i32, usize>,
     selected_rows: &[SelectedSolveRow],
-    mode: crate::output::CalibrationOutputMode,
+    (mode, control): (crate::output::CalibrationOutputMode, SolveControl<'_>),
 ) -> Result<BandpassSolveReport, BandpassSolveError> {
+    control.check()?;
     let schema = TableSchema::new(vec![
         ColumnSchema::scalar(COL_TIME, casa_core::PrimitiveType::Float64),
         ColumnSchema::scalar(COL_FIELD_ID, casa_core::PrimitiveType::Int32),
@@ -903,8 +988,7 @@ fn write_bandpass_caltable(
             schema,
             subtype: "B Jones",
             parameter_type: Some("Complex"),
-            measurement_set_name: ms
-                .path()
+            measurement_set_name: source
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| "<in-memory>".to_string()),
             include_polarization_basis: true,
@@ -913,7 +997,10 @@ fn write_bandpass_caltable(
         mode,
     )?;
 
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
+        if index.is_multiple_of(256) {
+            control.check()?;
+        }
         let receptor_count = 2;
         writer.append(RecordValue::new(vec![
             RecordField::new(
@@ -994,16 +1081,16 @@ fn write_bandpass_caltable(
         (SubtableId::Antenna, "ANTENNA"),
         (SubtableId::Field, "FIELD"),
         (SubtableId::History, "HISTORY"),
-        (SubtableId::SpectralWindow, "SPECTRAL_WINDOW"),
     ])?;
-    metadata::write(
+    metadata::write_from_source(
+        ms,
         &writer.output_path().join("SPECTRAL_WINDOW"),
         &rows.iter().map(|row| row.spw_id).collect(),
         channel_bin_widths,
         selected_rows,
         request.combine.spectral_windows,
     )?;
-    writer.save_main()?;
+    writer.save_main_with_control(control)?;
 
     let field_ids = rows.iter().map(|row| row.field_id).collect::<BTreeSet<_>>();
     let spw_ids = rows.iter().map(|row| row.spw_id).collect::<BTreeSet<_>>();

@@ -11,6 +11,7 @@ use crate::{
     SimulatorOptions,
     simobserve::{
         Cancel, SimobserveError, SimobserveOutcome, check_cancel, simobserve_with_controls,
+        simobserve_with_stem,
     },
 };
 use casa_imaging_runtime::{Demand, admit, charge_process_caches};
@@ -90,7 +91,8 @@ pub fn default_parameters() -> Map<String, Value> {
         "threshold": "0.0001Jy",
         "graphics": "both",
         "verbose": false,
-        "overwrite": false
+        "overwrite": false,
+        "outformat": "msv2"
     });
     match value {
         Value::Object(map) => map,
@@ -243,7 +245,8 @@ pub fn simalma_with_controls<'a, 'b>(
             // Independent streams per dish. Random sample identity is not a
             // CASA contract; the native simulator owns its seeded stream.
             observation.seed = i64::from(crate::DEFAULT_SEED) + antenna as i64;
-            let result = simobserve_with_controls(
+            let dish_stem = plan.tp_dish_stem(antenna);
+            let result = simobserve_with_stem(
                 &crate::simobserve::SimobserveRequest {
                     parameters: observation.clone(),
                     workspace: Some(request.workspace.clone()),
@@ -252,6 +255,7 @@ pub fn simalma_with_controls<'a, 'b>(
                 },
                 sink.as_deref_mut(),
                 cancel,
+                dish_stem.as_deref(),
             )?;
             for mut path in result.products {
                 if plan.tp_antennas > 1 && path.to_string_lossy().ends_with(".ms") {
@@ -266,14 +270,19 @@ pub fn simalma_with_controls<'a, 'b>(
                 }
             }
             let noisy = if plan.noisy { ".noisy" } else { "" };
-            let suffix = if plan.tp_antennas > 1 {
+            let suffix = if plan.tp_antennas > 1 && dish_stem.is_none() {
                 format!(".Ant{antenna}")
             } else {
                 String::new()
             };
+            let extension = match observation.outformat {
+                crate::SimulatorFormat::Msv2 => ".sd.ms",
+                crate::SimulatorFormat::Msv4 => ".sd.ps.zarr",
+            };
+            let stem = dish_stem.as_deref().unwrap_or(&plan.tp_stem);
             plan.tp_vis.push(
                 plan.directory
-                    .join(format!("{}{noisy}.sd.ms{suffix}", plan.tp_stem)),
+                    .join(format!("{stem}{noisy}{extension}{suffix}")),
             );
         }
     }

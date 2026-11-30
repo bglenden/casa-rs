@@ -322,7 +322,7 @@ pub(super) fn signed_angles(direction: &MDirection) -> [f64; 2] {
     [if x == 0. && y == 0. { 0. } else { y.atan2(x) }, z.asin()]
 }
 
-pub(super) fn direction_radians(table: &Table, column: &str) -> MsResult<[f64; 2]> {
+pub(crate) fn direction_radians(table: &Table, column: &str) -> MsResult<[f64; 2]> {
     let units = table
         .column_keywords(column)
         .and_then(|metadata| metadata.get("QuantumUnits"));

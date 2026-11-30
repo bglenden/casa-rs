@@ -13,16 +13,277 @@
 //! data type. Array handles hold their metadata, which the count takes
 //! from its serialized size.
 
+use std::path::Path;
 use std::sync::Arc;
 
-use casa_observation::{FieldId, OrderedBaseline, ScanId};
+use casa_observation::{Catalogue, FieldId, ObservationError, OrderedBaseline, ScanId};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 use zarrs::group::Group;
 
-use super::ephemeris::EPHEMERIS_DATASET;
-use super::metadata::{data_groups, has_node, open_array, text};
-use super::read::{Dataset, GroupArrays};
+use super::ephemeris::{self, EPHEMERIS_DATASET};
+use super::held;
+use super::metadata::{has_node, invalid, open_array, selected_data_groups, storage, text};
+use super::read::{Dataset, GroupArrays, Msv4Observation, dataset_antennas};
+use crate::observation_io::OpenOptions;
+
+#[derive(Clone, Copy)]
+pub(super) enum OpeningProfile {
+    Full,
+    #[cfg(unix)]
+    Summary,
+    #[cfg(unix)]
+    Catalogue,
+}
+
+impl OpeningProfile {
+    pub(super) fn only_group(self) -> Option<&'static str> {
+        match self {
+            #[cfg(unix)]
+            Self::Summary => Some("base"),
+            _ => None,
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn group_identified_sessions(self) -> bool {
+        matches!(self, Self::Catalogue)
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn group_identified_sessions(self) -> bool {
+        false
+    }
+}
+
+impl Msv4Observation {
+    /// Open the processing set at `path`.
+    ///
+    /// Decoding runs on the calling thread: the codec options fix zarrs'
+    /// concurrency target at one rather than its default of the global rayon
+    /// pool's size.
+    ///
+    /// # Errors
+    ///
+    /// When the store is not a processing set of the supported profile.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, ObservationError> {
+        Self::open_with(path, &OpenOptions::default())
+    }
+
+    /// [`Self::open`] with `options`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn open_with(
+        path: impl AsRef<Path>,
+        options: &OpenOptions,
+    ) -> Result<Self, ObservationError> {
+        Self::open_granted(path, options, &mut |_| Ok(()))
+    }
+
+    /// [`Self::open_with`], asking `grant` for the bytes the opening will
+    /// hold: metadata before it is parsed, then before decoding any dataset
+    /// what each dataset holds once
+    /// open and, beyond, the largest dataset's decoding, projected from the
+    /// arrays' shapes and element sizes (the `opening` module). The
+    /// processing set's metadata documents and the projection are read
+    /// first. An error from `grant` refuses the opening with nothing more
+    /// decoded. What the opened observation holds is
+    /// [`Self::held_bytes`], to which a caller that admitted the grant
+    /// trims or raises its charge.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`], and whatever `grant` returns.
+    pub fn open_granted(
+        path: impl AsRef<Path>,
+        options: &OpenOptions,
+        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+    ) -> Result<Self, ObservationError> {
+        Self::open_granted_at(path.as_ref(), options, grant, None, OpeningProfile::Full)
+    }
+
+    /// Open the processing set only if its acquired directory matches the
+    /// caller's existing handle. A replacement detected during opening is
+    /// refused before handing a catalogue and visibility reader to the caller.
+    /// # Errors
+    /// The directory identity changed, or [`Self::open_granted`] failed.
+    pub fn open_granted_matching(
+        path: impl AsRef<Path>,
+        expected: &std::fs::File,
+        options: &OpenOptions,
+        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+    ) -> Result<Self, ObservationError> {
+        Self::open_granted_at(
+            path.as_ref(),
+            options,
+            grant,
+            Some(expected),
+            OpeningProfile::Full,
+        )
+    }
+
+    #[cfg(unix)]
+    pub(super) fn open_catalogue(
+        path: &Path,
+        expected: &std::fs::File,
+        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+    ) -> Result<Self, ObservationError> {
+        Self::open_granted_at(
+            path,
+            &OpenOptions::default(),
+            grant,
+            Some(expected),
+            OpeningProfile::Catalogue,
+        )
+    }
+
+    /// Open the base-group catalogue for the observation summary. Read no
+    /// alternate group's field or source records into that catalogue.
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn open_summary_base(
+        path: &Path,
+        expected: &std::fs::File,
+        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+    ) -> Result<Self, ObservationError> {
+        Self::open_granted_at(
+            path,
+            &OpenOptions::default(),
+            grant,
+            Some(expected),
+            OpeningProfile::Summary,
+        )
+    }
+
+    fn open_granted_at(
+        path: &Path,
+        options: &OpenOptions,
+        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+        expected: Option<&std::fs::File>,
+        profile: OpeningProfile,
+    ) -> Result<Self, ObservationError> {
+        #[cfg(unix)]
+        let directory = Arc::new(std::fs::File::open(path).map_err(storage)?);
+        #[cfg(unix)]
+        let generation = expected
+            .map(|expected| required_generation(expected, &directory))
+            .transpose()?;
+        #[cfg(not(unix))]
+        if expected.is_some() {
+            return Err(ObservationError::Unsupported {
+                what: "a bound MSv4 directory identity",
+            });
+        }
+        let metadata = held::metadata_bytes(path);
+        grant(metadata)?;
+        let (store, names) = open_processing_set(path)?;
+        let only_group = profile.only_group();
+        let projections: Vec<Projection> = names
+            .iter()
+            .map(|name| project(&store, &format!("/{name}"), only_group))
+            .collect();
+        let decoded = names
+            .iter()
+            .map(|name| held::dataset_bytes(&store, path, &format!("/{name}"), only_group))
+            .sum::<Result<usize, _>>()?;
+        grant(metadata.saturating_add(opening_bytes(&projections).max(decoded)))?;
+        let mut observation = Self {
+            root: path.to_path_buf(),
+            #[cfg(unix)]
+            directory,
+            store: store.clone(),
+            catalogue: Arc::new(Catalogue::default()),
+            datasets: Vec::new(),
+            options: super::codec_options(),
+            open: options.clone(),
+        };
+        let (antennas, per_dataset, receptors) = dataset_antennas(&store, &names)?;
+        observation.catalogue_mut().antennas = antennas;
+        for ((name, antennas), receptors) in names.iter().zip(&per_dataset).zip(receptors) {
+            observation.add_dataset(
+                &store,
+                path,
+                &format!("/{name}"),
+                antennas,
+                receptors,
+                profile,
+            )?;
+        }
+        let last_times: Vec<(Vec<FieldId>, f64)> = observation
+            .datasets
+            .iter()
+            .zip(&observation.catalogue.partitions)
+            .filter_map(|(dataset, entry)| {
+                let origin = entry.time_origin.day() + entry.time_origin.frac();
+                let last = dataset.times.last()?;
+                Some((
+                    entry.fields.clone(),
+                    origin + last / ephemeris::SECONDS_PER_DAY,
+                ))
+            })
+            .collect();
+        ephemeris::reach_last_tdb(&mut observation.catalogue_mut().fields, &last_times)?;
+        #[cfg(unix)]
+        if let Some(generation) = generation {
+            let current = std::fs::metadata(path).map_err(storage)?;
+            if generation != directory_generation(&current) {
+                return Err(changed_directory());
+            }
+        }
+        Ok(observation)
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn directory_generation(metadata: &std::fs::Metadata) -> (u64, u64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    )
+}
+
+#[cfg(unix)]
+fn required_generation(
+    expected: &std::fs::File,
+    opened: &std::fs::File,
+) -> Result<(u64, u64, i64, i64), ObservationError> {
+    let expected = directory_generation(&expected.metadata().map_err(storage)?);
+    let current = directory_generation(&opened.metadata().map_err(storage)?);
+    if (expected.0, expected.1) != (current.0, current.1) {
+        return Err(changed_directory());
+    }
+    Ok(current)
+}
+
+#[cfg(unix)]
+fn changed_directory() -> ObservationError {
+    invalid("the MSv4 directory changed after simulation imaging planned its output")
+}
+
+pub(super) fn open_processing_set(
+    path: &Path,
+) -> Result<(Arc<FilesystemStore>, Vec<String>), ObservationError> {
+    let store = Arc::new(FilesystemStore::new(path).map_err(storage)?);
+    let root = Group::open(store.clone(), "/").map_err(storage)?;
+    if text(root.attributes(), "type", "the processing set")? != "processing_set" {
+        return Err(invalid("the root group is not a processing_set"));
+    }
+    let mut names = std::fs::read_dir(path)
+        .map_err(storage)?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().join("zarr.json").is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    if names.is_empty() {
+        return Err(invalid("the processing set has no visibility datasets"));
+    }
+    Ok((store, names))
+}
 
 /// What decoding holds besides the arrays it decodes, at most: the codecs'
 /// contexts and the metadata documents parsed while a dataset opens.
@@ -63,7 +324,7 @@ pub(super) fn opening_bytes(projections: &[Projection]) -> usize {
 /// Dataset `path`'s opening, projected from its metadata. A dataset whose
 /// metadata does not state a shape projects nothing for it: opening refuses
 /// it, with the reason, before decoding it.
-pub(super) fn project(store: &Arc<FilesystemStore>, path: &str) -> Projection {
+fn project(store: &Arc<FilesystemStore>, path: &str, only_group: Option<&str>) -> Projection {
     let length = |name: &str| shape(store, &format!("{path}/{name}"), 0);
     let times = length("time");
     let baselines = length("baseline_id");
@@ -73,7 +334,7 @@ pub(super) fn project(store: &Arc<FilesystemStore>, path: &str) -> Projection {
     let scan_names = string_bytes(store, &format!("{path}/scan_name"), times);
     let records = Group::open(store.clone(), path)
         .ok()
-        .and_then(|group| data_groups(group.attributes()).ok())
+        .and_then(|group| selected_data_groups(group.attributes(), only_group).ok())
         .unwrap_or_default();
     let mut field_datasets: Vec<&str> = records
         .iter()
@@ -138,11 +399,15 @@ fn string_bytes(store: &Arc<FilesystemStore>, path: &str, elements: usize) -> us
 /// What array handle `array` holds: the handle, its metadata as parsed, at
 /// [`METADATA_FACTOR`] times its document's serialized bytes, and its codec
 /// chain.
-pub(super) fn handle_bytes(array: &Array<FilesystemStore>) -> usize {
-    size_of::<Array<FilesystemStore>>()
-        + HANDLE_BYTES
-        + METADATA_FACTOR
-            * serde_json::to_vec(&array.metadata()).map_or(0, |document| document.len())
+pub(super) fn handle_bytes<S>(array: &Array<S>) -> usize {
+    handle_bytes_from_document(
+        serde_json::to_vec(&array.metadata()).map_or(0, |document| document.len()),
+    )
+}
+
+pub(super) fn handle_bytes_from_document(encoded: usize) -> usize {
+    (size_of::<Array<FilesystemStore>>() + HANDLE_BYTES)
+        .saturating_add(METADATA_FACTOR.saturating_mul(encoded))
 }
 
 /// What `dataset` holds beyond its catalogue entries, by capacity.

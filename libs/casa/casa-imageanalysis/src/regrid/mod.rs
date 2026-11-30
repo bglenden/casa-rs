@@ -51,9 +51,12 @@ use casa_core::ArrayD;
 use ndarray::{IxDyn, ShapeBuilder};
 
 use crate::plane::PlaneIndex;
+use casa_core::cancellation::Cancellation;
 use casa_images::{ImageError, ImageInterface, ImagePixel};
 
 mod spectral;
+
+pub(crate) mod progress;
 mod task;
 
 use casa_images::resample::{Plane, RegridMethod, RegridPixel};
@@ -120,7 +123,16 @@ fn direction(coordinates: &CoordinateSystem, index: usize) -> &DirectionCoordina
 /// names, units, the spectral frame and rest frequency or the Stokes list,
 /// and the world value at each of the `shape` pixels of their axes.
 fn same_axes(a: &CoordinateModel, b: &CoordinateModel, shape: &[usize]) -> bool {
-    same_axis_grid(a, b, shape, |pixel| {
+    same_axes_with_cancellation(a, b, shape, None).expect("no cancellation token")
+}
+
+fn same_axes_with_cancellation(
+    a: &CoordinateModel,
+    b: &CoordinateModel,
+    shape: &[usize],
+    cancellation: Option<&Cancellation>,
+) -> Result<bool, ImageError> {
+    same_axis_grid(a, b, shape, cancellation, |pixel| {
         a.to_world(pixel).ok().zip(b.to_world(pixel).ok())
     })
 }
@@ -129,8 +141,9 @@ fn same_axis_grid(
     a: &CoordinateModel,
     b: &CoordinateModel,
     shape: &[usize],
+    cancellation: Option<&Cancellation>,
     mut worlds: impl FnMut(&[f64]) -> Option<(Vec<f64>, Vec<f64>)>,
-) -> bool {
+) -> Result<bool, ImageError> {
     let close = |x: f64, y: f64| (x - y).abs() <= 1e-12 * x.abs().max(y.abs());
     let identity = match (a, b) {
         (CoordinateModel::Spectral(a), CoordinateModel::Spectral(b)) => {
@@ -144,10 +157,10 @@ fn same_axis_grid(
         && a.axis_names() == b.axis_names()
         && a.axis_units() == b.axis_units())
     {
-        return false;
+        return Ok(false);
     }
     let pixels: usize = shape.iter().product();
-    (0..pixels).all(|k| {
+    let mut equal = |k| {
         let mut rest = k;
         let pixel: Vec<f64> = shape
             .iter()
@@ -158,7 +171,23 @@ fn same_axis_grid(
             })
             .collect();
         worlds(&pixel).is_some_and(|(x, y)| x.iter().zip(&y).all(|(p, q)| close(*p, *q)))
-    })
+    };
+    if cancellation.is_none() {
+        return Ok((0..pixels).all(equal));
+    }
+    for start in (0..pixels).step_by(progress::BATCH_SIZE) {
+        let end = (start + progress::BATCH_SIZE).min(pixels);
+        if !progress::coordinate_batch(start, cancellation, || Ok((start..end).all(&mut equal)))? {
+            return Ok(false);
+        }
+        #[cfg(feature = "selected-image-test-hooks")]
+        if a.coordinate_type() == CoordinateType::Direction {
+            crate::selected_image_test_hooks::observe(
+                crate::selected_image_test_hooks::Checkpoint::AlignedDirectionBlock,
+            );
+        }
+    }
+    Ok(true)
 }
 
 /// A direction coordinate with its longitude and latitude pixel axes.
@@ -183,6 +212,7 @@ fn plan_axes<'a>(
     input: &'a CoordinateSystem,
     input_shape: &[usize],
     template: &'a RegridTemplate,
+    cancellation: Option<&Cancellation>,
 ) -> Result<AxesPlan<'a>, ImageError> {
     let refuse = |why: String| ImageError::InvalidMetadata(format!("regrid: {why}"));
     if input_shape.len() != template.shape.len()
@@ -212,6 +242,7 @@ fn plan_axes<'a>(
     let mut template_coordinates = true;
     let mut spectral = None;
     for k in 0..input.n_coordinates() {
+        progress::check(cancellation)?;
         let ours = input.coordinate(k);
         let theirs = template.coordinates.coordinate(k);
         if k == in_index {
@@ -231,7 +262,7 @@ fn plan_axes<'a>(
         let out_shape: Vec<_> = visible.iter().map(|&axis| template.shape[axis]).collect();
         let equivalent = || {
             if visible.len() == axes.len() {
-                return same_axes(ours, theirs, &in_shape);
+                return same_axes_with_cancellation(ours, theirs, &in_shape, cancellation);
             }
             let mut input_pixel = input.local_reference_pixel(k);
             let mut target_pixel = template.coordinates.local_reference_pixel(k);
@@ -239,7 +270,7 @@ fn plan_axes<'a>(
                 .iter()
                 .enumerate()
                 .filter_map(|(local, axis)| axis.map(|_| local));
-            same_axis_grid(ours, theirs, &in_shape, |pixel| {
+            same_axis_grid(ours, theirs, &in_shape, cancellation, |pixel| {
                 for (local, &value) in local.clone().zip(pixel) {
                     input_pixel[local] = value;
                     target_pixel[local] = value;
@@ -252,11 +283,11 @@ fn plan_axes<'a>(
         let degenerate = in_shape.iter().chain(&out_shape).all(|n| *n == 1);
         if degenerate && ours.coordinate_type() == theirs.coordinate_type() {
             // Not regridded: the output keeps the input's coordinate.
-            if !equivalent() {
+            if !equivalent()? {
                 coordinates.replace_coordinate(k, ours.clone());
                 template_coordinates = false;
             }
-        } else if in_shape != out_shape || !equivalent() {
+        } else if in_shape != out_shape || !equivalent()? {
             if !along_frequency {
                 return Err(refuse(format!(
                     "the {} axes differ between the input and the template; casa-rs regrids the \
@@ -425,26 +456,28 @@ fn positions(
     input: &DirectionCoordinate,
     output: &DirectionCoordinate,
     [nx, ny]: [usize; 2],
-) -> Vec<Option<[f64; 2]>> {
+    cancellation: Option<&Cancellation>,
+) -> Result<Vec<Option<[f64; 2]>>, ImageError> {
+    let pixels = || (0..ny).flat_map(|j| (0..nx).map(move |i| [i as f64, j as f64]));
     if let Some(affine) = direction_affine(input, output, [nx, ny]) {
-        return (0..ny)
-            .flat_map(|j| (0..nx).map(move |i| [i as f64, j as f64]))
-            .map(|output| Some(affine.source_pixel(output)))
-            .collect();
+        return progress::coordinate_positions(
+            nx * ny,
+            pixels().map(|output| Some(affine.source_pixel(output))),
+            cancellation,
+        );
     }
-    let mut grid = Vec::with_capacity(nx * ny);
-    for j in 0..ny {
-        for i in 0..nx {
-            let position = output
-                .to_world(&[i as f64, j as f64])
+    progress::coordinate_positions(
+        nx * ny,
+        pixels().map(|pixel| {
+            output
+                .to_world(&pixel)
                 .and_then(|world| input.to_pixel(&world))
                 .ok()
                 .filter(|pixel| pixel.iter().all(|value| value.is_finite()))
-                .map(|pixel| [pixel[0], pixel[1]]);
-            grid.push(position);
-        }
-    }
-    grid
+                .map(|pixel| [pixel[0], pixel[1]])
+        }),
+        cancellation,
+    )
 }
 
 /// Whether an image of `coordinates` and `shape` can be regridded onto
@@ -460,7 +493,7 @@ pub fn check_regrid(
     shape: &[usize],
     template: &RegridTemplate,
 ) -> Result<(), ImageError> {
-    plan_axes(false, coordinates, shape, template).map(drop)
+    plan_axes(false, coordinates, shape, template, None).map(drop)
 }
 
 /// Whether [`regrid_along_frequency`] can regrid an image of `coordinates`
@@ -475,7 +508,7 @@ pub fn check_regrid_along_frequency(
     shape: &[usize],
     template: &RegridTemplate,
 ) -> Result<bool, ImageError> {
-    plan_axes(true, coordinates, shape, template).map(|plan| plan.spectral.is_some())
+    plan_axes(true, coordinates, shape, template, None).map(|plan| plan.spectral.is_some())
 }
 
 /// Regrid `input`'s direction axes onto `template` by `method`.
@@ -494,7 +527,20 @@ where
     T: ImagePixel + Into<f64> + From<f32> + Copy,
     I: ImageInterface<T>,
 {
-    regrid_with(false, input, template, method, false)
+    regrid_direction(input, template, method, None)
+}
+
+pub(crate) fn regrid_direction<T, I>(
+    input: &I,
+    template: &RegridTemplate,
+    method: RegridMethod,
+    cancellation: Option<&Cancellation>,
+) -> Result<Regridded<T>, ImageError>
+where
+    T: ImagePixel + Into<f64> + From<f32> + Copy,
+    I: ImageInterface<T>,
+{
+    regrid_with(false, input, template, method, false, cancellation)
 }
 
 /// CASA `LinearMosaic` regrids the weighted pointing inside the output
@@ -503,7 +549,7 @@ pub(crate) fn regrid_mosaic_pointing(
     input: &impl ImageInterface<f32>,
     template: &RegridTemplate,
 ) -> Result<Regridded<f32>, ImageError> {
-    regrid_with(false, input, template, RegridMethod::Linear, true)
+    regrid_with(false, input, template, RegridMethod::Linear, true, None)
 }
 
 /// Regrid `input`'s direction axes onto `template` by `method`, and its
@@ -526,7 +572,7 @@ where
     T: ImagePixel + Into<f64> + From<f32> + Copy,
     I: ImageInterface<T>,
 {
-    regrid_with(true, input, template, method, false)
+    regrid_with(true, input, template, method, false, None)
 }
 
 fn regrid_with<T, I>(
@@ -535,13 +581,21 @@ fn regrid_with<T, I>(
     template: &RegridTemplate,
     method: RegridMethod,
     mosaic_pointing: bool,
+    cancellation: Option<&Cancellation>,
 ) -> Result<Regridded<T>, ImageError>
 where
     T: ImagePixel + Into<f64> + From<f32> + Copy,
     I: ImageInterface<T>,
 {
+    progress::check(cancellation)?;
     let input_shape = input.shape().to_vec();
-    let plan = plan_axes(along_frequency, input.coordinates(), &input_shape, template)?;
+    let plan = plan_axes(
+        along_frequency,
+        input.coordinates(),
+        &input_shape,
+        template,
+        cancellation,
+    )?;
     let ((input_direction, in_axis), (output_direction, out_axis)) = (plan.input, plan.output);
     let scale = jy_per_pixel_scale(input.units(), input_direction, output_direction);
     let in_plane = in_axis.map(|axis| input_shape[axis]);
@@ -553,14 +607,18 @@ where
         && input_shape == template.shape
         && in_axis == out_axis
         && plan.spectral.is_none()
-        && same_axes(
+        && same_axes_with_cancellation(
             &CoordinateModel::Direction(input_direction.clone()),
             &CoordinateModel::Direction(output_direction.clone()),
             &in_plane,
-        )
+            cancellation,
+        )?
     {
+        progress::check(cancellation)?;
+        let data = input.get()?;
+        progress::check(cancellation)?;
         return Ok(Regridded {
-            data: input.get()?,
+            data,
             mask: input
                 .default_mask()?
                 .unwrap_or_else(|| ArrayD::from_elem(IxDyn(&input_shape).f(), true)),
@@ -569,7 +627,7 @@ where
             scale,
         });
     }
-    let mut grid = positions(input_direction, output_direction, out_plane);
+    let mut grid = positions(input_direction, output_direction, out_plane, cancellation)?;
     let method = if mosaic_pointing
         && clip_pointing_grid(
             &mut grid,
@@ -585,7 +643,9 @@ where
     } else {
         method
     };
+    progress::check(cancellation)?;
     let data = input.get()?;
+    progress::check(cancellation)?;
     let mask = input.default_mask()?;
     let (mut out_data, mut out_mask) = sample_direction_planes(
         &data,
@@ -596,13 +656,14 @@ where
             positions: &grid,
             method,
             scale,
+            cancellation,
         },
         1,
         |value: T, _| value.into(),
         |_, _, value| T::from(value as f32),
-    );
+    )?;
     if let Some(spectral) = &plan.spectral {
-        (out_data, out_mask) = spectral.apply(&out_data, &out_mask, &template.shape);
+        (out_data, out_mask) = spectral.apply(&out_data, &out_mask, &template.shape)?;
     }
     Ok(Regridded {
         data: out_data,
@@ -619,6 +680,7 @@ struct DirectionSampling<'a> {
     positions: &'a [Option<[f64; 2]>],
     method: RegridMethod,
     scale: f64,
+    cancellation: Option<&'a Cancellation>,
 }
 
 fn sample_direction_planes<T>(
@@ -628,7 +690,7 @@ fn sample_direction_planes<T>(
     components: usize,
     read: impl Fn(T, usize) -> f64,
     write: impl Fn(T, usize, f64) -> T,
-) -> (ArrayD<T>, ArrayD<bool>)
+) -> Result<(ArrayD<T>, ArrayD<bool>), ImageError>
 where
     T: ImagePixel + Copy,
 {
@@ -638,6 +700,7 @@ where
         positions,
         method,
         scale,
+        cancellation,
     } = sampling;
     let input_shape = data.shape();
     let in_plane = in_axis.map(|axis| input_shape[axis]);
@@ -654,27 +717,78 @@ where
     let planes = PlaneIndex::new(input_shape, in_axis);
     let out_planes = PlaneIndex::new(&direction_shape, out_axis);
     for plane_number in 0..planes.count() {
+        progress::check(cancellation)?;
         if let (Some(values), Some(mask)) = (plane_mask.as_mut(), mask) {
-            planes.read(plane_number, mask, values, |v| *v);
+            if let Some(cancellation) = cancellation {
+                progress::read_plane(
+                    planes.view(plane_number, mask),
+                    values,
+                    |v| *v,
+                    cancellation,
+                )?;
+            } else {
+                planes.read(plane_number, mask, values, |v| *v);
+            }
         }
         for component in 0..components {
-            planes.read(plane_number, data, &mut plane, |v| read(*v, component));
+            progress::check(cancellation)?;
+            let convert = |value: &T| read(*value, component);
+            if let Some(cancellation) = cancellation {
+                progress::read_plane(
+                    planes.view(plane_number, data),
+                    &mut plane,
+                    convert,
+                    cancellation,
+                )?;
+            } else {
+                planes.read(plane_number, data, &mut plane, convert);
+            }
             let view = Plane {
                 data: &plane,
                 mask: plane_mask.as_deref(),
                 shape: in_plane,
             };
-            for (k, at) in positions.iter().enumerate() {
-                let sampled = at.and_then(|at| view.sample(method, at));
-                let value = sampled.map_or(0.0, |value| scale * value);
-                out_values[k] = write(out_values[k], component, value);
-                out_valid[k] = sampled.is_some();
+            for (batch, positions) in positions.chunks(progress::BATCH_SIZE).enumerate() {
+                progress::check(cancellation)?;
+                let start = batch * progress::BATCH_SIZE;
+                #[cfg(feature = "imregrid-test-hooks")]
+                if plane_number == 0 && component == 0 {
+                    use crate::imregrid_test_hooks::{Checkpoint, observe};
+                    observe(Checkpoint::InterpolationBatchStarted(start));
+                }
+                let values = &mut out_values[start..start + positions.len()];
+                let valid = &mut out_valid[start..start + positions.len()];
+                for ((at, pixel), good) in positions.iter().zip(values).zip(valid) {
+                    let sampled = at.and_then(|at| view.sample(method, at));
+                    let value = sampled.map_or(0.0, |value| scale * value);
+                    *pixel = write(*pixel, component, value);
+                    *good = sampled.is_some();
+                }
+                #[cfg(feature = "imregrid-test-hooks")]
+                if plane_number == 0 && component == 0 {
+                    use crate::imregrid_test_hooks::{Checkpoint, observe};
+                    observe(Checkpoint::InterpolationBatchFinished(start));
+                }
             }
+            progress::check(cancellation)?;
         }
-        out_planes.write(plane_number, &out_values, &mut out_data);
-        out_planes.write(plane_number, &out_valid, &mut out_mask);
+        if let Some(cancellation) = cancellation {
+            progress::write_plane(
+                out_planes.view_mut(plane_number, &mut out_data),
+                &out_values,
+                cancellation,
+            )?;
+            progress::write_plane(
+                out_planes.view_mut(plane_number, &mut out_mask),
+                &out_valid,
+                cancellation,
+            )?;
+        } else {
+            out_planes.write(plane_number, &out_values, &mut out_data);
+            out_planes.write(plane_number, &out_valid, &mut out_mask);
+        }
     }
-    (out_data, out_mask)
+    Ok((out_data, out_mask))
 }
 
 fn clip_pointing_grid(
@@ -783,6 +897,7 @@ mod tests {
                 replicate: false,
                 method: RegridMethod::Nearest,
                 image_tool: None,
+                cancellation: None,
             },
         )
         .unwrap();
@@ -892,7 +1007,7 @@ mod tests {
             coordinates: output,
             shape: vec![4, 4],
         };
-        let error = plan_axes(false, &input, &[4, 4], &template)
+        let error = plan_axes(false, &input, &[4, 4], &template, None)
             .err()
             .expect("frame mismatch");
         assert!(error.to_string().contains("conversion frames differ"));
@@ -915,7 +1030,7 @@ mod tests {
             .with_reference_pixel([30.0, 32.5])
             .with_increment([-0.5 * arcsec, 0.5 * arcsec]);
         assert!(same_tangent_plane(&input, &output, 0.0));
-        let affine = positions(&input, &output, [60, 64]);
+        let affine = positions(&input, &output, [60, 64], None).unwrap();
         for (k, at) in affine.iter().enumerate() {
             let (i, j) = ((k % 60) as f64, (k / 60) as f64);
             let world = output.to_world(&[i, j]).unwrap();
@@ -941,7 +1056,7 @@ mod tests {
         );
         let output = input.clone().with_reference_pixel([16.1, 16.0]);
         assert!(output.to_world(&[0.0, 0.0]).is_err());
-        let grid = positions(&input, &output, [33, 33]);
+        let grid = positions(&input, &output, [33, 33], None).unwrap();
         assert!(grid[0].is_none(), "{:?}", grid[0]);
         assert!(grid[16 + 16 * 33].is_some());
     }

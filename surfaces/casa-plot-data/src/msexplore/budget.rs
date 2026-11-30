@@ -117,10 +117,14 @@ pub(super) fn compact_scatter_series(
             let indices = sampled_indices(entry.points.len(), quota);
             kept_points += indices.len();
             let points = indices.iter().map(|&index| entry.points[index]).collect();
-            let provenance = indices
-                .iter()
-                .map(|&index| entry.provenance[index].clone())
-                .collect();
+            let provenance = if entry.provenance.is_empty() {
+                Vec::new()
+            } else {
+                indices
+                    .iter()
+                    .map(|&index| entry.provenance[index].clone())
+                    .collect()
+            };
             let plotms_metadata = if entry.plotms_metadata.is_empty() {
                 Vec::new()
             } else {

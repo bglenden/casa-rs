@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use casa_tables::{Table, TableError, TablePartNames};
 use pyo3::prelude::*;
 
+use super::attachment::AttachmentState;
 use super::{AttachedMs, PyMsTool, runtime_error, strict_bool};
 
 #[cfg(unix)]
@@ -154,7 +155,7 @@ impl PyMsTool {
         read: impl FnOnce(Option<&AttachedMs>) -> PyResult<T> + Send,
     ) -> PyResult<T> {
         py.detach(|| {
-            let attached = self.attached.lock().map_err(runtime_error)?;
+            let attached = self.attached.lock()?;
             read(attached.as_ref())
         })
     }
@@ -164,11 +165,17 @@ impl PyMsTool {
 impl PyMsTool {
     #[pyo3(signature = (), text_signature = "($self)")]
     fn name(&self, py: Python<'_>) -> PyResult<String> {
-        self.attachment_info(py, |attached| {
-            Ok(attached.map_or_else(
-                || "none".into(),
-                |ms| ms.name.to_string_lossy().into_owned(),
-            ))
+        if let Some(name) = self.attached.split_name() {
+            return Ok(name);
+        }
+        py.detach(|| {
+            let attached = self.attached.lock_state()?;
+            let path = match &*attached {
+                AttachmentState::Native(ms) => ms.as_ref().map(|ms| &ms.name),
+                #[cfg(unix)]
+                AttachmentState::Msv4 { name, .. } => Some(name),
+            };
+            Ok(path.map_or_else(|| "none".into(), |name| name.to_string_lossy().into_owned()))
         })
     }
 
@@ -185,7 +192,14 @@ impl PyMsTool {
 
     #[pyo3(signature = (), text_signature = "($self)")]
     fn iswritable(&self, py: Python<'_>) -> PyResult<bool> {
-        self.attachment_info(py, |attached| Ok(attached.is_some_and(|ms| ms.writable)))
+        py.detach(|| {
+            let attached = self.attached.lock_state()?;
+            Ok(match &*attached {
+                AttachmentState::Native(ms) => ms.as_ref().is_some_and(|ms| ms.writable),
+                #[cfg(unix)]
+                AttachmentState::Msv4 { .. } => false,
+            })
+        })
     }
 
     #[pyo3(signature = (), text_signature = "($self)")]

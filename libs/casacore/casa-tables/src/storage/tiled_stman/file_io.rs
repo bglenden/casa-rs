@@ -1037,12 +1037,23 @@ impl TiledFileIO {
         start: &[usize],
         shape: &[usize],
     ) -> Result<ArrayD<T>, StorageError> {
+        self.get_slice_with_tile_check(start, shape, || false)
+    }
+
+    /// Reads a Fortran-order slice, stopping if the callback returns true
+    /// after copying a physical tile into the private result.
+    pub fn get_slice_with_tile_check<T: TilePixel>(
+        &mut self,
+        start: &[usize],
+        shape: &[usize],
+        after_tile: impl FnMut() -> bool,
+    ) -> Result<ArrayD<T>, StorageError> {
         let nelem = shape
             .iter()
             .try_fold(1usize, |n, &dim| n.checked_mul(dim))
             .ok_or_else(|| StorageError::FormatMismatch("slice size overflow".into()))?;
         let mut result = vec![T::default(); nelem];
-        self.get_slice_into(start, shape, &mut result)?;
+        self.get_slice_into_checked(start, shape, &mut result, after_tile)?;
         ArrayD::from_shape_vec(IxDyn(shape).f(), result)
             .map_err(|e| StorageError::FormatMismatch(format!("array shape: {e}")))
     }
@@ -1054,6 +1065,16 @@ impl TiledFileIO {
         start: &[usize],
         shape: &[usize],
         result: &mut [T],
+    ) -> Result<(), StorageError> {
+        self.get_slice_into_checked(start, shape, result, || false)
+    }
+
+    fn get_slice_into_checked<T: TilePixel>(
+        &mut self,
+        start: &[usize],
+        shape: &[usize],
+        result: &mut [T],
+        mut after_tile: impl FnMut() -> bool,
     ) -> Result<(), StorageError> {
         let ndim = self.cube_shape.len();
         assert!(ndim <= MAX_NDIM, "ndim exceeds MAX_NDIM");
@@ -1179,6 +1200,10 @@ impl TiledFileIO {
                             }
                         }
                     }
+                }
+                let interrupted = after_tile();
+                if interrupted {
+                    return Err(StorageError::Interrupted);
                 }
             }
 

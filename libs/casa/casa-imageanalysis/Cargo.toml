@@ -18,6 +18,13 @@ targets = ["x86_64-unknown-linux-gnu"]
 [lints]
 workspace = true
 
+[features]
+imregrid-test-hooks = []
+immoments-test-hooks = []
+selected-image-test-hooks = []
+immath-test-hooks = ["casa-images/image-expr-test-hooks"]
+imstat-test-hooks = ["casa-lattices/statistics-test-hooks"]
+
 [dependencies]
 casa-images.workspace = true
 casa-components.workspace = true

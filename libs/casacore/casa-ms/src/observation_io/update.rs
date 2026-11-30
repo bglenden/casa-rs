@@ -48,10 +48,11 @@ fn intents() -> &'static Mutex<HashSet<PathBuf>> {
 }
 
 /// This process's write intent on one store, released when dropped.
-struct Intent(PathBuf);
+#[derive(Debug)]
+pub(super) struct Intent(PathBuf);
 
 impl Intent {
-    fn take(path: &Path) -> Result<Self, ObservationError> {
+    pub(super) fn take(path: &Path) -> Result<Self, ObservationError> {
         let path = path.canonicalize().map_err(storage)?;
         let mut held = intents()
             .lock()
@@ -782,6 +783,78 @@ mod tests {
             stray,
             "the killed replacement's temporary file stays, unread"
         );
+    }
+
+    #[test]
+    fn a_whole_msv4_replacement_shares_the_live_update_intent() {
+        use crate::observation_io::creation::Msv4Replacement;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = fixture(root.path());
+        let before = contents(&path);
+        let observation = super::super::Msv4Observation::open(&path).unwrap();
+        let request = [UpdateTarget::new("base", WritableRole::Visibilities)];
+        let update = open_update(&path, &OpenOptions::default(), &request).unwrap();
+        for result in [
+            Msv4Replacement::hold(&path),
+            Msv4Replacement::hold_opened(&observation),
+        ] {
+            assert!(matches!(result, Err(ObservationError::Conflict { .. })));
+        }
+        assert_eq!(contents(&path), before);
+        drop(update);
+        let replacement = Msv4Replacement::hold_opened(&observation).unwrap();
+        assert!(matches!(
+            open_update(&path, &OpenOptions::default(), &request),
+            Err(ObservationError::Conflict { .. })
+        ));
+        drop(replacement);
+        assert!(open_update(&path, &OpenOptions::default(), &request).is_ok());
+    }
+
+    /// A late path substitution cannot redirect an already bound write.
+    #[test]
+    fn late_directory_replacement_does_not_redirect_a_bound_update() {
+        let root = tempfile::tempdir().expect("root");
+        let other = tempfile::tempdir_in(root.path()).expect("other");
+        let path = fixture(root.path());
+        let replacement = fixture(other.path());
+        let relocated = root.path().join("relocated.ps.zarr");
+        let before = contents(&replacement);
+        let observation = super::super::Msv4Observation::open(&path).unwrap();
+        let session = UpdateSession::over_msv4(
+            observation,
+            &[UpdateTarget::new("base", WritableRole::Visibilities)],
+        )
+        .unwrap();
+        let request = request(session.observation());
+        let mut traversal = session.observation().bind_read(&request).unwrap();
+        let mut updater = session.updater(&request, &[0]).unwrap();
+        let mut buffers = BatchBuffers::default();
+        let Some(ReadEvent::Batch(batch)) = traversal.next(&mut buffers).unwrap() else {
+            panic!("fixture has a visibility batch");
+        };
+        std::fs::rename(&path, &relocated).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        let patched = batch.shape().iter().product::<usize>();
+        updater.write(&batch, &[doubled(&batch).view()]).unwrap();
+        updater
+            .finish()
+            .expect("the captured store stays addressable");
+        assert!(
+            contents(&path) == before,
+            "the replacement store must stay unchanged"
+        );
+        let (values, flags) = contents(&relocated);
+        assert_eq!(flags, before.1);
+        for (index, (&actual, &original)) in values.iter().zip(&before.0).enumerate() {
+            let expected = if index < patched {
+                original * 2.0
+            } else {
+                original
+            };
+            assert_eq!(actual, expected, "element {index} of the captured store");
+        }
     }
 
     /// An absent chunk (one equal to the fill value is never stored) is

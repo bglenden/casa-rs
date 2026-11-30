@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! `simobserve`'s parameters, with CASA 6.7.6's names, types and defaults.
 
+use crate::SimulatorFormat;
 use crate::simutil::direction::Directions;
 
 /// CASA's `simobserve` parameters, as `casatasks.simobserve` takes them.
@@ -95,7 +96,8 @@ pub struct SimobserveParameters {
     pub leakage: f64,
     /// ALMA's correlator, for the correlator efficiency (`correlator`).
     pub correlator: String,
-    /// `both`, `screen`, `file` or `none` (`graphics`).
+    /// `both`, `screen`, `file` or `none` (`graphics`). MSv4 continuation
+    /// requires `none`.
     pub graphics: String,
     /// Log more, and apply the shadow and elevation limits (`verbose`).
     pub verbose: bool,
@@ -103,6 +105,45 @@ pub struct SimobserveParameters {
     /// replaces them without asking: the task writes only inside the
     /// project directory.
     pub overwrite: bool,
+    /// Format of a new observation, MSv2 by default.
+    pub outformat: SimulatorFormat,
+}
+
+impl SimobserveParameters {
+    /// Why the requested output format cannot carry this run, if any.
+    #[must_use]
+    pub fn output_format_refusal(&self) -> Option<&'static str> {
+        if self.outformat == SimulatorFormat::Msv2 {
+            return None;
+        }
+        // CASA applies leakage only on a new prediction.
+        let tsys_noise = matches!(self.thermalnoise.as_str(), "tsys-manual" | "tsys-atm");
+        let continuing_thermal_noise =
+            self.obsmode.is_empty() && self.sdantlist.is_empty() && tsys_noise;
+        if !continuing_thermal_noise && !matches!(self.obsmode.as_str(), "int" | "sd") {
+            return Some(
+                "MSv4 simobserve creates observations with obsmode='int' or 'sd' or adds Tsys noise to an existing interferometric observation (#1055)",
+            );
+        }
+        if !continuing_thermal_noise && self.leakage > 0.0 {
+            return Some("MSv4 simobserve creation requires leakage=0 (#1055)");
+        }
+        let fresh_tsys_noise = tsys_noise
+            && (self.obsmode == "int"
+                || (self.obsmode == "sd" && matches!(self.graphics.as_str(), "" | "none")));
+        if !continuing_thermal_noise && !self.thermalnoise.is_empty() && !fresh_tsys_noise {
+            return Some(
+                "MSv4 simobserve supports Tsys thermal noise on interferometric observations or on fresh single-dish observations with graphics='none' (#1055)",
+            );
+        }
+        if continuing_thermal_noise && !matches!(self.graphics.as_str(), "" | "none") {
+            return Some("MSv4 simobserve continuation requires graphics='none' (#1055)");
+        }
+        if self.obsmode == "sd" && !matches!(self.graphics.as_str(), "" | "none" | "file") {
+            return Some("MSv4 single-dish simobserve requires graphics='none' or 'file' (#1055)");
+        }
+        None
+    }
 }
 
 impl Default for SimobserveParameters {
@@ -147,6 +188,7 @@ impl Default for SimobserveParameters {
             graphics: "both".to_string(),
             verbose: false,
             overwrite: true,
+            outformat: SimulatorFormat::Msv2,
         }
     }
 }

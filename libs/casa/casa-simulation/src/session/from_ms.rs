@@ -36,6 +36,10 @@ use std::path::Path;
 use casa_core::ArrayValue;
 use casa_ms::MeasurementSet;
 use casa_ms::derived::engine::raw_field_phase_direction;
+use casa_ms::observation_io::{
+    INTEGRATION_SCAN_BYTES, Msv2Acquisitions, Msv2Integration, Msv2PackedGeneration,
+    visit_msv2_integrations,
+};
 use casa_tables::{
     RequiredScalarColumnDestination, RequiredScalarColumnValuesMut, Table, TableOptions,
 };
@@ -58,9 +62,6 @@ pub(super) mod polynomial;
 #[path = "from_ms_scans.rs"]
 mod scan_groups;
 
-/// MAIN rows read at a time while finding the scans.
-const SCAN_READ_ROWS: usize = 1024;
-
 /// Two directions closer than this, radians, are one: a POINTING row at a
 /// scan's phase centre (about 0.2 mas).
 const SAME_DIRECTION_RAD: f64 = 1e-9;
@@ -68,6 +69,7 @@ const SAME_DIRECTION_RAD: f64 = 1e-9;
 /// The MeasurementSet a session opened with `openfromms`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct OpenedMs {
+    pub(crate) acquisitions: std::sync::Arc<Vec<Msv2Acquisitions>>,
     /// Whether MAIN has MODEL_DATA, which CASA's `predict` sets to 1.
     pub(crate) model_data: bool,
     /// Whether MAIN has CORRECTED_DATA, which CASA's `predict` and
@@ -109,11 +111,17 @@ impl Simulator {
         // The session holds the MeasurementSet it read: `close` and the
         // POINTING reads find it whatever the working directory is by then.
         let path = std::path::absolute(path.as_ref()).map_err(|error| raised(&error))?;
+        if casa_ms::observation_io::is_msv4_store(&path) {
+            return super::from_observation::open(&path, options);
+        }
         // Declare admission first so cached FIELD cells drop before its
         // reservation on errors as well as on the successful return.
         let phase_memory;
+        let generation = Msv2PackedGeneration::capture(&path);
         let ms = MeasurementSet::open(&path).map_err(|error| raised(&error))?;
         let mut session = Self::open(&path, options);
+        session.packed_generation =
+            Some(generation.and_then(|snapshot| snapshot.with_prediction_geometry(&ms)));
         session.antennas = read_antennas(&ms)?;
         session.observations = read_observations(&ms)?;
         let mappings = descriptions::read(&ms, &session.options.resources)?;
@@ -134,6 +142,7 @@ impl Simulator {
             scans,
             times_s: scan_times_s,
             integrations,
+            acquisitions,
             memory,
         } = read_scans(&ms, &session)?;
         session.scans = scans;
@@ -144,6 +153,7 @@ impl Simulator {
                 .is_some_and(|schema| schema.contains_column(column))
         };
         session.opened = Some(OpenedMs {
+            acquisitions: std::sync::Arc::new(acquisitions),
             model_data: has("MODEL_DATA"),
             corrected_data: has("CORRECTED_DATA"),
             scan_times_s,
@@ -354,8 +364,6 @@ fn read_fields(session: &Simulator, ms: &MeasurementSet) -> SimulatorResult<Vec<
 fn read_scans(ms: &MeasurementSet, session: &Simulator) -> SimulatorResult<ReadScans> {
     let fields = &session.fields;
     let mappings = &session.data_descriptions;
-    let main = ms.main_table();
-    let rows = main.row_count();
     let count = scan_groups::count(ms, &session.options.resources)?;
     let mut memory = casa_imaging_runtime::admit(
         session.options.resources.host(),
@@ -364,121 +372,51 @@ fn read_scans(ms: &MeasurementSet, session: &Simulator) -> SimulatorResult<ReadS
             phase: "reading stored simulation integrations",
             memory: (count as u64)
                 .saturating_mul(
-                    (size_of::<Scan>() + size_of::<[f64; 2]>() + size_of::<Vec<f64>>() + 8) as u64,
+                    (size_of::<Scan>()
+                        + size_of::<[f64; 2]>()
+                        + size_of::<Vec<f64>>()
+                        + size_of::<Msv2Acquisitions>()
+                        + 8) as u64,
                 )
-                .saturating_add(512 << 10),
+                .saturating_add(INTEGRATION_SCAN_BYTES as u64 + (256 << 10)),
         },
     )
     .map_err(SimulatorError::admission)?;
     let mut scans: Vec<Scan> = Vec::with_capacity(count);
     let mut times_s: Vec<[f64; 2]> = Vec::with_capacity(count);
     let mut integrations: Vec<Vec<f64>> = Vec::with_capacity(count);
-    let (mut numbers, mut field_ids, mut descriptions) = (Vec::new(), Vec::new(), Vec::new());
-    let mut observation_ids = Vec::new();
-    let mut array_ids = Vec::new();
-    let mut row_times = Vec::new();
-    let mut indices = Vec::with_capacity(SCAN_READ_ROWS.min(rows));
-    for first in (0..rows).step_by(SCAN_READ_ROWS) {
-        indices.clear();
-        indices.extend(first..rows.min(first + SCAN_READ_ROWS));
-        for column in [&mut numbers, &mut field_ids, &mut descriptions] {
-            column.clear();
+    let mut acquisitions = Vec::with_capacity(count);
+    let mut failure = None;
+    visit_msv2_integrations(ms, |integration| {
+        if failure.is_some() {
+            return;
         }
-        row_times.clear();
-        observation_ids.clear();
-        array_ids.clear();
-        main.required_scalar_columns_for_rows_into(
-            &indices,
-            &mut [
-                RequiredScalarColumnDestination::new(
-                    "ARRAY_ID",
-                    RequiredScalarColumnValuesMut::Int32(&mut array_ids),
-                ),
-                RequiredScalarColumnDestination::new(
-                    "OBSERVATION_ID",
-                    RequiredScalarColumnValuesMut::Int32(&mut observation_ids),
-                ),
-                RequiredScalarColumnDestination::new(
-                    "SCAN_NUMBER",
-                    RequiredScalarColumnValuesMut::Int32(&mut numbers),
-                ),
-                RequiredScalarColumnDestination::new(
-                    "FIELD_ID",
-                    RequiredScalarColumnValuesMut::Int32(&mut field_ids),
-                ),
-                RequiredScalarColumnDestination::new(
-                    "DATA_DESC_ID",
-                    RequiredScalarColumnValuesMut::Int32(&mut descriptions),
-                ),
-                RequiredScalarColumnDestination::new(
-                    "TIME",
-                    RequiredScalarColumnValuesMut::Float64(&mut row_times),
-                ),
-            ],
-        )
-        .map_err(|error| SimulatorError::raised(format!("openfromms: MAIN: {error}")))?;
-        for (offset, (((&number, &field), &description), &time_s)) in numbers
-            .iter()
-            .zip(&field_ids)
-            .zip(&descriptions)
-            .zip(&row_times)
-            .enumerate()
-        {
-            let row = first + offset;
-            let field_id = index(field, fields.len(), row, "FIELD_ID")?;
-            let data_description_id = index(description, mappings.len(), row, "DATA_DESC_ID")?;
-            let window = mappings[data_description_id].window;
-            if let Some(scan) = scans.last_mut()
-                && (
-                    scan.scan_number,
-                    scan.array_id,
-                    scan.observation_id,
-                    scan.field_id,
-                    scan.data_description_id,
-                ) == (
-                    number,
-                    array_ids[offset],
-                    observation_ids[offset],
-                    field_id,
-                    data_description_id,
-                )
-                && let ScanRows::OnDisk(scan_rows) = &mut scan.rows
-                && let Some(span) = times_s.last_mut()
-                && let Some(times) = integrations.last_mut()
-                && span[0] == time_s
-            {
-                scan_rows.end = row + 1;
-                *span = [span[0].min(time_s), span[1].max(time_s)];
-                if times.last() != Some(&time_s) {
-                    times.push(time_s);
-                }
-                continue;
+        if scans.len() == count {
+            failure = Some(SimulatorError::raised(
+                "MAIN changed while counting stored simulation integrations",
+            ));
+            return;
+        }
+        match scan_of(&integration, fields, mappings) {
+            Ok((scan, time_s)) => {
+                acquisitions.push(integration.acquisitions.clone());
+                scans.push(scan);
+                times_s.push([time_s, time_s]);
+                integrations.push(vec![time_s]);
             }
-            scans.push(Scan {
-                array_id: array_ids[offset],
-                scan_number: number,
-                observation_id: observation_ids[offset],
-                field_id,
-                spectral_window_id: window,
-                data_description_id,
-                phase_center_rad: fields[field_id].direction_rad,
-                // A beam or total-power step reads stored POINTING lazily.
-                pointing_rad: fields[field_id].direction_rad,
-                rows: ScanRows::OnDisk(row..row + 1),
-            });
-            times_s.push([time_s, time_s]);
-            integrations.push(vec![time_s]);
+            Err(error) => failure = Some(error),
         }
-    }
-    for times in &mut integrations {
-        times.sort_by(f64::total_cmp);
-        times.dedup();
+    })
+    .map_err(|error| SimulatorError::raised(format!("openfromms: MAIN: {error}")))?;
+    if let Some(error) = failure {
+        return Err(error);
     }
     polynomial::set_scan_centres(session, ms, &mut scans, &times_s)?;
     memory.retain(
         (scans.capacity() * size_of::<Scan>()
             + times_s.capacity() * size_of::<[f64; 2]>()
             + integrations.capacity() * size_of::<Vec<f64>>()
+            + acquisitions.capacity() * size_of::<Msv2Acquisitions>()
             + integrations
                 .iter()
                 .map(|times| times.capacity() * 8)
@@ -488,6 +426,7 @@ fn read_scans(ms: &MeasurementSet, session: &Simulator) -> SimulatorResult<ReadS
         scans,
         times_s,
         integrations,
+        acquisitions,
         memory,
     })
 }
@@ -499,19 +438,36 @@ struct ReadScans {
     times_s: Vec<[f64; 2]>,
     /// Each scan's distinct TIMEs in order.
     integrations: Vec<Vec<f64>>,
+    acquisitions: Vec<Msv2Acquisitions>,
     memory: casa_imaging_runtime::Reservation,
 }
 
-/// `value`, MAIN row `row`'s `column`, as an index below `count`.
-fn index(value: i32, count: usize, row: usize, column: &str) -> SimulatorResult<usize> {
-    usize::try_from(value)
-        .ok()
-        .filter(|&index| index < count)
-        .ok_or_else(|| {
-            SimulatorError::raised(format!(
-                "openfromms: MAIN row {row} has {column} {value}, which does not exist"
-            ))
-        })
+fn scan_of(
+    integration: &Msv2Integration,
+    fields: &[Field],
+    mappings: &[DataDescription],
+) -> SimulatorResult<(Scan, f64)> {
+    let error = |error| SimulatorError::raised(format!("openfromms: {error}"));
+    let field_id = integration.field_slot(fields.len()).map_err(error)?;
+    let data_description_id = integration
+        .description_slot(mappings.len())
+        .map_err(error)?;
+    Ok((
+        Scan {
+            array_id: integration.array,
+            scan_number: integration.scan,
+            observation_id: integration.observation,
+            field_id,
+            spectral_window_id: mappings[data_description_id].window,
+            polarization_id: mappings[data_description_id].polarization,
+            data_description_id,
+            phase_center_rad: fields[field_id].direction_rad,
+            // A beam or total-power step reads stored POINTING lazily.
+            pointing_rad: fields[field_id].direction_rad,
+            rows: ScanRows::OnDisk(integration.acquisitions.legacy_rows()),
+        },
+        integration.time_s,
+    ))
 }
 
 /// Resolve valid stored pointings for each integration, retaining FIELD as

@@ -37,6 +37,7 @@ mod fields;
 mod image_beams;
 mod kernels;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -554,6 +555,13 @@ impl Simulator {
         spec.check_images()?;
         let images = spec.named_images();
         let lists = spec.named_lists();
+        if self.opened_observation.is_some()
+            && (!images.is_empty() || self.voltage_pattern || self.single_dish.is_some())
+        {
+            return Err(SimulatorError::not_yet_implemented(
+                "openfromms on MSv4 supports component-only prediction without a voltage pattern (#1055)",
+            ));
+        }
         tracing::info!(
             "Predicting visibilities using model: {images:?} and componentList: {}",
             list_label(&lists)
@@ -680,8 +688,18 @@ impl Simulator {
                 }
             }
         }
-        self.data_plan.begin_prediction(spec.incremental);
         let scans = self.scans.len();
+        let appended_scans = if spec.incremental
+            && components.is_some()
+            && predictions.is_empty()
+            && total_predictions.is_empty()
+        {
+            self.first_appended_scan().map(|first| first..scans)
+        } else {
+            None
+        };
+        self.data_plan
+            .begin_prediction(spec.incremental, appended_scans);
         for prediction in total_predictions {
             self.data_plan
                 .predict_single_dish(Arc::new(prediction), scans);
@@ -934,18 +952,26 @@ impl Simulator {
             },
         )
         .map_err(SimulatorError::admission)?;
-        let windows: Vec<ComponentWindow> = self
-            .data_descriptions
+        let mut bands = HashMap::new();
+        let mut windows = Vec::new();
+        let window_of_scan: Vec<usize> = self
+            .scans
             .iter()
-            .map(|description| {
-                let window = &self.spectral_windows[description.window];
-                ComponentWindow {
-                    stored_frequencies: window.stored_frequencies.clone(),
-                    first_hz: window.start_frequency_hz,
-                    step_hz: window.channel_width_hz,
-                    channels: window.channel_count,
-                    correlations: self.polarizations[description.polarization].clone(),
-                }
+            .map(|scan| {
+                *bands
+                    .entry((scan.spectral_window_id, scan.polarization_id))
+                    .or_insert_with(|| {
+                        let window = &self.spectral_windows[scan.spectral_window_id];
+                        let id = windows.len();
+                        windows.push(ComponentWindow {
+                            stored_frequencies: window.stored_frequencies.clone(),
+                            first_hz: window.start_frequency_hz,
+                            step_hz: window.channel_width_hz,
+                            channels: window.channel_count,
+                            correlations: self.correlations_for_scan(scan).to_vec(),
+                        });
+                        id
+                    })
             })
             .collect();
         let pattern = radial
@@ -981,6 +1007,7 @@ impl Simulator {
             windows: &windows,
             pointings: &pointings,
             pointing_of_scan: &pointing_of_scan,
+            window_of_scan: &window_of_scan,
             beam: pattern.as_ref(),
             frame: &frame,
             squint,

@@ -379,7 +379,7 @@ fn rewrite_interpolation(interpolation: &str, fft_allowed: bool) -> &'static str
 
 impl PyMsTool {
     fn invalid_regridspw(&self) -> PyResult<bool> {
-        let attached = self.attached.lock().map_err(runtime_error)?;
+        let attached = self.attached.lock()?;
         if attached.as_ref().is_some_and(|ms| ms.writable) {
             Err(runtime_error("Regridding failed."))
         } else {
@@ -389,7 +389,7 @@ impl PyMsTool {
 
     fn rewrite_spectra(&self, py: Python<'_>, mut rewrite: SpectralRewrite) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let cvel = rewrite.method() == "cvel";
             let Some(ms) = attached.as_mut() else {
                 return if cvel {

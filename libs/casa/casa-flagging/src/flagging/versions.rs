@@ -363,7 +363,3 @@ pub(super) fn clone_flag_matrix(
 ) -> Result<ArrayD<bool>, FlaggingError> {
     table_flag_matrix(ms.main_table(), row, FLAG_COLUMN, ms.path())
 }
-
-pub(super) fn flag_row_value(ms: &MeasurementSet, row: usize) -> Result<bool, FlaggingError> {
-    table_bool(ms.main_table(), row, FLAG_ROW_COLUMN, ms.path())
-}

@@ -12,6 +12,8 @@ use crate::{
 use casa_components::ComponentList;
 use casa_images::AnyPagedImage;
 use casa_imaging_runtime::{Demand, admit};
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub(super) struct Array {
@@ -45,6 +47,11 @@ pub(super) struct Plan {
     pub primary_beam: f64,
 }
 impl Plan {
+    pub fn tp_dish_stem(&self, antenna: usize) -> Option<String> {
+        (self.tp_antennas > 1 && self.observation.outformat == crate::SimulatorFormat::Msv4)
+            .then(|| format!("{}.Ant{antenna}", self.tp_stem))
+    }
+
     pub fn vis(&self, array: &Array) -> PathBuf {
         self.directory.join(format!(
             "{}{}.ms",
@@ -66,13 +73,13 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         return Err(failure("project directory already exists"));
     }
     for key in ["skymodel", "complist"] {
-        if let Ok(input) = std::fs::canonicalize(p.text(key)) {
-            let output = std::fs::canonicalize(&directory).unwrap_or(directory.clone());
-            if input.starts_with(output) {
-                return Err(failure(format!(
-                    "{key} would be deleted with the existing project"
-                )));
-            }
+        let path = Path::new(p.text(key));
+        if let Ok(input) = std::fs::canonicalize(path)
+            && input_uses_project(path, &input, &directory)?
+        {
+            return Err(failure(format!(
+                "{key} would be deleted with the existing project"
+            )));
         }
     }
     let mut model = model(p, request)?;
@@ -84,6 +91,27 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         tp_minutes,
         tp_configuration,
     } = super::configuration::select(p, request, &directory, &project, &model, primary_beam)?;
+    let multiple_outputs = arrays.len() > 1 || tp_antennas > 0;
+    let noisy = p.0["pwv"].as_f64().unwrap() > 0.;
+    let outformat = match p.text("outformat") {
+        "msv2" => crate::SimulatorFormat::Msv2,
+        "msv4" if !p.flag("image") && (!multiple_outputs || p.text("graphics") == "none") => {
+            crate::SimulatorFormat::Msv4
+        }
+        "msv4" => {
+            return Err(SimobserveError::Parameter {
+                name: "outformat",
+                reason: "MSv4 simalma requires image=False and graphics='none' for multiple outputs (#1055)",
+            });
+        }
+        _ => {
+            return Err(SimobserveError::Parameter {
+                name: "outformat",
+                reason: "outformat must be msv2 or msv4",
+            });
+        }
+    };
+    let multiple_msv4 = multiple_outputs && outformat == crate::SimulatorFormat::Msv4;
     protect_pointings(p, &request.workspace, &directory, &arrays)?;
     if model.cell[0] == 0. {
         let cell = arrays
@@ -105,7 +133,6 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         1 => Directions::One(directions[0].clone()),
         _ => Directions::List(directions),
     };
-    let noisy = p.0["pwv"].as_f64().unwrap() > 0.;
     let observation = SimobserveParameters {
         project: directory.to_string_lossy().into_owned(),
         skymodel: p.text("skymodel").to_owned(),
@@ -134,7 +161,10 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         calflux: "0Jy".into(),
         graphics: "none".into(),
         verbose: p.flag("verbose"),
-        overwrite: true,
+        // The task creates the project before iterating its arrays. None of
+        // the child writes may replace another array's output.
+        overwrite: !multiple_msv4,
+        outformat,
         ..Default::default()
     };
     let tp_stem = antennas::stem(&project, &tp_configuration)?;
@@ -152,6 +182,107 @@ pub(super) fn prepare(p: &Parameters, request: &SimalmaRequest) -> Result<Plan, 
         noisy,
         primary_beam,
     })
+}
+
+/// An input outside the project can still depend on directory or symlink
+/// entries that project replacement removes.
+pub(super) fn input_uses_project(
+    path: &Path,
+    canonical_input: &Path,
+    directory: &Path,
+) -> Result<bool, SimobserveError> {
+    let Ok(project) = std::fs::canonicalize(directory) else {
+        return Ok(false);
+    };
+    if canonical_input.starts_with(&project) {
+        return Ok(true);
+    }
+    let mut pending = vec![std::path::absolute(path).map_err(failure)?];
+    let mut links = HashSet::new();
+    while let Some(access) = pending.pop() {
+        for prefix in access.ancestors() {
+            if prefix.starts_with(directory)
+                || std::fs::canonicalize(prefix)
+                    .is_ok_and(|resolved| resolved.starts_with(&project))
+            {
+                return Ok(true);
+            }
+            if let (Some(parent), Ok(target)) = (prefix.parent(), std::fs::read_link(prefix)) {
+                let target = parent.join(target);
+                if links.insert(target.clone()) {
+                    pending.push(target);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn check_array_output_names(plan: &Plan) -> Result<(), SimobserveError> {
+    // New output directories will live on the nearest existing parent's
+    // filesystem. Use its name lookup before removing an existing project.
+    let parent = plan
+        .directory
+        .ancestors()
+        .skip(1)
+        .find(|ancestor| ancestor.is_dir())
+        .ok_or_else(|| failure("the project has no existing parent directory"))?;
+    let probe = tempfile::Builder::new()
+        .prefix(".simalma-output-")
+        .tempdir_in(parent)
+        .map_err(SimobserveError::io(parent))?;
+    let mut names = HashSet::new();
+    let suffixes: &[&str] = if plan.noisy {
+        &[".ps.zarr", ".noisy.ps.zarr"]
+    } else {
+        &[".ps.zarr"]
+    };
+    let interferometers = plan
+        .arrays
+        .iter()
+        .map(|array| (Cow::Borrowed(array.stem.as_str()), suffixes));
+    let tp_suffixes: &[&str] = if plan.noisy {
+        &[".sd.ps.zarr", ".noisy.sd.ps.zarr"]
+    } else {
+        &[".sd.ps.zarr"]
+    };
+    let total_power = (0..plan.tp_antennas).map(|antenna| {
+        let stem = plan
+            .tp_dish_stem(antenna)
+            .map_or(Cow::Borrowed(plan.tp_stem.as_str()), Cow::Owned);
+        (stem, tp_suffixes)
+    });
+    // Interferometric and total-power children can have different store
+    // suffixes but share a stem for their sky model and pointing files.
+    let ancillary = [".skymodel", ".skymodel.flat", ".ptg.txt"];
+    let outputs = interferometers
+        .chain(total_power)
+        .flat_map(|(stem, suffixes)| {
+            suffixes
+                .iter()
+                .chain(&ancillary)
+                .map(move |suffix| format!("{stem}{suffix}"))
+        });
+    for name in outputs {
+        let path = probe.path().join(&name);
+        // Keep names distinct on case-folding volumes and also check
+        // aliases specific to this filesystem, including Unicode forms.
+        let collision = !names.insert(name.to_lowercase())
+            || match std::fs::create_dir(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => true,
+                result => {
+                    result.map_err(SimobserveError::io(&path))?;
+                    false
+                }
+            };
+        if collision {
+            return Err(SimobserveError::Parameter {
+                name: "antennalist",
+                reason: "MSv4 arrays require distinct clean and noisy output names (#1055)",
+            });
+        }
+    }
+    probe.close().map_err(SimobserveError::io(parent))
 }
 
 fn model(p: &Parameters, request: &SimalmaRequest) -> Result<Model, SimobserveError> {
@@ -227,6 +358,11 @@ fn model(p: &Parameters, request: &SimalmaRequest) -> Result<Model, SimobserveEr
 }
 
 pub(super) fn publish_directory(p: &Parameters, plan: &Plan) -> Result<(), SimobserveError> {
+    if plan.observation.outformat == crate::SimulatorFormat::Msv4
+        && (plan.arrays.len() > 1 || plan.tp_antennas > 0)
+    {
+        check_array_output_names(plan)?;
+    }
     if std::fs::symlink_metadata(&plan.directory).is_ok() {
         if !p.flag("overwrite") {
             return Err(failure("project directory already exists"));
@@ -251,7 +387,6 @@ fn protect_pointings(
     if p.flag("setpointings") {
         return Ok(());
     }
-    let project = std::fs::canonicalize(directory).unwrap_or(directory.to_path_buf());
     for array in arrays {
         let name = p.text("ptgfile").replace("$project", &array.stem);
         let in_workspace = workspace.join(&name);
@@ -261,7 +396,7 @@ fn protect_pointings(
             directory.join(name)
         };
         let input = std::fs::canonicalize(&path).map_err(failure)?;
-        if path.starts_with(directory) || input.starts_with(&project) {
+        if input_uses_project(&path, &input, directory)? {
             return Err(failure(format!(
                 "pointing input {} would be deleted with the existing project",
                 path.display()

@@ -181,10 +181,19 @@ pub(crate) fn prepare_with_view_hooks(
     context: &RunContext,
     hooks: Option<ViewHooks<'_>>,
 ) -> Result<Prepared, PrepareError> {
+    prepare_with_input(request, context, hooks, None)
+}
+
+pub(crate) fn prepare_with_input(
+    request: &ImagingRequest,
+    context: &RunContext,
+    hooks: Option<ViewHooks<'_>>,
+    expected: Option<&std::fs::File>,
+) -> Result<Prepared, PrepareError> {
     // The one Measures provider of the run: compile's geometry and the
     // batches' both evaluate with it.
     let measures = casa_ms::open_measures_runtime()?;
-    let stores = stores::survey_stores(request, context, &measures)?;
+    let stores = stores::survey_stores(request, context, &measures, expected)?;
     let continuum = (request.specmode == SpecMode::Mfs)
         .then(|| stores::continuum_band(request, &stores))
         .transpose()?;
@@ -231,7 +240,7 @@ pub(crate) fn prepare_with_view_hooks(
         (&stores, reference),
         continuum.as_ref(),
         &frame,
-        moving_rest_frame.as_ref(),
+        moving_rest_frame.as_ref().zip(centre.ephemeris.as_ref()),
         request.reffreq,
     )?;
     let surveyed_observation = Surveyed {

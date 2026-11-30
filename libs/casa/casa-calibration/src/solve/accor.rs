@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use casa_core::Complex32;
 use casa_ms::MeasurementSet;
 
+use super::control::SolveControl;
 use super::grouping::{
-    PriorCalibrationMode, SolveAccumulator, SolveGroupOptions, SolveInputRows, build_solve_groups,
-    correlation_types_for_ddid,
+    PriorCalibrationMode, SolveAccumulator, SolveGroupOptions, SolveInputRows,
+    build_solve_groups_with_control, correlation_types_for_ddid,
 };
 use super::kernel::SolutionRow;
 use super::writer::write_new_style_gain_caltable;
@@ -18,7 +19,8 @@ use super::{
 };
 use crate::solve_stats::{IntervalStages, SolveStatsBuilder, ToolSolveActivity};
 use crate::{
-    output::CalibrationOutputMode, session::prepare_calibration_solve, solve::SelectedData,
+    output::CalibrationOutputMode, session::prepare_calibration_solve_with_control,
+    solve::SelectedData,
 };
 
 pub(crate) fn solve(
@@ -28,6 +30,7 @@ pub(crate) fn solve(
     activity: Option<&mut ToolSolveActivity>,
     legacy_iterator: bool,
     invalid_mode: bool,
+    control: SolveControl<'_>,
 ) -> Result<GainSolveReport, GainSolveError> {
     super::validate_solve_interval(request.solve_interval)?;
     let direct = activity.is_some();
@@ -39,7 +42,7 @@ pub(crate) fn solve(
         });
     }
     let input = crate::timing::Phase::start("accor_select_read");
-    let context = prepare_calibration_solve(
+    let context = prepare_calibration_solve_with_control(
         ms,
         &selection,
         if direct {
@@ -50,11 +53,14 @@ pub(crate) fn solve(
         &request.prior_calibration_tables,
         request.parang,
         true,
-        PriorCalibrationMode::Accor {
-            share_input_flags: !request.correlation_dependent_flags,
-        },
+        (
+            PriorCalibrationMode::Accor {
+                share_input_flags: !request.correlation_dependent_flags,
+            },
+            control,
+        ),
     )?;
-    let groups = build_solve_groups(
+    let groups = build_solve_groups_with_control(
         ms,
         &context.rows,
         context.preapplied_rows.as_ref(),
@@ -80,6 +86,7 @@ pub(crate) fn solve(
             channelized: false,
             polynomial_bandpass: false,
         },
+        control,
     )?;
     drop(input);
     let fitting = crate::timing::Phase::start("accor_fit");
@@ -118,6 +125,7 @@ pub(crate) fn solve(
         GainSolveMode::AmplitudePhase
     };
     for group in groups.into_values() {
+        control.check()?;
         if let Some(stats) = &mut stats {
             stats.interval(&IntervalStages::of(&group, 0));
             if !group.gather_attempted() {
@@ -127,7 +135,7 @@ pub(crate) fn solve(
                 return Err(GainSolveError::AccorNeedsModernIterator);
             }
         }
-        let rows = solve_group(ms, &group, &context.available_antennas, solve_mode)?;
+        let rows = solve_group(ms, &group, &context.available_antennas, solve_mode, control)?;
         if !rows.is_empty() {
             solved.attempted_spw_ids.insert(group.spw_id);
             solved.rows.extend(rows);
@@ -168,7 +176,7 @@ pub(crate) fn solve(
         gain_type: GainType::G,
         ..request.clone()
     };
-    write_new_style_gain_caltable(ms, &request, &solved, mode, "Accor Jones")
+    write_new_style_gain_caltable(ms, &request, &solved, (mode, control), "Accor Jones")
 }
 
 fn solve_group(
@@ -176,6 +184,7 @@ fn solve_group(
     group: &SolveAccumulator,
     antennas: &BTreeSet<i32>,
     mode: GainSolveMode,
+    control: SolveControl<'_>,
 ) -> Result<Vec<SolutionRow>, GainSolveError> {
     // CASA collapses each input buffer before fitting only the first one.
     let Some(first) = group.first_input_buffer() else {
@@ -183,26 +192,39 @@ fn solve_group(
     };
     let correlation_count = correlation_types_for_ddid(ms, first.1)?.len();
     let origin = group.min_time;
-    let (offset, total) = group
-        .delay_spectra()
-        .fold((0., 0.), |(offset, total), spectrum| {
-            let weight = spectrum
-                .channels()
-                .map(|(sum, weight)| {
-                    if mode == GainSolveMode::Phase && weight > 0. {
-                        let amplitude = (sum / weight).norm();
-                        if amplitude > 0. {
-                            return f64::from(weight * amplitude.powi(2));
-                        }
+    let (mut offset, mut total) = (0., 0.);
+    #[cfg_attr(
+        not(feature = "solve-test-hooks"),
+        allow(
+            clippy::unused_enumerate_index,
+            reason = "spectrum indices identify opt-in checkpoints"
+        )
+    )]
+    for (_index, spectrum) in group.delay_spectra().enumerate() {
+        control.check()?;
+        #[cfg(feature = "solve-test-hooks")]
+        control.observe(crate::solve_test_hooks::Checkpoint::AccorSpectrumStarted(
+            _index,
+        ));
+        let weight = spectrum
+            .channels()
+            .map(|(sum, weight)| {
+                if mode == GainSolveMode::Phase && weight > 0. {
+                    let amplitude = (sum / weight).norm();
+                    if amplitude > 0. {
+                        return f64::from(weight * amplitude.powi(2));
                     }
-                    f64::from(weight)
-                })
-                .sum::<f64>();
-            (
-                offset + weight * (spectrum.time_seconds - origin),
-                total + weight,
-            )
-        });
+                }
+                f64::from(weight)
+            })
+            .sum::<f64>();
+        offset += weight * (spectrum.time_seconds - origin);
+        total += weight;
+        #[cfg(feature = "solve-test-hooks")]
+        control.observe(crate::solve_test_hooks::Checkpoint::AccorSpectrumFinished(
+            _index,
+        ));
+    }
     if !group.attempted && !group.gather_attempted() {
         return Ok(Vec::new());
     }
@@ -217,6 +239,7 @@ fn solve_group(
             && spectrum.antennas.0 == spectrum.antennas.1
             && group.in_first_input_buffer(spectrum.buffer)
     }) {
+        control.check()?;
         let Some((sum, weight)) = spectrum.channels().next() else {
             continue;
         };
@@ -232,9 +255,10 @@ fn solve_group(
             }
         }
     }
-    Ok(antennas
+    antennas
         .iter()
         .map(|&antenna| {
+            control.check()?;
             let [first, last] = gains.get(&antenna).copied().unwrap_or_default();
             let second = match correlation_count {
                 2 | 4 => last,
@@ -246,7 +270,7 @@ fn solve_group(
                 second.unwrap_or(1.)
             };
             let values = [first.unwrap_or(1.), second_value];
-            SolutionRow {
+            Ok(SolutionRow {
                 time_seconds: time,
                 field_id: group.field_id,
                 spw_id: group.spw_id,
@@ -259,7 +283,7 @@ fn solve_group(
                 param_errors: vec![0.; 2],
                 snrs: vec![0.; 2],
                 weights: Vec::new(),
-            }
+            })
         })
-        .collect())
+        .collect()
 }

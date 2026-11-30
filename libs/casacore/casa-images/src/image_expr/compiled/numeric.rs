@@ -343,11 +343,17 @@ impl<T: ImageExprValue> CompiledNumericExprNode<T> {
                 .map_err(|error| LatticeError::InvalidTraversal(error.to_string()))?,
             shape,
         );
+        let cursor = if ctx.cancellation.is_some() {
+            bounded_read_cursor(cursor)?
+        } else {
+            cursor
+        };
         for cursor in TraversalCursorIter::new(
             shape.to_vec(),
             cursor.clone(),
             TraversalSpec::chunks(cursor),
         ) {
+            ctx.check()?;
             let cursor = cursor?;
             let stride = vec![1; shape.len()];
             if self
@@ -477,14 +483,23 @@ impl<T: ImageExprValue> CompiledNumericExprNode<T> {
                 empty_value,
             } => Ok(ArrayD::from_elem(
                 IxDyn(shape),
-                reduce_numeric_child(*op, child, child_shape, arena, *empty_value)?,
+                reduce_numeric_child(
+                    *op,
+                    child,
+                    child_shape,
+                    arena,
+                    *empty_value,
+                    ctx.cancellation.as_ref(),
+                )?,
             )),
             Self::Fractile {
                 child,
                 child_shape,
                 fraction,
             } => {
-                let mut values = collect_numeric_child(child, child_shape, arena)?;
+                let mut values =
+                    collect_numeric_child(child, child_shape, arena, ctx.cancellation.as_ref())?;
+                ctx.check()?;
                 let value =
                     fractile_in_place(&mut values, *fraction).unwrap_or_else(T::default_value);
                 Ok(ArrayD::from_elem(IxDyn(shape), value))
@@ -495,10 +510,13 @@ impl<T: ImageExprValue> CompiledNumericExprNode<T> {
                 fraction1,
                 fraction2,
             } => {
-                let mut values = collect_numeric_child(child, child_shape, arena)?;
+                let mut values =
+                    collect_numeric_child(child, child_shape, arena, ctx.cancellation.as_ref())?;
+                ctx.check()?;
                 let mut clone_vals = values.clone();
                 let v1 =
                     fractile_in_place(&mut clone_vals, *fraction1).unwrap_or_else(T::default_value);
+                ctx.check()?;
                 let v2 =
                     fractile_in_place(&mut values, *fraction2).unwrap_or_else(T::default_value);
                 Ok(ArrayD::from_elem(IxDyn(shape), v2 - v1))
@@ -528,18 +546,10 @@ impl<T: ImageExprValue> CompiledNumericExprNode<T> {
                 mask,
                 mask_shape,
             } => {
-                let mut count = 0usize;
-                for_each_compiled_mask_chunk(mask, mask_shape, arena, |chunk| {
-                    count += if *count_true {
-                        chunk.iter().filter(|&&value| value).count()
-                    } else {
-                        chunk.iter().filter(|&&value| !value).count()
-                    };
-                    Ok(())
-                })?;
+                let value = count_mask_pixels(mask, mask_shape, arena, ctx, *count_true)?;
                 Ok(ArrayD::from_elem(
                     IxDyn(shape),
-                    T::from_f64_lossy(count as f64),
+                    T::from_f64_lossy(value as f64),
                 ))
             }
             Self::Replace {
@@ -562,6 +572,27 @@ impl<T: ImageExprValue> CompiledNumericExprNode<T> {
             ),
         }
     }
+}
+
+fn count_mask_pixels<T: ImageExprValue>(
+    mask: &CompiledMaskExprNode<T>,
+    mask_shape: &[usize],
+    arena: &CompiledImageArena<T>,
+    ctx: &CompiledEvalContext<T>,
+    count_true: bool,
+) -> Result<usize, LatticeError> {
+    let mut count = 0usize;
+    for_each_compiled_mask_chunk(
+        mask,
+        mask_shape,
+        arena,
+        ctx.cancellation.as_ref(),
+        |chunk| {
+            count += chunk.iter().filter(|&&value| value == count_true).count();
+            Ok(())
+        },
+    )?;
+    Ok(count)
 }
 
 #[allow(clippy::too_many_arguments)]

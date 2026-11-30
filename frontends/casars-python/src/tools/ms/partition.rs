@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use casa_ms::schema::main_table::OptionalMainColumn;
 
@@ -16,9 +17,11 @@ use casa_mstransform::{
 };
 use casa_tables::publication::{check_write_access, lock_table_tree_for_replacement};
 use casa_tables::{Table, TableOptions};
+use pyo3::exceptions::PyKeyboardInterrupt;
 use pyo3::prelude::*;
 
 use crate::convert::{Variant, quantity_value, selector::listing_selector};
+use crate::native_tasks::{SplitCheckpoints, run_split_tool};
 
 use super::{PyMsTool, runtime_error, selection_indices::selection_text, sort::SortedDestination};
 
@@ -84,8 +87,10 @@ impl PyMsTool {
         options: MsTransformTaskOptions,
         (operation, history): (&'static str, Option<String>),
     ) -> PyResult<bool> {
-        py.detach(|| {
-            let attached = self.attached.lock().map_err(runtime_error)?;
+        let time_split = operation == "split" && options.time_averaging.is_some();
+        let write = |options: MsTransformTaskOptions, checkpoints| {
+            let checkpoints: Option<(SplitCheckpoints, Arc<OnceLock<String>>)> = checkpoints;
+            let attached = self.attached.lock()?;
             let Some(ms) = attached.as_ref() else {
                 if operation != "partition" {
                     return Err(runtime_error("Table column DATA_DESC_ID is unknown"));
@@ -97,9 +102,14 @@ impl PyMsTool {
             }
             let link = ms.working_metadata_link();
             let view = link.working_view().map_err(runtime_error)?;
+            let source = &ms.path;
+            let source_without_locks = ms.write_locks.is_empty() && ms.read_locks.is_empty();
+            if let Some((_, name)) = checkpoints.as_ref() {
+                let _ = name.set(ms.name.to_string_lossy().into_owned());
+            }
             let input = view.path();
             let output = (!outputms.is_empty())
-                .then(|| named_path(Path::new(&outputms), &ms.path, operation))
+                .then(|| named_path(Path::new(&outputms), source, operation))
                 .transpose()?;
             let destination = output
                 .as_deref()
@@ -115,74 +125,113 @@ impl PyMsTool {
                 }
                 _ => Vec::new(),
             };
-            let scratch = output
-                .as_deref()
-                .and_then(Path::parent)
-                .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
-                .map_err(runtime_error)?;
-            let staged = scratch.path().join(format!("{operation}.ms"));
-            let request = MsTransformRequest {
-                input_ms: input.to_path_buf(),
-                output_ms: staged.clone(),
-                spw,
-                width: 1,
-                data_column: TransformDataColumn::All,
-                selection,
-                keep_flags: true,
-            };
-            link.verify_directory().map_err(runtime_error)?;
-            match mstransform_task(&request, &options) {
-                Err(MsTransformError::EmptySelection { .. }) => {
-                    if let Some(field) = &request.selection.field {
-                        let source = link.snapshot(None).map_err(runtime_error)?;
-                        source
-                            .ms
-                            .resolve_field_selector(field)
-                            .map_err(runtime_error)?;
-                    }
-                    return Ok(false);
-                }
-                Err(MsTransformError::ChannelWidthCount) if operation == "split" => {
-                    return Ok(false);
-                }
-                result => result.map_err(runtime_error)?,
-            };
-            if let Some(parameters) = history.as_ref()
-                && output.is_some()
-            {
-                let table = Table::open(TableOptions::new(&staged)).map_err(runtime_error)?;
-                let message = if operation == "contsub" {
-                    format!("Continuum subtracted from {}", ms.path.display())
-                } else {
-                    format!("{outputms} split from {}", ms.path.display())
+            let lock_free = source_without_locks && locks.is_empty();
+            let publish = || {
+                let scratch = output
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+                    .map_err(runtime_error)?;
+                let staged = scratch.path().join(format!("{operation}.ms"));
+                let request = MsTransformRequest {
+                    input_ms: input.to_path_buf(),
+                    output_ms: staged.clone(),
+                    spw,
+                    width: 1,
+                    data_column: TransformDataColumn::All,
+                    selection,
+                    keep_flags: true,
                 };
-                let origin = format!("ms::{operation}()");
-                append_tool_history(
-                    &table,
-                    true,
-                    &[message],
-                    parameters,
-                    &origin,
-                    "ms",
-                    &mut Default::default(),
-                )
-                .map_err(runtime_error)?;
+                link.verify_directory().map_err(runtime_error)?;
+                match mstransform_task(&request, &options) {
+                    Err(MsTransformError::EmptySelection { .. }) => {
+                        if let Some(field) = &request.selection.field {
+                            let source = link.snapshot(None).map_err(runtime_error)?;
+                            source
+                                .ms
+                                .resolve_field_selector(field)
+                                .map_err(runtime_error)?;
+                        }
+                        return Ok(false);
+                    }
+                    Err(MsTransformError::ChannelWidthCount) if operation == "split" => {
+                        return Ok(false);
+                    }
+                    Err(MsTransformError::Interrupted) => {
+                        return Err(split_interrupted());
+                    }
+                    result => result.map_err(runtime_error)?,
+                };
+                if let Some(parameters) = history.as_ref()
+                    && output.is_some()
+                {
+                    let table = Table::open(TableOptions::new(&staged)).map_err(runtime_error)?;
+                    let message = if operation == "contsub" {
+                        format!("Continuum subtracted from {}", source.display())
+                    } else {
+                        format!("{outputms} split from {}", source.display())
+                    };
+                    let origin = format!("ms::{operation}()");
+                    append_tool_history(
+                        &table,
+                        true,
+                        &[message],
+                        parameters,
+                        &origin,
+                        "ms",
+                        &mut Default::default(),
+                    )
+                    .map_err(runtime_error)?;
+                }
+                link.verify_directory().map_err(runtime_error)?;
+                if !locks
+                    .iter()
+                    .all(|lock| lock.matches_table_path(lock.path()))
+                {
+                    return Err(runtime_error(format!(
+                        "{operation} output changed during staging"
+                    )));
+                }
+                if let Some((destination, output)) = destination.zip(output) {
+                    #[cfg(all(unix, feature = "transform-test-hooks"))]
+                    casa_mstransform::test_hooks::before_tool_publication();
+                    if options
+                        .cancel
+                        .as_ref()
+                        .is_some_and(|cancel| cancel.is_cancelled())
+                    {
+                        return Err(split_interrupted());
+                    }
+                    destination.publish(&staged, &output, operation)?;
+                }
+                Ok(true)
+            };
+            match checkpoints {
+                Some((checkpoints, _)) => checkpoints.run(lock_free, publish),
+                None => publish(),
             }
-            link.verify_directory().map_err(runtime_error)?;
-            if !locks
-                .iter()
-                .all(|lock| lock.matches_table_path(lock.path()))
-            {
-                return Err(runtime_error(format!(
-                    "{operation} output changed during staging"
-                )));
-            }
-            if let Some((destination, output)) = destination.zip(output) {
-                destination.publish(&staged, &output, operation)?;
-            }
-            Ok(true)
-        })
+        };
+        if time_split {
+            self.attached.with_split(|name| {
+                run_split_tool(py, |cancel, checkpoints| {
+                    write(
+                        MsTransformTaskOptions {
+                            cancel: Some(cancel),
+                            ..options
+                        },
+                        Some((checkpoints, name)),
+                    )
+                })
+            })
+        } else {
+            py.detach(|| write(options, None))
+        }
     }
+}
+
+fn split_interrupted() -> PyErr {
+    tracing::info!("ms.split interrupted");
+    PyKeyboardInterrupt::new_err("ms.split interrupted")
 }
 
 fn named_path(output: &Path, input: &Path, operation: &str) -> PyResult<PathBuf> {

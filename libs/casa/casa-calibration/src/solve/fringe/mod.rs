@@ -18,9 +18,10 @@ use serde::{Deserialize, Serialize};
 use self::fit::FitOptions;
 use self::multiband::MultibandSearch;
 use self::search::{FringePeak, FringeSearch, GridSpec};
+use super::control::SolveControl;
 use super::grouping::{
     PriorCalibrationMode, SelectedSolveRow, SolveAccumulator, SolveGroupOptions, SolveInputRows,
-    build_solve_groups, correlation_types_for_ddid, selected_channels,
+    build_solve_groups_with_control, correlation_types_for_ddid, selected_channels,
 };
 use super::kernel::SolutionRow;
 use super::writer::{combined_window_frequency, write_new_style_gain_caltable};
@@ -29,7 +30,7 @@ use super::{
     GainType, SolvedGains,
 };
 use crate::output::CalibrationOutputMode;
-use crate::session::prepare_calibration_solve;
+use crate::session::prepare_calibration_solve_with_control;
 use crate::solve_stats::{IntervalStages, SolveStatsBuilder, ToolSolveActivity};
 
 /// Search and refinement controls for the VLBI fringe solver.
@@ -71,10 +72,11 @@ pub(crate) struct ToolOptions<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct GroupFit {
+struct GroupFit<'a> {
     controls: FringeControls,
     solve_mode: GainSolveMode,
     active_phase: bool,
+    control: SolveControl<'a>,
 }
 
 pub(crate) fn solve(
@@ -83,22 +85,26 @@ pub(crate) fn solve(
     controls: FringeControls,
     mode: CalibrationOutputMode,
     tool: Option<ToolOptions<'_>>,
+    control: SolveControl<'_>,
 ) -> Result<GainSolveReport, GainSolveError> {
     let input = crate::timing::Phase::start("fringe_select_read");
     super::validate_solve_interval(request.solve_interval)?;
-    let context = prepare_calibration_solve(
+    let context = prepare_calibration_solve_with_control(
         ms,
         &request.selection,
         &request.refant,
         &request.prior_calibration_tables,
         request.parang,
         true,
-        PriorCalibrationMode::Delay {
-            share_input_flags: !request.correlation_dependent_flags,
-            rotate_model: request.parang,
-        },
+        (
+            PriorCalibrationMode::Delay {
+                share_input_flags: !request.correlation_dependent_flags,
+                rotate_model: request.parang,
+            },
+            control,
+        ),
     )?;
-    let groups = build_solve_groups(
+    let groups = build_solve_groups_with_control(
         ms,
         &context.rows,
         context.preapplied_rows.as_ref(),
@@ -127,8 +133,9 @@ pub(crate) fn solve(
             channelized: true,
             polynomial_bandpass: false,
         },
+        control,
     )?;
-    let windows = windows(ms, &context.rows)?;
+    let windows = windows(ms, &context.rows, control)?;
     let mut solved = SolvedGains {
         rows: Vec::new(),
         refant_id: context.refant_id,
@@ -165,6 +172,7 @@ pub(crate) fn solve(
             .as_ref()
             .map_or(GainSolveMode::AmplitudePhase, |_| request.solve_mode),
         active_phase: tool.as_ref().is_none_or(|tool| tool.active_phase),
+        control,
     };
     let combined_frequency = (request.combine.spectral_windows
         && solved.selected_data.spectral_windows.len() > 1)
@@ -173,6 +181,7 @@ pub(crate) fn solve(
     drop(input);
     let fitting = crate::timing::Phase::start("fringe_fit");
     for group in groups.into_values() {
+        control.check()?;
         if let Some(stats) = &mut stats {
             let legacy = tool.as_ref().is_some_and(|tool| tool.legacy_iterator);
             let mut stages = IntervalStages::of(&group, 0);
@@ -225,6 +234,7 @@ pub(crate) fn solve(
             }
         }
     }
+    control.check()?;
     reference::connect_intervals(
         ms,
         &mut solved.rows,
@@ -234,13 +244,14 @@ pub(crate) fn solve(
             request.refant,
             super::RefAntSelector::Expression { strict: true, .. }
         ),
+        control,
     )?;
     if let Some(stats) = stats {
         stats.track_activity(tool.and_then(|tool| tool.activity));
         solved.solve_stats = stats.finish();
     }
     drop(fitting);
-    write_new_style_gain_caltable(ms, request, &solved, mode, "Fringe Jones")
+    write_new_style_gain_caltable(ms, request, &solved, (mode, control), "Fringe Jones")
 }
 
 struct Window {
@@ -254,10 +265,14 @@ struct Window {
 fn windows(
     ms: &MeasurementSet,
     rows: &[SelectedSolveRow],
+    control: SolveControl<'_>,
 ) -> Result<BTreeMap<i32, Window>, GainSolveError> {
     let spectral = ms.spectral_window().map_err(error)?;
     let mut windows = BTreeMap::new();
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
+        if index.is_multiple_of(256) {
+            control.check()?;
+        }
         let std::collections::btree_map::Entry::Vacant(entry) = windows.entry(row.data_desc_id)
         else {
             continue;
@@ -314,12 +329,13 @@ fn solve_group(
     mut references: impl Iterator<Item = i32>,
     combined_frequency: Option<f64>,
     min_snr: f32,
-    fit: GroupFit,
+    fit: GroupFit<'_>,
 ) -> Result<Vec<SolutionRow>, GainSolveError> {
     let GroupFit {
         controls,
         solve_mode,
         active_phase,
+        control,
     } = fit;
     if !group.delay_spectra().any(|spectrum| {
         spectrum.parallel_hand && spectrum.channels().any(|(_, weight)| weight > 0.)
@@ -332,22 +348,22 @@ fn solve_group(
         .map(|&(description, _, _)| description)
         .collect::<BTreeSet<_>>();
     let axis = axis(group, all_windows, &descriptions, combined_frequency)?;
-    let mut hands = samples(group, all_windows, &axis);
+    let mut hands = samples(group, all_windows, &axis, control)?;
     let single_hand = descriptions
         .iter()
         .all(|description| all_windows[description].single_hand);
     let combined = controls.correlation_combination != FringeCorrelation::Separate;
     if combined && !single_hand {
         hands = [
-            correlations::combine(hands, controls.correlation_combination),
+            correlations::combine(hands, controls.correlation_combination, control)?,
             Vec::new(),
         ];
     }
-    enforce_visibility_mode(&mut hands, solve_mode);
+    enforce_visibility_mode(&mut hands, solve_mode, control)?;
     if hands.iter().all(Vec::is_empty) {
         return Ok(Vec::new());
     }
-    let reference_time = reference_time(&hands, axis.first_time);
+    let reference_time = reference_time(&hands, axis.first_time, control)?;
     let Some(reference) = references.find_map(|antenna| {
         let antenna = usize::try_from(antenna).ok()?;
         hands
@@ -385,6 +401,7 @@ fn solve_group(
             .iter()
             .filter(|baseline| baseline.antennas.contains(&reference))
         {
+            control.check()?;
             let [first, second] = baseline.antennas;
             let (antenna, sign) = if first == reference {
                 (second, -1.)
@@ -392,7 +409,7 @@ fn solve_group(
                 (first, 1.)
             };
             estimates[antenna] = search
-                .peak(&baseline.samples, sign, controls)?
+                .peak(&baseline.samples, sign, controls, control)?
                 .map(|mut peak| {
                     if peak.snr < min_snr {
                         peak.accepted = false;
@@ -413,12 +430,10 @@ fn solve_group(
                 controls.active_parameters[2],
             ],
             iterations: controls.iterations,
+            control,
         };
         // CASA only transcribes a global fit when phase occupies a slot.
-        if controls.global_solve
-            && active_phase
-            && fit::refine(baselines, estimates, &options).is_none()
-        {
+        if controls.global_solve && active_phase && !fit::refine(baselines, estimates, &options)? {
             for (antenna, estimate) in estimates.iter_mut().enumerate() {
                 if antenna != reference
                     && let Some(estimate) = estimate
@@ -449,15 +464,23 @@ fn solve_group(
         .collect())
 }
 
-fn enforce_visibility_mode(hands: &mut [Vec<FringeBaseline>; 2], mode: GainSolveMode) {
+fn enforce_visibility_mode(
+    hands: &mut [Vec<FringeBaseline>; 2],
+    mode: GainSolveMode,
+    control: SolveControl<'_>,
+) -> Result<(), GainSolveError> {
     if mode == GainSolveMode::AmplitudePhase {
-        return;
+        return Ok(());
     }
-    for sample in hands
+    for (index, sample) in hands
         .iter_mut()
         .flatten()
         .flat_map(|baseline| &mut baseline.samples)
+        .enumerate()
     {
+        if index.is_multiple_of(256) {
+            control.check()?;
+        }
         let amplitude = sample.visibility.norm();
         if mode == GainSolveMode::Phase && amplitude > 0. {
             sample.visibility /= amplitude;
@@ -471,6 +494,7 @@ fn enforce_visibility_mode(hands: &mut [Vec<FringeBaseline>; 2], mode: GainSolve
             sample.visibility = Complex32::new(corrected.re as f32, corrected.im as f32);
         }
     }
+    Ok(())
 }
 
 enum GroupSearch {
@@ -484,12 +508,17 @@ impl GroupSearch {
         samples: &[FringeSample],
         sign: f64,
         controls: FringeControls,
+        control: SolveControl<'_>,
     ) -> Result<Option<FringePeak>, GainSolveError> {
         match self {
-            Self::Concatenated(search) => {
-                search.peak(samples, sign, controls.delay_window, controls.rate_window)
-            }
-            Self::Separate(search) => search.peak(samples, sign),
+            Self::Concatenated(search) => search.peak(
+                samples,
+                sign,
+                controls.delay_window,
+                controls.rate_window,
+                control,
+            ),
+            Self::Separate(search) => search.peak(samples, sign, control),
         }
     }
 }
@@ -556,35 +585,45 @@ fn axis(
     })
 }
 
-fn reference_time(hands: &[Vec<FringeBaseline>; 2], origin: f64) -> f64 {
+fn reference_time(
+    hands: &[Vec<FringeBaseline>; 2],
+    origin: f64,
+    control: SolveControl<'_>,
+) -> Result<f64, GainSolveError> {
     let (offset, total) = hands
         .iter()
         .flatten()
         .flat_map(|baseline| &baseline.samples)
-        .fold((0., 0.), |(offset, total), sample| {
+        .enumerate()
+        .try_fold((0., 0.), |(offset, total), (index, sample)| {
+            if index.is_multiple_of(256) {
+                control.check()?;
+            }
             let weight = f64::from(sample.weight);
-            (
+            Ok::<_, GainSolveError>((
                 offset + weight * (sample.centroid_seconds - origin),
                 total + weight,
-            )
-        });
-    if total > 0. {
+            ))
+        })?;
+    Ok(if total > 0. {
         origin + offset / total
     } else {
         origin
-    }
+    })
 }
 
 fn samples(
     group: &SolveAccumulator,
     windows: &BTreeMap<i32, Window>,
     axis: &GroupAxis,
-) -> [Vec<FringeBaseline>; 2] {
+    control: SolveControl<'_>,
+) -> Result<[Vec<FringeBaseline>; 2], GainSolveError> {
     let mut hands = [BTreeMap::<[usize; 2], Vec<_>>::new(), BTreeMap::new()];
     for spectrum in group
         .delay_spectra()
         .filter(|spectrum| spectrum.parallel_hand)
     {
+        control.check()?;
         let window = &windows[&spectrum.buffer.0];
         let hand = if window.single_hand {
             0
@@ -608,6 +647,9 @@ fn samples(
         for (local_channel, ((sum, weight), &frequency_hz)) in
             spectrum.channels().zip(&window.selected_hz).enumerate()
         {
+            if local_channel.is_multiple_of(256) {
+                control.check()?;
+            }
             let (visibility, weight) = if weight.is_finite() && weight > 0. && sum.is_finite() {
                 (sum / weight, weight)
             } else {
@@ -636,7 +678,7 @@ fn samples(
             });
         }
     }
-    hands.map(|baselines| {
+    Ok(hands.map(|baselines| {
         baselines
             .into_iter()
             .filter_map(|(antennas, mut samples)| {
@@ -649,7 +691,7 @@ fn samples(
                 Some(FringeBaseline { antennas, samples })
             })
             .collect()
-    })
+    }))
 }
 
 fn make_row(
@@ -658,7 +700,7 @@ fn make_row(
     group: &SolveAccumulator,
     estimates: &[Vec<Option<FringePeak>>; 2],
     time_seconds: f64,
-    fit: GroupFit,
+    fit: GroupFit<'_>,
 ) -> SolutionRow {
     let controls = fit.controls;
     let mut row = SolutionRow {

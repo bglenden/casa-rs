@@ -8,7 +8,7 @@ use std::sync::Arc;
 use casa_core::measures::direction::DirectionRef;
 use casa_core::measures::frequency::{FrequencyRef, MFrequency};
 use casa_core::measures::{EpochRef, MjdHighPrec};
-use casa_observation::{ObservationError, PartitionEntry, VisibilityUnits};
+use casa_observation::{ObservationError, PartitionEntry, PartitionId, VisibilityUnits};
 use serde_json::{Map, Value};
 use zarrs::array::{Array, ArrayMetadata, ArraySubset};
 use zarrs::filesystem::FilesystemStore;
@@ -19,6 +19,176 @@ pub(crate) const SCHEMA_VERSION: &str = "4.0.1";
 
 /// MJD of the Unix epoch, the origin of `format: unix` times.
 pub(crate) const UNIX_EPOCH_MJD: f64 = 40_587.0;
+
+impl super::Msv4Observation {
+    /// Whether the data groups of each visibility dataset reference one
+    /// stored field-and-source dataset. Group-specific source coordinates
+    /// may differ even when their catalogue field IDs agree.
+    #[must_use]
+    pub fn data_groups_share_field_and_source(&self) -> bool {
+        self.datasets.iter().all(|dataset| {
+            let mut groups = dataset.groups.iter();
+            groups.next().is_none_or(|first| {
+                groups.all(|group| group.record.field_and_source == first.record.field_and_source)
+            })
+        })
+    }
+
+    /// Whether a copied dataset can reuse the held visibility coordinates
+    /// for fixed-field prediction. The caller has bound the same ordered
+    /// antenna identities. Field and scan numbers may differ between
+    /// openings, so compare their meaning on each integration.
+    /// # Errors
+    /// Either partition is absent in its opening.
+    pub fn same_fixed_visibility_coordinates(
+        &self,
+        id: PartitionId,
+        copy: &Self,
+        copied_id: PartitionId,
+    ) -> Result<bool, ObservationError> {
+        let (old, entry) = self.dataset(id)?;
+        let (staged, copied) = copy.dataset(copied_id)?;
+        if !entry.same_content(copied)
+            || entry.spectral_window != copied.spectral_window
+            || entry.baselines != copied.baselines
+            || entry.receptors != copied.receptors
+            || entry.time_scale != copied.time_scale
+            || entry.time_origin.day() != copied.time_origin.day()
+            || entry.time_origin.frac() != copied.time_origin.frac()
+            || old.times != staged.times
+            || old.interval_s != staged.interval_s
+        {
+            return Ok(false);
+        }
+        if let (Some(old), Some(staged)) = (&old.scans, &staged.scans) {
+            if !old.iter().zip(staged).all(|(a, b)| {
+                self.catalogue.scans[a.0 as usize] == copy.catalogue.scans[b.0 as usize]
+            }) {
+                return Ok(false);
+            }
+        } else if old.scans.is_some() || staged.scans.is_some() {
+            return Ok(false);
+        }
+        Ok(entry.data_groups.iter().enumerate().all(|(index, group)| {
+            copied.data_group(&group.name).is_some_and(|(other, dest)| {
+                let old = &old.groups[index];
+                let staged = &staged.groups[other];
+                group.visibilities == dest.visibilities
+                    && group.flags == dest.flags
+                    && group.weights == dest.weights
+                    && group.uvw == dest.uvw
+                    && group.uvw_frame == dest.uvw_frame
+                    && old.record.field_and_source == staged.record.field_and_source
+                    && old.fields.iter().zip(&staged.fields).all(|(a, b)| {
+                        super::read::same_field(
+                            &self.catalogue.fields[a.0 as usize],
+                            &copy.catalogue.fields[b.0 as usize],
+                        )
+                    })
+            })
+        }))
+    }
+}
+
+#[cfg(unix)]
+const DECLARED_TELESCOPE_MISSING: &str =
+    "MSv4 requires a declared overall_telescope_name in each antenna_xds";
+#[cfg(unix)]
+const DECLARED_TELESCOPE_CONFLICT: &str =
+    "MSv4 requires a consistent declared overall_telescope_name for each observation";
+
+#[cfg(unix)]
+impl super::Msv4Observation {
+    /// The declared telescope of each observing session, in catalogue order.
+    /// The callback admits both retained names and the current antenna dataset
+    /// header before they are read.
+    ///
+    /// # Errors
+    /// An observation lacks a consistent declared telescope, or its metadata
+    /// cannot be read within the caller's grant.
+    pub fn declared_telescopes(
+        &self,
+        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+    ) -> Result<Vec<String>, ObservationError> {
+        self.read_overall_telescopes(grant, true)
+    }
+
+    /// For an output with an OBSERVATION table, use XRADIO's declared
+    /// overall telescope for that column. An observation without an
+    /// unambiguous declaration retains its constituent telescope label.
+    pub(in crate::observation_io) fn use_declared_observation_telescopes(
+        &mut self,
+        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+    ) -> Result<(), ObservationError> {
+        let names = self.read_overall_telescopes(grant, false)?;
+        let catalogue = Arc::get_mut(&mut self.catalogue).expect("unshared creation input");
+        for (observation, name) in catalogue.observations.iter_mut().zip(names) {
+            if !name.is_empty() {
+                observation.telescope = name;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_overall_telescopes(
+        &self,
+        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+        required: bool,
+    ) -> Result<Vec<String>, ObservationError> {
+        const MISSING: ObservationError = ObservationError::Unsupported {
+            what: DECLARED_TELESCOPE_MISSING,
+        };
+        let count = self.catalogue.observations.len();
+        let conflict_slots = if required { 0 } else { count };
+        let mut retained = count
+            .saturating_mul(size_of::<String>())
+            .saturating_add(conflict_slots.saturating_mul(size_of::<bool>()));
+        grant(retained)?;
+        let mut names = vec![String::new(); count];
+        let mut conflicts = vec![false; conflict_slots];
+        for (dataset, partition) in self.datasets.iter().zip(&self.catalogue.partitions) {
+            let session = partition.observation.0 as usize;
+            if conflicts.get(session) == Some(&true) {
+                continue;
+            }
+            let path = format!("{}/antenna_xds", dataset.path);
+            let directory = self.root.join(path.trim_start_matches('/'));
+            let header_bytes = super::held::group_metadata_bytes(&directory);
+            grant(retained.saturating_add(header_bytes))?;
+            let group = zarrs::group::Group::open(self.store.clone(), &path).map_err(storage)?;
+            let name = group
+                .attributes()
+                .get("overall_telescope_name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.trim().is_empty());
+            let Some(name) = name else {
+                if required {
+                    return Err(MISSING);
+                }
+                continue;
+            };
+            let known = &mut names[session];
+            if known.is_empty() {
+                retained = retained.saturating_add(name.len());
+                grant(retained.saturating_add(header_bytes))?;
+                *known = name.to_string();
+            } else if known != name {
+                if required {
+                    return Err(ObservationError::Unsupported {
+                        what: DECLARED_TELESCOPE_CONFLICT,
+                    });
+                }
+                retained = retained.saturating_sub(known.capacity());
+                *known = String::new();
+                conflicts[session] = true;
+            }
+        }
+        if required && (names.is_empty() || names.iter().any(String::is_empty)) {
+            return Err(MISSING);
+        }
+        Ok(names)
+    }
+}
 
 /// The metadata that all datasets of one spectral window must share.
 #[derive(Debug)]
@@ -160,8 +330,8 @@ pub(crate) fn time_attributes(scale: EpochRef) -> Result<Map<String, Value>, Obs
 /// `dimensions`, as the profile defines the variable at `path`. Anything
 /// else is refused before a byte is decoded: the reader's decode is a raw
 /// byte copy, which would reinterpret a same-width type silently.
-pub(crate) fn require_layout(
-    array: &Array<FilesystemStore>,
+pub(crate) fn require_layout<S>(
+    array: &Array<S>,
     path: &str,
     data_type: &str,
     dimensions: &[&str],
@@ -265,7 +435,10 @@ pub(crate) fn visibility_units(attributes: &Map<String, Value>) -> VisibilityUni
 
 /// Whether the store has node (group or array) `path`: a node absent is
 /// `false`, a store that cannot say an error.
-pub(crate) fn has_node(store: &Arc<FilesystemStore>, path: &str) -> Result<bool, ObservationError> {
+pub(crate) fn has_node<S: ReadableStorageTraits>(
+    store: &Arc<S>,
+    path: &str,
+) -> Result<bool, ObservationError> {
     let key =
         StoreKey::new(format!("{}/zarr.json", path.trim_start_matches('/'))).map_err(storage)?;
     store
@@ -275,17 +448,17 @@ pub(crate) fn has_node(store: &Arc<FilesystemStore>, path: &str) -> Result<bool,
 }
 
 /// Open array `path`.
-pub(crate) fn open_array(
-    store: &Arc<FilesystemStore>,
+pub(crate) fn open_array<S: ReadableStorageTraits + 'static>(
+    store: &Arc<S>,
     path: &str,
-) -> Result<Array<FilesystemStore>, ObservationError> {
+) -> Result<Array<S>, ObservationError> {
     Array::open(store.clone(), path).map_err(storage)
 }
 
 /// Largest decoded physical chunk of `array`. A regular grid has one shape;
 /// varying grids are inspected up to a bounded number of chunks so opening
 /// never understates a chunk extending beyond the logical array extent.
-pub(crate) fn chunk_bytes(array: &Array<FilesystemStore>) -> Result<usize, ObservationError> {
+pub(crate) fn chunk_bytes<S>(array: &Array<S>) -> Result<usize, ObservationError> {
     let grid = array.chunk_grid();
     let metadata = serde_json::to_value(grid.metadata()).map_err(storage)?;
     let size = array.data_type().fixed_size().unwrap_or(0);
@@ -369,15 +542,22 @@ pub(crate) struct DataGroupRecord {
     pub(crate) field_and_source: String,
 }
 
-pub(crate) fn data_groups(
+pub(super) fn selected_data_groups(
     attributes: &Map<String, Value>,
+    only_group: Option<&str>,
 ) -> Result<Vec<DataGroupRecord>, ObservationError> {
     let groups = attributes
         .get("data_groups")
         .and_then(Value::as_object)
         .ok_or_else(|| invalid("the dataset has no data_groups"))?;
+    if only_group.is_some_and(|name| !groups.contains_key(name)) {
+        return Err(ObservationError::Unsupported {
+            what: "the MSv4 summary requires a base data group in each dataset",
+        });
+    }
     groups
         .iter()
+        .filter(|(name, _)| only_group.is_none_or(|group| group == name.as_str()))
         .map(|(name, group)| {
             let group = group
                 .as_object()

@@ -1,22 +1,115 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Effective MeasurementSet PlotMS columns and averaging controls.
 
-use std::path::PathBuf;
+use std::{ops::ControlFlow, path::PathBuf};
 
-use crate::{TaskFailure, TaskInvocation};
+use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_contracts::ParameterValue;
 use casa_core::measures::direction::MDirection;
 
 use super::super::{
     calibration, plotms_columns, plotms_figure::VisibilityAxisColumns, plotms_phasecenter,
 };
-use super::{CliOptions, count, legend_position, number};
+use super::{CliOptions, count, number};
 use casa_ms::{MeasurementSet, MeasurementSetSummaryOutputFormat, MsSelection};
 use casa_plot_data::msexplore::plotms_pointing::PointingAxes;
 use casa_plot_data::msexplore::{
     MsAxis, MsColorAxis, MsDataColumn, MsExportFormat, MsIterationAxis, MsLegendPosition,
     RawSymbolVisibility, plotms_row_axes,
 };
+
+pub(super) fn open_for_plot(
+    task: &TaskInvocation<'_>,
+    options: &CliOptions,
+    pointing: Option<&PointingAxes>,
+    ordinary_text: bool,
+) -> Result<ControlFlow<TaskSuccess, MeasurementSet>, TaskFailure> {
+    let path = &options.ms_path;
+    #[cfg(unix)]
+    {
+        use casa_ms::observation_io::{ObservationError, is_msv4_store, pointing_plot};
+
+        if let Some(pointing) = pointing {
+            let msv4 = is_msv4_store(path);
+            let selection = &options.selection;
+            let name = pointing_antenna(selection);
+            let input = options.plot_output.as_deref().zip(name);
+            let supported = ordinary_text
+                && pointing.is_j2000_nearest_declination()
+                && (options.x_axis, options.y_axis) == (Some(MsAxis::Time), Some(MsAxis::AntDec))
+                && options.color_by == MsColorAxis::None
+                && options.iteraxis.is_none()
+                && raw_symbol_visibility(task).unflagged
+                && !task.flag("showgui")?;
+            if let Some((output, name)) = input.filter(|_| supported) {
+                let write = |plot: &pointing_plot::PointingPlot, destination: &std::path::Path| {
+                    super::build_explore_spec(options, true, true)
+                        .map_err(TaskFailure::validation)?;
+                    super::super::plotms_text::write_pointing(task, destination, plot)?;
+                    TaskSuccess::new(
+                        casa_contracts::CasaValue::None,
+                        &serde_json::json!({"text_file": output, "plots": []}),
+                    )
+                    .map(ControlFlow::Break)
+                };
+                if msv4 {
+                    let plot = pointing_plot::read_msv4(path, name).map_err(|error| {
+                        if matches!(error, ObservationError::Unsupported { .. }) {
+                            TaskFailure::validation(error.to_string()).at("vis")
+                        } else {
+                            TaskFailure::execution(error.to_string())
+                        }
+                    })?;
+                    let destination =
+                        super::super::plotms_text::msv4_pointing_destination(path, output)?;
+                    return write(&plot, &destination);
+                }
+                let ms = open_native_for_plot(options)?;
+                return match pointing_plot::read_native(&ms, selection, name)
+                    .map_err(|error| TaskFailure::execution(error.to_string()))?
+                {
+                    Some(plot) => write(&plot, output),
+                    None => Ok(ControlFlow::Continue(ms)),
+                };
+            }
+            if msv4 {
+                return Err(TaskFailure::validation(
+                    "MSv4 PlotMS pointing supports Time versus Ant-Dec, one named autocorrelation, J2000 nearest interpolation and unaveraged TXT without a GUI (#1055)",
+                ).at("vis"));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (task, pointing, ordinary_text);
+    open_native_for_plot(options).map(ControlFlow::Continue)
+}
+
+fn open_native_for_plot(options: &CliOptions) -> Result<MeasurementSet, TaskFailure> {
+    MeasurementSet::open(&options.ms_path).map_err(|error| {
+        TaskFailure::execution(format!(
+            "open MeasurementSet {}: {error}",
+            options.ms_path.display()
+        ))
+    })
+}
+
+#[cfg(unix)]
+fn pointing_antenna(selection: &MsSelection) -> Option<&str> {
+    if !selection.selectdata || selection.state.is_some() || selection.data_description.is_some() {
+        return None;
+    }
+    let mut other = selection.to_summary_options();
+    other.antenna = None;
+    if other.has_selection() {
+        return None;
+    }
+    let name = selection.antenna.as_deref()?.trim().strip_suffix("&&&")?;
+    (name.starts_with(|ch: char| ch.is_ascii_alphabetic())
+        && name
+            .bytes()
+            .all(|value| value.is_ascii_alphanumeric() || value == b'_'))
+    .then_some(name)
+}
 
 impl CliOptions {
     pub(super) fn has_independent_ordinates(&self) -> bool {
@@ -875,4 +968,10 @@ pub(super) fn options_from_plotms(
     options.validate_plotms_weight_averaging()?;
     options.validate_geometry_controls(task)?;
     Ok((options, visibility_document))
+}
+
+pub(super) fn legend_position(text: &str) -> Result<MsLegendPosition, String> {
+    serde_json::from_value(serde_json::Value::String(text.to_string())).map_err(|_| {
+        "unsupported value for --legendposition; expected one of: upperRight, upperLeft, lowerRight, lowerLeft, exteriorRight, exteriorLeft, exteriorTop, exteriorBottom".to_string()
+    })
 }

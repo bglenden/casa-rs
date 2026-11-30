@@ -200,18 +200,44 @@ repository provider-conformance tests, `tests/provider_contract_conformance.rs`)
 and `scripts/test-python-package.sh`, which runs the Python tests against an
 editable checkout, then installs the built wheel and sdist into fresh
 environments and checks them away from the source tree. The wheel smoke test
-runs `flagmanager` in-process with an empty command search path and an empty
+runs `flagdata` and `flagmanager` in-process with an empty command search path and an empty
 Cargo target directory. The install-suite smoke test first exercises the
 standalone commands, then hides the suite's binaries before invoking Python
 from the installed suite. The package script runs the `casars.tools` tests
 against the bundled measures snapshot unless
 `CASA_RS_MEASURESPATH` names a runtime. The editable build enables
-`transform-test-hooks` for the public SIGINT tests. The feature forces
-single-row batches and lets the tests interrupt at an observed staging
-boundary. Run the Rust staging concurrency checks with
+`transform-test-hooks`, `flagdata-test-hooks`, `imstat-test-hooks`,
+`immoments-test-hooks`, `imregrid-test-hooks`, `immath-test-hooks`, `selected-image-test-hooks`, and `solve-test-hooks` for the public SIGINT tests.
+The features let the tests interrupt at observed staging or calculation
+boundaries. Tests use small batches where they check that the next batch never starts.
+Run the Rust staging concurrency checks with
 `cargo test -p casa-mstransform --features transform-test-hooks --test api transform_cancellation::`. `test_binding_snapshots.py` pins what
 the binding returns to Python; regenerate its fixture only for an intended
 change.
+With CASA 6.7.6.14 and a hook-enabled editable install, the Multi-MS oracle
+checks public SIGINT, retry, aggregate backups and per-partition HISTORY.
+
+```sh
+"$CASA_RS_CASA_PYTHON" tools/casa-compat/applycal_mms_oracle.py \
+    --work target/mms-applycal --native-bin target/debug/calibrate --interruptions
+```
+
+The legacy solver SIGINT tests use fresh independent CASA 6.7.6.14 products.
+From the repo root, generate them and run the tests with an installed
+hook-enabled wheel. The CASA baseline oracle uses the system `cp` command
+to stage its consumer MeasurementSets.
+
+```sh
+mkdir -p target/legacy-solve-oracles
+"$CASA_RS_CASA_PYTHON" tools/casa-compat/accor_oracle.py \
+    target/legacy-solve-oracles/accor-reference --reference-only
+"$CASA_RS_CASA_PYTHON" tools/casa-compat/fringefit_oracle.py \
+    target/legacy-solve-oracles/fringefit-reference --reference-only --controls
+"$CASA_RS_CASA_PYTHON" tools/casa-compat/blcal_oracle.py \
+    target/legacy-solve-oracles/blcal-reference --casa-only
+CASA_RS_LEGACY_SOLVE_FIXTURES="$PWD/target/legacy-solve-oracles" \
+    python -m pytest frontends/casars-python/python/tests/test_native_legacy_solve_interrupt.py
+```
 
 **ATM.** A crate that ports a self-contained CASA C++ library is tested
 against that library compiled locally, not only through CASA.
@@ -298,6 +324,12 @@ casacore-interop --features cpp-interop-tests --test simulator_cpp_interop`,
 needs `pkg-config casacore`: C++ casacore digests the MeasurementSets the
 session writes, and the digests must equal casa-rs's. Its counting law
 (`--test session_memory`) runs alone in a process of its own.
+
+`tools/simulation/sm_creation_oracle.py` exercises the installed simulator's
+output choices on the same unequal-window mosaic as CASA 6.7.6.14. Generate
+the reference with CASA, open the MSv2 result with CASA, and reopen the MSv4
+result with the pinned XRADIO environment. The comparisons cover predictions,
+folded row flags, weights, physical times and the field and pointing metadata.
 
 The C++ `tNewMSSimulator.cc` scenarios run natively in
 `cargo test -p casa-simulation --test api upstream_cpp::`: independent constructor

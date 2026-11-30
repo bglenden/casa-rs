@@ -43,7 +43,7 @@ For direct `cBool`, `cFloat`, `cInt`, `cPath` and `cStr` schemas with the record
 | immoments | immoments | yes | 12 | 12 | 0 | 0 | 1 | 0 |
 | impbcor | impbcor | yes | 12 | 12 | 0 | 0 | 0 | 0 |
 | importfits | importfits | yes | 9 | 9 | 0 | 0 | 0 | 0 |
-| importvla | importvla | yes | 12 | 12 | 0 | 0 | 0 | 0 |
+| importvla | importvla | yes | 12 | 12 | 0 | 0 | 1 | 0 |
 | impv | impv | yes | 16 | 16 | 0 | 0 | 0 | 0 |
 | imregrid | imregrid | yes | 10 | 10 | 0 | 0 | 0 | 0 |
 | imstat | imstat | yes | 20 | 20 | 0 | 0 | 0 | 0 |
@@ -66,9 +66,9 @@ For direct `cBool`, `cFloat`, `cInt`, `cPath` and `cStr` schemas with the record
 | sdgaincal | sdgaincal | yes | 14 | 14 | 0 | 0 | 0 | 0 |
 | sdsmooth | sdsmooth | yes | 14 | 14 | 0 | 0 | 0 | 0 |
 | setjy | setjy | yes | 23 | 23 | 0 | 0 | 0 | 0 |
-| simalma | simalma | yes | 31 | 31 | 0 | 0 | 0 | 0 |
+| simalma | simalma | yes | 31 | 31 | 0 | 0 | 1 | 0 |
 | simanalyze | simanalyze | yes | 32 | 32 | 0 | 1 | 0 | 0 |
-| simobserve | simobserve | yes | 38 | 38 | 0 | 0 | 0 | 0 |
+| simobserve | simobserve | yes | 38 | 38 | 0 | 0 | 1 | 0 |
 | smoothcal | smoothcal | yes | 7 | 7 | 0 | 0 | 0 | 0 |
 | split | split | yes | 19 | 19 | 0 | 0 | 1 | 0 |
 | statwt | statwt | yes | 25 | 25 | 0 | 0 | 0 | 0 |
@@ -1415,7 +1415,7 @@ Evidence is scoped to its named revision, inputs and comparator. Historical repo
 - Called with its defaults in an empty directory, CASA raises `RuntimeError`: *** Error importing [] to : Need valid visibility file name (bad name or already exists)
 - CASA's signature: yes
 - CASA parameters casa-rs lacks: none
-- casa-rs parameters CASA lacks: none
+- casa-rs parameters CASA lacks: `outformat`
 - Shared parameters: 12, in CASA's order: yes
 - Defaults that differ: none
 
@@ -4583,7 +4583,7 @@ Evidence is scoped to its named revision, inputs and comparator. Historical repo
 - Called with its defaults in an empty directory, CASA raises `Exception`: At least one of skymodel or complist must be set.
 - CASA's signature: yes
 - CASA parameters casa-rs lacks: none
-- casa-rs parameters CASA lacks: none
+- casa-rs parameters CASA lacks: `outformat`
 - Shared parameters: 31, in CASA's order: yes
 - Defaults that differ: none
 
@@ -4608,7 +4608,7 @@ Evidence is scoped to its named revision, inputs and comparator. Historical repo
 - Called with its defaults in an empty directory, CASA raises `Exception`: The name of antenna list (antennalist/sdantlist) is not specified
 - CASA's signature: yes
 - CASA parameters casa-rs lacks: none
-- casa-rs parameters CASA lacks: none
+- casa-rs parameters CASA lacks: `outformat`
 - Shared parameters: 38, in CASA's order: yes
 - Defaults that differ: none
 

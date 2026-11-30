@@ -10,17 +10,17 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 
 - Parameter catalog schema version: `1`
 - Parameter surface schema version: `1`
-- Concepts: 974
+- Concepts: 977
 - Surfaces: 64 (64 task, 0 session)
-- Surface bindings: 1443
+- Surface bindings: 1446
 
 | Surface | Kind | Contract | Provider family | Parameters | Summary |
 |---|---|---:|---|---:|---|
 | [MSExplore](#surface-msexplore)<br><code>msexplore</code> | task | 7 | <code>msexplore</code> | 66 | explore and export common MeasurementSet plotms-style plots |
 | [Calibrate](#surface-calibrate)<br><code>calibrate</code> | task | 6 | <code>calibration</code> | 53 | apply, inspect, and solve CASA-style calibration workflows |
-| [ImportVLA](#surface-importvla)<br><code>importvla</code> | task | 5 | <code>importvla</code> | 12 | scan or import old VLA export archives from disk |
+| [ImportVLA](#surface-importvla)<br><code>importvla</code> | task | 6 | <code>importvla</code> | 13 | scan or import old VLA export archives from disk |
 | [Tclean](#surface-tclean)<br><code>tclean</code> | task | 42 | <code>imager</code> | 114 | Make dirty and deconvolved images of a MeasurementSet, as CASA's tclean does. |
-| [SimObserve](#surface-simobserve)<br><code>simobserve</code> | task | 8 | <code>simobserve</code> | 38 | Simulate an observation of a sky model: CASA's simobserve |
+| [SimObserve](#surface-simobserve)<br><code>simobserve</code> | task | 9 | <code>simobserve</code> | 39 | Simulate an observation of a sky model: CASA's simobserve |
 | [Image Header](#surface-imhead)<br><code>imhead</code> | task | 40 | <code>image_analysis</code> | 5 | Inspect or update CASA image header metadata. |
 | [Image Statistics](#surface-imstat)<br><code>imstat</code> | task | 4 | <code>image_analysis</code> | 20 | Compute CASA image statistics over optional pixel, region, and channel selections. |
 | [Image Moments](#surface-immoments)<br><code>immoments</code> | task | 6 | <code>image_analysis</code> | 13 | Create CASA-style image moment maps |
@@ -58,7 +58,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | [SimAnalyze](#surface-simanalyze)<br><code>simanalyze</code> | task | 2 | <code>simanalyze</code> | 32 | Image and analyze a simulated observation: CASA's simanalyze |
 | [Tsdimaging](#surface-tsdimaging)<br><code>tsdimaging</code> | task | 1 | <code>single_dish</code> | 33 | Grid total-power spectra by pointing into a CASA image and weight image. |
 | [Concat](#surface-concat)<br><code>concat</code> | task | 1 | <code>concat</code> | 9 | Concatenate simulated interferometric MeasurementSets with per-input weights. |
-| [SimALMA](#surface-simalma)<br><code>simalma</code> | task | 1 | <code>simalma</code> | 31 | Simulate ALMA and ACA observations and combine their images |
+| [SimALMA](#surface-simalma)<br><code>simalma</code> | task | 1 | <code>simalma</code> | 32 | Simulate ALMA and ACA observations and combine their images |
 | [Get ALMA Antenna Positions](#surface-getantposalma)<br><code>getantposalma</code> | task | 1 | <code>calibration</code> | 10 | Retrieve antenna positions from the ALMA archive. |
 | [Smooth Calibration Solutions](#surface-smoothcal)<br><code>smoothcal</code> | task | 1 | <code>calibration</code> | 7 | Smooth selected calibration solutions in time. |
 | [Re-reference Calibration Solutions](#surface-rerefant)<br><code>rerefant</code> | task | 1 | <code>calibration</code> | 5 | Change the reference antenna in a calibration table. |
@@ -231,7 +231,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 ## ImportVLA (<code>importvla</code>)
 
 - Kind: `task`
-- Contract version: `5`
+- Contract version: `6`
 - Category: Import
 - Provider family: `importvla`
 - Summary: scan or import old VLA export archives from disk
@@ -250,6 +250,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | <code>antnamescheme</code> | <code>parameter.antnamescheme@r1</code> | <code>choice (2 values)</code> | <code>"new"</code>; optional | Selection | Use CASA `new` or `old` antenna names |
 | <code>keepblanks</code> | <code>parameter.keepblanks@r1</code> | <code>bool</code> | <code>false</code>; optional | Selection | Preserve blank source names |
 | <code>evlabands</code> | <code>parameter.evlabands@r1</code> | <code>bool</code> | <code>false</code>; optional | Selection | Use EVLA band centers and bandwidths for band selection |
+| <code>outformat</code> | <code>importvla.outformat@r1</code> | <code>choice (2 values)</code> | <code>"msv2"</code>; optional | Output | MeasurementSet format produced by the VLA archive import. |
 
 <a id="surface-tclean"></a>
 
@@ -383,7 +384,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 ## SimObserve (<code>simobserve</code>)
 
 - Kind: `task`
-- Contract version: `8`
+- Contract version: `9`
 - Category: Simulation
 - Provider family: `simobserve`
 - Summary: Simulate an observation of a sky model: CASA's simobserve
@@ -428,6 +429,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | <code>graphics</code> | <code>parameter.graphics@r2</code> | <code>choice (5 values)</code> | <code>"both"</code>; optional | Output | Graphics output. |
 | <code>verbose</code> | <code>parameter.verbose@r1</code> | <code>bool</code> | <code>false</code>; optional | Output | Verbose logging. |
 | <code>overwrite</code> | <code>output.overwrite@r1</code> | <code>bool</code> | <code>true</code>; optional | Output | Replace an existing output file |
+| <code>outformat</code> | <code>simobserve.outformat@r1</code> | <code>choice (2 values)</code> | <code>"msv2"</code>; optional | Output | MeasurementSet format produced by the simulation. |
 
 <a id="surface-imhead"></a>
 
@@ -1748,6 +1750,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | <code>graphics</code> | <code>parameter.graphics@r2</code> | <code>choice (5 values)</code> | <code>"both"</code>; optional | Simulation | Graphics output. |
 | <code>verbose</code> | <code>parameter.verbose@r1</code> | <code>bool</code> | <code>false</code>; optional | Simulation | Verbose logging. |
 | <code>overwrite</code> | <code>output.overwrite@r1</code> | <code>bool</code> | <code>false</code>; optional | Simulation | Replace an existing output file |
+| <code>outformat</code> | <code>simalma.outformat@r1</code> | <code>choice (2 values)</code> | <code>"msv2"</code>; optional | Output | MeasurementSet format produced by the ALMA simulation. |
 
 <a id="surface-getantposalma"></a>
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Time-binned G solving through the shared observation traversal.
+//! Time-binned gain and bandpass solving through the shared observation traversal.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -21,6 +21,7 @@ use casa_observation::{
 };
 use ndarray::{ArrayView2, s};
 
+use super::control::SolveControl;
 use super::grouping::{
     SolveAccumulator, SolveGroupOptions, SolveSampleRow, SolveSamples, all_antenna_ids,
     resolve_refants, time_bin, time_bin_origin,
@@ -37,36 +38,52 @@ use crate::selected_data::SelectedDataBuilder;
 use crate::solve_stats::SolveStatsBuilder;
 
 pub(crate) fn supports(request: &GainSolveRequest) -> bool {
-    matches!(request.solve_interval, GainSolveInterval::Seconds(seconds) if seconds.is_finite() && seconds > 0.0)
-        && request.gain_type == GainType::G
+    request.gain_type == GainType::G
         && request.combine == GainSolveCombine::default()
-        && supported_selection(&request.selection)
         && request.preaverage_seconds <= 0.0
         && !request.correlation_dependent_flags
         && request.prior_calibration_tables.is_empty()
         && !request.parang
         && !request.normalize_average_amplitude
         && !request.robustness.enabled()
-        && request.model_source == GainSolveModelSource::PointSource
-        && request.smodel[0].is_finite()
-        && request.smodel[0] > 0.0
-        && request.smodel[1..] == [0.0; 3]
+        && supports_point_source_bins(
+            &request.selection,
+            request.solve_interval,
+            request.model_source,
+            request.smodel,
+            true,
+        )
 }
 
-fn supported_selection(selection: &MsSelection) -> bool {
+pub(crate) fn supports_point_source_bins(
+    selection: &MsSelection,
+    interval: GainSolveInterval,
+    model_source: GainSolveModelSource,
+    stokes: [f32; 4],
+    allow_fields_and_scans: bool,
+) -> bool {
     let predicate = selection.msselect.as_deref();
-    matches!(predicate, None | Some("ANTENNA1!=ANTENNA2"))
+    matches!(interval, GainSolveInterval::Seconds(seconds) if seconds.is_finite() && seconds > 0.0)
+        && model_source == GainSolveModelSource::PointSource
+        && stokes[0].is_finite()
+        && stokes[0] > 0.0
+        && stokes[1..] == [0.0; 3]
+        && matches!(predicate, None | Some("ANTENNA1!=ANTENNA2"))
         && *selection
             == MsSelection {
-                field: selection.field.clone(),
-                scan: selection.scan.clone(),
+                field: allow_fields_and_scans
+                    .then(|| selection.field.clone())
+                    .flatten(),
+                scan: allow_fields_and_scans
+                    .then(|| selection.scan.clone())
+                    .flatten(),
                 msselect: selection.msselect.clone(),
                 ..MsSelection::default()
             }
 }
 
 #[derive(Default)]
-struct GainObservationSelection {
+pub(crate) struct GainObservationSelection {
     fields: FieldSelection,
     scans: Option<Vec<ScanId>>,
 }
@@ -242,11 +259,13 @@ pub(crate) fn solve(
     path: &Path,
     request: &GainSolveRequest,
     mode: CalibrationOutputMode,
+    control: SolveControl<'_>,
 ) -> Result<Option<GainSolveReport>, GainSolveError> {
     let is_msv4 = is_msv4_store(path);
     let opening = crate::timing::Phase::start("gain_observation_open");
     let result = with_calibration_observation(path, admit_msv2, |input| {
         drop(opening);
+        control.check()?;
         if !is_msv4
             && request
                 .selection
@@ -284,7 +303,14 @@ pub(crate) fn solve(
         }
         let gather = crate::timing::Phase::start("gain_observation_gather");
         let legacy_receptors = legacy_gain_receptors(request, mode)?;
-        let solved = match read_solutions(&input, request, budget, legacy_receptors, &selection) {
+        let solved = match read_solutions(
+            &input,
+            request,
+            budget,
+            legacy_receptors,
+            &selection,
+            control,
+        ) {
             Err(GainSolveError::EmptySelection)
                 if !is_msv4
                     && (request.selection.field.is_some() || request.selection.scan.is_some()) =>
@@ -294,12 +320,13 @@ pub(crate) fn solve(
             result => result?,
         };
         drop(gather);
-        super::writer::write_gain_caltable_named(
+        super::writer::write_gain_caltable_named_with_control(
             input.subtables,
             path.display().to_string(),
             request,
             &solved,
             mode,
+            control,
         )
         .map(Some)
     });
@@ -314,7 +341,7 @@ pub(crate) fn solve(
     }
 }
 
-fn admit_msv2(ms: &MeasurementSet) -> Result<(), ObservationError> {
+pub(crate) fn admit_msv2(ms: &MeasurementSet) -> Result<(), ObservationError> {
     // CASA probes jointly present spectral weights and sigmas per visibility
     // buffer. The observation weight policy is per partition.
     if ms.main_table().schema().is_some_and(|schema| {
@@ -327,7 +354,7 @@ fn admit_msv2(ms: &MeasurementSet) -> Result<(), ObservationError> {
     Ok(())
 }
 
-fn unrepresented_layout(
+pub(crate) fn unrepresented_layout(
     catalogue: &Catalogue,
     partitions: &[CalibrationPartition<'_>],
     budget: usize,
@@ -397,19 +424,15 @@ fn unrepresented_layout(
     Ok(None)
 }
 
-struct GainAccumulator<'a> {
-    request: &'a GainSolveRequest,
+struct ObservationBins<'a, Finish> {
+    control: SolveControl<'a>,
+    options: SolveGroupOptions,
     groups: BTreeMap<GroupKey, ScanAccumulator>,
     width_s: f64,
-    legacy_receptors: bool,
-    legacy_refant_slots: LegacyRefantSlots,
-    rows: Vec<super::kernel::SolutionRow>,
-    stats: SolveStatsBuilder,
-    available_antennas: BTreeSet<i32>,
-    preferred: i32,
-    attempted_spws: BTreeSet<i32>,
+    require_finite_weights: bool,
     selection: SelectedDataBuilder,
     flags: Vec<bool>,
+    finish: Finish,
 }
 
 struct ScanAccumulator {
@@ -424,42 +447,64 @@ fn read_solutions(
     batch_bytes: usize,
     legacy_receptors: bool,
     selection: &GainObservationSelection,
+    control: SolveControl<'_>,
 ) -> Result<SolvedGains, GainSolveError> {
-    let GainSolveInterval::Seconds(width_s) = request.solve_interval else {
-        return Err(GainSolveError::UnsupportedSolveInterval {
-            solve_interval: request.solve_interval,
-        });
-    };
     let mut refants = resolve_refants(input.subtables, &request.refant)?.into_iter();
     let preferred = refants.next().unwrap_or(-1);
     let available_antennas = all_antenna_ids(input.subtables)?;
-    let mut state = GainAccumulator {
-        request,
-        groups: BTreeMap::new(),
-        width_s,
-        legacy_receptors,
-        legacy_refant_slots: LegacyRefantSlots::new(),
-        rows: Vec::new(),
-        stats: SolveStatsBuilder::new(
-            request.gain_type.polarizations(),
-            spectral_window_ids(input.subtables)?,
-            &available_antennas,
-        ),
-        available_antennas,
-        preferred,
-        attempted_spws: BTreeSet::new(),
-        selection: SelectedDataBuilder::default(),
-        flags: Vec::new(),
+    let mut legacy_refant_slots = LegacyRefantSlots::new();
+    let mut rows = Vec::new();
+    let mut stats = SolveStatsBuilder::new(
+        request.gain_type.polarizations(),
+        spectral_window_ids(input.subtables)?,
+        &available_antennas,
+    );
+    let mut attempted_spws = BTreeSet::new();
+    let options = SolveGroupOptions {
+        input_rows: Default::default(),
+        gain_type: request.gain_type,
+        model_source: request.model_source,
+        point_stokes: request.smodel,
+        rotate_model: false,
+        solve_interval: request.solve_interval,
+        combine: request.combine,
+        legacy_g_receptors: legacy_receptors,
+        channelized: false,
+        polynomial_bandpass: false,
+        preaverage_max_span: preaverage_span(request.solve_interval, request.preaverage_seconds),
+        robust_seed: false,
+        correlation_dependent_flags: false,
     };
-    for id in input.observation.catalogue().partition_ids() {
-        if selection.holds_partition(
-            input.observation.catalogue().partition(id),
-            &input.partitions[id.0 as usize],
-        ) {
-            read_partition(input, id, batch_bytes, selection, &mut state)?;
-        }
-    }
+    let selection = read_groups(
+        input,
+        batch_bytes,
+        options,
+        false,
+        selection,
+        control,
+        |mut group| -> Result<(), GainSolveError> {
+            control.check()?;
+            if group.attempted {
+                attempted_spws.insert(group.spw_id);
+            }
+            record_legacy_refant_slots(&mut legacy_refant_slots, &group);
+            group.finalize(request.solve_mode, false, false, control)?;
+            if let Some(solved) = solve_group_with_stats(
+                group,
+                &available_antennas,
+                request,
+                preferred,
+                false,
+                &mut stats,
+                control,
+            )? {
+                rows.extend(solved);
+            }
+            Ok(())
+        },
+    )?;
 
+    control.check()?;
     if preferred >= 0 {
         let strict = matches!(
             request.refant,
@@ -473,40 +518,101 @@ fn read_solutions(
             alternates.extend(nearby);
         }
         apply_reference_antenna(
-            &mut state.rows,
+            &mut rows,
             preferred,
             &alternates,
             strict,
-            &state.legacy_refant_slots,
+            &legacy_refant_slots,
         );
     }
-    if state.selection.is_empty() {
+    if selection.is_empty() {
         return Err(GainSolveError::EmptySelection);
     }
-    finish_gain_amplitudes(&mut state.rows, request);
-    tally_references(&state.rows, &mut state.stats);
+    finish_gain_amplitudes(&mut rows, request);
+    tally_references(&rows, &mut stats);
     Ok(SolvedGains {
-        selected_data: state.selection.finish(input.subtables)?,
-        rows: state.rows,
+        selected_data: selection.finish(input.subtables)?,
+        rows,
         refant_id: preferred,
-        attempted_spw_ids: state.attempted_spws,
+        attempted_spw_ids: attempted_spws,
         channel_selections: BTreeMap::new(),
-        solve_stats: state.stats.finish(),
+        solve_stats: stats.finish(),
     })
 }
 
-fn read_partition(
+pub(crate) fn read_groups<Error: From<GainSolveError>>(
+    input: &CalibrationObservation<'_>,
+    batch_bytes: usize,
+    options: SolveGroupOptions,
+    require_finite_weights: bool,
+    selection: &GainObservationSelection,
+    control: SolveControl<'_>,
+    finish: impl FnMut(SolveAccumulator) -> Result<(), Error>,
+) -> Result<SelectedDataBuilder, Error> {
+    let GainSolveInterval::Seconds(width_s) = options.solve_interval else {
+        return Err(GainSolveError::UnsupportedSolveInterval {
+            solve_interval: options.solve_interval,
+        }
+        .into());
+    };
+    let mut state = ObservationBins {
+        control,
+        options,
+        groups: BTreeMap::new(),
+        width_s,
+        require_finite_weights,
+        selection: SelectedDataBuilder::default(),
+        flags: Vec::new(),
+        finish,
+    };
+    for id in input.observation.catalogue().partition_ids() {
+        if selection.holds_partition(
+            input.observation.catalogue().partition(id),
+            &input.partitions[id.0 as usize],
+        ) {
+            read_partition(input, id, batch_bytes, selection, &mut state)?;
+        }
+    }
+    Ok(state.selection)
+}
+
+fn read_partition<Error: From<GainSolveError>>(
     input: &CalibrationObservation<'_>,
     id: PartitionId,
     budget: usize,
     selection: &GainObservationSelection,
-    state: &mut GainAccumulator<'_>,
-) -> Result<(), GainSolveError> {
+    state: &mut ObservationBins<'_, impl FnMut(SolveAccumulator) -> Result<(), Error>>,
+) -> Result<(), Error> {
     let partition = input.observation.catalogue().partition(id);
     let persisted = &input.partitions[id.0 as usize];
-    let budget = selection.batch_budget(persisted, budget)?;
+    let budget = selection
+        .batch_budget(persisted, budget)
+        .map_err(GainSolveError::from)?;
     let request = partition_access(input, id, budget, selection.fields.clone());
-    let mut traversal = input.observation.bind_read(&request)?;
+    #[cfg(feature = "solve-test-hooks")]
+    let request = if crate::solve_test_hooks::small_batches() {
+        let mut request = request;
+        let estimate = input
+            .observation
+            .estimate(&request)
+            .map_err(GainSolveError::from)?;
+        request.batch_bytes = request
+            .batch_bytes
+            .min(estimate.partitions[0].held_bytes_per_time());
+        request
+    } else {
+        request
+    };
+    #[cfg(all(test, feature = "solve-test-hooks"))]
+    crate::solve_test_hooks::observe(crate::solve_test_hooks::Checkpoint::ObservationReadStarted(
+        id.0,
+        budget,
+        request.batch_bytes,
+    ));
+    let mut traversal = input
+        .observation
+        .bind_read(&request)
+        .map_err(GainSolveError::from)?;
     let mut buffers = BatchBuffers::default();
     let channels: Vec<_> = request.channels.clone().collect();
     let codes: Vec<_> = partition
@@ -514,11 +620,23 @@ fn read_partition(
         .iter()
         .map(|code| code.casacore_code())
         .collect();
-    while let Some(event) = traversal.next(&mut buffers)? {
+    #[cfg(feature = "solve-test-hooks")]
+    let mut batch_index = 0;
+    loop {
+        state.control.check()?;
+        let Some(event) = traversal.next(&mut buffers).map_err(GainSolveError::from)? else {
+            break;
+        };
+
         match event {
-            ReadEvent::GroupEnd(key) => state.finish_group(key),
+            ReadEvent::GroupEnd(key) => state.finish_group(key)?,
             ReadEvent::Batch(batch) => {
+                #[cfg(feature = "solve-test-hooks")]
+                state.control.observe(
+                    crate::solve_test_hooks::Checkpoint::ObservationBatchStarted(batch_index),
+                );
                 for fragment in batch.fragments {
+                    state.control.check()?;
                     if !selection.holds_scan(fragment.key.scan) {
                         continue;
                     }
@@ -534,18 +652,29 @@ fn read_partition(
                         ),
                     )?;
                     if fragment.position.closes() {
-                        state.finish_group(fragment.key);
+                        state.finish_group(fragment.key)?;
                     }
+                }
+                #[cfg(feature = "solve-test-hooks")]
+                {
+                    state.control.observe(
+                        crate::solve_test_hooks::Checkpoint::ObservationBatchFinished(batch_index),
+                    );
+                    batch_index += 1;
                 }
             }
         }
     }
     if !state.groups.is_empty() {
-        return Err(ObservationError::InvalidBatch {
+        return Err(GainSolveError::from(ObservationError::InvalidBatch {
             reason: "calibration scan ended without closing its groups".to_owned(),
-        }
+        })
         .into());
     }
+    #[cfg(all(test, feature = "solve-test-hooks"))]
+    crate::solve_test_hooks::observe(
+        crate::solve_test_hooks::Checkpoint::ObservationReadFinished(id.0, traversal.counters()),
+    );
     Ok(())
 }
 
@@ -580,7 +709,9 @@ fn partition_access(
     }
 }
 
-impl GainAccumulator<'_> {
+impl<Error: From<GainSolveError>, Finish: FnMut(SolveAccumulator) -> Result<(), Error>>
+    ObservationBins<'_, Finish>
+{
     fn observe(
         &mut self,
         batch: &VisibilityBatch<'_>,
@@ -588,7 +719,7 @@ impl GainAccumulator<'_> {
         channels: &[usize],
         codes: &[i32],
         (spw, description, observation): (i32, i32, i32),
-    ) -> Result<(), GainSolveError> {
+    ) -> Result<(), Error> {
         let values = batch.group.values.expect("the solve requests values");
         let weights = batch.group.weights.expect("the solve requests weights");
         let centroid = batch.timing.centroid.expect("the solve requests centroids");
@@ -601,128 +732,137 @@ impl GainAccumulator<'_> {
         let cell = channels.len() * codes.len();
         let per_time = batch.samples_per_time();
         let zero = MjdHighPrec::new(0.0, 0.0);
-        let options = SolveGroupOptions {
-            input_rows: Default::default(),
-            gain_type: self.request.gain_type,
-            model_source: self.request.model_source,
-            point_stokes: self.request.smodel,
-            rotate_model: false,
-            solve_interval: self.request.solve_interval,
-            combine: self.request.combine,
-            legacy_g_receptors: self.legacy_receptors,
-            channelized: false,
-            polynomial_bandpass: false,
-            preaverage_max_span: preaverage_span(
-                self.request.solve_interval,
-                self.request.preaverage_seconds,
-            ),
-            robust_seed: false,
-            correlation_dependent_flags: false,
-        };
-        for sample in fragment.samples.clone() {
-            let coordinates = batch.sample(sample);
-            let weights = weights.slice(s![sample, .., ..]).reversed_axes();
-            if coordinates.baseline.is_auto() || weights.iter().all(|weight| weight.is_nan()) {
+        let control = self.control;
+        let require_finite_weights = self.require_finite_weights;
+        for start in fragment.samples.clone().step_by(per_time.max(1)) {
+            let mut usable = batch
+                .baselines
+                .iter()
+                .enumerate()
+                .filter_map(|(offset, baseline)| {
+                    let sample = start + offset;
+                    let index = sample - fragment.samples.start;
+                    if index.is_multiple_of(256)
+                        && let Err(error) = control.check()
+                    {
+                        return Some(Err(error));
+                    }
+                    if baseline.is_auto() {
+                        return None;
+                    }
+                    let weights = weights.slice_move(s![sample, .., ..]).reversed_axes();
+                    let present = if require_finite_weights {
+                        weights.iter().any(|weight| weight.is_finite())
+                    } else {
+                        weights.iter().any(|weight| !weight.is_nan())
+                    };
+                    present.then_some(Ok((index, sample, baseline, weights)))
+                });
+            // Empty or autocorrelation-only times do not start or advance
+            // an interval. Bind its coordinates at the first usable sample.
+            let Some(first) = usable.next().transpose()? else {
                 continue;
-            }
-            let field = batch.field[sample / per_time].0 as i32;
+            };
+            let time_index = start / per_time;
+            let field = batch.field[time_index].0 as i32;
             let scan = batch
-                .scan(sample)
-                .and_then(|id| batch.catalogue.scans[id.0 as usize].number)
+                .scan
+                .and_then(|scans| batch.catalogue.scans[scans[time_index].0 as usize].number)
                 .ok_or(ObservationError::Unsupported {
                     what: "a solve sample without a numeric scan",
-                })?;
-            let antenna1 = coordinates.baseline.antenna1.0 as i32;
-            let antenna2 = coordinates.baseline.antenna2.0 as i32;
-            self.selection
-                .add([antenna1, antenna2], field, observation, scan, spw);
-            let time = batch.time.seconds_since(sample / per_time, zero);
-            self.advance_group(fragment.key, time, (field, spw, observation));
-            let flags_from = (sample - fragment.samples.start) * cell;
-            let flags = ArrayView2::from_shape(
-                (channels.len(), codes.len()),
-                &self.flags[flags_from..flags_from + cell],
-            )
-            .expect("one complete flag cell")
-            .reversed_axes();
-            let group = self.groups.get_mut(&fragment.key).expect("open scan");
-            group.interval.observe_samples(
-                &SolveSampleRow {
-                    field_id: field,
-                    data_desc_id: description,
-                    antenna1,
-                    antenna2,
-                    time_seconds: time,
-                    time_centroid_seconds: centroid.seconds_since(sample, zero),
-                    interval_seconds: batch
-                        .interval_s(sample)
-                        .expect("the solve requests intervals"),
-                    scan_number: scan,
-                },
-                &SolveSamples {
-                    data: values.slice(s![sample, .., ..]).reversed_axes(),
-                    flags,
-                    weights,
-                    model: None,
-                    point_model: None,
-                },
-                codes,
-                channels,
-                &options,
+                })
+                .map_err(GainSolveError::from)?;
+            let time = batch.time.seconds_since(time_index, zero);
+            let interval = advance_group(
+                &mut self.groups,
+                fragment.key,
+                time,
+                (field, spw, observation),
+                self.width_s,
+                &mut self.finish,
             )?;
+            for sample in std::iter::once(Ok(first)).chain(usable) {
+                let (index, sample, baseline, weights) = sample?;
+                let antenna1 = baseline.antenna1.0 as i32;
+                let antenna2 = baseline.antenna2.0 as i32;
+                self.selection
+                    .add([antenna1, antenna2], field, observation, scan, spw);
+                let flags_from = index * cell;
+                let flags = ArrayView2::from_shape(
+                    (channels.len(), codes.len()),
+                    &self.flags[flags_from..flags_from + cell],
+                )
+                .expect("one complete flag cell")
+                .reversed_axes();
+                interval.observe_samples(
+                    &SolveSampleRow {
+                        field_id: field,
+                        data_desc_id: description,
+                        antenna1,
+                        antenna2,
+                        time_seconds: time,
+                        time_centroid_seconds: centroid.seconds_since(sample, zero),
+                        interval_seconds: batch
+                            .interval_s(sample)
+                            .expect("the solve requests intervals"),
+                        scan_number: scan,
+                    },
+                    &SolveSamples {
+                        data: values.slice(s![sample, .., ..]).reversed_axes(),
+                        flags,
+                        weights,
+                        model: None,
+                        point_model: None,
+                    },
+                    codes,
+                    channels,
+                    &self.options,
+                )?;
+            }
         }
         Ok(())
     }
 
-    fn advance_group(&mut self, key: GroupKey, time: f64, (field, spw, obs): (i32, i32, i32)) {
-        let group = self.groups.entry(key).or_insert_with(|| {
-            let origin = time_bin_origin(time);
-            ScanAccumulator {
-                origin,
-                bin: time_bin(time, origin, self.width_s),
-                interval: SolveAccumulator::new(field, spw, obs),
-            }
-        });
-        let bin = time_bin(time, group.origin, self.width_s);
-        if bin != group.bin {
-            group.bin = bin;
-            let previous =
-                std::mem::replace(&mut group.interval, SolveAccumulator::new(field, spw, obs));
-            self.finish_interval(previous);
-        }
-    }
-
-    fn finish_group(&mut self, key: GroupKey) {
+    fn finish_group(&mut self, key: GroupKey) -> Result<(), Error> {
         if let Some(group) = self.groups.remove(&key) {
-            self.finish_interval(group.interval);
+            (self.finish)(group.interval)?;
         }
-    }
-
-    fn finish_interval(&mut self, mut group: SolveAccumulator) {
-        if group.attempted {
-            self.attempted_spws.insert(group.spw_id);
-        }
-        record_legacy_refant_slots(&mut self.legacy_refant_slots, &group);
-        group.finalize_for_solve(self.request.solve_mode, false);
-        if let Some(rows) = solve_group_with_stats(
-            group,
-            &self.available_antennas,
-            self.request,
-            self.preferred,
-            false,
-            &mut self.stats,
-        ) {
-            self.rows.extend(rows);
-        }
+        Ok(())
     }
 }
 
+fn advance_group<'a, Error>(
+    groups: &'a mut BTreeMap<GroupKey, ScanAccumulator>,
+    key: GroupKey,
+    time: f64,
+    (field, spw, obs): (i32, i32, i32),
+    width_s: f64,
+    finish: &mut impl FnMut(SolveAccumulator) -> Result<(), Error>,
+) -> Result<&'a mut SolveAccumulator, Error> {
+    let group = groups.entry(key).or_insert_with(|| {
+        let origin = time_bin_origin(time);
+        ScanAccumulator {
+            origin,
+            bin: time_bin(time, origin, width_s),
+            interval: SolveAccumulator::new(field, spw, obs),
+        }
+    });
+    let bin = time_bin(time, group.origin, width_s);
+    if bin != group.bin {
+        group.bin = bin;
+        let previous =
+            std::mem::replace(&mut group.interval, SolveAccumulator::new(field, spw, obs));
+        finish(previous)?;
+    }
+    Ok(&mut group.interval)
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::solve::GainSolveMode;
 
-    fn trial_ms() -> tempfile::TempDir {
+    pub(crate) fn trial_ms() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         let archive =
             include_bytes!("../../../../casacore/casa-ms/tests/fixtures/ms_trial/ms_trial.ms.tgz");
@@ -730,6 +870,17 @@ mod tests {
             .unpack(root.path())
             .unwrap();
         root
+    }
+
+    pub(crate) fn one_integration_bytes(input: &CalibrationObservation<'_>) -> usize {
+        let unlimited = partition_access(
+            input,
+            PartitionId(0),
+            input.available_bytes,
+            FieldSelection::All,
+        );
+        let estimate = input.observation.estimate(&unlimited).unwrap();
+        estimate.partitions[0].held_bytes_per_time() * 2
     }
 
     #[test]
@@ -862,10 +1013,7 @@ mod tests {
         let mut request = super::super::batch_trial::gain_request(root.path().join("unused.cal"));
         with_calibration_observation(&root.path().join("ms_trial.ms"), admit_msv2, |input| {
             let id = PartitionId(0);
-            let unlimited =
-                partition_access(&input, id, input.available_bytes, FieldSelection::All);
-            let estimate = input.observation.estimate(&unlimited).unwrap();
-            let one_time_limit = estimate.partitions[0].held_bytes_per_time() * 2;
+            let one_time_limit = one_integration_bytes(&input);
             let split = partition_access(&input, id, one_time_limit, FieldSelection::All);
             let mut reads = input.observation.bind_read(&split).unwrap();
             let mut buffers = BatchBuffers::default();
@@ -885,10 +1033,24 @@ mod tests {
             ] {
                 request.solve_mode = mode;
                 let all = GainObservationSelection::default();
-                let whole =
-                    read_solutions(&input, &request, input.available_bytes, false, &all).unwrap();
-                let fragmented =
-                    read_solutions(&input, &request, one_time_limit, false, &all).unwrap();
+                let whole = read_solutions(
+                    &input,
+                    &request,
+                    input.available_bytes,
+                    false,
+                    &all,
+                    Default::default(),
+                )
+                .unwrap();
+                let fragmented = read_solutions(
+                    &input,
+                    &request,
+                    one_time_limit,
+                    false,
+                    &all,
+                    Default::default(),
+                )
+                .unwrap();
                 assert_eq!(whole.selected_data, fragmented.selected_data, "{mode:?}");
                 assert_eq!(whole.solve_stats, fragmented.solve_stats, "{mode:?}");
                 assert_eq!(whole.rows.len(), 10, "{mode:?}");

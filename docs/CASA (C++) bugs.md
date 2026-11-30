@@ -891,6 +891,61 @@ geometry. The regression
 `reforming_a_mosaic_cube_psf_uses_the_requested_geometry` checks the
 PSF, beams, PB, weight, residual and sums on a cube restart.
 
+## Retuning a cube chunk can change the native interpolation width
+
+CASA 6.7.6.14 `FTMachine::interpolateFrequencyTogrid` and
+`interpolateFrequencyFromgrid` take the width from the separation of the
+first two VisBuffer channel centres in the interpolation frame.
+`matchChannel` uses the same separation for the prediction halo. VI2 can
+return several disjoint frequency slices, and `SynthesisImagerVi2::tuneChunk`
+restricts those slices for each chunk. With a selection such as `0:0~1;100`,
+a chunk might start with channels 1 and 100 while the complete selection
+starts with 0 and 1.
+
+For a linear cube, casa-rs preserves the first selected pair at each epoch
+before clipping the read support, and evaluates those centres in the
+interpolation frame. Each wave retains the selected channels that bracket
+it at any observed epoch, including when a Doppler shift changes which
+channels are adjacent. The fine gridding and prediction coordinates and
+prediction halo agree with the resident cube through gaps and uneven
+channel spacing.
+
+## Last-bit widths can switch the fine grid of a tracked cube
+
+CASA 6.7.6.14 uses the floor of the ratio of two channel-centre
+subtractions in `FTMachine::interpolateFrequencyTogrid` and
+`interpolateFrequencyFromgrid`. On the public 12-channel Venus
+`cubesource` observation, a width of three native channels has a
+reported spacing of about 732454.026 Hz. At the same REST origin,
+changing the width by 0.0001220703125 Hz (four coordinate ULPs)
+leaves WCS within the comparison tolerance and changes the standard
+linear cube's first three sums of weights from 37378.4766 to 56067.7148.
+Its worst residual plane changes by 0.318 NRMS. The mosaic comparison
+also differs in 1,359 primary-beam mask pixels. Nearest and the
+731 kHz and 734 kHz linear controls agree with casa-rs.
+
+The endpoint support can also change at a fixed width. Lowering the
+REST origin by 0.0023193359375 Hz at about 261.8 GHz changes CASA's
+last mosaic plane from 130727.0859 to 131578.3125 in sum of weights,
+with about 0.0357 residual NRMS and 204 primary-beam mask differences.
+These measurements use the same visibility data and fixed three-sample
+width for both CASA outputs.
+
+When a tracking ephemeris supplies a Doppler conversion into REST,
+casa-rs uses the corresponding integer count if channel-centre precision
+cannot distinguish the width from that many native intervals. Gridding,
+mosaic beam selection and prediction use the first full-selected pair
+for both its width and its precision, even when a wave reads other
+channels. Resolved noninteger widths and fixed REST-tagged data cubes
+retain the floor rule. The
+`source_frame_bin_count_is_stable_at_channel_coordinate_precision`
+law pins the integer and both neighbouring controls. The tracked cubic
+read plan preserves selected channels whose stencils reach the image
+band over the selected epochs. On the Venus mosaic, removing native channel 0 from CASA's
+selection dropped one integration from the leading plane. The
+`a_tracked_cubic_cube_reads_its_selected_guard_channel` test distinguishes
+that needed guard from a channel the user excludes.
+
 ## The cube Briggs weightor grids and looks up its density in different uvw frames
 
 - Date noted: 2026-10-15
@@ -1016,6 +1071,15 @@ The task formats TP exposure with `%dmin`. A positive `tptime` below one
 minute becomes zero and cannot observe its planned pointings. Native simalma
 refuses that request before replacing a project. Whole-minute truncation for
 valid TP exposures is preserved.
+
+With `tpnant=2`, `pwv=0`, `image=False` and `graphics="none"`, a fresh
+CASA 6.7.6.14 project run with `overwrite=False` fails on its second dish
+because both child simulations write the same sky-model path. In the
+same repro, `overwrite=True` succeeds and writes two `.sd.ms.AntN` tables
+with 26 autocorrelations and 26 pointings per dish. Native MSv2 keeps
+these table names. MSv4 uses a distinct child stem per dish, including
+its sky-model and pointing paths, with the recognized `.ps.zarr` suffix
+and no-overwrite store publication.
 
 ## CASA omits the final row and column of its cube density grid
 
@@ -11168,6 +11232,41 @@ for the requested complex columns and preserves the constant value 1. The
 paired fixture checks the selected bins and metadata in both modes (#1032).
 [Pinned transform setup](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/code/mstransform/MSTransform/MSTransformManager.cc?at=9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2)
 [Pinned time averager](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/code/msvis/MSVis/AveragingTvi2.cc?at=9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2)
+
+## PlotMS UV coverage can include a row flagged in FLAG_ROW
+
+In CASA 6.7.6.14, average a whole window in ten-second bins for three
+acquisitions at 0, 6 and 11 seconds in one scan, field and ordered
+baseline. Their U/V pairs in metres are `(100, 30)`, `(200, 60)` and
+`(300, 90)`. Setting every element of the first acquisition's `FLAG`
+cell makes PlotMS return `(200, 60)` and `(300, 90)`. Setting only its
+`FLAG_ROW` leaves clear elements and produces `(150, 45)` and
+`(300, 90)`, the same result as with no flags.
+
+The MSv2 specification applies `FLAG_ROW` to all data in the row.
+casa-rs honours that mask as well as the element flags. In either flag
+case, its whole-window UV coverage returns `(200, 60)` and
+`(300, 90)`. The first occupied acquisition still anchors the time bins
+at zero seconds (#1055).
+[casacore MAIN columns](https://casacore.github.io/casacore/classcasacore_1_1MSMainEnums.html)
+[CASA plotting documentation](https://casadocs.readthedocs.io/en/v6.7.4/notebooks/data_examination.html)
+
+## PlotMS can export native POINTING directions at the wrong angular scale
+
+In CASA 6.7.6.14, export Time versus Antenna Declination as text for one
+autocorrelation in J2000 with nearest interpolation. Store the two
+axes of the native `POINTING.DIRECTION` coefficients in degrees and
+declare `QuantumUnits=["deg","deg"]`. For physical declinations of
+−28°, −25° and −32°, PlotMS exports approximately −0.48869, −0.43633
+and −0.55851 as degrees. The same synthetic observation encoded in
+radians exports the expected declinations.
+
+casa-rs interprets each direction axis using its declared unit before
+interpolation. Both encodings of the same physical track therefore
+export the same declinations. The installed regression also uses a
+radian longitude with a degree latitude to check per-axis units
+(#1055).
+[Casacore MeasurementSet units and measures](https://casacore.github.io/casacore-notes/264.html)
 
 ## PlotMS can terminate while exporting Real from FLOAT_DATA
 

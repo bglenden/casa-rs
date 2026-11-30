@@ -17,11 +17,12 @@ use crate::calibration::managed_output::CalibrationTaskResult;
 use casa_calibration::{
     apply::{
         ApplyArgumentError, ApplyCalibrationTableSpec, ApplyExecutionOptions, ApplyMode,
-        ApplyPlanRequest, plan_apply_from_path,
+        ApplyPartitionScratch, ApplyPlanRequest, ApplyPreparationError, PreparedApplyPartition,
+        plan_apply_from_path,
     },
     bandpass::{
-        BandpassFrequencyInterval, BandpassSolveCombine, BandpassSolveCuts, BandpassSolveRequest,
-        BandpassType,
+        BandpassFrequencyInterval, BandpassSolveCombine, BandpassSolveCuts, BandpassSolveError,
+        BandpassSolveRequest, BandpassType,
     },
     fluxscale::FluxScaleRequest,
     gencal::GencalRequest,
@@ -302,28 +303,72 @@ impl ExecuteApplyTaskRequest {
         casa_calibration::apply::ApplyExecutionReport,
         Box<casa_calibration::apply::ApplyExecutionError>,
     > {
-        let error = self
-            .callibrary_error
+        self.execute_apply_controlled(None)
+    }
+
+    pub(super) fn execute_apply_controlled(
+        &self,
+        cancellation: Option<&casa_core::cancellation::Cancellation>,
+    ) -> Result<
+        casa_calibration::apply::ApplyExecutionReport,
+        Box<casa_calibration::apply::ApplyExecutionError>,
+    > {
+        let error = self.preparation_error();
+        let request = self.plan_request();
+        let options = ApplyExecutionOptions {
+            flag_backup: self.flagbackup,
+        };
+        match cancellation {
+            Some(cancellation) => casa_calibration::apply::execute_apply_cancellable(
+                &self.measurement_set,
+                &request,
+                options,
+                error,
+                cancellation,
+            ),
+            None => casa_calibration::apply::execute_apply_with_preparation_error(
+                &self.measurement_set,
+                &request,
+                options,
+                error,
+            ),
+        }
+        .map_err(Box::new)
+    }
+
+    pub(super) fn prepare_partition(
+        &self,
+        path: &std::path::Path,
+        scratch: &mut ApplyPartitionScratch,
+        cancellation: &casa_core::cancellation::Cancellation,
+    ) -> Result<PreparedApplyPartition, Box<casa_calibration::apply::ApplyExecutionError>> {
+        casa_calibration::apply::prepare_apply_partition(
+            path,
+            &self.plan_request(),
+            self.preparation_error(),
+            scratch,
+            cancellation,
+        )
+        .map_err(Box::new)
+    }
+
+    fn preparation_error(&self) -> Option<ApplyPreparationError<'_>> {
+        self.callibrary_error
             .as_deref()
-            .map(casa_calibration::apply::ApplyPreparationError::Callibrary)
+            .map(ApplyPreparationError::Callibrary)
             .or(self
                 .argument_error
                 .as_ref()
-                .map(casa_calibration::apply::ApplyPreparationError::Argument));
-        casa_calibration::apply::execute_apply_with_preparation_error(
-            &self.measurement_set,
-            &ApplyPlanRequest {
-                selection: self.selection.clone(),
-                apply_mode: self.apply_mode,
-                parang: self.parang,
-                calibration_tables: self.calibration_tables.clone(),
-            },
-            ApplyExecutionOptions {
-                flag_backup: self.flagbackup,
-            },
-            error,
-        )
-        .map_err(Box::new)
+                .map(ApplyPreparationError::Argument))
+    }
+
+    fn plan_request(&self) -> ApplyPlanRequest {
+        ApplyPlanRequest {
+            selection: self.selection.clone(),
+            apply_mode: self.apply_mode,
+            parang: self.parang,
+            calibration_tables: self.calibration_tables.clone(),
+        }
     }
 }
 
@@ -501,13 +546,14 @@ pub enum CalibrationTaskRequest {
 impl CalibrationTaskRequest {
     /// Execute the request and return the canonical task result envelope.
     pub fn execute(&self) -> Result<CalibrationTaskResult, String> {
-        self.execute_with_output_mode(None)
+        self.execute_with_output_mode(None, None)
             .map_err(|failure| failure.message)
     }
 
     pub(crate) fn execute_with_output_mode(
         &self,
         mode: Option<casa_calibration::output::CalibrationOutputMode>,
+        cancellation: Option<&casa_core::cancellation::Cancellation>,
     ) -> Result<CalibrationTaskResult, TaskFailure> {
         use casa_calibration::output::CalibrationOutputMode::{Append, Create, Replace, Update};
         match self {
@@ -607,20 +653,27 @@ impl CalibrationTaskRequest {
                     }
                     _ => CalibrationSolveRequest::Gain(gain),
                 };
-                casa_calibration::solve::solve_calibration_with_output_mode(
+                let interruption = match &solve {
+                    CalibrationSolveRequest::Accor(_) => "accor interrupted",
+                    CalibrationSolveRequest::Fringe { .. } => "fringefit interrupted",
+                    CalibrationSolveRequest::Baseline { .. } => "blcal interrupted",
+                    _ => "gaincal interrupted",
+                };
+                casa_calibration::solve::solve_calibration_with_cancellation(
                     CalibrationDataset::path(&request.measurement_set),
                     solve,
                     mode.unwrap_or(if request.append { Append } else { Replace }),
+                    cancellation,
                 )
                 .map(|result| match result {
                     CalibrationSolveResult::Gain(report) => report,
                     _ => unreachable!("gain request result"),
                 })
                 .map(CalibrationTaskResult::SolveGain)
-                .map_err(gain_failure)
+                .map_err(|error| solve_failure(error, interruption))
             }
             Self::SolveBandpass(request) => {
-                casa_calibration::solve::solve_calibration_with_output_mode(
+                casa_calibration::solve::solve_calibration_with_cancellation(
                     CalibrationDataset::path(&request.measurement_set),
                     CalibrationSolveRequest::Bandpass(BandpassSolveRequest {
                         selection: request.selection.clone(),
@@ -641,13 +694,14 @@ impl CalibrationTaskRequest {
                         cuts: request.cuts,
                     }),
                     mode.unwrap_or(if request.append { Append } else { Replace }),
+                    cancellation,
                 )
                 .map(|result| match result {
                     CalibrationSolveResult::Bandpass(report) => report,
                     _ => unreachable!("bandpass request result"),
                 })
                 .map(CalibrationTaskResult::SolveBandpass)
-                .map_err(|error| TaskFailure::execution(error.to_string()))
+                .map_err(|error| solve_failure(error, "bandpass interrupted"))
             }
             Self::FluxScale(request) => casa_calibration::fluxscale::fluxscale_with_output_mode(
                 request,
@@ -663,15 +717,23 @@ impl CalibrationTaskRequest {
     }
 }
 
-fn gain_failure(error: CalibrationError) -> TaskFailure {
-    let parameter = match &error {
-        CalibrationError::Gain(source) => match source.as_ref() {
-            GainSolveError::Observation(casa_observation::ObservationError::Unsupported {
-                ..
-            }) => Some("vis"),
-            GainSolveError::ObservationSelector { parameter, .. } => Some(*parameter),
+fn solve_failure(error: CalibrationError, interruption: &'static str) -> TaskFailure {
+    if matches!(error, CalibrationError::Interrupted) {
+        return TaskFailure::interrupted(interruption);
+    }
+    let gain_error = match &error {
+        CalibrationError::Gain(source) => Some(source.as_ref()),
+        CalibrationError::Bandpass(source) => match source.as_ref() {
+            BandpassSolveError::SharedSolve(source) => Some(source),
             _ => None,
         },
+        _ => None,
+    };
+    let parameter = match gain_error {
+        Some(GainSolveError::Observation(casa_observation::ObservationError::Unsupported {
+            ..
+        })) => Some("vis"),
+        Some(GainSolveError::ObservationSelector { parameter, .. }) => Some(*parameter),
         _ => None,
     };
     match parameter {

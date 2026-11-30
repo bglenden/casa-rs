@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 mod convert;
+#[cfg(all(unix, feature = "flagdata-test-hooks"))]
+mod native_flagdata_test_hooks;
+#[cfg(all(unix, feature = "immath-test-hooks"))]
+mod native_immath_test_hooks;
+#[cfg(all(unix, feature = "immoments-test-hooks"))]
+mod native_immoments_test_hooks;
+#[cfg(all(unix, feature = "imregrid-test-hooks"))]
+mod native_imregrid_test_hooks;
+#[cfg(all(unix, feature = "imstat-test-hooks"))]
+mod native_imstat_test_hooks;
+#[cfg(all(unix, feature = "selected-image-test-hooks"))]
+mod native_selected_image_test_hooks;
+#[cfg(all(unix, feature = "solve-test-hooks"))]
+mod native_solve_test_hooks;
 mod native_tasks;
 #[cfg(all(unix, feature = "transform-test-hooks"))]
 mod native_transform_test_hooks;
@@ -100,6 +114,41 @@ fn _core(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add_function(wrap_pyfunction!(native_tasks::run_native_task, module)?)?;
+    #[cfg(all(unix, feature = "solve-test-hooks"))]
+    module.add_function(wrap_pyfunction!(
+        native_solve_test_hooks::_arm_solve_test,
+        module
+    )?)?;
+    #[cfg(all(unix, feature = "immoments-test-hooks"))]
+    module.add_function(wrap_pyfunction!(
+        native_immoments_test_hooks::_arm_immoments_test,
+        module
+    )?)?;
+    #[cfg(all(unix, feature = "selected-image-test-hooks"))]
+    module.add_function(wrap_pyfunction!(
+        native_selected_image_test_hooks::_arm_selected_image_test,
+        module
+    )?)?;
+    #[cfg(all(unix, feature = "immath-test-hooks"))]
+    module.add_function(wrap_pyfunction!(
+        native_immath_test_hooks::_arm_immath_test,
+        module
+    )?)?;
+    #[cfg(all(unix, feature = "imregrid-test-hooks"))]
+    module.add_function(wrap_pyfunction!(
+        native_imregrid_test_hooks::_arm_imregrid_test,
+        module
+    )?)?;
+    #[cfg(all(unix, feature = "imstat-test-hooks"))]
+    module.add_function(wrap_pyfunction!(
+        native_imstat_test_hooks::_arm_imstat_test,
+        module
+    )?)?;
+    #[cfg(all(unix, feature = "flagdata-test-hooks"))]
+    module.add_function(wrap_pyfunction!(
+        native_flagdata_test_hooks::_arm_flagdata_test,
+        module
+    )?)?;
     #[cfg(all(unix, feature = "transform-test-hooks"))]
     module.add_function(wrap_pyfunction!(
         native_transform_test_hooks::_arm_transform_test,

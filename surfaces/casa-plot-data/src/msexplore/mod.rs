@@ -103,6 +103,10 @@ pub use plot_requests::build_msexplore_plot_payload;
 pub use plot_requests::build_msexplore_plot_payload_from_path;
 pub use plot_requests::build_uncalibrated_plotms_payload;
 pub use plot_requests::export_msexplore_plot;
+#[cfg(unix)]
+pub use uv_coverage::{build_observation_uv_coverage, uses_observation_uv_coverage};
+#[cfg(unix)]
+mod uv_coverage;
 pub use selected_columns::selected_f64_values;
 pub use selected_columns::selected_i32_values;
 pub use specification::DEFAULT_MAX_PLOT_POINTS;

@@ -27,7 +27,7 @@ impl TableUseLock {
     /// Returns an error if the table cannot be opened or a writer holds an
     /// access lock while this handle attaches.
     pub fn acquire(path: &Path) -> Result<Self, TableError> {
-        Self::open(path, false, 1)
+        Self::open(path, false, 1, false)
     }
 
     /// Marks the table open, waiting if another process holds its write lock.
@@ -36,7 +36,7 @@ impl TableUseLock {
     /// the table's request list. The temporary read lock is released after
     /// the in-use marker is established.
     pub fn acquire_waiting(path: &Path) -> Result<Self, TableError> {
-        Self::open(path, false, 0)
+        Self::open(path, false, 0, false)
     }
 
     /// Mark a read-only attachment as open, waiting for a current writer.
@@ -44,7 +44,7 @@ impl TableUseLock {
     /// # Errors
     /// Returns an error for an unreadable table or a failed lock request.
     pub fn acquire_waiting_readonly(path: &Path) -> Result<Self, TableError> {
-        Self::open(path, true, 0)
+        Self::open(path, true, 0, false)
     }
 
     /// Mark a read-only attachment as open where locking is available.
@@ -54,7 +54,38 @@ impl TableUseLock {
     /// # Errors
     /// Returns an error for an unreadable table or a conflicting writer.
     pub fn acquire_readonly(path: &Path) -> Result<Self, TableError> {
-        Self::open(path, true, 1)
+        Self::open(path, true, 1, false)
+    }
+
+    /// Keep a casacore read lock while a cached table identity is in use.
+    /// This opens the lock and directory only, without reading table cells
+    /// or descriptors. A read-only table with no lock file can be held
+    /// by directory identity, as with [`Self::acquire_readonly`].
+    ///
+    /// # Errors
+    /// A writer holds the table or its directory or lock cannot be read.
+    pub fn hold_read(path: &Path) -> Result<Self, TableError> {
+        Self::open(path, true, 1, true)
+    }
+
+    /// The modification counter of the table held by this guard.
+    ///
+    /// # Errors
+    /// The lock file's synchronization state cannot be read.
+    pub fn modify_counter(&self, path: &Path) -> Result<Option<u32>, TableError> {
+        #[cfg(unix)]
+        if let Some(lock) = &self._lock_file {
+            return lock
+                .read_sync_data()
+                .map(|sync| sync.map(|sync| sync.modify_counter))
+                .map_err(|error| TableError::LockIo {
+                    path: path.display().to_string(),
+                    message: error.to_string(),
+                });
+        }
+        #[cfg(not(unix))]
+        let _ = path;
+        Ok(None)
     }
 
     /// Whether a read-only directory has no lock file to join.
@@ -72,7 +103,12 @@ impl TableUseLock {
             })
     }
 
-    fn open(path: &Path, readonly: bool, attempts: u32) -> Result<Self, TableError> {
+    fn open(
+        path: &Path,
+        readonly: bool,
+        attempts: u32,
+        hold_read: bool,
+    ) -> Result<Self, TableError> {
         #[cfg(unix)]
         {
             let lock_io = |error: std::io::Error| TableError::LockIo {
@@ -112,7 +148,9 @@ impl TableUseLock {
                     message: outcome.refusal(LockType::Read, attempts),
                 });
             }
-            lock_file.release().map_err(lock_io)?;
+            if !hold_read {
+                lock_file.release().map_err(lock_io)?;
+            }
             Ok(Self {
                 _lock_file: Some(lock_file),
                 directory,
@@ -120,7 +158,7 @@ impl TableUseLock {
         }
         #[cfg(not(unix))]
         {
-            let _ = (path, readonly, attempts);
+            let _ = (path, readonly, attempts, hold_read);
             Ok(Self {})
         }
     }
@@ -303,6 +341,21 @@ impl TableWriteLock {
         )
     }
 
+    /// Wait interruptibly for the write lock on a table already read by the caller.
+    /// Like [`Self::acquire`], refuse stale data if another process published a
+    /// write while this caller waited.
+    ///
+    /// # Errors
+    /// As [`Self::acquire`], or a lock I/O error if cancelled. Cancellation
+    /// releases any acquired lock.
+    #[cfg(unix)]
+    pub fn acquire_interruptibly(
+        table_dir: &Path,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, TableError> {
+        Self::take(table_dir, 1, true, None, Some(cancelled))
+    }
+
     /// Take the write lock as [`acquire`](Self::acquire) does, for a writer
     /// that reads the table afresh once it holds it (it reopens the table
     /// under the lock): a write another process published while it waited
@@ -420,11 +473,13 @@ impl TableWriteLock {
                 false,
             )
             .map_err(lock_io)?;
+            let mut published = None;
             let mut outcome = match cancelled {
                 Some(cancelled) => lock_file.acquire_with_reservation_interruptibly(
                     LockType::Write,
                     reservations.as_deref(),
                     cancelled,
+                    |lock| published = refuse_stale.then(|| published_modify_counter(lock)),
                 ),
                 None => {
                     lock_file.acquire_with_reservation(LockType::Write, 1, reservations.as_deref())
@@ -432,23 +487,20 @@ impl TableWriteLock {
             }
             .map_err(lock_io)?;
             if outcome == LockOutcome::HeldByAnotherProcess && nattempts != 1 {
-                let published = published_modify_counter(&lock_file);
+                published = refuse_stale.then(|| published_modify_counter(&lock_file));
                 outcome = lock_file
                     .acquire_with_reservation(LockType::Write, nattempts, reservations.as_deref())
                     .map_err(lock_io)?;
-                if refuse_stale
-                    && outcome.is_acquired()
-                    && published_modify_counter(&lock_file) != published
-                {
-                    return Err(lock_failed(
-                        "another process wrote the table while this writer waited for its \
-                         write lock; reopen the table and retry"
-                            .into(),
-                    ));
-                }
             }
             if !outcome.is_acquired() {
                 return Err(lock_failed(outcome.refusal(LockType::Write, nattempts)));
+            }
+            if published.is_some_and(|before| published_modify_counter(&lock_file) != before) {
+                return Err(lock_failed(
+                    "another process wrote the table while this writer waited for its \
+                     write lock; reopen the table and retry"
+                        .into(),
+                ));
             }
             if !matches_table_identity(&path, directory_key, &lock_file) {
                 return Err(lock_failed("table directory or lock was replaced".into()));

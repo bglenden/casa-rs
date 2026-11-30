@@ -16,12 +16,17 @@
 #[cfg(unix)]
 pub mod creation;
 mod field_namespace;
+#[cfg(unix)]
+mod geometry;
 mod grouping;
 mod heap;
 mod msv2;
 #[cfg(feature = "msv4")]
 mod msv4;
 mod namespace;
+#[cfg(unix)]
+pub mod pointing_plot;
+pub(crate) mod summary;
 mod update;
 
 use std::path::Path;
@@ -33,19 +38,43 @@ pub use casa_observation::ObservationError;
 pub use field_namespace::{
     FieldNamespace, Msv2FieldSelection, Msv4FieldSelection, with_field_namespace,
 };
+#[cfg(unix)]
+pub use geometry::{
+    msv2_source_count_and_channels, msv2_total_power_antenna, visit_stored_uvw,
+    visit_stored_uvw_until,
+};
 pub use msv2::catalogue::{Feeds, read_feeds};
+pub use msv2::integrations::{
+    INTEGRATION_SCAN_BYTES, Msv2Acquisitions, Msv2Integration, visit_msv2_integrations,
+};
+pub use msv2::packed::{
+    Msv2PackedError, Msv2PackedGeneration, Msv2PackedPatch, Msv2PackedRows, Msv2VisibilityBatch,
+    Msv2VisibilityLayout,
+};
 pub use msv2::{MainRowKeys, Msv2Cursor, Msv2Observation};
+#[cfg(all(unix, feature = "msv4"))]
+pub use msv4::copy_held_msv4;
 #[cfg(feature = "msv4")]
 pub use msv4::{
-    Msv4Codec, Msv4Cursor, Msv4Observation, Msv4ProcessingSetWriter, Msv4StorageOptions,
-    Msv4WriteCounters, Msv4Writer, STATION_NAMED, check_fields, kept_samples, unix_times,
+    Msv4CatalogueSource, Msv4Codec, Msv4Cursor, Msv4Observation, Msv4ProcessingSetWriter,
+    Msv4StorageOptions, Msv4WriteCounters, Msv4WriteScratch, Msv4Writer, STATION_NAMED,
+    check_fields, kept_samples, unix_times,
 };
 pub use namespace::{
     AntennaNamespace, NamespaceAntenna, NamespaceField, NamespaceRows, NamespaceWindow,
-    PersistedNamespace, antenna_namespace, persisted_namespace,
+    PersistedNamespace, antenna_namespace, calibration_subtables,
+    calibration_subtables_with_declared_telescopes, persisted_namespace,
 };
 #[cfg(unix)]
-pub use namespace::{CalibrationObservation, CalibrationPartition, with_calibration_observation};
+pub use namespace::{
+    CalibrationObservation, CalibrationPartition, with_bandpass_observation,
+    with_calibration_observation,
+};
+#[cfg(all(unix, feature = "msv4"))]
+pub use summary::{Msv4FlagRow, Msv4SummarySource, visit_msv4_flag_rows};
+pub use summary::{PlainSummaryError, summarize_plain};
+#[cfg(unix)]
+pub use summary::{UvCoverageSample, UvCoverageSource, summarize_uv_coverage};
 pub use update::UpdateSession;
 #[cfg(unix)]
 pub use update::open_update;
@@ -123,6 +152,13 @@ pub fn is_measurement_set(path: &Path) -> bool {
     std::fs::read_to_string(path.join("table.info")).is_ok_and(|info| {
         casa_tables::TableInfo::parse(&info).table_type == crate::ms::CASACORE_MS_TABLE_TYPE
     })
+}
+
+/// Presence under the XRADIO grid padding convention. Zero is a stored
+/// weight: an acquisition does not become padding when it is fully flagged.
+#[cfg(unix)]
+fn has_finite_weight(weights: &ndarray::ArrayView2<'_, f32>) -> bool {
+    weights.iter().any(|weight| weight.is_finite())
 }
 
 /// Open the observation at `path`, choosing its adapter from the store

@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use casa_ms::MeasurementSet;
 use casa_ms::selection::ResolvedMsSelectionRow;
 
-use super::super::{MsPartitionAxis, MsTransformError, scalar_i32};
+use super::super::time_work::METADATA_ROWS;
+use super::super::{MsPartitionAxis, MsTransformError, TimeWork, scalar_i32};
 
 type Row = ResolvedMsSelectionRow;
 
@@ -27,7 +28,11 @@ impl MsPartitionAxis {
     }
 }
 
-pub(super) fn scans(input: &MeasurementSet, rows: &[Row]) -> Result<Vec<i32>, MsTransformError> {
+fn scans(
+    input: &MeasurementSet,
+    rows: &[Row],
+    work: TimeWork<'_>,
+) -> Result<Vec<i32>, MsTransformError> {
     let table = input.main_table();
     let error = |source| MsTransformError::MutateMeasurementSet {
         path: table
@@ -37,7 +42,9 @@ pub(super) fn scans(input: &MeasurementSet, rows: &[Row]) -> Result<Vec<i32>, Ms
     };
     let column = table.column_accessor("SCAN_NUMBER").map_err(error)?;
     let mut scans = Vec::with_capacity(rows.len());
-    for batch in rows.chunks(4_096) {
+    let batch_rows = work.read_rows(METADATA_ROWS, size_of::<i32>());
+    for batch in rows.chunks(batch_rows) {
+        work.check()?;
         let indices = batch.iter().map(|row| row.row_index).collect::<Vec<_>>();
         let cells = column
             .scalar_cells_owned_for_rows(&indices)
@@ -45,7 +52,12 @@ pub(super) fn scans(input: &MeasurementSet, rows: &[Row]) -> Result<Vec<i32>, Ms
         for (cell, index) in cells.iter().zip(indices) {
             scans.push(scalar_i32(cell.as_ref(), "SCAN_NUMBER", index)?);
         }
+        #[cfg(feature = "transform-test-hooks")]
+        super::super::test_hooks::notify(
+            super::super::test_hooks::Checkpoint::MultiMsPartitionScanRead(batch.len()),
+        );
     }
+    work.check()?;
     Ok(scans)
 }
 
@@ -54,10 +66,12 @@ pub(super) fn create(
     rows: Vec<Row>,
     axis: MsPartitionAxis,
     count: usize,
+    work: TimeWork<'_>,
 ) -> Result<Vec<Partition>, MsTransformError> {
+    work.check()?;
     let partitions = match axis {
         MsPartitionAxis::Scan => {
-            let scan_numbers = scans(input, &rows)?;
+            let scan_numbers = scans(input, &rows, work)?;
             contiguous(rows.into_iter().zip(scan_numbers), count, |scans| {
                 Some(("scan", quoted_ids(scans)))
             })
@@ -87,8 +101,9 @@ pub(super) fn create(
                 ))
             },
         ),
-        MsPartitionAxis::Automatic => return balanced(input, rows, count),
+        MsPartitionAxis::Automatic => balanced(input, rows, count, work)?,
     };
+    work.check()?;
     Ok(partitions)
 }
 
@@ -154,10 +169,11 @@ fn balanced(
     input: &MeasurementSet,
     rows: Vec<Row>,
     count: usize,
+    work: TimeWork<'_>,
 ) -> Result<Vec<Partition>, MsTransformError> {
     let spectra = input.spectral_window().map_err(metadata_error)?;
     let polarization = input.polarization().map_err(metadata_error)?;
-    let scan_numbers = scans(input, &rows)?;
+    let scan_numbers = scans(input, &rows, work)?;
     let mut sizes = BTreeMap::new();
     let mut pairs = BTreeMap::<_, Pair>::new();
     for (row, scan) in rows.into_iter().zip(scan_numbers) {

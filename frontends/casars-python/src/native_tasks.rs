@@ -23,6 +23,20 @@ use crate::convert::reply_value::reply_value;
 use crate::parameters::{parameter_values, reason_error, to_python};
 use crate::tasks::{TaskTableWrite, completion, decode_plot_documents};
 
+#[cfg(all(unix, feature = "flagdata-test-hooks"))]
+use crate::native_flagdata_test_hooks as flagdata_test_hooks;
+#[cfg(all(unix, feature = "immath-test-hooks"))]
+use crate::native_immath_test_hooks as immath_test_hooks;
+#[cfg(all(unix, feature = "immoments-test-hooks"))]
+use crate::native_immoments_test_hooks as immoments_test_hooks;
+#[cfg(all(unix, feature = "imregrid-test-hooks"))]
+use crate::native_imregrid_test_hooks as imregrid_test_hooks;
+#[cfg(all(unix, feature = "imstat-test-hooks"))]
+use crate::native_imstat_test_hooks as imstat_test_hooks;
+#[cfg(all(unix, feature = "selected-image-test-hooks"))]
+use crate::native_selected_image_test_hooks as selected_image_test_hooks;
+#[cfg(all(unix, feature = "solve-test-hooks"))]
+use crate::native_solve_test_hooks as solve_test_hooks;
 #[cfg(all(unix, feature = "transform-test-hooks"))]
 use crate::native_transform_test_hooks as transform_test_hooks;
 
@@ -127,9 +141,45 @@ impl NativeTaskResult {
 
 pub(crate) enum WorkerMessage {
     Log(String),
-    #[cfg(all(unix, feature = "transform-test-hooks"))]
+    #[cfg(all(
+        unix,
+        any(
+            feature = "transform-test-hooks",
+            feature = "flagdata-test-hooks",
+            feature = "imstat-test-hooks",
+            feature = "immoments-test-hooks",
+            feature = "solve-test-hooks",
+            feature = "imregrid-test-hooks",
+            feature = "immath-test-hooks",
+            feature = "selected-image-test-hooks"
+        )
+    ))]
     TestInterrupt(Sender<()>),
     Finished,
+}
+
+#[cfg(all(
+    unix,
+    any(
+        feature = "transform-test-hooks",
+        feature = "flagdata-test-hooks",
+        feature = "imstat-test-hooks",
+        feature = "immoments-test-hooks",
+        feature = "solve-test-hooks",
+        feature = "imregrid-test-hooks",
+        feature = "immath-test-hooks",
+        feature = "selected-image-test-hooks"
+    )
+))]
+pub(crate) fn signal_test_worker(sender: &Sender<WorkerMessage>) {
+    // Only call from a test checkpoint with no shared table write lock.
+    // The Python collector sets the token before releasing the worker.
+    let (resume, wait) = channel();
+    sender.send(WorkerMessage::TestInterrupt(resume)).unwrap();
+    assert!(matches!(
+        wait.recv_timeout(Duration::from_secs(15)),
+        Err(RecvTimeoutError::Disconnected)
+    ));
 }
 
 struct LogWriter(Sender<WorkerMessage>);
@@ -234,6 +284,20 @@ pub(crate) fn run_native_task(
         ..NativeTaskOptions::default()
     };
     let cancel = execution.cancel.clone();
+    #[cfg(all(unix, feature = "solve-test-hooks"))]
+    let solve_test = solve_test_hooks::take(&surface);
+    #[cfg(all(unix, feature = "flagdata-test-hooks"))]
+    let flagdata_test = flagdata_test_hooks::take(&surface);
+    #[cfg(all(unix, feature = "immoments-test-hooks"))]
+    let immoments_test = immoments_test_hooks::take(&surface);
+    #[cfg(all(unix, feature = "imregrid-test-hooks"))]
+    let imregrid_test = imregrid_test_hooks::take(&surface);
+    #[cfg(all(unix, feature = "selected-image-test-hooks"))]
+    let selected_image_test = selected_image_test_hooks::take(&surface);
+    #[cfg(all(unix, feature = "immath-test-hooks"))]
+    let immath_test = immath_test_hooks::take(&surface);
+    #[cfg(all(unix, feature = "imstat-test-hooks"))]
+    let imstat_test = imstat_test_hooks::take(&surface);
     #[cfg(all(unix, feature = "transform-test-hooks"))]
     let transform_test = transform_test_hooks::take(&surface);
     let worker = std::thread::Builder::new()
@@ -253,6 +317,20 @@ pub(crate) fn run_native_task(
             };
             #[cfg(all(unix, feature = "transform-test-hooks"))]
             let run = || transform_test_hooks::run(transform_test, &sender, run);
+            #[cfg(all(unix, feature = "solve-test-hooks"))]
+            let run = || solve_test_hooks::run(solve_test, &sender, run);
+            #[cfg(all(unix, feature = "flagdata-test-hooks"))]
+            let run = || flagdata_test_hooks::run(flagdata_test, &sender, run);
+            #[cfg(all(unix, feature = "immoments-test-hooks"))]
+            let run = || immoments_test_hooks::run(immoments_test, &sender, run);
+            #[cfg(all(unix, feature = "imregrid-test-hooks"))]
+            let run = || imregrid_test_hooks::run(imregrid_test, &sender, run);
+            #[cfg(all(unix, feature = "selected-image-test-hooks"))]
+            let run = || selected_image_test_hooks::run(selected_image_test, &sender, run);
+            #[cfg(all(unix, feature = "immath-test-hooks"))]
+            let run = || immath_test_hooks::run(immath_test, &sender, run);
+            #[cfg(all(unix, feature = "imstat-test-hooks"))]
+            let run = || imstat_test_hooks::run(imstat_test, &sender, run);
             let (reply, lines) = tracing::subscriber::with_default(subscriber, run);
             for line in lines {
                 if sender.send(WorkerMessage::Log(line + "\n")).is_err() {
@@ -270,7 +348,9 @@ pub(crate) fn run_native_task(
         .map_err(|error| {
             PyRuntimeError::new_err(format!("cannot start native task worker: {error}"))
         })?;
-    let (logs, interrupted) = collect_logs(py, sys.as_any(), &mut receiver, &cancel, &worker);
+    let (logs, interrupted) = collect_logs(py, sys.as_any(), &mut receiver, &cancel, || {
+        worker.is_finished()
+    });
     let reply = py.detach(move || worker.join());
     if let Some(error) = interrupted {
         return Err(error);
@@ -279,12 +359,93 @@ pub(crate) fn run_native_task(
     Ok(NativeTaskResult { reply, logs })
 }
 
+/// Test observer for a legacy split. The caller supplies a lock-free window.
+pub(crate) struct SplitCheckpoints {
+    #[cfg(all(unix, feature = "transform-test-hooks"))]
+    control: Option<transform_test_hooks::Control>,
+    #[cfg(all(unix, feature = "transform-test-hooks"))]
+    sender: Sender<WorkerMessage>,
+}
+
+impl SplitCheckpoints {
+    pub(crate) fn run<T>(self, lock_free: bool, work: impl FnOnce() -> T) -> T {
+        #[cfg(all(unix, feature = "transform-test-hooks"))]
+        if lock_free {
+            return transform_test_hooks::run(self.control, &self.sender, work);
+        }
+        let _ = lock_free;
+        work()
+    }
+}
+
+/// Run the timed legacy tool operation while its Python thread checks signals.
+pub(crate) fn run_split_tool(
+    py: Python<'_>,
+    run: impl FnOnce(TaskCancellation, SplitCheckpoints) -> PyResult<bool> + Send,
+) -> PyResult<bool> {
+    py.check_signals()?;
+    let sys = py.import("sys")?;
+    let cancel = TaskCancellation::new();
+    let worker_cancel = cancel.clone();
+    let (sender, mut receiver) = channel();
+    #[cfg(all(unix, feature = "transform-test-hooks"))]
+    let control = transform_test_hooks::take("split");
+    #[cfg(all(unix, feature = "transform-test-hooks"))]
+    let logging = control
+        .map(|_| TaskLogging::read(Path::new(".")))
+        .transpose()?;
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .name("casars-ms-split".to_owned())
+            .spawn_scoped(scope, move || {
+                let work = || {
+                    run(
+                        worker_cancel,
+                        SplitCheckpoints {
+                            #[cfg(all(unix, feature = "transform-test-hooks"))]
+                            control,
+                            #[cfg(all(unix, feature = "transform-test-hooks"))]
+                            sender: sender.clone(),
+                        },
+                    )
+                };
+                #[cfg(all(unix, feature = "transform-test-hooks"))]
+                let result = if let Some(logging) = logging {
+                    let sink = logging.sink(sender.clone());
+                    let subscriber = Registry::default().with(CasaLogLayer::filtered(sink.clone()));
+                    let result = tracing::subscriber::with_default(subscriber, work);
+                    if let Err(error) = sink.flush() {
+                        let _ = sender.send(WorkerMessage::Log(format!(
+                            "Error: failed to flush logging: {error}\n"
+                        )));
+                    }
+                    result
+                } else {
+                    work()
+                };
+                #[cfg(not(all(unix, feature = "transform-test-hooks")))]
+                let result = work();
+                let _ = sender.send(WorkerMessage::Finished);
+                result
+            })
+            .map_err(|error| PyRuntimeError::new_err(format!("cannot start ms.split: {error}")))?;
+        let (_, interrupted) = collect_logs(py, sys.as_any(), &mut receiver, &cancel, || {
+            worker.is_finished()
+        });
+        let result = py.detach(move || worker.join());
+        if let Some(error) = interrupted {
+            return Err(error);
+        }
+        result.map_err(|_| PyRuntimeError::new_err("ms.split worker panicked"))?
+    })
+}
+
 fn collect_logs(
     py: Python<'_>,
     sys: &Bound<'_, PyAny>,
     receiver: &mut Receiver<WorkerMessage>,
     cancel: &TaskCancellation,
-    worker: &std::thread::JoinHandle<TaskReply>,
+    worker_finished: impl Fn() -> bool,
 ) -> (String, Option<PyErr>) {
     let mut interrupted = None;
     let mut logs = String::new();
@@ -305,7 +466,19 @@ fn collect_logs(
                     interrupted = Some(error);
                 }
             }
-            #[cfg(all(unix, feature = "transform-test-hooks"))]
+            #[cfg(all(
+                unix,
+                any(
+                    feature = "transform-test-hooks",
+                    feature = "flagdata-test-hooks",
+                    feature = "imstat-test-hooks",
+                    feature = "immoments-test-hooks",
+                    feature = "solve-test-hooks",
+                    feature = "imregrid-test-hooks",
+                    feature = "immath-test-hooks",
+                    feature = "selected-image-test-hooks"
+                )
+            ))]
             Ok(WorkerMessage::TestInterrupt(resume)) => {
                 // SAFETY: a standard process signal handled by Python. This
                 // collector is the same Python thread running the public task.
@@ -316,7 +489,7 @@ fn collect_logs(
                 }
                 drop(resume);
             }
-            Err(RecvTimeoutError::Timeout) if !worker.is_finished() => {}
+            Err(RecvTimeoutError::Timeout) if !worker_finished() => {}
             Ok(WorkerMessage::Finished) | Err(_) => break,
         }
     }

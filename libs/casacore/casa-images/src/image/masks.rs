@@ -375,6 +375,32 @@ impl<T: ImagePixel> PagedImage<T> {
         shape: &[usize],
         stride: &[usize],
     ) -> Result<ArrayD<bool>, ImageError> {
+        self.read_named_mask_slice(name, start, shape, stride, || false)
+    }
+
+    /// Reads the default mask and calls `after_tile` after copying each
+    /// physical tile of a persistent mask. A true result interrupts the read.
+    /// Inline and temporary masks perform one in-memory slice.
+    pub fn get_mask_slice_with_tile_check(
+        &self,
+        start: &[usize],
+        shape: &[usize],
+        stride: &[usize],
+        after_tile: impl FnMut() -> bool,
+    ) -> Result<Option<ArrayD<bool>>, ImageError> {
+        self.default_mask_name()
+            .map(|name| self.read_named_mask_slice(&name, start, shape, stride, after_tile))
+            .transpose()
+    }
+
+    fn read_named_mask_slice(
+        &self,
+        name: &str,
+        start: &[usize],
+        shape: &[usize],
+        stride: &[usize],
+        after_tile: impl FnMut() -> bool,
+    ) -> Result<ArrayD<bool>, ImageError> {
         if let Some(mask) = self.temp_masks.get(name) {
             return slice_mask_array(mask, start, shape, stride);
         }
@@ -396,7 +422,8 @@ impl<T: ImagePixel> PagedImage<T> {
                 slice_mask_array(array, start, shape, stride)
             }
             Value::Record(record) => self.with_persistent_mask(name, record, |mask| {
-                mask.get_slice(start, shape, stride).map_err(Into::into)
+                mask.get_mask_slice_with_tile_check(start, shape, stride, after_tile)
+                    .map_err(Into::into)
             }),
             _ => Err(ImageError::InvalidMetadata(
                 "mask keyword is neither a bool array nor a paged-mask record".to_string(),

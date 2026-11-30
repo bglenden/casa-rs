@@ -28,15 +28,17 @@ pub(super) fn prepare(
             position: input.observatory.clone(),
             measures: input.measures.clone(),
             use_hour_angle: true,
-            measurement_set: Some(&input.measurement_set),
+            measurement_set: None,
             duration_hours: 0.0,
         },
+        input.observed_time_range_s,
         payload,
     )
 }
 
 pub(crate) fn panel_for(
     request: &EphemerisPlotRequest<'_>,
+    time_range_s: Option<[f64; 2]>,
     payload: &mut PlotPayloadWriter,
 ) -> Result<PlotDocumentPanel, SimobserveError> {
     let date = request.date_mjd;
@@ -138,7 +140,9 @@ pub(crate) fn panel_for(
         None,
         None,
     ));
-    let observed = if let Some(path) = request.measurement_set {
+    let observed_range = if time_range_s.is_some() {
+        time_range_s
+    } else if let Some(path) = request.measurement_set {
         let ms = MeasurementSet::open(path).map_err(failure)?;
         let observation = ms.observation().map_err(failure)?;
         let mut lower = f64::INFINITY;
@@ -152,8 +156,13 @@ pub(crate) fn panel_for(
                 }
             }
         }
+        Some([lower, upper])
+    } else {
+        None
+    };
+    let observed = if let Some(range) = observed_range {
         Some((
-            [lower, upper].map(|seconds| (seconds / 86400.0 - day) * 24.0),
+            range.map(|seconds| (seconds / 86400.0 - day) * 24.0),
             89.0,
             3.0,
         ))

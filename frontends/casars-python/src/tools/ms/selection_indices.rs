@@ -71,7 +71,7 @@ impl PyMsTool {
             Err(_) => return Ok(false),
         };
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(attached) = attached.as_mut() else {
                 return Ok(false);
             };
@@ -96,7 +96,7 @@ impl PyMsTool {
         #[pyo3(from_py_with = direct_taql)] msselect: Option<String>,
     ) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached.as_mut() {
                 Some(ms) => ms.apply_direct_taql(msselect.unwrap_or_default()),
                 None => Ok(false),
@@ -112,7 +112,7 @@ impl PyMsTool {
         #[pyo3(from_py_with = strict_bool)] reset: bool,
     ) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(attached) = attached.as_mut() else {
                 return Ok(false);
             };

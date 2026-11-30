@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Instant;
 
 use casa_core::{RecordValue, ScalarValue, Value};
 use casa_tables::{ColumnType, Table, TableError, TableOptions};
@@ -17,6 +18,8 @@ use casa_ms::{MeasurementSet, MsError, SubtableId};
 use super::{
     MsTransformError, MsTransformRequest, rewrite_selected_table_rows, scalar_f64, scalar_i32,
 };
+
+use super::time_work::{METADATA_ROWS, TimeWork};
 
 /// Ordered main-table row schedule and visibility-buffer boundaries for transforms and plots.
 pub struct OrderedMainRows {
@@ -47,6 +50,7 @@ pub(super) fn sort_selected_rows(
     descriptions: Vec<i32>,
     order: MainRowOrder,
     collect_phase_references: bool,
+    work: TimeWork<'_>,
 ) -> Result<OrderedMainRows, MsTransformError> {
     const GROUPS: [&str; 5] = [
         "OBSERVATION_ID",
@@ -56,14 +60,9 @@ pub(super) fn sort_selected_rows(
         "FIELD_ID",
     ];
     const SINGLE_DISH_GROUPS: [&str; 4] = ["OBSERVATION_ID", "ARRAY_ID", "ANTENNA1", "FEED1"];
-    let read = |name| {
-        table
-            .column_accessor(name)
-            .and_then(|column| column.scalar_cells_owned_for_rows(&rows))
-            .map_err(|source| MsTransformError::MutateMeasurementSet {
-                path: input_path.display().to_string(),
-                source: Box::new(source),
-            })
+    let error = |source| MsTransformError::MutateMeasurementSet {
+        path: input_path.display().to_string(),
+        source: Box::new(source),
     };
     let mut groups = vec![[0; GROUPS.len()]; rows.len()];
     let columns: &[&str] = match order {
@@ -73,20 +72,24 @@ pub(super) fn sort_selected_rows(
         MainRowOrder::Atmosphere => &["OBSERVATION_ID", "ARRAY_ID", "FEED1"],
     };
     for (slot, &name) in columns.iter().enumerate() {
-        for ((group, value), &row) in groups.iter_mut().zip(read(name)?).zip(&rows) {
-            group[slot] = scalar_i32(value.as_ref(), name, row)?;
-        }
+        project_order_column(table, name, &rows, work, error, |index, row, value| {
+            groups[index][slot] = scalar_i32(value, name, row)?;
+            Ok(())
+        })?;
     }
-    let times = read("TIME")?;
-    let mut ordering = groups
-        .into_iter()
-        .zip(times)
-        .zip(rows)
-        .zip(descriptions)
-        .map(|(((group, time), row), ddid)| {
-            Ok((group, ddid, scalar_f64(time.as_ref(), "TIME", row)?, row))
-        })
-        .collect::<Result<Vec<_>, MsTransformError>>()?;
+    let mut ordering = Vec::with_capacity(rows.len());
+    project_order_column(table, "TIME", &rows, work, error, |index, row, value| {
+        ordering.push((
+            groups[index],
+            descriptions[index],
+            scalar_f64(value, "TIME", row)?,
+            row,
+        ));
+        Ok(())
+    })?;
+    drop(groups);
+    work.check()?;
+    let sorting_started = Instant::now();
     ordering.sort_unstable_by(|left, right| {
         if matches!(order, MainRowOrder::SpectralWindowAverage) {
             // The transform omits DATA_DESC_ID from the iterator's sort columns
@@ -109,12 +112,21 @@ pub(super) fn sort_selected_rows(
             })
             .then_with(|| left.3.cmp(&right.3))
     });
+    work.check()?;
+    let elapsed = sorting_started.elapsed();
+    super::maybe_log_transform_progress("sort_row_keys", elapsed, elapsed);
     let (starts_visibility_buffer, phase_reference_rows) =
-        plot_iterator_boundaries(&ordering, order, collect_phase_references);
-    let (rows, descriptions) = ordering
-        .into_iter()
-        .map(|(_, ddid, _, row)| (row, ddid))
-        .unzip();
+        plot_iterator_boundaries(&ordering, order, collect_phase_references, work)?;
+    let mut rows = rows;
+    let mut descriptions = descriptions;
+    for (index, (_, ddid, _, row)) in ordering.into_iter().enumerate() {
+        if index % METADATA_ROWS == 0 {
+            work.check()?;
+        }
+        rows[index] = row;
+        descriptions[index] = ddid;
+    }
+    work.check()?;
     Ok(OrderedMainRows {
         rows,
         descriptions,
@@ -123,13 +135,51 @@ pub(super) fn sort_selected_rows(
     })
 }
 
+// Keep the storage manager's bulk column read, including for noncontiguous
+// selections. Cancellation checkpoints bound the key projection that follows it.
+fn project_order_column(
+    table: &Table,
+    name: &'static str,
+    rows: &[usize],
+    work: TimeWork<'_>,
+    error: impl Fn(TableError) -> MsTransformError,
+    mut project: impl FnMut(usize, usize, Option<&ScalarValue>) -> Result<(), MsTransformError>,
+) -> Result<(), MsTransformError> {
+    work.check()?;
+    let values = table
+        .column_accessor(name)
+        .and_then(|column| column.scalar_cells_owned_for_rows(rows))
+        .map_err(error)?;
+    let block_rows = work.read_rows(rows.len(), size_of::<ScalarValue>());
+    let mut index = 0;
+    for (row_block, value_block) in rows.chunks(block_rows).zip(values.chunks(block_rows)) {
+        work.check()?;
+        #[cfg(feature = "transform-test-hooks")]
+        super::test_hooks::notify(super::test_hooks::Checkpoint::OrderKeysStarted(
+            name,
+            row_block.len(),
+        ));
+        for (&row, value) in row_block.iter().zip(value_block) {
+            project(index, row, value.as_ref())?;
+            index += 1;
+        }
+        #[cfg(feature = "transform-test-hooks")]
+        super::test_hooks::notify(super::test_hooks::Checkpoint::OrderKeysProjected(
+            name,
+            row_block.len(),
+        ));
+    }
+    work.check()
+}
+
 type SortedMainRow = ([i32; 5], i32, f64, usize);
 
 fn plot_iterator_boundaries(
     ordering: &[SortedMainRow],
     order: MainRowOrder,
     collect_phase_references: bool,
-) -> (Vec<bool>, Vec<usize>) {
+    work: TimeWork<'_>,
+) -> Result<(Vec<bool>, Vec<usize>), MsTransformError> {
     let mut starts_visibility_buffer = Vec::with_capacity(ordering.len());
     let mut phase_reference_rows = Vec::new();
     if collect_phase_references {
@@ -138,6 +188,9 @@ fn plot_iterator_boundaries(
     let mut chunk_head = 0;
     let combine_windows = matches!(order, MainRowOrder::SpectralWindowAverage);
     for (index, &(keys, description, time, row)) in ordering.iter().enumerate() {
+        if index % METADATA_ROWS == 0 {
+            work.check()?;
+        }
         let starts_chunk = index == 0 || {
             let (previous_keys, previous_description, _, _) = ordering[index - 1];
             keys != previous_keys || (!combine_windows && description != previous_description)
@@ -150,7 +203,7 @@ fn plot_iterator_boundaries(
             phase_reference_rows.push(chunk_head);
         }
     }
-    (starts_visibility_buffer, phase_reference_rows)
+    Ok((starts_visibility_buffer, phase_reference_rows))
 }
 
 /// Return selected MAIN rows and buffer starts in PlotMS iterator order.
@@ -173,6 +226,7 @@ pub fn selected_plotms_integration_order(
             MainRowOrder::Transform
         },
         collect_phase_references,
+        TimeWork(None),
     )
 }
 

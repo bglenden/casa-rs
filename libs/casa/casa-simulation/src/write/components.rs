@@ -80,7 +80,7 @@ pub(super) fn add_components(
             for components in plan.components_for_scan(job.index) {
                 components
                     .add_rows(
-                        (job.index, job.scan.data_description_id),
+                        job.index,
                         job.rows.iter().map(|row| (row.uvw_m, row.time_s)),
                         job.cells,
                         None,
@@ -117,7 +117,7 @@ pub(super) fn add_components(
                 }
                 components
                     .add_rows(
-                        (job.index, job.scan.data_description_id),
+                        job.index,
                         job.rows.iter().map(|row| (row.uvw_m, row.time_s)),
                         job.cells,
                         job.beam,

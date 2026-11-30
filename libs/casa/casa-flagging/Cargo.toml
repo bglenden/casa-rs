@@ -19,6 +19,10 @@ targets = ["x86_64-unknown-linux-gnu"]
 [lints]
 workspace = true
 
+[features]
+msv4 = ["casa-ms/msv4"]
+flagdata-test-hooks = []
+
 [dependencies]
 casa-core.workspace = true
 casa-ms.workspace = true

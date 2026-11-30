@@ -10,7 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::expression_workspace::operand_path;
+use super::image_output::Destination;
 use crate::{ImageMathSummary, ImmathRequest};
+use casa_core::cancellation::Cancellation;
 use casa_images::add_image_history;
 use casa_images::expr_parser::referenced_images;
 use casa_images::{ImageError, ImagePixelType};
@@ -30,13 +32,27 @@ impl ResolvedInputs {
     }
 }
 
-pub(super) fn run(request: &ImmathRequest) -> Result<ImageMathSummary, ImageError> {
+pub(super) fn run(
+    request: &ImmathRequest,
+    cancellation: Option<&Cancellation>,
+) -> Result<ImageMathSummary, ImageError> {
+    check(cancellation)?;
     let mode = request.mode.trim().to_ascii_lowercase();
     let outfile = resolve_outfile_path(request)?;
     let varnames = effective_varnames(request);
     let inputs = resolve_inputs(request, &mode, &varnames)?;
     let all_filenames = inputs.all_paths();
-    ensure_outfile_does_not_alias_inputs(&outfile, &all_filenames)?;
+    let destination = Destination::inspect(&outfile, request.overwrite)?;
+    ensure_outfile_does_not_alias_inputs(destination.path(), &all_filenames)?;
+    if matches!(mode.as_str(), "evalexpr" | "spix")
+        && let Some(metadata) = request
+            .imagemd
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+    {
+        let metadata = evalexpr::translate_imagemd(&inputs.imagename_paths, metadata);
+        ensure_outfile_does_not_alias_inputs(destination.path(), &[metadata])?;
+    }
     if let Some(mask) = request
         .mask
         .as_deref()
@@ -46,23 +62,26 @@ pub(super) fn run(request: &ImmathRequest) -> Result<ImageMathSummary, ImageErro
         let mask_paths = referenced_images(&mask)
             .map_err(|error| ImageError::CasaSelection(format!("Invalid image mask: {error}")))?
             .into_iter()
+            .filter(|name| !varnames.contains(name))
             .map(operand_path)
             .filter(|path| path.exists())
             .collect::<Vec<_>>();
-        ensure_outfile_does_not_alias_inputs(&outfile, &mask_paths)?;
+        ensure_outfile_does_not_alias_inputs(destination.path(), &mask_paths)?;
     }
 
-    let summary = match mode.as_str() {
+    let stage = destination.stage(".casa-rs-immath-")?;
+    let product = stage.path().join("image");
+    let mut summary = match mode.as_str() {
         "evalexpr" => {
             let prec = parse_prec(&request.prec)?;
             evalexpr::run_evalexpr(
                 request,
-                &outfile,
+                &product,
                 &inputs,
                 &varnames,
-                &request.expr,
-                false,
+                (&request.expr, false),
                 prec,
+                cancellation,
             )?
         }
         "spix" => {
@@ -74,13 +93,30 @@ pub(super) fn run(request: &ImmathRequest) -> Result<ImageMathSummary, ImageErro
             }
             let spix_expr = format!("spectralindex({}, {})", varnames[0], varnames[1]);
             evalexpr::run_evalexpr(
-                request, &outfile, &inputs, &varnames, &spix_expr, true, prec,
+                request,
+                &product,
+                &inputs,
+                &varnames,
+                (&spix_expr, true),
+                prec,
+                cancellation,
             )?
         }
-        "pola" => pol::run_pola(request, &outfile, &inputs.imagename_paths, &varnames)?,
-        "poli" | "lpoli" | "tpoli" => {
-            pol::run_poli(request, &outfile, &inputs.imagename_paths, &varnames, &mode)?
-        }
+        "pola" => pol::run_pola(
+            request,
+            &product,
+            &inputs.imagename_paths,
+            &varnames,
+            cancellation,
+        )?,
+        "poli" | "lpoli" | "tpoli" => pol::run_poli(
+            request,
+            &product,
+            &inputs.imagename_paths,
+            &varnames,
+            &mode,
+            cancellation,
+        )?,
         _ => {
             return Err(ImageError::InvalidMetadata(format!(
                 "Unsupported mode {}",
@@ -89,8 +125,23 @@ pub(super) fn run(request: &ImmathRequest) -> Result<ImageMathSummary, ImageErro
         }
     };
 
-    write_history(&outfile, request, &mode, &all_filenames)?;
+    check(cancellation)?;
+    write_history(&product, &outfile, request, &mode, &all_filenames)?;
+    #[cfg(feature = "immath-test-hooks")]
+    crate::immath_test_hooks::observe(crate::immath_test_hooks::Checkpoint::BeforePublication);
+    check(cancellation)?;
+    #[cfg(feature = "immath-test-hooks")]
+    crate::immath_test_hooks::observe(crate::immath_test_hooks::Checkpoint::PublicationAccepted);
+    destination.publish(stage, &product)?;
+    summary.outfile = outfile.display().to_string();
     Ok(summary)
+}
+
+fn check(cancellation: Option<&Cancellation>) -> Result<(), ImageError> {
+    if cancellation.is_some_and(Cancellation::is_cancelled) {
+        return Err(ImageError::Interrupted);
+    }
+    Ok(())
 }
 
 fn resolve_outfile_path(request: &ImmathRequest) -> Result<PathBuf, ImageError> {
@@ -109,20 +160,6 @@ fn resolve_outfile_path(request: &ImmathRequest) -> Result<PathBuf, ImageError> 
     Ok(outfile)
 }
 
-pub(super) fn remove_existing_outfile_if_overwrite(
-    outfile: &Path,
-    overwrite: bool,
-) -> Result<(), ImageError> {
-    if overwrite && outfile.exists() {
-        if outfile.is_dir() {
-            fs::remove_dir_all(outfile).map_err(|e| ImageError::Io(e.to_string()))?;
-        } else {
-            fs::remove_file(outfile).map_err(|e| ImageError::Io(e.to_string()))?;
-        }
-    }
-    Ok(())
-}
-
 fn ensure_outfile_does_not_alias_inputs(
     outfile: &Path,
     inputs: &[PathBuf],
@@ -130,10 +167,11 @@ fn ensure_outfile_does_not_alias_inputs(
     let out_canon = fs::canonicalize(outfile).ok();
     for input in inputs {
         let same_lexical = outfile == input.as_path();
-        let same_canon = out_canon
-            .as_ref()
-            .zip(fs::canonicalize(input).ok().as_ref())
-            .is_some_and(|(a, b)| a == b);
+        let same_canon = fs::canonicalize(input).is_ok_and(|source| {
+            let overlaps =
+                |output: &Path| source.starts_with(output) || output.starts_with(&source);
+            overlaps(outfile) || out_canon.as_deref().is_some_and(overlaps)
+        });
         if same_lexical || same_canon {
             return Err(ImageError::InvalidMetadata(format!(
                 "Output file {} matches input image {} and cannot overwrite it.",
@@ -219,6 +257,7 @@ fn resolve_inputs(
 }
 
 fn write_history(
+    product: &Path,
     outfile: &Path,
     request: &ImmathRequest,
     mode: &str,
@@ -248,5 +287,5 @@ fn write_history(
             request.overwrite,
         ),
     ];
-    add_image_history(outfile, "immath", &lines)
+    add_image_history(product, "immath", &lines)
 }

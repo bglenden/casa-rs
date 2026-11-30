@@ -20,6 +20,11 @@ impl<T: ImageExprValue> std::fmt::Debug for MaskExpression<T> {
 }
 
 impl<T: ImageExprValue> ImageExpression<T> {
+    /// Set the token observed at expression and reduction cursor boundaries.
+    pub fn set_cancellation(&mut self, cancellation: Option<Cancellation>) {
+        self.cancellation = cancellation;
+    }
+
     /// Reports whether any branch can produce a non-trivial validity mask.
     pub fn may_have_mask(&self) -> bool {
         self.node.may_have_mask(&self.arena)
@@ -68,10 +73,13 @@ impl<T: ImageExprValue> ImageExpression<T> {
         let shape = self.shape();
         let chunk = bounded_read_cursor(shape.to_vec())?;
         let stride = vec![1; shape.len()];
-        let mut ctx = CompiledEvalContext::new(self.arena.sources.len());
+        let mut ctx =
+            CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref());
+        ctx.check()?;
         for cursor in
             TraversalCursorIter::new(shape.to_vec(), chunk.clone(), TraversalSpec::chunks(chunk))
         {
+            ctx.check()?;
             let cursor = cursor?;
             let pixels = self.node.eval_slice(
                 &self.arena,
@@ -113,7 +121,9 @@ impl<T: ImageExprValue> ImageExpression<T> {
             &vec![1; self.ndim()],
             &vec![1; self.ndim()],
         )?;
-        let mut ctx = CompiledEvalContext::new(self.arena.sources.len());
+        let mut ctx =
+            CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref());
+        ctx.check()?;
         let one = self.node.eval_slice(
             &self.arena,
             &mut ctx,
@@ -128,7 +138,9 @@ impl<T: ImageExprValue> ImageExpression<T> {
     pub fn get_slice(&self, start: &[usize], shape: &[usize]) -> Result<ArrayD<T>, ImageError> {
         validate_slice_request(self.shape(), start, shape, &vec![1; self.ndim()])?;
         if shape.is_empty() {
-            let mut ctx = CompiledEvalContext::new(self.arena.sources.len());
+            let mut ctx =
+                CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref());
+            ctx.check()?;
             return self
                 .node
                 .eval_slice(&self.arena, &mut ctx, start, shape, &[])
@@ -161,8 +173,9 @@ impl<T: ImageExprValue> ImageExpression<T> {
             &cursor_shape,
             TraversalSpec::chunks(cursor_shape.clone()),
             strategy,
-            || CompiledEvalContext::new(self.arena.sources.len()),
+            || CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref()),
             |ctx, cursor| {
+                ctx.check()?;
                 let absolute_start = add_positions(&base_start, &cursor.position);
                 let stride = vec![1; cursor.position.len()];
                 let data = self.node.eval_slice(
@@ -194,7 +207,9 @@ impl<T: ImageExprValue> ImageExpression<T> {
         stride: &[usize],
     ) -> Result<ArrayD<T>, ImageError> {
         validate_slice_request(self.shape(), start, shape, stride)?;
-        let mut ctx = CompiledEvalContext::new(self.arena.sources.len());
+        let mut ctx =
+            CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref());
+        ctx.check()?;
         self.node
             .eval_slice(&self.arena, &mut ctx, start, shape, stride)
             .map_err(Into::into)
@@ -276,7 +291,9 @@ impl<T: ImageExprValue> ImageExpression<T> {
         let mut image = PagedImage::create(full_shape.clone(), coords.clone(), path)?;
         let total_elems: usize = full_shape.iter().product();
         let may_have_mask = self.node.may_have_mask(&self.arena);
-        let snapshot_mask = if may_have_mask {
+        // Keep the short snapshot path for the bounded resident inputs used by immath.
+        let use_snapshot_mask = self.cancellation.is_none() || total_elems <= 2_097_152;
+        let snapshot_mask = if may_have_mask && use_snapshot_mask {
             self.node.single_snapshot_mask(&self.arena, &full_shape)
         } else {
             None
@@ -294,8 +311,9 @@ impl<T: ImageExprValue> ImageExpression<T> {
             &cursor_shape,
             TraversalSpec::chunks(cursor_shape.clone()),
             strategy,
-            || CompiledEvalContext::new(self.arena.sources.len()),
+            || CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref()),
             |ctx, cursor| {
+                ctx.check()?;
                 let stride = vec![1; cursor.position.len()];
                 let data = self.node.eval_slice(
                     &self.arena,
@@ -315,6 +333,10 @@ impl<T: ImageExprValue> ImageExpression<T> {
                 } else {
                     None
                 };
+                #[cfg(feature = "image-expr-test-hooks")]
+                crate::image_expr_test_hooks::observe(
+                    crate::image_expr_test_hooks::Checkpoint::ExpressionTile,
+                );
                 Ok(EvaluatedSaveChunk {
                     position: cursor.position,
                     data,
@@ -326,12 +348,18 @@ impl<T: ImageExprValue> ImageExpression<T> {
                     .put_slice(&chunk.data, &chunk.position)
                     .map_err(|e| LatticeError::Table(e.to_string()))?;
                 if stream_masks {
-                    mask_state.record_chunk(&chunk.position, chunk.data.shape(), chunk.mask)?;
+                    mask_state.record_chunk(
+                        &chunk.position,
+                        chunk.data.shape(),
+                        chunk.mask,
+                        self.cancellation.as_ref(),
+                    )?;
                 }
                 Ok(())
             },
         )?;
 
+        check_cancellation(self.cancellation.as_ref())?;
         image.set_units(units.to_string())?;
         image.set_misc_info(misc_info.clone())?;
         image.set_image_info(image_info)?;
@@ -437,7 +465,9 @@ impl<T: ImageExprValue> ImageExpression<T> {
         if !self.node.may_have_mask(&self.arena) {
             return Ok(None);
         }
-        let mut ctx = CompiledEvalContext::new(self.arena.sources.len());
+        let mut ctx =
+            CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref());
+        ctx.check()?;
         self.node
             .eval_mask_slice(&self.arena, &mut ctx, start, shape, &stride)
             .map_err(Into::into)
@@ -454,7 +484,9 @@ impl<T: ImageExprValue> ImageExpression<T> {
             return Ok(arc.iter().any(|&v| !v).then_some(arc));
         }
         let shape = &self.meta.shape;
-        let mut ctx = CompiledEvalContext::new(self.arena.sources.len());
+        let mut ctx =
+            CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref());
+        ctx.check()?;
         let mask = if shape.is_empty() {
             self.node
                 .eval_mask_slice(&self.arena, &mut ctx, &[], &[], &[])?
@@ -493,6 +525,11 @@ impl<T: ImageExprValue> ImageExpression<T> {
 }
 
 impl<T: ImageExprValue> MaskExpression<T> {
+    /// Set the token observed at Boolean expression and reduction cursor boundaries.
+    pub fn set_cancellation(&mut self, cancellation: Option<Cancellation>) {
+        self.cancellation = cancellation;
+    }
+
     /// Reports whether the mask can be evaluated with a lattice shape supplied later.
     pub fn is_shape_polymorphic(&self) -> bool {
         self.node.is_shape_polymorphic()
@@ -529,7 +566,9 @@ impl<T: ImageExprValue> MaskExpression<T> {
             &vec![1; self.ndim()],
             &vec![1; self.ndim()],
         )?;
-        let mut ctx = CompiledEvalContext::new(self.arena.sources.len());
+        let mut ctx =
+            CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref());
+        ctx.check()?;
         let one = self.node.eval_slice(
             &self.arena,
             &mut ctx,
@@ -554,7 +593,9 @@ impl<T: ImageExprValue> MaskExpression<T> {
     ) -> Result<ArrayD<bool>, ImageError> {
         validate_slice_request(&self.shape, start, shape, &vec![1; self.ndim()])?;
         if shape.is_empty() {
-            let mut ctx = CompiledEvalContext::new(self.arena.sources.len());
+            let mut ctx =
+                CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref());
+            ctx.check()?;
             return self
                 .node
                 .eval_slice(&self.arena, &mut ctx, start, shape, &[])
@@ -590,8 +631,9 @@ impl<T: ImageExprValue> MaskExpression<T> {
             &cursor_shape,
             TraversalSpec::chunks(cursor_shape.clone()),
             strategy,
-            || CompiledEvalContext::new(self.arena.sources.len()),
+            || CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref()),
             |ctx, cursor| {
+                ctx.check()?;
                 let absolute_start = add_positions(&base_start, &cursor.position);
                 let stride = vec![1; cursor.position.len()];
                 let data = self.node.eval_slice(
@@ -630,7 +672,9 @@ impl<T: ImageExprValue> MaskExpression<T> {
             return self.get();
         }
         if self.shape.is_empty() && !target_shape.is_empty() {
-            let mut ctx = CompiledEvalContext::new(self.arena.sources.len());
+            let mut ctx =
+                CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref());
+            ctx.check()?;
             return self
                 .node
                 .eval_slice(
@@ -682,17 +726,21 @@ impl<T: ImageExprValue> MaskExpression<T> {
         if self.shape.is_empty() && !self.node.is_shape_polymorphic() {
             return Ok(ArrayD::from_elem(IxDyn(shape), self.get_at(&[])?));
         }
-        let evaluate =
-            |start: &[usize], shape: &[usize], strides: &[usize]| -> Result<_, ImageError> {
-                if strides.iter().all(|step| *step == 1) && !self.shape.is_empty() {
-                    self.get_slice(start, shape)
-                } else {
-                    let mut ctx = CompiledEvalContext::new(self.arena.sources.len());
-                    self.node
-                        .eval_slice(&self.arena, &mut ctx, start, shape, strides)
-                        .map_err(Into::into)
-                }
-            };
+        let evaluate = |start: &[usize],
+                        shape: &[usize],
+                        strides: &[usize]|
+         -> Result<_, ImageError> {
+            if strides.iter().all(|step| *step == 1) && !self.shape.is_empty() {
+                self.get_slice(start, shape)
+            } else {
+                let mut ctx =
+                    CompiledEvalContext::new(self.arena.sources.len(), self.cancellation.as_ref());
+                ctx.check()?;
+                self.node
+                    .eval_slice(&self.arena, &mut ctx, start, shape, strides)
+                    .map_err(Into::into)
+            }
+        };
         if self.shape == full_shape || self.shape.is_empty() {
             return evaluate(start, shape, stride);
         }
@@ -805,10 +853,12 @@ pub(super) fn for_each_compiled_numeric_and_mask_chunk<T: ImageExprValue>(
     node: &CompiledNumericExprNode<T>,
     full_shape: &[usize],
     arena: &CompiledImageArena<T>,
+    cancellation: Option<&Cancellation>,
     mut f: impl FnMut(&ArrayD<T>, Option<&ArrayD<bool>>) -> Result<(), LatticeError>,
 ) -> Result<(), LatticeError> {
     if full_shape.is_empty() {
-        let mut ctx = CompiledEvalContext::new(arena.sources.len());
+        let mut ctx = CompiledEvalContext::new(arena.sources.len(), cancellation);
+        ctx.check()?;
         let vals = node.eval_slice(arena, &mut ctx, &[], &[], &[])?;
         let mask = node.eval_mask_slice(arena, &mut ctx, &[], &[], &[])?;
         return f(&vals, mask.as_ref());
@@ -819,13 +869,14 @@ pub(super) fn for_each_compiled_numeric_and_mask_chunk<T: ImageExprValue>(
             .map_err(|error| LatticeError::InvalidTraversal(error.to_string()))?,
         full_shape,
     ))?;
-    let mut ctx = CompiledEvalContext::new(arena.sources.len());
+    let mut ctx = CompiledEvalContext::new(arena.sources.len(), cancellation);
     let check_mask = node.may_have_mask(arena);
     for cursor in TraversalCursorIter::new(
         full_shape.to_vec(),
         cursor_shape.clone(),
         TraversalSpec::chunks(cursor_shape),
     ) {
+        ctx.check()?;
         let cursor = cursor?;
         let stride = vec![1; cursor.position.len()];
         let chunk = node.eval_slice(arena, &mut ctx, &cursor.position, &cursor.shape, &stride)?;
@@ -835,6 +886,10 @@ pub(super) fn for_each_compiled_numeric_and_mask_chunk<T: ImageExprValue>(
             None
         };
         f(&chunk, mask.as_ref())?;
+        #[cfg(feature = "image-expr-test-hooks")]
+        crate::image_expr_test_hooks::observe(
+            crate::image_expr_test_hooks::Checkpoint::ReductionTile,
+        );
     }
     Ok(())
 }
@@ -845,9 +900,11 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
     child_shape: &[usize],
     arena: &CompiledImageArena<T>,
     empty_value: Option<T>,
+    cancellation: Option<&Cancellation>,
 ) -> Result<T, LatticeError> {
     if child_shape.is_empty() {
-        let mut ctx = CompiledEvalContext::new(arena.sources.len());
+        let mut ctx = CompiledEvalContext::new(arena.sources.len(), cancellation);
+        ctx.check()?;
         let scalar = child.eval_slice(arena, &mut ctx, &[], &[], &[])?;
         return Ok(match op {
             ReductionOp::Variance | ReductionOp::Stddev | ReductionOp::Avdev => T::default_value(),
@@ -858,47 +915,59 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
     match op {
         ReductionOp::Sum => {
             let mut sum = T::default_value();
-            for_each_compiled_numeric_and_mask_chunk(child, child_shape, arena, |chunk, mask| {
-                match mask {
-                    Some(m) => {
-                        for (&value, &valid) in chunk.iter().zip(m.iter()) {
-                            if valid {
+            for_each_compiled_numeric_and_mask_chunk(
+                child,
+                child_shape,
+                arena,
+                cancellation,
+                |chunk, mask| {
+                    match mask {
+                        Some(m) => {
+                            for (&value, &valid) in chunk.iter().zip(m.iter()) {
+                                if valid {
+                                    sum = sum + value;
+                                }
+                            }
+                        }
+                        None => {
+                            for &value in chunk {
                                 sum = sum + value;
                             }
                         }
                     }
-                    None => {
-                        for &value in chunk {
-                            sum = sum + value;
-                        }
-                    }
-                }
-                Ok(())
-            })?;
+                    Ok(())
+                },
+            )?;
             Ok(sum)
         }
         ReductionOp::Mean => {
             let mut sum = T::default_value();
             let mut count = 0usize;
-            for_each_compiled_numeric_and_mask_chunk(child, child_shape, arena, |chunk, mask| {
-                match mask {
-                    Some(m) => {
-                        for (&value, &valid) in chunk.iter().zip(m.iter()) {
-                            if valid {
+            for_each_compiled_numeric_and_mask_chunk(
+                child,
+                child_shape,
+                arena,
+                cancellation,
+                |chunk, mask| {
+                    match mask {
+                        Some(m) => {
+                            for (&value, &valid) in chunk.iter().zip(m.iter()) {
+                                if valid {
+                                    sum = sum + value;
+                                    count += 1;
+                                }
+                            }
+                        }
+                        None => {
+                            count += chunk.len();
+                            for &value in chunk {
                                 sum = sum + value;
-                                count += 1;
                             }
                         }
                     }
-                    None => {
-                        count += chunk.len();
-                        for &value in chunk {
-                            sum = sum + value;
-                        }
-                    }
-                }
-                Ok(())
-            })?;
+                    Ok(())
+                },
+            )?;
             Ok(if count == 0 {
                 empty_value.unwrap_or_else(T::default_value)
             } else {
@@ -912,44 +981,56 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
             } else {
                 T::expr_max
             };
-            for_each_compiled_numeric_and_mask_chunk(child, child_shape, arena, |chunk, mask| {
-                let mut include = |value| {
-                    result = Some(result.map_or(value, |previous| combine(previous, value)));
-                };
-                if let Some(mask) = mask {
-                    for (&value, &valid) in chunk.iter().zip(mask) {
-                        if valid {
+            for_each_compiled_numeric_and_mask_chunk(
+                child,
+                child_shape,
+                arena,
+                cancellation,
+                |chunk, mask| {
+                    let mut include = |value| {
+                        result = Some(result.map_or(value, |previous| combine(previous, value)));
+                    };
+                    if let Some(mask) = mask {
+                        for (&value, &valid) in chunk.iter().zip(mask) {
+                            if valid {
+                                include(value);
+                            }
+                        }
+                    } else {
+                        for &value in chunk {
                             include(value);
                         }
                     }
-                } else {
-                    for &value in chunk {
-                        include(value);
-                    }
-                }
-                Ok(())
-            })?;
+                    Ok(())
+                },
+            )?;
             Ok(result.unwrap_or_else(|| empty_value.unwrap_or_else(T::default_value)))
         }
         ReductionOp::Variance | ReductionOp::Stddev => {
             let mut acc = WelfordAccum::default();
-            for_each_compiled_numeric_and_mask_chunk(child, child_shape, arena, |chunk, mask| {
-                match mask {
-                    Some(m) => {
-                        for (&value, &valid) in chunk.iter().zip(m.iter()) {
-                            if valid {
+            for_each_compiled_numeric_and_mask_chunk(
+                child,
+                child_shape,
+                arena,
+                cancellation,
+                |chunk, mask| {
+                    match mask {
+                        Some(m) => {
+                            for (&value, &valid) in chunk.iter().zip(m.iter()) {
+                                if valid {
+                                    acc.update(value.to_f64_lossy());
+                                }
+                            }
+                        }
+                        None => {
+                            for &value in chunk {
                                 acc.update(value.to_f64_lossy());
                             }
                         }
                     }
-                    None => {
-                        for &value in chunk {
-                            acc.update(value.to_f64_lossy());
-                        }
-                    }
-                }
-                Ok(())
-            })?;
+                    Ok(())
+                },
+            )?;
             let val = if matches!(op, ReductionOp::Variance) {
                 acc.variance()
             } else {
@@ -959,49 +1040,62 @@ pub(super) fn reduce_numeric_child<T: ImageExprValue>(
         }
         ReductionOp::Avdev => {
             let mut acc = WelfordAccum::default();
-            for_each_compiled_numeric_and_mask_chunk(child, child_shape, arena, |chunk, mask| {
-                match mask {
-                    Some(m) => {
-                        for (&value, &valid) in chunk.iter().zip(m.iter()) {
-                            if valid {
+            for_each_compiled_numeric_and_mask_chunk(
+                child,
+                child_shape,
+                arena,
+                cancellation,
+                |chunk, mask| {
+                    match mask {
+                        Some(m) => {
+                            for (&value, &valid) in chunk.iter().zip(m.iter()) {
+                                if valid {
+                                    acc.update(value.to_f64_lossy());
+                                }
+                            }
+                        }
+                        None => {
+                            for &value in chunk {
                                 acc.update(value.to_f64_lossy());
                             }
                         }
                     }
-                    None => {
-                        for &value in chunk {
-                            acc.update(value.to_f64_lossy());
-                        }
-                    }
-                }
-                Ok(())
-            })?;
+                    Ok(())
+                },
+            )?;
             if acc.count == 0 {
                 return Ok(T::default_value());
             }
             let mean = acc.mean;
             let mut abs_sum = 0.0f64;
-            for_each_compiled_numeric_and_mask_chunk(child, child_shape, arena, |chunk, mask| {
-                match mask {
-                    Some(m) => {
-                        for (&value, &valid) in chunk.iter().zip(m.iter()) {
-                            if valid {
+            for_each_compiled_numeric_and_mask_chunk(
+                child,
+                child_shape,
+                arena,
+                cancellation,
+                |chunk, mask| {
+                    match mask {
+                        Some(m) => {
+                            for (&value, &valid) in chunk.iter().zip(m.iter()) {
+                                if valid {
+                                    abs_sum += (value.to_f64_lossy() - mean).abs();
+                                }
+                            }
+                        }
+                        None => {
+                            for &value in chunk {
                                 abs_sum += (value.to_f64_lossy() - mean).abs();
                             }
                         }
                     }
-                    None => {
-                        for &value in chunk {
-                            abs_sum += (value.to_f64_lossy() - mean).abs();
-                        }
-                    }
-                }
-                Ok(())
-            })?;
+                    Ok(())
+                },
+            )?;
             Ok(T::from_f64_lossy(abs_sum / acc.count as f64))
         }
         ReductionOp::Median => {
-            let mut values = collect_numeric_child(child, child_shape, arena)?;
+            let mut values = collect_numeric_child(child, child_shape, arena, cancellation)?;
+            check_cancellation(cancellation)?;
             Ok(fractile_in_place(&mut values, 0.5)
                 .unwrap_or_else(|| empty_value.unwrap_or_else(T::default_value)))
         }
@@ -1012,25 +1106,32 @@ pub(super) fn collect_numeric_child<T: ImageExprValue>(
     child: &CompiledNumericExprNode<T>,
     child_shape: &[usize],
     arena: &CompiledImageArena<T>,
+    cancellation: Option<&Cancellation>,
 ) -> Result<Vec<T>, LatticeError> {
     let capacity = child_shape
         .iter()
         .try_fold(1usize, |product, &extent| product.checked_mul(extent))
         .ok_or_else(|| LatticeError::InvalidTraversal("reduction capacity overflow".to_string()))?;
     let mut values = Vec::with_capacity(capacity);
-    for_each_compiled_numeric_and_mask_chunk(child, child_shape, arena, |chunk, mask| {
-        match mask {
-            Some(m) => {
-                for (&value, &valid) in chunk.iter().zip(m.iter()) {
-                    if valid {
-                        values.push(value);
+    for_each_compiled_numeric_and_mask_chunk(
+        child,
+        child_shape,
+        arena,
+        cancellation,
+        |chunk, mask| {
+            match mask {
+                Some(m) => {
+                    for (&value, &valid) in chunk.iter().zip(m.iter()) {
+                        if valid {
+                            values.push(value);
+                        }
                     }
                 }
+                None => values.extend(chunk.iter().copied()),
             }
-            None => values.extend(chunk.iter().copied()),
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
     Ok(values)
 }
 
@@ -1038,10 +1139,12 @@ pub(super) fn for_each_compiled_mask_chunk<T: ImageExprValue>(
     node: &CompiledMaskExprNode<T>,
     full_shape: &[usize],
     arena: &CompiledImageArena<T>,
+    cancellation: Option<&Cancellation>,
     mut f: impl FnMut(&ArrayD<bool>) -> Result<(), LatticeError>,
 ) -> Result<(), LatticeError> {
     if full_shape.is_empty() {
-        let mut ctx = CompiledEvalContext::new(arena.sources.len());
+        let mut ctx = CompiledEvalContext::new(arena.sources.len(), cancellation);
+        ctx.check()?;
         let empty = node.eval_slice(arena, &mut ctx, &[], &[], &[])?;
         return f(&empty);
     }
@@ -1051,12 +1154,13 @@ pub(super) fn for_each_compiled_mask_chunk<T: ImageExprValue>(
             .map_err(|error| LatticeError::InvalidTraversal(error.to_string()))?,
         full_shape,
     ))?;
-    let mut ctx = CompiledEvalContext::new(arena.sources.len());
+    let mut ctx = CompiledEvalContext::new(arena.sources.len(), cancellation);
     for cursor in TraversalCursorIter::new(
         full_shape.to_vec(),
         cursor_shape.clone(),
         TraversalSpec::chunks(cursor_shape),
     ) {
+        ctx.check()?;
         let cursor = cursor?;
         let stride = vec![1; cursor.position.len()];
         let chunk = node.eval_slice(arena, &mut ctx, &cursor.position, &cursor.shape, &stride)?;
@@ -1100,7 +1204,7 @@ impl StreamingMaskState {
         }
     }
 
-    fn open_writer(&mut self) -> Result<(), LatticeError> {
+    fn open_writer(&mut self, cancellation: Option<&Cancellation>) -> Result<(), LatticeError> {
         let tiled_shape =
             TiledShape::with_tile_shape(self.full_shape.clone(), self.tile_shape.clone())?;
         let mut writer = PagedArray::<bool>::create_with_cache(
@@ -1109,6 +1213,7 @@ impl StreamingMaskState {
             self.cache_bytes.max(1),
         )?;
         for (pos, shp) in std::mem::take(&mut self.all_valid_chunks) {
+            check_cancellation(cancellation)?;
             let trues = ArrayD::from_elem(IxDyn(&shp), true);
             writer.put_slice(&trues, &pos)?;
         }
@@ -1121,6 +1226,7 @@ impl StreamingMaskState {
         position: &[usize],
         shape: &[usize],
         mask: Option<ArrayD<bool>>,
+        cancellation: Option<&Cancellation>,
     ) -> Result<(), LatticeError> {
         if let Some(mask_data) = mask {
             let chunk_elems = mask_data.len();
@@ -1128,7 +1234,7 @@ impl StreamingMaskState {
             self.valid_pixels += chunk_valid;
             if self.writer.is_some() || chunk_valid < chunk_elems {
                 if self.writer.is_none() {
-                    self.open_writer()?;
+                    self.open_writer(cancellation)?;
                 }
                 self.writer
                     .as_mut()

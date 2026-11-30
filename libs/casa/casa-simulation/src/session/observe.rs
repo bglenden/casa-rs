@@ -176,6 +176,9 @@ pub(crate) struct Scan {
     pub(crate) observation_id: i32,
     pub(crate) field_id: usize,
     pub(crate) spectral_window_id: usize,
+    /// The correlation axis paired with the spectral window.
+    pub(crate) polarization_id: usize,
+    /// Native metadata used by the legacy append and row-query paths.
     pub(crate) data_description_id: usize,
     /// The J2000 phase centre, radians: the field's PHASE_DIR, on which
     /// CASA's `VisBuffer` phases the DATA `predict` writes.
@@ -356,16 +359,16 @@ impl super::Simulator {
                 "observe: the integration time must be positive",
             ));
         }
-        if self.times.use_hour_angle && self.times.hour_angle_offset_s.is_none() {
-            self.times.hour_angle_offset_s = Some(hour_angle_offset_s(
-                first_direction_rad,
-                &self.times.reference,
-                self.antennas[0].position_itrf_m,
-                self.options.measures.clone(),
-            )?);
-        }
         let offset_s = if self.times.use_hour_angle {
-            self.times.hour_angle_offset_s.unwrap_or(0.0)
+            match self.times.hour_angle_offset_s {
+                Some(offset) => offset,
+                None => hour_angle_offset_s(
+                    first_direction_rad,
+                    &self.times.reference,
+                    self.antennas[0].position_itrf_m,
+                    self.options.measures.clone(),
+                )?,
+            }
         } else {
             0.0
         };
@@ -394,6 +397,9 @@ impl super::Simulator {
                 .checked_mul(feeds)
                 .ok_or_else(|| SimulatorError::raised("simulation pointing count overflow"))?,
         )?;
+        if self.times.use_hour_angle {
+            self.times.hour_angle_offset_s = Some(offset_s);
+        }
         let observation_id = self.observation_for(spec, [start_s, stop_s]);
         let state_id = match self.states.iter().rposition(|state| *state == spec.state) {
             Some(existing) => existing,
@@ -402,7 +408,15 @@ impl super::Simulator {
                 self.states.len() - 1
             }
         };
-        let mut scan_number = self.scans.last().map_or(0, |scan| scan.scan_number);
+        let mut scan_number = if self.opened_observation.is_some() {
+            self.scans
+                .iter()
+                .map(|scan| scan.scan_number)
+                .max()
+                .unwrap_or(0)
+        } else {
+            self.scans.last().map_or(0, |scan| scan.scan_number)
+        };
         let mut integrations = 0;
         for feed in 0..feeds {
             let mut pointing_rad = first_direction_rad;
@@ -425,6 +439,7 @@ impl super::Simulator {
                     observation_id,
                     field_id,
                     spectral_window_id,
+                    polarization_id: self.data_descriptions[data_description_id].polarization,
                     data_description_id,
                     phase_center_rad: self.fields[field_id].direction_rad,
                     pointing_rad,

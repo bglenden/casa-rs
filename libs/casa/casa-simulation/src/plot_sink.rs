@@ -56,6 +56,8 @@ pub struct SimobservePlotInput<'a> {
     pub refdate_mjd: f64,
     /// Path to the MeasurementSet observed by this run.
     pub measurement_set: PathBuf,
+    /// The CASA-compatible `OBSERVATION.TIME_RANGE` in UTC MJD seconds.
+    pub observed_time_range_s: Option<[f64; 2]>,
     /// Path to the numerical `.quick.psf` image when produced.
     pub quick_psf: PathBuf,
     /// Execution resource policy for memory admission.

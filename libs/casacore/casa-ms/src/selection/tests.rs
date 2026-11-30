@@ -64,8 +64,17 @@ fn first_match_stops_before_loading_later_uv_blocks() {
         casa_uv: Some(uv_expr::UvDistanceSelection::parse(&ms, "<10m").unwrap()),
         ..CompiledMsSelection::default()
     };
-    assert_eq!(selection.first_match(&ms, Some(1)).unwrap(), Some(0));
-    assert!(selection.apply_internal(&ms, Some(1), false).is_err());
+    assert_eq!(
+        selection
+            .first_match(&ms, Some(1), SelectionWork::default())
+            .unwrap(),
+        Some(0)
+    );
+    assert!(
+        selection
+            .apply_internal(&ms, Some(1), false, SelectionWork::default())
+            .is_err()
+    );
 }
 
 #[test]

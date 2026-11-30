@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 
 use casa_coordinates::{CoordinateModel, CoordinateType, StokesType};
 use casa_core::ArrayD;
+use casa_core::cancellation::Cancellation;
 use casa_core::quanta::{
     Quantity,
     casacore::{casacore_unit, get_conformant_value},
 };
+use casa_lattices::{TraversalCursor, TraversalCursorIter, TraversalSpec};
 use ndarray::{ArrayViewD, ArrayViewMutD, Axis, IxDyn, ShapeBuilder, Slice, Zip};
 
 use crate::{ImageMathSummary, ImmathRequest};
@@ -18,7 +20,11 @@ use super::super::axes::{
     legacy_subimage_coordinates_with_stokes, replace_stokes_in_record,
     subimage_coordinates_with_stokes,
 };
-use super::selection::{ImmathSelection, RawImage, evaluate_immath_mask, open_raw_image};
+use super::check;
+use super::selection::{
+    ImmathSelection, RawImage, evaluate_immath_mask, open_raw_image, read_pixels, tile_slice,
+    work_tiles,
+};
 
 struct PolInputs {
     stokes_axis: usize,
@@ -76,6 +82,7 @@ pub(super) fn run_pola(
     outfile: &Path,
     filenames: &[PathBuf],
     varnames: &[String],
+    cancellation: Option<&Cancellation>,
 ) -> Result<ImageMathSummary, ImageError> {
     let polithresh = request
         .polithresh
@@ -90,7 +97,14 @@ pub(super) fn run_pola(
         request.mask.as_deref()
     };
 
-    let inputs = gather_pol_inputs(request, filenames, varnames, effective_mask, false)?;
+    let inputs = gather_pol_inputs(
+        request,
+        filenames,
+        varnames,
+        effective_mask,
+        false,
+        cancellation,
+    )?;
     require_q_u(&inputs)?;
 
     let q_view = inputs.plane_view(0).expect("Q checked");
@@ -110,30 +124,9 @@ pub(super) fn run_pola(
     let mut valid = ArrayD::from_elem(IxDyn(&inputs.out_shape).f(), true);
     let total_len = out_data.len();
 
-    let false_count = match (split_axis_for(&inputs.out_shape, total_len), thresh) {
-        (Some(ax), Some(th)) => parallel_pola_chunks(
+    let false_count = match split_axis_for(&inputs.out_shape, total_len) {
+        Some(ax) => parallel_pola_chunks(
             ax,
-            out_data.view_mut(),
-            valid.view_mut(),
-            q_view,
-            u_view,
-            mq_view,
-            mu_view,
-            None,
-            Some(th),
-        ),
-        (Some(ax), None) => parallel_pola_chunks(
-            ax,
-            out_data.view_mut(),
-            valid.view_mut(),
-            q_view,
-            u_view,
-            mq_view,
-            mu_view,
-            mo_view,
-            None,
-        ),
-        (None, _) => eval_pola_chunk(
             out_data.view_mut(),
             valid.view_mut(),
             q_view,
@@ -142,8 +135,20 @@ pub(super) fn run_pola(
             mu_view,
             mo_view,
             thresh,
+            cancellation,
         ),
-    };
+        None => eval_pola_blocks(
+            out_data.view_mut(),
+            valid.view_mut(),
+            q_view,
+            u_view,
+            mq_view,
+            mu_view,
+            mo_view,
+            thresh,
+            cancellation,
+        ),
+    }?;
     let valid_pixels = total_len - false_count;
 
     save_pol_output(
@@ -156,6 +161,7 @@ pub(super) fn run_pola(
         &inputs,
         StokesType::Pangle,
         "deg",
+        cancellation,
     )
 }
 
@@ -170,7 +176,8 @@ fn parallel_pola_chunks(
     mu: Option<ArrayViewD<'_, bool>>,
     mo: Option<ArrayViewD<'_, bool>>,
     thresh: Option<f64>,
-) -> usize {
+    cancellation: Option<&Cancellation>,
+) -> Result<usize, ImageError> {
     let chunk = worker_chunk_size(out_data.shape()[ax.index()]);
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
@@ -186,13 +193,40 @@ fn parallel_pola_chunks(
             let mqc = mq_it.as_mut().and_then(Iterator::next);
             let muc = mu_it.as_mut().and_then(Iterator::next);
             let moc = mo_it.as_mut().and_then(Iterator::next);
-            handles
-                .push(scope.spawn(move || eval_pola_chunk(oc, vc, qc, uc, mqc, muc, moc, thresh)));
+            handles.push(scope.spawn(move || {
+                eval_pola_blocks(oc, vc, qc, uc, mqc, muc, moc, thresh, cancellation)
+            }));
         }
         handles
             .into_iter()
             .map(|h| h.join().expect("pola worker"))
-            .sum()
+            .try_fold(0, |count, result| result.map(|n| count + n))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_pola_blocks(
+    out: ArrayViewMutD<'_, f32>,
+    valid: ArrayViewMutD<'_, bool>,
+    q: ArrayViewD<'_, f32>,
+    u: ArrayViewD<'_, f32>,
+    mq: Option<ArrayViewD<'_, bool>>,
+    mu: Option<ArrayViewD<'_, bool>>,
+    mo: Option<ArrayViewD<'_, bool>>,
+    thresh: Option<f64>,
+    cancellation: Option<&Cancellation>,
+) -> Result<usize, ImageError> {
+    pol_tiles(out, valid, cancellation, |out, valid, tile| {
+        eval_pola_chunk(
+            out,
+            valid,
+            plane_tile(q.view(), tile),
+            plane_tile(u.view(), tile),
+            mq.as_ref().map(|m| plane_tile(m.view(), tile)),
+            mu.as_ref().map(|m| plane_tile(m.view(), tile)),
+            mo.as_ref().map(|m| plane_tile(m.view(), tile)),
+            thresh,
+        )
     })
 }
 
@@ -264,6 +298,7 @@ pub(super) fn run_poli(
     filenames: &[PathBuf],
     varnames: &[String],
     mode: &str,
+    cancellation: Option<&Cancellation>,
 ) -> Result<ImageMathSummary, ImageError> {
     let need_v = mode != "lpoli";
     let inputs = gather_pol_inputs(
@@ -272,6 +307,7 @@ pub(super) fn run_poli(
         varnames,
         request.mask.as_deref(),
         need_v,
+        cancellation,
     )?;
     let out_stokes = match mode {
         "tpoli" => {
@@ -347,8 +383,9 @@ pub(super) fn run_poli(
             mv_view,
             mo_view,
             sigma_sq,
+            cancellation,
         ),
-        None => eval_poli_chunk(
+        None => eval_poli_blocks(
             out_data.view_mut(),
             valid.view_mut(),
             q_view,
@@ -359,8 +396,9 @@ pub(super) fn run_poli(
             mv_view,
             mo_view,
             sigma_sq,
+            cancellation,
         ),
-    };
+    }?;
     let valid_pixels = total_len - false_count;
 
     let bunit = inputs.bunit.clone();
@@ -374,6 +412,7 @@ pub(super) fn run_poli(
         &inputs,
         out_stokes,
         &bunit,
+        cancellation,
     )
 }
 
@@ -390,7 +429,8 @@ fn parallel_poli_chunks(
     mv: Option<ArrayViewD<'_, bool>>,
     mo: Option<ArrayViewD<'_, bool>>,
     sigma_sq: Option<f64>,
-) -> usize {
+    cancellation: Option<&Cancellation>,
+) -> Result<usize, ImageError> {
     let chunk = worker_chunk_size(out_data.shape()[ax.index()]);
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
@@ -413,14 +453,97 @@ fn parallel_poli_chunks(
             let mvc = mv_it.as_mut().and_then(Iterator::next);
             let moc = mo_it.as_mut().and_then(Iterator::next);
             handles.push(scope.spawn(move || {
-                eval_poli_chunk(oc, vc, qc, uc, v_chunk, mqc, muc, mvc, moc, sigma_sq)
+                eval_poli_blocks(
+                    oc,
+                    vc,
+                    qc,
+                    uc,
+                    v_chunk,
+                    mqc,
+                    muc,
+                    mvc,
+                    moc,
+                    sigma_sq,
+                    cancellation,
+                )
             }));
         }
         handles
             .into_iter()
             .map(|h| h.join().expect("poli worker"))
-            .sum()
+            .try_fold(0, |count, result| result.map(|n| count + n))
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_poli_blocks(
+    out: ArrayViewMutD<'_, f32>,
+    valid: ArrayViewMutD<'_, bool>,
+    q: Option<ArrayViewD<'_, f32>>,
+    u: Option<ArrayViewD<'_, f32>>,
+    v: Option<ArrayViewD<'_, f32>>,
+    mq: Option<ArrayViewD<'_, bool>>,
+    mu: Option<ArrayViewD<'_, bool>>,
+    mv: Option<ArrayViewD<'_, bool>>,
+    mo: Option<ArrayViewD<'_, bool>>,
+    sigma_sq: Option<f64>,
+    cancellation: Option<&Cancellation>,
+) -> Result<usize, ImageError> {
+    pol_tiles(out, valid, cancellation, |out, valid, tile| {
+        eval_poli_chunk(
+            out,
+            valid,
+            q.as_ref().map(|a| plane_tile(a.view(), tile)),
+            u.as_ref().map(|a| plane_tile(a.view(), tile)),
+            v.as_ref().map(|a| plane_tile(a.view(), tile)),
+            mq.as_ref().map(|a| plane_tile(a.view(), tile)),
+            mu.as_ref().map(|a| plane_tile(a.view(), tile)),
+            mv.as_ref().map(|a| plane_tile(a.view(), tile)),
+            mo.as_ref().map(|a| plane_tile(a.view(), tile)),
+            sigma_sq,
+        )
+    })
+}
+
+fn plane_tile<'a, T>(
+    mut plane: ArrayViewD<'a, T>,
+    tile: Option<&TraversalCursor>,
+) -> ArrayViewD<'a, T> {
+    if let Some(tile) = tile {
+        plane.slice_each_axis_inplace(|axis| tile_slice(tile, axis));
+    }
+    plane
+}
+
+fn pol_tiles(
+    mut out: ArrayViewMutD<'_, f32>,
+    mut valid: ArrayViewMutD<'_, bool>,
+    cancellation: Option<&Cancellation>,
+    mut evaluate: impl FnMut(
+        ArrayViewMutD<'_, f32>,
+        ArrayViewMutD<'_, bool>,
+        Option<&TraversalCursor>,
+    ) -> usize,
+) -> Result<usize, ImageError> {
+    let shape = out.shape().to_vec();
+    let tile = work_tiles(&shape, cancellation)?;
+    if shape == tile {
+        check(cancellation)?;
+        return Ok(evaluate(out, valid, None));
+    }
+    let mut false_count = 0;
+    for tile in TraversalCursorIter::new(shape, tile.clone(), TraversalSpec::chunks(tile)) {
+        check(cancellation)?;
+        let tile = tile?;
+        false_count += evaluate(
+            out.slice_each_axis_mut(|axis| tile_slice(&tile, axis)),
+            valid.slice_each_axis_mut(|axis| tile_slice(&tile, axis)),
+            Some(&tile),
+        );
+        #[cfg(feature = "immath-test-hooks")]
+        crate::immath_test_hooks::observe(crate::immath_test_hooks::Checkpoint::PolarizationTile);
+    }
+    Ok(false_count)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -518,6 +641,10 @@ fn eval_poli_chunk(
 }
 
 fn split_axis_for(shape: &[usize], total_len: usize) -> Option<Axis> {
+    #[cfg(feature = "immath-test-hooks")]
+    if crate::immath_test_hooks::active() {
+        return None;
+    }
     if total_len < 65_536 {
         return None;
     }
@@ -647,10 +774,12 @@ fn gather_pol_inputs(
     varnames: &[String],
     mask_expr: Option<&str>,
     need_v: bool,
+    cancellation: Option<&Cancellation>,
 ) -> Result<PolInputs, ImageError> {
     let mut raws: Vec<RawImage<f32>> = Vec::with_capacity(filenames.len());
     for p in filenames {
-        raws.push(open_raw_image::<f32>(p)?);
+        check(cancellation)?;
+        raws.push(open_raw_image::<f32>(p, cancellation)?);
     }
     let first = raws[0].as_interface();
     let bunit = first.units().to_string();
@@ -709,6 +838,7 @@ fn gather_pol_inputs(
             &aliases,
             request.stretch,
             Some((&w_start, &w_shape)),
+            cancellation,
         )?
     } else {
         None
@@ -738,9 +868,9 @@ fn gather_pol_inputs(
             span_sel.shape[stokes_axis] = max_p - min_p + 1;
             span_sel.stokes_axis = None;
             span_sel.stokes_indices = None;
-            let stride = vec![1; iface.ndim()];
-            let block = iface.get_slice(&span_sel.start, &span_sel.shape, &stride)?;
-            let block_mask = super::selection::selection_and_mask(iface, &span_sel, None)?;
+            let block = read_pixels(iface, &span_sel.start, &span_sel.shape, cancellation)?;
+            let block_mask =
+                super::selection::selection_and_mask(iface, &span_sel, None, cancellation)?;
             let offsets = [
                 q_loc.map(|(_, p)| p - min_p),
                 u_loc.map(|(_, p)| p - min_p),
@@ -758,9 +888,10 @@ fn gather_pol_inputs(
                 offsets,
             )
         } else {
-            let (q, mask_q) = extract_stokes_plane(&raws, q_loc, stokes_axis, &sel)?;
-            let (u, mask_u) = extract_stokes_plane(&raws, u_loc, stokes_axis, &sel)?;
-            let (v, mask_v) = extract_stokes_plane(&raws, v_needed_loc, stokes_axis, &sel)?;
+            let (q, mask_q) = extract_stokes_plane(&raws, q_loc, stokes_axis, &sel, cancellation)?;
+            let (u, mask_u) = extract_stokes_plane(&raws, u_loc, stokes_axis, &sel, cancellation)?;
+            let (v, mask_v) =
+                extract_stokes_plane(&raws, v_needed_loc, stokes_axis, &sel, cancellation)?;
             (q, u, v, mask_q, mask_u, mask_v, None, None, [None; 3])
         };
 
@@ -846,6 +977,7 @@ fn extract_stokes_plane(
     loc: Option<(usize, usize)>,
     stokes_axis: usize,
     sel: &ImmathSelection,
+    cancellation: Option<&Cancellation>,
 ) -> Result<PolInputSlice, ImageError> {
     let Some((file_idx, plane_idx)) = loc else {
         return Ok((None, None));
@@ -856,9 +988,8 @@ fn extract_stokes_plane(
     plane_sel.shape[stokes_axis] = 1;
     plane_sel.stokes_axis = None;
     plane_sel.stokes_indices = None;
-    let stride = vec![1; iface.ndim()];
-    let data = iface.get_slice(&plane_sel.start, &plane_sel.shape, &stride)?;
-    let mask = super::selection::selection_and_mask(iface, &plane_sel, None)?;
+    let data = read_pixels(iface, &plane_sel.start, &plane_sel.shape, cancellation)?;
+    let mask = super::selection::selection_and_mask(iface, &plane_sel, None, cancellation)?;
     Ok((Some(data), mask))
 }
 
@@ -873,6 +1004,7 @@ fn save_pol_output(
     inputs: &PolInputs,
     out_stokes: StokesType,
     bunit: &str,
+    cancellation: Option<&Cancellation>,
 ) -> Result<ImageMathSummary, ImageError> {
     let mut sub_start = inputs.sel.start.clone();
     sub_start[inputs.stokes_axis] = 0;
@@ -887,7 +1019,7 @@ fn save_pol_output(
     )?;
     let has_false = valid_pixels != valid.len();
 
-    super::remove_existing_outfile_if_overwrite(outfile, request.overwrite)?;
+    check(cancellation)?;
 
     let mut image = PagedImage::<f32>::create(inputs.out_shape.clone(), out_coords, outfile)?;
     image.set_units(bunit.to_string())?;
@@ -898,6 +1030,7 @@ fn save_pol_output(
         image.set_coords_record_keyword(lc);
     }
     image.put_slice(&data, &vec![0; inputs.out_shape.len()])?;
+    check(cancellation)?;
     if has_false {
         image.put_mask("mask0", &valid)?;
         image.set_default_mask("mask0")?;

@@ -12,9 +12,10 @@ use std::sync::Arc;
 
 use casa_observation::ObservationError;
 use zarrs::array::ArrayMetadata;
+use zarrs::group::Group;
 use zarrs_filesystem::FilesystemStore;
 
-use super::metadata::{chunk_bytes, open_array, storage};
+use super::metadata::{chunk_bytes, open_array, selected_data_groups, storage};
 
 /// Times their files' size the processing set's metadata (`zarr.json`)
 /// holds once parsed: array descriptions and attributes.
@@ -23,6 +24,12 @@ const METADATA_FACTOR: usize = 16;
 /// What the processing set at `path` holds of its metadata once opened.
 pub(super) fn metadata_bytes(path: &Path) -> usize {
     METADATA_FACTOR * metadata_files(path, 3)
+}
+
+/// Admitted bytes for decoding one Zarr group's header.
+#[cfg(unix)]
+pub(super) fn group_metadata_bytes(directory: &Path) -> usize {
+    METADATA_FACTOR.saturating_mul(metadata_files(directory, 0))
 }
 
 /// The bytes of the `zarr.json` files at most `depth` levels below
@@ -54,13 +61,26 @@ pub(super) fn dataset_bytes(
     store: &Arc<FilesystemStore>,
     root: &Path,
     dataset: &str,
+    only_group: Option<&str>,
 ) -> Result<usize, ObservationError> {
+    let selected = if only_group.is_some() {
+        let group = Group::open(store.clone(), dataset).map_err(storage)?;
+        selected_data_groups(group.attributes(), only_group)?
+            .pop()
+            .map(|record| record.field_and_source)
+    } else {
+        None
+    };
     let directory = root.join(dataset.trim_start_matches('/'));
     let mut bytes = 0;
     for entry in fs::read_dir(&directory).map_err(storage)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        if name.starts_with("antenna_xds") || name.starts_with("field_and_source") {
+        let field_dataset = selected.as_ref().map_or_else(
+            || name.starts_with("field_and_source"),
+            |selected| *selected == name,
+        );
+        if name.starts_with("antenna_xds") || field_dataset {
             for nested in fs::read_dir(&path).map_err(storage)?.flatten() {
                 if is_array(&nested.path()) {
                     let nested = nested.file_name().to_string_lossy().into_owned();

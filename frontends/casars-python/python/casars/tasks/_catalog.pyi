@@ -160,6 +160,7 @@ def importvla(
     antnamescheme: Literal['new', 'old'] = ...,
     keepblanks: bool = ...,
     evlabands: bool = ...,
+    outformat: Literal['msv2', 'msv4'] = ...,
 ) -> Any:
     ...
 
@@ -321,6 +322,8 @@ def simobserve(
     graphics: Literal['', 'both', 'file', 'none', 'screen'] = ...,
     verbose: bool = ...,
     overwrite: bool = ...,
+    *,
+    outformat: Literal['msv2', 'msv4'] = ...,
 ) -> Any:
     ...
 
@@ -1295,6 +1298,8 @@ def simalma(
     graphics: Literal['', 'both', 'file', 'none', 'screen'] = ...,
     verbose: bool = ...,
     overwrite: bool = ...,
+    *,
+    outformat: Literal['msv2', 'msv4'] = ...,
 ) -> Any:
     ...
 

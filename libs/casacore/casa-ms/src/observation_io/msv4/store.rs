@@ -12,20 +12,27 @@
 //!
 //! [`sync`]: ReplacingStore::sync
 //!
-//! zarrs' own `FilesystemStore` writes a key's file in place; this store
-//! delegates reads to it and replaces writes. It counts chunk reads and
+//! Zarr object's reads and atomic replacements use the captured processing
+//! set directory on Unix, even if its original pathname is moved. It counts chunk reads and
 //! writes, so the updater's whole-unit law can be checked at the store.
 
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(unix)]
+use super::bound_root;
+#[cfg(not(unix))]
 use zarrs::filesystem::FilesystemStore;
 use zarrs::storage::byte_range::ByteRangeIterator;
+#[cfg(unix)]
+use zarrs::storage::byte_range::{ByteRange, InvalidByteRangeError};
 use zarrs::storage::{
     Bytes, MaybeBytesIterator, OffsetBytesIterator, ReadableStorageTraits, StorageError, StoreKey,
     StorePrefix, WritableStorageTraits,
@@ -60,8 +67,12 @@ pub(super) struct StoreCounters {
 /// See the module documentation.
 #[derive(Debug)]
 pub(in crate::observation_io) struct ReplacingStore {
+    #[cfg(not(unix))]
     inner: FilesystemStore,
+    #[cfg(not(unix))]
     root: PathBuf,
+    #[cfg(unix)]
+    directory: Arc<File>,
     /// Names this process's temporary files apart from another process's
     /// with the same id.
     token: u32,
@@ -73,11 +84,24 @@ pub(in crate::observation_io) struct ReplacingStore {
 }
 
 impl ReplacingStore {
+    /// Heap needed by the empty descriptor-backed store and its counters.
+    #[cfg(unix)]
+    pub(super) fn read_handle_bytes() -> usize {
+        size_of::<Self>() + size_of::<StoreCounters>() + 4 * size_of::<usize>()
+    }
+
     /// A store over the processing set at `root`.
-    pub(super) fn new(root: &Path) -> Result<Self, StorageError> {
+    pub(super) fn new(
+        #[cfg(not(unix))] root: &Path,
+        #[cfg(unix)] directory: Arc<File>,
+    ) -> Result<Self, StorageError> {
         Ok(Self {
+            #[cfg(unix)]
+            directory,
+            #[cfg(not(unix))]
             inner: FilesystemStore::new(root)
                 .map_err(|error| StorageError::Other(error.to_string()))?,
+            #[cfg(not(unix))]
             root: root.to_path_buf(),
             token: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -101,7 +125,11 @@ impl ReplacingStore {
             .collect();
         let mut first = Ok(());
         for directory in touched {
+            #[cfg(not(unix))]
             let synced = File::open(&directory).and_then(|handle| handle.sync_all());
+            #[cfg(unix)]
+            let synced = bound_root::subdirectory(&self.directory, &directory, false)
+                .and_then(|(handle, _)| handle.sync_all());
             if let (Err(error), Ok(())) = (synced, &first) {
                 first = Err(io(error));
             }
@@ -117,11 +145,62 @@ impl ReplacingStore {
         if created {
             for ancestor in directory.ancestors().skip(1) {
                 touched.insert(ancestor.to_path_buf());
-                if ancestor == self.root {
+                #[cfg(unix)]
+                let root = ancestor.as_os_str().is_empty();
+                #[cfg(not(unix))]
+                let root = ancestor == self.root;
+                if root {
                     break;
                 }
             }
         }
+    }
+
+    #[cfg(unix)]
+    fn object(&self, key: &StoreKey) -> Result<Option<File>, StorageError> {
+        let (path, name) = object_parts(key)?;
+        match bound_root::subdirectory(&self.directory, path, false)
+            .and_then(|(directory, _)| bound_root::read(&directory, name))
+        {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(io(error)),
+        }
+    }
+
+    #[cfg(unix)]
+    fn replace(&self, key: &StoreKey, value: &Bytes) -> Result<(), StorageError> {
+        let (path, name) = object_parts(key)?;
+        let (dir, created) = bound_root::subdirectory(&self.directory, path, true).map_err(io)?;
+        let temporary = self.temporary_name(&name.to_string_lossy());
+        let temp = std::ffi::OsStr::new(&temporary);
+        let mut file = bound_root::create(&dir, temp).map_err(io)?;
+        file.write_all(value)
+            .and_then(|()| file.sync_all())
+            .map_err(|error| {
+                let _ = bound_root::erase(&dir, temp);
+                io(error)
+            })?;
+        drop(file);
+        #[cfg(test)]
+        if self.injected(FailurePoint::BeforeRename) {
+            return Err(injected_failure());
+        }
+        bound_root::rename(&dir, temp, name).map_err(|error| {
+            let _ = bound_root::erase(&dir, temp);
+            io(error)
+        })?;
+        self.touch(path, created);
+        Ok(())
+    }
+
+    fn temporary_name(&self, name: &str) -> String {
+        format!(
+            ".{name}.replacing-{}-{:08x}-{}",
+            std::process::id(),
+            self.token,
+            NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed)
+        )
     }
 
     /// Fail the replacement that follows `replacements` completed ones, at
@@ -144,6 +223,14 @@ impl ReplacingStore {
     }
 }
 
+#[cfg(unix)]
+fn object_parts(key: &StoreKey) -> Result<(&Path, &std::ffi::OsStr), StorageError> {
+    let path = Path::new(key.as_str());
+    path.parent()
+        .zip(path.file_name())
+        .ok_or_else(|| StorageError::Other("expected a relative Zarr object path".into()))
+}
+
 fn io(error: std::io::Error) -> StorageError {
     StorageError::IOError(Arc::new(error))
 }
@@ -162,15 +249,45 @@ impl ReadableStorageTraits for ReplacingStore {
         if key.as_str().contains("/c/") {
             self.counters.chunk_reads.fetch_add(1, Ordering::Relaxed);
         }
-        self.inner.get_partial_many(key, byte_ranges)
+        #[cfg(not(unix))]
+        return self.inner.get_partial_many(key, byte_ranges);
+        #[cfg(unix)]
+        {
+            let Some(file) = self.object(key)? else {
+                return Ok(None);
+            };
+            let size = file.metadata().map_err(io)?.len();
+            let chunks = byte_ranges
+                .map(|range| {
+                    let (offset, length) = match range {
+                        ByteRange::FromStart(offset, length) => {
+                            (offset, length.or_else(|| size.checked_sub(offset)))
+                        }
+                        ByteRange::Suffix(length) => (size.saturating_sub(length), Some(length)),
+                    };
+                    let length = length
+                        .and_then(|length| usize::try_from(length).ok())
+                        .ok_or_else(|| InvalidByteRangeError::new(range, size))?;
+                    let mut bytes = vec![0; length];
+                    file.read_exact_at(&mut bytes, offset).map_err(io)?;
+                    Ok(Bytes::from(bytes))
+                })
+                .collect::<Vec<_>>();
+            Ok(Some(Box::new(chunks.into_iter())))
+        }
     }
 
     fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
-        self.inner.size_key(key)
+        #[cfg(not(unix))]
+        return self.inner.size_key(key);
+        #[cfg(unix)]
+        self.object(key)?
+            .map(|file| file.metadata().map(|metadata| metadata.len()).map_err(io))
+            .transpose()
     }
 
     fn supports_get_partial(&self) -> bool {
-        self.inner.supports_get_partial()
+        true
     }
 }
 
@@ -180,37 +297,37 @@ impl WritableStorageTraits for ReplacingStore {
         if self.injected(FailurePoint::BeforeWrite) {
             return Err(injected_failure());
         }
-        let path = self.inner.key_to_fspath(key);
-        let directory = path.parent().unwrap_or(&self.root);
-        let created = !directory.is_dir();
-        std::fs::create_dir_all(directory).map_err(io)?;
-        let name = path
-            .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let temporary = directory.join(format!(
-            ".{name}.replacing-{}-{:08x}-{}",
-            std::process::id(),
-            self.token,
-            NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut file = File::create_new(&temporary).map_err(io)?;
-        file.write_all(&value)
-            .and_then(|()| file.sync_all())
-            .map_err(|error| {
+        #[cfg(unix)]
+        self.replace(key, &value)?;
+        #[cfg(not(unix))]
+        {
+            let path = self.inner.key_to_fspath(key);
+            let directory = path.parent().unwrap_or(&self.root);
+            let created = !directory.is_dir();
+            std::fs::create_dir_all(directory).map_err(io)?;
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            let temporary = directory.join(self.temporary_name(&name));
+            let mut file = File::create_new(&temporary).map_err(io)?;
+            file.write_all(&value)
+                .and_then(|()| file.sync_all())
+                .map_err(|error| {
+                    let _ = std::fs::remove_file(&temporary);
+                    io(error)
+                })?;
+            drop(file);
+            #[cfg(test)]
+            if self.injected(FailurePoint::BeforeRename) {
+                // As a killed process leaves it: the temporary file stays.
+                return Err(injected_failure());
+            }
+            std::fs::rename(&temporary, &path).map_err(|error| {
                 let _ = std::fs::remove_file(&temporary);
                 io(error)
             })?;
-        drop(file);
-        #[cfg(test)]
-        if self.injected(FailurePoint::BeforeRename) {
-            // As a killed process leaves it: the temporary file stays.
-            return Err(injected_failure());
+            self.touch(directory, created);
         }
-        std::fs::rename(&temporary, &path).map_err(|error| {
-            let _ = std::fs::remove_file(&temporary);
-            io(error)
-        })?;
-        self.touch(directory, created);
         self.counters.replaced.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -230,17 +347,41 @@ impl WritableStorageTraits for ReplacingStore {
     /// erasure that removed a file marks its directory for [`Self::sync`].
     fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
         self.counters.erased.fetch_add(1, Ordering::Relaxed);
-        let path = self.inner.key_to_fspath(key);
-        let existed = path.is_file();
-        self.inner.erase(key)?;
-        if existed {
-            self.touch(path.parent().unwrap_or(&self.root), false);
+        #[cfg(unix)]
+        {
+            let (path, name) = object_parts(key)?;
+            match bound_root::subdirectory(&self.directory, path, false) {
+                Ok((directory, _)) => {
+                    if bound_root::erase(&directory, name).map_err(io)? {
+                        self.touch(path, false);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io(error)),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let path = self.inner.key_to_fspath(key);
+            let existed = path.is_file();
+            self.inner.erase(key)?;
+            if existed {
+                self.touch(path.parent().unwrap_or(&self.root), false);
+            }
         }
         Ok(())
     }
 
     fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
-        self.inner.erase_prefix(prefix)
+        #[cfg(not(unix))]
+        return self.inner.erase_prefix(prefix);
+        #[cfg(unix)]
+        {
+            let _ = prefix;
+            Err(StorageError::Unsupported(
+                "a bound patch erases named objects only".into(),
+            ))
+        }
     }
 
     fn supports_set_partial(&self) -> bool {

@@ -5,22 +5,192 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use casa_observation::TimeRuns;
 use casa_observation::{
     AccessRequest, BatchArrays, BatchBuffers, BatchHeader, Catalogue, IoCounters, NaturalBlocks,
     ObservationError, PartitionEstimate, PartitionId, ResolvedRequest, Roles, Sharing,
     SigmaFallback, Step, VisibilityCursor, WeightRequest, WeightRule, WeightSource,
     times_per_batch,
 };
+#[cfg(unix)]
+use casa_observation::{Estimate, Traversal};
 use num_complex::Complex32;
 use zarrs::array::{
     Array, ArrayBytesDecodeIntoTarget, ArrayBytesFixedDisjointView, ArrayMetadata, ArraySubset,
     CodecOptions,
 };
 use zarrs::filesystem::FilesystemStore;
+use zarrs::storage::ReadableStorageTraits;
 
-use super::metadata::{invalid, storage};
+use super::metadata::{chunk_bytes, invalid, storage};
 use super::read::{Dataset, GroupArrays, Msv4Observation};
+#[cfg(unix)]
+use super::store::ReplacingStore;
 use crate::observation_io::grouping::GroupIndex;
+
+impl Msv4Observation {
+    /// The transient codec memory needed by the largest chunk a payload
+    /// request can read, in addition to the packed batch and cursor scratch.
+    ///
+    /// # Errors
+    /// An unknown partition or data group, or an unsupported chunk grid.
+    pub fn payload_decode_bytes(&self, request: &AccessRequest) -> Result<usize, ObservationError> {
+        let mut most = 0;
+        for &id in &request.partitions {
+            let (dataset, partition) = self.dataset(id)?;
+            let (index, _) = partition.data_group(&request.data_group).ok_or_else(|| {
+                ObservationError::InvalidRequest {
+                    reason: format!("partition {id:?} has no {} data group", request.data_group),
+                }
+            })?;
+            for (array, _, _) in requested(dataset, &dataset.groups[index], request.roles) {
+                most = most.max(chunk_bytes(array)?.saturating_mul(2));
+            }
+        }
+        Ok(most)
+    }
+
+    /// A UVW chunk's transient codec storage and the held array handle.
+    pub(in crate::observation_io) fn stored_uvw_workspace_bytes(
+        &self,
+        id: PartitionId,
+    ) -> Result<usize, ObservationError> {
+        let (dataset, partition) = self.dataset(id)?;
+        let (group, _) =
+            partition
+                .data_group("base")
+                .ok_or_else(|| ObservationError::InvalidRequest {
+                    reason: format!("partition {id:?} has no base data group"),
+                })?;
+        let array = &dataset.groups[group].uvw;
+        let bytes = chunk_bytes(array)?.saturating_mul(2);
+        #[cfg(unix)]
+        let bytes = bytes
+            .saturating_add(super::opening::handle_bytes_from_document(
+                super::bound_root::array_metadata_bytes(&self.directory, array.path().as_str())?,
+            ))
+            .saturating_add(ReplacingStore::read_handle_bytes());
+        Ok(bytes)
+    }
+
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn bind_held_uvw(
+        &self,
+        request: &AccessRequest,
+    ) -> Result<Traversal<'_>, ObservationError> {
+        let (estimate, resolved) = estimate(self, request, request.partitions[0])?;
+        let mut cursor = Msv4Cursor::bind(self, request, estimate.clone(), resolved)?;
+        let storage = Arc::new(ReplacingStore::new(self.directory.clone()).map_err(storage)?);
+        cursor.held_uvw = Some(Box::new(cursor.arrays.uvw.with_storage(storage)));
+        Ok(Traversal::new(
+            vec![Box::new(cursor)],
+            Estimate {
+                partitions: vec![estimate],
+            },
+        ))
+    }
+
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn summary_workspace_bytes(
+        &self,
+        request: &AccessRequest,
+    ) -> Result<usize, ObservationError> {
+        let (dataset, entry) = self.dataset(request.partitions[0])?;
+        let group = entry
+            .data_group(&request.data_group)
+            .ok_or_else(|| invalid("the summary requires a base data group"))?
+            .0;
+        let mut bytes = self
+            .payload_decode_bytes(request)?
+            .saturating_add(ReplacingStore::read_handle_bytes());
+        for (array, _, _) in requested(dataset, &dataset.groups[group], request.roles) {
+            let encoded =
+                super::bound_root::array_metadata_bytes(&self.directory, array.path().as_str())?;
+            bytes = bytes.saturating_add(super::opening::handle_bytes_from_document(encoded));
+        }
+        Ok(bytes)
+    }
+
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn bind_held_summary(
+        &self,
+        request: &AccessRequest,
+        selected_times: Option<TimeRuns>,
+    ) -> Result<Traversal<'_>, ObservationError> {
+        let cursor = self.held_summary_cursor(request, selected_times)?;
+        let estimate = cursor.estimate.clone();
+        Ok(Traversal::new(
+            vec![Box::new(cursor)],
+            Estimate {
+                partitions: vec![estimate],
+            },
+        ))
+    }
+
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn visit_stored_flag_batches(
+        &self,
+        request: &AccessRequest,
+        mut visit: impl FnMut(
+            &casa_observation::VisibilityBatch<'_>,
+            &[u8],
+        ) -> Result<bool, ObservationError>,
+    ) -> Result<(), ObservationError> {
+        let mut cursor = self.held_summary_cursor(request, None)?;
+        let estimate = Estimate {
+            partitions: vec![cursor.estimate.clone()],
+        };
+        let mut buffers = BatchBuffers::with_envelope(estimate.peak_buffer_bytes());
+        while matches!(cursor.step(), Step::Batch) {
+            cursor.fill(&mut buffers)?;
+            let batch = buffers
+                .batch()
+                .ok_or_else(|| invalid("the flag summary filled no batch"))?;
+            // The ordinary visibility flags include absence from WEIGHT.
+            // Flag reporting needs the separately decoded stored booleans.
+            if !visit(&batch, &cursor.scratch.flag_bytes)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn held_summary_cursor(
+        &self,
+        request: &AccessRequest,
+        selected_times: Option<TimeRuns>,
+    ) -> Result<Msv4Cursor<'_>, ObservationError> {
+        let (estimate, resolved) =
+            estimate_with_times(self, request, request.partitions[0], selected_times)?;
+        let mut cursor = Msv4Cursor::bind(self, request, estimate, resolved)?;
+        let storage = Arc::new(ReplacingStore::new(self.directory.clone()).map_err(storage)?);
+        if request.roles.uvw {
+            cursor.held_uvw = Some(Box::new(cursor.arrays.uvw.with_storage(storage.clone())));
+        }
+        cursor.held_summary = Some(Box::new(HeldSummaryArrays {
+            weights: cursor.arrays.weights.with_storage(storage.clone()),
+            flags: request
+                .roles
+                .flags
+                .then(|| cursor.arrays.flags.with_storage(storage.clone())),
+            exposure: cursor
+                .dataset
+                .exposure
+                .as_ref()
+                .filter(|_| request.roles.exposure)
+                .map(|array| array.with_storage(storage)),
+        }));
+        Ok(cursor)
+    }
+}
+
+#[cfg(unix)]
+struct HeldSummaryArrays {
+    weights: Array<ReplacingStore>,
+    flags: Option<Array<ReplacingStore>>,
+    exposure: Option<Array<ReplacingStore>>,
+}
 
 /// Reusable decode storage for what cannot be decoded in place: the flag
 /// bytes before their conversion to `bool`, the stored weights the flags
@@ -38,6 +208,10 @@ pub struct Msv4Cursor<'o> {
     observation: &'o Msv4Observation,
     dataset: &'o Dataset,
     arrays: &'o GroupArrays,
+    #[cfg(unix)]
+    held_uvw: Option<Box<Array<ReplacingStore>>>,
+    #[cfg(unix)]
+    held_summary: Option<Box<HeldSummaryArrays>>,
     partition: PartitionId,
     roles: Roles,
     channels: Range<usize>,
@@ -72,6 +246,10 @@ impl<'o> Msv4Cursor<'o> {
             observation,
             dataset,
             arrays,
+            #[cfg(unix)]
+            held_uvw: None,
+            #[cfg(unix)]
+            held_summary: None,
             partition: estimate.partition,
             roles: request.roles,
             channels: request.channels.clone(),
@@ -148,13 +326,27 @@ pub(super) fn estimate(
     request: &AccessRequest,
     id: PartitionId,
 ) -> Result<(PartitionEstimate, ResolvedRequest), ObservationError> {
+    estimate_with_times(observation, request, id, None)
+}
+
+fn estimate_with_times(
+    observation: &Msv4Observation,
+    request: &AccessRequest,
+    id: PartitionId,
+    selected_times: Option<TimeRuns>,
+) -> Result<(PartitionEstimate, ResolvedRequest), ObservationError> {
     let (dataset, entry) = observation.dataset(id)?;
     // The requested group's field at each time; a request naming no group
     // of the partition is refused by the resolution.
     let fields = entry
         .data_group(&request.data_group)
         .map_or(&[][..], |(index, _)| &dataset.groups[index].fields);
-    let resolved = request.resolve(entry, &dataset.times, fields)?;
+    let mut resolved = request.resolve(entry, &dataset.times, fields)?;
+    if let Some(times) = selected_times {
+        debug_assert_eq!(request.times, casa_observation::TimeSelection::All);
+        debug_assert_eq!(request.fields, casa_observation::FieldSelection::All);
+        resolved.times = times;
+    }
     let arrays = &dataset.groups[resolved.data_group];
     let roles = request.roles;
     if roles.time_centroid && dataset.centroid_extra_precision {
@@ -234,7 +426,8 @@ pub(super) fn estimate(
     let mut batches = 0;
     let (mut decode_units, mut decoded, mut selected) = (0, 0, 0);
     let variables = requested(dataset, arrays, roles);
-    for rows in resolved.times.blocks(times_per_batch) {
+    // A zero batch size means an empty resolved time selection.
+    for rows in resolved.times.blocks(times_per_batch.max(1)) {
         batches += 1;
         for &(array, extent, delivered) in &variables {
             let subset = subset(array, rows.clone(), &request.channels, extent);
@@ -320,8 +513,8 @@ fn chunk_cost(
 /// intermediate whole-subset copy. The decode copies bytes, so the type
 /// check here (and the layout check at opening) is what makes the bytes
 /// `T`s.
-fn decode_into<T: bytemuck::Pod>(
-    array: &Array<FilesystemStore>,
+fn decode_into<T: bytemuck::Pod, S: ReadableStorageTraits + ?Sized + 'static>(
+    array: &Array<S>,
     data_type: &str,
     subset: &ArraySubset,
     destination: &mut [T],
@@ -508,17 +701,36 @@ impl Msv4Cursor<'_> {
                 &mut scratch.weights
             };
             target.resize(subset.num_elements_usize(), 0.0);
-            decode_into(&arrays.weights, "float32", &subset, target, options)?;
+            #[cfg(unix)]
+            let held = self.held_summary.as_ref().map(|held| &held.weights);
+            #[cfg(not(unix))]
+            let held = None::<&Array<FilesystemStore>>;
+            match held {
+                Some(array) => decode_into(array, "float32", &subset, target, options)?,
+                None => decode_into(&arrays.weights, "float32", &subset, target, options)?,
+            }
         }
         if let Some(subset) = prepare(roles.flags, Some(&arrays.flags), Extent::Cube)? {
             scratch.flag_bytes.resize(subset.num_elements_usize(), 0);
-            decode_into(
-                &arrays.flags,
-                "bool",
-                &subset,
-                &mut scratch.flag_bytes,
-                options,
-            )?;
+            #[cfg(unix)]
+            let held = self
+                .held_summary
+                .as_ref()
+                .and_then(|held| held.flags.as_ref());
+            #[cfg(not(unix))]
+            let held = None::<&Array<FilesystemStore>>;
+            match held {
+                Some(array) => {
+                    decode_into(array, "bool", &subset, &mut scratch.flag_bytes, options)?
+                }
+                None => decode_into(
+                    &arrays.flags,
+                    "bool",
+                    &subset,
+                    &mut scratch.flag_bytes,
+                    options,
+                )?,
+            }
             let weights: &[f32] = if weights_in_place {
                 &batch.weights
             } else {
@@ -558,30 +770,52 @@ impl Msv4Cursor<'_> {
             gather(&scratch.weights, stored, keep, &mut batch.weights);
             counters.copied_elements += batch.weights.len();
         }
-        for (wanted, array, extent, target) in [
-            (roles.uvw, Some(&arrays.uvw), Extent::Uvw, &mut batch.uvw),
+        if let Some(subset) = prepare(roles.uvw, Some(&arrays.uvw), Extent::Uvw)? {
+            batch.uvw.resize(subset.num_elements_usize(), 0.0);
+            #[cfg(unix)]
+            let held = self.held_uvw.as_deref();
+            #[cfg(not(unix))]
+            let held = None::<&Array<FilesystemStore>>;
+            match held {
+                Some(array) => decode_into(array, "float64", &subset, &mut batch.uvw, options)?,
+                None => decode_into(&arrays.uvw, "float64", &subset, &mut batch.uvw, options)?,
+            }
+        }
+        #[cfg(unix)]
+        let held_exposure = self
+            .held_summary
+            .as_ref()
+            .and_then(|held| held.exposure.as_ref());
+        #[cfg(not(unix))]
+        let held_exposure = None::<&Array<FilesystemStore>>;
+        for (wanted, array, held, extent, target) in [
             (
                 roles.time_centroid,
                 dataset.centroid.as_ref(),
+                None,
                 Extent::TimeBaseline,
                 &mut batch.centroid_offsets_s,
             ),
             (
                 roles.exposure,
                 dataset.exposure.as_ref(),
+                held_exposure,
                 Extent::TimeBaseline,
                 &mut batch.exposure_s,
             ),
         ] {
             if let Some(subset) = prepare(wanted, array, extent)? {
                 target.resize(subset.num_elements_usize(), 0.0);
-                decode_into(
-                    array.expect("prepared"),
-                    "float64",
-                    &subset,
-                    target,
-                    options,
-                )?;
+                match held {
+                    Some(array) => decode_into(array, "float64", &subset, target, options)?,
+                    None => decode_into(
+                        array.expect("prepared"),
+                        "float64",
+                        &subset,
+                        target,
+                        options,
+                    )?,
+                }
             }
         }
         Ok(())

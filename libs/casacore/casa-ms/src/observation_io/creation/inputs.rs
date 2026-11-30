@@ -119,14 +119,22 @@ impl Input {
 #[cfg(feature = "msv4")]
 fn msv4(path: PathBuf, weight_scale: f32, ledger: &mut Ledger) -> Result<Input, ObservationError> {
     let mut granted = 0;
-    let observation =
-        Msv4Observation::open_granted(&path, &OpenOptions::default(), &mut |total| {
-            if total > granted {
-                ledger.admit("an input's opening", total - granted)?;
-                granted = total;
-            }
-            Ok(())
-        })?;
+    let mut grant = |total| {
+        if total > granted {
+            ledger.admit("an input's opening", total - granted)?;
+            granted = total;
+        }
+        Ok(())
+    };
+    let observation = Msv4Observation::open_granted(&path, &OpenOptions::default(), &mut grant)?;
+    #[cfg(unix)]
+    let observation = {
+        let mut observation = observation;
+        let held = observation.held_bytes();
+        observation
+            .use_declared_observation_telescopes(&mut |extra| grant(held.saturating_add(extra)))?;
+        observation
+    };
     // The catalogue is shared with the opening, not copied.
     let catalogue = Arc::clone(observation.catalogue());
     let kept = observation.held_bytes();

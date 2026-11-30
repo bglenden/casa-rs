@@ -12,11 +12,19 @@ use casa_contracts::{
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 
-use casa_ms::{MeasurementSet, MeasurementSetSummary};
+#[cfg(unix)]
+use casa_ms::observation_io::UvCoverageSource;
+use casa_ms::observation_io::{PlainSummaryError, is_msv4_store, summarize_plain};
+use casa_ms::{ListObsOptions, MeasurementSet, MeasurementSetSummary, MsSelection};
 use casa_plot_data::msexplore::{
     MsExploreSpec, MsExportFormat, MsFlagEditPreview, MsFlagEditSpec, build_msexplore_payload,
     export_msexplore_plot, preview_msexplore_flag_edit_for_request,
 };
+#[cfg(unix)]
+use casa_plot_data::msexplore::{build_observation_uv_coverage, uses_observation_uv_coverage};
+
+#[cfg(unix)]
+use crate::TaskFailure;
 
 /// Stable protocol name advertised by `msexplore --protocol-info`.
 pub const MSEXPLORE_TASK_PROTOCOL_NAME: &str = "casa_msexplore_task";
@@ -102,25 +110,69 @@ impl MsExploreRunTaskRequest {
         if self.flag_edit.is_some() || self.plot_export.is_some() {
             self.spec.validate()?;
         }
-        let mut ms = MeasurementSet::open(&self.spec.ms_path).map_err(|error| {
-            if self.spec.ms_path.is_dir() {
-                format!(
-                    "msexplore currently supports MeasurementSets only; failed to open {} as an MS: {error}",
-                    self.spec.ms_path.display()
-                )
-            } else {
-                format!(
-                    "open MeasurementSet {}: {error}",
-                    self.spec.ms_path.display()
-                )
+        let options = self.spec.selection.to_summary_options();
+        if shared_summary_selection(&self.spec.selection, &options)
+            && self.spec.plots.is_empty()
+            && self.flag_edit.is_none()
+            && self.plot_export.is_none()
+        {
+            let summary =
+                summarize_plain(&self.spec.ms_path, &options).map_err(|error| match error {
+                    PlainSummaryError::Open(error) => open_error_message(&self.spec.ms_path, error),
+                    error => error.to_string(),
+                })?;
+            let mut result = MsExploreRunTaskResult::plain(summary);
+            if let Some(path) = &self.summary_output_path {
+                let rendered = result
+                    .summary
+                    .render(self.spec.summary_format)
+                    .map_err(|error| error.to_string())?;
+                write_output(path, self.overwrite_outputs, &rendered)?;
+                result.summary_output_path = Some(path.clone());
             }
-        })?;
+            return Ok(result);
+        }
+        #[cfg(unix)]
+        let uv_output = self
+            .plot_export
+            .as_ref()
+            .filter(|_| self.flag_edit.is_none() && self.summary_output_path.is_none());
+        if is_msv4_store(&self.spec.ms_path) {
+            #[cfg(unix)]
+            if let Some(plot) = uv_output
+                && let Some((result, _)) = export_whole_window_uv(
+                    &self.spec,
+                    &plot.output_path,
+                    UvCoverageSource::Msv4 {
+                        path: &self.spec.ms_path,
+                        options: &options,
+                    },
+                )
+                .map_err(|error| error.message)?
+            {
+                return Ok(result);
+            }
+            return Err(MSV4_PROFILE.into());
+        }
+        let mut ms = MeasurementSet::open(&self.spec.ms_path)
+            .map_err(|error| open_error_message(&self.spec.ms_path, error))?;
 
-        let summary = MeasurementSetSummary::from_ms_with_options(
-            &ms,
-            &self.spec.selection.to_summary_options(),
-        )
-        .map_err(|error| error.to_string())?;
+        let summary = MeasurementSetSummary::from_ms_with_options(&ms, &options)
+            .map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        if let Some(plot) = uv_output
+            && let Some((result, _)) = export_whole_window_uv(
+                &self.spec,
+                &plot.output_path,
+                UvCoverageSource::Native {
+                    ms: &ms,
+                    summary: &summary,
+                },
+            )
+            .map_err(|error| error.message)?
+        {
+            return Ok(result);
+        }
         let flag_edit_preview = match &self.flag_edit {
             Some(flag_edit) if flag_edit.apply => {
                 Some(casa_plot_data::apply_msexplore_flag_edit_for_request(
@@ -179,6 +231,56 @@ impl MsExploreRunTaskRequest {
     }
 }
 
+pub(super) const MSV4_PROFILE: &str = "msexplore supports MSv4 plain summaries with only field, scan, timerange and spw selectors and optional JSON or text output, and unselected whole-window UV coverage text export with positive time averaging";
+
+#[cfg(unix)]
+pub(super) fn export_whole_window_uv(
+    spec: &MsExploreSpec,
+    path: &Path,
+    source: UvCoverageSource<'_>,
+) -> Result<Option<(MsExploreRunTaskResult, String)>, TaskFailure> {
+    use casa_ms::observation_io::ObservationError;
+
+    if !uses_observation_uv_coverage(spec) {
+        return Ok(None);
+    }
+    let msv4 = matches!(source, UvCoverageSource::Msv4 { .. });
+    let product = build_observation_uv_coverage(spec, source).map_err(|error| match error {
+        PlainSummaryError::Open(error) => {
+            TaskFailure::execution(open_error_message(&spec.ms_path, error))
+        }
+        PlainSummaryError::Selector { parameter, reason } => {
+            TaskFailure::validation(reason).at(parameter)
+        }
+        PlainSummaryError::Observation(
+            ObservationError::Unsupported { .. } | ObservationError::InvalidRequest { .. },
+        ) if msv4 => TaskFailure::validation(error.to_string()).at("vis"),
+        error => TaskFailure::execution(error.to_string()),
+    })?;
+    let Some((summary, payload)) = product else {
+        return Ok(None);
+    };
+    let text = summary
+        .render(spec.summary_format)
+        .map_err(|error| TaskFailure::execution(error.to_string()))?;
+    export_msexplore_plot(&payload, path).map_err(TaskFailure::execution)?;
+    let mut result = MsExploreRunTaskResult::plain(summary.into_owned());
+    result.plot_export = Some(MsExplorePlotArtifact {
+        output_path: path.to_path_buf(),
+        format: MsExportFormat::Txt,
+    });
+    Ok(Some((result, text)))
+}
+
+/// Selectors the shared summary can interpret without a native plot, flag
+/// edit or arbitrary row-selection route. The summary options do not carry
+/// DATA_DESC_ID or STATE_ID even when the request sets them.
+pub(super) fn shared_summary_selection(selection: &MsSelection, options: &ListObsOptions) -> bool {
+    selection.data_description.is_none()
+        && selection.state.is_none()
+        && options.supports_plain_summary_selection()
+}
+
 /// Metadata for one plot artifact written by `msexplore`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MsExplorePlotArtifact {
@@ -201,6 +303,29 @@ pub struct MsExploreRunTaskResult {
     pub flag_edit_output_path: Option<PathBuf>,
     /// Plot artifact metadata when a plot was exported.
     pub plot_export: Option<MsExplorePlotArtifact>,
+}
+
+impl MsExploreRunTaskResult {
+    pub(super) fn plain(summary: MeasurementSetSummary) -> Self {
+        Self {
+            summary,
+            summary_output_path: None,
+            flag_edit_preview: None,
+            flag_edit_output_path: None,
+            plot_export: None,
+        }
+    }
+}
+
+pub(super) fn open_error_message(path: &Path, error: impl std::fmt::Display) -> String {
+    if path.is_dir() {
+        format!(
+            "msexplore currently supports MeasurementSets only; failed to open {} as an MS: {error}",
+            path.display()
+        )
+    } else {
+        format!("open MeasurementSet {}: {error}", path.display())
+    }
 }
 
 /// Canonical `msexplore` task request envelope.

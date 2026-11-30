@@ -5,12 +5,14 @@ use std::cell::RefCell;
 
 use ndarray::{ArrayD, IxDyn};
 
+use super::preview::{PreviewControl, for_each_apply_row_controlled};
+use crate::solve::control::SolveControl;
+
 use super::chain::{ApplyChain, has_polarization_matrix, viscal_order};
 use super::{
     ApplyExecutionError, ApplyPlan, ArrayValue, Complex32, EvaluatedApplyRow, ExecutionRowInputs,
     HashMap, MeasurementSet, PreviewWeightSource, RowGeometryCache, applies_preview_weights,
-    apply_row, complex_visibility_from_float, evaluate_apply_rows, for_each_apply_row,
-    shared_channel_flags,
+    apply_row, complex_visibility_from_float, evaluate_apply_rows, shared_channel_flags,
 };
 
 #[derive(Clone, Copy)]
@@ -78,14 +80,45 @@ impl SolvePriorApply {
         forward: bool,
         share_input_flags: bool,
         parang_terms: usize,
+        control: SolveControl<'_>,
     ) -> Result<Self, ApplyExecutionError> {
-        let rows = plan
-            .selected_rows
-            .iter()
-            .enumerate()
-            .map(|(position, row)| (row.row_index, position))
-            .collect();
+        let check = || {
+            if control.is_cancelled() {
+                Err(ApplyExecutionError::Interrupted)
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
+        let batch_rows = super::staging::CANCELLABLE_BATCH_ROWS;
+        #[cfg(feature = "solve-test-hooks")]
+        let batch_rows = if crate::solve_test_hooks::small_batches() {
+            16
+        } else {
+            batch_rows
+        };
+        let mut rows = HashMap::with_capacity(plan.selected_rows.len());
+        for (batch_index, batch) in plan.selected_rows.chunks(batch_rows).enumerate() {
+            check()?;
+            #[cfg(feature = "solve-test-hooks")]
+            control.observe(
+                crate::solve_test_hooks::Checkpoint::DeferredPriorBatchStarted(batch_index),
+            );
+            let start = batch_index * batch_rows;
+            rows.extend(
+                batch
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| (row.row_index, start + index)),
+            );
+            #[cfg(feature = "solve-test-hooks")]
+            control.observe(
+                crate::solve_test_hooks::Checkpoint::DeferredPriorBatchPrepared(batch_index),
+            );
+        }
+        check()?;
         let mut chain = ApplyChain::load(ms, &plan, forward)?;
+        check()?;
         chain.repeat_parang(parang_terms);
         let calwt = !forward && applies_preview_weights(&plan, &chain);
         Ok(Self {
@@ -102,7 +135,7 @@ impl SolvePriorApply {
     /// Prepares prior calibration for single-dish data using the input MeasurementSet's antenna and
     /// spectral metadata.
     pub fn single_dish(ms: &MeasurementSet, plan: ApplyPlan) -> Result<Self, ApplyExecutionError> {
-        let mut priors = Self::new(ms, plan, false, false, 1)?;
+        let mut priors = Self::new(ms, plan, false, false, 1, SolveControl::default())?;
         priors.chain.single_dish_solve = true;
         Ok(priors)
     }
@@ -232,6 +265,7 @@ pub(crate) fn evaluate_solve_priors(
     mut plan: ApplyPlan,
     boundary: PriorSolveBoundary,
     share_input_flags: bool,
+    control: SolveControl<'_>,
 ) -> Result<PreappliedRows, ApplyExecutionError> {
     let deferred_data = matches!(
         boundary,
@@ -278,7 +312,7 @@ pub(crate) fn evaluate_solve_priors(
                 | PriorSolveBoundary::GainSpline
         );
     if !type_ordered && gain_boundary {
-        return evaluate_apply_rows(ms, &plan, share_input_flags).map(Into::into);
+        return evaluate_apply_rows(ms, &plan, share_input_flags, control).map(Into::into);
     }
     // The measurement equation corrects DATA with earlier terms and corrupts
     // MODEL_DATA with the remaining terms. The channel-dependent opacity
@@ -301,12 +335,21 @@ pub(crate) fn evaluate_solve_priors(
     plan.parang &= !forward_parang;
     plan.calibration_tables = data_tables;
     let data_prior = (deferred_data && (!plan.calibration_tables.is_empty() || plan.parang))
-        .then(|| SolvePriorApply::new(ms, plan.clone(), false, share_input_flags, parang_terms))
+        .then(|| {
+            SolvePriorApply::new(
+                ms,
+                plan.clone(),
+                false,
+                share_input_flags,
+                parang_terms,
+                control,
+            )
+        })
         .transpose()?;
     let mut rows = if deferred_data {
         HashMap::new()
     } else {
-        evaluate_apply_rows(ms, &plan, share_input_flags)?
+        evaluate_apply_rows(ms, &plan, share_input_flags, control)?
     };
     if model_tables.is_empty() && !forward_parang {
         return Ok(PreappliedRows {
@@ -333,18 +376,19 @@ pub(crate) fn evaluate_solve_priors(
                 true,
                 share_input_flags && !gain_boundary,
                 parang_terms,
+                control,
             )?),
             polarized,
         });
     }
-    for_each_apply_row(
+    for_each_apply_row_controlled(
         ms,
         &plan,
         "DATA",
         true,
         share_input_flags,
         PreviewWeightSource::UnitFactors,
-        None,
+        (None, PreviewControl::Solve(control)),
         |index, row| {
             let data = rows.get_mut(&index).expect("same selection for both sides");
             let ArrayValue::Bool(data_flags) = &mut data.flags else {

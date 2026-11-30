@@ -11,24 +11,27 @@
 //!   autocorrelation once for its one;
 //! - antennas, fields and correlations are keyed by name, the others by id.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+#[cfg(all(unix, feature = "msv4"))]
+use std::path::Path;
 
 use casa_core::ArrayValue;
+use casa_core::cancellation::Cancellation;
 use ndarray::ArrayD;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ChannelSelection, CorrelationSelection, FLAG_COLUMN, FlagDataMode, FlagDataReport,
-    FlaggingError, data_description_spw_map, display_ms_path, load_i32_cells,
+    ChannelSelection, CorrelationSelection, FLAG_BATCH_ROWS, FLAG_COLUMN, FlagDataMode,
+    FlagDataReport, FlaggingError, check_cancelled, data_description_spw_map, display_ms_path,
+    load_i32_cells,
 };
 use casa_ms::MeasurementSet;
 use casa_ms::stokes_name;
 
 /// Rows read at once; the summary holds a block's ids, never all of them.
 const BLOCK_ROWS: usize = 65_536;
-// Read smaller FLAG batches because each row may contain many channels.
-const FLAG_BATCH_ROWS: usize = 512;
 
 /// The flagged and total samples of one summary entry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -302,25 +305,21 @@ pub(super) fn report(
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
     correlations: Option<&CorrelationSelection>,
     options: FlagSummaryOptions,
+    cancellation: Option<&Cancellation>,
 ) -> Result<FlagDataReport, FlaggingError> {
     if correlations.is_some_and(|selection| !selection.has_setup()) {
         // With no matching polarization setup CASA cannot create the agent.
         return Err(FlaggingError::MissingCorrelationSummary);
     }
-    let summary = summarize(ms, rows, channel_selections, correlations, options)?;
-    let report = FlagDataReport {
-        mode: FlagDataMode::Summary,
-        selected_rows: rows.len(),
-        changed_rows: 0,
-        changed_samples: 0,
-        flagged_samples: summary.overall.flagged as usize,
-        total_samples: summary.overall.total as usize,
-        backup_version: None,
-        timedev: None,
-        freqdev: None,
-        rflag_report: None,
-        summary: Some(summary),
-    };
+    let summary = summarize(
+        ms,
+        rows,
+        channel_selections,
+        correlations,
+        options,
+        cancellation,
+    )?;
+    let report = summary_report(summary, rows.len());
     tracing::info!(
         path = %display_ms_path(ms),
         selected_rows = report.selected_rows,
@@ -331,6 +330,93 @@ pub(super) fn report(
     Ok(report)
 }
 
+fn summary_report(summary: FlagSummaryBreakdown, selected_rows: usize) -> FlagDataReport {
+    FlagDataReport {
+        mode: FlagDataMode::Summary,
+        selected_rows,
+        changed_rows: 0,
+        changed_samples: 0,
+        flagged_samples: summary.overall.flagged as usize,
+        total_samples: summary.overall.total as usize,
+        backup_version: None,
+        timedev: None,
+        freqdev: None,
+        rflag_report: None,
+        summary: Some(summary),
+    }
+}
+
+/// Summarize the stored flags of an unselected MSv4 base observation.
+/// The projection estimate receives the maximum number of entries and
+/// key bytes for a caller that encodes the report into another representation.
+///
+/// # Errors
+/// The source cannot be read or the operation is cancelled.
+#[cfg(all(unix, feature = "msv4"))]
+pub fn flagdata_msv4_summary(
+    path: &Path,
+    spwchan: bool,
+    spwcorr: bool,
+    cancellation: Option<&Cancellation>,
+    reserve_result: impl FnOnce(usize, usize) -> usize,
+) -> Result<FlagDataReport, FlaggingError> {
+    check_cancelled(cancellation)?;
+    let mut summary = FlagSummaryBreakdown::with_options(FlagSummaryOptions {
+        spwchan,
+        spwcorr,
+        ..FlagSummaryOptions::default()
+    });
+    let mut selected_rows = 0;
+    let result = casa_ms::observation_io::visit_msv4_flag_rows(
+        path,
+        spwchan,
+        spwcorr,
+        cancellation,
+        |entries, key_bytes| {
+            let axes = 7 + usize::from(spwchan) + usize::from(spwcorr);
+            // Separate maps can each need a partly occupied root node.
+            casa_core::memory::btree_node_bytes::<String, FlagCounts>(
+                entries.saturating_add(axes * 4),
+            )
+            .saturating_add(key_bytes)
+            .saturating_add(reserve_result(entries, key_bytes))
+        },
+        |row| {
+            let count = row.correlations.len();
+            let counts = tally_flags(
+                &mut summary,
+                row.window,
+                0..row.channels,
+                0..count,
+                |plane| Cow::Borrowed(row.correlations[plane]),
+                |plane, channel| row.flags[channel * count + plane] != 0,
+            );
+            summary.add_row_counts(
+                SummaryAxes {
+                    antennas: row.antennas,
+                    autocorrelation: row.autocorrelation,
+                    field: row.field,
+                    array: row.array,
+                    observation: i64::from(row.observation),
+                    scan: row.scan,
+                    spw: row.window,
+                },
+                counts,
+            );
+            selected_rows += 1;
+        },
+    );
+    check_cancelled(cancellation)?;
+    let outcome = result.map_err(|source| FlaggingError::MutateFlags {
+        path: path.display().to_string(),
+        reason: source.to_string(),
+    })?;
+    if outcome.is_break() {
+        return Err(FlaggingError::Interrupted);
+    }
+    Ok(summary_report(summary, selected_rows))
+}
+
 /// CASA's summary of the flags of `rows`, counting the channels
 /// `channel_selections` selects in each window, or all of them.
 fn summarize(
@@ -339,6 +425,7 @@ fn summarize(
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
     correlations: Option<&CorrelationSelection>,
     options: FlagSummaryOptions,
+    cancellation: Option<&Cancellation>,
 ) -> Result<FlagSummaryBreakdown, FlaggingError> {
     let lookup = Lookup::read(ms, correlations)?;
     let mut summary = FlagSummaryBreakdown::with_options(options);
@@ -350,6 +437,7 @@ fn summarize(
     for block in rows.chunks(BLOCK_ROWS) {
         let ids = BlockIds::read(ms, block, lookup.calibration)?;
         for (batch_index, batch) in block.chunks(FLAG_BATCH_ROWS).enumerate() {
+            check_cancelled(cancellation)?;
             let start = batch_index * FLAG_BATCH_ROWS;
             let (slots, selected): (Vec<_>, Vec<_>) = batch
                 .iter()
@@ -392,6 +480,7 @@ fn summarize(
             }
         }
     }
+    check_cancelled(cancellation)?;
     if let Some(fields) = fields {
         if let Some(reserved) = ["type", "name"]
             .into_iter()
@@ -452,57 +541,25 @@ fn add_row(
     let planes = lookup
         .correlation_selection
         .map(|selection| selection.planes(ddid));
-    let selected_planes = || {
+    let counts = tally_flags(
+        summary,
+        spw,
+        selected.iter().copied(),
         (0..correlations)
-            .filter(|plane| planes.is_none_or(|planes| planes.binary_search(plane).is_ok()))
-    };
-    let mut row_counts = FlagCounts::default();
-    for correlation in selected_planes() {
-        let flagged = selected
-            .iter()
-            .filter(|&&channel| flags[[correlation, channel]])
-            .count() as u64;
-        let counts = FlagCounts {
-            flagged,
-            total: selected.len() as u64,
-        };
-        let name = if lookup.calibration {
-            format!("Sol{}", correlation + 1)
-        } else {
-            names
-                .and_then(|names| names.get(correlation))
-                .cloned()
-                .unwrap_or_else(|| "??".to_string())
-        };
-        summary
-            .correlation
-            .entry(name.clone())
-            .or_default()
-            .add(counts);
-        if let Some(spw_correlation) = &mut summary.spw_correlation {
-            spw_correlation
-                .entry(format!("{spw}:{name}"))
-                .or_default()
-                .add(counts);
-        }
-        row_counts.add(counts);
-    }
-    if let Some(spw_channel) = &mut summary.spw_channel {
-        let selected_correlation_count = selected_planes().count() as u64;
-        // CASA indexes the selected channel vector within each window.
-        for (index, &channel) in selected.iter().enumerate() {
-            let flagged = selected_planes()
-                .filter(|&correlation| flags[[correlation, channel]])
-                .count() as u64;
-            spw_channel
-                .entry(format!("{spw}:{index}"))
-                .or_default()
-                .add(FlagCounts {
-                    flagged,
-                    total: selected_correlation_count,
-                });
-        }
-    }
+            .filter(|plane| planes.is_none_or(|planes| planes.binary_search(plane).is_ok())),
+        |plane| {
+            if lookup.calibration {
+                Cow::Owned(format!("Sol{}", plane + 1))
+            } else {
+                Cow::Borrowed(
+                    names
+                        .and_then(|names| names.get(plane))
+                        .map_or("??", String::as_str),
+                )
+            }
+        },
+        |plane, channel| flags[[plane, channel]],
+    );
     let antenna = |id: i32| -> Result<&str, FlaggingError> {
         lookup
             .antenna
@@ -514,35 +571,106 @@ fn add_row(
     if lookup.calibration && antenna2 < 0 {
         antenna2 = antenna1;
     }
-    let add = |axis: &mut BTreeMap<String, FlagCounts>, key: String| {
-        axis.entry(key).or_default().add(row_counts);
-    };
-    let first = antenna(antenna1)?;
-    let second = antenna(antenna2)?;
-    add(&mut summary.antenna, first.to_string());
-    if antenna2 != antenna1 {
-        add(&mut summary.antenna, second.to_string());
+    summary.add_row_counts(
+        SummaryAxes {
+            antennas: [antenna(antenna1)?, antenna(antenna2)?],
+            autocorrelation: antenna2 == antenna1,
+            field: lookup.field_name(ms, row, ids.field[slot])?,
+            array: ids.array[slot],
+            observation: i64::from(ids.observation[slot]),
+            scan: ids.scan[slot],
+            spw,
+        },
+        counts,
+    );
+    Ok(())
+}
+
+fn tally_flags<'a>(
+    summary: &mut FlagSummaryBreakdown,
+    spw: i32,
+    channels: impl ExactSizeIterator<Item = usize> + Clone,
+    planes: impl Iterator<Item = usize> + Clone,
+    correlation_name: impl Fn(usize) -> Cow<'a, str>,
+    is_flagged: impl Fn(usize, usize) -> bool,
+) -> FlagCounts {
+    let mut row = FlagCounts::default();
+    for plane in planes.clone() {
+        let counts = FlagCounts {
+            flagged: channels
+                .clone()
+                .filter(|&channel| is_flagged(plane, channel))
+                .count() as u64,
+            total: channels.len() as u64,
+        };
+        let name = correlation_name(plane);
+        if let Some(spw_correlation) = &mut summary.spw_correlation {
+            spw_correlation
+                .entry(format!("{spw}:{name}"))
+                .or_default()
+                .add(counts);
+        }
+        summary
+            .correlation
+            .entry(name.into_owned())
+            .or_default()
+            .add(counts);
+        row.add(counts);
     }
-    let scan = ids.scan[slot];
-    if let Some(antenna_scan) = &mut summary.antenna_scan {
-        add(antenna_scan, format!("{first}:{scan}"));
-        if antenna2 != antenna1 {
-            add(antenna_scan, format!("{second}:{scan}"));
+    if let Some(spw_channel) = &mut summary.spw_channel {
+        let total = planes.clone().count() as u64;
+        // CASA indexes the selected channel vector within each window.
+        for (index, channel) in channels.enumerate() {
+            let flagged = planes
+                .clone()
+                .filter(|&plane| is_flagged(plane, channel))
+                .count() as u64;
+            spw_channel
+                .entry(format!("{spw}:{index}"))
+                .or_default()
+                .add(FlagCounts { flagged, total });
         }
     }
-    if let Some(baseline) = &mut summary.baseline {
-        add(baseline, format!("{first}&&{second}"));
+    row
+}
+
+struct SummaryAxes<'a> {
+    antennas: [&'a str; 2],
+    autocorrelation: bool,
+    field: &'a str,
+    array: i32,
+    observation: i64,
+    scan: i32,
+    spw: i32,
+}
+
+impl FlagSummaryBreakdown {
+    fn add_row_counts(&mut self, axes: SummaryAxes<'_>, row: FlagCounts) {
+        let add = |axis: &mut BTreeMap<String, FlagCounts>, key: String| {
+            axis.entry(key).or_default().add(row);
+        };
+        let [first, second] = axes.antennas;
+        add(&mut self.antenna, first.to_string());
+        if !axes.autocorrelation {
+            add(&mut self.antenna, second.to_string());
+        }
+        if let Some(antenna_scan) = &mut self.antenna_scan {
+            let scan = axes.scan;
+            add(antenna_scan, format!("{first}:{scan}"));
+            if !axes.autocorrelation {
+                add(antenna_scan, format!("{second}:{scan}"));
+            }
+        }
+        if let Some(baseline) = &mut self.baseline {
+            add(baseline, format!("{first}&&{second}"));
+        }
+        add(&mut self.field, axes.field.to_string());
+        add(&mut self.array, axes.array.to_string());
+        add(&mut self.observation, axes.observation.to_string());
+        add(&mut self.scan, axes.scan.to_string());
+        add(&mut self.spw, axes.spw.to_string());
+        self.overall.add(row);
     }
-    add(
-        &mut summary.field,
-        lookup.field_name(ms, row, ids.field[slot])?.to_string(),
-    );
-    add(&mut summary.array, ids.array[slot].to_string());
-    add(&mut summary.observation, ids.observation[slot].to_string());
-    add(&mut summary.scan, scan.to_string());
-    add(&mut summary.spw, spw.to_string());
-    summary.overall.add(row_counts);
-    Ok(())
 }
 
 fn invalid(ms: &MeasurementSet, reason: String) -> FlaggingError {

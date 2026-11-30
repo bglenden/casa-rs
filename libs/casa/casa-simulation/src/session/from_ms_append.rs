@@ -1,9 +1,42 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Reconstruct append bookkeeping from an opened MS; keep its stored cells.
 use super::*;
+use crate::SessionResources;
 use crate::session::feeds::Feed;
 use crate::session::observe::{PlannedRows, ScanRows, StateSpec};
 use casa_core::ArrayValue;
+use casa_imaging_runtime::{Admission, Demand, Reservation, admit, free_memory};
+use casa_ms::observation_io::{
+    Msv2PackedGeneration, ObservationError,
+    creation::{Msv2EncodedAppend, msv2_streamed_append},
+};
+
+fn reserve_append(
+    resources: SessionResources,
+) -> impl Fn(&'static str, usize) -> Result<Reservation, ObservationError> + Clone + Send + Sync + 'static
+{
+    move |phase, bytes| {
+        admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase,
+                memory: bytes as u64,
+            },
+        )
+        .map_err(|error| ObservationError::Storage(Box::new(error)))
+    }
+}
+
+fn append_storage_error(error: ObservationError) -> SimulatorError {
+    match error {
+        ObservationError::Storage(source) => match source.downcast::<Admission>() {
+            Ok(admission) => SimulatorError::admission(*admission),
+            Err(source) => SimulatorError::raised(source.to_string()),
+        },
+        other => SimulatorError::raised(other.to_string()),
+    }
+}
 
 impl Simulator {
     /// Evaluate cell-dependent selection against the current logical MS.
@@ -55,7 +88,7 @@ impl Simulator {
         preview.noise_row_offset = self.noise_row_offset;
         preview.scan_memory = Some(memory);
         if self.opened.is_some() {
-            crate::write::append::copy_tree(self.path(), &path)?;
+            msv2_streamed_append::copy_tree(self.path(), &path).map_err(append_storage_error)?;
             if planned {
                 preview.append_existing()?;
             } else {
@@ -68,7 +101,7 @@ impl Simulator {
         read(&ms)
     }
 
-    fn copied_metadata_bytes(&self) -> u64 {
+    pub(in crate::session) fn copied_metadata_bytes(&self) -> u64 {
         let mut bytes = self.data_plan.cloned_bytes() + self.scans.len() * size_of::<Scan>();
         if let Some(opened) = &self.opened {
             bytes += opened.scan_times_s.len() * size_of::<[f64; 2]>()
@@ -132,7 +165,14 @@ impl Simulator {
             },
         )
         .map_err(SimulatorError::admission)?;
-        let ms = MeasurementSet::open(self.path()).map_err(read_error("append metadata"))?;
+        let path = self.path().to_path_buf();
+        let generation = self
+            .packed_generation
+            .as_mut()
+            .and_then(|value| value.as_mut().ok());
+        let held = Msv2PackedGeneration::open_append_metadata(&path, generation)
+            .map_err(|error| SimulatorError::raised(format!("read append metadata: {error}")))?;
+        let ms = held.measurement_set();
         let table = ms.feed().map_err(read_error("FEED"))?;
         let mut feeds = Vec::with_capacity(table.row_count());
         for row in 0..table.row_count() {
@@ -237,6 +277,12 @@ impl Simulator {
             },
         )
         .map_err(SimulatorError::admission)?;
+        if self.data_plan.is_empty()
+            && old_scans + 1 == self.scans.len()
+            && self.append_encoded(scratch.path(), old_scans)?
+        {
+            return Ok(());
+        }
         let mut segment = self.append_segment(&scratch.path().join("segment.ms"), old_scans)?;
         let steps = std::mem::take(&mut segment.data_plan);
         crate::write::write_measurement_set(&segment)?;
@@ -255,6 +301,7 @@ impl Simulator {
             first += count;
         }
         segment.opened = Some(OpenedMs {
+            acquisitions: Default::default(),
             model_data: self.opened.as_ref().expect("opened").model_data,
             corrected_data: self.opened.as_ref().expect("opened").corrected_data,
             scan_times_s: times
@@ -279,7 +326,7 @@ impl Simulator {
             self.path().to_path_buf()
         } else {
             let copied = scratch.path().join("old.ms");
-            crate::write::append::copy_tree(self.path(), &copied)?;
+            msv2_streamed_append::copy_tree(self.path(), &copied).map_err(append_storage_error)?;
             let mut old = self.append_context(&copied);
             old.scans = self.scans[..old_scans].to_vec();
             old.opened = self.opened.clone();
@@ -288,14 +335,93 @@ impl Simulator {
             copied
         };
         let output = scratch.path().join("merged.ms");
-        crate::write::append::merge(&stored, &segment_path, &output, &self.options.resources)?;
+        msv2_streamed_append::merge(
+            &stored,
+            &segment_path,
+            &output,
+            reserve_append(self.options.resources),
+        )
+        .map_err(append_storage_error)?;
         replacement
             .publish(&output)
             .map_err(|e| SimulatorError::raised(e.to_string()))?;
         Ok(())
     }
 
-    fn append_context(&self, path: &Path) -> Self {
+    fn append_encoded(&self, stage: &Path, old_scans: usize) -> SimulatorResult<bool> {
+        let opened = self.opened.as_ref().expect("append opened input");
+        let scratch = [opened.model_data, opened.corrected_data];
+        let Some(generation) = &self.packed_generation else {
+            return Ok(false);
+        };
+        let generation = generation
+            .as_ref()
+            .map_err(|e| SimulatorError::raised(e.to_string()))?;
+        let error =
+            |e: casa_ms::observation_io::ObservationError| SimulatorError::raised(e.to_string());
+        let resources = &self.options.resources;
+        let Some(opening_bytes) = Msv2EncodedAppend::opening_bytes(self.path()).map_err(error)?
+        else {
+            return Ok(false);
+        };
+        let Ok(_opening) = admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: "opening the native simulator append",
+                memory: opening_bytes as u64,
+            },
+        ) else {
+            return Ok(false);
+        };
+        let rows = self.scans[..old_scans].iter().map(Scan::row_count).sum();
+        let Some(append) = Msv2EncodedAppend::open(
+            self.path(),
+            rows,
+            generation,
+            self.observations.len(),
+            self.states.len(),
+            scratch,
+            opening_bytes,
+        )
+        .map_err(error)?
+        else {
+            return Ok(false);
+        };
+        let target_memory = append.target_workspace_bytes().map_err(error)? as u64;
+        let known_donor =
+            Msv2EncodedAppend::minimum_donor_row_bytes(self.scans[old_scans].row_count());
+        if target_memory.saturating_add(known_donor as u64)
+            > free_memory(resources.host(), resources.policy())
+        {
+            // Stage only when the old metadata and the donor records fit.
+            // The streamed append handles larger layouts.
+            return Ok(false);
+        }
+        let path = stage.join("encoded.ms");
+        let segment = self.append_segment(&path, old_scans)?;
+        crate::write::mixed::write(&segment, scratch)?;
+        drop(segment);
+        let donor_memory = append.donor_workspace_bytes(&path).map_err(error)? as u64;
+        let memory = target_memory.saturating_add(donor_memory);
+        let Ok(_staging) = admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: "staging the native simulator append",
+                memory,
+            },
+        ) else {
+            // A donor can make the prepared edit larger than the caller
+            // can hold, even when its old geometry alone fit.
+            return Ok(false);
+        };
+        let used = append.append(&path).map_err(error)?;
+        tracing::debug!(used, "simulation encoded native append");
+        Ok(used)
+    }
+
+    pub(in crate::session) fn append_context(&self, path: &Path) -> Self {
         let mut segment = Self::open(path, self.options.clone());
         macro_rules! copied { ($($field:ident),+) => { $(segment.$field.clone_from(&self.$field);)+ }; }
         copied!(
@@ -359,11 +485,12 @@ impl Simulator {
                 ]
             })
             .ok_or_else(|| SimulatorError::raised("appended MS has no shape"))?;
-        crate::write::append::scratch(
+        msv2_streamed_append::initialize_scratch(
             self.path(),
             [original.model_data, original.corrected_data],
             &shape,
-            &self.options.resources,
+            reserve_append(self.options.resources),
         )
+        .map_err(append_storage_error)
     }
 }

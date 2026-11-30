@@ -1298,6 +1298,8 @@ def _call_listcal(values: dict[str, Any], arguments: Mapping[str, Any]) -> None:
     try:
         completion = run("listcal", **values)
     except (TypeError, ValueError) as error:
+        if isinstance(error, TaskParameterError) and error.completion.parameter == "vis":
+            raise
         raise AssertionError(str(error)) from error
     _present_listcal(completion._details)
 
@@ -1993,10 +1995,51 @@ def _require_plotting() -> None:
     from matplotlib import pyplot as _plt  # noqa: F401
 
 
+def _simanalyze_msv4_input(resolved: SurfaceParameters, workspace: Path) -> bool:
+    vis = resolved.get("vis")
+    project = workspace / resolved.get("project")
+    if vis == "default":
+        return not any(project.glob("*.ms")) and any(
+            marker.is_file() for marker in project.glob("*/zarr.json")
+        )
+    if not isinstance(vis, str) or not vis:
+        return False
+    for name in vis.split(","):
+        name = name.strip().replace("$project", project.name)
+        path = project / name
+        if not path.exists():
+            path = workspace / name
+        if (path / "zarr.json").is_file():
+            return True
+    return False
+
+
 def _execute(
     task: str, resolved: SurfaceParameters, workspace: Path, *, value_only: bool = False,
 ) -> TaskCompletion:
     use_payload = task in {"simobserve", "simanalyze", "simalma"} and resolved.get("graphics") in {"file", "screen", "both"}
+    if use_payload and task == "simobserve" and resolved.get("outformat") == "msv4":
+        # Let the native task report unsupported format combinations before
+        # importing an optional renderer.
+        leakage = resolved.get("leakage")
+        obsmode = resolved.get("obsmode")
+        thermalnoise = resolved.get("thermalnoise")
+        interferometric = obsmode == "int" and thermalnoise in ("", "tsys-manual", "tsys-atm")
+        single_dish = obsmode == "sd" and thermalnoise == "" and resolved.get("graphics") == "file"
+        use_payload = (
+            (interferometric or single_dish)
+            and isinstance(leakage, (int, float))
+            and not leakage > 0.0
+        )
+    if use_payload and task == "simalma" and resolved.get("outformat") == "msv4":
+        arrays = resolved.get("antennalist")
+        use_payload = (
+            not resolved.get("image")
+            and not resolved.get("tpnant")
+            and (not isinstance(arrays, (list, tuple)) or len(arrays) == 1)
+        )
+    if use_payload and task == "simanalyze" and _simanalyze_msv4_input(resolved, workspace):
+        use_payload = False
     if task == "plotms":
         path = resolved.get("plotfile") or ""
         export = resolved.get("expformat") or Path(path).suffix.lstrip(".")

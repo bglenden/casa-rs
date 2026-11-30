@@ -2,6 +2,8 @@
 //! Schema-backed CLI support for `msexplore`.
 
 mod plotms_options;
+#[cfg(unix)]
+mod uv_coverage;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -10,6 +12,9 @@ use std::path::{Path, PathBuf};
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 use casa_contracts::{CasaValue, ParameterValue};
 use casa_core::{ArrayValue, ScalarValue, Value};
+use casa_ms::observation_io::{
+    ObservationError, PlainSummaryError, is_msv4_store, summarize_plain,
+};
 use casa_ms::{
     MeasurementSet, MeasurementSetSummary, MeasurementSetSummaryOutputFormat, MsSelection,
 };
@@ -27,7 +32,8 @@ use serde::Deserialize;
 
 use super::plotms_columns;
 use super::task_contract::{
-    MsExplorePlotArtifact, MsExploreRunTaskResult, msexplore_task_schema_bundle,
+    MSV4_PROFILE, MsExplorePlotArtifact, MsExploreRunTaskResult, msexplore_task_schema_bundle,
+    open_error_message,
 };
 
 #[derive(Debug)]
@@ -346,7 +352,7 @@ pub(crate) fn run_task(
     } else {
         options_from(task)?
     };
-    let outcome = run(options)?;
+    let outcome = run(options, task.surface() == "msexplore")?;
     let success = if task.surface() == "plotms" {
         TaskSuccess::new(CasaValue::None, &outcome.result)?
     } else {
@@ -371,9 +377,11 @@ fn run_visibility_plot(
     phasecenter: Option<casa_core::measures::direction::MDirection>,
 ) -> Result<TaskSuccess, TaskFailure> {
     let is_text = super::plotms_text::requests_text(task, options.plot_output.as_deref())?;
-    let offset_grid = calibration.is_none() && atmosphere.is_none();
-    let static_grid =
-        super::plotms_figure::static_grid(task, options.iteraxis.is_some(), offset_grid)?;
+    let static_grid = super::plotms_figure::static_grid(
+        task,
+        options.iteraxis.is_some(),
+        calibration.is_none() && atmosphere.is_none(),
+    )?;
     if static_grid.is_some() {
         // The scatter computation receives a single plot. The grid places it on the page.
         options.gridrows = 1;
@@ -381,6 +389,11 @@ fn run_visibility_plot(
     }
     let pointing =
         super::plotms_pointing::parse_pointing_axes(task, [options.x_axis, options.y_axis])?;
+    // Pointing preparation clears widths for the legacy metadata iterator.
+    let ordinary_text = is_text
+        && static_grid.is_none()
+        && phasecenter.is_none()
+        && !options.plotms_averaging_active();
     if let Some(axes) = &pointing {
         options.prepare_pointing_axes(task, axes, calibration.is_some() || atmosphere.is_some())?;
     }
@@ -390,12 +403,11 @@ fn run_visibility_plot(
         "set overwrite=True to replace it",
     )
     .map_err(TaskFailure::validation)?;
-    let ms = MeasurementSet::open(&options.ms_path).map_err(|error| {
-        TaskFailure::execution(format!(
-            "open MeasurementSet {}: {error}",
-            options.ms_path.display()
-        ))
-    })?;
+    let ms = match plotms_options::open_for_plot(task, &options, pointing.as_ref(), ordinary_text)?
+    {
+        std::ops::ControlFlow::Continue(ms) => ms,
+        std::ops::ControlFlow::Break(success) => return Ok(success),
+    };
     let mut axis_columns = options.plotms_axis_columns();
     let extended_derived = calibration.is_none()
         && axis_columns.is_some_and(|columns| options.supports_extended_derived(columns));
@@ -552,7 +564,7 @@ fn run_visibility_plot(
 /// first write: the outputs, the flag arguments and the plot (#931). The flag
 /// edit is then made in memory, so a refusal that needs the MeasurementSet
 /// also comes first, and is saved after the summary is written.
-fn run(options: CliOptions) -> Result<RunOutcome, TaskFailure> {
+fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailure> {
     let refused = TaskFailure::validation;
     let failed = TaskFailure::execution;
     super::task_contract::refuse_unwritable_outputs(
@@ -566,25 +578,50 @@ fn run(options: CliOptions) -> Result<RunOutcome, TaskFailure> {
     )
     .map_err(refused)?;
     let flag_edit = build_flag_edit_spec(&options).map_err(refused)?;
+    let summary_options = options.selection.to_summary_options();
+    #[cfg(unix)]
+    let uv_output = uv_coverage::output(&options, plain_summary);
+    if plain_summary {
+        let plain =
+            super::task_contract::shared_summary_selection(&options.selection, &summary_options)
+                && (options.summary_output.is_none() || options.flag_action.is_none())
+                && options.flag_output.is_none()
+                && options.plot_output.is_none()
+                && flag_edit.is_none()
+                && options.page_spec.is_none()
+                && options.preset.is_none()
+                && options.x_axis.is_none()
+                && options.y_axis.is_none()
+                && options.y_axis2.is_none();
+        if plain {
+            return run_plain_summary(&options, &summary_options);
+        }
+        if is_msv4_store(&options.ms_path) {
+            #[cfg(unix)]
+            if let Some(path) = uv_output
+                && let Some(outcome) = uv_coverage::msv4(&options, &summary_options, path)?
+            {
+                return Ok(outcome);
+            }
+            return Err(TaskFailure::validation(MSV4_PROFILE).at("vis"));
+        }
+    }
     let explore_spec = if options.plot_output.is_some() || flag_edit.is_some() {
         Some(build_explore_spec(&options, false, false).map_err(refused)?)
     } else {
         None
     };
-    let mut ms = MeasurementSet::open(&options.ms_path).map_err(|error| {
-        failed(if options.ms_path.is_dir() {
-            format!(
-                "msexplore currently supports MeasurementSets only; failed to open {} as an MS: {error}",
-                options.ms_path.display()
-            )
-        } else {
-            format!("open MeasurementSet {}: {error}", options.ms_path.display())
-        })
-    })?;
+    let mut ms = MeasurementSet::open(&options.ms_path)
+        .map_err(|error| failed(open_error_message(&options.ms_path, error)))?;
 
-    let summary =
-        MeasurementSetSummary::from_ms_with_options(&ms, &options.selection.to_summary_options())
-            .map_err(|error| failed(error.to_string()))?;
+    let summary = MeasurementSetSummary::from_ms_with_options(&ms, &summary_options)
+        .map_err(|error| failed(error.to_string()))?;
+    #[cfg(unix)]
+    if let Some((path, spec)) = uv_output.zip(explore_spec.as_ref())
+        && let Some(outcome) = uv_coverage::native(spec, path, &ms, &summary)?
+    {
+        return Ok(outcome);
+    }
     let summary_text = summary
         .render(options.summary_format)
         .map_err(|error| failed(error.to_string()))?;
@@ -635,6 +672,40 @@ fn run(options: CliOptions) -> Result<RunOutcome, TaskFailure> {
         },
         text,
         note,
+    })
+}
+
+fn run_plain_summary(
+    options: &CliOptions,
+    summary_options: &casa_ms::ListObsOptions,
+) -> Result<RunOutcome, TaskFailure> {
+    let summary =
+        summarize_plain(&options.ms_path, summary_options).map_err(|error| match error {
+            PlainSummaryError::Open(error) => {
+                TaskFailure::execution(open_error_message(&options.ms_path, error))
+            }
+            PlainSummaryError::Observation(
+                ObservationError::Unsupported { .. } | ObservationError::InvalidRequest { .. },
+            ) => TaskFailure::validation(error.to_string()).at("vis"),
+            PlainSummaryError::Selector { parameter, reason } => {
+                TaskFailure::validation(reason).at(parameter)
+            }
+            error => TaskFailure::execution(error.to_string()),
+        })?;
+    let mut result = MsExploreRunTaskResult::plain(summary);
+    let mut text = result
+        .summary
+        .render(options.summary_format)
+        .map_err(|error| TaskFailure::execution(error.to_string()))?;
+    if let Some(path) = &options.summary_output {
+        write_output(path, options.overwrite, &text).map_err(TaskFailure::execution)?;
+        result.summary_output_path = Some(path.clone());
+        text.clear();
+    }
+    Ok(RunOutcome {
+        result,
+        text,
+        note: None,
     })
 }
 
@@ -1284,7 +1355,7 @@ fn options_from(task: &TaskInvocation<'_>) -> Result<CliOptions, TaskFailure> {
         ylabel: text("ylabel")?,
         symbol_size: parsed(task, "symbol_size", number::<u32>)?,
         showlegend: flag("showlegend")?,
-        legendposition: required(task, "legendposition", legend_position)?,
+        legendposition: required(task, "legendposition", plotms_options::legend_position)?,
         showmajorgrid: flag("showmajorgrid")?,
         showminorgrid: flag("showminorgrid")?,
         headeritems: text("headeritems")?,
@@ -1402,12 +1473,6 @@ fn count(task: &TaskInvocation<'_>, name: &str) -> Result<usize, TaskFailure> {
     let value = task.integer(name)?;
     usize::try_from(value).map_err(|_| {
         TaskFailure::validation(format!("{name} cannot be negative, found {value}")).at(name)
-    })
-}
-
-fn legend_position(text: &str) -> Result<MsLegendPosition, String> {
-    serde_json::from_value(serde_json::Value::String(text.to_string())).map_err(|_| {
-        "unsupported value for --legendposition; expected one of: upperRight, upperLeft, lowerRight, lowerLeft, exteriorRight, exteriorLeft, exteriorTop, exteriorBottom".to_string()
     })
 }
 

@@ -99,7 +99,7 @@ pub(super) fn prepare(run: &mut Run<'_>) -> Result<SkyInput, SimobserveError> {
 /// with `complist`'s components added, into `<stem>.skymodel.flat`.
 fn image_model(run: &mut Run<'_>, skymodel: &Path) -> Result<SkyInput, SimobserveError> {
     let parameters = run.parameters;
-    let default_model = format!("{}.skymodel", run.stem);
+    let default_model = format!("{}.skymodel", run.output_stem());
     let newmodel = if skymodel == Path::new(&default_model) {
         run.file(".newmodel")
     } else {

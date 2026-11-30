@@ -37,7 +37,7 @@ impl PyMsTool {
             field.clear();
         }
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(ms) = attached.as_mut() else {
                 return Ok(false);
             };

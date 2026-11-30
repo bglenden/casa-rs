@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use super::legacy_selection::deprecation;
-use super::{AttachedMs, PyMsTool, runtime_error};
+use super::{AttachedMs, PyMsTool};
 use crate::tools::table::casa_record;
 
 #[pymethods]
@@ -22,7 +22,7 @@ impl PyMsTool {
         #[pyo3(from_py_with = write_record)] items: RecordValue,
     ) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached.as_mut().filter(|ms| ms.writable) {
                 Some(ms) => ms.putdata_rows(items),
                 None => Ok(false),
@@ -38,7 +38,7 @@ impl PyMsTool {
     ) -> PyResult<bool> {
         deprecation(py, "putdataold", "putdata")?;
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached
                 .as_mut()
                 .map(AttachedMs::legacy_view_for_filter)

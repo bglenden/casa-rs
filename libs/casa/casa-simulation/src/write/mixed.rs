@@ -3,14 +3,12 @@
 use std::collections::BTreeMap;
 
 use casa_imaging_runtime::{Demand, Reservation, ReservationWindow, admit, free_memory};
+use casa_ms::observation_io::creation::msv2_array_columns;
 use casa_ms::{
-    MeasurementSetArrayColumnPlan, MeasurementSetArrayShapePlan, MeasurementSetColumnStorage,
     MeasurementSetCreateTarget, MeasurementSetWritePlan, MeasurementSetWriteResources,
     standard_main_scalar_column_plans,
 };
-use casa_tables::streamed_tiled::{
-    STREAMING_TILED_COLUMN_BUFFER_BYTES, StreamedTiledShapeValueType,
-};
+use casa_tables::streamed_tiled::STREAMING_TILED_COLUMN_BUFFER_BYTES;
 
 use super::*;
 
@@ -30,7 +28,7 @@ pub(super) fn needed(session: &Simulator) -> bool {
     })
 }
 
-pub(super) fn write(session: &Simulator) -> SimulatorResult<()> {
+pub(crate) fn write(session: &Simulator, scratch: [bool; 2]) -> SimulatorResult<()> {
     let started = Instant::now();
     let window = ReservationWindow::open();
     let resources = &session.options().resources;
@@ -65,11 +63,12 @@ pub(super) fn write(session: &Simulator) -> SimulatorResult<()> {
         session,
         &runs.value,
         position,
+        scratch,
         usize::try_from(free / 2).unwrap_or(usize::MAX),
     )
     .map_err(|error| {
         let required = resources::minimum_writer_bytes_for(|budget| {
-            plan(session, &runs.value, position, budget)
+            plan(session, &runs.value, position, scratch, budget)
         })
         .map_or(u64::MAX, |bytes| (bytes as u64).saturating_mul(2));
         resources::refusal_or(error, resources::WRITER_PHASE, required, free)
@@ -86,8 +85,7 @@ pub(super) fn write(session: &Simulator) -> SimulatorResult<()> {
     let generated = subtables::subtable_overrides(session, &planned)?;
     let target = MeasurementSetCreateTarget::prepare(session.path(), true)
         .map_err(write_error("prepare the MeasurementSet"))?;
-    let mut ms = create_staged_ms(session, target.staging_path())?;
-    let mut writer = MainWriter::start(target.staging_path(), plan.clone())?;
+    let (mut ms, mut writer) = MainWriter::create(session, target.staging_path(), plan.clone())?;
     writer._reservation = reservation;
     let (mut first_scan, mut rows_seen) = (0, 0);
     for (rows, cell) in &runs.value {
@@ -112,7 +110,7 @@ pub(super) fn write(session: &Simulator) -> SimulatorResult<()> {
             resources,
             &shape,
             prediction.as_ref(),
-            plan.clone(),
+            plan.batch_rows(),
             Reservation::none(),
         )?;
         writer.variable = Some(*cell);
@@ -127,7 +125,7 @@ pub(super) fn write(session: &Simulator) -> SimulatorResult<()> {
         )?;
         first_scan = last_scan;
     }
-    let written = writer.finish(&mut ms, position, &generated)?;
+    let written = writer.finish(&mut ms, &generated)?;
     target
         .commit()
         .map_err(write_error("publish the MeasurementSet"))?;
@@ -155,14 +153,12 @@ fn empty(session: &Simulator, planned: &[PlannedScan<'_>]) -> SimulatorResult<()
     .map_err(SimulatorError::admission)?;
     let target = MeasurementSetCreateTarget::prepare(session.path(), true)
         .map_err(write_error("prepare the empty MeasurementSet"))?;
-    let mut ms = create_staged_ms(session, target.staging_path())?;
-    let generated = subtables::subtable_overrides(session, planned)?;
-    // The ordinary empty-table save preserves declared array dimensionality.
-    // Streamed TiledShape columns need a populated shape to define a hypercube.
-    ms.save_with_column_overrides(&ColumnOverrides::for_row_count(0), &generated)
-        .map_err(|error| {
-            SimulatorError::raised(format!("save the empty MeasurementSet: {error}"))
-        })?;
+    write_empty_ms(
+        session,
+        target.staging_path(),
+        || subtables::subtable_overrides(session, planned),
+        "save the empty MeasurementSet",
+    )?;
     target
         .commit()
         .map_err(write_error("publish the empty MeasurementSet"))
@@ -172,69 +168,30 @@ fn plan(
     session: &Simulator,
     runs: &[super::patch_ranges::Run],
     rows: usize,
+    scratch: [bool; 2],
     available_bytes: usize,
 ) -> Result<MeasurementSetWritePlan, casa_ms::MeasurementSetWriteError> {
     let mut counts = BTreeMap::new();
-    let mut weights = BTreeMap::new();
-    for (range, (correlations, channels)) in runs {
+    for (range, cell) in runs {
         if !range.is_empty() {
-            *counts.entry((*correlations, *channels)).or_insert(0) += range.len();
-            *weights.entry(*correlations).or_insert(0) += range.len();
+            *counts.entry(*cell).or_insert(0) += range.len();
         }
     }
-    let visibility: Vec<_> = counts
-        .iter()
-        .map(|(&(c, h), &n)| MeasurementSetArrayShapePlan::visibility(c, h, n, session.telescope()))
+    let names: Vec<_> = ["DATA"]
+        .into_iter()
+        .chain(
+            ["MODEL_DATA", "CORRECTED_DATA"]
+                .into_iter()
+                .zip(scratch)
+                .filter_map(|(name, present)| present.then_some(name)),
+        )
         .collect();
-    let category = counts
-        .iter()
-        .map(|(&(c, h), &n)| {
-            MeasurementSetArrayShapePlan::flag_category(c, h, 3, n, session.telescope())
-        })
-        .collect();
-    let weight: Vec<_> = weights
-        .iter()
-        .map(|(&c, &n)| MeasurementSetArrayShapePlan::weight(c, n, session.telescope()))
-        .collect();
-    let column = |name: &str, value_type, shapes, storage_manager| MeasurementSetArrayColumnPlan {
-        name: name.into(),
-        value_type,
-        shapes,
-        storage_manager,
-    };
-    let tiled = MeasurementSetColumnStorage::TiledShape;
-    let columns = vec![
-        column(
-            "DATA",
-            StreamedTiledShapeValueType::Complex32,
-            visibility.clone(),
-            tiled,
-        ),
-        column("FLAG", StreamedTiledShapeValueType::Bool, visibility, tiled),
-        column(
-            "FLAG_CATEGORY",
-            StreamedTiledShapeValueType::Bool,
-            category,
-            tiled,
-        ),
-        column(
-            "UVW",
-            StreamedTiledShapeValueType::Float64,
-            vec![MeasurementSetArrayShapePlan {
-                cell_shape: vec![3],
-                row_count: rows,
-                tile_shape: vec![3, 1024],
-            }],
-            MeasurementSetColumnStorage::TiledColumn,
-        ),
-        column(
-            "WEIGHT",
-            StreamedTiledShapeValueType::Float32,
-            weight.clone(),
-            tiled,
-        ),
-        column("SIGMA", StreamedTiledShapeValueType::Float32, weight, tiled),
-    ];
+    let mut columns = msv2_array_columns(&counts, &names, session.telescope(), 3)
+        .map_err(|error| casa_ms::MeasurementSetWriteError::InvalidPlan(error.to_string()))?;
+    // Use the existing simulator's fixed-width UVW tile layout.
+    if let Some(uvw) = columns.iter_mut().find(|column| column.name == "UVW") {
+        uvw.shapes[0].tile_shape = vec![3, 1024];
+    }
     MeasurementSetWritePlan::variable_array_creation(
         rows,
         columns,
@@ -245,52 +202,4 @@ fn plan(
             tiled_column_buffer_bytes: STREAMING_TILED_COLUMN_BUFFER_BYTES,
         },
     )
-}
-
-pub(super) fn send(
-    writer: &mut MainWriter,
-    mut batch: VisibilityColumns,
-    (correlations, channels): (usize, usize),
-) -> SimulatorResult<()> {
-    let error = write_error("mixed-shape MAIN cells");
-    let samples = correlations * channels;
-    let mut flags = vec![false; samples];
-    let mut weights = vec![0.; correlations];
-    for row in 0..batch.row_count() {
-        writer
-            .session
-            .push_complex32_row(
-                "DATA",
-                &[correlations, channels],
-                &batch.data[row * samples..(row + 1) * samples],
-            )
-            .map_err(&error)?;
-        flags.fill(batch.flag_row[row]);
-        writer
-            .session
-            .push_bool_row("FLAG", &[correlations, channels], &flags)
-            .map_err(&error)?;
-        writer
-            .session
-            .push_undefined_row("FLAG_CATEGORY")
-            .map_err(&error)?;
-        writer
-            .session
-            .push_f64_row("UVW", &[3], &batch.uvw[row])
-            .map_err(&error)?;
-        for (name, values) in [("WEIGHT", &batch.weight), ("SIGMA", &batch.sigma)] {
-            weights.fill(values.get(row).copied().unwrap_or(1.));
-            writer
-                .session
-                .push_f32_row(name, &[correlations], &weights)
-                .map_err(&error)?;
-        }
-    }
-    batch.data.clear();
-    batch.flag_row.clear();
-    batch.uvw.clear();
-    batch.weight.clear();
-    batch.sigma.clear();
-    writer.recycled = Some(batch);
-    Ok(())
 }

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Record CASA 6.7.6.14 oracle fixtures and expected outputs for `immath`."""
 
+import argparse
 import json
 import math
 import os
@@ -277,5 +278,52 @@ def main():
             lock.unlink()
 
 
+def build_interruption_fixtures(root, spatial_shape=(384, 256)):
+    """Generate a tiled CASA input and independent references for installed SIGINT tests."""
+    root.mkdir(parents=True, exist_ok=True)
+    source = root / "source.im"
+    nx, ny = spatial_shape
+    x, y, stokes, channel = np.ogrid[:nx, :ny, :4, :4]
+    pixels = (1 + x % 4 + y % 2 + stokes + channel % 2).astype(np.float32)
+    valid = np.ones(pixels.shape, dtype=bool)
+    valid[5:8, 6:9, :, :] = False
+    valid[-2:, -3:, 1, :] = False
+    ia = casatools.image()
+    csys = make_csys(["I", "Q", "U", "V"])
+    ia.fromarray(str(source), pixels, csys=csys.torecord())
+    csys.done()
+    ia.setbrightnessunit("Jy/beam")
+    ia.setmiscinfo({"purpose": "immath cancellation"})
+    ia.putregion(pixelmask=valid)
+    ia.close()
+
+    cases = {
+        "expression": dict(expr="IM0 * 2 + 1"),
+        "reduction": dict(expr="IM0 - mean(IM0)"),
+        "polarization": dict(mode="lpoli"),
+    }
+    with tempfile.TemporaryDirectory(dir=root) as summary:
+        for case, kwargs in cases.items():
+            product = Path(summary) / f"{case}.im"
+            casatasks.immath(imagename=str(source), outfile=str(product), **kwargs)
+            ia.open(str(product))
+            coords = ia.coordsys()
+            np.savez(
+                root / f"{case}.npz",
+                pixels=ia.getchunk(), mask=ia.getchunk(getmask=True),
+                crpix=coords.referencepixel()["numeric"], stokes=coords.stokes(),
+            )
+            coords.done()
+            ia.close()
+    print(f"CASA {casatasks.version_string()} immath references written to {root}")
+
+
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--interruption-fixtures", type=Path)
+    parser.add_argument("--spatial-shape", type=int, nargs=2, default=(384, 256))
+    args = parser.parse_args()
+    if args.interruption_fixtures:
+        build_interruption_fixtures(args.interruption_fixtures.resolve(), args.spatial_shape)
+    else:
+        main()

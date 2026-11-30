@@ -4,6 +4,8 @@
 //! read through both adapters into the same batches.
 
 #[cfg(unix)]
+mod aggregation;
+#[cfg(unix)]
 #[path = "arrays.rs"]
 mod arrays;
 #[cfg(unix)]
@@ -12,6 +14,8 @@ mod channel_order;
 #[cfg(unix)]
 #[path = "creation.rs"]
 mod creation;
+#[cfg(unix)]
+mod geometry;
 #[path = "../common/layouts.rs"]
 mod layouts;
 #[cfg(unix)]

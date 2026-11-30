@@ -171,6 +171,7 @@ def importvla(
     antnamescheme: Literal['new', 'old'] = 'new',
     keepblanks: bool = False,
     evlabands: bool = False,
+    outformat: Literal['msv2', 'msv4'] = 'msv2',
 ) -> Any:
     """scan or import old VLA export archives from disk
 
@@ -344,6 +345,8 @@ def simobserve(
     graphics: Literal['', 'both', 'file', 'none', 'screen'] = 'both',
     verbose: bool = False,
     overwrite: bool = True,
+    *,
+    outformat: Literal['msv2', 'msv4'] = 'msv2',
 ) -> Any:
     """Simulate an observation of a sky model: CASA's simobserve
 
@@ -1474,6 +1477,8 @@ def simalma(
     graphics: Literal['', 'both', 'file', 'none', 'screen'] = 'both',
     verbose: bool = False,
     overwrite: bool = False,
+    *,
+    outformat: Literal['msv2', 'msv4'] = 'msv2',
 ) -> Any:
     """Simulate ALMA and ACA observations and combine their images
 

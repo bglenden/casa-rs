@@ -7,11 +7,12 @@ use std::path::Path;
 use casa_coordinates::{
     Coordinate, CoordinateModel, CoordinateSystem, CoordinateType, FitsHeader, StokesType,
 };
+use casa_core::cancellation::Cancellation;
 use casa_core::{ArrayD, RecordValue, ScalarValue, Value};
 use casa_lattices::{
     LatticeStatistics, RobustStats, SamplePoint, Statistic, StatisticsAlgorithm,
-    StatisticsAlgorithmKind, StatsElement, TiledShape, compute_robust_stats, parse_algorithm,
-    parse_center, parse_clmethod,
+    StatisticsAlgorithmKind, StatsElement, TiledShape, compute_robust_stats_with_cancellation,
+    parse_algorithm, parse_center, parse_clmethod,
 };
 use casa_tables::{Table, TableOptions};
 use fitsio::images::ImageType as FitsImageType;
@@ -28,13 +29,15 @@ mod expression_workspace;
 mod extrema;
 pub use expression_workspace::with_image_expression_workspace;
 mod feather;
-pub use feather::feather;
+pub use feather::{feather, feather_with_cancellation};
+mod image_output;
 mod imhead_fits;
 mod imhead_masks;
 mod immath;
 mod importfits;
 pub(crate) mod imregrid;
 pub(crate) mod imsubimage;
+mod selected_image;
 pub use imsubimage::ImageRegionSection;
 pub use imsubimage::{
     ChannelLineFit, ChannelLineShape, ImageProfileFit, ImageProfileFitResult, ProfileDivisor,
@@ -215,6 +218,20 @@ pub fn parse_imstat_algorithm(request: &ImstatRequest) -> Result<StatisticsAlgor
 /// statistics over the whole selection, or one per display plane when
 /// the request collapses only some axes.
 pub fn imstat(request: &ImstatRequest) -> Result<ImstatOutcome, ImageError> {
+    imstat_with_cancellation(request, None)
+}
+
+/// Calculate image statistics with optional cooperative cancellation.
+///
+/// Checks the token at calculation boundaries, and during pixel bucketing
+/// and the statistics and report loops for display planes. Returns
+/// [`ImageError::Interrupted`] when cancellation is observed. The task
+/// adapter is responsible for publishing any requested logfile.
+pub fn imstat_with_cancellation(
+    request: &ImstatRequest,
+    cancellation: Option<&Cancellation>,
+) -> Result<ImstatOutcome, ImageError> {
+    check_imstat_cancelled(cancellation)?;
     // CASA's image tool opens FITS images directly, so imstat accepts a
     // FITS file as its image: converted here, then run as any image.
     let imported = import_fits_for_reading(&request.imagename)?;
@@ -224,13 +241,22 @@ pub fn imstat(request: &ImstatRequest) -> Result<ImstatOutcome, ImageError> {
     );
     let image = AnyPagedImage::open(open_path)?;
     let path = request.imagename.as_path();
-    match &image {
-        AnyPagedImage::Float32(image) => imstat_typed(path, image, request),
-        AnyPagedImage::Float64(image) => imstat_typed(path, image, request),
+    let outcome = match &image {
+        AnyPagedImage::Float32(image) => imstat_typed(path, image, request, cancellation),
+        AnyPagedImage::Float64(image) => imstat_typed(path, image, request, cancellation),
         AnyPagedImage::Complex32(_) | AnyPagedImage::Complex64(_) => Err(
             ImageError::InvalidMetadata("imstat currently supports real-valued images".to_string()),
         ),
+    }?;
+    check_imstat_cancelled(cancellation)?;
+    Ok(outcome)
+}
+
+fn check_imstat_cancelled(cancellation: Option<&Cancellation>) -> Result<(), ImageError> {
+    if cancellation.is_some_and(Cancellation::is_cancelled) {
+        return Err(ImageError::Interrupted);
     }
+    Ok(())
 }
 
 /// A FITS image converted to a CASA image for reading, in a directory
@@ -260,15 +286,34 @@ fn is_fits_file(path: &Path) -> Result<bool, ImageError> {
 
 /// Generate a CASA `immoments`-style moment map.
 pub fn immoments(request: &ImmomentsRequest) -> Result<MomentMapSummary, ImageError> {
+    immoments_with_cancellation(request, None)
+}
+
+/// Generate moment images with optional cooperative cancellation.
+///
+/// Checks during profile calculation and private output staging return
+/// [ImageError::Interrupted]. Once publication begins, the complete product
+/// set is published or rolled back according to the usual output rules.
+pub fn immoments_with_cancellation(
+    request: &ImmomentsRequest,
+    cancellation: Option<&Cancellation>,
+) -> Result<MomentMapSummary, ImageError> {
+    immoments::check_cancelled(cancellation)?;
     if request.imagename.is_file() && is_fits_file(&request.imagename)? {
         let (image, history) =
             lel_mask::open_fits_expression_with_history::<f32>(&request.imagename, true)?;
-        return immoments::run(&image, image.legacy_coords_ref(), &history, request);
+        return immoments::run(
+            &image,
+            image.legacy_coords_ref(),
+            &history,
+            request,
+            cancellation,
+        );
     }
     let image = AnyPagedImage::open(&request.imagename)?;
     match &image {
-        AnyPagedImage::Float32(image) => immoments::run_paged(image, request),
-        AnyPagedImage::Float64(image) => immoments::run_paged(image, request),
+        AnyPagedImage::Float32(image) => immoments::run_paged(image, request, cancellation),
+        AnyPagedImage::Float64(image) => immoments::run_paged(image, request, cancellation),
         AnyPagedImage::Complex32(_) | AnyPagedImage::Complex64(_) => {
             Err(ImageError::InvalidMetadata(
                 "immoments currently supports real-valued images".to_string(),
@@ -282,10 +327,23 @@ pub fn immoments(request: &ImmomentsRequest) -> Result<MomentMapSummary, ImageEr
 /// # Errors
 /// Returns an error for an invalid strip, selection, coordinate system, or output.
 pub fn impv(request: &ImpvRequest) -> Result<PvImageSummary, ImageError> {
+    impv_with_cancellation(request, None)
+}
+
+/// Extract a position-velocity image with cooperative cancellation during
+/// selection and sampling, up to acceptance of the staged output.
+///
+/// # Errors
+/// Returns [`ImageError::Interrupted`] on cancellation or the same errors as [`impv`].
+pub fn impv_with_cancellation(
+    request: &ImpvRequest,
+    cancellation: Option<&Cancellation>,
+) -> Result<PvImageSummary, ImageError> {
+    selected_image::check(cancellation)?;
     let image = AnyPagedImage::open(&request.imagename)?;
     match &image {
-        AnyPagedImage::Float32(image) => impv::run(image, request),
-        AnyPagedImage::Float64(image) => impv::run(image, request),
+        AnyPagedImage::Float32(image) => impv::run(image, request, cancellation),
+        AnyPagedImage::Float64(image) => impv::run(image, request, cancellation),
         AnyPagedImage::Complex32(_) | AnyPagedImage::Complex64(_) => Err(
             ImageError::InvalidMetadata("impv currently supports real-valued images".to_string()),
         ),
@@ -295,12 +353,33 @@ pub fn impv(request: &ImpvRequest) -> Result<PvImageSummary, ImageError> {
 /// Extract a CASA `imsubimage` section across pixel/world boxes, CRTF and
 /// saved regions, channel/Stokes selections, LEL masks, and `dropdeg`/`keepaxes`.
 pub fn imsubimage(request: &ImsubimageRequest) -> Result<ImageSubimageSummary, ImageError> {
-    imsubimage::run(request)
+    imsubimage_with_cancellation(request, None)
+}
+
+/// Extract an image section with cancellation during its private copy, up to
+/// acceptance of the staged output.
+///
+/// # Errors
+/// Returns [`ImageError::Interrupted`] on cancellation or the same errors as [`imsubimage`].
+pub fn imsubimage_with_cancellation(
+    request: &ImsubimageRequest,
+    cancellation: Option<&Cancellation>,
+) -> Result<ImageSubimageSummary, ImageError> {
+    imsubimage::run(request, cancellation)
 }
 
 /// Evaluate CASA `immath` across `evalexpr`, `spix`, `pola`, `poli`, `lpoli`, and `tpoli` modes.
 pub fn immath(request: &ImmathRequest) -> Result<ImageMathSummary, ImageError> {
-    immath::run(request)
+    immath_with_cancellation(request, None)
+}
+
+/// Evaluate and stage `immath` cooperatively until the image is accepted for publication.
+/// Cancellation before acceptance returns [`ImageError::Interrupted`].
+pub fn immath_with_cancellation(
+    request: &ImmathRequest,
+    cancellation: Option<&casa_core::cancellation::Cancellation>,
+) -> Result<ImageMathSummary, ImageError> {
+    immath::run(request, cancellation)
 }
 
 /// Apply primary-beam correction to a CASA or FITS image selected by region,
@@ -310,11 +389,21 @@ pub fn immath(request: &ImmathRequest) -> Result<ImageMathSummary, ImageError> {
 /// Returns an error for incompatible beam geometry, invalid selections,
 /// unsupported pixel types, or failed output publication.
 pub fn impbcor(request: &ImpbcorRequest) -> Result<PbcorSummary, ImageError> {
-    impbcor::run(request)
+    impbcor_with_cancellation(request, None)
+}
+
+/// Apply primary-beam correction in bounded tiles, then publish the finished image.
+/// An interrupted task leaves the destination unchanged before acceptance.
+pub fn impbcor_with_cancellation(
+    request: &ImpbcorRequest,
+    cancellation: Option<&casa_core::cancellation::Cancellation>,
+) -> Result<PbcorSummary, ImageError> {
+    impbcor::run(request, cancellation)
 }
 
 pub use self::imregrid::{
-    ImageRegridOptions, ImageRegridProduct, ImageRegridTarget, imregrid, regrid_image,
+    ImageRegridOptions, ImageRegridProduct, ImageRegridTarget, imregrid,
+    imregrid_with_cancellation, regrid_image,
 };
 
 /// Export a CASA image (or FITS image) to a primary-HDU FITS file using full

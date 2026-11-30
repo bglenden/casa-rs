@@ -2,14 +2,13 @@
 //! Private signal harness for the opt-in transform test build.
 
 use std::cell::Cell;
-use std::sync::mpsc::{Sender, channel};
-use std::time::Duration;
+use std::sync::mpsc::Sender;
 
 use casa_mstransform::test_hooks::{Checkpoint, with_single_row_batches};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::native_tasks::WorkerMessage;
+use crate::native_tasks::{WorkerMessage, signal_test_worker};
 
 #[derive(Clone, Copy)]
 pub(super) enum Control {
@@ -25,8 +24,23 @@ thread_local! {
 pub(crate) fn _arm_transform_test(mode: &str) -> PyResult<()> {
     let control = match mode {
         "observe" => Control::Observe,
+        "selection-facts" => Control::Interrupt(Checkpoint::SelectionFactsFinished(2)),
+        "timerange-scan" => Control::Interrupt(Checkpoint::TimeDefaultFinished(2)),
+        "timerange-flags" => Control::Interrupt(Checkpoint::TimeDefaultFinished(1)),
+        "ordinary-order" => Control::Interrupt(Checkpoint::OrderKeysProjected("OBSERVATION_ID", 2)),
+        "mms-partition-scan" => Control::Interrupt(Checkpoint::MultiMsPartitionScanRead(2)),
+        "mms-inventory" => Control::Interrupt(Checkpoint::MultiMsInventoryRead),
+        "mms-scan-span" => Control::Interrupt(Checkpoint::MultiMsSpanScansRead),
         "scalar" => Control::Interrupt(Checkpoint::ScalarChunkStaged),
         "visibility" => Control::Interrupt(Checkpoint::VisibilityBatchStaged(0)),
+        "time-flags" => Control::Interrupt(Checkpoint::FlagReadFinished(2)),
+        "time-metadata" => Control::Interrupt(Checkpoint::TimeMetadataFinished(2)),
+        "time-output-metadata" => {
+            Control::Interrupt(Checkpoint::OutputMetadataFinished("FIELD_ID", 2))
+        }
+        "time-input" => Control::Interrupt(Checkpoint::TimeInputAccumulated(2)),
+        "before-publication" => Control::Interrupt(Checkpoint::BeforePublication),
+        "before-tool-publication" => Control::Interrupt(Checkpoint::BeforeToolPublication),
         _ => return Err(PyValueError::new_err("unknown transform test checkpoint")),
     };
     NEXT_TRANSFORM.set(Some(control));
@@ -57,14 +71,7 @@ pub(super) fn run<T>(
             if matches!(control, Control::Interrupt(target) if target == checkpoint)
                 && !sent.replace(true)
             {
-                // The checkpoint has no shared table write lock. The collector
-                // sends SIGINT and checks it before releasing this test worker.
-                let (resume, wait) = channel();
-                sender.send(WorkerMessage::TestInterrupt(resume)).unwrap();
-                assert!(matches!(
-                    wait.recv_timeout(Duration::from_secs(15)),
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
-                ));
+                signal_test_worker(&sender);
             }
         },
         run,

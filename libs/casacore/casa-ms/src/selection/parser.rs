@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Internal selector parsing and TaQL construction for listobs-style selection.
 
+#[cfg(all(unix, feature = "msv4"))]
+use std::cmp::Ordering;
 use std::{borrow::Cow, collections::BTreeMap};
 
 use casa_core::quanta::MvTime;
@@ -20,6 +22,7 @@ pub(crate) fn selection_from_options(
     mut selection: CompiledMsSelection,
     grammar: super::RowGrammar,
     rows_per_block: Option<usize>,
+    work: super::SelectionWork<'_>,
 ) -> MsResult<CompiledMsSelection> {
     use super::RowGrammar;
 
@@ -102,6 +105,7 @@ pub(crate) fn selection_from_options(
             timerange,
             rows_per_block,
             agent_time_default_row,
+            work,
         )?;
     }
 
@@ -713,6 +717,91 @@ struct ResolvedTimeSpec {
     second: f64,
 }
 
+/// One strict comparison in the standard listobs-style TIME selection law.
+#[cfg(all(unix, feature = "msv4"))]
+#[derive(Clone, Copy)]
+pub(crate) struct AbsoluteTimeComparison {
+    direction: Ordering,
+    bound_mjd_s: f64,
+}
+
+#[cfg(all(unix, feature = "msv4"))]
+impl AbsoluteTimeComparison {
+    pub(crate) fn holds(self, time_mjd_s: f64) -> bool {
+        time_mjd_s.partial_cmp(&self.bound_mjd_s) == Some(self.direction)
+    }
+}
+
+/// Resolve a strict UTC comparison without looking for a default MAIN row.
+/// The MSSelection grammar makes these bounds inclusive. The summary instead
+/// follows the executing standard selector's strict TaQL comparison.
+#[cfg(all(unix, feature = "msv4"))]
+pub(crate) fn resolve_absolute_time_comparison(text: &str) -> MsResult<AbsoluteTimeComparison> {
+    let unsupported = || {
+        MsError::VersionError(
+            "MSv4 summary timerange requires one strict < or > comparison with a fully qualified UTC YYYY/MM/DD/hh:mm:ss[.fraction] timestamp".into(),
+        )
+    };
+    let text = text.trim();
+    let direction = match text.as_bytes().first() {
+        Some(b'<') => Ordering::Less,
+        Some(b'>') => Ordering::Greater,
+        _ => return Err(unsupported()),
+    };
+    let timestamp = text[1..].trim();
+    const WHOLE_TIMESTAMP: &str = "0000/00/00/00:00:00";
+    let (whole, fraction) = timestamp
+        .split_once('.')
+        .map_or((timestamp, None), |(whole, fraction)| {
+            (whole, Some(fraction))
+        });
+    let whole_matches = whole.len() == WHOLE_TIMESTAMP.len()
+        && whole
+            .bytes()
+            .zip(WHOLE_TIMESTAMP.bytes())
+            .all(|(actual, expected)| {
+                if expected == b'0' {
+                    actual.is_ascii_digit()
+                } else {
+                    actual == expected
+                }
+            });
+    let fraction_matches = fraction.is_none_or(|digits| {
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    if !whole_matches || !fraction_matches {
+        return Err(unsupported());
+    }
+    let PartialTimeSpec {
+        year: Some(year),
+        month: Some(month),
+        day: Some(day),
+        hour: Some(hour),
+        minute: Some(minute),
+        second: Some(second),
+    } = parse_partial_time_spec(timestamp)?
+    else {
+        return Err(unsupported());
+    };
+    let resolved = ResolvedTimeSpec {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    }
+    .validated()?;
+    // Match the bound actually emitted to TaQL, including its rounding.
+    let bound_mjd_s = format_float_compact(resolved.as_mjd_seconds(), 6)
+        .parse()
+        .expect("a validated UTC timestamp has finite MJD seconds");
+    Ok(AbsoluteTimeComparison {
+        direction,
+        bound_mjd_s,
+    })
+}
+
 fn build_timerange_taql(
     ms: &MeasurementSet,
     selection: &CompiledMsSelection,
@@ -990,39 +1079,19 @@ fn resolve_time_spec(
         minute: defaults.minute,
         second: defaults.second,
     });
-    let resolved = ResolvedTimeSpec {
+    ResolvedTimeSpec {
         year: spec.year.unwrap_or(reference.year),
         month: spec.month.unwrap_or(reference.month),
         day: spec.day.unwrap_or(reference.day),
         hour: spec.hour.unwrap_or(reference.hour),
         minute: spec.minute.unwrap_or(reference.minute),
         second: spec.second.unwrap_or(reference.second),
-    };
-    if MvTime::from_ymd_hms_utc(
-        resolved.year,
-        resolved.month,
-        resolved.day,
-        resolved.hour,
-        resolved.minute,
-        resolved.second,
-    )
-    .is_none()
-    {
-        return Err(MsError::VersionError(format!(
-            "timerange resolved to an invalid UTC timestamp: {:04}-{:02}-{:02} {:02}:{:02}:{:06.3}",
-            resolved.year,
-            resolved.month,
-            resolved.day,
-            resolved.hour,
-            resolved.minute,
-            resolved.second
-        )));
     }
-    Ok(resolved)
+    .validated()
 }
 
 impl ResolvedTimeSpec {
-    fn as_mjd_seconds(self) -> f64 {
+    fn utc_time(self) -> Option<MvTime> {
         MvTime::from_ymd_hms_utc(
             self.year,
             self.month,
@@ -1031,8 +1100,20 @@ impl ResolvedTimeSpec {
             self.minute,
             self.second,
         )
-        .expect("validated time")
-        .as_mjd_seconds()
+    }
+
+    fn validated(self) -> MsResult<Self> {
+        if self.utc_time().is_none() {
+            return Err(MsError::VersionError(format!(
+                "timerange resolved to an invalid UTC timestamp: {:04}-{:02}-{:02} {:02}:{:02}:{:06.3}",
+                self.year, self.month, self.day, self.hour, self.minute, self.second
+            )));
+        }
+        Ok(self)
+    }
+
+    fn as_mjd_seconds(self) -> f64 {
+        self.utc_time().expect("validated time").as_mjd_seconds()
     }
 }
 

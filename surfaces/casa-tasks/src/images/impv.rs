@@ -4,7 +4,7 @@
 
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 use casa_contracts::ParameterValue;
-use casa_imageanalysis::{ImpvRequest, PvAmount, impv};
+use casa_imageanalysis::{ImpvRequest, PvAmount, impv_with_cancellation};
 use serde::de::DeserializeOwned;
 
 use super::front_end::{
@@ -37,7 +37,11 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         stretch: task.flag("stretch")?,
         overwrite: task.flag("overwrite")?,
     };
-    image_task_success(impv(&request).map(ImageAnalysisTaskResult::Impv))
+    let result = impv_with_cancellation(&request, task.cancellation());
+    if matches!(result, Err(casa_images::ImageError::Interrupted)) {
+        return Err(TaskFailure::interrupted("impv interrupted"));
+    }
+    image_task_success(result.map(ImageAnalysisTaskResult::Impv))
 }
 
 fn optional<T: DeserializeOwned>(

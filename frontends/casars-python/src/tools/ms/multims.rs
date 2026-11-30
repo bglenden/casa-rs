@@ -34,7 +34,7 @@ impl PyMsTool {
         let subtables = requested_strings(Some(subtables), "subtables")?;
         let omitted = requested_strings(omitsubtables, "omitsubtables")?;
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let output = table_cache_name(Path::new(&name)).map_err(runtime_error)?;
             let Ok(inputs) = tables
                 .iter()

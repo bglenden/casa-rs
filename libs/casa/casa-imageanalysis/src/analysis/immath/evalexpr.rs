@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use casa_coordinates::CoordinateSystem;
 use casa_core::RecordValue;
+use casa_core::cancellation::Cancellation;
 
 use crate::{ImageMathSummary, ImmathRequest};
 use casa_images::expr_parser::{HashMapResolver, parse_image_expr, referenced_images};
@@ -15,24 +16,37 @@ use super::selection::{
     ImmathSelection, PreparedInput, RawImage, RealMathPixel, apply_selection_to_raw,
     evaluate_immath_mask, open_raw_image, quote_var_aliases,
 };
-use super::{ResolvedInputs, operand_path};
+use super::{ResolvedInputs, check, operand_path};
 
 pub(super) fn run_evalexpr(
     request: &ImmathRequest,
     outfile: &Path,
     inputs: &ResolvedInputs,
     varnames: &[String],
-    expr: &str,
-    clear_units: bool,
+    expression: (&str, bool),
     prec: ImagePixelType,
+    cancellation: Option<&Cancellation>,
 ) -> Result<ImageMathSummary, ImageError> {
+    let (expr, clear_units) = expression;
     match prec {
-        ImagePixelType::Float32 => {
-            run_evalexpr_typed::<f32>(request, outfile, inputs, varnames, expr, clear_units)
-        }
-        ImagePixelType::Float64 => {
-            run_evalexpr_typed::<f64>(request, outfile, inputs, varnames, expr, clear_units)
-        }
+        ImagePixelType::Float32 => run_evalexpr_typed::<f32>(
+            request,
+            outfile,
+            inputs,
+            varnames,
+            expr,
+            clear_units,
+            cancellation,
+        ),
+        ImagePixelType::Float64 => run_evalexpr_typed::<f64>(
+            request,
+            outfile,
+            inputs,
+            varnames,
+            expr,
+            clear_units,
+            cancellation,
+        ),
         _ => Err(ImageError::InvalidMetadata(
             "Unsupported value for type, it must be 'float' or 'double'.".into(),
         )),
@@ -46,6 +60,7 @@ fn run_evalexpr_typed<T: RealMathPixel>(
     varnames: &[String],
     expr: &str,
     clear_units: bool,
+    cancellation: Option<&Cancellation>,
 ) -> Result<ImageMathSummary, ImageError> {
     let imagename_paths = &inputs.imagename_paths;
     let extra_quoted = &inputs.extra_quoted;
@@ -75,7 +90,8 @@ fn run_evalexpr_typed<T: RealMathPixel>(
         if path_names.iter().any(|(_, operand)| operand == path)
             || varnames.get(index).is_some_and(|name| names.contains(name))
         {
-            raws.push((index, open_raw_image::<T>(path)?));
+            check(cancellation)?;
+            raws.push((index, open_raw_image::<T>(path, cancellation)?));
         }
     }
 
@@ -117,6 +133,7 @@ fn run_evalexpr_typed<T: RealMathPixel>(
                 &raw_aliases,
                 request.stretch,
                 window,
+                cancellation,
             )?);
         }
         masks
@@ -130,7 +147,7 @@ fn run_evalexpr_typed<T: RealMathPixel>(
     {
         prepared.push((
             index,
-            apply_selection_to_raw(raw, mask_override, sel.as_ref())?,
+            apply_selection_to_raw(raw, mask_override, sel.as_ref(), cancellation)?,
         ));
     }
 
@@ -149,14 +166,25 @@ fn run_evalexpr_typed<T: RealMathPixel>(
         );
     }
     let resolver = HashMapResolver(resolver_map);
-    let compiled =
+    check(cancellation)?;
+    let mut compiled =
         parse_image_expr::<T, _>(&rewritten_expr, &resolver).map_err(expression_error)?;
+    compiled.set_cancellation(cancellation.cloned());
+    #[cfg(feature = "immath-test-hooks")]
+    if crate::immath_test_hooks::active() {
+        compiled.set_execution_policy(casa_lattices::ExecutionPolicy::Serial);
+    }
 
     let out_shape = compiled.shape().to_vec();
-    let (coords, units, image_info, misc_info, legacy_coords) =
-        resolve_output_metadata(request, imagename_paths, &compiled, clear_units)?;
+    let (coords, units, image_info, misc_info, legacy_coords) = resolve_output_metadata(
+        request,
+        imagename_paths,
+        &compiled,
+        clear_units,
+        cancellation,
+    )?;
 
-    super::remove_existing_outfile_if_overwrite(outfile, request.overwrite)?;
+    check(cancellation)?;
 
     let (_saved, valid_pixels) = compiled.save_as_with_full_metadata(
         outfile,
@@ -242,6 +270,7 @@ fn resolve_output_metadata<T: RealMathPixel>(
     filenames: &[PathBuf],
     compiled: &casa_images::ImageExpression<T>,
     clear_units: bool,
+    cancellation: Option<&Cancellation>,
 ) -> Result<
     (
         CoordinateSystem,
@@ -255,10 +284,11 @@ fn resolve_output_metadata<T: RealMathPixel>(
     let out_shape = compiled.shape();
     if let Some(raw_md) = request.imagemd.as_deref().filter(|s| !s.trim().is_empty()) {
         let md_path = translate_imagemd(filenames, raw_md);
-        let md_raw = open_raw_image::<T>(&md_path).map_err(|_| {
-            ImageError::InvalidMetadata(format!(
+        let md_raw = open_raw_image::<T>(&md_path, cancellation).map_err(|error| match error {
+            ImageError::Interrupted => error,
+            _ => ImageError::InvalidMetadata(format!(
                 "Cannot access {raw_md} so cannot copy its metadata to output image."
-            ))
+            )),
         })?;
         let md = md_raw.as_interface();
         let coords = if md.coordinates().n_pixel_axes() == out_shape.len() {
@@ -297,7 +327,7 @@ fn resolve_output_metadata<T: RealMathPixel>(
     Ok((coords, units, image_info, misc_info, legacy_coords))
 }
 
-fn translate_imagemd(filenames: &[PathBuf], raw_md: &str) -> PathBuf {
+pub(super) fn translate_imagemd(filenames: &[PathBuf], raw_md: &str) -> PathBuf {
     let p = Path::new(raw_md);
     if p.exists() {
         return p.to_path_buf();

@@ -39,6 +39,7 @@ mod feeds;
 pub mod fields;
 pub(crate) mod focus;
 mod from_ms;
+pub(crate) mod from_observation;
 mod gains;
 mod later_noise;
 mod mosaic;
@@ -131,6 +132,16 @@ const _: () = {
     assert_send::<Simulator>();
 };
 
+/// The storage format of a new simulated observation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SimulatorFormat {
+    /// CASA MeasurementSet v2, the simulator's default.
+    #[default]
+    Msv2,
+    /// An XRADIO processing set.
+    Msv4,
+}
+
 /// A simulator session writing one new MeasurementSet.
 pub struct Simulator {
     /// The path given, which `name` reports.
@@ -140,6 +151,10 @@ pub struct Simulator {
     /// then, as CASA's simulator holds the table it opened.
     destination: PathBuf,
     options: SimulatorOptions,
+    format: SimulatorFormat,
+    /// The task's published model reference, when different from the first
+    /// visibility channel. Prediction still reads the original window.
+    output_reference_frequency_hz: Option<f64>,
     telescope: String,
     antennas: Vec<Antenna>,
     feeds: Vec<Feed>,
@@ -202,6 +217,13 @@ pub struct Simulator {
     /// The MeasurementSet `openfromms` opened, whose rows `close` patches;
     /// `None` when `close` creates the MeasurementSet.
     opened: Option<from_ms::OpenedMs>,
+    pub(crate) packed_generation: Option<
+        Result<
+            casa_ms::observation_io::Msv2PackedGeneration,
+            casa_ms::observation_io::Msv2PackedError,
+        >,
+    >,
+    opened_observation: Option<from_observation::OpenedObservation>,
     scan_memory: Option<casa_imaging_runtime::Reservation>,
     /// Original MAIN rows preceding a separately rendered append segment.
     noise_row_offset: u64,
@@ -212,6 +234,16 @@ impl Simulator {
     /// `sm.open(ms)`: a session that will create `path`, replacing any table
     /// there, at [`close`](Self::close).
     pub fn open(path: impl AsRef<Path>, options: SimulatorOptions) -> Self {
+        Self::open_with_format(path, options, SimulatorFormat::Msv2)
+    }
+
+    /// Create a session for the requested format. The session publishes at
+    /// close. MSv4 creation requires a fresh destination.
+    pub fn open_with_format(
+        path: impl AsRef<Path>,
+        options: SimulatorOptions,
+        format: SimulatorFormat,
+    ) -> Self {
         let times = Times::defaults(options.now.clone());
         let path = path.as_ref().to_path_buf();
         Self {
@@ -219,6 +251,8 @@ impl Simulator {
             destination: std::path::absolute(&path).unwrap_or_else(|_| path.clone()),
             name: path,
             options,
+            format,
+            output_reference_frequency_hz: None,
             // NewMSSimulator's telescope until setconfig.
             telescope: "Unknown".to_string(),
             antennas: Vec::new(),
@@ -257,6 +291,8 @@ impl Simulator {
             beam_angle_increment_rad: std::f64::consts::TAU,
             data_plan: DataPlan::default(),
             opened: None,
+            packed_generation: None,
+            opened_observation: None,
             noise_row_offset: 0,
             existing_array_id: 0,
         }
@@ -516,8 +552,35 @@ impl Simulator {
     /// No antennas, spectral window or field, or none of the given names
     /// (CASA logs the error and returns `False`).
     pub fn observe(&mut self, spec: &ObserveSpec) -> SimulatorResult<()> {
-        self.prepare_existing_append()?;
-        self.plan_pointings(&ObserveManySpec::from(spec))
+        let _request = if self.opened_observation.is_some() {
+            // The one-pointing request owns copies while the common planner
+            // admits the separate metadata that the session will retain.
+            let bytes = [
+                size_of::<observe::Pointing>(),
+                spec.source.len(),
+                spec.spectral_window.len(),
+                spec.state.obs_mode.len(),
+                spec.observer.len(),
+                spec.project.len(),
+            ]
+            .into_iter()
+            .fold(0_usize, usize::saturating_add);
+            let resources = &self.options.resources;
+            Some(
+                casa_imaging_runtime::admit(
+                    resources.host(),
+                    resources.policy(),
+                    &casa_imaging_runtime::Demand {
+                        phase: "the MSv4 simulator's appended scan plan request",
+                        memory: bytes as u64,
+                    },
+                )
+                .map_err(SimulatorError::admission)?,
+            )
+        } else {
+            None
+        };
+        self.observe_many(&ObserveManySpec::from(spec))
     }
 
     /// `sm.observemany(...)`: plan `spec`'s pointings in order, a scan for
@@ -530,8 +593,12 @@ impl Simulator {
     /// pointings; or a direction that cannot be converted to J2000 without
     /// an epoch and position.
     pub fn observe_many(&mut self, spec: &ObserveManySpec) -> SimulatorResult<()> {
-        self.prepare_existing_append()?;
-        self.plan_pointings(spec)
+        if self.opened_observation.is_some() {
+            self.plan_observation_append(spec)
+        } else {
+            self.prepare_existing_append()?;
+            self.plan_pointings(spec)
+        }
     }
 
     /// `sm.setdata(spwid, fieldid, msselect)`: select the rows the next
@@ -566,6 +633,11 @@ impl Simulator {
         field_ids: &[i64],
         ms_select: &str,
     ) -> SimulatorResult<()> {
+        if self.opened_observation.is_some() && !ms_select.trim().is_empty() {
+            return Err(SimulatorError::not_yet_implemented(
+                "openfromms on MSv4 does not yet support a simulator TaQL selection (#1055)",
+            ));
+        }
         tracing::info!("Selecting data");
         let windows: Vec<usize> = (0..self.spectral_windows.len())
             .filter(|window| {
@@ -627,18 +699,53 @@ impl Simulator {
     /// A failure to create, read or write the MeasurementSet or a
     /// calibration table.
     pub fn close(self) -> SimulatorResult<()> {
-        if self.opened.is_some() {
-            if self.scans.iter().any(|scan| scan.planned().is_some()) {
+        self.close_with_report().map(drop)
+    }
+
+    /// Close as in [Self::close], returning the information the requested
+    /// format could not persist.
+    ///
+    /// # Errors
+    ///
+    /// A failure to create, read or write the observation or a side table.
+    pub fn close_with_report(
+        mut self,
+    ) -> SimulatorResult<Vec<casa_ms::observation_io::creation::Loss>> {
+        let appending = self.first_appended_scan().is_some();
+        let losses = if let Some(source) = self.opened_observation.take() {
+            if appending {
+                self.write_observation_append(source)?
+            } else {
+                write::patch_observation(&self, source)?;
+                Vec::new()
+            }
+        } else if self.opened.is_some() {
+            if appending {
                 self.append_existing()?;
             } else {
                 write::patch_measurement_set(&self)?;
             }
+            Vec::new()
         } else {
-            write::write_measurement_set(&self)?;
-        }
+            match self.format {
+                SimulatorFormat::Msv2 => {
+                    write::write_measurement_set(&self)?;
+                    Vec::new()
+                }
+                SimulatorFormat::Msv4 => write::write_processing_set(&self)?,
+            }
+        };
         self.write_jones_tables()?;
         self.write_noise_tables()?;
-        self.write_offline_tables()
+        self.write_offline_tables()?;
+        Ok(losses)
+    }
+
+    fn first_appended_scan(&self) -> Option<usize> {
+        if self.opened_observation.is_none() && self.opened.is_none() {
+            return None;
+        }
+        self.scans.iter().position(|scan| scan.planned().is_some())
     }
 
     pub(crate) fn noise_row_offset(&self) -> u64 {
@@ -674,6 +781,14 @@ impl Simulator {
         &self.options
     }
 
+    pub(crate) fn set_output_reference_frequency(&mut self, hz: f64) {
+        self.output_reference_frequency_hz = Some(hz);
+    }
+
+    pub(crate) fn output_reference_frequency(&self, original_hz: f64) -> f64 {
+        self.output_reference_frequency_hz.unwrap_or(original_hz)
+    }
+
     pub(crate) fn telescope(&self) -> &str {
         &self.telescope
     }
@@ -700,7 +815,7 @@ impl Simulator {
         Arc::clone(&self.data_descriptions)
     }
     pub(crate) fn correlations_for_scan(&self, scan: &Scan) -> &[i32] {
-        &self.polarizations[self.data_descriptions[scan.data_description_id].polarization]
+        &self.polarizations[scan.polarization_id]
     }
 
     pub(crate) fn fields(&self) -> &[Field] {

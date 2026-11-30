@@ -246,6 +246,15 @@ fn selected_antenna_ids(
     }
 }
 
+fn station_indices(indices: Indices) -> Indices {
+    match indices {
+        Indices::BooleanVector => Indices::Empty,
+        Indices::Scalar(id) if id < 0 => Indices::Empty,
+        Indices::Vector(ref ids) if ids.len() == 1 && ids[0] < 0 => Indices::Empty,
+        indices => indices,
+    }
+}
+
 fn station_rows(
     antenna: &MsAntenna<'_>,
     selection: AntennaSelection,
@@ -253,12 +262,7 @@ fn station_rows(
 ) -> MsResult<Vec<usize>> {
     match selection {
         AntennaSelection::Indices(indices) => {
-            let indices = match indices {
-                Indices::BooleanVector => Indices::Empty,
-                Indices::Scalar(id) if id < 0 => Indices::Empty,
-                Indices::Vector(ref ids) if ids.len() == 1 && ids[0] < 0 => Indices::Empty,
-                indices => indices,
-            };
+            let indices = station_indices(indices);
             let rows = if let Some(observed) = observed {
                 let input = match indices {
                     Indices::Empty => return Ok(observed.iter().copied().collect()),
@@ -419,7 +423,7 @@ impl PyMsMetadata {
         obsid: i64,
     ) -> PyResult<Vec<String>> {
         let selection = AntennaSelection::capture(which)?;
-        let select = |ms: &MeasurementSet, observed: Option<&BTreeSet<usize>>| {
+        let select = |ms: &MeasurementSet, selection, observed: Option<&BTreeSet<usize>>| {
             let antenna = ms.antenna()?;
             station_rows(&antenna, selection, observed)?
                 .into_iter()
@@ -427,14 +431,32 @@ impl PyMsMetadata {
                 .collect()
         };
         if obsid < 0 {
-            self.with_ms(py, |ms| select(ms, None))
+            self.query_catalogue(
+                py,
+                selection,
+                |ms, selection| select(ms, selection, None),
+                |source, selection| {
+                    let AntennaSelection::Indices(indices) = selection else {
+                        return Err(super::unsupported_msv4(
+                            "antennastations with antenna names",
+                        ));
+                    };
+                    let antennas = &source.catalogue().map_err(super::msv4_error)?.antennas;
+                    Ok(station_indices(indices)
+                        .rows(antennas.len(), "Antenna ID")
+                        .map_err(super::runtime_error)?
+                        .into_iter()
+                        .map(|row| antennas[row].station.clone())
+                        .collect())
+                },
+            )
         } else {
             self.with_scan_index(py, |ms, index| {
                 let observed = observed_antennas(ms, index, obsid)?;
                 if observed.is_empty() {
                     Ok(Vec::new())
                 } else {
-                    select(ms, Some(&observed))
+                    select(ms, selection, Some(&observed))
                 }
             })
         }

@@ -8,6 +8,11 @@
 //! Blosc or Zstandard bytes codecs, `unix`-format times and the units the
 //! schema requires. Anything else is refused with a typed error.
 
+#[cfg(unix)]
+mod bound_root;
+mod catalogue_source;
+#[cfg(unix)]
+mod copy;
 mod cursor;
 mod ephemeris;
 mod held;
@@ -21,11 +26,23 @@ pub(super) mod update;
 mod window;
 mod write;
 
+pub use catalogue_source::Msv4CatalogueSource;
+#[cfg(unix)]
+pub use copy::copy_held_msv4;
 pub use cursor::Msv4Cursor;
 pub(crate) use pointing::POINTING_FRAMES;
 pub use read::Msv4Observation;
 pub(super) use read::antenna_catalogue;
 pub use write::{check_fields, kept_samples, unix_times};
+
+// A parsed group document and a serialized copy can be live together.
+const GROUP_METADATA_OVERHEAD: usize = 64 << 10;
+
+fn decoded_group_metadata_bytes(file: u64) -> usize {
+    usize::try_from(file)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(64)
+}
 
 /// XRADIO's name for an absent source, which the writer writes for a field
 /// without one and the reader reads as none.
@@ -63,7 +80,8 @@ pub(super) fn codec_options() -> zarrs::array::CodecOptions {
         .with_chunk_concurrent_minimum(1)
 }
 pub use write::{
-    Msv4Codec, Msv4ProcessingSetWriter, Msv4StorageOptions, Msv4WriteCounters, Msv4Writer,
+    Msv4Codec, Msv4ProcessingSetWriter, Msv4StorageOptions, Msv4WriteCounters, Msv4WriteScratch,
+    Msv4Writer,
 };
 
 #[cfg(test)]

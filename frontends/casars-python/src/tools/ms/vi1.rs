@@ -30,7 +30,7 @@ impl PyMsTool {
         requested_strings(columns, "columns")?;
         deprecation(py, "niterinit", "iterinit")?;
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let ms = attached.as_mut().ok_or_else(empty_view)?;
             ms.initialize_vi1(interval, maxrows, adddefaultsortcolumns)?;
             Ok(true)
@@ -70,7 +70,7 @@ impl PyMsTool {
         let items = requested_strings(items, "items")?;
         deprecation(py, "ngetdata", "getdata")?;
         let result = py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let ms = attached.as_mut().ok_or_else(empty_view)?;
             if ms.visibility.vi1.is_none() {
                 ms.initialize_vi1(0.0, 0, false)?;
@@ -94,7 +94,7 @@ impl PyMsTool {
         visit: impl FnOnce(&mut Vi1ToolIteration) -> bool + Send,
     ) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(ms) = attached.as_mut() else {
                 return Ok(false);
             };

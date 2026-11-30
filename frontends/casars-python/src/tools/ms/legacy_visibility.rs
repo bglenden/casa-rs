@@ -114,7 +114,7 @@ impl PyMsTool {
             ..VisibilityReadOptions::default()
         };
         let result = py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(ms) = attached.as_mut() else {
                 return Ok(CasaValue::empty_record());
             };
@@ -135,7 +135,7 @@ impl PyMsTool {
     ) -> PyResult<bool> {
         deprecation(py, "selectchannelold", "selectchannel")?;
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(ms) = attached.as_mut() else {
                 return Ok(false);
             };
@@ -167,7 +167,7 @@ impl PyMsTool {
         let wanted = requested_strings(wantedpol, "wantedpol")?;
         deprecation(py, "selectpolarizationold", "selectpolarization")?;
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(ms) = attached.as_mut() else {
                 return Ok(false);
             };

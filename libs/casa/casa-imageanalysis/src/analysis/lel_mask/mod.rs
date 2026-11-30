@@ -742,7 +742,18 @@ impl<'a> PreparedMask<'a> {
         }))
     }
 
-    fn window(&self, origin: &[usize], extent: &[usize]) -> Result<ArrayD<bool>, ImageError> {
+    pub(super) fn set_cancellation(
+        &mut self,
+        cancellation: Option<&casa_core::cancellation::Cancellation>,
+    ) {
+        self.expression.set_cancellation(cancellation.cloned());
+    }
+
+    pub(super) fn window(
+        &self,
+        origin: &[usize],
+        extent: &[usize],
+    ) -> Result<ArrayD<bool>, ImageError> {
         let Some(axes) = &self.mapped_axes else {
             return self
                 .expression

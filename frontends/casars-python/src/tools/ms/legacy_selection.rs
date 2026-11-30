@@ -139,7 +139,7 @@ impl PyMsTool {
     ) -> PyResult<bool> {
         deprecation(py, "selectinitold", "selectinit")?;
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             let Some(ms) = attached.as_mut() else {
                 return Ok(false);
             };
@@ -171,7 +171,7 @@ impl PyMsTool {
     ) -> PyResult<bool> {
         deprecation(py, "selecttaqlold", "selecttaql")?;
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached.as_mut() {
                 Some(ms) => ms.select_legacy_taql(msselect.as_deref().unwrap_or_default()),
                 None => Ok(false),
@@ -188,7 +188,7 @@ impl PyMsTool {
         let record = selection_record(py, items.as_ref())?;
         deprecation(py, "selectold", "select")?;
         py.detach(|| {
-            let mut attached = self.attached.lock().map_err(runtime_error)?;
+            let mut attached = self.attached.lock()?;
             match attached.as_mut() {
                 Some(ms) => ms.select_legacy_record(record),
                 None => Ok(false),

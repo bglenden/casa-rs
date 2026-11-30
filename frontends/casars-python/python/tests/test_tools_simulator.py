@@ -9,11 +9,14 @@ table. The behaviour tests follow CASA 6.7.6's probed outcomes.
 
 from __future__ import annotations
 
+from contextlib import closing
 import gc
+import gzip
 import inspect
 import json
 import logging
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import threading
@@ -49,6 +52,7 @@ IMPLEMENTED = {
 }
 NOT_YET_IMPLEMENTED: set[str] = set()
 DISABLED_IN_CASA = {"setbandpass", "setpa", "setpointingerror"}
+OPEN_EXTENSION = {"name": "outformat", "kind": "KEYWORD_ONLY", "default": "'msv2'"}
 
 
 @pytest.fixture(scope="module")
@@ -97,7 +101,8 @@ def test_every_casa_method_exists_with_casas_signature() -> None:
         CASA["methods"]
     )
     for name, parameters in CASA["methods"].items():
-        assert describe(getattr(simulator, name)) == parameters, name
+        expected = parameters + [OPEN_EXTENSION] if name == "open" else parameters
+        assert describe(getattr(simulator, name)) == expected, name
 
 
 def test_signatures_match_a_live_casa_when_one_is_importable() -> None:
@@ -107,7 +112,10 @@ def test_signatures_match_a_live_casa_when_one_is_importable() -> None:
         name for name, _ in inspect.getmembers(live, inspect.isfunction) if not name.startswith("_")
     }
     for name in public_methods(simulator):
-        assert describe(getattr(simulator, name)) == describe(getattr(live, name)), name
+        expected = describe(getattr(live, name))
+        if name == "open":
+            expected.append(OPEN_EXTENSION)
+        assert describe(getattr(simulator, name)) == expected, name
 
 
 CONSTRUCTOR = [("memory_budget", None), ("backend", "auto"), ("workers", None)]
@@ -164,6 +172,7 @@ def test_the_bundle_describes_the_class_signatures() -> None:
     methods = {method["name"]: method for method in contract["methods"]}
     assert set(methods) == public_methods(simulator)
     assert set(projection["method_parameters"]) == set(methods)
+    assert projection["method_keyword_only"] == {"open": ["outformat"]}
     for name, method in methods.items():
         properties = method["parameters_schema"].get("properties", {})
         order = projection["method_parameters"][name]
@@ -173,7 +182,10 @@ def test_the_bundle_describes_the_class_signatures() -> None:
         assert [p.name for p in found] == order, name
         for parameter in found:
             default = properties[parameter.name]["default"]
-            assert parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+            keyword_only = projection["method_keyword_only"].get(name, [])
+            expected_kind = (inspect.Parameter.KEYWORD_ONLY if parameter.name in keyword_only
+                             else inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            assert parameter.kind is expected_kind
             assert parameter.default == default, (name, parameter.name)
             assert type(parameter.default) is type(default), (name, parameter.name)
     constructor = contract["constructors"][0]["parameters_schema"]["properties"]
@@ -190,10 +202,11 @@ def test_the_bundle_describes_the_class_signatures() -> None:
 
 
 def configure(sm: simulator, *, autocorrelations: bool = True, telescope: str = "VLA",
-              stokes: str = "RR LL") -> None:
+              stokes: str = "RR LL", duplicate_names: bool = False) -> None:
     assert sm.setconfig(
         telescopename=telescope, x=X, y=Y, z=Z, dishdiameter=[25.0], mount=["ALT-AZ"],
-        antname=["A1", "A2", "A3", "A4"], padname=["P1", "P2", "P3", "P4"],
+        antname=["A"] if duplicate_names else ["A1", "A2", "A3", "A4"],
+        padname=["P"] if duplicate_names else ["P1", "P2", "P3", "P4"],
         coordsystem="global",
     )
     assert sm.setspwindow(
@@ -204,6 +217,1294 @@ def configure(sm: simulator, *, autocorrelations: bool = True, telescope: str = 
     assert sm.setfield(sourcename="F", sourcedirection=DIRECTION)
     if not autocorrelations:
         assert sm.setauto(0.0)
+
+
+@needs_measures
+@pytest.mark.parametrize(
+    ("autocorrwt", "rows", "auto_rows"),
+    [(1.0, 20, 8), (0.0, 12, 0), (float("nan"), 12, 0)],
+    ids=["auto", "cross-only", "nonfinite-weight"],
+)
+def test_explicit_msv4_session_reopens_as_msv4(
+    tmp_path: Path, capfd, autocorrwt: float, rows: int, auto_rows: int
+) -> None:
+    path = tmp_path / "explicit.ms"  # The format is independent of the suffix.
+    sm = simulator()
+    assert sm.open(str(path), outformat="msv4")
+    configure(sm)
+    assert sm.setauto(autocorrwt)
+    assert sm.observe("F", "L", starttime="0s", stoptime="20s")
+    assert not path.exists()
+    assert sm.close()
+    assert "SIGMA is not carried" in capfd.readouterr().err
+    assert not (path / "table.dat").exists()
+
+    reopened = tmp_path / "reopened.ms"
+    result = casars.tasks.msconvert(
+        vis=str(path), outputvis=str(reopened), outformat="msv2", padding="omitted"
+    )
+    assert result.successful, result.describe()
+    assert result.value["informat"] == "msv4"
+    with closing(open_table(reopened)) as table:
+        assert table.nrows() == rows
+        baseline = [read_column(table, key) for key in ("ANTENNA1", "ANTENNA2")]
+        assert np.count_nonzero(np.equal(*baseline)) == auto_rows
+        np.testing.assert_array_equal(np.unique(read_column(table, "TIME")),
+                                      58849.0 * 86400.0 + np.array([5.0, 15.0]))
+
+
+def _msv4_append_fixture(path: Path) -> None:
+    sm = simulator(backend="cpu")
+    assert sm.open(str(path), outformat="msv4")
+    configure(sm)
+    assert sm.observe("F", "L", starttime="0s", stoptime="20s")
+    assert sm.close()
+
+
+def _msv4_append_session(path: Path, budget: int = 512 << 20) -> simulator:
+    sm = simulator(backend="cpu", memory_budget=budget)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False, referencetime=REFERENCE)
+    return sm
+
+
+def _stored_msv4_files(path: Path) -> dict[Path, bytes]:
+    return {file.relative_to(path): file.read_bytes()
+            for file in path.rglob("*") if file.is_file()}
+
+
+@needs_measures
+def test_msv4_append_keeps_old_datasets_and_observation_identity(tmp_path: Path) -> None:
+    path = tmp_path / "append.ps.zarr"
+    _msv4_append_fixture(path)
+    original = next(child for child in path.iterdir() if child.is_dir())
+    info = original / "zarr.json"
+    original_group = json.loads(info.read_text())
+    original_group["attributes"]["observation_info"].update(
+        release_date="2020-01-01T01:02:03.123456+00:00",
+        observing_log="Preserve the original session's log.",
+    )
+    info.write_text(json.dumps(original_group))
+    private = original / "VISIBILITY" / "zarr.json"
+    private.chmod(0o600)
+    previous = _stored_msv4_files(path)
+
+    sm = _msv4_append_session(path)
+    assert sm.observe("F_0", "L_0", starttime="20s", stoptime="40s")
+    assert _stored_msv4_files(path) == previous
+    assert sm.close()
+    appended = next(child for child in path.iterdir() if child.is_dir() and child != original)
+    actual = _stored_msv4_files(path)
+    assert {key: actual[key] for key in previous} == previous
+    new_group = json.loads((appended / "zarr.json").read_text())["attributes"]
+    assert private.stat().st_mode & 0o777 == 0o600
+    assert new_group["observation_info"] == original_group["attributes"]["observation_info"]
+    assert new_group["creation_date"] != new_group["observation_info"]["release_date"]
+
+    vis = tmp_path / "reopened.ms"
+    report = casars.tasks.msconvert(
+        vis=str(path), outputvis=str(vis), outformat="msv2", padding="omitted"
+    )
+    assert report.successful, report.describe()
+    with closing(open_table(vis)) as table:
+        assert table.nrows() == 40
+        np.testing.assert_array_equal(read_column(table, "OBSERVATION_ID"), np.zeros(40))
+        np.testing.assert_array_equal(np.unique(read_column(table, "TIME")),
+                                      58849.0 * 86400.0 + np.array([5, 15, 25, 35]))
+        np.testing.assert_array_equal(np.unique(read_column(table, "SCAN_NUMBER")), [1, 2])
+    with closing(open_table(vis / "OBSERVATION")) as table:
+        assert table.nrows() == 1
+
+
+def _msv4_scratch_append_fixture(tmp_path: Path) -> Path:
+    path = tmp_path / "scratch.ps.zarr"
+    _project_append_groups(_msv2_scratch_append_fixture(tmp_path), path)
+    return path
+
+
+def _msv2_scratch_append_fixture(tmp_path: Path) -> Path:
+    from casars.tools import table as table_tool
+
+    native = tmp_path / "casa.ms"
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append/base.ms"
+    shutil.copytree(fixture, native)
+    with closing(table_tool()) as table:
+        assert table.open(str(native / "ANTENNA"), nomodify=False)
+        for key, prefix in (("NAME", "DA"), ("STATION", "A")):
+            assert table.putcol(key, np.asarray([f"{prefix}{row:02}" for row in range(table.nrows())]))
+    return native
+
+
+def _project_append_groups(native: Path, path: Path) -> None:
+    result = casars.tasks.msconvert(
+        vis=str(native), outputvis=str(path), outformat="msv4",
+        datagroups=["base", "corrected", "model"],
+    )
+    assert result.successful, result.describe()
+    source, = (child for child in path.iterdir() if child.is_dir())
+    attrs = json.loads((source / "zarr.json").read_text())["attributes"]
+    for group in attrs["data_groups"].values():
+        header = source / group["correlated_data"] / "zarr.json"
+        metadata = json.loads(header.read_text())
+        # The CASA fixture's scratch columns lack a unit keyword.
+        metadata["attributes"]["units"] = "Jy"
+        header.write_text(json.dumps(metadata))
+
+
+@needs_measures
+def test_msv4_plain_append_keeps_all_scratch_groups(tmp_path: Path) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    original = _stored_msv4_files(path)
+    sm = simulator(backend="cpu", workers=4)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+    assert _stored_msv4_files(path) == original
+    assert sm.close()
+    after = _stored_msv4_files(path)
+    assert {key: after[key] for key in original} == original
+
+    restored = simulator(backend="cpu")
+    assert restored.openfromms(str(path))
+    assert restored.close()
+    vis = tmp_path / "readback.ms"
+    report = casars.tasks.msconvert(
+        vis=str(path), outputvis=str(vis), outformat="msv2", padding="omitted",
+        datagroups=["base", "corrected", "model"],
+    )
+    assert report.successful, report.describe()
+    with closing(open_table(vis)) as table:
+        assert table.nrows() == 216
+        old = read_column(table, "SCAN_NUMBER") <= 2
+        assert old.sum() == 144
+        for column, sentinel in (("DATA", 3 + 4j), ("CORRECTED_DATA", -5 + 6j), ("MODEL_DATA", 7 - 2j)):
+            values = read_column(table, column)
+            np.testing.assert_array_equal(values[old], sentinel, err_msg=column)
+            np.testing.assert_array_equal(values[~old], 0, err_msg=column)
+
+
+@needs_measures
+@pytest.mark.parametrize("rename_original", [False, True])
+def test_msv4_append_then_increment_selected_field(tmp_path: Path, rename_original: bool) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    original, = (child for child in path.iterdir() if child.is_dir())
+    if rename_original:
+        original.rename(path / "~z")
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    before = _stored_msv4_files(path)
+    sm = simulator(backend="cpu", workers=4)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+    assert sm.setdata(fieldid=[0], spwid=[0])
+    assert sm.predict(complist=str(component), incremental=True)
+    assert _stored_msv4_files(path) == before
+    assert sm.close()
+
+    # The staged append and the subsequent DATA program may change only
+    # visibility chunks in the original partition.
+    attrs = json.loads(before[next(key for key in before
+                                  if len(key.parts) == 2 and key.name == "zarr.json")])
+    variables = {group["correlated_data"] for group in attrs["attributes"]["data_groups"].values()}
+    after = _stored_msv4_files(path)
+    assert any(after[key] != data for key, data in before.items()
+               if len(key.parts) > 2 and key.parts[1] in variables)
+    for key, data in before.items():
+        if len(key.parts) < 3 or key.parts[1] not in variables or key.name == "zarr.json":
+            assert after[key] == data, key
+
+    vis = tmp_path / "readback.ms"
+    report = casars.tasks.msconvert(
+        vis=str(path), outputvis=str(vis), outformat="msv2", padding="omitted",
+        datagroups=["base", "corrected", "model"],
+    )
+    assert report.successful, report.describe()
+    with gzip.open(fixture.with_name("sm_existing_append_casa.json.gz"), "rt") as file:
+        expected = next(case["after"]["rows"] for case in json.load(file)["cases"]
+                        if case["name"] == "append_then_selected_increment")
+    expected.sort(key=lambda row: (row["time"], *row["antennas"]))
+    with closing(open_table(vis)) as table:
+        assert table.nrows() == len(expected) == 216
+        order = np.lexsort(tuple(read_column(table, column)
+                                 for column in ("ANTENNA2", "ANTENNA1", "TIME")))
+        for column, key in (("TIME", "time"), ("FIELD_ID", "field"), ("SCAN_NUMBER", "scan_number"),
+                            ("OBSERVATION_ID", "observation_id"), ("EXPOSURE", "exposure"),
+                            ("INTERVAL", "interval")):
+            np.testing.assert_array_equal(read_column(table, column)[order],
+                                          [row[key] for row in expected], err_msg=column)
+        np.testing.assert_array_equal(read_column(table, "WEIGHT")[order],
+                                      [row["weight"] for row in expected])
+        np.testing.assert_allclose(read_column(table, "UVW")[order],
+                                   [row["uvw"] for row in expected], rtol=1e-4, atol=1e-4)
+        flags = read_column(table, "FLAG")[order]
+        count, correlations, channels = flags.shape
+        expected_flags = np.asarray([row["flags"] for row in expected]).reshape(
+            count, channels, correlations
+        )
+        np.testing.assert_array_equal(flags, expected_flags.swapaxes(1, 2))
+        for column in ("DATA", "CORRECTED_DATA", "MODEL_DATA"):
+            data = read_column(table, column)[order]
+            pairs = np.asarray([row[column.lower()] for row in expected])
+            values = (pairs[..., 0] + 1j * pairs[..., 1]).reshape(count, channels, correlations)
+            values = values.swapaxes(1, 2)
+            np.testing.assert_allclose(data, values, rtol=1e-4, atol=1e-6, err_msg=column)
+
+
+@needs_measures
+@pytest.mark.parametrize("change", ["unit", "field-order", "missing-model"])
+def test_msv4_append_prediction_discards_failed_stage(tmp_path: Path, change: str) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    sibling = shutil.copytree(path, tmp_path / "sibling.ps.zarr")
+    original_sibling = _stored_msv4_files(sibling)
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    sm = simulator(backend="cpu")
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+    assert sm.setdata(fieldid=[0])
+    assert sm.predict(complist=str(component), incremental=True)
+    dataset, = (child for child in path.iterdir() if child.is_dir())
+    if change == "field-order":
+        from casars.tools import table as table_tool
+
+        # Encode a valid reordered coordinate through the normal converter.
+        # The existing field/source subgroup already contains both fields.
+        native = tmp_path / "casa.ms"
+        with closing(table_tool()) as table:
+            assert table.open(str(native), nomodify=False)
+            assert table.putcol("FIELD_ID", 1 - read_column(table, "FIELD_ID"))
+        variant = tmp_path / "swapped.ps.zarr"
+        report = casars.tasks.msconvert(vis=str(native), outputvis=str(variant), outformat="msv4")
+        assert report.successful, report.describe()
+        swapped, = variant.glob("*/field_name/c/0")
+        original = dataset / "field_name" / "c" / "0"
+        assert original.read_bytes() != swapped.read_bytes()
+        shutil.copyfile(swapped, original)
+    else:
+        header = dataset / ("VISIBILITY/zarr.json" if change == "unit" else "zarr.json")
+        changed = json.loads(header.read_text())
+        if change == "unit":
+            changed["attributes"]["units"] = "mJy"
+        else:
+            del changed["attributes"]["data_groups"]["model"]
+        header.write_text(json.dumps(changed))
+    previous = _stored_msv4_files(path)
+    before = set(tmp_path.iterdir())
+    message = {
+        "unit": "DATA update requires Jy",
+        "field-order": "prediction coordinates changed",
+        "missing-model": "data group layout changed",
+    }[change]
+    with pytest.raises(NotImplementedError, match=message):
+        sm.close()
+    assert _stored_msv4_files(path) == previous
+    assert _stored_msv4_files(sibling) == original_sibling
+    assert set(tmp_path.iterdir()) == before
+
+
+def _plan_append_simple_noise(path: Path, field: str, window: str, workers: int) -> simulator:
+    sm = simulator(backend="cpu", workers=workers)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    assert sm.observe(field, window, starttime="40s", stoptime="60s")
+    assert sm.setdata(fieldid=[0], spwid=[0])
+    assert sm.setseed(617)
+    assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
+    assert sm.corrupt()
+    return sm
+
+
+@needs_measures
+@pytest.mark.parametrize("workers", [1, 4])
+def test_append_then_simple_noise_updates_selected_old_and_new_rows(tmp_path: Path, workers: int) -> None:
+    msv4 = _msv4_scratch_append_fixture(tmp_path)
+    if workers == 4:
+        original, = (child for child in msv4.iterdir() if child.is_dir())
+        original.rename(msv4 / "~z")
+    products = []
+    for source, field, window, suffix in (
+        (tmp_path / "casa.ms", "target", "band6", ".ms"),
+        (msv4, "target_0", "band6_0", ".ps.zarr"),
+    ):
+        noisy = shutil.copytree(source, tmp_path / f"noisy{suffix}")
+        if suffix == ".ms":
+            # The native append starts a process-wide table and FFT cache.
+            # Keep its persistent charge outside the small-budget MSv4 tests.
+            subprocess.run(
+                [sys.executable, "-c",
+                 "from sys import argv\nfrom test_tools_simulator import _plan_append_simple_noise\n"
+                 "assert _plan_append_simple_noise(*argv[1:4], int(argv[4])).close()",
+                 str(noisy), field, window, str(workers)],
+                cwd=Path(__file__).parent, check=True,
+            )
+        else:
+            previous = _stored_msv4_files(noisy)
+            sm = _plan_append_simple_noise(noisy, field, window, workers)
+            assert _stored_msv4_files(noisy) == previous
+            assert sm.close()
+            current = _stored_msv4_files(noisy)
+            dataset = next(key for key in previous if len(key.parts) == 2 and key.name == "zarr.json")
+            groups = json.loads(previous[dataset])["attributes"]["data_groups"]
+            changed = {groups[group]["correlated_data"] for group in ("base", "corrected")}
+            for key, data in previous.items():
+                if len(key.parts) < 3 or key.parts[1] not in changed or key.name == "zarr.json":
+                    assert current[key] == data, key
+            reopened = tmp_path / "noisy-reopened.ms"
+            report = casars.tasks.msconvert(
+                vis=str(noisy), outputvis=str(reopened), outformat="msv2", padding="omitted",
+                datagroups=["base", "corrected", "model"],
+            )
+            assert report.successful, report.describe()
+            noisy = reopened
+        with closing(open_table(noisy)) as table:
+            assert table.nrows() == 216
+            order = np.lexsort(tuple(read_column(table, column)
+                                     for column in ("ANTENNA2", "ANTENNA1", "TIME")))
+            values = {column: read_column(table, column)[order] for column in (
+                "TIME", "ANTENNA1", "ANTENNA2", "FIELD_ID", "SCAN_NUMBER", "EXPOSURE", "UVW",
+                "FLAG", "WEIGHT", "DATA", "CORRECTED_DATA", "MODEL_DATA",
+            )}
+            products.append(values)
+            selected = values["FIELD_ID"] == 0
+            appended = values["SCAN_NUMBER"] == 3
+            assert (selected & ~appended).sum() == (selected & appended).sum() == 72
+            assert (~selected).sum() == 72
+            np.testing.assert_array_equal(values["DATA"][~selected], 3 + 4j)
+            np.testing.assert_array_equal(values["CORRECTED_DATA"][~selected], -5 + 6j)
+            np.testing.assert_array_equal(values["CORRECTED_DATA"][selected], values["DATA"][selected])
+            np.testing.assert_array_equal(values["MODEL_DATA"][~appended], 7 - 2j)
+            np.testing.assert_array_equal(values["MODEL_DATA"][appended], 0)
+            uncorrupted = np.where(appended[selected], 0, 3 + 4j)
+            assert np.all(np.any(values["DATA"][selected] != uncorrupted[:, None, None], axis=(1, 2)))
+    native, processing_set = products
+    for column in native:
+        if column == "UVW":
+            np.testing.assert_allclose(processing_set[column], native[column], rtol=0, atol=1e-3)
+        else:
+            np.testing.assert_array_equal(processing_set[column], native[column], err_msg=column)
+
+
+@needs_measures
+def test_msv4_append_predicts_before_selected_simple_noise(tmp_path: Path) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    sibling = shutil.copytree(path, tmp_path / "sibling.ps.zarr")
+    preserved = _stored_msv4_files(sibling)
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    products = []
+    for label in ("predicted", "combined"):
+        output = shutil.copytree(path, tmp_path / f"{label}.ps.zarr")
+        original = _stored_msv4_files(output)
+        sm = simulator(backend="cpu", workers=1)
+        assert sm.openfromms(str(output))
+        assert sm.settimes(integrationtime="10s", usehourangle=False,
+                           referencetime="UTC 2024/06/01/00:00:00")
+        assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+        assert sm.setdata(fieldid=[0], spwid=[0])
+        assert sm.predict(complist=str(component), incremental=True)
+        if label == "combined":
+            assert sm.setseed(617)
+            assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
+            assert sm.corrupt()
+        assert _stored_msv4_files(output) == original
+        assert sm.close()
+        vis = tmp_path / f"{label}.ms"
+        report = casars.tasks.msconvert(
+            vis=str(output), outputvis=str(vis), outformat="msv2", padding="omitted",
+            datagroups=["base", "corrected", "model"],
+        )
+        assert report.successful, report.describe()
+        with closing(open_table(vis)) as table:
+            assert table.nrows() == 216
+            order = np.lexsort(tuple(read_column(table, col) for col in ("ANTENNA2", "ANTENNA1", "TIME")))
+            products.append({col: read_column(table, col)[order] for col in (
+                "TIME", "ANTENNA1", "ANTENNA2", "FIELD_ID", "DATA_DESC_ID", "SCAN_NUMBER",
+                "UVW", "FLAG", "WEIGHT", "EXPOSURE", "DATA", "CORRECTED_DATA", "MODEL_DATA",
+            )})
+    predicted, combined = products
+    selected = predicted["FIELD_ID"] == 0
+    appended = predicted["SCAN_NUMBER"] == 3
+    assert (selected & appended).sum() == (selected & ~appended).sum() == 72
+    assert (~selected).sum() == 72
+    for column in predicted:
+        if column in ("DATA", "CORRECTED_DATA"):
+            np.testing.assert_array_equal(combined[column][~selected], predicted[column][~selected])
+        else:
+            np.testing.assert_array_equal(combined[column], predicted[column], err_msg=column)
+    noise = (combined["DATA"] - predicted["DATA"])[selected]
+    assert np.all(np.any(noise != 0, axis=(1, 2)))
+    assert 0.08 < noise.real.std() < 0.12
+    assert 0.08 < noise.imag.std() < 0.12
+    np.testing.assert_array_equal(combined["CORRECTED_DATA"][selected], combined["DATA"][selected])
+    assert _stored_msv4_files(sibling) == preserved
+
+
+def _apply_ordered_append_steps(output: str, component: str, *steps: str) -> None:
+    field, window = ("target_0", "band6_0") if output.endswith(".ps.zarr") else ("target", "band6")
+    sm = simulator(backend="cpu", workers=1)
+    assert sm.openfromms(output)
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    if "append" in steps:
+        assert sm.setdata(fieldid=[0], spwid=[0])
+    else:
+        steps = ("append", *steps)
+    for step in steps:
+        if step == "append":
+            assert sm.observe(field, window, starttime="40s", stoptime="60s")
+            assert sm.setdata(fieldid=[0], spwid=[0])
+        elif step == "noise":
+            assert sm.setseed(617)
+            assert sm.setnoise(mode="simplenoise", simplenoise="2e-8Jy")
+            assert sm.corrupt()
+        else:
+            if step == "predict-zero":
+                assert sm.setdata(fieldid=[0], spwid=[0],
+                                  msselect="SCAN_NUMBER < 3 AND real(DATA[1,1]) == 0")
+            assert sm.predict(complist=component, incremental=True)
+    assert sm.close()
+
+
+@needs_measures
+@pytest.mark.parametrize("outformat", ["msv2", "msv4"])
+@pytest.mark.parametrize("noise_position", ["after-append", "before-append"])
+def test_append_applies_selected_simple_noise_before_incremental_prediction(
+    tmp_path: Path, outformat: str, noise_position: str,
+) -> None:
+    from casars.tools import table as table_tool
+
+    native = _msv2_scratch_append_fixture(tmp_path)
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    suffix = ".ps.zarr" if outformat == "msv4" else ".ms"
+    columns = (
+        "TIME", "ANTENNA1", "ANTENNA2", "FIELD_ID", "SCAN_NUMBER", "UVW", "FLAG",
+        "WEIGHT", "EXPOSURE", "DATA", "CORRECTED_DATA", "MODEL_DATA",
+    )
+
+    def run(name: str, steps: tuple[str, ...]) -> dict[str, np.ndarray]:
+        output = shutil.copytree(source, tmp_path / (name + suffix))
+        arguments = (str(output), str(component), *steps)
+        if outformat == "msv2":
+            # The native writer charges process-wide caches. Small-budget
+            # MSv4 tests in this process must start without that charge.
+            subprocess.run(
+                [sys.executable, "-c",
+                 "from sys import argv\nfrom test_tools_simulator import _apply_ordered_append_steps\n"
+                 "_apply_ordered_append_steps(*argv[1:])", *arguments],
+                cwd=Path(__file__).parent, check=True,
+            )
+        else:
+            _apply_ordered_append_steps(*arguments)
+        if outformat == "msv4":
+            vis = tmp_path / f"{name}.ms"
+            report = casars.tasks.msconvert(
+                vis=str(output), outputvis=str(vis), outformat="msv2", padding="omitted",
+                datagroups=["base", "corrected", "model"],
+            )
+            assert report.successful, report.describe()
+            output = vis
+        with closing(open_table(output)) as table:
+            assert table.nrows() == 216
+            data = {key: read_column(table, key) for key in columns}
+            assert table.getcoldesc("DATA")["valueType"] == "complex"
+            order = np.lexsort((data["ANTENNA2"], data["ANTENNA1"], data["TIME"]))
+            return {key: value[order] for key, value in data.items()}
+
+    with closing(table_tool()) as table:
+        assert table.open(str(native), nomodify=False)
+        old_selected = read_column(table, "FIELD_ID") == 0
+        data = read_column(table, "DATA").copy()
+        data[old_selected] = 0
+        assert table.putcol("DATA", np.moveaxis(data, 0, -1))
+    if outformat == "msv4":
+        source = tmp_path / "zero.ps.zarr"
+        _project_append_groups(native, source)
+    else:
+        source = native
+    predicted = run("predicted", ("predict",))
+    selected = predicted["FIELD_ID"] == 0
+    appended = predicted["SCAN_NUMBER"] == 3
+    assert (selected & appended).sum() == (selected & ~appended).sum() == 72
+    assert (~selected).sum() == 72
+    with closing(table_tool()) as table:
+        assert table.open(str(native), nomodify=False)
+        keys = [read_column(table, key) for key in ("ANTENNA2", "ANTENNA1", "TIME")]
+        old_order = np.lexsort(keys)
+        np.testing.assert_array_equal(keys[2][old_order], predicted["TIME"][~appended])
+        # A stored visibility of -p cancels the same component prediction p.
+        data[old_order[old_selected[old_order]]] = -predicted["DATA"][selected & ~appended]
+        assert table.putcol("DATA", np.moveaxis(data, 0, -1))
+    if outformat == "msv4":
+        source = tmp_path / "cancellation.ps.zarr"
+        _project_append_groups(native, source)
+
+    cancellation = run("cancellation-only", ("predict",))
+    noise_steps = ("noise", "append") if noise_position == "before-append" else ("noise",)
+    noisy = run("noisy", noise_steps)
+    forward = run("forward", ("predict", "noise"))
+    reverse = run("reverse", (*noise_steps, "predict"))
+    np.testing.assert_array_equal(cancellation["DATA"][selected & ~appended], 0)
+    # The table tool promotes reads to complex128; the stored add rounds to f32.
+    sequential = (noisy["DATA"].astype(np.complex64) + predicted["DATA"].astype(np.complex64))
+    original = selected & ~appended
+    assert np.count_nonzero(sequential[original] - forward["DATA"][original]) > 500
+    if noise_position == "before-append":
+        np.testing.assert_array_equal(noisy["DATA"][appended], 0)
+        np.testing.assert_array_equal(reverse["DATA"][appended], predicted["DATA"][appended])
+    for key in columns:
+        if key in ("DATA", "CORRECTED_DATA"):
+            np.testing.assert_array_equal(reverse[key][selected], sequential[selected])
+            np.testing.assert_array_equal(reverse[key][~selected], cancellation[key][~selected])
+        else:
+            np.testing.assert_array_equal(reverse[key], forward[key], err_msg=key)
+    if outformat == "msv2":
+        queried = run("queried", (*noise_steps, "predict", "predict-zero"))
+        visits = selected & ~appended & (reverse["DATA"][:, 0, 0].real == 0)
+        assert 0 < np.count_nonzero(visits) < 72
+        changed = np.any(queried["DATA"] != reverse["DATA"], axis=(1, 2))
+        np.testing.assert_array_equal(changed, visits)
+        np.testing.assert_array_equal(queried["CORRECTED_DATA"][~visits],
+                                      reverse["CORRECTED_DATA"][~visits])
+        np.testing.assert_array_equal(queried["MODEL_DATA"], reverse["MODEL_DATA"])
+
+
+@needs_measures
+def test_msv4_append_refuses_noise_and_prediction_with_different_selections(tmp_path: Path) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    previous = _stored_msv4_files(path)
+    sm = simulator(backend="cpu")
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+    assert sm.setdata(fieldid=[0], spwid=[0])
+    assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
+    assert sm.corrupt()
+    assert sm.setdata(fieldid=[1], spwid=[0])
+    assert sm.predict(complist=str(component), incremental=True)
+    before = set(tmp_path.iterdir())
+    with pytest.raises(NotImplementedError, match="the same field and window selection"):
+        sm.close()
+    assert _stored_msv4_files(path) == previous
+    assert set(tmp_path.iterdir()) == before
+
+
+def _existing_scratch_append_session(path: Path) -> simulator:
+    sm = simulator(backend="cpu", workers=1)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    return sm
+
+
+@needs_measures
+def test_msv4_prediction_before_append_updates_only_original_selection(tmp_path: Path) -> None:
+    source = _msv4_scratch_append_fixture(tmp_path)
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    original = _stored_msv4_files(source)
+    dataset = next(path for path in original if len(path.parts) == 2 and path.name == "zarr.json")
+    groups = json.loads(original[dataset])["attributes"]["data_groups"]
+    visibility = {group["correlated_data"] for group in groups.values()}
+    observations = []
+    for predict in (False, True):
+        label = "predicted" if predict else "append-only"
+        output = shutil.copytree(source, tmp_path / f"{label}.ps.zarr")
+        sm = _existing_scratch_append_session(output)
+        if predict:
+            assert sm.setdata(fieldid=[0], spwid=[0])
+            assert sm.predict(complist=str(component), incremental=True)
+        assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+        assert _stored_msv4_files(output) == original
+        assert sm.close()
+        after = _stored_msv4_files(output)
+        for key, contents in original.items():
+            if len(key.parts) < 3 or key.parts[1] not in visibility or key.name == "zarr.json":
+                assert after[key] == contents, key
+        path = tmp_path / f"{label}.ms"
+        report = casars.tasks.msconvert(
+            vis=str(output), outputvis=str(path), outformat="msv2", padding="omitted",
+            datagroups=["base", "corrected", "model"],
+        )
+        assert report.successful, report.describe()
+        with closing(open_table(path)) as table:
+            assert table.nrows() == 216
+            order = np.lexsort(tuple(read_column(table, key) for key in ("ANTENNA2", "ANTENNA1", "TIME")))
+            observations.append({key: read_column(table, key)[order] for key in (
+                "TIME", "FIELD_ID", "SCAN_NUMBER", "ANTENNA1", "ANTENNA2", "DATA_DESC_ID",
+                "UVW", "WEIGHT", "FLAG", "EXPOSURE", "DATA", "CORRECTED_DATA", "MODEL_DATA",
+            )})
+
+    plain, predicted = observations
+    appended = plain["SCAN_NUMBER"] == 3
+    selected = (plain["FIELD_ID"] == 0) & ~appended
+    assert selected.sum() == appended.sum() == 72
+    for key, actual in predicted.items():
+        if key in ("DATA", "CORRECTED_DATA", "MODEL_DATA"):
+            assert np.all(np.any(actual[selected] != plain[key][selected], axis=(1, 2))), key
+            np.testing.assert_array_equal(actual[~selected], plain[key][~selected], err_msg=key)
+            np.testing.assert_array_equal(actual[appended], 0, err_msg=key)
+        else:
+            np.testing.assert_array_equal(actual, plain[key], err_msg=key)
+    assert _stored_msv4_files(source) == original
+
+
+@needs_measures
+@pytest.mark.parametrize("profile", ["replace", "mixed-scan-extents"])
+def test_msv4_prediction_before_append_refuses_other_profiles(tmp_path: Path, profile: str) -> None:
+    source = _msv4_scratch_append_fixture(tmp_path)
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    sibling = shutil.copytree(source, tmp_path / "sibling.ps.zarr")
+    before = set(tmp_path.iterdir())
+    original = _stored_msv4_files(source)
+    sm = _existing_scratch_append_session(source)
+    assert sm.setdata(fieldid=[0], spwid=[0])
+    assert sm.predict(complist=str(component), incremental=profile != "replace")
+    if profile == "replace":
+        with pytest.raises(NotImplementedError, match="before observe or observemany"):
+            sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+    else:
+        assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+        assert sm.setdata(fieldid=[0], spwid=[0])
+        assert sm.predict(complist=str(component), incremental=True)
+        with pytest.raises(NotImplementedError, match="only one subsequent simple-noise application"):
+            sm.close()
+    assert _stored_msv4_files(source) == _stored_msv4_files(sibling) == original
+    assert set(tmp_path.iterdir()) == before
+
+
+@needs_measures
+@pytest.mark.parametrize("early_field", [0, 1])
+@pytest.mark.parametrize("early_operation", ["predict", "noise"])
+def test_msv4_prediction_and_noise_across_append(
+    tmp_path: Path, early_field: int, early_operation: str,
+) -> None:
+    source = _msv4_scratch_append_fixture(tmp_path)
+    fixture = REPO_ROOT / "libs/casa/casa-simulation/tests/data/sm_existing_append"
+    component = shutil.copytree(fixture / "point.cl", tmp_path / "point.cl")
+    original = _stored_msv4_files(source)
+    products = []
+    for label, predict, noise in (
+        ("append-only", False, False), ("predicted", True, False),
+        ("noisy", False, True), ("combined", True, True),
+    ):
+        output = shutil.copytree(source, tmp_path / f"{label}.ps.zarr")
+        sm = _existing_scratch_append_session(output)
+        enabled = {"predict": predict, "noise": noise}
+        later_operation = "noise" if early_operation == "predict" else "predict"
+        for step, field in ((early_operation, early_field), ("append", 0), (later_operation, 0)):
+            if step == "append":
+                assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+            elif enabled[step]:
+                assert sm.setdata(fieldid=[field], spwid=[0])
+                if step == "predict":
+                    assert sm.predict(complist=str(component), incremental=True)
+                else:
+                    assert sm.setseed(617)
+                    assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
+                    assert sm.corrupt()
+        assert _stored_msv4_files(output) == original
+        assert sm.close()
+        vis = tmp_path / f"{label}.ms"
+        report = casars.tasks.msconvert(
+            vis=str(output), outputvis=str(vis), outformat="msv2", padding="omitted",
+            datagroups=["base", "corrected", "model"],
+        )
+        assert report.successful, report.describe()
+        with closing(open_table(vis)) as table:
+            assert table.nrows() == 216
+            order = np.lexsort(tuple(read_column(table, key) for key in ("ANTENNA2", "ANTENNA1", "TIME")))
+            products.append({key: read_column(table, key)[order] for key in (
+                "TIME", "FIELD_ID", "SCAN_NUMBER", "ANTENNA1", "ANTENNA2", "DATA_DESC_ID",
+                "UVW", "WEIGHT", "FLAG", "EXPOSURE", "DATA", "CORRECTED_DATA", "MODEL_DATA",
+            )})
+
+    plain, predicted, noisy, combined = products
+    appended = plain["SCAN_NUMBER"] == 3
+    old = (plain["FIELD_ID"] == early_field) & ~appended
+    target = plain["FIELD_ID"] == 0
+    assert appended.sum() == old.sum() == 72 and target.sum() == 144
+    if early_operation == "predict":
+        model, noise = old, target
+        np.testing.assert_array_equal(combined["MODEL_DATA"][appended], 0)
+    else:
+        model, noise = target, old
+        for key in ("DATA", "CORRECTED_DATA", "MODEL_DATA"):
+            np.testing.assert_array_equal(noisy[key][appended], 0, err_msg=key)
+            np.testing.assert_array_equal(combined[key][appended], predicted[key][appended], err_msg=key)
+    assert np.all(np.any(predicted["MODEL_DATA"][model] != plain["MODEL_DATA"][model], axis=(1, 2)))
+    np.testing.assert_array_equal(noisy["MODEL_DATA"], plain["MODEL_DATA"])
+    np.testing.assert_array_equal(combined["MODEL_DATA"], predicted["MODEL_DATA"])
+    for key, actual in combined.items():
+        if key in ("DATA", "CORRECTED_DATA"):
+            np.testing.assert_array_equal(actual[noise & ~model], noisy[key][noise & ~model], err_msg=key)
+            np.testing.assert_array_equal(actual[~noise], predicted[key][~noise], err_msg=key)
+        elif key != "MODEL_DATA":
+            np.testing.assert_array_equal(actual, plain[key], err_msg=key)
+    np.testing.assert_array_equal(combined["CORRECTED_DATA"][noise], combined["DATA"][noise])
+    mixed_draws = (combined["DATA"] - predicted["DATA"])[noise]
+    standalone_draws = (noisy["DATA"] - plain["DATA"])[noise]
+    assert np.all(np.any(mixed_draws != 0, axis=(1, 2)))
+    np.testing.assert_allclose(mixed_draws, standalone_draws, rtol=0, atol=1e-6)
+    assert _stored_msv4_files(source) == original
+
+
+@needs_measures
+@pytest.mark.parametrize(("mode", "settings"), [
+    ("tsys-manual", {"tau": 0.065, "tatmos": 20.0, "tground": 275.0, "senscoeff": -1.0}),
+    ("tsys-atm", {"pwv": "0.8mm", "tground": 269.0, "senscoeff": -1.0}),
+])
+def test_msv4_append_tsys_uses_selected_window_and_stored_exposure(
+    tmp_path: Path, mode: str, settings: dict[str, float | str]
+) -> None:
+    draws = []
+    for exposure in (10, 20):
+        path = tmp_path / f"source-{exposure}.ps.zarr"
+        sm = simulator(backend="cpu", workers=1)
+        assert sm.open(str(path), outformat="msv4")
+        configure(sm)
+        assert sm.setspwindow(spwname="H", freq="1.45GHz", deltafreq="1MHz",
+                              freqresolution="1MHz", nchannels=4, stokes="RR LL")
+        assert sm.observe("F", "L", starttime="0s", stoptime="10s")
+        assert sm.settimes(integrationtime=f"{exposure}s", usehourangle=False,
+                           referencetime=REFERENCE)
+        # Vary the stored exposure without moving the integration centre.
+        assert sm.observe("F", "H", starttime=f"{15 - exposure // 2}s",
+                           stoptime=f"{15 + exposure // 2}s")
+        assert sm.close()
+
+        assert sm.openfromms(str(path))
+        assert sm.settimes(integrationtime="20s", usehourangle=False, referencetime=REFERENCE)
+        assert sm.observe("F_0", "H_1", starttime="40s", stoptime="60s")
+        assert sm.setdata(spwid=[1])
+        assert sm.setseed(617)
+        assert sm.setnoise(mode=mode, **settings)
+        assert sm.corrupt()
+        assert sm.close()
+
+        data = {}
+        # Read each stored dataset. The converter cannot combine datasets
+        # with different integration intervals within the same window.
+        for index, dataset in enumerate(child for child in path.iterdir() if child.is_dir()):
+            subset = tmp_path / f"subset-{exposure}-{index}.ps.zarr"
+            subset.mkdir()
+            shutil.copyfile(path / "zarr.json", subset / "zarr.json")
+            shutil.copytree(dataset, subset / dataset.name)
+            reopened = tmp_path / f"read-{exposure}-{index}.ms"
+            report = casars.tasks.msconvert(
+                vis=str(subset), outputvis=str(reopened), outformat="msv2", padding="omitted",
+            )
+            assert report.successful, report.describe()
+            with closing(open_table(reopened)) as table:
+                assert table.nrows() == 10
+                scan, = np.unique(read_column(table, "SCAN_NUMBER"))
+                expected = [10.0, exposure, 20.0][scan - 1]
+                np.testing.assert_array_equal(read_column(table, "EXPOSURE"), expected)
+                data[scan] = read_column(table, "DATA")
+        assert set(data) == {1, 2, 3}
+        np.testing.assert_array_equal(data[1], 0)
+        assert all(np.all(np.any(data[scan] != 0, axis=(1, 2))) for scan in (2, 3))
+        draws.append((data[2], data[3]))
+    np.testing.assert_allclose(draws[1][0], draws[0][0] / np.sqrt(2), rtol=3e-6, atol=1e-7)
+    np.testing.assert_array_equal(draws[1][1], draws[0][1])
+
+
+@needs_measures
+@pytest.mark.parametrize("incompatible", ["unit", "flags", "field-source"])
+def test_msv4_full_group_append_refuses_incompatible_scratch(tmp_path: Path, incompatible: str) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    stored, = (child for child in path.iterdir() if child.is_dir())
+    header = stored / "zarr.json"
+    group = json.loads(header.read_text())
+    corrected = group["attributes"]["data_groups"]["corrected"]
+    if incompatible == "unit":
+        variable = stored / corrected["correlated_data"] / "zarr.json"
+        metadata = json.loads(variable.read_text())
+        metadata["attributes"]["units"] = "mJy"
+        variable.write_text(json.dumps(metadata))
+        message = "corrected and model groups must use Jy"
+    elif incompatible == "flags":
+        shutil.copytree(stored / corrected["flag"], stored / "FLAG_CORRECTED")
+        corrected["flag"] = "FLAG_CORRECTED"
+        header.write_text(json.dumps(group))
+        message = "groups must share base flags"
+    else:
+        base = stored / corrected["field_and_source"]
+        alternate = stored / "field_and_source_corrected_xds"
+        shutil.copytree(base, alternate)
+        for direction, field in ((0.1, base), (0.2, alternate)):
+            phase = field / "FIELD_PHASE_CENTER_DIRECTION" / "zarr.json"
+            metadata = json.loads(phase.read_text())
+            # The phase centres and names are equal. These actual source
+            # directions differ in each subgroup; absent chunks read the fill.
+            metadata["fill_value"] = direction
+            source = field / "SOURCE_DIRECTION"
+            source.mkdir()
+            (source / "zarr.json").write_text(json.dumps(metadata))
+        corrected["field_and_source"] = alternate.name
+        header.write_text(json.dumps(group))
+        message = "groups must share the same field_and_source dataset"
+    previous = _stored_msv4_files(path)
+    sm = simulator(backend="cpu")
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    with pytest.raises(NotImplementedError, match=message):
+        sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s")
+    assert sm.close()
+    assert _stored_msv4_files(path) == previous
+
+
+@needs_measures
+@pytest.mark.parametrize(
+    ("many", "project", "late_name"),
+    [(False, "continued", False), (True, "continued", False),
+     (False, "CASA simulation", False), (True, "continued", True)],
+    ids=["single", "two-fields", "same-project", "late-original-name"],
+)
+def test_msv4_append_creates_one_new_observing_session(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], many: bool, project: str, late_name: bool
+) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    existing, = (child for child in path.iterdir() if child.is_dir())
+    if late_name:
+        existing = existing.rename(path / "~z")
+    original = _stored_msv4_files(path)
+    before = json.loads((existing / "zarr.json").read_text())["attributes"]["observation_info"]
+    sm = simulator(backend="cpu", workers=4)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    if many:
+        assert sm.observemany(
+            sourcenames=["target_0", "offset_1"], spwname="band6_0",
+            starttimes=["40s", "60s"], stoptimes=["60s", "80s"],
+            add_observation=True, project=project, observer="CASA simulator",
+        )
+    else:
+        assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s",
+                          add_observation=True, project=project, observer="CASA simulator")
+    assert _stored_msv4_files(path) == original
+    assert sm.close()
+    assert "OBSERVATION.TIME_RANGE" in capfd.readouterr().err
+    after = _stored_msv4_files(path)
+    assert {key: after[key] for key in original} == original
+
+    appended = sorted(child for child in path.iterdir() if child.is_dir() and child != existing)
+    assert len(appended) == (2 if many else 1)
+    headers = [json.loads((child / "zarr.json").read_text())["attributes"] for child in appended]
+    info = headers[0]["observation_info"]
+    assert all(record["observation_info"] == info for record in headers)
+    assert info["project_UID"] == project
+    assert info["observer"] == ["CASA simulator"]
+    assert info["release_date"] == "1858-11-17T00:00:00.000000"
+    assert all(record["creation_date"] != info["release_date"] for record in headers)
+    assert info["session_reference_UID"] != before.get("session_reference_UID")
+    assert all(set(record["data_groups"]) == {"base", "corrected", "model"} for record in headers)
+    original_antennas = _stored_msv4_files(existing / "antenna_xds")
+    for child in appended:
+        antennas = _stored_msv4_files(child / "antenna_xds")
+        assert json.loads(antennas.pop(Path("zarr.json")))["attributes"]["overall_telescope_name"] == "Unknown"
+        assert antennas == {key: value for key, value in original_antennas.items()
+                            if key != Path("zarr.json")}
+
+    reopened = simulator(backend="cpu")
+    assert reopened.openfromms(str(path))
+    assert reopened.close()
+    vis = tmp_path / "readback.ms"
+    report = casars.tasks.msconvert(
+        vis=str(path), outputvis=str(vis), outformat="msv2", padding="omitted",
+        datagroups=["base", "corrected", "model"],
+    )
+    assert report.successful, report.describe()
+    with closing(open_table(vis)) as table:
+        scans = read_column(table, "SCAN_NUMBER")
+        old = scans <= 2
+        assert old.sum() == 144
+        assert (~old).sum() == (144 if many else 72)
+        np.testing.assert_array_equal(read_column(table, "OBSERVATION_ID")[old], 0)
+        np.testing.assert_array_equal(read_column(table, "OBSERVATION_ID")[~old], 1)
+        for column in ("DATA", "CORRECTED_DATA", "MODEL_DATA"):
+            np.testing.assert_array_equal(read_column(table, column)[~old], 0)
+        np.testing.assert_array_equal(np.unique(scans[~old]), [3, 4] if many else [3])
+    with closing(open_table(vis / "OBSERVATION")) as table:
+        assert read_column(table, "PROJECT") == ["CASA simulation", project]
+        assert read_column(table, "TELESCOPE_NAME") == ["ALMA", "Unknown"]
+        assert read_column(table, "RELEASE_DATE")[1] == 0.0
+    with closing(open_table(vis / "POINTING")) as table:
+        assert table.nrows() == (64 if many else 48)
+
+    if many:
+        # An older dataset can omit its optional overall name. Its
+        # fallback must leave the other session's declaration intact.
+        header = existing / "antenna_xds" / "zarr.json"
+        metadata = json.loads(header.read_text())
+        del metadata["attributes"]["overall_telescope_name"]
+        header.write_text(json.dumps(metadata))
+        mixed = tmp_path / "mixed.ms"
+        report = casars.tasks.msconvert(vis=str(path), outputvis=str(mixed),
+                                         outformat="msv2", padding="omitted")
+        assert report.successful, report.describe()
+        with closing(open_table(mixed / "OBSERVATION")) as table:
+            assert read_column(table, "TELESCOPE_NAME") == ["ALMA", "Unknown"]
+
+
+@needs_measures
+def test_msv4_conversion_keeps_telescope_without_optional_declaration(tmp_path: Path) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    header, = path.glob("*/antenna_xds/zarr.json")
+    metadata = json.loads(header.read_text())
+    del metadata["attributes"]["overall_telescope_name"]
+    header.write_text(json.dumps(metadata))
+    vis = tmp_path / "native.ms"
+    report = casars.tasks.msconvert(vis=str(path), outputvis=str(vis), outformat="msv2")
+    assert report.successful, report.describe()
+    with closing(open_table(vis / "OBSERVATION")) as table:
+        assert read_column(table, "TELESCOPE_NAME") == ["ALMA"]
+
+
+@needs_measures
+@pytest.mark.parametrize("oversized", ["project", "pointings", "header"])
+def test_msv4_append_admits_the_new_observation_before_copying(
+    tmp_path: Path, oversized: str
+) -> None:
+    path = _msv4_scratch_append_fixture(tmp_path)
+    original = _stored_msv4_files(path)
+    sm = simulator(backend="cpu", memory_budget=4 << 20)
+    assert sm.openfromms(str(path))
+    assert sm.settimes(integrationtime="10s", usehourangle=False,
+                       referencetime="UTC 2024/06/01/00:00:00")
+    if oversized == "header":
+        assert sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s",
+                          add_observation=True, project="P" * (512 << 10))
+        with pytest.raises(RuntimeError, match="new MSv4 observing session's header"):
+            sm.close()
+    else:
+        with pytest.raises(RuntimeError, match="MSv4 simulator's appended scan plan"):
+            if oversized == "project":
+                sm.observe("target_0", "band6_0", starttime="40s", stoptime="60s",
+                           add_observation=True, project="P" * (4 << 20))
+            else:
+                sm.observemany(sourcenames=["target_0"] * 100_000, spwname="band6_0",
+                               starttimes=["40s"] * 100_000, stoptimes=["50s"] * 100_000,
+                               add_observation=True)
+        assert sm.close()
+    assert _stored_msv4_files(path) == original
+    assert all(not entry.name.startswith(".scratch.ps.zarr") for entry in tmp_path.iterdir())
+
+
+@needs_measures
+def test_msv4_refused_first_field_leaves_the_next_hour_angle_unchanged(tmp_path: Path) -> None:
+    source = _msv4_scratch_append_fixture(tmp_path)
+    results = []
+    for initial_failure in (True, False):
+        path = tmp_path / f"trial-{initial_failure}.ps.zarr"
+        shutil.copytree(source, path)
+        original = _stored_msv4_files(path)
+        sm = simulator(backend="cpu", memory_budget=4 << 20)
+        assert sm.openfromms(str(path))
+        assert sm.settimes(integrationtime="10s", usehourangle=True,
+                           referencetime="UTC 2024/06/01/00:00:00")
+        if initial_failure:
+            with pytest.raises(RuntimeError, match="extending stored simulation integrations"):
+                sm.observemany(sourcenames=["target_0"] * 25_000, spwname="band6_0",
+                               starttimes=["40s"] * 25_000, stoptimes=["50s"] * 25_000,
+                               add_observation=True)
+            assert _stored_msv4_files(path) == original
+        assert sm.observe("offset_1", "band6_0", starttime="40s", stoptime="60s")
+        assert sm.close()
+        vis = tmp_path / f"trial-{initial_failure}.ms"
+        report = casars.tasks.msconvert(vis=str(path), outputvis=str(vis),
+                                         outformat="msv2", padding="omitted")
+        assert report.successful, report.describe()
+        with closing(open_table(vis)) as table:
+            appended = read_column(table, "SCAN_NUMBER") == 3
+            assert appended.sum() == 72
+            results.append(read_column(table, "TIME")[appended])
+    np.testing.assert_array_equal(*results)
+
+
+@needs_measures
+@pytest.mark.parametrize("reverse", [False, True], ids=["name-length", "scan-order"])
+def test_msv4_append_uses_max_scan_with_long_dataset_names(tmp_path: Path, reverse: bool) -> None:
+    path = tmp_path / "append.ps.zarr"
+    sm = simulator(backend="cpu")
+    assert sm.open(str(path), outformat="msv4")
+    configure(sm)
+    assert sm.observe("F", "L", starttime="0s", stoptime="20s")
+    assert sm.observe("F", "L", starttime="20s", stoptime="40s")
+    assert sm.close()
+    first, second = sorted(entry for entry in path.iterdir() if entry.is_dir())
+    short, long = ("a", "z" * 253)
+    first.rename(path / (long if reverse else short))
+    second.rename(path / (short if reverse else long))
+    previous = _stored_msv4_files(path)
+
+    continuation = _msv4_append_session(path)
+    assert continuation.observe("F_0", "L_0", starttime="40s", stoptime="60s")
+    assert continuation.close()
+    actual = _stored_msv4_files(path)
+    assert {name: actual[name] for name in previous} == previous
+    created = {name.parts[0] for name in actual.keys() - previous.keys()}
+    assert len(created) == 1 and len(next(iter(created))) < 64
+    vis = tmp_path / "reopened.ms"
+    report = casars.tasks.msconvert(
+        vis=str(path), outputvis=str(vis), outformat="msv2", padding="omitted"
+    )
+    assert report.successful, report.describe()
+    with closing(open_table(vis)) as table:
+        assert table.nrows() == 60
+        np.testing.assert_array_equal(np.unique(read_column(table, "SCAN_NUMBER")), [1, 2, 3])
+
+
+@needs_measures
+@pytest.mark.parametrize("metadata_change", ["missing-processor", "overall-telescope"])
+def test_msv4_append_inherits_telescope_and_missing_processor(
+    tmp_path: Path, metadata_change: str
+) -> None:
+    path = tmp_path / "append.ps.zarr"
+    _msv4_append_fixture(path)
+    source = next(entry for entry in path.iterdir() if entry.is_dir())
+    group = source / "zarr.json"
+    antennas = source / "antenna_xds"
+    if metadata_change == "missing-processor":
+        metadata = json.loads(group.read_text())
+        del metadata["attributes"]["processor_info"]
+        group.write_text(json.dumps(metadata))
+    else:
+        metadata = json.loads((antennas / "zarr.json").read_text())
+        metadata["attributes"]["overall_telescope_name"] = "Merged Array"
+        (antennas / "zarr.json").write_text(json.dumps(metadata))
+    previous = _stored_msv4_files(path)
+
+    sm = _msv4_append_session(path)
+    assert sm.observe("F_0", "L_0", starttime="20s", stoptime="40s")
+    assert sm.close()
+    result = next(entry for entry in path.iterdir() if entry.is_dir() and entry != source)
+    old_attributes = json.loads(group.read_text())["attributes"]
+    new_attributes = json.loads((result / "zarr.json").read_text())["attributes"]
+    assert ("processor_info" in new_attributes) == ("processor_info" in old_attributes)
+    assert new_attributes.get("processor_info") == old_attributes.get("processor_info")
+    assert _stored_msv4_files(result / "antenna_xds") == _stored_msv4_files(antennas)
+    current = _stored_msv4_files(path)
+    assert {name: current[name] for name in previous} == previous
+
+
+@needs_measures
+@pytest.mark.parametrize("profile", ["unit", "consolidated", "replacement", "budget", "grown-root"])
+def test_msv4_append_refusal_preserves_the_store(tmp_path: Path, profile: str) -> None:
+    path = tmp_path / "kept.ps.zarr"
+    _msv4_append_fixture(path)
+    if profile == "unit":
+        unit = next(path.glob("*/VISIBILITY/zarr.json"))
+        metadata = json.loads(unit.read_text())
+        metadata["attributes"]["units"] = "mJy"
+        unit.write_text(json.dumps(metadata))
+    if profile == "consolidated":
+        root = path / "zarr.json"
+        metadata = json.loads(root.read_text())
+        metadata["consolidated_metadata"] = {
+            "kind": "inline", "must_understand": False, "metadata": {},
+        }
+        root.write_text(json.dumps(metadata))
+    sm = _msv4_append_session(path, 4 << 20 if profile in ("budget", "grown-root") else 512 << 20)
+    previous = _stored_msv4_files(path)
+    if profile == "unit":
+        with pytest.raises(NotImplementedError, match="base Jy group"):
+            sm.observe("F_0", "L_0", starttime="20s", stoptime="40s")
+    else:
+        stop = "1000000s" if profile == "budget" else "40s"
+        assert sm.observe("F_0", "L_0", starttime="20s", stoptime=stop)
+        if profile == "replacement":
+            displaced = tmp_path / "displaced.ps.zarr"
+            path.rename(displaced)
+            shutil.copytree(displaced, path)
+            (path / "replacement-marker").write_bytes(b"foreign")
+            assert _stored_msv4_files(displaced) == previous
+            previous = _stored_msv4_files(path)
+        if profile == "grown-root":
+            root = path / "zarr.json"
+            metadata = json.loads(root.read_text())
+            metadata["attributes"]["note"] = "A" * (2 << 20)
+            root.write_text(json.dumps(metadata))
+            previous = _stored_msv4_files(path)
+        expected = {
+            "consolidated": (NotImplementedError, "consolidated metadata"),
+            "replacement": (RuntimeError, "changed since the stored scans"),
+            "budget": (RuntimeError, "resource policy"),
+            "grown-root": (RuntimeError, "append's stored root metadata"),
+        }
+        kind, message = expected[profile]
+        with pytest.raises(kind, match=message):
+            sm.close()
+    assert _stored_msv4_files(path) == previous
+    assert all(not entry.name.startswith(".kept.ps.zarr") for entry in tmp_path.iterdir())
+
+
+@needs_measures
+def test_creation_format_refusals_leave_existing_session_or_product(tmp_path: Path) -> None:
+    path = tmp_path / "kept.ms"
+    sm = simulator()
+    assert sm.open(str(path), outformat="msv4")
+    with pytest.raises(ValueError, match="outformat"):
+        sm.open(str(tmp_path / "invalid"), outformat="fits")
+    assert sm.name() == str(path)
+    assert not list(tmp_path.iterdir())
+    configure(sm)
+    assert sm.observe("F", "L", starttime="0s", stoptime="20s")
+    assert sm.close()
+
+    original = (path / "zarr.json").read_bytes()
+    assert sm.open(str(path), outformat="msv4")
+    configure(sm)
+    assert sm.observe("F", "L", starttime="0s", stoptime="10s")
+    with pytest.raises(RuntimeError, match="exists"):
+        sm.close()
+    assert (path / "zarr.json").read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@needs_measures
+@pytest.mark.parametrize("duplicate_names", [False, True])
+def test_empty_or_ambiguous_msv4_does_not_publish(tmp_path: Path, duplicate_names: bool) -> None:
+    sm = simulator()
+    assert sm.open(str(tmp_path / "invalid.ps.zarr"), outformat="msv4")
+    if duplicate_names:
+        configure(sm, duplicate_names=True)
+        assert sm.observe("F", "L", starttime="0s", stoptime="10s")
+    expected = "distinct antenna names" if duplicate_names else "needs a populated dataset"
+    with pytest.raises(NotImplementedError, match=expected):
+        sm.close()
+    assert not list(tmp_path.iterdir())
+
+
+@needs_measures
+def test_msv4_refuses_an_unadmitted_time_axis(tmp_path: Path) -> None:
+    sm = simulator(memory_budget=32 << 20, workers=1, backend="cpu")
+    assert sm.open(str(tmp_path / "too-long.ps.zarr"), outformat="msv4")
+    configure(sm)
+    assert sm.observe("F", "L", starttime="0s", stoptime="10000000s")
+    with pytest.raises(RuntimeError, match="MSv4 catalogue and grid coordinates"):
+        sm.close()
+    assert not list(tmp_path.iterdir())
+
+
+@needs_measures
+@pytest.mark.parametrize("field", ["short", "long" * 1024], ids=["short", "long"])
+def test_msv4_admits_the_label_width_at_fixed_grid_shape(tmp_path: Path, field: str) -> None:
+    path = tmp_path / "field.ps.zarr"
+    sm = simulator(memory_budget=32 << 20, workers=1, backend="cpu")
+    assert sm.open(str(path), outformat="msv4")
+    assert sm.setconfig(telescopename="VLA", x=X[:2], y=Y[:2], z=Z[:2],
+                        dishdiameter=[25.0], antname=["A1", "A2"], padname=["P1", "P2"])
+    assert sm.setspwindow(spwname="L", freq="1.4GHz", deltafreq="1MHz",
+                          freqresolution="1MHz", nchannels=1, stokes="RR")
+    assert sm.settimes(integrationtime="10s", usehourangle=False, referencetime=REFERENCE)
+    assert sm.setfield(sourcename=field, sourcedirection=DIRECTION)
+    assert sm.setauto(0)
+    assert sm.observe(field, "L", starttime="0s", stoptime="40960s")
+    if field == "short":
+        assert sm.close()
+        assert (path / "zarr.json").is_file()
+    else:
+        with pytest.raises(RuntimeError, match="MSv4 catalogue and grid coordinates"):
+            sm.close()
+        assert not list(tmp_path.iterdir())
+
+
+@needs_measures
+@pytest.mark.parametrize("weight", [float("inf"), 1e100], ids=["infinite", "f32-overflow"])
+def test_msv4_refuses_nonfinite_weights_without_losing_rows(tmp_path: Path, weight: float) -> None:
+    path = tmp_path / "nonfinite.ps.zarr"
+    sm = simulator(backend="cpu", workers=1)
+    assert sm.open(str(path), outformat="msv4")
+    configure(sm)
+    assert sm.setauto(weight)
+    assert sm.observe("F", "L", starttime="0s", stoptime="10s")
+    with pytest.raises(NotImplementedError, match="nonfinite visibility weights.*padding"):
+        sm.close()
+    assert not list(tmp_path.iterdir())
+
+    legacy = tmp_path / "legacy.ms"
+    assert sm.open(str(legacy))
+    configure(sm)
+    assert sm.setauto(weight)
+    assert sm.observe("F", "L", starttime="0s", stoptime="10s")
+    assert sm.close()
+    with closing(open_table(legacy)) as table:
+        assert table.nrows() == 10
+        autos = np.equal(read_column(table, "ANTENNA1"), read_column(table, "ANTENNA2"))
+        assert np.count_nonzero(autos) == 4
+        values = read_column(table, "WEIGHT")
+        assert np.isposinf(values[autos]).all()
+        assert np.isfinite(values[~autos]).all()
+
+
+@needs_measures
+@pytest.mark.parametrize("offset", [0.0, 2e-4], ids=["feed-identities", "beam-offset"])
+def test_msv4_refuses_unrepresentable_feed_layouts(tmp_path: Path, offset: float) -> None:
+    path = tmp_path / "feeds.ps.zarr"
+    sm = simulator(backend="cpu", workers=1)
+    assert sm.open(str(path), outformat="msv4")
+    configure(sm)
+    assert sm.setfeed(mode="list", x=[0., offset], y=[0., 0.], pol=["R", "R"])
+    assert sm.observe("F", "L", starttime="0s", stoptime="10s")
+    with pytest.raises(NotImplementedError, match="multiple feed IDs or nonzero feed offsets"):
+        sm.close()
+    assert not list(tmp_path.iterdir())
+
+    native = tmp_path / "feeds.ms"
+    assert sm.open(str(native))
+    configure(sm)
+    assert sm.setfeed(mode="list", x=[0., offset], y=[0., 0.], pol=["R", "R"])
+    assert sm.observe("F", "L", starttime="0s", stoptime="10s")
+    assert sm.close()
+    with closing(open_table(native)) as main:
+        assert read_column(main, "FEED1").tolist() == [0] * 10 + [1] * 10
+    with closing(open_table(native / "FEED")) as feed:
+        np.testing.assert_array_equal(read_column(feed, "BEAM_OFFSET")[1], [[offset] * 2, [0.] * 2])
+
+
+@needs_measures
+@pytest.mark.parametrize("signal", [True, False], ids=["ordinary-sig", "false-sig"])
+def test_msv4_reports_source_lines_and_nondefault_signal_state(
+    tmp_path: Path, capfd, signal: bool
+) -> None:
+    sm = simulator(backend="cpu", workers=1)
+    assert sm.open(str(tmp_path / "reported.ps.zarr"), outformat="msv4")
+    configure(sm)
+    assert sm.observe("F", "L", starttime="0s", stoptime="10s", state_sig=signal)
+    assert sm.close()
+    report = capfd.readouterr().err
+    state_losses = [line for line in report.splitlines() if line.startswith("simulator: MSv4: STATE")]
+    assert bool(state_losses) == (not signal)
+    for name in ("REST_FREQUENCY", "TRANSITION", "SYSVEL"):
+        assert f"SOURCE.{name} is not carried" in report
+
+    native = tmp_path / "metadata.ms"
+    assert sm.open(str(native))
+    configure(sm)
+    assert sm.observe("F", "L", starttime="0s", stoptime="10s", state_sig=signal)
+    assert sm.close()
+    with closing(open_table(native / "STATE")) as state:
+        assert bool(read_column(state, "SIG")[0]) == signal
+    with closing(open_table(native / "SPECTRAL_WINDOW")) as window:
+        reference_frequency = read_column(window, "REF_FREQUENCY")[0]
+    with closing(open_table(native / "SOURCE")) as source:
+        # setfield records the first window's persisted reference frequency.
+        np.testing.assert_array_equal(read_column(source, "REST_FREQUENCY")[0], [reference_frequency])
+        np.testing.assert_array_equal(read_column(source, "TRANSITION")[0], ["X"])
+        np.testing.assert_array_equal(read_column(source, "SYSVEL")[0], [0.0])
 
 
 @needs_measures
@@ -1239,6 +2540,66 @@ def sky_model(tmp_path: Path) -> Path:
 
 
 @needs_measures
+@pytest.mark.parametrize(("outformat", "corrupt"), [
+    ("msv2", False), ("msv4", False), ("msv2", True), ("msv4", True),
+])
+def test_single_dish_sdgrid_creation_preserves_complex_autocorrelations(tmp_path, outformat, corrupt):
+    model = sky_model(tmp_path)
+    path = tmp_path / ("dish.ms" if outformat == "msv2" else "dish.ps.zarr")
+    sm = simulator(backend="cpu", workers=1)
+    assert sm.open(str(path), outformat=outformat)
+    assert sm.setconfig(
+        telescopename="VLA", x=X[:1], y=Y[:1], z=Z[:1], dishdiameter=[25.0],
+        mount=["ALT-AZ"], antname=["A1"], padname=["P1"], coordsystem="global",
+    )
+    assert sm.setspwindow(
+        spwname="L", freq="1.4GHz", deltafreq="1MHz", freqresolution="1MHz",
+        nchannels=4, stokes="RR LL",
+    )
+    assert sm.setfeed(mode="perfect R L")
+    assert sm.setfield(sourcename="F", sourcedirection=DIRECTION)
+    assert sm.settimes(integrationtime="10s", usehourangle=False, referencetime=REFERENCE)
+    assert sm.setoptions(ftmachine="sd", gridfunction="BOX")
+    assert sm.setauto(1.0)
+    assert sm.observe("F", "L", starttime="0s", stoptime="20s")
+    assert sm.predict(imagename=str(model), incremental=False)
+    if corrupt:
+        assert sm.setseed(617)
+        assert sm.setnoise(mode="simplenoise", simplenoise="0.1Jy")
+        assert sm.corrupt()
+    assert not path.exists()
+    if outformat == "msv4" and corrupt:
+        with pytest.raises(NotImplementedError, match="SDGrid creation with corruption"):
+            sm.close()
+        assert not path.exists()
+        assert not list(tmp_path.glob(".*dish*"))
+        return
+    assert sm.close()
+
+    if outformat == "msv4":
+        assert (path / "zarr.json").is_file()
+        reopened = tmp_path / "reopened.ms"
+        result = casars.tasks.msconvert(vis=str(path), outputvis=str(reopened), outformat="msv2")
+        assert result.successful and result.value["informat"] == "msv4"
+        path = reopened
+    with closing(open_table(path)) as table:
+        assert table.nrows() == 2
+        data = np.asarray(read_column(table, "DATA"))
+        assert data.dtype.kind == "c" and data.size == 16
+        if corrupt:
+            assert np.isfinite(data).all() and np.any(data != 1.0 + 0.0j)
+        else:
+            # CASA 6.7.6.14 returns the one-Jy central pixel in each BOX sample.
+            np.testing.assert_array_equal(data, 1.0 + 0.0j)
+        for column in ("ANTENNA1", "ANTENNA2", "UVW", "FLAG", "FLAG_ROW"):
+            np.testing.assert_array_equal(read_column(table, column), 0)
+        np.testing.assert_array_equal(read_column(table, "WEIGHT"), 1.0)
+        np.testing.assert_array_equal(read_column(table, "EXPOSURE"), 10.0)
+        np.testing.assert_array_equal(read_column(table, "TIME"),
+                                      58849.0 * 86400.0 + np.array([5.0, 15.0]))
+
+
+@needs_measures
 def test_auto_predicts_on_the_metal_device_as_the_cpu_does(tmp_path: Path) -> None:
     # 'auto' predicts on the machine's Metal device when it has one, which
     # agrees with the CPU to 1e-4 of the largest visibility.
@@ -1307,6 +2668,20 @@ def test_wproject_predicts_and_refuses_as_casa_does(
     with pytest.raises(RuntimeError, match="at least two planes"):
         sm.predict(imagename=str(model))
     sm.close()
+
+
+@needs_measures
+def test_msv4_refuses_multi_antenna_sdgrid_creation_before_shutdown(tmp_path: Path) -> None:
+    path = tmp_path / "single-dish.ps.zarr"
+    sm = simulator()
+    assert sm.open(str(path), outformat="msv4")
+    configure(sm)
+    assert sm.observe("F", "L", starttime="0s", stoptime="10s")
+    assert sm.setoptions(ftmachine="sd", gridfunction="BOX")
+    assert sm.predict(imagename=str(sky_model(tmp_path)))
+    with pytest.raises(NotImplementedError, match="SDGrid prediction requires a single antenna"):
+        sm.close()
+    assert not path.exists()
 
 
 @needs_measures

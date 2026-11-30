@@ -235,7 +235,8 @@ impl PreparedSelectedPointingCatalog {
     /// The rows as the observation boundary's pointing series: per antenna
     /// (an antenna's catalogue id is its `ANTENNA` row), in the catalog's
     /// (time, row) order, with their intervals and polynomial origins, and
-    /// coefficients padded with zeros to the most terms any row has.
+    /// coefficients scaled per axis to radians and padded with zeros
+    /// to the most terms any row has.
     ///
     /// # Errors
     ///
@@ -244,6 +245,7 @@ impl PreparedSelectedPointingCatalog {
     pub(crate) fn series(
         &self,
         aw_coverage: bool,
+        radians_per_unit: [f64; 2],
     ) -> Result<casa_observation::PointingSeries, casa_observation::ObservationError> {
         let frame = self
             .rows
@@ -271,9 +273,14 @@ impl PreparedSelectedPointingCatalog {
             let mut coefficients = Vec::with_capacity(rows.len() * 2 * terms);
             for row in rows {
                 let own = row.metadata.polynomial_terms;
-                for axis in 0..2 {
+                for (axis, scale) in radians_per_unit.into_iter().enumerate() {
                     let start = row.coefficient_offset + axis * own;
-                    coefficients.extend_from_slice(&self.coefficients[start..start + own]);
+                    let source = &self.coefficients[start..start + own];
+                    if scale == 1.0 {
+                        coefficients.extend_from_slice(source);
+                    } else {
+                        coefficients.extend(source.iter().map(|value| value * scale));
+                    }
                     coefficients.extend(std::iter::repeat_n(0.0, terms - own));
                 }
             }

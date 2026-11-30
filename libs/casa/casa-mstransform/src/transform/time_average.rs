@@ -12,7 +12,8 @@ use casa_ms::MeasurementSet;
 use casa_ms::selection::ResolvedMsSelectionRow;
 
 use super::selection_metadata::MainRowOrder;
-use super::{MsTransformError, TimeAverageOptions, scalar_i32};
+use super::time_work::METADATA_ROWS;
+use super::{MsTransformError, TimeAverageOptions, TimeWork, scalar_i32};
 
 /// The columns used by the visibility iterator to establish a chunk.
 /// A dimension selected by `timespan` is zeroed before building this key.
@@ -99,6 +100,7 @@ pub(super) fn plan(
     options: TimeAverageOptions,
     order: MainRowOrder,
     chunk_interval: Option<f64>,
+    work: TimeWork<'_>,
 ) -> Result<Vec<TimeGroup>, MsTransformError> {
     let input_path = input.path().unwrap_or_else(|| Path::new("<memory>"));
     let table_error = |source| MsTransformError::MutateMeasurementSet {
@@ -116,6 +118,7 @@ pub(super) fn plan(
     let baseline = matches!(order, MainRowOrder::Baseline);
     let beam_order = matches!(order, MainRowOrder::SingleDish | MainRowOrder::Atmosphere);
     let combine_spectral_windows = matches!(order, MainRowOrder::SpectralWindowAverage);
+    work.check()?;
     let spectral_windows = if combine_spectral_windows {
         let descriptions = input
             .data_description()
@@ -163,27 +166,44 @@ pub(super) fn plan(
         ("SCAN_NUMBER", !options.span_scans),
         ("STATE_ID", !span_states),
     ];
+    let batch_rows = work.read_rows(rows.len(), 1);
     for (slot, (name, barrier)) in keys.into_iter().enumerate() {
         if !barrier {
             continue;
         }
-        let cells = table
-            .column_accessor(name)
-            .and_then(|column| column.scalar_cells_owned_for_rows(&rows))
-            .map_err(table_error)?;
-        for (sample, cell) in samples.iter_mut().zip(cells) {
-            sample.chunk.0[slot] = scalar_i32(cell.as_ref(), name, sample.row)?;
+        let column = table.column_accessor(name).map_err(table_error)?;
+        for (rows, samples) in rows.chunks(batch_rows).zip(samples.chunks_mut(batch_rows)) {
+            work.check()?;
+            #[cfg(feature = "transform-test-hooks")]
+            super::test_hooks::notify(super::test_hooks::Checkpoint::TimeMetadataStarted(
+                rows.len(),
+            ));
+            let cells = column
+                .scalar_cells_owned_for_rows(rows)
+                .map_err(table_error)?;
+            for (sample, cell) in samples.iter_mut().zip(cells) {
+                sample.chunk.0[slot] = scalar_i32(cell.as_ref(), name, sample.row)?;
+            }
+            #[cfg(feature = "transform-test-hooks")]
+            super::test_hooks::notify(super::test_hooks::Checkpoint::TimeMetadataFinished(
+                rows.len(),
+            ));
         }
     }
     if baseline {
         // Single-dish line fitting puts DATA_DESC_ID before scan, state and field.
-        for sample in &mut samples {
-            sample.chunk.0.rotate_right(1);
+        for block in samples.chunks_mut(METADATA_ROWS) {
+            work.check()?;
+            for sample in block {
+                sample.chunk.0.rotate_right(1);
+            }
         }
     }
     if options.max_uvw_distance > 0.0 {
         let column = table.column_accessor("UVW").map_err(table_error)?;
-        for (rows, samples) in rows.chunks(4096).zip(samples.chunks_mut(4096)) {
+        let uvw_rows = work.read_rows(METADATA_ROWS, 3 * size_of::<f64>());
+        for (rows, samples) in rows.chunks(uvw_rows).zip(samples.chunks_mut(uvw_rows)) {
+            work.check()?;
             let uvw = column
                 .array_cells_owned_uncached(rows)
                 .map_err(table_error)?;
@@ -197,13 +217,14 @@ pub(super) fn plan(
             }
         }
     }
-    Ok(group_baselines(
+    group_baselines_cancellable(
         samples,
         options.interval_seconds,
         options.max_uvw_distance,
         &spectral_windows,
         chunk_interval,
-    ))
+        work,
+    )
 }
 
 pub(super) fn uvw_coordinates(uvw: Option<&ArrayValue>) -> Option<[f64; 3]> {
@@ -287,7 +308,7 @@ pub fn selected_plot_time_groups(
     };
     let chunk_interval = (phase_references == PlotTimePhaseReferences::TimeAveragedShift)
         .then_some(options.interval_seconds);
-    let groups = plan(ms, rows, options, order, chunk_interval)?;
+    let groups = plan(ms, rows, options, order, chunk_interval, TimeWork(None))?;
     let collect_phase_references = phase_references != PlotTimePhaseReferences::None;
     let buffers = if collect_buffers {
         plot_time_buffers(&groups)
@@ -380,12 +401,32 @@ fn plot_time_buffers(groups: &[TimeGroup]) -> Vec<Range<usize>> {
 }
 
 pub(crate) fn group_baselines(
-    mut samples: Vec<TimeSample>,
+    samples: Vec<TimeSample>,
     timebin: f64,
     max_uvw_distance: f64,
     spectral_windows: &[i32],
     chunk_interval: Option<f64>,
 ) -> Vec<TimeGroup> {
+    group_baselines_cancellable(
+        samples,
+        timebin,
+        max_uvw_distance,
+        spectral_windows,
+        chunk_interval,
+        TimeWork(None),
+    )
+    .expect("grouping without a cancellation token")
+}
+
+fn group_baselines_cancellable(
+    mut samples: Vec<TimeSample>,
+    timebin: f64,
+    max_uvw_distance: f64,
+    spectral_windows: &[i32],
+    chunk_interval: Option<f64>,
+    work: TimeWork<'_>,
+) -> Result<Vec<TimeGroup>, MsTransformError> {
+    work.check()?;
     samples.sort_unstable_by(|left, right| {
         left.chunk
             .cmp(&right.chunk)
@@ -403,7 +444,10 @@ pub(crate) fn group_baselines(
     let mut active: Vec<TimeGroup> = Vec::new();
     let mut chunk_first: Option<TimeSample> = None;
     let mut buffer_start: Option<TimeSample> = None;
-    for sample in samples {
+    for (index, sample) in samples.into_iter().enumerate() {
+        if index % METADATA_ROWS == 0 {
+            work.check()?;
+        }
         if chunk_first.is_none_or(|first| {
             first.chunk != sample.chunk
                 // MSInterval starts each time chunk at its first timestamp less 0.01 s.
@@ -448,7 +492,10 @@ pub(crate) fn group_baselines(
     finished.append(&mut active);
     let mut previous = None;
     let mut row = 0;
-    for group in &mut finished {
+    for (index, group) in finished.iter_mut().enumerate() {
+        if index % METADATA_ROWS == 0 {
+            work.check()?;
+        }
         if previous != Some(group.input_chunk_first) {
             previous = Some(group.input_chunk_first);
             row = 0;
@@ -456,7 +503,8 @@ pub(crate) fn group_baselines(
         group.row_in_chunk = row;
         row += 1;
     }
-    finished
+    work.check()?;
+    Ok(finished)
 }
 
 /// Row-level values consumed and emitted independently of the visibility cube.

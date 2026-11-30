@@ -74,7 +74,7 @@ impl PyMsTool {
         options: &LegacyStatWtOptions,
         timebin: Option<&Variant>,
     ) -> PyResult<bool> {
-        let mut attached = self.attached.lock().map_err(runtime_error)?;
+        let mut attached = self.attached.lock()?;
         let ms = attached
             .as_mut()
             .ok_or_else(|| runtime_error("Table ... Null table object does not exist"))?;

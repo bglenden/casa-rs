@@ -34,16 +34,17 @@ use ndarray::IxDyn;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::observation_io::summary::{
+    ScanRow, ScanRows, UsageColumns, msv2_scan_rows, msv2_usage_columns, planned_scalar_scan_rows,
+};
 #[cfg(test)]
 use crate::selection::parser::{parse_correlation_selector, selection_from_options};
 use crate::selection::{MsSelection, resolve_row_indices_with_system_budget};
 use crate::subtables::measured_columns::selected_antenna_positions;
 use crate::subtables::{
     FieldDirectionColumn, MetadataDirection, SubTable, antenna_observatory_offsets, get_i32,
-    has_column,
 };
-use crate::tool_scan_summary::{take_double, take_integer};
-use crate::{MeasurementSet, MsError, MsReadPlan, MsResult, MsSelectionIoBudget};
+use crate::{MeasurementSet, MsError, MsResult};
 
 mod summary;
 
@@ -161,6 +162,18 @@ impl ListObsOptions {
             || self.intent.is_some()
             || self.msselect.is_some()
             || self.feed.is_some()
+    }
+
+    /// Whether the row selectors are limited to field, scan, time and spectral window.
+    pub fn supports_plain_summary_selection(&self) -> bool {
+        self.antenna.is_none()
+            && self.observation.is_none()
+            && self.array.is_none()
+            && self.uvrange.is_none()
+            && self.correlation.is_none()
+            && self.intent.is_none()
+            && self.msselect.is_none()
+            && self.feed.is_none()
     }
 
     fn validate_supported(&self) -> MsResult<()> {
@@ -332,7 +345,7 @@ pub struct ObservationSummary {
 pub struct ScanSummary {
     /// OBSERVATION_ID for the grouped rows.
     pub observation_id: i32,
-    /// ARRAY_ID for the grouped rows.
+    /// ARRAY_ID for the grouped rows. -1 is used where MSv4 has no array axis.
     pub array_id: i32,
     /// SCAN_NUMBER for the grouped rows.
     pub scan_number: i32,
@@ -350,9 +363,9 @@ pub struct ScanSummary {
     pub data_description_ids: Vec<i32>,
     /// Distinct SPECTRAL_WINDOW_ID values derived from `data_description_ids`.
     pub spectral_window_ids: Vec<i32>,
-    /// Distinct STATE_ID values present in the scan group.
+    /// Distinct STATE_ID values present in the scan group. Empty for MSv4.
     pub state_ids: Vec<i32>,
-    /// Scan intents derived from the STATE subtable.
+    /// Scan intents from the MSv2 STATE table or the MSv4 partition.
     pub scan_intents: Vec<String>,
     /// Earliest MAIN.TIME in the group, in MJD seconds.
     pub start_mjd_seconds: f64,
@@ -449,7 +462,7 @@ pub struct SpectralWindowSummary {
 /// Summary of one SOURCE subtable row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SourceSummary {
-    /// Display ID for the SOURCE subtable row.
+    /// Display ID for the MSv2 SOURCE row, or the logical source for MSv4.
     pub source_id: i32,
     /// Source name.
     pub name: String,
@@ -497,18 +510,18 @@ pub struct AntennaSummary {
 }
 
 #[derive(Debug, Default, Clone)]
-struct MainUsage {
-    field_row_counts: HashMap<i32, usize>,
-    field_unflagged_row_counts: HashMap<i32, f64>,
-    unflagged_row_fractions: Option<Vec<f64>>,
-    used_field_ids: BTreeSet<usize>,
-    used_observation_ids: BTreeSet<usize>,
-    used_array_ids: BTreeSet<i32>,
-    used_antenna_ids: BTreeSet<usize>,
-    used_data_description_ids: BTreeSet<usize>,
-    time_range: Option<(f64, f64)>,
-    selected_row_count: usize,
-    selection_applied: bool,
+pub(crate) struct MainUsage {
+    pub(crate) field_row_counts: HashMap<i32, usize>,
+    pub(crate) field_unflagged_row_counts: HashMap<i32, f64>,
+    pub(crate) unflagged_row_fractions: Option<Vec<f64>>,
+    pub(crate) used_field_ids: BTreeSet<usize>,
+    pub(crate) used_observation_ids: BTreeSet<usize>,
+    pub(crate) used_array_ids: BTreeSet<i32>,
+    pub(crate) used_antenna_ids: BTreeSet<usize>,
+    pub(crate) used_data_description_ids: BTreeSet<usize>,
+    pub(crate) time_range: Option<(f64, f64)>,
+    pub(crate) selected_row_count: usize,
+    pub(crate) selection_applied: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -706,6 +719,7 @@ fn build_spectral_windows(
 fn build_sources(
     ms: &MeasurementSet,
     used_spw_ids: &BTreeSet<i32>,
+    referenced_sources: Option<&BTreeSet<i32>>,
 ) -> MsResult<Vec<SourceSummary>> {
     let source = match ms.source() {
         Ok(source) => source,
@@ -714,12 +728,20 @@ fn build_sources(
     };
     let mut summaries = Vec::with_capacity(source.row_count());
     for row in 0..source.row_count() {
-        let source_id = row as i32;
         let spw_id = source.i32(row, "SPECTRAL_WINDOW_ID")?;
         let matches_spw = spw_id < 0 || used_spw_ids.is_empty() || used_spw_ids.contains(&spw_id);
         if !matches_spw {
             continue;
         }
+        let source_id = if let Some(referenced) = referenced_sources {
+            let id = source.i32(row, "SOURCE_ID")?;
+            if !referenced.contains(&id) {
+                continue;
+            }
+            id
+        } else {
+            row as i32
+        };
         let rest_frequency_hz =
             extract_first_f64_opt(source.optional_array(row, "REST_FREQUENCY")?)?
                 .filter(|value| *value > 0.0);
