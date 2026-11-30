@@ -27,7 +27,7 @@ in `.ps.zarr`.
 | `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
 | `tasks.plotms(vis=…)` | Export time versus antenna declination | Yes | [Nearest J2000 pointing for one named autocorrelation](#export-antenna-declination), TXT | [Verify pointing, flags and text columns][plotms-format-tests] |
 | `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary | Yes | [Read-only unselected summary](#summarize-an-observation) | [Verify the held summary and reopen][ms-tool-summary-tests] |
-| `tools.msmetadata.open(msfile=…)` | Read stored antenna, field, observing-session and spectral-window metadata | Yes | [Catalogue and channel-axis queries](#read-the-stored-catalogue) | [Verify names, counts, frequencies and attachment lifecycle][msmetadata-format-tests] |
+| `tools.msmetadata.open(msfile=…)` | Read stored antenna, field, observing-session, scan and spectral-window metadata | Yes | [Catalogue and channel-axis queries](#read-the-stored-catalogue) | [Verify names, counts, frequencies and attachment lifecycle][msmetadata-format-tests] |
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
 [simulator-tp-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_simulator.py
@@ -226,6 +226,14 @@ stored channel order. `wvrspws()` finds stored water-vapour radiometer
 windows by name. XRADIO conversions can omit unused MSv2 windows and
 renumber the remaining ones. `reffreq` raises `NotImplementedError` when
 the store omits the reference frequency.
+
+`nscans()`, `scannumbers()`, `intents()`, `intentsforscan()`, and
+`scansforintent()` use the stored scan names and intent declarations.
+`nscans()` counts each scan within its observing session. `scannumbers()`
+returns unique numeric scan numbers, with optional selection by catalogue
+observation ID. The intent queries use the declarations in the selected
+sessions. Scan queries that return numbers require decimal scan names.
+MSv4 stores omit native array IDs, so use the default `arrayid=-1`.
 
 ## Choose the output format
 

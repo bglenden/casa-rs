@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from casars import tools
-from test_msexplore_formats import FIXTURES, trial_store
+from test_msexplore_formats import FIXTURES, trial_store, uncompressed_trial_msv4, write_labels
 
 
 TRIAL = (
@@ -71,6 +71,8 @@ def test_msmetadata_catalogue_reads_both_formats_without_visibility(tmp_path):
     assert metadata.projects() == [PROJECT]
     assert metadata.nspw() == 1
     assert metadata.nchan(0) == metadata.chanfreqs(0).size == metadata.chanwidths(0).size == 8
+    assert metadata.nscans() == 1
+    np.testing.assert_array_equal(metadata.scannumbers(), [1])
     assert metadata.nrows() == 120
 
     invalid = tmp_path / "invalid.ps.zarr"
@@ -158,6 +160,92 @@ def test_msmetadata_spectral_axes_follow_the_stored_window_order(tmp_path, suffi
     assert metadata.done()
     if before is not None:
         assert stored_entries(source) == before
+
+
+@pytest.mark.parametrize("suffix", ["ms", "ps.zarr"])
+def test_msmetadata_reports_stored_scan_and_intent_membership(tmp_path, suffix):
+    native = suffix == "ms"
+    source = trial_store(tmp_path, f"mssel_test_small.{suffix}", fixtures=FIXTURES if native else TRIAL)
+    before = stored_entries(source) if not native else None
+    expected = {
+        1: ["CALIBRATE_ATMOSPHERE#OFF_SOURCE", "CALIBRATE_ATMOSPHERE#ON_SOURCE",
+            "CALIBRATE_WVR#OFF_SOURCE", "CALIBRATE_WVR#ON_SOURCE"],
+        3: ["CALIBRATE_DELAY#ON_SOURCE", "CALIBRATE_PHASE#ON_SOURCE"],
+    }
+    metadata = tools.msmetadata()
+    assert metadata.open(str(source))
+    assert metadata.nscans() == 2
+    np.testing.assert_array_equal(metadata.scannumbers(), [1, 3])
+    np.testing.assert_array_equal(metadata.scannumbers(obsid=0), [1, 3])
+    assert metadata.intents() == sorted(expected[1] + expected[3])
+    for scan, intents in expected.items():
+        assert metadata.intentsforscan(scan, obsid=0) == intents
+        for intent in intents:
+            np.testing.assert_array_equal(metadata.scansforintent(intent, obsid=0), [scan])
+    np.testing.assert_array_equal(metadata.scansforintent("CALIBRATE*"), [1, 3])
+    np.testing.assert_array_equal(metadata.scansforintent("unmatched*"), [])
+    with pytest.raises(RuntimeError, match="Intent absent is not present"):
+        metadata.scansforintent("absent")
+    with pytest.raises(RuntimeError, match="No matching scans found"):
+        metadata.intentsforscan(4)
+    with pytest.raises(RuntimeError, match="Observation ID 9 out of range"):
+        metadata.scannumbers(obsid=9)
+    if not native:
+        with pytest.raises(NotImplementedError, match="array IDs for scan queries"):
+            metadata.scannumbers(arrayid=0)
+    assert metadata.done()
+    if before is not None:
+        assert stored_entries(source) == before
+
+
+def test_msmetadata_keeps_equal_scan_numbers_separate_across_sessions(tmp_path):
+    store = unpack(tmp_path, "ms_trial.ps.zarr")
+    first, second = store / "ms_trial_0", store / "ms_trial_1"
+    shutil.copytree(first, second)
+    attributes = json.loads((first / "zarr.json").read_text())["attributes"]
+    update_attributes(second, observation_info={**attributes["observation_info"], "project_UID": "second"})
+    first_intent, second_intent = "CALIBRATE_PHASE#ON_SOURCE", "OBSERVE_TARGET#ON_SOURCE"
+    for dataset, intent in ((first, first_intent), (second, second_intent)):
+        update_attributes(dataset / "scan_name", scan_intents=[intent])
+        chunk = next(file for file in (dataset / "VISIBILITY/c").rglob("*") if file.is_file())
+        chunk.write_bytes(b"invalid payload")
+
+    metadata = tools.msmetadata()
+    assert metadata.open(str(store))
+    assert metadata.nobservations() == metadata.nscans() == 2
+    np.testing.assert_array_equal(metadata.scannumbers(), [1])
+    assert metadata.intentsforscan(1) == [first_intent, second_intent]
+    for observation, intent in enumerate((first_intent, second_intent)):
+        np.testing.assert_array_equal(metadata.scannumbers(obsid=observation), [1])
+        assert metadata.intentsforscan(1, obsid=observation) == [intent]
+        np.testing.assert_array_equal(metadata.scansforintent(intent, obsid=observation), [1])
+        np.testing.assert_array_equal(metadata.scansforintent(intent, obsid=1 - observation), [])
+    assert metadata.done()
+
+
+def test_msmetadata_refuses_ambiguous_numeric_scan_names(tmp_path):
+    store = uncompressed_trial_msv4(tmp_path)
+    scan_name, = store.glob("*/scan_name")
+    count, = json.loads((scan_name / "zarr.json").read_text())["shape"]
+    write_labels(scan_name, ["01"] + ["1"] * (count - 1))
+    metadata = tools.msmetadata()
+    assert metadata.open(str(store))
+    assert metadata.nscans() == 2
+    for query in (metadata.scannumbers, lambda: metadata.intentsforscan(1)):
+        with pytest.raises(NotImplementedError, match="distinct names for the same scan number"):
+            query()
+    assert metadata.done()
+    write_labels(scan_name, ["calibration"] * count)
+    assert metadata.open(str(store)) and metadata.nscans() == 1
+    with pytest.raises(NotImplementedError, match="nonnumeric scan name"):
+        metadata.scannumbers()
+    assert metadata.done()
+    shutil.rmtree(scan_name)
+    assert metadata.open(str(store))
+    assert metadata.intents() == []
+    with pytest.raises(NotImplementedError, match="partition without scan_name"):
+        metadata.nscans()
+    assert metadata.done()
 
 
 def test_msmetadata_msv4_prefers_nominal_wvr_and_reports_an_unstated_reference(tmp_path):
