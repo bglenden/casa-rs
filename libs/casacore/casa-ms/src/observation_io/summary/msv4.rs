@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -61,7 +61,9 @@ pub struct Msv4FlagRow<'a> {
 /// the stored FLAG bytes even when an acquired row has a nonfinite weight.
 ///
 /// The opening, streaming batch and bound on report entries share the local
-/// observation budget. Consumers retain only their counts between calls.
+/// observation budget. The caller bounds its retained summary and its
+/// projected result from the maximum entry count and key bytes. A break
+/// means cancellation and the caller must discard the partial visit.
 ///
 /// # Errors
 /// The input lacks the required catalogue or payload, changes generation
@@ -71,36 +73,73 @@ pub fn visit_msv4_flag_rows(
     per_channel: bool,
     per_correlation: bool,
     cancellation: Option<&Cancellation>,
+    reserve_report: impl FnOnce(usize, usize) -> usize,
     mut visit: impl FnMut(Msv4FlagRow<'_>),
-) -> Result<(), ObservationError> {
+) -> Result<ControlFlow<()>, ObservationError> {
+    let cancelled = || cancellation.is_some_and(Cancellation::is_cancelled);
+    if cancelled() {
+        return Ok(ControlFlow::Break(()));
+    }
     let source = Msv4SummarySource::bind(path)?;
     let observation = source.open_base()?;
     let catalogue = observation.catalogue();
-    let (fixed, projection_scratch) = plan_catalogue(&observation, source.budget)?;
-    let fixed = fixed.saturating_add(flag_report_bytes(catalogue, per_channel, per_correlation));
-    grant(fixed.saturating_add(projection_scratch), source.budget)?;
-    let (_, indices) = catalogue_subtables(&observation)?;
-    for (index, &(window, _)) in indices.iter().enumerate() {
-        if cancellation.is_some_and(Cancellation::is_cancelled) {
-            break;
+    let (entries, key_bytes) = flag_report_size(catalogue, per_channel, per_correlation);
+    let fixed = observation
+        .held_bytes()
+        .saturating_add(
+            catalogue
+                .windows
+                .len()
+                .saturating_mul(size_of::<Option<i32>>()),
+        )
+        .saturating_add(reserve_report(entries, key_bytes));
+    grant(fixed, source.budget)?;
+    let windows = flag_summary_window_rows(catalogue)?;
+    for id in catalogue.partition_ids() {
+        if cancelled() {
+            return Ok(ControlFlow::Break(()));
         }
-        let id = PartitionId(index as u32);
-        let request = request(&observation, id, fixed, source.budget, ReadKind::FlagReport)?;
-        let names: Vec<_> = catalogue
-            .partition(id)
+        let partition = catalogue.partition(id);
+        let window = windows[partition.window.0 as usize].expect("catalogue window is in use");
+        let names_bytes = partition
+            .correlations
+            .len()
+            .saturating_mul(size_of::<&str>());
+        let request = request(
+            &observation,
+            id,
+            fixed.saturating_add(names_bytes),
+            source.budget,
+            ReadKind::FlagReport,
+        )?;
+        let names: Vec<_> = partition
             .correlations
             .iter()
             .map(|correlation| crate::stokes_name(correlation.casacore_code()))
             .collect();
         observation.visit_stored_flag_batches(&request, |batch, raw| {
-            if cancellation.is_some_and(Cancellation::is_cancelled) {
-                return Ok(false);
-            }
-            visit_flag_batch(batch, raw, window, &names, &mut visit)?;
-            Ok(true)
+            visit_flag_batch(batch, raw, window, &names, &cancelled, &mut visit)
         })?;
     }
-    source.verify_generation()
+    if cancelled() {
+        return Ok(ControlFlow::Break(()));
+    }
+    source.verify_generation()?;
+    Ok(ControlFlow::Continue(()))
+}
+
+/// The spectral-window row order used by the plain summary's projection.
+/// The report needs only the referenced window identities.
+fn flag_summary_window_rows(catalogue: &Catalogue) -> Result<Vec<Option<i32>>, ObservationError> {
+    let mut windows = vec![None; catalogue.windows.len()];
+    for partition in &catalogue.partitions {
+        windows[partition.window.0 as usize] = Some(0);
+    }
+    for (index, window) in windows.iter_mut().flatten().enumerate() {
+        *window = i32::try_from(index)
+            .map_err(|_| unsupported("too many spectral windows in the MSv4 flag summary"))?;
+    }
+    Ok(windows)
 }
 
 fn visit_flag_batch(
@@ -108,8 +147,9 @@ fn visit_flag_batch(
     raw: &[u8],
     window: i32,
     correlations: &[&'static str],
+    cancelled: &impl Fn() -> bool,
     visit: &mut impl FnMut(Msv4FlagRow<'_>),
-) -> Result<(), ObservationError> {
+) -> Result<bool, ObservationError> {
     let catalogue = batch.catalogue;
     let partition = catalogue.partition(batch.partition);
     let weights = batch.group.weights.expect("weights were requested");
@@ -124,6 +164,9 @@ fn visit_flag_batch(
         .zip(weights.outer_iter())
         .enumerate()
     {
+        if cancelled() {
+            return Ok(false);
+        }
         if !has_finite_weight(&weights) {
             continue;
         }
@@ -148,10 +191,14 @@ fn visit_flag_batch(
             flags,
         });
     }
-    Ok(())
+    Ok(true)
 }
 
-fn flag_report_bytes(catalogue: &Catalogue, per_channel: bool, per_correlation: bool) -> usize {
+fn flag_report_size(
+    catalogue: &Catalogue,
+    per_channel: bool,
+    per_correlation: bool,
+) -> (usize, usize) {
     let mut entries = 1_usize
         .saturating_add(catalogue.antennas.len())
         .saturating_add(catalogue.fields.len())
@@ -178,11 +225,13 @@ fn flag_report_bytes(catalogue: &Catalogue, per_channel: bool, per_correlation: 
         .map(|entry| entry.name.len())
         .chain(catalogue.fields.iter().map(|entry| entry.name.len()))
         .fold(0_usize, usize::saturating_add);
-    // Decimal keys, combined channel or correlation keys, their owned
-    // strings, and the eventual ordered task record can coexist.
-    btree_node_bytes::<String, (u64, u64)>(entries)
-        .saturating_add(entries.saturating_mul(192))
-        .saturating_add(names.saturating_mul(4))
+    // Numeric IDs including combined axes fit two signed 64-bit decimals
+    // and the separator. Catalogue names have their own length bound.
+    const NUMERIC_KEY_BYTES: usize = 2 * "-9223372036854775808".len() + 1;
+    (
+        entries,
+        names.saturating_add(entries.saturating_mul(NUMERIC_KEY_BYTES)),
+    )
 }
 
 pub(super) fn summarize(

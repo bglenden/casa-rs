@@ -181,7 +181,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
     }
     // The CASA task derives persistence from action, including when the
     // caller supplied its hidden writeflags argument explicitly.
-    let report = report::run(&path, &request, !calculate)?;
+    let report = report::run(task, &path, &request, !calculate)?;
     if calculate {
         // Decide once before publishing threshold files or saved commands.
         check_cancelled(task)?;

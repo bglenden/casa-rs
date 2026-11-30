@@ -7,9 +7,10 @@ use std::path::Path;
 use casa_flagging::FlagDataMode;
 use casa_flagging::{FlagDataReport, FlagDataRequest, FlaggingError, flagdata_path_with_model};
 
-use crate::TaskFailure;
+use crate::{TaskFailure, TaskInvocation};
 
 pub(super) fn run(
+    task: &TaskInvocation<'_>,
     path: &Path,
     request: &FlagDataRequest,
     persist: bool,
@@ -44,11 +45,13 @@ pub(super) fn run(
             .at("vis"));
         }
         if request.display_column_is_scalar {
+            let name_bytes = task.required_text("name")?.len();
             casa_flagging::flagdata_msv4_summary(
                 path,
                 options.spwchan,
                 options.spwcorr,
                 request.cancellation.as_ref(),
+                |entries, key_bytes| reserve_result(entries, key_bytes, name_bytes),
             )
         } else {
             Err(FlaggingError::DisplayColumnVector)
@@ -57,7 +60,10 @@ pub(super) fn run(
         run_native()
     };
     #[cfg(not(unix))]
-    let result = run_native();
+    let result = {
+        let _ = task;
+        run_native()
+    };
     result.map_err(|error| match error {
         FlaggingError::Interrupted => TaskFailure::interrupted(error.to_string()),
         FlaggingError::MissingCorrelationSummary => {
@@ -91,4 +97,55 @@ pub(super) fn run(
         }
         error => TaskFailure::execution(error.to_string()),
     })
+}
+
+/// Bound the three representations held while constructing the task success:
+/// the ordered CASA result, the structured provider report, and its text.
+#[cfg(unix)]
+fn reserve_result(entries: usize, key_bytes: usize, name_bytes: usize) -> usize {
+    use casa_contracts::CasaEntry;
+    use casa_core::memory::btree_node_bytes;
+    use serde_json::Value;
+
+    // The ordered root has up to nine axes, plus overall counts, name and type.
+    const CASA_ROOT_FIELDS: usize = 13;
+    // The provider JSON also includes the fixed FlagDataReport fields.
+    const JSON_FIXED_FIELDS: usize = 32;
+    const COUNT_KEYS: usize = "flagged".len() + "total".len();
+    // Punctuation, indentation, and the two widest possible decimal counts.
+    const PRETTY_COUNT_ENTRY: usize = concat!(
+        "        \"\": {\n",
+        "          \"flagged\": 18446744073709551615,\n",
+        "          \"total\": 18446744073709551615\n",
+        "        },\n",
+    )
+    .len();
+
+    let casa = entries
+        .saturating_mul(3)
+        .saturating_add(CASA_ROOT_FIELDS)
+        .saturating_mul(2 * size_of::<CasaEntry>());
+    let json = btree_node_bytes::<String, Value>(
+        entries
+            .saturating_add(JSON_FIXED_FIELDS)
+            .saturating_add(9 * 4),
+    )
+    .saturating_add(entries.saturating_mul(btree_node_bytes::<String, Value>(2)));
+    let keys = key_bytes
+        .saturating_mul(2)
+        .saturating_add(entries.saturating_mul(2 * COUNT_KEYS))
+        .saturating_add(name_bytes);
+    // Escapes can take six bytes per input byte. String growth can retain
+    // the old allocation until the enlarged buffer has been filled.
+    let pretty = key_bytes
+        .saturating_mul(6)
+        .saturating_add(
+            entries
+                .saturating_add(JSON_FIXED_FIELDS)
+                .saturating_mul(PRETTY_COUNT_ENTRY),
+        )
+        .saturating_mul(3);
+    casa.saturating_add(json)
+        .saturating_add(keys)
+        .saturating_add(pretty)
 }

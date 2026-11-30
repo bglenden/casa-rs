@@ -347,6 +347,8 @@ fn summary_report(summary: FlagSummaryBreakdown, selected_rows: usize) -> FlagDa
 }
 
 /// Summarize the stored flags of an unselected MSv4 base observation.
+/// The projection estimate receives the maximum number of entries and
+/// key bytes for a caller that encodes the report into another representation.
 ///
 /// # Errors
 /// The source cannot be read or the operation is cancelled.
@@ -356,6 +358,7 @@ pub fn flagdata_msv4_summary(
     spwchan: bool,
     spwcorr: bool,
     cancellation: Option<&Cancellation>,
+    reserve_result: impl FnOnce(usize, usize) -> usize,
 ) -> Result<FlagDataReport, FlaggingError> {
     check_cancelled(cancellation)?;
     let mut summary = FlagSummaryBreakdown::with_options(FlagSummaryOptions {
@@ -369,6 +372,15 @@ pub fn flagdata_msv4_summary(
         spwchan,
         spwcorr,
         cancellation,
+        |entries, key_bytes| {
+            let axes = 7 + usize::from(spwchan) + usize::from(spwcorr);
+            // Separate maps can each need a partly occupied root node.
+            casa_core::memory::btree_node_bytes::<String, FlagCounts>(
+                entries.saturating_add(axes * 4),
+            )
+            .saturating_add(key_bytes)
+            .saturating_add(reserve_result(entries, key_bytes))
+        },
         |row| {
             let count = row.correlations.len();
             let counts = tally_flags(
@@ -395,10 +407,13 @@ pub fn flagdata_msv4_summary(
         },
     );
     check_cancelled(cancellation)?;
-    result.map_err(|source| FlaggingError::MutateFlags {
+    let outcome = result.map_err(|source| FlaggingError::MutateFlags {
         path: path.display().to_string(),
         reason: source.to_string(),
     })?;
+    if outcome.is_break() {
+        return Err(FlaggingError::Interrupted);
+    }
     Ok(summary_report(summary, selected_rows))
 }
 
