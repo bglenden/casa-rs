@@ -131,19 +131,15 @@ fn windows_for_field(source: &Msv4CatalogueSource, field: &FieldSelector) -> PyR
     Ok(int_array(windows))
 }
 
-fn group_window_names<N: AsRef<str>>(
+fn group_window_names<N: AsRef<str> + Into<String>>(
     names: impl Iterator<Item = MsResult<N>>,
     selection: Option<&BTreeSet<String>>,
 ) -> MsResult<BTreeMap<String, Vec<i64>>> {
     let mut matching = BTreeMap::<String, Vec<i64>>::new();
     for (row, name) in names.enumerate() {
         let name = name?;
-        let name = name.as_ref();
-        if selection.is_none_or(|selected| selected.contains(name)) {
-            matching
-                .entry(name.to_owned())
-                .or_default()
-                .push(row as i64);
+        if selection.is_none_or(|selected| selected.contains(name.as_ref())) {
+            matching.entry(name.into()).or_default().push(row as i64);
         }
     }
     Ok(matching)
