@@ -4,6 +4,7 @@
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
 use std::io;
+use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
@@ -36,13 +37,17 @@ fn name(value: &OsStr) -> io::Result<CString> {
 }
 
 pub(super) fn open_at(directory: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    open_with_flags(directory, name, flags | libc::O_NOFOLLOW)
+}
+
+fn open_with_flags(directory: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     // SAFETY: the directory and name outlive openat. mode is promoted as
     // required for variadic calls and is used only with O_CREAT.
     let fd = unsafe {
         libc::openat(
             directory.as_raw_fd(),
             name.as_ptr(),
-            flags | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            flags | libc::O_CLOEXEC | libc::O_NONBLOCK,
             0o666 as libc::c_uint,
         )
     };
@@ -72,7 +77,13 @@ impl DirectoryEntries {
         Ok(Self(stream))
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn next_name(&mut self) -> io::Result<Option<&CStr>> {
+        Ok(self.next_entry()?.map(|(name, _)| name))
+    }
+
+    /// With a directory-entry type when the filesystem supplies one.
+    pub(super) fn next_entry(&mut self) -> io::Result<Option<(&CStr, Option<bool>)>> {
         loop {
             errno::set_errno(errno::Errno(0));
             // SAFETY: this traversal uniquely owns the stream. The name
@@ -89,7 +100,15 @@ impl DirectoryEntries {
             // SAFETY: a non-null dirent contains a NUL-terminated d_name.
             let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
             if !matches!(name.to_bytes(), b"." | b"..") {
-                return Ok(Some(name));
+                #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+                // SAFETY: entry points to the current dirent until the next read.
+                let kind = match unsafe { (*entry).d_type } {
+                    libc::DT_UNKNOWN => None,
+                    kind => Some(kind == libc::DT_DIR),
+                };
+                #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+                let kind = None;
+                return Ok(Some((name, kind)));
             }
         }
     }
@@ -140,6 +159,92 @@ pub(super) fn read(directory: &File, file: &OsStr) -> io::Result<File> {
     Ok(result)
 }
 
+/// Open a regular Zarr object without following symlinks at any depth.
+pub(super) fn read_key(root: &File, key: &Path) -> io::Result<(File, u64)> {
+    if !key
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(io::Error::other(
+            "a Zarr object path must stay within the processing set",
+        ));
+    }
+    #[cfg(target_vendor = "apple")]
+    let file = open_with_flags(
+        root,
+        &name(key.as_os_str())?,
+        libc::O_RDONLY | libc::O_NOFOLLOW_ANY,
+    )?;
+    #[cfg(not(target_vendor = "apple"))]
+    let file = {
+        let (parent, filename) = key
+            .parent()
+            .zip(key.file_name())
+            .ok_or_else(|| io::Error::other("expected a relative Zarr object path"))?;
+        let (directory, _) = subdirectory(root, parent, false)?;
+        open_at(&directory, &name(filename)?, libc::O_RDONLY)?
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::other("a Zarr object must be a regular file"));
+    }
+    Ok((file, metadata.len()))
+}
+
+/// Count the Zarr headers within `depth` levels of a held directory.
+pub(super) fn header_tree_bytes(directory: &File, depth: usize) -> io::Result<usize> {
+    let mut bytes = header_bytes(directory)?;
+    if depth > 0 {
+        let mut entries = DirectoryEntries::open(directory)?;
+        while let Some((name, directory_kind)) = entries.next_entry()? {
+            if directory_kind == Some(false) {
+                continue;
+            }
+            match open_child(directory, name) {
+                Ok(child) => bytes = bytes.saturating_add(header_tree_bytes(&child, depth - 1)?),
+                Err(error) if is_missing_directory(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+fn header_bytes(directory: &File) -> io::Result<usize> {
+    let mut stat = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: directory is live, the name is constant, and stat points to
+    // writable space for the complete C structure.
+    let result = unsafe {
+        libc::fstatat(
+            directory.as_raw_fd(),
+            c"zarr.json".as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if result < 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::NotFound {
+            Ok(0)
+        } else {
+            Err(error)
+        };
+    }
+    // SAFETY: fstatat succeeded and initialized stat.
+    let stat = unsafe { stat.assume_init() };
+    if stat.st_mode & libc::S_IFMT != libc::S_IFREG {
+        return Err(io::Error::other("a Zarr header must be a regular file"));
+    }
+    Ok(usize::try_from(stat.st_size).unwrap_or(usize::MAX))
+}
+
+pub(super) fn is_missing_directory(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    ) || error.raw_os_error() == Some(libc::ELOOP)
+}
+
 pub(super) fn array_metadata_bytes(root: &File, array: &str) -> Result<usize, ObservationError> {
     let path = Path::new(array.trim_start_matches('/'));
     let (directory, _) = subdirectory(root, path, false).map_err(storage)?;
@@ -185,5 +290,33 @@ pub(super) fn erase(directory: &File, file: &OsStr) -> io::Result<bool> {
         Ok(false)
     } else {
         Err(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn held_reads_and_header_count_do_not_follow_directory_symlinks() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().join("root");
+        let nested = root.join("nested");
+        let outside = scratch.path().join("other");
+        fs::create_dir_all(&nested).expect("nested directory");
+        fs::create_dir(&outside).expect("outside directory");
+        fs::write(nested.join("zarr.json"), b"inside").expect("nested header");
+        fs::write(outside.join("zarr.json"), b"outside").expect("outside header");
+        symlink(&outside, root.join("alias")).expect("descendant symlink");
+        let directory = File::open(&root).expect("held root");
+
+        let (_, size) = read_key(&directory, Path::new("nested/zarr.json")).expect("held header");
+        assert_eq!(size, 6);
+        assert!(read_key(&directory, Path::new("alias/zarr.json")).is_err());
+        assert!(read_key(&directory, Path::new("../other/zarr.json")).is_err());
+        assert_eq!(header_tree_bytes(&directory, 1).unwrap(), 6);
     }
 }

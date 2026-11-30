@@ -453,6 +453,20 @@ pub(crate) fn open_array<S: ReadableStorageTraits + 'static>(
     Array::open(store.clone(), path).map_err(storage)
 }
 
+/// Open an optional Zarr V3 array and distinguish missing and invalid data.
+pub(super) fn optional_array<S: ReadableStorageTraits + 'static>(
+    store: &Arc<S>,
+    path: &str,
+) -> Result<Option<Array<S>>, ObservationError> {
+    use zarrs::{array::ArrayCreateError, config::MetadataRetrieveVersion};
+
+    match Array::open_opt(store.clone(), path, &MetadataRetrieveVersion::V3) {
+        Ok(array) => Ok(Some(array)),
+        Err(ArrayCreateError::MissingMetadata) => Ok(None),
+        Err(error) => Err(storage(error)),
+    }
+}
+
 /// Largest decoded physical chunk of `array`. A regular grid has one shape;
 /// varying grids are inspected up to a bounded number of chunks so opening
 /// never understates a chunk extending beyond the logical array extent.
@@ -505,7 +519,13 @@ pub(crate) fn strings(
     store: &Arc<impl ReadableStorageTraits + 'static>,
     path: &str,
 ) -> Result<Vec<String>, ObservationError> {
-    let array = open_array(store, path)?;
+    array_strings(&open_array(store, path)?)
+}
+
+/// Every string in an already opened coordinate.
+pub(super) fn array_strings(
+    array: &Array<impl ReadableStorageTraits + 'static>,
+) -> Result<Vec<String>, ObservationError> {
     let subset = ArraySubset::new_with_shape(array.shape().to_vec());
     let values: Vec<Vec<char>> = array
         .retrieve_array_subset_opt(&subset, &super::codec_options())

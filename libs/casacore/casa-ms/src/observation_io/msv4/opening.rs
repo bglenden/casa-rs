@@ -22,7 +22,9 @@ use zarrs::group::Group;
 
 use super::ephemeris::{self, EPHEMERIS_DATASET};
 use super::held;
-use super::metadata::{has_node, invalid, open_array, selected_data_groups, storage, text};
+use super::metadata::{
+    has_node, invalid, open_array, optional_array, selected_data_groups, storage, text,
+};
 use super::read::{Dataset, GroupArrays, Msv4Observation, dataset_antennas};
 use super::read_store::ReadStore;
 use crate::observation_io::OpenOptions;
@@ -336,9 +338,18 @@ fn project(store: &Arc<ReadStore>, path: &str, only_group: Option<&str>) -> Proj
     let times = length("time");
     let baselines = length("baseline_id");
     let channels = length("frequency");
-    let names = string_bytes(store, &format!("{path}/field_name"), times);
-    let scans = has_node(store, &format!("{path}/scan_name")).unwrap_or(false);
-    let scan_names = string_bytes(store, &format!("{path}/scan_name"), times);
+    let names = string_bytes(
+        open_array(store, &format!("{path}/field_name"))
+            .ok()
+            .as_ref(),
+        times,
+    );
+    let (scans, scan_names) = {
+        let array = optional_array(store, &format!("{path}/scan_name"))
+            .ok()
+            .flatten();
+        (array.is_some(), string_bytes(array.as_ref(), times))
+    };
     let records = Group::open(store.clone(), path)
         .ok()
         .and_then(|group| selected_data_groups(group.attributes(), only_group).ok())
@@ -355,8 +366,9 @@ fn project(store: &Arc<ReadStore>, path: &str, only_group: Option<&str>) -> Proj
         let moving = Group::open(store.clone(), &dataset).is_ok_and(|group| {
             text(group.attributes(), "type", &dataset).is_ok_and(|kind| kind == EPHEMERIS_DATASET)
         });
-        let fields = shape(store, &format!("{dataset}/field_name"), 0);
-        ephemeris_transient += 2 * string_bytes(store, &format!("{dataset}/field_name"), fields);
+        let names = open_array(store, &format!("{dataset}/field_name")).ok();
+        let fields = names.as_ref().and_then(first_extent).unwrap_or(0);
+        ephemeris_transient += 2 * string_bytes(names.as_ref(), fields);
         if moving {
             let samples = shape(store, &format!("{dataset}/time_ephemeris"), times);
             // Times, directions (and their pairs), distances and radial
@@ -385,19 +397,20 @@ fn project(store: &Arc<ReadStore>, path: &str, only_group: Option<&str>) -> Proj
 fn shape(store: &Arc<ReadStore>, path: &str, missing: usize) -> usize {
     open_array(store, path)
         .ok()
-        .and_then(|array| array.shape().first().copied())
-        .and_then(|length| usize::try_from(length).ok())
+        .as_ref()
+        .and_then(first_extent)
         .unwrap_or(missing)
 }
 
-/// What decoding `elements` names of the `fixed_length_utf32` array at
-/// `path` holds at its peak: the stored code units, each name's `Vec<char>`
+fn first_extent(array: &Array<ReadStore>) -> Option<usize> {
+    usize::try_from(*array.shape().first()?).ok()
+}
+
+/// What decoding `elements` names of a `fixed_length_utf32` array
+/// holds at its peak: the stored code units, each name's `Vec<char>`
 /// and its `String`.
-fn string_bytes(store: &Arc<ReadStore>, path: &str, elements: usize) -> usize {
-    let Some(fixed) = open_array(store, path)
-        .ok()
-        .and_then(|array| array.data_type().fixed_size())
-    else {
+fn string_bytes(array: Option<&Array<ReadStore>>, elements: usize) -> usize {
+    let Some(fixed) = array.and_then(|array| array.data_type().fixed_size()) else {
         return 0;
     };
     elements * (3 * fixed + size_of::<Vec<char>>() + size_of::<String>())

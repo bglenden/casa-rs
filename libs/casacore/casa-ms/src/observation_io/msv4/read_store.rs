@@ -72,7 +72,9 @@ impl ReadStore {
                 let document = store.key_to_fspath(&metadata_key(path)?);
                 let directory = document.parent().expect("Zarr metadata has a parent");
                 for entry in fs::read_dir(directory).map_err(storage)?.flatten() {
-                    if entry.path().is_dir() {
+                    if entry.file_type().is_ok_and(|kind| {
+                        kind.is_dir() || (kind.is_symlink() && entry.path().is_dir())
+                    }) {
                         visit(&entry.file_name().to_string_lossy())?;
                     }
                 }
@@ -84,18 +86,21 @@ impl ReadStore {
                     bound_root::subdirectory(root, relative, false).map_err(storage)?;
                 let mut entries =
                     bound_root::DirectoryEntries::open(&directory).map_err(storage)?;
-                while let Some(name) = entries.next_name().map_err(storage)? {
-                    match bound_root::open_at(&directory, name, libc::O_RDONLY | libc::O_DIRECTORY)
-                    {
-                        Ok(_) => {
-                            visit(&std::ffi::OsStr::from_bytes(name.to_bytes()).to_string_lossy())?
-                        }
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                            ) || error.raw_os_error() == Some(libc::ELOOP) => {}
-                        Err(error) => return Err(storage(error)),
+                while let Some((name, directory_kind)) = entries.next_entry().map_err(storage)? {
+                    let is_dir = match directory_kind {
+                        Some(is_dir) => is_dir,
+                        None => match bound_root::open_at(
+                            &directory,
+                            name,
+                            libc::O_RDONLY | libc::O_DIRECTORY,
+                        ) {
+                            Ok(_) => true,
+                            Err(error) if bound_root::is_missing_directory(&error) => false,
+                            Err(error) => return Err(storage(error)),
+                        },
+                    };
+                    if is_dir {
+                        visit(&std::ffi::OsStr::from_bytes(name.to_bytes()).to_string_lossy())?;
                     }
                 }
             }

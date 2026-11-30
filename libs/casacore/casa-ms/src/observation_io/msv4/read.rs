@@ -25,9 +25,9 @@ use zarrs::group::Group;
 use super::cursor::Msv4Cursor;
 use super::ephemeris;
 use super::metadata::{
-    DataGroupRecord, SCHEMA_VERSION, WindowMetadata, direction_frame, frequency_frame, has_node,
-    invalid, numbers, open_array, require_layout, require_units, selected_data_groups, storage,
-    strings, text, time_reference, visibility_units,
+    DataGroupRecord, SCHEMA_VERSION, WindowMetadata, array_strings, direction_frame,
+    frequency_frame, has_node, invalid, numbers, open_array, optional_array, require_layout,
+    require_units, selected_data_groups, storage, strings, text, time_reference, visibility_units,
 };
 use super::opening::{self, OpeningProfile, open_processing_set};
 use super::read_store::ReadStore;
@@ -235,10 +235,9 @@ impl Msv4Observation {
             .transpose()?;
         let auxiliary = |name: &str, time_like: bool| -> Result<_, ObservationError> {
             let variable = format!("{path}/{name}");
-            if !has_node(store, &variable)? {
+            let Some(array) = optional_array(store, &variable)? else {
                 return Ok(None);
-            }
-            let array = open_array(store, &variable)?;
+            };
             require_layout(&array, &variable, "float64", &TIME_BASELINE)?;
             if array.shape() != [times.len() as u64, baselines.len() as u64] {
                 return Err(invalid(format!("{variable} is not [time, baseline_id]")));
@@ -593,11 +592,11 @@ impl Msv4Observation {
         path: &str,
     ) -> Result<(Option<Vec<ScanId>>, Vec<String>), ObservationError> {
         let variable = format!("{path}/scan_name");
-        if !has_node(store, &variable)? {
+        let Some(array) = optional_array(store, &variable)? else {
             return Ok((None, Vec::new()));
-        }
-        let names = strings(store, &variable)?;
-        let mut intents: Vec<String> = open_array(store, &variable)?
+        };
+        let names = array_strings(&array)?;
+        let mut intents: Vec<String> = array
             .attributes()
             .get("scan_intents")
             .and_then(serde_json::Value::as_array)
