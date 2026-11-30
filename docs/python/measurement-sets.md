@@ -27,7 +27,7 @@ in `.ps.zarr`.
 | `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
 | `tasks.plotms(vis=…)` | Export time versus antenna declination | Yes | [Nearest J2000 pointing for one named autocorrelation](#export-antenna-declination), TXT | [Verify pointing, flags and text columns][plotms-format-tests] |
 | `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary | Yes | [Read-only unselected summary](#summarize-an-observation) | [Verify the held summary and reopen][ms-tool-summary-tests] |
-| `tools.msmetadata.open(msfile=…)` | Read stored antenna, field, observing-session, scan and spectral-window metadata | Yes | [Catalogue and channel-axis queries](#read-the-stored-catalogue) | [Verify names, counts, frequencies and attachment lifecycle][msmetadata-format-tests] |
+| `tools.msmetadata.open(msfile=…)` | Read stored antenna, field, observing-session, scan and spectral-window metadata | Yes | [Catalogue, channel-axis and acquired time queries](#read-the-stored-catalogue) | [Verify names, counts, frequencies, times and attachment lifecycle][msmetadata-format-tests] |
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
 [simulator-tp-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_simulator.py
@@ -234,6 +234,15 @@ returns unique numeric scan numbers, with optional selection by catalogue
 observation ID. The intent queries use the declarations in the selected
 sessions. Scan queries that return numbers require decimal scan names.
 MSv4 stores omit native array IDs, so use the default `arrayid=-1`.
+
+`timesforfield()`, `timesforscan()`, `timesforscans()`, and
+`timesforspws()` return unique acquired integration centres in seconds
+from MJD zero. With `perspw=True`, `timesforscan()` groups the centres
+by catalogue window ID. Empty windows return an empty array in
+`timesforspws()`. An MSv4 integration is acquired when any base-group
+weight is finite, including zero. These queries open the catalogue
+metadata and read the base-group weight chunks that cover the selected
+integrations.
 
 `nrows()` counts acquired rows. `nrows(autoc=False)` restricts the count
 to cross-correlations. With `flagged=False`, each row contributes its

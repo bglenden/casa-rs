@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Held read-only access to an MSv4 catalogue for metadata tools.
 
+use std::collections::BTreeSet;
 #[cfg(unix)]
 use std::fs::{File, metadata};
 use std::path::{Path, PathBuf};
@@ -11,7 +12,27 @@ use casa_observation::{Catalogue, ObservationError};
 #[cfg(unix)]
 use super::{Msv4Observation, metadata::storage, opening::directory_generation};
 #[cfg(unix)]
-use crate::observation_io::{creation::default_memory_bytes, heap, summary::count_acquired_rows};
+use crate::observation_io::{
+    creation::default_memory_bytes,
+    heap,
+    summary::{count_acquired_rows, read_acquired_times},
+};
+
+/// A restriction on acquired base-group integration centres.
+#[derive(Clone, Copy)]
+pub enum Msv4TimeSelection<'a> {
+    /// A field in the retained catalogue.
+    Field(usize),
+    /// Spectral windows in the retained catalogue, in ascending order.
+    Windows(&'a [usize]),
+    /// Numeric scan names, optionally restricted to one observing session.
+    Scans {
+        /// A session in the retained catalogue. None includes all sessions.
+        observation: Option<usize>,
+        /// The requested scan numbers. An empty set includes all scans.
+        numbers: &'a BTreeSet<i64>,
+    },
+}
 
 #[cfg(unix)]
 struct CatalogueDirectory {
@@ -58,6 +79,16 @@ impl CatalogueDirectory {
         );
         verify_generation(&self.physical, self.generation)?;
         count
+    }
+
+    fn acquired_times(
+        &self,
+        budget: usize,
+        selection: Msv4TimeSelection<'_>,
+    ) -> Result<Vec<(usize, f64)>, ObservationError> {
+        let times = read_acquired_times(&self.physical, &self.handle, budget, selection);
+        verify_generation(&self.physical, self.generation)?;
+        times
     }
 }
 
@@ -154,12 +185,7 @@ impl Msv4CatalogueSource {
         include_flagged: bool,
     ) -> Result<f64, ObservationError> {
         self.verify()?;
-        let retained = (size_of::<Self>() + size_of::<Catalogue>() + 2 * size_of::<usize>())
-            .saturating_add(self.path.capacity())
-            .saturating_add(self.directory.physical.capacity())
-            .saturating_add(heap::catalogue_bytes(&self.catalogue))
-            .saturating_add(self.telescopes.as_ref().map_or(0, heap::strings));
-        let budget = default_memory_bytes()?.saturating_sub(retained);
+        let budget = self.read_budget()?;
         let count = self
             .directory
             .count_rows(budget, include_autocorrelations, include_flagged);
@@ -175,6 +201,50 @@ impl Msv4CatalogueSource {
         Err(ObservationError::Unsupported {
             what: "an MSv4 row count in this build",
         })
+    }
+
+    /// Read one (catalogue window, MJD seconds) pair per selected integration
+    /// in each partition with at least one finite base-group weight.
+    /// The result is in partition and time order and can repeat across
+    /// partitions. Visibility and stored flags are not read.
+    ///
+    /// # Errors
+    /// The directory changed, a required array could not be read, or the
+    /// retained catalogue, result and read workspace exceed the grant.
+    #[cfg(unix)]
+    pub fn acquired_times(
+        &self,
+        selection: Msv4TimeSelection<'_>,
+    ) -> Result<Vec<(usize, f64)>, ObservationError> {
+        self.verify()?;
+        let times = self
+            .directory
+            .acquired_times(self.read_budget()?, selection);
+        self.verify()?;
+        times
+    }
+
+    /// Acquired times require a held MSv4 directory.
+    /// # Errors
+    /// This build cannot bind the MSv4 directory identity.
+    #[cfg(not(unix))]
+    pub fn acquired_times(
+        &self,
+        _: Msv4TimeSelection<'_>,
+    ) -> Result<Vec<(usize, f64)>, ObservationError> {
+        Err(ObservationError::Unsupported {
+            what: "MSv4 acquired times in this build",
+        })
+    }
+
+    #[cfg(unix)]
+    fn read_budget(&self) -> Result<usize, ObservationError> {
+        let retained = (size_of::<Self>() + size_of::<Catalogue>() + 2 * size_of::<usize>())
+            .saturating_add(self.path.capacity())
+            .saturating_add(self.directory.physical.capacity())
+            .saturating_add(heap::catalogue_bytes(&self.catalogue))
+            .saturating_add(self.telescopes.as_ref().map_or(0, heap::strings));
+        Ok(default_memory_bytes()?.saturating_sub(retained))
     }
 
     /// Each session's declared overall telescope, in catalogue order.

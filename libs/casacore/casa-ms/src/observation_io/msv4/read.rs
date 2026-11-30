@@ -1254,9 +1254,18 @@ impl Msv4Observation {
         &self,
         id: PartitionId,
     ) -> Option<(&[FieldId], &[ScanId])> {
+        let (fields, scans) = self.base_fields_and_scans(id)?;
+        Some((fields, scans?))
+    }
+
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn base_fields_and_scans(
+        &self,
+        id: PartitionId,
+    ) -> Option<(&[FieldId], Option<&[ScanId]>)> {
         let (dataset, partition) = self.dataset(id).ok()?;
         let (group, _) = partition.data_group("base")?;
-        Some((&dataset.groups[group].fields, dataset.scans.as_deref()?))
+        Some((&dataset.groups[group].fields, dataset.scans.as_deref()))
     }
 
     /// Held integration times in seconds from the partition's stored origin.
