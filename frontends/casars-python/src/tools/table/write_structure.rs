@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! The `table` tool's structural writes, as CASA 6.7.6.14's `tb` does them
 //! (`tools/casa-compat/table_tool_oracle.py`, scenario `rows_columns`):
-//! `renamecol` and `removecols` change `table.dat` in place and delete the
-//! files of a storage manager left with no column, whatever the table's
-//! layout (`Table::rename_column_in_place`, `Table::remove_columns_in_place`);
+//! `renamecol` and `removecols` change `table.dat` in place (rebuilding any
+//! shared `StandardStMan` or `StManAipsIO` group from its surviving columns)
+//! and delete the files of a storage manager left with no column
+//! (`Table::rename_column_in_place`, `Table::remove_columns_preserving_managers`);
 //! `addrows` and `removerows` preserve the existing manager bindings on disk.
 //! As in casacore, only managers that support row removal admit `removerows`.
 //!
@@ -191,25 +192,13 @@ impl State {
                 if distinct.is_empty() {
                     return Ok(Persist::Nothing);
                 }
-                // One StManAipsIO group keeps every column in one file, so a
-                // column cannot be taken out of it in place: the table is
-                // written again without it.
                 if table.is_memory() {
                     for name in &distinct {
                         table.remove_column(name)?;
                     }
                     return Ok(Persist::Done);
                 }
-                match table.single_rewrite_options()? {
-                    Some(options) => {
-                        for name in &distinct {
-                            table.remove_column(name)?;
-                        }
-                        table.save(options)?;
-                        table.resync()?;
-                    }
-                    None => table.remove_columns_in_place(&distinct)?,
-                }
+                table.remove_columns_preserving_managers(&distinct)?;
                 Ok(Persist::Done)
             },
         );

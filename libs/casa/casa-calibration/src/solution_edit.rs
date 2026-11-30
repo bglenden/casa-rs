@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use casa_core::{ScalarValue, Value};
-use casa_tables::{RequiredScalarColumnValues, Table, TableOptions, TableWriteLock};
+use casa_tables::{RequiredScalarColumnValues, Table, TableOptions};
 
 use crate::constants::{COL_SPECTRAL_WINDOW_ID, STANDARD_SUBTABLE_KEYWORDS, TABLE_INFO_TYPE};
 use crate::output::CalibrationOutput;
@@ -68,13 +68,10 @@ pub(crate) fn stage_calibration_table_edit_with_mode<E: From<String>>(
     } else {
         copy_editable_table_tree(&input, &output.staging).map_err(error_text)?;
     }
-    let mut lock = TableWriteLock::acquire_to_reread(&output.staging, 1).map_err(error_text)?;
     let mut table = Table::open(TableOptions::new(&output.staging)).map_err(error_text)?;
-    lock.record_write();
     stage_subtables(&source, &input, &output.staging, reference, &mut table)?;
     edit_and_save(&mut table, &output.staging)?;
     drop(table);
-    lock.release().map_err(error_text)?;
     output.commit().map_err(|error| E::from(error_text(error)))
 }
 

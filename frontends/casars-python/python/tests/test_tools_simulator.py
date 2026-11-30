@@ -15,6 +15,7 @@ import gzip
 import inspect
 import json
 import logging
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -266,6 +267,30 @@ def _msv4_append_session(path: Path, budget: int = 512 << 20) -> simulator:
     assert sm.openfromms(str(path))
     assert sm.settimes(integrationtime="10s", usehourangle=False, referencetime=REFERENCE)
     return sm
+
+
+def _run_in_clean_process(request: pytest.FixtureRequest) -> bool:
+    """Run tight-budget tests in a clean process so prior tests' process caches
+    (`PROCESS_CACHES`) do not consume the small test budget."""
+    if os.environ.get("CASARS_SIMULATOR_ISOLATED_BUDGET") == "1":
+        return False
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-o",
+            "addopts=",
+            f"{request.path}::{request.node.name}",
+        ],
+        env={**os.environ, "CASARS_SIMULATOR_ISOLATED_BUDGET": "1"},
+        check=True,
+        timeout=180,
+    )
+    return True
 
 
 def _stored_msv4_files(path: Path) -> dict[Path, bytes]:
@@ -1176,8 +1201,10 @@ def test_msv4_conversion_keeps_telescope_without_optional_declaration(tmp_path: 
 @needs_measures
 @pytest.mark.parametrize("oversized", ["project", "pointings", "header"])
 def test_msv4_append_admits_the_new_observation_before_copying(
-    tmp_path: Path, oversized: str
+    request: pytest.FixtureRequest, tmp_path: Path, oversized: str
 ) -> None:
+    if _run_in_clean_process(request):
+        return
     path = _msv4_scratch_append_fixture(tmp_path)
     original = _stored_msv4_files(path)
     sm = simulator(backend="cpu", memory_budget=4 << 20)
@@ -1204,7 +1231,11 @@ def test_msv4_append_admits_the_new_observation_before_copying(
 
 
 @needs_measures
-def test_msv4_refused_first_field_leaves_the_next_hour_angle_unchanged(tmp_path: Path) -> None:
+def test_msv4_refused_first_field_leaves_the_next_hour_angle_unchanged(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    if _run_in_clean_process(request):
+        return
     source = _msv4_scratch_append_fixture(tmp_path)
     results = []
     for initial_failure in (True, False):
@@ -1302,7 +1333,11 @@ def test_msv4_append_inherits_telescope_and_missing_processor(
 
 @needs_measures
 @pytest.mark.parametrize("profile", ["unit", "consolidated", "replacement", "budget", "grown-root"])
-def test_msv4_append_refusal_preserves_the_store(tmp_path: Path, profile: str) -> None:
+def test_msv4_append_refusal_preserves_the_store(
+    request: pytest.FixtureRequest, tmp_path: Path, profile: str
+) -> None:
+    if profile in ("budget", "grown-root") and _run_in_clean_process(request):
+        return
     path = tmp_path / "kept.ps.zarr"
     _msv4_append_fixture(path)
     if profile == "unit":
@@ -1389,7 +1424,11 @@ def test_empty_or_ambiguous_msv4_does_not_publish(tmp_path: Path, duplicate_name
 
 
 @needs_measures
-def test_msv4_refuses_an_unadmitted_time_axis(tmp_path: Path) -> None:
+def test_msv4_refuses_an_unadmitted_time_axis(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    if _run_in_clean_process(request):
+        return
     sm = simulator(memory_budget=32 << 20, workers=1, backend="cpu")
     assert sm.open(str(tmp_path / "too-long.ps.zarr"), outformat="msv4")
     configure(sm)
@@ -1401,7 +1440,11 @@ def test_msv4_refuses_an_unadmitted_time_axis(tmp_path: Path) -> None:
 
 @needs_measures
 @pytest.mark.parametrize("field", ["short", "long" * 1024], ids=["short", "long"])
-def test_msv4_admits_the_label_width_at_fixed_grid_shape(tmp_path: Path, field: str) -> None:
+def test_msv4_admits_the_label_width_at_fixed_grid_shape(
+    request: pytest.FixtureRequest, tmp_path: Path, field: str
+) -> None:
+    if _run_in_clean_process(request):
+        return
     path = tmp_path / "field.ps.zarr"
     sm = simulator(memory_budget=32 << 20, workers=1, backend="cpu")
     assert sm.open(str(path), outformat="msv4")
@@ -2004,7 +2047,11 @@ def test_the_controls_do_not_change_what_close_writes(tmp_path: Path) -> None:
 
 
 @needs_measures
-def test_a_budget_too_small_for_close_raises_and_writes_nothing(tmp_path: Path) -> None:
+def test_a_budget_too_small_for_close_raises_and_writes_nothing(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    if _run_in_clean_process(request):
+        return
     sm = simulator(memory_budget=1 << 20)
     sm.open(str(tmp_path / "small.ms"))
     configure(sm)

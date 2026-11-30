@@ -7171,7 +7171,7 @@
     {
       "kind": "task",
       "id": "importvla",
-      "contract_version": 6,
+      "contract_version": 7,
       "display_name": "ImportVLA",
       "category": "Import",
       "summary": "scan or import old VLA export archives from disk",
@@ -7841,7 +7841,8 @@
             },
             "python": {
               "name": "outformat",
-              "type_hint": null
+              "type_hint": null,
+              "keyword_only": true
             },
             "presentation": {
               "label": "Output Format",

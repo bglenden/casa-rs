@@ -1113,6 +1113,7 @@ fn row_output_channel_contributions_batch_rejects_width_mismatch() {
     let setup = CubeSpectralSetup {
         source_freq_ref: FrequencyRef::TOPO,
         output_freq_ref: FrequencyRef::TOPO,
+        specmode: CubeSpecMode::Cube,
         interpolation: CubeInterpolation::Linear,
         interpolation_uses_native_source_frequencies: false,
         output_frame_reference_time_mjd_sec: 59_000.0 * 86_400.0,
@@ -1137,6 +1138,7 @@ fn row_output_channel_contributions_batch_uses_native_interpolation_when_request
     let setup = CubeSpectralSetup {
         source_freq_ref: FrequencyRef::TOPO,
         output_freq_ref: FrequencyRef::LSRK,
+        specmode: CubeSpecMode::Cube,
         interpolation: CubeInterpolation::Nearest,
         interpolation_uses_native_source_frequencies: true,
         output_frame_reference_time_mjd_sec: 59_000.0 * 86_400.0,
@@ -1171,6 +1173,7 @@ fn cube_source_support_is_empty_for_output_planes_outside_the_source_axis() {
     let setup = CubeSpectralSetup {
         source_freq_ref: FrequencyRef::TOPO,
         output_freq_ref: FrequencyRef::TOPO,
+        specmode: CubeSpecMode::Cube,
         interpolation: CubeInterpolation::Linear,
         interpolation_uses_native_source_frequencies: false,
         output_frame_reference_time_mjd_sec: 59_000.0 * 86_400.0,
@@ -1227,4 +1230,250 @@ fn linear_channel_contributions_cover_single_channel_and_invalid_shapes() {
 
     let invalid = linear_channel_contributions(&[42.0], &[42.0, 43.0], &[4.0, 4.0], 42.0);
     assert!(invalid.is_empty());
+}
+
+#[test]
+fn topo_cube_and_cubedata_for_casa_cube_axis_handle_same_frame_lsrk_tracking() {
+    const CHANNEL_HZ: f64 = 2.0e3;
+    let start = 59_000.0 * 86_400.0;
+    let end = start + 3_600.0;
+    let engine = test_engine();
+    let window_freqs: Vec<f64> = (0..16).map(|ch| 44.0e9 + ch as f64 * CHANNEL_HZ).collect();
+    let window_widths = vec![CHANNEL_HZ; window_freqs.len()];
+    let sub_freqs = &window_freqs[11..15];
+    let sub_widths = &window_widths[11..15];
+
+    // Positive velocity/frequency width with start below `sub_freqs` so `sub_freqs` only
+    // reaches the output axis after TOPO->LSRK->TOPO drift between `start` and `end`.
+    let positive_config = CubeAxisConfig {
+        specmode: CubeSpecMode::Cube,
+        outframe: FrequencyRef::TOPO,
+        start: Some(CubeAxisValue::FrequencyHz {
+            hz: window_freqs[6],
+            frame: Some(FrequencyRef::TOPO),
+        }),
+        width: Some(CubeAxisValue::FrequencyHz {
+            hz: CHANNEL_HZ,
+            frame: Some(FrequencyRef::TOPO),
+        }),
+        ..CubeAxisConfig::default()
+    };
+    let cube_setup = CubeSpectralSetup::for_casa_cube_axis(
+        FrequencyRef::TOPO,
+        &window_freqs,
+        &window_widths,
+        Some(2),
+        &positive_config,
+        start,
+        0,
+        None,
+        &engine,
+    )
+    .unwrap();
+    assert_eq!(cube_setup.specmode, CubeSpecMode::Cube);
+    assert!(!cube_setup.interpolation_uses_native_source_frequencies);
+
+    let end_frame = engine.spectral_frame_observatory(end, 0).unwrap();
+    let start_frame = engine.spectral_frame_observatory(start, 0).unwrap();
+    let end_to_lsrk = prepare_frequency_conversion(
+        FrequencyRef::TOPO,
+        FrequencyRef::LSRK,
+        Some(&end_frame),
+        Some(&end_frame),
+    )
+    .unwrap()
+    .convert_hz(1.0);
+    let start_to_lsrk = prepare_frequency_conversion(
+        FrequencyRef::TOPO,
+        FrequencyRef::LSRK,
+        Some(&start_frame),
+        Some(&start_frame),
+    )
+    .unwrap()
+    .convert_hz(1.0);
+    let expected_factor = end_to_lsrk / start_to_lsrk;
+    let shifted_end = cube_setup
+        .row_source_frequencies_for_interpolation(sub_freqs, end, 0, &engine)
+        .unwrap();
+    for (&got, &src) in shifted_end.iter().zip(sub_freqs) {
+        assert!((got - src * expected_factor).abs() < 1.0e-3);
+    }
+    let support_cube = cube_setup
+        .source_channel_support(sub_freqs, sub_widths, [start, end], 0, &engine)
+        .unwrap();
+    assert_eq!(support_cube.indices, vec![0, 1, 2, 3]);
+    let contribs_start = cube_setup
+        .row_spectral_contributions(sub_freqs, sub_widths, start, 0, &engine)
+        .unwrap();
+    assert!(
+        contribs_start
+            .output_channel_contributions
+            .iter()
+            .all(Vec::is_empty)
+    );
+    let contribs_end = cube_setup
+        .row_spectral_contributions(sub_freqs, sub_widths, end, 0, &engine)
+        .unwrap();
+    assert!(
+        contribs_end
+            .output_channel_contributions
+            .iter()
+            .any(|plane| !plane.is_empty()),
+        "positive-width TOPO->TOPO cube must interpolate drifted end-of-scan channels"
+    );
+
+    // Cubedata / cubesource built through `for_casa_cube_axis` must never Doppler-shift.
+    let cubedata_config = CubeAxisConfig {
+        specmode: CubeSpecMode::Cubedata,
+        ..positive_config.clone()
+    };
+    let cubedata_setup = CubeSpectralSetup::for_casa_cube_axis(
+        FrequencyRef::TOPO,
+        &window_freqs,
+        &window_widths,
+        Some(2),
+        &cubedata_config,
+        start,
+        0,
+        None,
+        &engine,
+    )
+    .unwrap();
+    assert_eq!(cubedata_setup.specmode, CubeSpecMode::Cubedata);
+    assert_eq!(
+        cubedata_setup
+            .row_source_frequencies_for_interpolation(sub_freqs, end, 0, &engine)
+            .unwrap(),
+        sub_freqs
+    );
+    let support_cubedata = cubedata_setup
+        .source_channel_support(sub_freqs, sub_widths, [start, end], 0, &engine)
+        .unwrap();
+    assert!(
+        support_cubedata.indices.is_empty(),
+        "cubedata must not Doppler-shift out-of-band TOPO channels onto the axis"
+    );
+
+    // Negative radio velocity width with `start: None` sets `interpolation_uses_native_source_frequencies`
+    // and must STILL track TOPO->TOPO Doppler drift through LSRK (scaling output channels by 1/factor).
+    let neg_vel_width = -(CHANNEL_HZ / 44.0e9) * SPEED_OF_LIGHT_M_S;
+    let native_cube_config = CubeAxisConfig {
+        specmode: CubeSpecMode::Cube,
+        outframe: FrequencyRef::TOPO,
+        rest_frequency_hz: Some(44.0e9),
+        start: None,
+        width: Some(CubeAxisValue::VelocityMs {
+            ms: neg_vel_width,
+            frame: None,
+        }),
+        ..CubeAxisConfig::default()
+    };
+    let native_cube_setup = CubeSpectralSetup::for_casa_cube_axis(
+        FrequencyRef::TOPO,
+        &window_freqs[6..10],
+        &window_widths[6..10],
+        Some(2),
+        &native_cube_config,
+        start,
+        0,
+        None,
+        &engine,
+    )
+    .unwrap();
+    assert_eq!(native_cube_setup.specmode, CubeSpecMode::Cube);
+    assert!(native_cube_setup.interpolation_uses_native_source_frequencies);
+    assert_eq!(
+        native_cube_setup
+            .row_source_frequencies_for_interpolation(sub_freqs, end, 0, &engine)
+            .unwrap(),
+        sub_freqs
+    );
+    let native_support = native_cube_setup
+        .source_channel_support(sub_freqs, sub_widths, [start, end], 0, &engine)
+        .unwrap();
+    assert!(
+        !native_support.indices.is_empty(),
+        "negative-velocity TOPO->TOPO cube must still track Doppler drift into source frame"
+    );
+    let native_end = native_cube_setup
+        .row_spectral_contributions(sub_freqs, sub_widths, end, 0, &engine)
+        .unwrap();
+    assert!(
+        native_end
+            .output_channel_contributions
+            .iter()
+            .any(|plane| !plane.is_empty())
+    );
+}
+
+#[test]
+fn bary_cube_tracks_doppler_shift_across_distinct_fields_through_lsrk() {
+    let observatory =
+        casa_core::measures::position::MPosition::new_itrf(-1_601_185.4, -5_041_977.5, 3_554_875.9);
+    let field0 = casa_core::measures::direction::MDirection::from_angles(
+        0.0,
+        std::f64::consts::FRAC_PI_4,
+        casa_core::measures::direction::DirectionRef::J2000,
+    );
+    let field1 = casa_core::measures::direction::MDirection::from_angles(
+        std::f64::consts::FRAC_PI_2,
+        -std::f64::consts::FRAC_PI_4,
+        casa_core::measures::direction::DirectionRef::J2000,
+    );
+    let engine = MsCalEngine::from_parts(
+        vec![observatory.clone()],
+        vec![field0, field1],
+        observatory,
+        casa_test_support::deterministic_measures_provider(),
+    );
+
+    let epoch = 59_000.0 * 86_400.0;
+    let freqs = [1.4e9, 1.400_1e9, 1.400_2e9, 1.400_3e9];
+    let widths = [1.0e5; 4];
+    let config = CubeAxisConfig {
+        specmode: CubeSpecMode::Cube,
+        outframe: FrequencyRef::BARY,
+        ..CubeAxisConfig::default()
+    };
+    let setup = CubeSpectralSetup::for_casa_cube_axis(
+        FrequencyRef::BARY,
+        &freqs,
+        &widths,
+        Some(4),
+        &config,
+        epoch,
+        0,
+        None,
+        &engine,
+    )
+    .unwrap();
+
+    // Same epoch, different field (`field 1` vs reference `field 0`): must shift through LSRK.
+    let f0_frame = engine.spectral_frame_observatory(epoch, 0).unwrap();
+    let f1_frame = engine.spectral_frame_observatory(epoch, 1).unwrap();
+    let f1_to_lsrk = prepare_frequency_conversion(
+        FrequencyRef::BARY,
+        FrequencyRef::LSRK,
+        Some(&f1_frame),
+        Some(&f1_frame),
+    )
+    .unwrap()
+    .convert_hz(1.0);
+    let f0_to_lsrk = prepare_frequency_conversion(
+        FrequencyRef::BARY,
+        FrequencyRef::LSRK,
+        Some(&f0_frame),
+        Some(&f0_frame),
+    )
+    .unwrap()
+    .convert_hz(1.0);
+    let expected_factor = f1_to_lsrk / f0_to_lsrk;
+    assert!((expected_factor - 1.0).abs() > 1.0e-6);
+
+    let shifted = setup
+        .row_source_frequencies_for_interpolation(&freqs, epoch, 1, &engine)
+        .unwrap();
+    for (&got, &src) in shifted.iter().zip(&freqs) {
+        assert!((got - src * expected_factor).abs() < 1.0e-3);
+    }
 }
