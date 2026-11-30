@@ -66,6 +66,7 @@ catalogue field ID. Scans accept numeric IDs, lists, ranges, and
 comparisons. For `spw`, use whole-window IDs from an unselected report,
 with optional lists or ranges. A selection with no acquired rows raises
 an error. Channel qualifiers such as `spw="0:8~15"` require MSv2.
+The channel breakdown follows the frequency order stored in the input.
 
 Every correlation and channel in an acquired row contributes to its
 total. A row with all nonfinite weights is padding and is omitted. The

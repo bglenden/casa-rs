@@ -104,6 +104,9 @@ def test_flagdata_summary_intersects_field_scan_and_whole_window(
     assert tasks.flagdata(**args, field="0", scan=">0&<2", spw=window) == selected
     other = tasks.flagdata(**args, scan="3", spw=window)
     assert (other["flagged"], other["total"]) == (5890, 94208)
+    # XRADIO stores this descending MSv2 window in increasing frequency order.
+    extra_flags = [key for key, value in other["spw:channel"].items() if value["flagged"] == 94]
+    assert extra_flags == [f"{window}:{50 if suffix == 'ms' else 13}"]
 
     with pytest.raises(RuntimeError, match="selected table has zero rows"):
         tasks.flagdata(**args, field="J1617-7717", scan="3")
