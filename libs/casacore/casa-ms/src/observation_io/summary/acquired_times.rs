@@ -70,6 +70,60 @@ pub(in crate::observation_io) fn fields_at_times(
     Ok(fields.into_iter().collect())
 }
 
+pub(in crate::observation_io) fn field_window_membership(
+    observation: &Msv4Observation,
+    budget: usize,
+    selection: Msv4TimeSelection<'_>,
+    field_names: bool,
+) -> Result<Vec<(i32, i32)>, ObservationError> {
+    let catalogue = observation.catalogue();
+    let field_limit = match selection {
+        Msv4TimeSelection::Fields(ids) => ids.len().min(catalogue.fields.len()),
+        _ => catalogue.fields.len(),
+    };
+    let window_limit = match selection {
+        Msv4TimeSelection::Windows(ids) => ids.len().min(catalogue.windows.len()),
+        _ => catalogue.windows.len(),
+    };
+    let pairs = selected_partitions(observation, selection)
+        .fold(0_usize, |count, id| {
+            count.saturating_add(catalogue.partition(id).fields.len().min(field_limit))
+        })
+        .min(field_limit.saturating_mul(window_limit));
+    let name_bytes = if field_names {
+        catalogue
+            .fields
+            .iter()
+            .map(|field| field.name.len())
+            .max()
+            .unwrap_or(0)
+            .saturating_mul(8)
+    } else {
+        0
+    };
+    let plan = plan_times(observation, budget, selection, |count| {
+        let pairs = pairs.min(count);
+        let fields = pairs.min(field_limit);
+        btree_node_bytes::<(i32, i32), ()>(pairs)
+            .saturating_add(pairs.saturating_mul(size_of::<(i32, i32)>()))
+            .saturating_add(identifier_projection_bytes(pairs))
+            .saturating_add(fields.saturating_mul(256_usize.saturating_add(name_bytes)))
+    })?;
+    let mut membership = BTreeSet::new();
+    visit_acquired(
+        observation,
+        plan,
+        selection,
+        ReadKind::RowCount,
+        |batch, index, _| {
+            let window = catalogue.partition(batch.partition).window.0 as i32;
+            membership.insert((batch.field[index].0 as i32, window));
+            Ok(())
+        },
+    )?;
+    Ok(membership.into_iter().collect())
+}
+
 pub(in crate::observation_io) fn scans_at_times(
     observation: &Msv4Observation,
     budget: usize,
@@ -138,7 +192,8 @@ fn plan_times(
     reserve: impl FnOnce(usize) -> usize,
 ) -> Result<AcquisitionPlan, ObservationError> {
     let selection_bytes = match selection {
-        Msv4TimeSelection::Field(_) | Msv4TimeSelection::InRange(_) => 0,
+        Msv4TimeSelection::All | Msv4TimeSelection::InRange(_) => 0,
+        Msv4TimeSelection::Fields(ids) => ids.len().saturating_mul(size_of::<usize>()),
         Msv4TimeSelection::Intent(name) => name.len(),
         Msv4TimeSelection::Windows(ids) => ids.len().saturating_mul(size_of::<usize>() + 256),
         Msv4TimeSelection::Scans { numbers, .. } => btree_node_bytes::<i64, ()>(numbers.len()),
@@ -283,8 +338,11 @@ fn includes_partition(
     let catalogue = observation.catalogue();
     let part = catalogue.partition(id);
     match selection {
-        Msv4TimeSelection::Field(field) => part.fields.iter().any(|id| id.0 as usize == field),
-        Msv4TimeSelection::InRange(_) => true,
+        Msv4TimeSelection::Fields(fields) => part
+            .fields
+            .iter()
+            .any(|id| fields.binary_search(&(id.0 as usize)).is_ok()),
+        Msv4TimeSelection::All | Msv4TimeSelection::InRange(_) => true,
         Msv4TimeSelection::Intent(name) => part.intents.iter().any(|intent| intent == name),
         Msv4TimeSelection::Windows(windows) => {
             windows.binary_search(&(part.window.0 as usize)).is_ok()
@@ -336,7 +394,7 @@ fn time_filter<'a>(
                 what: "an MSv4 acquisition query without a base data group",
             })?;
     let (field, numbered, in_range) = match selection {
-        Msv4TimeSelection::Field(field) => (Some(field), None, None),
+        Msv4TimeSelection::Fields(fields) => (Some(fields), None, None),
         Msv4TimeSelection::Scans { numbers, .. } if !numbers.is_empty() => {
             let scans = scans.ok_or(ObservationError::Unsupported {
                 what: "an MSv4 acquisition query without scan_name",
@@ -359,7 +417,7 @@ fn time_filter<'a>(
         range: 0..fields.len(),
         predicate: (field.is_some() || numbered.is_some() || in_range.is_some()).then_some(
             move |time: usize| {
-                field.is_none_or(|field| fields[time].0 as usize == field)
+                field.is_none_or(|ids| ids.binary_search(&(fields[time].0 as usize)).is_ok())
                     && numbered.is_none_or(|(scans, numbers)| {
                         catalogue.scans[scans[time].0 as usize]
                             .number

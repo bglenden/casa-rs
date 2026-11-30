@@ -18,7 +18,7 @@ pub(super) fn spw_row(spw: &MsSpectralWindow<'_>, id: i64) -> MsResult<usize> {
     spectral_window_index(spw.row_count(), id)
 }
 
-fn spectral_window_index(count: usize, id: i64) -> MsResult<usize> {
+pub(super) fn spectral_window_index(count: usize, id: i64) -> MsResult<usize> {
     usize::try_from(id)
         .ok()
         .filter(|&row| row < count)

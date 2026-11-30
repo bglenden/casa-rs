@@ -16,14 +16,19 @@ use super::{metadata::storage, opening::directory_generation};
 use crate::observation_io::{
     creation::default_memory_bytes,
     heap,
-    summary::{count_acquired_rows, fields_at_times, read_acquired_times, scans_at_times},
+    summary::{
+        count_acquired_rows, field_window_membership, fields_at_times, read_acquired_times,
+        scans_at_times,
+    },
 };
 
 /// A restriction on acquired base-group integration centres.
 #[derive(Clone, Copy)]
 pub enum Msv4TimeSelection<'a> {
-    /// A field in the retained catalogue.
-    Field(usize),
+    /// All acquisitions.
+    All,
+    /// Fields in the retained catalogue, in ascending order.
+    Fields(&'a [usize]),
     /// Spectral windows in the retained catalogue, in ascending order.
     Windows(&'a [usize]),
     /// The inclusive range of integration centres in seconds from MJD zero.
@@ -242,6 +247,36 @@ impl Msv4CatalogueSource {
     pub fn fields_at_times(&self, _: &RangeInclusive<f64>) -> Result<Vec<i32>, ObservationError> {
         Err(ObservationError::Unsupported {
             what: "MSv4 fields at times in this build",
+        })
+    }
+
+    /// Sorted (field, spectral window) IDs sharing an acquired integration.
+    /// Reserve space for expanded field names when the caller returns them.
+    /// # Errors
+    /// The attached store changed, a required payload cannot be read, or
+    /// the read and its result exceed the observation budget.
+    #[cfg(unix)]
+    pub fn field_window_membership(
+        &self,
+        selection: Msv4TimeSelection<'_>,
+        field_names: bool,
+    ) -> Result<Vec<(i32, i32)>, ObservationError> {
+        self.with_bound_reader(|observation, budget| {
+            field_window_membership(observation, budget, selection, field_names)
+        })
+    }
+
+    /// Field/window membership requires a held MSv4 directory.
+    /// # Errors
+    /// This build cannot bind the MSv4 directory identity.
+    #[cfg(not(unix))]
+    pub fn field_window_membership(
+        &self,
+        _: Msv4TimeSelection<'_>,
+        _: bool,
+    ) -> Result<Vec<(i32, i32)>, ObservationError> {
+        Err(ObservationError::Unsupported {
+            what: "MSv4 field/window membership in this build",
         })
     }
 
