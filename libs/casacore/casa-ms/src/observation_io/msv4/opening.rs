@@ -125,7 +125,7 @@ impl Msv4Observation {
     }
 
     #[cfg(unix)]
-    pub(in crate::observation_io) fn open_catalogue(
+    pub(super) fn open_catalogue(
         path: &Path,
         expected: &std::fs::File,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,

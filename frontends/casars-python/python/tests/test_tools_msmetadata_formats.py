@@ -279,6 +279,49 @@ def test_msmetadata_uses_only_occupied_times_and_requested_scan_runs(tmp_path):
     assert metadata.done()
 
 
+def test_msmetadata_time_queries_use_the_attached_scan_coordinate(tmp_path):
+    store = uncompressed_trial_msv4(tmp_path)
+    coordinate, = store.glob("*/scan_name")
+    metadata = tools.msmetadata()
+    expected = 4895231290.733246 + 10.0 * np.arange(12)
+    assert metadata.open(str(store))
+    np.testing.assert_array_equal(metadata.timesforscan(1), expected, strict=True)
+    generation = (store.stat().st_ino, store.stat().st_ctime_ns)
+
+    write_labels(coordinate, ["2"] * 12)
+    assert (store.stat().st_ino, store.stat().st_ctime_ns) == generation
+    np.testing.assert_array_equal(metadata.scannumbers(), [1])
+    np.testing.assert_array_equal(metadata.timesforscan(1), expected, strict=True)
+    with pytest.raises(RuntimeError, match="No matching scans found"):
+        metadata.timesforscan(2)
+    assert metadata.done()
+
+    assert metadata.open(str(store))
+    np.testing.assert_array_equal(metadata.scannumbers(), [2])
+    np.testing.assert_array_equal(metadata.timesforscan(2), expected, strict=True)
+    assert metadata.done()
+
+
+def test_msmetadata_scan_time_queries_skip_empty_time_grids(tmp_path):
+    store = uncompressed_trial_msv4(tmp_path)
+    original, = store.glob("*/WEIGHT")
+    empty = store / "empty_time_grid"
+    shutil.copytree(original.parent, empty)
+    for header in empty.glob("*/zarr.json"):
+        layout = json.loads(header.read_text())
+        dimensions = layout.get("dimension_names", [])
+        if "time" in dimensions:
+            layout["shape"][dimensions.index("time")] = 0
+            header.write_text(json.dumps(layout))
+
+    metadata = tools.msmetadata()
+    assert metadata.open(str(store))
+    expected = 4895231290.733246 + 10.0 * np.arange(12)
+    np.testing.assert_array_equal(metadata.timesforscan(1), expected, strict=True)
+    np.testing.assert_array_equal(metadata.timesforscans([1]), expected, strict=True)
+    assert metadata.done()
+
+
 def test_msmetadata_refuses_ambiguous_numeric_scan_names(tmp_path):
     store = uncompressed_trial_msv4(tmp_path)
     scan_name, = store.glob("*/scan_name")

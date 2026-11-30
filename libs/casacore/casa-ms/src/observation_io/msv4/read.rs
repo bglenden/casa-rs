@@ -120,6 +120,16 @@ impl Msv4Observation {
         &self.catalogue
     }
 
+    pub(in crate::observation_io) fn partition_has_samples(&self, index: usize) -> bool {
+        self.datasets.get(index).is_some_and(|dataset| {
+            let part = &self.catalogue.partitions[index];
+            !dataset.times.is_empty()
+                && !part.baselines.is_empty()
+                && !part.frequencies_hz.is_empty()
+                && !part.correlations.is_empty()
+        })
+    }
+
     /// The processing set's directory.
     #[must_use]
     pub fn path(&self) -> &Path {

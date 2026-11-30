@@ -240,9 +240,8 @@ MSv4 stores omit native array IDs, so use the default `arrayid=-1`.
 from MJD zero. With `perspw=True`, `timesforscan()` groups the centres
 by catalogue window ID. Empty windows return an empty array in
 `timesforspws()`. An MSv4 integration is acquired when any base-group
-weight is finite, including zero. These queries open the catalogue
-metadata and read the base-group weight chunks that cover the selected
-integrations.
+weight is finite, including zero. These queries use the attached catalogue
+and read the base-group weight chunks that cover the selected integrations.
 
 `nrows()` counts acquired rows. `nrows(autoc=False)` restricts the count
 to cross-correlations. With `flagged=False`, each row contributes its

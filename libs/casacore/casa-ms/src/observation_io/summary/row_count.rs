@@ -1,37 +1,29 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Count acquired rows and unflagged row equivalents through a held MSv4 reader.
 
-use std::fs::File;
-use std::path::Path;
-
 use casa_observation::{BatchBuffers, ObservationError, PartitionId, ReadEvent, VisibilityBatch};
 
-use super::msv4::{ReadKind, grant, request};
+use super::msv4::{ReadKind, request};
 use crate::observation_io::{Msv4Observation, has_finite_weight};
 
 pub(in crate::observation_io) fn count_acquired_rows(
-    path: &Path,
-    directory: &File,
+    observation: &Msv4Observation,
     budget: usize,
     include_autocorrelations: bool,
     include_flagged: bool,
 ) -> Result<f64, ObservationError> {
-    let observation = Msv4Observation::open_summary_base(path, directory, &mut |required| {
-        grant(required, budget)
-    })?;
-    let fixed = observation.held_bytes();
     let kind = if include_flagged {
         ReadKind::RowCount
     } else {
         ReadKind::UnflaggedRows
     };
     let mut total = 0.0;
-    for (index, partition) in observation.catalogue().partitions.iter().enumerate() {
-        if partition.frequencies_hz.is_empty() || partition.correlations.is_empty() {
-            // With no frequency or correlation cells, no sample can have a weight.
+    for index in 0..observation.catalogue().partitions.len() {
+        if !observation.partition_has_samples(index) {
             continue;
         }
-        let request = request(&observation, PartitionId(index as u32), fixed, budget, kind)?;
+        // The caller has already charged the held observation.
+        let request = request(observation, PartitionId(index as u32), 0, budget, kind)?;
         if include_flagged {
             let mut traversal = observation.bind_held_summary(&request, None)?;
             let mut buffers = BatchBuffers::with_envelope(traversal.estimate.peak_buffer_bytes());
