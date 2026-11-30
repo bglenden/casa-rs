@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! A long contiguous selection does not allocate an array of batch ranges.
+//! MSv4 batch-estimation memory for a long contiguous selection.
 
 use std::fs;
 use std::path::{Path, PathBuf};

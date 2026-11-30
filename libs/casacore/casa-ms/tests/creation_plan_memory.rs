@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(feature = "msv4")]
-#[path = "creation_plan_memory/msv4_estimate.rs"]
+#[path = "creation_memory_cases/msv4_estimate.rs"]
 mod msv4_estimate;
 
 use casa_core::{ArrayValue, ScalarValue, Value};
