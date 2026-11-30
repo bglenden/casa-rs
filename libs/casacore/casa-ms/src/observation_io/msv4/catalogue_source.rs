@@ -383,6 +383,32 @@ mod tests {
     }
 
     #[test]
+    fn window_field_name_grant_counts_only_acquired_names() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let mut attached =
+            Msv4CatalogueSource::open(unpack(&scratch.path().join("trial"))).expect("attach");
+        let observation = &mut attached.observation;
+        let mut unused = observation.catalogue().fields[0].clone();
+        unused.name = "F".repeat(128 << 10);
+        observation.catalogue_mut().fields.push(unused.clone());
+        let selected = Msv4TimeSelection::Windows(&[0]);
+        let budget = 128 << 10;
+        assert_eq!(
+            field_window_membership(observation, budget, selected, true).unwrap(),
+            vec![(0, 0)]
+        );
+        observation.catalogue_mut().fields[0].name = unused.name;
+        assert!(matches!(
+            field_window_membership(observation, budget, selected, true),
+            Err(ObservationError::OverBudget { .. })
+        ));
+        assert_eq!(
+            field_window_membership(observation, budget, selected, false).unwrap(),
+            vec![(0, 0)]
+        );
+    }
+
+    #[test]
     fn time_queries_reject_ambiguous_scan_names_in_the_held_catalogue() {
         use casa_observation::ScanId;
 

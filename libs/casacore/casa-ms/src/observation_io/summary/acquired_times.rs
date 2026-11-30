@@ -9,7 +9,8 @@ use casa_core::{
     memory::btree_node_bytes,
 };
 use casa_observation::{
-    BatchBuffers, ObservationError, PartitionId, ReadEvent, ScanId, TimeRuns, VisibilityBatch,
+    BatchBuffers, Catalogue, ObservationError, PartitionId, ReadEvent, ScanId, TimeRuns,
+    VisibilityBatch,
 };
 use ndarray::{ArrayView1, Axis};
 
@@ -90,24 +91,13 @@ pub(in crate::observation_io) fn field_window_membership(
             count.saturating_add(catalogue.partition(id).fields.len().min(field_limit))
         })
         .min(field_limit.saturating_mul(window_limit));
-    let name_bytes = if field_names {
-        catalogue
-            .fields
-            .iter()
-            .map(|field| field.name.len())
-            .max()
-            .unwrap_or(0)
-            .saturating_mul(8)
-    } else {
-        0
-    };
     let plan = plan_times(observation, budget, selection, |count| {
         let pairs = pairs.min(count);
         let fields = pairs.min(field_limit);
         btree_node_bytes::<(i32, i32), ()>(pairs)
             .saturating_add(pairs.saturating_mul(size_of::<(i32, i32)>()))
             .saturating_add(identifier_projection_bytes(pairs))
-            .saturating_add(fields.saturating_mul(256_usize.saturating_add(name_bytes)))
+            .saturating_add(fields.saturating_mul(256))
     })?;
     let mut membership = BTreeSet::new();
     visit_acquired(
@@ -121,7 +111,42 @@ pub(in crate::observation_io) fn field_window_membership(
             Ok(())
         },
     )?;
-    Ok(membership.into_iter().collect())
+    let membership: Vec<_> = membership.into_iter().collect();
+    if field_names {
+        let held_pairs = membership
+            .capacity()
+            .saturating_mul(size_of::<(i32, i32)>());
+        check_field_name_projection(catalogue, &membership, budget.saturating_sub(held_pairs))?;
+    }
+    Ok(membership)
+}
+
+fn check_field_name_projection(
+    catalogue: &Catalogue,
+    membership: &[(i32, i32)],
+    budget: usize,
+) -> Result<(), ObservationError> {
+    let keys = btree_node_bytes::<&str, ()>(membership.len().min(catalogue.fields.len()));
+    grant(keys, budget)?;
+    let names: BTreeSet<_> = membership
+        .iter()
+        .map(|&(field, _)| catalogue.fields[field as usize].name.as_str())
+        .collect();
+    let largest = names
+        .iter()
+        .map(|name| name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(5);
+    let owned = names.iter().fold(0_usize, |sum, name| {
+        sum.saturating_add(name.len().saturating_mul(5))
+    });
+    // The Rust and Python names can coexist with a NumPy Unicode array whose
+    // element width is the longest returned name.
+    let projected = names
+        .len()
+        .saturating_mul(256_usize.saturating_add(largest.saturating_mul(4)));
+    grant(keys.saturating_add(owned).saturating_add(projected), budget)
 }
 
 pub(in crate::observation_io) fn scans_at_times(
