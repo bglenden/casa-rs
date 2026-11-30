@@ -111,6 +111,26 @@ impl NamespaceWindow {
         let width = self.widths_hz.iter().map(|width| width.abs()).sum();
         close(calibration.frequencies_hz[0], mean) && close(calibration.widths_hz[0].abs(), width)
     }
+
+    /// Whether a calibration window reduces this axis to the single middle
+    /// channel (`frequencies_hz[n / 2]`) with the summed width at the same
+    /// frame, as CASA's `createcaltable(singlechan=True)` writes via
+    /// `NewCalTable::makeSpwSingleChan`.
+    #[must_use]
+    pub fn describes_middle_channel_axis(&self, calibration: &Self) -> bool {
+        let channels = self.frequencies_hz.len();
+        if self.frame != calibration.frame
+            || channels < 2
+            || calibration.frequencies_hz.len() != 1
+            || calibration.widths_hz.len() != 1
+        {
+            return false;
+        }
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs());
+        let middle = self.frequencies_hz[channels / 2];
+        let width = self.widths_hz.iter().map(|width| width.abs()).sum();
+        close(calibration.frequencies_hz[0], middle) && close(calibration.widths_hz[0].abs(), width)
+    }
 }
 
 /// The rows of a namespace's `ANTENNA`, `FIELD` and `SPECTRAL_WINDOW`
@@ -780,4 +800,53 @@ fn windows(table: &Table) -> Result<Vec<NamespaceWindow>, ObservationError> {
     (0..table.row_count())
         .map(NamespaceRows::spectral_window_reader(table)?)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describes_solution_axis_accepts_full_mean_and_middle_channel_caltables() {
+        let observation = NamespaceWindow {
+            name: "spw0".to_owned(),
+            frame: FrequencyRef::LSRK,
+            frequencies_hz: vec![1.0e9, 1.1e9, 1.2e9, 1.3e9],
+            widths_hz: vec![1.0e8; 4],
+        };
+        assert!(observation.describes_solution_axis(&observation));
+        assert!(!observation.describes_middle_channel_axis(&observation));
+
+        let mean = NamespaceWindow {
+            name: "spw0".to_owned(),
+            frame: FrequencyRef::LSRK,
+            frequencies_hz: vec![1.15e9],
+            widths_hz: vec![4.0e8],
+        };
+        assert!(observation.describes_solution_axis(&mean));
+        assert!(!observation.describes_middle_channel_axis(&mean));
+
+        let middle = NamespaceWindow {
+            name: "spw0".to_owned(),
+            frame: FrequencyRef::LSRK,
+            frequencies_hz: vec![1.2e9],
+            widths_hz: vec![4.0e8],
+        };
+        assert!(!observation.describes_solution_axis(&middle));
+        assert!(observation.describes_middle_channel_axis(&middle));
+
+        let wrong_freq = NamespaceWindow {
+            frequencies_hz: vec![1.25e9],
+            ..middle.clone()
+        };
+        assert!(!observation.describes_solution_axis(&wrong_freq));
+        assert!(!observation.describes_middle_channel_axis(&wrong_freq));
+
+        let wrong_frame = NamespaceWindow {
+            frame: FrequencyRef::TOPO,
+            ..middle
+        };
+        assert!(!observation.describes_solution_axis(&wrong_frame));
+        assert!(!observation.describes_middle_channel_axis(&wrong_frame));
+    }
 }

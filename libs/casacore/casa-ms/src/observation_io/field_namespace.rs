@@ -28,6 +28,12 @@ pub enum FieldNamespace<'a> {
 pub struct Msv2FieldSelection<'a>(&'a MeasurementSet);
 
 impl Msv2FieldSelection<'_> {
+    /// Return the MSv2 `FIELD` subtable held by this selection.
+    #[must_use]
+    pub fn field_subtable(&self) -> Option<&Table> {
+        self.0.subtable(crate::SubtableId::Field)
+    }
+
     /// Resolve a CASA selector to FIELD indices. Empty text selects every
     /// field and returns an empty list.
     ///
@@ -141,6 +147,35 @@ impl Msv4FieldSelection {
             self.bind_field(&rows, id as usize)?;
         }
         Ok(selected)
+    }
+
+    /// Verify that every field index in `ids` identifies a fixed field present
+    /// in the MSv4 observation, reading the calibration table's `FIELD` subtable
+    /// once under the admitted memory budget.
+    ///
+    /// # Errors
+    /// When the calibration table's `FIELD` subtable is unreadable, an ID is
+    /// negative or out of bounds, a selected field moves or cannot be bound
+    /// uniquely to a fixed MSv4 field, or reading the calibration `FIELD`
+    /// exceeds the memory budget.
+    pub fn bind_ids(&self, directory: &Path, ids: &[i32]) -> Result<(), ObservationError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let rows = self.read_calibration_fields(directory, "")?;
+        for &id in ids {
+            let index = usize::try_from(id)
+                .ok()
+                .filter(|&index| index < rows.len())
+                .ok_or_else(|| ObservationError::InvalidRequest {
+                    reason: format!(
+                        "calibration table field id {id} is absent from {}",
+                        directory.display()
+                    ),
+                })?;
+            self.bind_field(&rows, index)?;
+        }
+        Ok(())
     }
 
     fn read_calibration_fields(
@@ -363,6 +398,94 @@ mod tests {
         table.add_row(record(selected.name.clone())).unwrap();
         table.save(TableOptions::new(&path)).unwrap();
         assert_eq!(fields.select(&directory, "0").unwrap(), [0]);
+        assert!(fields.bind_ids(&directory, &[]).is_ok());
+        assert!(fields.bind_ids(&directory, &[0]).is_ok());
+        assert!(matches!(
+            fields.bind_ids(&directory, &[1]),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+        assert!(matches!(
+            fields.bind_ids(&directory, &[-1]),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        let mismatched_dir = root.path().join("mismatched_dir");
+        std::fs::create_dir(&mismatched_dir).unwrap();
+        let mut mismatched_table = Table::with_schema(
+            TableSchema::new(vec![
+                ColumnSchema::scalar("NAME", PrimitiveType::String),
+                ColumnSchema::array_fixed("PHASE_DIR", PrimitiveType::Float64, vec![2, 1]),
+            ])
+            .unwrap(),
+        );
+        mismatched_table
+            .add_row(RecordValue::new(vec![
+                RecordField::new(
+                    "NAME",
+                    Value::Scalar(ScalarValue::String(selected.name.clone())),
+                ),
+                RecordField::new(
+                    "PHASE_DIR",
+                    Value::Array(ArrayValue::Float64(
+                        ndarray::arr2(&[[lon + 0.1], [lat]]).into_dyn(),
+                    )),
+                ),
+            ]))
+            .unwrap();
+        mismatched_table
+            .save(TableOptions::new(mismatched_dir.join("FIELD")))
+            .unwrap();
+        assert!(matches!(
+            fields.bind_ids(&mismatched_dir, &[0]),
+            Err(ObservationError::InvalidRequest { .. })
+        ));
+
+        let moving_dir = root.path().join("moving_dir");
+        std::fs::create_dir(&moving_dir).unwrap();
+        let mut moving_table = Table::with_schema(
+            TableSchema::new(vec![
+                ColumnSchema::scalar("NAME", PrimitiveType::String),
+                ColumnSchema::scalar("NUM_POLY", PrimitiveType::Int32),
+                ColumnSchema::array_fixed("PHASE_DIR", PrimitiveType::Float64, vec![2, 1]),
+            ])
+            .unwrap(),
+        );
+        moving_table
+            .add_row(RecordValue::new(vec![
+                RecordField::new(
+                    "NAME",
+                    Value::Scalar(ScalarValue::String(selected.name.clone())),
+                ),
+                RecordField::new("NUM_POLY", Value::Scalar(ScalarValue::Int32(1))),
+                RecordField::new(
+                    "PHASE_DIR",
+                    Value::Array(ArrayValue::Float64(
+                        ndarray::arr2(&[[lon], [lat]]).into_dyn(),
+                    )),
+                ),
+            ]))
+            .unwrap();
+        moving_table
+            .save(TableOptions::new(moving_dir.join("FIELD")))
+            .unwrap();
+        assert!(matches!(
+            fields.bind_ids(&moving_dir, &[0]),
+            Err(ObservationError::Unsupported { .. })
+        ));
+
+        let ephem_fields = Msv4FieldSelection {
+            fields: vec![ObservationField {
+                name: selected.name.clone(),
+                phase_centre: selected.phase_centre.clone(),
+                tracks_ephemeris: true,
+            }],
+            kept: fields.kept,
+            budget: fields.budget,
+        };
+        assert!(matches!(
+            ephem_fields.bind_ids(&directory, &[0]),
+            Err(ObservationError::Unsupported { .. })
+        ));
 
         let unselected = budget / binding_scratch_bytes(1, "0") + 1;
         for _ in 0..unselected {
@@ -371,6 +494,14 @@ mod tests {
         table.save(TableOptions::new(&path)).unwrap();
         assert!(matches!(
             fields.select(&directory, "0"),
+            Err(ObservationError::OverBudget {
+                what: "MSv4 calibration FIELD binding",
+                required,
+                budget: admitted,
+            }) if required > admitted && admitted == budget
+        ));
+        assert!(matches!(
+            fields.bind_ids(&directory, &[0]),
             Err(ObservationError::OverBudget {
                 what: "MSv4 calibration FIELD binding",
                 required,

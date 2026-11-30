@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use casa_core::{ArrayValue, Complex32, ScalarValue, Value};
+use casa_ms::observation_io::{FieldNamespace, ObservationError, with_field_namespace};
 use casa_tables::{Table, TableError, TableOptions};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -142,6 +143,9 @@ pub enum FluxScaleError {
     /// Staging or publishing the complete scientific product failed.
     #[error(transparent)]
     CalibrationTable(#[from] crate::table::CalibrationTableWriteError),
+    /// Opening or resolving the observation field namespace failed.
+    #[error(transparent)]
+    Observation(#[from] Box<ObservationError>),
     /// Opening or validating the input caltable failed.
     #[error("failed to summarize input calibration table: {source}")]
     SummarizeInput {
@@ -380,6 +384,12 @@ struct FluxScaleFields {
     transfer: Option<BTreeSet<i32>>,
 }
 
+struct ResolvedNamespace {
+    fields: FluxScaleFields,
+    rows: Option<Vec<GainSampleRow>>,
+    incremental_ms: Option<casa_ms::MeasurementSet>,
+}
+
 fn fluxscale_with_fields(
     request: &FluxScaleRequest,
     mode: crate::output::CalibrationOutputMode,
@@ -394,35 +404,40 @@ fn fluxscale_with_fields(
         }
     })?;
     let history_path = tool.as_ref().map(|(_, history)| *history);
-    let field_root = request
-        .options
-        .measurement_set
-        .as_deref()
-        .unwrap_or(&request.input_table);
-    if history_path.is_none()
-        && let Some(vis) = &request.options.measurement_set
-    {
-        casa_ms::MeasurementSet::open(vis).map_err(|error| FluxScaleError::UnsupportedInput {
-            path: vis.display().to_string(),
-            reason: error.to_string(),
-        })?;
-    }
-    let FluxScaleFields {
-        info: field_info,
-        reference: reference_field_ids,
-        transfer: transfer_selection,
+    let ResolvedNamespace {
+        fields:
+            FluxScaleFields {
+                info: field_info,
+                reference: reference_field_ids,
+                transfer: transfer_selection,
+            },
+        rows: preloaded_rows,
+        incremental_ms,
     } = if let Some((fields, _)) = tool {
-        fields
+        ResolvedNamespace {
+            fields,
+            rows: None,
+            incremental_ms: None,
+        }
+    } else if let Some(vis) = &request.options.measurement_set {
+        with_field_namespace(vis, |namespace| {
+            resolve_namespace_fields(namespace, vis, &input, request)
+        })
+        .map_err(|error| FluxScaleError::Observation(Box::new(error)))??
     } else {
-        let info = load_field_info(field_root)?;
+        let info = load_field_info(&request.input_table)?;
         let reference = resolve_field_selectors(&request.reference_fields, &info)?;
         let transfer = (!request.transfer_fields.is_empty())
             .then(|| resolve_field_selectors(&request.transfer_fields, &info))
             .transpose()?;
-        FluxScaleFields {
-            info,
-            reference,
-            transfer,
+        ResolvedNamespace {
+            fields: FluxScaleFields {
+                info,
+                reference,
+                transfer,
+            },
+            rows: None,
+            incremental_ms: None,
         }
     };
     let info = input.info();
@@ -441,9 +456,14 @@ fn fluxscale_with_fields(
     // The CLI batches successful task HISTORY. Preserve its initial entry on
     // error as well. The direct tool writes each entry at its CASA phase.
     let result = (|| {
-        validate_input_table(&input, &request.input_table)?;
+        if preloaded_rows.is_none() {
+            validate_input_table(&input, &request.input_table)?;
+        }
         let spw_info = load_spw_info(&request.input_table)?;
-        let rows = input::read(&input, &request.input_table)?;
+        let rows = match preloaded_rows {
+            Some(rows) => rows,
+            None => input::read(&input, &request.input_table)?,
+        };
         let transfer_field_ids =
             resolve_transfer_fields(transfer_selection.as_ref(), &reference_field_ids, &rows)?;
         let selected_fields = reference_field_ids
@@ -471,7 +491,15 @@ fn fluxscale_with_fields(
         drop(compute_phase);
         let publish = || {
             let _phase = crate::timing::Phase::start("fluxscale_write");
-            write_scaled_output(request, &input, &rows, &estimates, mode, &masks)
+            write_scaled_output(
+                request,
+                &input,
+                &rows,
+                &estimates,
+                mode,
+                &masks,
+                incremental_ms.as_ref(),
+            )
         };
         if history_path.is_none() {
             publish()?;
@@ -510,6 +538,87 @@ fn fluxscale_with_fields(
         history::record_failure(request, &info.sub_type);
     }
     result
+}
+
+fn resolve_namespace_fields(
+    namespace: FieldNamespace<'_>,
+    vis: &Path,
+    input: &Table,
+    request: &FluxScaleRequest,
+) -> Result<ResolvedNamespace, FluxScaleError> {
+    match namespace {
+        FieldNamespace::Msv2(selection) => {
+            let field_table =
+                selection
+                    .field_subtable()
+                    .ok_or_else(|| FluxScaleError::UnsupportedInput {
+                        path: vis.display().to_string(),
+                        reason: "MeasurementSet has no Field table".to_owned(),
+                    })?;
+            let info = read_field_info(field_table)?;
+            let reference = resolve_field_selectors(&request.reference_fields, &info)?;
+            let transfer = (!request.transfer_fields.is_empty())
+                .then(|| resolve_field_selectors(&request.transfer_fields, &info))
+                .transpose()?;
+            Ok(ResolvedNamespace {
+                fields: FluxScaleFields {
+                    info,
+                    reference,
+                    transfer,
+                },
+                rows: None,
+                incremental_ms: None,
+            })
+        }
+        FieldNamespace::Msv4(selection) => {
+            let wrap = |error| FluxScaleError::Observation(Box::new(error));
+            let reference_selector = request.reference_fields.join(",");
+            if reference_selector.trim().is_empty() {
+                return Err(FluxScaleError::UnresolvedFieldSelector {
+                    selector: reference_selector,
+                });
+            }
+            let reference = selection
+                .select(&request.input_table, &reference_selector)
+                .map_err(wrap)?
+                .into_iter()
+                .collect::<BTreeSet<_>>();
+            let transfer = (!request.transfer_fields.is_empty())
+                .then(|| {
+                    selection
+                        .select(&request.input_table, &request.transfer_fields.join(","))
+                        .map(|ids| ids.into_iter().collect::<BTreeSet<_>>())
+                })
+                .transpose()
+                .map_err(wrap)?;
+            let info = load_field_info(&request.input_table)?;
+            validate_input_table(input, &request.input_table)?;
+            let rows = input::read(input, &request.input_table)?;
+            if transfer.is_none() {
+                let transfer_ids = resolve_transfer_fields(None, &reference, &rows)?;
+                let ids: Vec<_> = transfer_ids.iter().copied().collect();
+                selection
+                    .bind_ids(&request.input_table, &ids)
+                    .map_err(wrap)?;
+            }
+            let incremental_ms = if request.incremental {
+                let ms = casa_ms::observation_io::calibration_subtables(vis).map_err(wrap)?;
+                incremental::validate_msv4_identities(&ms, input, &request.input_table, &rows)?;
+                Some(ms)
+            } else {
+                None
+            };
+            Ok(ResolvedNamespace {
+                fields: FluxScaleFields {
+                    info,
+                    reference,
+                    transfer,
+                },
+                rows: Some(rows),
+                incremental_ms,
+            })
+        }
+    }
 }
 
 fn validate_request(request: &FluxScaleRequest) -> Result<(), FluxScaleError> {
@@ -654,6 +763,7 @@ fn write_scaled_output(
     estimates: &HashMap<(i32, i32), FluxScaleEstimate>,
     mode: crate::output::CalibrationOutputMode,
     masks: &selection::SampleMasks,
+    incremental_ms: Option<&casa_ms::MeasurementSet>,
 ) -> Result<(), FluxScaleError> {
     let input_root = &request.input_table;
     let output_root = &request.output_table;
@@ -721,7 +831,11 @@ fn write_scaled_output(
                 )),
             );
         }
-        incremental::copy_metadata(metadata, &target.staging)?;
+        if let Some(ms) = incremental_ms {
+            incremental::copy_metadata_from_ms(ms, &target.staging)?;
+        } else {
+            incremental::copy_metadata(metadata, &target.staging)?;
+        }
         incremental::populate(&mut table, &target.staging, rows, estimates, masks)?;
     } else {
         for row in rows {

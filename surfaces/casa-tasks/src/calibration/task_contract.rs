@@ -24,7 +24,7 @@ use casa_calibration::{
         BandpassFrequencyInterval, BandpassSolveCombine, BandpassSolveCuts, BandpassSolveError,
         BandpassSolveRequest, BandpassType,
     },
-    fluxscale::FluxScaleRequest,
+    fluxscale::{FluxScaleError, FluxScaleRequest},
     gencal::GencalRequest,
     solve::{
         CalibrationDataset, CalibrationError, CalibrationSolveRequest, CalibrationSolveResult,
@@ -708,12 +708,35 @@ impl CalibrationTaskRequest {
                 mode.unwrap_or(if request.append { Append } else { Create }),
             )
             .map(CalibrationTaskResult::FluxScale)
-            .map_err(|error| TaskFailure::execution(error.to_string())),
+            .map_err(|error| fluxscale_failure(error, request.options.measurement_set.as_deref())),
             Self::Gencal(request) => request
                 .generate(mode.unwrap_or(Update))
                 .map(CalibrationTaskResult::Gencal)
                 .map_err(|error| TaskFailure::execution(error.to_string())),
         }
+    }
+}
+
+fn fluxscale_failure(
+    error: FluxScaleError,
+    measurement_set: Option<&std::path::Path>,
+) -> TaskFailure {
+    match error {
+        FluxScaleError::Observation(error) => {
+            use casa_observation::ObservationError;
+
+            let vis_is_msv4 = measurement_set.is_some_and(casa_ms::observation_io::is_msv4_store);
+            match error.as_ref() {
+                ObservationError::Unsupported { .. }
+                | ObservationError::InvalidRequest { .. }
+                | ObservationError::OverBudget { .. } => {
+                    TaskFailure::validation(error.to_string()).at("vis")
+                }
+                _ if vis_is_msv4 => TaskFailure::execution(error.to_string()).at("vis"),
+                _ => TaskFailure::execution(error.to_string()),
+            }
+        }
+        other => TaskFailure::execution(other.to_string()),
     }
 }
 

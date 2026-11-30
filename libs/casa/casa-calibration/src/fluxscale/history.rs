@@ -44,6 +44,9 @@ pub fn append_messages(
     let Some(vis) = &request.options.measurement_set else {
         return Ok(());
     };
+    if casa_ms::observation_io::is_msv4_store(vis) {
+        return Ok(());
+    }
     append_to_path(&vis.join("HISTORY"), messages, calibrater_count)
 }
 
