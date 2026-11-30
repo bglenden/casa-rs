@@ -25,7 +25,7 @@ use crate::TARGET_BATCH_BYTES;
 use crate::listobs::{MainUsage, ScanSummary};
 use crate::observation_io::creation::{catalogue_subtables, default_memory_bytes, subtables_bytes};
 use crate::observation_io::update::storage;
-use crate::observation_io::{Msv4Observation, has_finite_weight};
+use crate::observation_io::{Msv4CatalogueSource, Msv4Observation, has_finite_weight};
 use crate::selection::flagdata_lexer_prefix;
 use crate::selection::parser::{AbsoluteTimeComparison, resolve_absolute_time_comparison};
 use crate::selection::syntax::{
@@ -390,6 +390,22 @@ impl Msv4SummarySource {
         Msv4Observation::open_summary_base(&self.path, &self.directory, &mut |bytes| {
             grant(bytes, self.budget)
         })
+    }
+
+    /// Attach an independently held metadata catalogue to the caller's
+    /// pathname for this processing set. It must still identify the same
+    /// directory generation as the summary source.
+    /// # Errors
+    /// The captured directory changed, or opening the metadata catalogue
+    /// cannot be admitted or read.
+    pub fn catalogue_attachment(
+        &self,
+        name: &Path,
+    ) -> Result<Msv4CatalogueSource, ObservationError> {
+        self.verify_generation()?;
+        let catalogue = Msv4CatalogueSource::open_matching(name.to_path_buf(), self.generation);
+        self.verify_generation()?;
+        catalogue
     }
 
     /// Summarize the unselected base group in the CASA MS tool's grouping.

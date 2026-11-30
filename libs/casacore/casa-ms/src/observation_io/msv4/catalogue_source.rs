@@ -95,8 +95,28 @@ impl Msv4CatalogueSource {
     /// Builds without held directory support refuse this attachment.
     #[cfg(unix)]
     pub fn open(path: PathBuf) -> Result<Self, ObservationError> {
-        let budget = default_memory_bytes()?;
         let directory = CatalogueDirectory::capture(&path)?;
+        Self::open_captured(path, directory)
+    }
+
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn open_matching(
+        path: PathBuf,
+        expected: (u64, u64, i64, i64),
+    ) -> Result<Self, ObservationError> {
+        let directory = CatalogueDirectory::capture(&path)?;
+        if directory.generation != expected {
+            return Err(changed_catalogue_directory());
+        }
+        Self::open_captured(path, directory)
+    }
+
+    #[cfg(unix)]
+    fn open_captured(
+        path: PathBuf,
+        directory: CatalogueDirectory,
+    ) -> Result<Self, ObservationError> {
+        let budget = default_memory_bytes()?;
         let generation = directory.generation;
         let mut grant = |required| {
             if required > budget {
@@ -354,11 +374,16 @@ fn verify_generation(
     generation: (u64, u64, i64, i64),
 ) -> Result<(), ObservationError> {
     if !metadata(path).is_ok_and(|now| directory_generation(&now) == generation) {
-        return Err(ObservationError::InvalidStore {
-            reason: "the MSv4 catalogue directory changed after attachment".into(),
-        });
+        return Err(changed_catalogue_directory());
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn changed_catalogue_directory() -> ObservationError {
+    ObservationError::InvalidStore {
+        reason: "the MSv4 catalogue directory changed after attachment".into(),
+    }
 }
 
 #[cfg(all(test, unix))]

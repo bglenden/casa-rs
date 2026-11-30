@@ -129,6 +129,8 @@ def test_ms_summary_refuses_replacement_until_reopened(tmp_path):
     next_store.rename(original)
     with pytest.raises(RuntimeError, match="MSv4 directory changed"):
         ms.summary()
+    with pytest.raises(RuntimeError, match="MSv4 directory changed"):
+        ms.metadata()
     assert ms.name() == str(original)
     assert ms.done()
 
@@ -139,6 +141,61 @@ def test_ms_summary_refuses_replacement_until_reopened(tmp_path):
     assert ms.close()
     assert tree_digests(displaced) == before
     assert tree_digests(original) == replacement_before
+
+
+def test_ms_metadata_keeps_the_original_msv4_attachment_after_parent_rebind(tmp_path):
+    original = unpack(tmp_path, "ms_trial.ps.zarr")
+    second = tmp_path / "second.ps.zarr"
+    shutil.copytree(original, second)
+    change_scan_name(second, 9)
+    originals = tree_digests(original), tree_digests(second)
+    ms = tools.ms()
+    standalone = tools.msmetadata()
+    assert ms.open(str(original)) and standalone.open(str(original))
+    metadata = ms.metadata(cachesize=0)
+    assert isinstance(metadata, tools.msmetadata)
+    assert metadata.name() == standalone.name() == str(original)
+    assert metadata.fieldnames() == standalone.fieldnames()
+    assert metadata.timesforscan(1).tolist() == standalone.timesforscan(1).tolist()
+    assert metadata.nrows() == standalone.nrows() == 120.0
+    assert ms.close()
+    assert metadata.scannumbers().tolist() == [1]
+
+    assert ms.open(str(second))
+    newer = ms.metadata()
+    assert newer.name() == str(second)
+    assert newer.scannumbers().tolist() == [9]
+    assert metadata.scannumbers().tolist() == [1]
+    assert newer.done()
+    verify_trial_summary(ms.summary(), 9, -1)
+    assert metadata.done() and standalone.done() and ms.done()
+    assert (tree_digests(original), tree_digests(second)) == originals
+
+
+def test_ms_metadata_refuses_a_retargeted_msv4_alias_until_parent_reopens(tmp_path):
+    original = unpack(tmp_path, "ms_trial.ps.zarr")
+    replacement = tmp_path / "replacement.ps.zarr"
+    shutil.copytree(original, replacement)
+    change_scan_name(replacement, 9)
+    alias = tmp_path / "selected.ps.zarr"
+    alias.symlink_to(original, target_is_directory=True)
+    ms = tools.ms()
+    assert ms.open(str(alias))
+    old = ms.metadata()
+    assert old.name() == str(alias)
+    assert old.scannumbers().tolist() == [1]
+
+    alias.unlink()
+    alias.symlink_to(replacement, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="MSv4 catalogue directory changed"):
+        ms.metadata()
+    with pytest.raises(RuntimeError, match="MSv4 catalogue directory changed"):
+        old.scannumbers()
+    assert ms.open(str(alias))
+    new = ms.metadata()
+    assert new.name() == str(alias)
+    assert new.scannumbers().tolist() == [9]
+    assert old.done() and new.done() and ms.done()
 
 
 def test_ms_summary_reads_nested_coords_and_weights_together(tmp_path):

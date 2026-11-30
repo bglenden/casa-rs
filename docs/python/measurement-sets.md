@@ -26,7 +26,7 @@ in `.ps.zarr`.
 | `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Summary with optional field, scan, time and spectral-window filters](#summarize-an-observation), `preset="none"` and optional JSON or text file | [Verify selection, file output and scan metadata][msexplore-tests] |
 | `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
 | `tasks.plotms(vis=…)` | Export time versus antenna declination | Yes | [Nearest J2000 pointing for one named autocorrelation](#export-antenna-declination), TXT | [Verify pointing, flags and text columns][plotms-format-tests] |
-| `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary | Yes | [Read-only unselected summary](#summarize-an-observation) | [Verify the held summary and reopen][ms-tool-summary-tests] |
+| `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary or metadata | Yes | [Read-only unselected summary](#summarize-an-observation) and [held metadata catalogue](#read-the-stored-catalogue) | [Verify the held summary, metadata, and reopen][ms-tool-summary-tests] |
 | `tools.msmetadata.open(msfile=…)` | Read stored antenna, field, observing-session, scan and spectral-window metadata | Yes | [Catalogue, channel-axis and acquired time queries](#read-the-stored-catalogue) | [Verify names, counts, frequencies, times and attachment lifecycle][msmetadata-format-tests] |
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
@@ -218,6 +218,12 @@ session metadata can share a session across constituent telescopes.
 `observatorynames` requires a consistent declared overall telescope for
 each session. `name()` returns the attachment path, including any alias.
 Reopen to see catalogue changes or to read from a replaced directory.
+
+You can also get a metadata tool from a read-only MSv4 `tools.ms`
+attachment with `ms.metadata()`. The returned tool stays attached to
+that processing set if you close or reopen the parent. If an alias now
+points at a different store, reopen the MS tool before requesting metadata
+from the new store.
 
 Use `nspw()` and `namesforspws()` to discover the stored spectral windows.
 `nchan`, `chanfreqs`, `chanwidths`, `meanfreq`, and `reffreq` take the

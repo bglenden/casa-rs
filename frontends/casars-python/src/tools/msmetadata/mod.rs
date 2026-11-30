@@ -160,6 +160,13 @@ impl PyMsMetadata {
         }
     }
 
+    #[cfg(unix)]
+    pub(super) fn from_msv4(source: Msv4CatalogueSource) -> Self {
+        Self {
+            attached: Mutex::new(Some(Binding::Msv4(source))),
+        }
+    }
+
     fn with_binding<T: Send>(
         &self,
         py: Python<'_>,
