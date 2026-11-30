@@ -10,11 +10,13 @@ impl TableImpl {
         ));
         let storage = CompositeStorage;
         let row_hint = Some(source.row_count_hint as u64);
-        let snapshot = match source.retained_asdm_dat() {
-            Some(table_dat) => {
-                storage.load_plain_table_filtered(&source.path, table_dat, row_hint, None)
+        let (rows, undefined_cells) = match source.read_metadata.get() {
+            Some(metadata) => {
+                storage.load_plain_rows_only(&source.path, &metadata.table_dat, row_hint)
             }
-            None => storage.load_with_row_hint(&source.path, row_hint),
+            None => storage
+                .load_with_row_hint(&source.path, row_hint)
+                .map(|snapshot| (snapshot.rows, snapshot.undefined_cells)),
         }
         .map_err(|err| {
             TableError::Storage(format!(
@@ -22,16 +24,17 @@ impl TableImpl {
                 source.path.display()
             ))
         })?;
+        let row_count = rows.len();
         if let Some(profiler) = profiler.as_mut() {
             profiler.mark_with_detail(
                 "storage_load_complete",
                 Some(format!(
                     "row_count_hint={} rows={}",
-                    source.row_count_hint, snapshot.row_count
+                    source.row_count_hint, row_count
                 )),
             );
         }
-        let loaded = eager_loaded_rows(snapshot.rows, snapshot.undefined_cells);
+        let loaded = eager_loaded_rows(rows, undefined_cells);
         if let Some(profiler) = profiler.as_mut() {
             profiler.mark_with_detail(
                 "eager_loaded_rows",

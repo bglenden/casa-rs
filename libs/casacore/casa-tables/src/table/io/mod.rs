@@ -52,6 +52,13 @@ impl Table {
     /// parent table is opened automatically and the referenced rows are
     /// materialized into this table.
     pub fn open(options: TableOptions) -> Result<Self, TableError> {
+        Self::open_with_sync_row_hint(options, None)
+    }
+
+    pub(super) fn open_with_sync_row_hint(
+        options: TableOptions,
+        preloaded_sync_row_hint: Option<usize>,
+    ) -> Result<Self, TableError> {
         let profile_open = crate::storage::table_open_profile_enabled();
         let open_started_at = std::time::Instant::now();
         tracing::info!(
@@ -92,13 +99,16 @@ impl Table {
             );
         }
         #[cfg(unix)]
-        let row_hint = read_sync_data_from_table_dir(&options.path)
-            .ok()
-            .flatten()
-            .map(|sync| sync.nrrow as usize)
-            .unwrap_or(0);
+        let row_hint = match preloaded_sync_row_hint {
+            Some(hint) => hint,
+            None => read_sync_data_from_table_dir(&options.path)
+                .ok()
+                .flatten()
+                .map(|sync| sync.nrrow as usize)
+                .unwrap_or(0),
+        };
         #[cfg(not(unix))]
-        let row_hint = 0;
+        let row_hint = preloaded_sync_row_hint.unwrap_or(0);
         if Self::memory_manager_snapshot(&snapshot) {
             let rows = snapshot.row_count.max(row_hint);
             return Ok(Self::from_memory_manager_snapshot(

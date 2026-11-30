@@ -413,7 +413,7 @@ impl LockFile {
         }
         drop(registry);
 
-        let lf = Self {
+        Ok(Self {
             add_to_list: shared.writable,
             shared,
             key,
@@ -426,12 +426,7 @@ impl LockFile {
             perm_locking,
             path,
             held: None,
-        };
-
-        // Read any existing request list to clear stale state.
-        lf.read_request_count().ok();
-
-        Ok(lf)
+        })
     }
 
     /// Acquire a lock of the given type, as casacore's `LockFile::acquire`

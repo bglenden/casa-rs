@@ -12,7 +12,8 @@ use crate::output::CalibrationOutputMode;
 use crate::solve::control::SolveControl;
 use crate::solve::grouping::{SolveGroupOptions, SolveInputRows, all_antenna_ids, resolve_refants};
 use crate::solve::observation_gain::{
-    admit_msv2, read_groups, supports_point_source_bins, unrepresented_layout,
+    GainObservationSelection, admit_msv2, read_groups, supports_point_source_bins,
+    unrepresented_layout,
 };
 
 use crate::solve::{GainSolveCombine, GainSolveError, GainType, RefAntSelector};
@@ -39,6 +40,7 @@ pub(crate) fn supports(request: &BandpassSolveRequest, mode: CalibrationOutputMo
             request.solve_interval,
             request.model_source,
             request.smodel,
+            false,
         )
 }
 
@@ -68,6 +70,7 @@ pub(crate) fn solve(
             input.observation.catalogue(),
             input.partitions,
             input.available_bytes,
+            &GainObservationSelection::default(),
         )
         .map_err(GainSolveError::from)?
         {
@@ -142,6 +145,7 @@ fn solve_open(
         batch_bytes,
         group_options(request, controls),
         input.is_msv4,
+        &GainObservationSelection::default(),
         control,
         |group| {
             if skip {

@@ -729,15 +729,16 @@ fn solve_failure(error: CalibrationError, interruption: &'static str) -> TaskFai
         },
         _ => None,
     };
-    if matches!(
-        gain_error,
-        Some(GainSolveError::Observation(
-            casa_observation::ObservationError::Unsupported { .. }
-        ))
-    ) {
-        TaskFailure::validation(error.to_string()).at("vis")
-    } else {
-        TaskFailure::execution(error.to_string())
+    let parameter = match gain_error {
+        Some(GainSolveError::Observation(casa_observation::ObservationError::Unsupported {
+            ..
+        })) => Some("vis"),
+        Some(GainSolveError::ObservationSelector { parameter, .. }) => Some(*parameter),
+        _ => None,
+    };
+    match parameter {
+        Some(parameter) => TaskFailure::validation(error.to_string()).at(parameter),
+        None => TaskFailure::execution(error.to_string()),
     }
 }
 

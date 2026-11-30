@@ -1253,8 +1253,22 @@ impl Msv4Observation {
         &self,
         id: PartitionId,
     ) -> Option<(&[FieldId], &[ScanId])> {
-        let (fields, scans) = self.base_fields_and_scans(id)?;
-        Some((fields, scans?))
+        let (fields, scans) = self.calibration_field_scan_axes(id);
+        fields.zip(scans)
+    }
+
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn calibration_field_scan_axes(
+        &self,
+        id: PartitionId,
+    ) -> (Option<&[FieldId]>, Option<&[ScanId]>) {
+        let Ok((dataset, partition)) = self.dataset(id) else {
+            return (None, None);
+        };
+        let fields = partition
+            .data_group("base")
+            .map(|(group, _)| dataset.groups[group].fields.as_slice());
+        (fields, dataset.scans.as_deref())
     }
 
     #[cfg(unix)]

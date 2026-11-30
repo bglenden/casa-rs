@@ -213,59 +213,23 @@ impl CompositeStorage {
 }
 
 impl CompositeStorage {
-    /// Load a PlainTable from table.dat contents and data files.
-    ///
-    /// Uses two-pass loading:
-    /// - Pass 1: Load stored columns from storage managers (StManAipsIO, StandardStMan).
-    /// - Pass 2: Materialize virtual columns from virtual engines.
-    /// - Pass 3: Reject any remaining unknown DM types.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "predates the function-length limit; #705"
-    )]
-    pub(crate) fn load_plain_table_filtered(
+    pub(crate) fn load_plain_rows_only(
+        &self,
+        table_path: &Path,
+        table_dat: &TableDatContents,
+        row_hint: Option<u64>,
+    ) -> Result<(Vec<RecordValue>, Vec<HashSet<String>>), StorageError> {
+        let loaded = self.load_plain_rows_core(table_path, table_dat, row_hint, None)?;
+        Ok((loaded.rows, loaded.undefined_cells))
+    }
+
+    fn load_plain_rows_core(
         &self,
         table_path: &Path,
         table_dat: &TableDatContents,
         row_hint: Option<u64>,
         requested_columns: Option<&HashSet<&str>>,
-    ) -> Result<StorageSnapshot, StorageError> {
-        if let Some(requested_columns) = requested_columns
-            && table_dat
-                .column_set
-                .data_managers
-                .iter()
-                .any(|dm| is_virtual_engine(&dm.type_name))
-        {
-            let mut snapshot =
-                self.load_plain_table_filtered(table_path, table_dat, row_hint, None)?;
-            for row in &mut snapshot.rows {
-                *row = RecordValue::new(
-                    row.fields()
-                        .iter()
-                        .filter(|field| requested_columns.contains(field.name.as_str()))
-                        .cloned()
-                        .collect(),
-                );
-            }
-            for undefined in &mut snapshot.undefined_cells {
-                undefined.retain(|column| requested_columns.contains(column.as_str()));
-            }
-            return Ok(snapshot);
-        }
-
-        let schema = table_dat.to_table_schema()?;
-        let keywords = table_dat.table_desc.table_keywords.clone();
-        let column_keywords: HashMap<String, RecordValue> = table_dat
-            .table_desc
-            .columns
-            .iter()
-            .filter(|c| {
-                requested_columns.is_none_or(|requested| requested.contains(c.col_name.as_str()))
-            })
-            .filter(|c| !c.keywords.fields().is_empty())
-            .map(|c| (c.col_name.clone(), c.keywords.clone()))
-            .collect();
+    ) -> Result<LoadedPlainRows, StorageError> {
         // Real-world casacore tables can carry a stale or zero row count in
         // the outer "Table" envelope while the nested ColumnSet/storage-
         // manager state still reflects the actual number of rows. Upstream
@@ -279,7 +243,6 @@ impl CompositeStorage {
         let mut rows: Vec<RecordValue> = (0..nrrow).map(|_| RecordValue::default()).collect();
         let mut undefined_cells: Vec<HashSet<String>> =
             (0..nrrow).map(|_| HashSet::new()).collect();
-        let mut virtual_columns = HashSet::new();
 
         // Pass 1: Load stored columns from storage managers.
         for dm in &table_dat.column_set.data_managers {
@@ -408,52 +371,74 @@ impl CompositeStorage {
         // Only clone rows if there are virtual engines that need the stored
         // snapshot — avoids an O(rows × cols) clone for tables with no
         // virtual columns (the common case for MS subtables).
-        let has_virtual = table_dat
-            .column_set
-            .data_managers
-            .iter()
-            .any(|dm| is_virtual_engine(&dm.type_name));
+        let virtual_columns = materialize_virtual_columns(
+            table_path,
+            table_dat,
+            nrrow,
+            requested_columns,
+            &mut rows,
+        )?;
+        Ok(LoadedPlainRows {
+            rows,
+            undefined_cells,
+            virtual_columns,
+        })
+    }
 
-        if has_virtual {
-            let stored_rows = rows.clone();
-            for dm in &table_dat.column_set.data_managers {
-                if !is_virtual_engine(&dm.type_name) {
-                    continue;
-                }
-
-                let engine = lookup_engine(&dm.type_name)
-                    .ok_or_else(|| StorageError::UnsupportedDataManager(dm.type_name.clone()))?;
-
-                let bound_cols: Vec<(usize, &_)> = table_dat
-                    .column_set
-                    .columns
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, pc)| pc.dm_seq_nr == dm.seq_nr)
-                    .filter(|(_, pc)| {
-                        requested_columns
-                            .is_none_or(|requested| requested.contains(pc.original_name.as_str()))
-                    })
-                    .collect();
-
-                if bound_cols.is_empty() {
-                    continue;
-                }
-
-                for &(desc_idx, _) in &bound_cols {
-                    virtual_columns.insert(table_dat.table_desc.columns[desc_idx].col_name.clone());
-                }
-
-                let ctx = VirtualContext {
-                    col_descs: &table_dat.table_desc.columns,
-                    rows: &stored_rows,
-                    table_path,
-                    nrrow,
-                };
-
-                engine.materialize(&ctx, &bound_cols, &mut rows)?;
+    /// Load a PlainTable from table.dat contents and data files.
+    ///
+    /// Uses two-pass loading:
+    /// - Pass 1: Load stored columns from storage managers (StManAipsIO, StandardStMan).
+    /// - Pass 2: Materialize virtual columns from virtual engines.
+    /// - Pass 3: Reject any remaining unknown DM types.
+    pub(crate) fn load_plain_table_filtered(
+        &self,
+        table_path: &Path,
+        table_dat: &TableDatContents,
+        row_hint: Option<u64>,
+        requested_columns: Option<&HashSet<&str>>,
+    ) -> Result<StorageSnapshot, StorageError> {
+        if let Some(requested_columns) = requested_columns
+            && table_dat
+                .column_set
+                .data_managers
+                .iter()
+                .any(|dm| is_virtual_engine(&dm.type_name))
+        {
+            let mut snapshot =
+                self.load_plain_table_filtered(table_path, table_dat, row_hint, None)?;
+            for row in &mut snapshot.rows {
+                *row = RecordValue::new(
+                    row.fields()
+                        .iter()
+                        .filter(|field| requested_columns.contains(field.name.as_str()))
+                        .cloned()
+                        .collect(),
+                );
             }
+            for undefined in &mut snapshot.undefined_cells {
+                undefined.retain(|column| requested_columns.contains(column.as_str()));
+            }
+            return Ok(snapshot);
         }
+
+        let schema = table_dat.to_table_schema()?;
+        let keywords = table_dat.table_desc.table_keywords.clone();
+        let column_keywords: HashMap<String, RecordValue> = table_dat
+            .table_desc
+            .columns
+            .iter()
+            .filter(|c| {
+                requested_columns.is_none_or(|requested| requested.contains(c.col_name.as_str()))
+            })
+            .filter(|c| !c.keywords.fields().is_empty())
+            .map(|c| (c.col_name.clone(), c.keywords.clone()))
+            .collect();
+        let LoadedPlainRows {
+            mut rows,
+            mut undefined_cells,
+            virtual_columns,
+        } = self.load_plain_rows_core(table_path, table_dat, row_hint, requested_columns)?;
 
         let table_info = load_table_info(table_path);
 
@@ -489,6 +474,70 @@ impl CompositeStorage {
             retained_read_metadata: None,
         })
     }
+}
+
+struct LoadedPlainRows {
+    rows: Vec<RecordValue>,
+    undefined_cells: Vec<HashSet<String>>,
+    virtual_columns: HashSet<String>,
+}
+
+fn materialize_virtual_columns(
+    table_path: &Path,
+    table_dat: &TableDatContents,
+    nrrow: usize,
+    requested_columns: Option<&HashSet<&str>>,
+    rows: &mut [RecordValue],
+) -> Result<HashSet<String>, StorageError> {
+    let mut virtual_columns = HashSet::new();
+    let has_virtual = table_dat
+        .column_set
+        .data_managers
+        .iter()
+        .any(|dm| is_virtual_engine(&dm.type_name));
+    if !has_virtual {
+        return Ok(virtual_columns);
+    }
+
+    let stored_rows = rows.to_vec();
+    for dm in &table_dat.column_set.data_managers {
+        if !is_virtual_engine(&dm.type_name) {
+            continue;
+        }
+
+        let engine = lookup_engine(&dm.type_name)
+            .ok_or_else(|| StorageError::UnsupportedDataManager(dm.type_name.clone()))?;
+
+        let bound_cols: Vec<(usize, &_)> = table_dat
+            .column_set
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(_, pc)| pc.dm_seq_nr == dm.seq_nr)
+            .filter(|(_, pc)| {
+                requested_columns
+                    .is_none_or(|requested| requested.contains(pc.original_name.as_str()))
+            })
+            .collect();
+
+        if bound_cols.is_empty() {
+            continue;
+        }
+
+        for &(desc_idx, _) in &bound_cols {
+            virtual_columns.insert(table_dat.table_desc.columns[desc_idx].col_name.clone());
+        }
+
+        let ctx = VirtualContext {
+            col_descs: &table_dat.table_desc.columns,
+            rows: &stored_rows,
+            table_path,
+            nrrow,
+        };
+
+        engine.materialize(&ctx, &bound_cols, rows)?;
+    }
+    Ok(virtual_columns)
 }
 
 impl CompositeStorage {
