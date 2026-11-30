@@ -26,7 +26,11 @@ pub(in crate::observation_io) fn count_acquired_rows(
         ReadKind::UnflaggedRows
     };
     let mut total = 0.0;
-    for index in 0..observation.catalogue().partitions.len() {
+    for (index, partition) in observation.catalogue().partitions.iter().enumerate() {
+        if partition.frequencies_hz.is_empty() || partition.correlations.is_empty() {
+            // With no frequency or correlation cells, no sample can have a weight.
+            continue;
+        }
         let request = request(&observation, PartitionId(index as u32), fixed, budget, kind)?;
         if include_flagged {
             let mut traversal = observation.bind_held_summary(&request, None)?;

@@ -410,6 +410,30 @@ def test_msmetadata_counts_padding_and_reads_flag_payload_only_when_needed(tmp_p
     assert metadata.done()
 
 
+def test_msmetadata_skips_partitions_with_empty_sample_axes(tmp_path):
+    store = uncompressed_trial_msv4(tmp_path)
+    weight, = store.glob("*/WEIGHT")
+    original = weight.parent
+    (weight / "c/0/0/0/0").write_bytes(np.ones((12, 10, 8, 4), dtype="<f4").tobytes())
+    (original / "FLAG/c/0/0/0/0").write_bytes(bytes(12 * 10 * 8 * 4))
+    for coordinate, payload_axis in (("frequency", 2), ("polarization", 3)):
+        empty = store / f"empty_{coordinate}"
+        shutil.copytree(original, empty)
+        update_attributes(empty / "frequency", spectral_window_name=empty.name)
+        for variable, axis in ((coordinate, 0), ("VISIBILITY", payload_axis),
+                               ("WEIGHT", payload_axis), ("FLAG", payload_axis)):
+            header = empty / variable / "zarr.json"
+            metadata = json.loads(header.read_text())
+            metadata["shape"][axis] = 0
+            header.write_text(json.dumps(metadata))
+
+    metadata = tools.msmetadata()
+    assert metadata.open(str(store))
+    assert metadata.nspw() == 3
+    assert metadata.nrows() == metadata.nrows(flagged=False) == 120.0
+    assert metadata.done()
+
+
 def test_msmetadata_one_explicit_session_across_constituent_telescopes(tmp_path):
     store = unpack(tmp_path, "ms_trial.ps.zarr")
     first = store / "ms_trial_0"
