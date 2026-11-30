@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `surfaces/casa-tasks/src/calibration/task_contract.rs`."><title>task_contract.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="casa_tasks" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">casa_tasks/calibration/</div>task_contract.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="comment">// SPDX-License-Identifier: LGPL-3.0-or-later
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `surfaces/casa-tasks/src/calibration/task_contract.rs`."><title>task_contract.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="casa_tasks" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">casa_tasks/calibration/</div>task_contract.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-4"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="comment">// SPDX-License-Identifier: LGPL-3.0-or-later
 <a href=#2 id=2 data-nosnippet>2</a></span><span class="doccomment">//! Canonical calibration task request/result contracts shared by CLI, shell, and Python.
 <a href=#3 id=3 data-nosnippet>3</a>
 <a href=#4 id=4 data-nosnippet>4</a></span><span class="kw">use </span>std::path::PathBuf;
@@ -24,7 +24,7 @@
 <a href=#24 id=24 data-nosnippet>24</a>        BandpassFrequencyInterval, BandpassSolveCombine, BandpassSolveCuts, BandpassSolveError,
 <a href=#25 id=25 data-nosnippet>25</a>        BandpassSolveRequest, BandpassType,
 <a href=#26 id=26 data-nosnippet>26</a>    },
-<a href=#27 id=27 data-nosnippet>27</a>    fluxscale::FluxScaleRequest,
+<a href=#27 id=27 data-nosnippet>27</a>    fluxscale::{FluxScaleError, FluxScaleRequest},
 <a href=#28 id=28 data-nosnippet>28</a>    gencal::GencalRequest,
 <a href=#29 id=29 data-nosnippet>29</a>    solve::{
 <a href=#30 id=30 data-nosnippet>30</a>        CalibrationDataset, CalibrationError, CalibrationSolveRequest, CalibrationSolveResult,
@@ -592,383 +592,427 @@
 <a href=#592 id=592 data-nosnippet>592</a>                },
 <a href=#593 id=593 data-nosnippet>593</a>            )
 <a href=#594 id=594 data-nosnippet>594</a>            .map(CalibrationTaskResult::PlanApply)
-<a href=#595 id=595 data-nosnippet>595</a>            .map_err(|error| TaskFailure::execution(error.to_string())),
-<a href=#596 id=596 data-nosnippet>596</a>            <span class="self">Self</span>::ExecuteApply(request) =&gt; request
-<a href=#597 id=597 data-nosnippet>597</a>                .execute_apply()
-<a href=#598 id=598 data-nosnippet>598</a>                .map(CalibrationTaskResult::Apply)
-<a href=#599 id=599 data-nosnippet>599</a>                .map_err(|error| TaskFailure::execution(error.to_string())),
-<a href=#600 id=600 data-nosnippet>600</a>            <span class="self">Self</span>::ExportCorrectedData(request) =&gt; {
-<a href=#601 id=601 data-nosnippet>601</a>                casa_calibration::corrected_export::export_corrected_data_with_overwrite(
-<a href=#602 id=602 data-nosnippet>602</a>                    <span class="kw-2">&amp;</span>casa_calibration::corrected_export::ExportCorrectedDataRequest {
-<a href=#603 id=603 data-nosnippet>603</a>                        input_ms: request.input_ms.clone(),
-<a href=#604 id=604 data-nosnippet>604</a>                        output_ms: request.output_ms.clone(),
-<a href=#605 id=605 data-nosnippet>605</a>                        selection: request.selection.clone(),
-<a href=#606 id=606 data-nosnippet>606</a>                    },
-<a href=#607 id=607 data-nosnippet>607</a>                    mode == <span class="prelude-val">Some</span>(Replace),
-<a href=#608 id=608 data-nosnippet>608</a>                )
-<a href=#609 id=609 data-nosnippet>609</a>                .map(CalibrationTaskResult::ExportCorrectedData)
-<a href=#610 id=610 data-nosnippet>610</a>                .map_err(|error| TaskFailure::execution(error.to_string()))
-<a href=#611 id=611 data-nosnippet>611</a>            }
-<a href=#612 id=612 data-nosnippet>612</a>            <span class="self">Self</span>::SolveGain(request)
-<a href=#613 id=613 data-nosnippet>613</a>            | <span class="self">Self</span>::SolveAccor(request)
-<a href=#614 id=614 data-nosnippet>614</a>            | <span class="self">Self</span>::SolveBaseline { gain: request, .. } =&gt; {
-<a href=#615 id=615 data-nosnippet>615</a>                <span class="kw">let </span>gain = GainSolveRequest {
-<a href=#616 id=616 data-nosnippet>616</a>                    selection: request.selection.clone(),
-<a href=#617 id=617 data-nosnippet>617</a>                    output_table: request.output_table.clone(),
-<a href=#618 id=618 data-nosnippet>618</a>                    gain_type: request.gain_type,
-<a href=#619 id=619 data-nosnippet>619</a>                    solve_mode: request.solve_mode,
-<a href=#620 id=620 data-nosnippet>620</a>                    solve_interval: request.solve_interval,
-<a href=#621 id=621 data-nosnippet>621</a>                    preaverage_seconds: request.preaverage_seconds,
-<a href=#622 id=622 data-nosnippet>622</a>                    correlation_dependent_flags: request.correlation_dependent_flags,
-<a href=#623 id=623 data-nosnippet>623</a>                    combine: request.combine,
-<a href=#624 id=624 data-nosnippet>624</a>                    refant: request.refant.clone(),
-<a href=#625 id=625 data-nosnippet>625</a>                    prior_calibration_tables: request.prior_calibration_tables.clone(),
-<a href=#626 id=626 data-nosnippet>626</a>                    parang: request.parang,
-<a href=#627 id=627 data-nosnippet>627</a>                    model_source: request.model_source,
-<a href=#628 id=628 data-nosnippet>628</a>                    normalize_average_amplitude: request.normalize_average_amplitude,
-<a href=#629 id=629 data-nosnippet>629</a>                    normalization_type: request.normalization_type,
-<a href=#630 id=630 data-nosnippet>630</a>                    robustness: request.robustness.clone(),
-<a href=#631 id=631 data-nosnippet>631</a>                    min_snr: request.min_snr,
-<a href=#632 id=632 data-nosnippet>632</a>                    min_baselines_per_antenna: request.min_baselines_per_antenna,
-<a href=#633 id=633 data-nosnippet>633</a>                    smodel: request.smodel,
-<a href=#634 id=634 data-nosnippet>634</a>                };
-<a href=#635 id=635 data-nosnippet>635</a>                <span class="kw">let </span>solve = <span class="kw">match </span>(<span class="self">self</span>, request.spline_controls, request.fringe_controls) {
-<a href=#636 id=636 data-nosnippet>636</a>                    (<span class="self">Self</span>::SolveAccor(<span class="kw">_</span>), <span class="kw">_</span>, <span class="kw">_</span>) =&gt; CalibrationSolveRequest::Accor(gain),
-<a href=#637 id=637 data-nosnippet>637</a>                    (
-<a href=#638 id=638 data-nosnippet>638</a>                        <span class="self">Self</span>::SolveBaseline {
-<a href=#639 id=639 data-nosnippet>639</a>                            frequency_dependent,
-<a href=#640 id=640 data-nosnippet>640</a>                            frequency_interval,
-<a href=#641 id=641 data-nosnippet>641</a>                            ..
-<a href=#642 id=642 data-nosnippet>642</a>                        },
-<a href=#643 id=643 data-nosnippet>643</a>                        <span class="kw">_</span>,
-<a href=#644 id=644 data-nosnippet>644</a>                        <span class="kw">_</span>,
-<a href=#645 id=645 data-nosnippet>645</a>                    ) =&gt; CalibrationSolveRequest::Baseline {
-<a href=#646 id=646 data-nosnippet>646</a>                        gain,
-<a href=#647 id=647 data-nosnippet>647</a>                        frequency_dependent: <span class="kw-2">*</span>frequency_dependent,
-<a href=#648 id=648 data-nosnippet>648</a>                        frequency_interval: <span class="kw-2">*</span>frequency_interval,
-<a href=#649 id=649 data-nosnippet>649</a>                    },
-<a href=#650 id=650 data-nosnippet>650</a>                    (<span class="kw">_</span>, <span class="kw">_</span>, <span class="prelude-val">Some</span>(controls)) =&gt; CalibrationSolveRequest::Fringe { gain, controls },
-<a href=#651 id=651 data-nosnippet>651</a>                    (<span class="kw">_</span>, <span class="prelude-val">Some</span>(controls), <span class="kw">_</span>) =&gt; {
-<a href=#652 id=652 data-nosnippet>652</a>                        CalibrationSolveRequest::GainSpline { gain, controls }
-<a href=#653 id=653 data-nosnippet>653</a>                    }
-<a href=#654 id=654 data-nosnippet>654</a>                    <span class="kw">_ </span>=&gt; CalibrationSolveRequest::Gain(gain),
-<a href=#655 id=655 data-nosnippet>655</a>                };
-<a href=#656 id=656 data-nosnippet>656</a>                <span class="kw">let </span>interruption = <span class="kw">match </span><span class="kw-2">&amp;</span>solve {
-<a href=#657 id=657 data-nosnippet>657</a>                    CalibrationSolveRequest::Accor(<span class="kw">_</span>) =&gt; <span class="string">"accor interrupted"</span>,
-<a href=#658 id=658 data-nosnippet>658</a>                    CalibrationSolveRequest::Fringe { .. } =&gt; <span class="string">"fringefit interrupted"</span>,
-<a href=#659 id=659 data-nosnippet>659</a>                    CalibrationSolveRequest::Baseline { .. } =&gt; <span class="string">"blcal interrupted"</span>,
-<a href=#660 id=660 data-nosnippet>660</a>                    <span class="kw">_ </span>=&gt; <span class="string">"gaincal interrupted"</span>,
-<a href=#661 id=661 data-nosnippet>661</a>                };
-<a href=#662 id=662 data-nosnippet>662</a>                casa_calibration::solve::solve_calibration_with_cancellation(
-<a href=#663 id=663 data-nosnippet>663</a>                    CalibrationDataset::path(<span class="kw-2">&amp;</span>request.measurement_set),
-<a href=#664 id=664 data-nosnippet>664</a>                    solve,
-<a href=#665 id=665 data-nosnippet>665</a>                    mode.unwrap_or(<span class="kw">if </span>request.append { Append } <span class="kw">else </span>{ Replace }),
-<a href=#666 id=666 data-nosnippet>666</a>                    cancellation,
-<a href=#667 id=667 data-nosnippet>667</a>                )
-<a href=#668 id=668 data-nosnippet>668</a>                .map(|result| <span class="kw">match </span>result {
-<a href=#669 id=669 data-nosnippet>669</a>                    CalibrationSolveResult::Gain(report) =&gt; report,
-<a href=#670 id=670 data-nosnippet>670</a>                    <span class="kw">_ </span>=&gt; <span class="macro">unreachable!</span>(<span class="string">"gain request result"</span>),
-<a href=#671 id=671 data-nosnippet>671</a>                })
-<a href=#672 id=672 data-nosnippet>672</a>                .map(CalibrationTaskResult::SolveGain)
-<a href=#673 id=673 data-nosnippet>673</a>                .map_err(|error| solve_failure(error, interruption))
-<a href=#674 id=674 data-nosnippet>674</a>            }
-<a href=#675 id=675 data-nosnippet>675</a>            <span class="self">Self</span>::SolveBandpass(request) =&gt; {
-<a href=#676 id=676 data-nosnippet>676</a>                casa_calibration::solve::solve_calibration_with_cancellation(
-<a href=#677 id=677 data-nosnippet>677</a>                    CalibrationDataset::path(<span class="kw-2">&amp;</span>request.measurement_set),
-<a href=#678 id=678 data-nosnippet>678</a>                    CalibrationSolveRequest::Bandpass(BandpassSolveRequest {
-<a href=#679 id=679 data-nosnippet>679</a>                        selection: request.selection.clone(),
-<a href=#680 id=680 data-nosnippet>680</a>                        output_table: request.output_table.clone(),
-<a href=#681 id=681 data-nosnippet>681</a>                        refant: request.refant.clone(),
-<a href=#682 id=682 data-nosnippet>682</a>                        prior_calibration_tables: request.prior_calibration_tables.clone(),
-<a href=#683 id=683 data-nosnippet>683</a>                        parang: request.parang,
-<a href=#684 id=684 data-nosnippet>684</a>                        combine: request.combine,
-<a href=#685 id=685 data-nosnippet>685</a>                        band_type: request.band_type,
-<a href=#686 id=686 data-nosnippet>686</a>                        normalize_average_amplitude: request.normalize_average_amplitude,
-<a href=#687 id=687 data-nosnippet>687</a>                        amplitude_degree: request.amplitude_degree,
-<a href=#688 id=688 data-nosnippet>688</a>                        phase_degree: request.phase_degree,
-<a href=#689 id=689 data-nosnippet>689</a>                        model_source: request.model_source,
-<a href=#690 id=690 data-nosnippet>690</a>                        solve_interval: request.solve_interval,
-<a href=#691 id=691 data-nosnippet>691</a>                        frequency_interval: request.frequency_interval,
-<a href=#692 id=692 data-nosnippet>692</a>                        correlation_dependent_flags: request.correlation_dependent_flags,
-<a href=#693 id=693 data-nosnippet>693</a>                        smodel: request.smodel,
-<a href=#694 id=694 data-nosnippet>694</a>                        cuts: request.cuts,
-<a href=#695 id=695 data-nosnippet>695</a>                    }),
-<a href=#696 id=696 data-nosnippet>696</a>                    mode.unwrap_or(<span class="kw">if </span>request.append { Append } <span class="kw">else </span>{ Replace }),
-<a href=#697 id=697 data-nosnippet>697</a>                    cancellation,
-<a href=#698 id=698 data-nosnippet>698</a>                )
-<a href=#699 id=699 data-nosnippet>699</a>                .map(|result| <span class="kw">match </span>result {
-<a href=#700 id=700 data-nosnippet>700</a>                    CalibrationSolveResult::Bandpass(report) =&gt; report,
-<a href=#701 id=701 data-nosnippet>701</a>                    <span class="kw">_ </span>=&gt; <span class="macro">unreachable!</span>(<span class="string">"bandpass request result"</span>),
-<a href=#702 id=702 data-nosnippet>702</a>                })
-<a href=#703 id=703 data-nosnippet>703</a>                .map(CalibrationTaskResult::SolveBandpass)
-<a href=#704 id=704 data-nosnippet>704</a>                .map_err(|error| solve_failure(error, <span class="string">"bandpass interrupted"</span>))
-<a href=#705 id=705 data-nosnippet>705</a>            }
-<a href=#706 id=706 data-nosnippet>706</a>            <span class="self">Self</span>::FluxScale(request) =&gt; casa_calibration::fluxscale::fluxscale_with_output_mode(
-<a href=#707 id=707 data-nosnippet>707</a>                request,
-<a href=#708 id=708 data-nosnippet>708</a>                mode.unwrap_or(<span class="kw">if </span>request.append { Append } <span class="kw">else </span>{ Create }),
-<a href=#709 id=709 data-nosnippet>709</a>            )
-<a href=#710 id=710 data-nosnippet>710</a>            .map(CalibrationTaskResult::FluxScale)
-<a href=#711 id=711 data-nosnippet>711</a>            .map_err(|error| TaskFailure::execution(error.to_string())),
-<a href=#712 id=712 data-nosnippet>712</a>            <span class="self">Self</span>::Gencal(request) =&gt; request
-<a href=#713 id=713 data-nosnippet>713</a>                .generate(mode.unwrap_or(Update))
-<a href=#714 id=714 data-nosnippet>714</a>                .map(CalibrationTaskResult::Gencal)
-<a href=#715 id=715 data-nosnippet>715</a>                .map_err(|error| TaskFailure::execution(error.to_string())),
-<a href=#716 id=716 data-nosnippet>716</a>        }
-<a href=#717 id=717 data-nosnippet>717</a>    }
-<a href=#718 id=718 data-nosnippet>718</a>}
-<a href=#719 id=719 data-nosnippet>719</a>
-<a href=#720 id=720 data-nosnippet>720</a><span class="kw">fn </span>solve_failure(error: CalibrationError, interruption: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str) -&gt; TaskFailure {
-<a href=#721 id=721 data-nosnippet>721</a>    <span class="kw">if </span><span class="macro">matches!</span>(error, CalibrationError::Interrupted) {
-<a href=#722 id=722 data-nosnippet>722</a>        <span class="kw">return </span>TaskFailure::interrupted(interruption);
-<a href=#723 id=723 data-nosnippet>723</a>    }
-<a href=#724 id=724 data-nosnippet>724</a>    <span class="kw">let </span>gain_error = <span class="kw">match </span><span class="kw-2">&amp;</span>error {
-<a href=#725 id=725 data-nosnippet>725</a>        CalibrationError::Gain(source) =&gt; <span class="prelude-val">Some</span>(source.as_ref()),
-<a href=#726 id=726 data-nosnippet>726</a>        CalibrationError::Bandpass(source) =&gt; <span class="kw">match </span>source.as_ref() {
-<a href=#727 id=727 data-nosnippet>727</a>            BandpassSolveError::SharedSolve(source) =&gt; <span class="prelude-val">Some</span>(source),
-<a href=#728 id=728 data-nosnippet>728</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
-<a href=#729 id=729 data-nosnippet>729</a>        },
-<a href=#730 id=730 data-nosnippet>730</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
-<a href=#731 id=731 data-nosnippet>731</a>    };
-<a href=#732 id=732 data-nosnippet>732</a>    <span class="kw">if </span><span class="macro">matches!</span>(
-<a href=#733 id=733 data-nosnippet>733</a>        gain_error,
-<a href=#734 id=734 data-nosnippet>734</a>        <span class="prelude-val">Some</span>(GainSolveError::Observation(
-<a href=#735 id=735 data-nosnippet>735</a>            casa_observation::ObservationError::Unsupported { .. }
-<a href=#736 id=736 data-nosnippet>736</a>        ))
-<a href=#737 id=737 data-nosnippet>737</a>    ) {
-<a href=#738 id=738 data-nosnippet>738</a>        TaskFailure::validation(error.to_string()).at(<span class="string">"vis"</span>)
-<a href=#739 id=739 data-nosnippet>739</a>    } <span class="kw">else </span>{
-<a href=#740 id=740 data-nosnippet>740</a>        TaskFailure::execution(error.to_string())
-<a href=#741 id=741 data-nosnippet>741</a>    }
-<a href=#742 id=742 data-nosnippet>742</a>}
-<a href=#743 id=743 data-nosnippet>743</a>
-<a href=#744 id=744 data-nosnippet>744</a><span class="kw">fn </span>default_smodel() -&gt; [f32; <span class="number">4</span>] {
-<a href=#745 id=745 data-nosnippet>745</a>    [<span class="number">1.0</span>, <span class="number">0.0</span>, <span class="number">0.0</span>, <span class="number">0.0</span>]
-<a href=#746 id=746 data-nosnippet>746</a>}
-<a href=#747 id=747 data-nosnippet>747</a>
-<a href=#748 id=748 data-nosnippet>748</a><span class="kw">fn </span>default_min_snr() -&gt; f32 {
-<a href=#749 id=749 data-nosnippet>749</a>    <span class="number">3.0
-<a href=#750 id=750 data-nosnippet>750</a></span>}
-<a href=#751 id=751 data-nosnippet>751</a>
-<a href=#752 id=752 data-nosnippet>752</a><span class="kw">fn </span>default_min_baselines_per_antenna() -&gt; usize {
-<a href=#753 id=753 data-nosnippet>753</a>    <span class="number">4
-<a href=#754 id=754 data-nosnippet>754</a></span>}
-<a href=#755 id=755 data-nosnippet>755</a>
-<a href=#756 id=756 data-nosnippet>756</a><span class="kw">fn </span>default_polynomial_degree() -&gt; usize {
-<a href=#757 id=757 data-nosnippet>757</a>    <span class="number">3
-<a href=#758 id=758 data-nosnippet>758</a></span>}
-<a href=#759 id=759 data-nosnippet>759</a>
-<a href=#760 id=760 data-nosnippet>760</a><span class="attr">#[cfg(test)]
-<a href=#761 id=761 data-nosnippet>761</a></span><span class="kw">mod </span>tests {
-<a href=#762 id=762 data-nosnippet>762</a>    <span class="kw">use </span>std::path::PathBuf;
-<a href=#763 id=763 data-nosnippet>763</a>
-<a href=#764 id=764 data-nosnippet>764</a>    <span class="kw">use </span>casa_contracts::ProviderSurfaceKind;
-<a href=#765 id=765 data-nosnippet>765</a>
-<a href=#766 id=766 data-nosnippet>766</a>    <span class="kw">use super</span>::{
-<a href=#767 id=767 data-nosnippet>767</a>        CALIBRATION_TASK_PROTOCOL_NAME, CALIBRATION_TASK_PROTOCOL_VERSION, CalibrationTaskRequest,
-<a href=#768 id=768 data-nosnippet>768</a>        CalibrationTaskResult, SummaryTaskRequest, calibration_protocol_descriptor,
-<a href=#769 id=769 data-nosnippet>769</a>        calibration_task_schema_bundle,
-<a href=#770 id=770 data-nosnippet>770</a>    };
-<a href=#771 id=771 data-nosnippet>771</a>    <span class="kw">use </span>casa_calibration::table::{
-<a href=#772 id=772 data-nosnippet>772</a>        CalibrationColumnSummary, CalibrationIssueSeverity, CalibrationKeywordSummary,
-<a href=#773 id=773 data-nosnippet>773</a>        CalibrationParameterFamily, CalibrationSubtableSummary, CalibrationTableSummary,
-<a href=#774 id=774 data-nosnippet>774</a>        CalibrationValidationIssue,
-<a href=#775 id=775 data-nosnippet>775</a>    };
-<a href=#776 id=776 data-nosnippet>776</a>
-<a href=#777 id=777 data-nosnippet>777</a>    <span class="kw">fn </span>sample_summary() -&gt; CalibrationTableSummary {
-<a href=#778 id=778 data-nosnippet>778</a>        CalibrationTableSummary {
-<a href=#779 id=779 data-nosnippet>779</a>            path: PathBuf::from(<span class="string">"phase.gcal"</span>),
-<a href=#780 id=780 data-nosnippet>780</a>            table_type: <span class="string">"Calibration"</span>.into(),
-<a href=#781 id=781 data-nosnippet>781</a>            table_subtype: <span class="string">"G Jones"</span>.into(),
-<a href=#782 id=782 data-nosnippet>782</a>            row_count: <span class="number">2</span>,
-<a href=#783 id=783 data-nosnippet>783</a>            columns: <span class="macro">vec!</span>[<span class="string">"TIME"</span>.into(), <span class="string">"CPARAM"</span>.into()],
-<a href=#784 id=784 data-nosnippet>784</a>            keywords: CalibrationKeywordSummary {
-<a href=#785 id=785 data-nosnippet>785</a>                par_type: <span class="prelude-val">Some</span>(<span class="string">"Complex"</span>.into()),
-<a href=#786 id=786 data-nosnippet>786</a>                vis_cal: <span class="prelude-val">Some</span>(<span class="string">"G Jones"</span>.into()),
-<a href=#787 id=787 data-nosnippet>787</a>                ms_name: <span class="prelude-val">Some</span>(<span class="string">"dataset.ms"</span>.into()),
-<a href=#788 id=788 data-nosnippet>788</a>                pol_basis: <span class="prelude-val">Some</span>(<span class="string">"Circular"</span>.into()),
-<a href=#789 id=789 data-nosnippet>789</a>                casa_version: <span class="prelude-val">Some</span>(<span class="string">"6.7.0"</span>.into()),
-<a href=#790 id=790 data-nosnippet>790</a>            },
-<a href=#791 id=791 data-nosnippet>791</a>            subtables: <span class="macro">vec!</span>[CalibrationSubtableSummary {
-<a href=#792 id=792 data-nosnippet>792</a>                name: <span class="string">"FIELD"</span>.into(),
-<a href=#793 id=793 data-nosnippet>793</a>                stored_reference: <span class="prelude-val">Some</span>(<span class="string">"Table: FIELD"</span>.into()),
-<a href=#794 id=794 data-nosnippet>794</a>                resolved_path: <span class="prelude-val">Some</span>(PathBuf::from(<span class="string">"phase.gcal/FIELD"</span>)),
-<a href=#795 id=795 data-nosnippet>795</a>                exists: <span class="bool-val">true</span>,
-<a href=#796 id=796 data-nosnippet>796</a>                row_count: <span class="prelude-val">Some</span>(<span class="number">1</span>),
-<a href=#797 id=797 data-nosnippet>797</a>                open_error: <span class="prelude-val">None</span>,
-<a href=#798 id=798 data-nosnippet>798</a>            }],
-<a href=#799 id=799 data-nosnippet>799</a>            parameter_family: CalibrationParameterFamily::Complex,
-<a href=#800 id=800 data-nosnippet>800</a>            parameter_column: CalibrationColumnSummary {
-<a href=#801 id=801 data-nosnippet>801</a>                parameter_column: <span class="prelude-val">Some</span>(<span class="string">"CPARAM"</span>.into()),
-<a href=#802 id=802 data-nosnippet>802</a>                parameter_primitive_type: <span class="prelude-val">Some</span>(<span class="string">"Complex"</span>.into()),
-<a href=#803 id=803 data-nosnippet>803</a>                first_cell_shape: <span class="prelude-val">Some</span>(<span class="macro">vec!</span>[<span class="number">2</span>, <span class="number">1</span>]),
-<a href=#804 id=804 data-nosnippet>804</a>            },
-<a href=#805 id=805 data-nosnippet>805</a>            field_ids: <span class="macro">vec!</span>[<span class="number">0</span>],
-<a href=#806 id=806 data-nosnippet>806</a>            spectral_window_ids: <span class="macro">vec!</span>[<span class="number">0</span>],
-<a href=#807 id=807 data-nosnippet>807</a>            antenna1_ids: <span class="macro">vec!</span>[<span class="number">0</span>, <span class="number">1</span>],
-<a href=#808 id=808 data-nosnippet>808</a>            antenna2_ids: <span class="macro">vec!</span>[<span class="number">0</span>],
-<a href=#809 id=809 data-nosnippet>809</a>            observation_ids: <span class="macro">vec!</span>[<span class="number">0</span>],
-<a href=#810 id=810 data-nosnippet>810</a>            time_coverage: <span class="prelude-val">None</span>,
-<a href=#811 id=811 data-nosnippet>811</a>            issues: <span class="macro">vec!</span>[CalibrationValidationIssue {
-<a href=#812 id=812 data-nosnippet>812</a>                code: <span class="string">"warn/test"</span>.into(),
-<a href=#813 id=813 data-nosnippet>813</a>                severity: CalibrationIssueSeverity::Warning,
-<a href=#814 id=814 data-nosnippet>814</a>                message: <span class="string">"fixture warning"</span>.into(),
-<a href=#815 id=815 data-nosnippet>815</a>            }],
-<a href=#816 id=816 data-nosnippet>816</a>        }
-<a href=#817 id=817 data-nosnippet>817</a>    }
-<a href=#818 id=818 data-nosnippet>818</a>
-<a href=#819 id=819 data-nosnippet>819</a>    <span class="attr">#[test]
-<a href=#820 id=820 data-nosnippet>820</a>    </span><span class="kw">fn </span>protocol_info_matches_public_constants() {
-<a href=#821 id=821 data-nosnippet>821</a>        <span class="kw">let </span>info = calibration_protocol_descriptor();
-<a href=#822 id=822 data-nosnippet>822</a>        <span class="macro">assert_eq!</span>(info.protocol_name, CALIBRATION_TASK_PROTOCOL_NAME);
-<a href=#823 id=823 data-nosnippet>823</a>        <span class="macro">assert_eq!</span>(info.protocol_version, CALIBRATION_TASK_PROTOCOL_VERSION);
-<a href=#824 id=824 data-nosnippet>824</a>        <span class="macro">assert_eq!</span>(info.surface_kind, ProviderSurfaceKind::Task);
-<a href=#825 id=825 data-nosnippet>825</a>        <span class="macro">assert_eq!</span>(info.binary_version, <span class="macro">env!</span>(<span class="string">"CARGO_PKG_VERSION"</span>));
-<a href=#826 id=826 data-nosnippet>826</a>    }
-<a href=#827 id=827 data-nosnippet>827</a>
-<a href=#828 id=828 data-nosnippet>828</a>    <span class="attr">#[test]
-<a href=#829 id=829 data-nosnippet>829</a>    </span><span class="kw">fn </span>calibration_task_request_roundtrips_through_json() {
-<a href=#830 id=830 data-nosnippet>830</a>        <span class="kw">let </span>request = CalibrationTaskRequest::Summary(SummaryTaskRequest {
-<a href=#831 id=831 data-nosnippet>831</a>            paths: <span class="macro">vec!</span>[PathBuf::from(<span class="string">"phase.gcal"</span>), PathBuf::from(<span class="string">"bandpass.bcal"</span>)],
-<a href=#832 id=832 data-nosnippet>832</a>        });
-<a href=#833 id=833 data-nosnippet>833</a>        <span class="kw">let </span>encoded = serde_json::to_string(<span class="kw-2">&amp;</span>request).expect(<span class="string">"serialize request"</span>);
-<a href=#834 id=834 data-nosnippet>834</a>        <span class="kw">let </span>decoded =
-<a href=#835 id=835 data-nosnippet>835</a>            serde_json::from_str::&lt;CalibrationTaskRequest&gt;(<span class="kw-2">&amp;</span>encoded).expect(<span class="string">"deserialize request"</span>);
-<a href=#836 id=836 data-nosnippet>836</a>        <span class="macro">assert_eq!</span>(decoded, request);
-<a href=#837 id=837 data-nosnippet>837</a>    }
-<a href=#838 id=838 data-nosnippet>838</a>
-<a href=#839 id=839 data-nosnippet>839</a>    <span class="attr">#[test]
-<a href=#840 id=840 data-nosnippet>840</a>    </span><span class="kw">fn </span>calibration_task_result_roundtrips_through_json() {
-<a href=#841 id=841 data-nosnippet>841</a>        <span class="kw">let </span>result = CalibrationTaskResult::Summary(<span class="macro">vec!</span>[sample_summary()]);
-<a href=#842 id=842 data-nosnippet>842</a>        <span class="kw">let </span>encoded = serde_json::to_string(<span class="kw-2">&amp;</span>result).expect(<span class="string">"serialize result"</span>);
-<a href=#843 id=843 data-nosnippet>843</a>        <span class="kw">let </span>decoded =
-<a href=#844 id=844 data-nosnippet>844</a>            serde_json::from_str::&lt;CalibrationTaskResult&gt;(<span class="kw-2">&amp;</span>encoded).expect(<span class="string">"deserialize result"</span>);
-<a href=#845 id=845 data-nosnippet>845</a>        <span class="macro">assert_eq!</span>(decoded, result);
-<a href=#846 id=846 data-nosnippet>846</a>    }
-<a href=#847 id=847 data-nosnippet>847</a>
-<a href=#848 id=848 data-nosnippet>848</a>    <span class="attr">#[test]
-<a href=#849 id=849 data-nosnippet>849</a>    </span><span class="kw">fn </span>schema_bundle_uses_current_protocol_and_definitions() {
-<a href=#850 id=850 data-nosnippet>850</a>        <span class="kw">let </span>bundle = calibration_task_schema_bundle();
-<a href=#851 id=851 data-nosnippet>851</a>        bundle.validate().expect(<span class="string">"shared provider envelope"</span>);
-<a href=#852 id=852 data-nosnippet>852</a>        <span class="macro">assert_eq!</span>(
-<a href=#853 id=853 data-nosnippet>853</a>            bundle.protocol.protocol_name,
-<a href=#854 id=854 data-nosnippet>854</a>            CALIBRATION_TASK_PROTOCOL_NAME
-<a href=#855 id=855 data-nosnippet>855</a>        );
-<a href=#856 id=856 data-nosnippet>856</a>        <span class="macro">assert_eq!</span>(
-<a href=#857 id=857 data-nosnippet>857</a>            bundle.protocol.protocol_version,
-<a href=#858 id=858 data-nosnippet>858</a>            CALIBRATION_TASK_PROTOCOL_VERSION
-<a href=#859 id=859 data-nosnippet>859</a>        );
-<a href=#860 id=860 data-nosnippet>860</a>        <span class="macro">assert_eq!</span>(bundle.protocol.surface_kind, ProviderSurfaceKind::Task);
-<a href=#861 id=861 data-nosnippet>861</a>        <span class="macro">assert_eq!</span>(bundle.semantic.operations.len(), <span class="number">9</span>);
-<a href=#862 id=862 data-nosnippet>862</a>        <span class="macro">assert!</span>(
-<a href=#863 id=863 data-nosnippet>863</a>            bundle
-<a href=#864 id=864 data-nosnippet>864</a>                .semantic
-<a href=#865 id=865 data-nosnippet>865</a>                .operations
-<a href=#866 id=866 data-nosnippet>866</a>                .iter()
-<a href=#867 id=867 data-nosnippet>867</a>                .any(|operation| operation.request_kind == <span class="string">"flux_scale"</span>)
-<a href=#868 id=868 data-nosnippet>868</a>        );
-<a href=#869 id=869 data-nosnippet>869</a>        <span class="macro">assert!</span>(
-<a href=#870 id=870 data-nosnippet>870</a>            bundle
-<a href=#871 id=871 data-nosnippet>871</a>                .semantic
-<a href=#872 id=872 data-nosnippet>872</a>                .operations
-<a href=#873 id=873 data-nosnippet>873</a>                .iter()
-<a href=#874 id=874 data-nosnippet>874</a>                .any(|operation| operation.request_kind == <span class="string">"gencal"</span>)
-<a href=#875 id=875 data-nosnippet>875</a>        );
-<a href=#876 id=876 data-nosnippet>876</a>        <span class="macro">assert!</span>(bundle.components.contains_key(<span class="string">"SummaryTaskRequest"</span>));
-<a href=#877 id=877 data-nosnippet>877</a>        <span class="macro">assert!</span>(bundle.projections.cli.is_some());
-<a href=#878 id=878 data-nosnippet>878</a>        <span class="macro">assert_eq!</span>(
-<a href=#879 id=879 data-nosnippet>879</a>            bundle
-<a href=#880 id=880 data-nosnippet>880</a>                .parameter_surfaces
-<a href=#881 id=881 data-nosnippet>881</a>                .iter()
-<a href=#882 id=882 data-nosnippet>882</a>                .map(|surface| surface.surface.id())
-<a href=#883 id=883 data-nosnippet>883</a>                .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;(),
-<a href=#884 id=884 data-nosnippet>884</a>            [
-<a href=#885 id=885 data-nosnippet>885</a>                <span class="string">"calibrate"</span>,
-<a href=#886 id=886 data-nosnippet>886</a>                <span class="string">"applycal"</span>,
-<a href=#887 id=887 data-nosnippet>887</a>                <span class="string">"gaincal"</span>,
-<a href=#888 id=888 data-nosnippet>888</a>                <span class="string">"fringefit"</span>,
-<a href=#889 id=889 data-nosnippet>889</a>                <span class="string">"accor"</span>,
-<a href=#890 id=890 data-nosnippet>890</a>                <span class="string">"blcal"</span>,
-<a href=#891 id=891 data-nosnippet>891</a>                <span class="string">"pccor"</span>,
-<a href=#892 id=892 data-nosnippet>892</a>                <span class="string">"appendantab"</span>,
-<a href=#893 id=893 data-nosnippet>893</a>                <span class="string">"bandpass"</span>,
-<a href=#894 id=894 data-nosnippet>894</a>                <span class="string">"fluxscale"</span>,
-<a href=#895 id=895 data-nosnippet>895</a>                <span class="string">"gencal"</span>,
-<a href=#896 id=896 data-nosnippet>896</a>                <span class="string">"wvrgcal"</span>,
-<a href=#897 id=897 data-nosnippet>897</a>                <span class="string">"polcal"</span>,
-<a href=#898 id=898 data-nosnippet>898</a>                <span class="string">"polfromgain"</span>,
-<a href=#899 id=899 data-nosnippet>899</a>                <span class="string">"getantposalma"</span>,
-<a href=#900 id=900 data-nosnippet>900</a>                <span class="string">"getcalmodvla"</span>,
-<a href=#901 id=901 data-nosnippet>901</a>                <span class="string">"getephemtable"</span>,
-<a href=#902 id=902 data-nosnippet>902</a>                <span class="string">"getjyperkalma"</span>,
-<a href=#903 id=903 data-nosnippet>903</a>                <span class="string">"clearcal"</span>,
-<a href=#904 id=904 data-nosnippet>904</a>                <span class="string">"delmod"</span>,
-<a href=#905 id=905 data-nosnippet>905</a>                <span class="string">"uvsub"</span>,
-<a href=#906 id=906 data-nosnippet>906</a>                <span class="string">"ft"</span>,
-<a href=#907 id=907 data-nosnippet>907</a>                <span class="string">"setjy"</span>,
-<a href=#908 id=908 data-nosnippet>908</a>                <span class="string">"uvmodelfit"</span>,
-<a href=#909 id=909 data-nosnippet>909</a>                <span class="string">"smoothcal"</span>,
-<a href=#910 id=910 data-nosnippet>910</a>                <span class="string">"rerefant"</span>,
-<a href=#911 id=911 data-nosnippet>911</a>                <span class="string">"plotbandpass"</span>,
-<a href=#912 id=912 data-nosnippet>912</a>                <span class="string">"plotweather"</span>,
-<a href=#913 id=913 data-nosnippet>913</a>                <span class="string">"initweights"</span>,
-<a href=#914 id=914 data-nosnippet>914</a>                <span class="string">"statwt"</span>,
-<a href=#915 id=915 data-nosnippet>915</a>                <span class="string">"calstat"</span>,
-<a href=#916 id=916 data-nosnippet>916</a>                <span class="string">"listcal"</span>,
-<a href=#917 id=917 data-nosnippet>917</a>                <span class="string">"sdcal"</span>,
-<a href=#918 id=918 data-nosnippet>918</a>                <span class="string">"sdgaincal"</span>,
-<a href=#919 id=919 data-nosnippet>919</a>                <span class="string">"sdsmooth"</span>,
-<a href=#920 id=920 data-nosnippet>920</a>                <span class="string">"sdbaseline"</span>,
-<a href=#921 id=921 data-nosnippet>921</a>                <span class="string">"sdfit"</span>,
-<a href=#922 id=922 data-nosnippet>922</a>                <span class="string">"sdatmcor"</span>,
-<a href=#923 id=923 data-nosnippet>923</a>            ]
-<a href=#924 id=924 data-nosnippet>924</a>        );
-<a href=#925 id=925 data-nosnippet>925</a>        <span class="macro">assert!</span>(
-<a href=#926 id=926 data-nosnippet>926</a>            bundle
-<a href=#927 id=927 data-nosnippet>927</a>                .parameter_surfaces
-<a href=#928 id=928 data-nosnippet>928</a>                .iter()
-<a href=#929 id=929 data-nosnippet>929</a>                .all(|surface| surface.validate().is_ok())
-<a href=#930 id=930 data-nosnippet>930</a>        );
-<a href=#931 id=931 data-nosnippet>931</a>        <span class="macro">assert_eq!</span>(
-<a href=#932 id=932 data-nosnippet>932</a>            serde_json::to_value(<span class="kw-2">&amp;</span>bundle).unwrap()[<span class="string">"parameter_surfaces"</span>]
-<a href=#933 id=933 data-nosnippet>933</a>                .as_array()
-<a href=#934 id=934 data-nosnippet>934</a>                .unwrap()
-<a href=#935 id=935 data-nosnippet>935</a>                .len(),
-<a href=#936 id=936 data-nosnippet>936</a>            bundle.parameter_surfaces.len()
-<a href=#937 id=937 data-nosnippet>937</a>        );
-<a href=#938 id=938 data-nosnippet>938</a>        <span class="macro">assert!</span>(
-<a href=#939 id=939 data-nosnippet>939</a>            bundle
-<a href=#940 id=940 data-nosnippet>940</a>                .domain_schemas
-<a href=#941 id=941 data-nosnippet>941</a>                .request_schema
-<a href=#942 id=942 data-nosnippet>942</a>                .schema
-<a href=#943 id=943 data-nosnippet>943</a>                .metadata
-<a href=#944 id=944 data-nosnippet>944</a>                .as_ref()
-<a href=#945 id=945 data-nosnippet>945</a>                .and_then(|metadata| metadata.title.as_deref())
-<a href=#946 id=946 data-nosnippet>946</a>                == <span class="prelude-val">Some</span>(<span class="string">"CalibrationTaskRequest"</span>)
-<a href=#947 id=947 data-nosnippet>947</a>        );
-<a href=#948 id=948 data-nosnippet>948</a>        <span class="macro">assert!</span>(
-<a href=#949 id=949 data-nosnippet>949</a>            bundle
-<a href=#950 id=950 data-nosnippet>950</a>                .domain_schemas
-<a href=#951 id=951 data-nosnippet>951</a>                .request_schema
-<a href=#952 id=952 data-nosnippet>952</a>                .definitions
-<a href=#953 id=953 data-nosnippet>953</a>                .contains_key(<span class="string">"SummaryTaskRequest"</span>)
-<a href=#954 id=954 data-nosnippet>954</a>        );
-<a href=#955 id=955 data-nosnippet>955</a>        <span class="macro">assert!</span>(
-<a href=#956 id=956 data-nosnippet>956</a>            bundle
-<a href=#957 id=957 data-nosnippet>957</a>                .domain_schemas
-<a href=#958 id=958 data-nosnippet>958</a>                .result_schema
-<a href=#959 id=959 data-nosnippet>959</a>                .schema
-<a href=#960 id=960 data-nosnippet>960</a>                .metadata
-<a href=#961 id=961 data-nosnippet>961</a>                .as_ref()
-<a href=#962 id=962 data-nosnippet>962</a>                .and_then(|metadata| metadata.title.as_deref())
-<a href=#963 id=963 data-nosnippet>963</a>                == <span class="prelude-val">Some</span>(<span class="string">"CalibrationTaskResult"</span>)
-<a href=#964 id=964 data-nosnippet>964</a>        );
-<a href=#965 id=965 data-nosnippet>965</a>        <span class="macro">assert!</span>(
-<a href=#966 id=966 data-nosnippet>966</a>            bundle
-<a href=#967 id=967 data-nosnippet>967</a>                .domain_schemas
-<a href=#968 id=968 data-nosnippet>968</a>                .result_schema
-<a href=#969 id=969 data-nosnippet>969</a>                .definitions
-<a href=#970 id=970 data-nosnippet>970</a>                .contains_key(<span class="string">"CalibrationTableSummary"</span>)
-<a href=#971 id=971 data-nosnippet>971</a>        );
-<a href=#972 id=972 data-nosnippet>972</a>    }
-<a href=#973 id=973 data-nosnippet>973</a>}
+<a href=#595 id=595 data-nosnippet>595</a>            .map_err(|error| <span class="kw">match </span><span class="kw-2">&amp;</span>error {
+<a href=#596 id=596 data-nosnippet>596</a>                casa_calibration::apply::ApplyPlanError::Observation(obs) =&gt; {
+<a href=#597 id=597 data-nosnippet>597</a>                    <span class="kw">super</span>::cli::observation_task_failure(obs, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>request.measurement_set), <span class="string">"vis"</span>)
+<a href=#598 id=598 data-nosnippet>598</a>                }
+<a href=#599 id=599 data-nosnippet>599</a>                <span class="kw">_ </span>=&gt; TaskFailure::execution(error.to_string()),
+<a href=#600 id=600 data-nosnippet>600</a>            }),
+<a href=#601 id=601 data-nosnippet>601</a>            <span class="self">Self</span>::ExecuteApply(request) =&gt; request
+<a href=#602 id=602 data-nosnippet>602</a>                .execute_apply()
+<a href=#603 id=603 data-nosnippet>603</a>                .map(CalibrationTaskResult::Apply)
+<a href=#604 id=604 data-nosnippet>604</a>                .map_err(|error| <span class="kw">match </span>error.as_ref() {
+<a href=#605 id=605 data-nosnippet>605</a>                    casa_calibration::apply::ApplyExecutionError::FlagBackupUnsupported {
+<a href=#606 id=606 data-nosnippet>606</a>                        ..
+<a href=#607 id=607 data-nosnippet>607</a>                    } =&gt; TaskFailure::execution(error.to_string()).at(<span class="string">"flagbackup"</span>),
+<a href=#608 id=608 data-nosnippet>608</a>                    casa_calibration::apply::ApplyExecutionError::Observation(obs) =&gt; {
+<a href=#609 id=609 data-nosnippet>609</a>                        <span class="kw">super</span>::cli::observation_task_failure(
+<a href=#610 id=610 data-nosnippet>610</a>                            obs,
+<a href=#611 id=611 data-nosnippet>611</a>                            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>request.measurement_set),
+<a href=#612 id=612 data-nosnippet>612</a>                            <span class="string">"vis"</span>,
+<a href=#613 id=613 data-nosnippet>613</a>                        )
+<a href=#614 id=614 data-nosnippet>614</a>                    }
+<a href=#615 id=615 data-nosnippet>615</a>                    casa_calibration::apply::ApplyExecutionError::Plan(plan_error) =&gt; {
+<a href=#616 id=616 data-nosnippet>616</a>                        <span class="kw">match </span>plan_error.as_ref() {
+<a href=#617 id=617 data-nosnippet>617</a>                            casa_calibration::apply::ApplyPlanError::Observation(obs) =&gt; {
+<a href=#618 id=618 data-nosnippet>618</a>                                <span class="kw">super</span>::cli::observation_task_failure(
+<a href=#619 id=619 data-nosnippet>619</a>                                    obs,
+<a href=#620 id=620 data-nosnippet>620</a>                                    <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>request.measurement_set),
+<a href=#621 id=621 data-nosnippet>621</a>                                    <span class="string">"vis"</span>,
+<a href=#622 id=622 data-nosnippet>622</a>                                )
+<a href=#623 id=623 data-nosnippet>623</a>                            }
+<a href=#624 id=624 data-nosnippet>624</a>                            <span class="kw">_ </span>=&gt; TaskFailure::execution(error.to_string()),
+<a href=#625 id=625 data-nosnippet>625</a>                        }
+<a href=#626 id=626 data-nosnippet>626</a>                    }
+<a href=#627 id=627 data-nosnippet>627</a>                    <span class="kw">_ </span>=&gt; TaskFailure::execution(error.to_string()),
+<a href=#628 id=628 data-nosnippet>628</a>                }),
+<a href=#629 id=629 data-nosnippet>629</a>            <span class="self">Self</span>::ExportCorrectedData(request) =&gt; {
+<a href=#630 id=630 data-nosnippet>630</a>                casa_calibration::corrected_export::export_corrected_data_with_overwrite(
+<a href=#631 id=631 data-nosnippet>631</a>                    <span class="kw-2">&amp;</span>casa_calibration::corrected_export::ExportCorrectedDataRequest {
+<a href=#632 id=632 data-nosnippet>632</a>                        input_ms: request.input_ms.clone(),
+<a href=#633 id=633 data-nosnippet>633</a>                        output_ms: request.output_ms.clone(),
+<a href=#634 id=634 data-nosnippet>634</a>                        selection: request.selection.clone(),
+<a href=#635 id=635 data-nosnippet>635</a>                    },
+<a href=#636 id=636 data-nosnippet>636</a>                    mode == <span class="prelude-val">Some</span>(Replace),
+<a href=#637 id=637 data-nosnippet>637</a>                )
+<a href=#638 id=638 data-nosnippet>638</a>                .map(CalibrationTaskResult::ExportCorrectedData)
+<a href=#639 id=639 data-nosnippet>639</a>                .map_err(|error| TaskFailure::execution(error.to_string()))
+<a href=#640 id=640 data-nosnippet>640</a>            }
+<a href=#641 id=641 data-nosnippet>641</a>            <span class="self">Self</span>::SolveGain(request)
+<a href=#642 id=642 data-nosnippet>642</a>            | <span class="self">Self</span>::SolveAccor(request)
+<a href=#643 id=643 data-nosnippet>643</a>            | <span class="self">Self</span>::SolveBaseline { gain: request, .. } =&gt; {
+<a href=#644 id=644 data-nosnippet>644</a>                <span class="kw">let </span>gain = GainSolveRequest {
+<a href=#645 id=645 data-nosnippet>645</a>                    selection: request.selection.clone(),
+<a href=#646 id=646 data-nosnippet>646</a>                    output_table: request.output_table.clone(),
+<a href=#647 id=647 data-nosnippet>647</a>                    gain_type: request.gain_type,
+<a href=#648 id=648 data-nosnippet>648</a>                    solve_mode: request.solve_mode,
+<a href=#649 id=649 data-nosnippet>649</a>                    solve_interval: request.solve_interval,
+<a href=#650 id=650 data-nosnippet>650</a>                    preaverage_seconds: request.preaverage_seconds,
+<a href=#651 id=651 data-nosnippet>651</a>                    correlation_dependent_flags: request.correlation_dependent_flags,
+<a href=#652 id=652 data-nosnippet>652</a>                    combine: request.combine,
+<a href=#653 id=653 data-nosnippet>653</a>                    refant: request.refant.clone(),
+<a href=#654 id=654 data-nosnippet>654</a>                    prior_calibration_tables: request.prior_calibration_tables.clone(),
+<a href=#655 id=655 data-nosnippet>655</a>                    parang: request.parang,
+<a href=#656 id=656 data-nosnippet>656</a>                    model_source: request.model_source,
+<a href=#657 id=657 data-nosnippet>657</a>                    normalize_average_amplitude: request.normalize_average_amplitude,
+<a href=#658 id=658 data-nosnippet>658</a>                    normalization_type: request.normalization_type,
+<a href=#659 id=659 data-nosnippet>659</a>                    robustness: request.robustness.clone(),
+<a href=#660 id=660 data-nosnippet>660</a>                    min_snr: request.min_snr,
+<a href=#661 id=661 data-nosnippet>661</a>                    min_baselines_per_antenna: request.min_baselines_per_antenna,
+<a href=#662 id=662 data-nosnippet>662</a>                    smodel: request.smodel,
+<a href=#663 id=663 data-nosnippet>663</a>                };
+<a href=#664 id=664 data-nosnippet>664</a>                <span class="kw">let </span>solve = <span class="kw">match </span>(<span class="self">self</span>, request.spline_controls, request.fringe_controls) {
+<a href=#665 id=665 data-nosnippet>665</a>                    (<span class="self">Self</span>::SolveAccor(<span class="kw">_</span>), <span class="kw">_</span>, <span class="kw">_</span>) =&gt; CalibrationSolveRequest::Accor(gain),
+<a href=#666 id=666 data-nosnippet>666</a>                    (
+<a href=#667 id=667 data-nosnippet>667</a>                        <span class="self">Self</span>::SolveBaseline {
+<a href=#668 id=668 data-nosnippet>668</a>                            frequency_dependent,
+<a href=#669 id=669 data-nosnippet>669</a>                            frequency_interval,
+<a href=#670 id=670 data-nosnippet>670</a>                            ..
+<a href=#671 id=671 data-nosnippet>671</a>                        },
+<a href=#672 id=672 data-nosnippet>672</a>                        <span class="kw">_</span>,
+<a href=#673 id=673 data-nosnippet>673</a>                        <span class="kw">_</span>,
+<a href=#674 id=674 data-nosnippet>674</a>                    ) =&gt; CalibrationSolveRequest::Baseline {
+<a href=#675 id=675 data-nosnippet>675</a>                        gain,
+<a href=#676 id=676 data-nosnippet>676</a>                        frequency_dependent: <span class="kw-2">*</span>frequency_dependent,
+<a href=#677 id=677 data-nosnippet>677</a>                        frequency_interval: <span class="kw-2">*</span>frequency_interval,
+<a href=#678 id=678 data-nosnippet>678</a>                    },
+<a href=#679 id=679 data-nosnippet>679</a>                    (<span class="kw">_</span>, <span class="kw">_</span>, <span class="prelude-val">Some</span>(controls)) =&gt; CalibrationSolveRequest::Fringe { gain, controls },
+<a href=#680 id=680 data-nosnippet>680</a>                    (<span class="kw">_</span>, <span class="prelude-val">Some</span>(controls), <span class="kw">_</span>) =&gt; {
+<a href=#681 id=681 data-nosnippet>681</a>                        CalibrationSolveRequest::GainSpline { gain, controls }
+<a href=#682 id=682 data-nosnippet>682</a>                    }
+<a href=#683 id=683 data-nosnippet>683</a>                    <span class="kw">_ </span>=&gt; CalibrationSolveRequest::Gain(gain),
+<a href=#684 id=684 data-nosnippet>684</a>                };
+<a href=#685 id=685 data-nosnippet>685</a>                <span class="kw">let </span>interruption = <span class="kw">match </span><span class="kw-2">&amp;</span>solve {
+<a href=#686 id=686 data-nosnippet>686</a>                    CalibrationSolveRequest::Accor(<span class="kw">_</span>) =&gt; <span class="string">"accor interrupted"</span>,
+<a href=#687 id=687 data-nosnippet>687</a>                    CalibrationSolveRequest::Fringe { .. } =&gt; <span class="string">"fringefit interrupted"</span>,
+<a href=#688 id=688 data-nosnippet>688</a>                    CalibrationSolveRequest::Baseline { .. } =&gt; <span class="string">"blcal interrupted"</span>,
+<a href=#689 id=689 data-nosnippet>689</a>                    <span class="kw">_ </span>=&gt; <span class="string">"gaincal interrupted"</span>,
+<a href=#690 id=690 data-nosnippet>690</a>                };
+<a href=#691 id=691 data-nosnippet>691</a>                casa_calibration::solve::solve_calibration_with_cancellation(
+<a href=#692 id=692 data-nosnippet>692</a>                    CalibrationDataset::path(<span class="kw-2">&amp;</span>request.measurement_set),
+<a href=#693 id=693 data-nosnippet>693</a>                    solve,
+<a href=#694 id=694 data-nosnippet>694</a>                    mode.unwrap_or(<span class="kw">if </span>request.append { Append } <span class="kw">else </span>{ Replace }),
+<a href=#695 id=695 data-nosnippet>695</a>                    cancellation,
+<a href=#696 id=696 data-nosnippet>696</a>                )
+<a href=#697 id=697 data-nosnippet>697</a>                .map(|result| <span class="kw">match </span>result {
+<a href=#698 id=698 data-nosnippet>698</a>                    CalibrationSolveResult::Gain(report) =&gt; report,
+<a href=#699 id=699 data-nosnippet>699</a>                    <span class="kw">_ </span>=&gt; <span class="macro">unreachable!</span>(<span class="string">"gain request result"</span>),
+<a href=#700 id=700 data-nosnippet>700</a>                })
+<a href=#701 id=701 data-nosnippet>701</a>                .map(CalibrationTaskResult::SolveGain)
+<a href=#702 id=702 data-nosnippet>702</a>                .map_err(|error| solve_failure(error, interruption))
+<a href=#703 id=703 data-nosnippet>703</a>            }
+<a href=#704 id=704 data-nosnippet>704</a>            <span class="self">Self</span>::SolveBandpass(request) =&gt; {
+<a href=#705 id=705 data-nosnippet>705</a>                casa_calibration::solve::solve_calibration_with_cancellation(
+<a href=#706 id=706 data-nosnippet>706</a>                    CalibrationDataset::path(<span class="kw-2">&amp;</span>request.measurement_set),
+<a href=#707 id=707 data-nosnippet>707</a>                    CalibrationSolveRequest::Bandpass(BandpassSolveRequest {
+<a href=#708 id=708 data-nosnippet>708</a>                        selection: request.selection.clone(),
+<a href=#709 id=709 data-nosnippet>709</a>                        output_table: request.output_table.clone(),
+<a href=#710 id=710 data-nosnippet>710</a>                        refant: request.refant.clone(),
+<a href=#711 id=711 data-nosnippet>711</a>                        prior_calibration_tables: request.prior_calibration_tables.clone(),
+<a href=#712 id=712 data-nosnippet>712</a>                        parang: request.parang,
+<a href=#713 id=713 data-nosnippet>713</a>                        combine: request.combine,
+<a href=#714 id=714 data-nosnippet>714</a>                        band_type: request.band_type,
+<a href=#715 id=715 data-nosnippet>715</a>                        normalize_average_amplitude: request.normalize_average_amplitude,
+<a href=#716 id=716 data-nosnippet>716</a>                        amplitude_degree: request.amplitude_degree,
+<a href=#717 id=717 data-nosnippet>717</a>                        phase_degree: request.phase_degree,
+<a href=#718 id=718 data-nosnippet>718</a>                        model_source: request.model_source,
+<a href=#719 id=719 data-nosnippet>719</a>                        solve_interval: request.solve_interval,
+<a href=#720 id=720 data-nosnippet>720</a>                        frequency_interval: request.frequency_interval,
+<a href=#721 id=721 data-nosnippet>721</a>                        correlation_dependent_flags: request.correlation_dependent_flags,
+<a href=#722 id=722 data-nosnippet>722</a>                        smodel: request.smodel,
+<a href=#723 id=723 data-nosnippet>723</a>                        cuts: request.cuts,
+<a href=#724 id=724 data-nosnippet>724</a>                    }),
+<a href=#725 id=725 data-nosnippet>725</a>                    mode.unwrap_or(<span class="kw">if </span>request.append { Append } <span class="kw">else </span>{ Replace }),
+<a href=#726 id=726 data-nosnippet>726</a>                    cancellation,
+<a href=#727 id=727 data-nosnippet>727</a>                )
+<a href=#728 id=728 data-nosnippet>728</a>                .map(|result| <span class="kw">match </span>result {
+<a href=#729 id=729 data-nosnippet>729</a>                    CalibrationSolveResult::Bandpass(report) =&gt; report,
+<a href=#730 id=730 data-nosnippet>730</a>                    <span class="kw">_ </span>=&gt; <span class="macro">unreachable!</span>(<span class="string">"bandpass request result"</span>),
+<a href=#731 id=731 data-nosnippet>731</a>                })
+<a href=#732 id=732 data-nosnippet>732</a>                .map(CalibrationTaskResult::SolveBandpass)
+<a href=#733 id=733 data-nosnippet>733</a>                .map_err(|error| solve_failure(error, <span class="string">"bandpass interrupted"</span>))
+<a href=#734 id=734 data-nosnippet>734</a>            }
+<a href=#735 id=735 data-nosnippet>735</a>            <span class="self">Self</span>::FluxScale(request) =&gt; casa_calibration::fluxscale::fluxscale_with_output_mode(
+<a href=#736 id=736 data-nosnippet>736</a>                request,
+<a href=#737 id=737 data-nosnippet>737</a>                mode.unwrap_or(<span class="kw">if </span>request.append { Append } <span class="kw">else </span>{ Create }),
+<a href=#738 id=738 data-nosnippet>738</a>            )
+<a href=#739 id=739 data-nosnippet>739</a>            .map(CalibrationTaskResult::FluxScale)
+<a href=#740 id=740 data-nosnippet>740</a>            .map_err(|error| fluxscale_failure(error, request.options.measurement_set.as_deref())),
+<a href=#741 id=741 data-nosnippet>741</a>            <span class="self">Self</span>::Gencal(request) =&gt; request
+<a href=#742 id=742 data-nosnippet>742</a>                .generate(mode.unwrap_or(Update))
+<a href=#743 id=743 data-nosnippet>743</a>                .map(CalibrationTaskResult::Gencal)
+<a href=#744 id=744 data-nosnippet>744</a>                .map_err(|error| TaskFailure::execution(error.to_string())),
+<a href=#745 id=745 data-nosnippet>745</a>        }
+<a href=#746 id=746 data-nosnippet>746</a>    }
+<a href=#747 id=747 data-nosnippet>747</a>}
+<a href=#748 id=748 data-nosnippet>748</a>
+<a href=#749 id=749 data-nosnippet>749</a><span class="kw">fn </span>fluxscale_failure(
+<a href=#750 id=750 data-nosnippet>750</a>    error: FluxScaleError,
+<a href=#751 id=751 data-nosnippet>751</a>    measurement_set: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>std::path::Path&gt;,
+<a href=#752 id=752 data-nosnippet>752</a>) -&gt; TaskFailure {
+<a href=#753 id=753 data-nosnippet>753</a>    <span class="kw">match </span>error {
+<a href=#754 id=754 data-nosnippet>754</a>        FluxScaleError::Observation(error) =&gt; <span class="kw">crate</span>::calibration::cli::observation_task_failure(
+<a href=#755 id=755 data-nosnippet>755</a>            error.as_ref(),
+<a href=#756 id=756 data-nosnippet>756</a>            measurement_set,
+<a href=#757 id=757 data-nosnippet>757</a>            <span class="string">"vis"</span>,
+<a href=#758 id=758 data-nosnippet>758</a>        ),
+<a href=#759 id=759 data-nosnippet>759</a>        other =&gt; TaskFailure::execution(other.to_string()),
+<a href=#760 id=760 data-nosnippet>760</a>    }
+<a href=#761 id=761 data-nosnippet>761</a>}
+<a href=#762 id=762 data-nosnippet>762</a>
+<a href=#763 id=763 data-nosnippet>763</a><span class="kw">fn </span>solve_failure(error: CalibrationError, interruption: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str) -&gt; TaskFailure {
+<a href=#764 id=764 data-nosnippet>764</a>    <span class="kw">if </span><span class="macro">matches!</span>(error, CalibrationError::Interrupted) {
+<a href=#765 id=765 data-nosnippet>765</a>        <span class="kw">return </span>TaskFailure::interrupted(interruption);
+<a href=#766 id=766 data-nosnippet>766</a>    }
+<a href=#767 id=767 data-nosnippet>767</a>    <span class="kw">let </span>gain_error = <span class="kw">match </span><span class="kw-2">&amp;</span>error {
+<a href=#768 id=768 data-nosnippet>768</a>        CalibrationError::Gain(source) =&gt; <span class="prelude-val">Some</span>(source.as_ref()),
+<a href=#769 id=769 data-nosnippet>769</a>        CalibrationError::Bandpass(source) =&gt; <span class="kw">match </span>source.as_ref() {
+<a href=#770 id=770 data-nosnippet>770</a>            BandpassSolveError::SharedSolve(source) =&gt; <span class="prelude-val">Some</span>(source),
+<a href=#771 id=771 data-nosnippet>771</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#772 id=772 data-nosnippet>772</a>        },
+<a href=#773 id=773 data-nosnippet>773</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#774 id=774 data-nosnippet>774</a>    };
+<a href=#775 id=775 data-nosnippet>775</a>    <span class="kw">let </span>parameter = <span class="kw">match </span>gain_error {
+<a href=#776 id=776 data-nosnippet>776</a>        <span class="prelude-val">Some</span>(GainSolveError::Observation(casa_observation::ObservationError::Unsupported {
+<a href=#777 id=777 data-nosnippet>777</a>            ..
+<a href=#778 id=778 data-nosnippet>778</a>        })) =&gt; <span class="prelude-val">Some</span>(<span class="string">"vis"</span>),
+<a href=#779 id=779 data-nosnippet>779</a>        <span class="prelude-val">Some</span>(GainSolveError::ObservationSelector { parameter, .. }) =&gt; <span class="prelude-val">Some</span>(<span class="kw-2">*</span>parameter),
+<a href=#780 id=780 data-nosnippet>780</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#781 id=781 data-nosnippet>781</a>    };
+<a href=#782 id=782 data-nosnippet>782</a>    <span class="kw">match </span>parameter {
+<a href=#783 id=783 data-nosnippet>783</a>        <span class="prelude-val">Some</span>(parameter) =&gt; TaskFailure::validation(error.to_string()).at(parameter),
+<a href=#784 id=784 data-nosnippet>784</a>        <span class="prelude-val">None </span>=&gt; TaskFailure::execution(error.to_string()),
+<a href=#785 id=785 data-nosnippet>785</a>    }
+<a href=#786 id=786 data-nosnippet>786</a>}
+<a href=#787 id=787 data-nosnippet>787</a>
+<a href=#788 id=788 data-nosnippet>788</a><span class="kw">fn </span>default_smodel() -&gt; [f32; <span class="number">4</span>] {
+<a href=#789 id=789 data-nosnippet>789</a>    [<span class="number">1.0</span>, <span class="number">0.0</span>, <span class="number">0.0</span>, <span class="number">0.0</span>]
+<a href=#790 id=790 data-nosnippet>790</a>}
+<a href=#791 id=791 data-nosnippet>791</a>
+<a href=#792 id=792 data-nosnippet>792</a><span class="kw">fn </span>default_min_snr() -&gt; f32 {
+<a href=#793 id=793 data-nosnippet>793</a>    <span class="number">3.0
+<a href=#794 id=794 data-nosnippet>794</a></span>}
+<a href=#795 id=795 data-nosnippet>795</a>
+<a href=#796 id=796 data-nosnippet>796</a><span class="kw">fn </span>default_min_baselines_per_antenna() -&gt; usize {
+<a href=#797 id=797 data-nosnippet>797</a>    <span class="number">4
+<a href=#798 id=798 data-nosnippet>798</a></span>}
+<a href=#799 id=799 data-nosnippet>799</a>
+<a href=#800 id=800 data-nosnippet>800</a><span class="kw">fn </span>default_polynomial_degree() -&gt; usize {
+<a href=#801 id=801 data-nosnippet>801</a>    <span class="number">3
+<a href=#802 id=802 data-nosnippet>802</a></span>}
+<a href=#803 id=803 data-nosnippet>803</a>
+<a href=#804 id=804 data-nosnippet>804</a><span class="attr">#[cfg(test)]
+<a href=#805 id=805 data-nosnippet>805</a></span><span class="kw">mod </span>tests {
+<a href=#806 id=806 data-nosnippet>806</a>    <span class="kw">use </span>std::path::PathBuf;
+<a href=#807 id=807 data-nosnippet>807</a>
+<a href=#808 id=808 data-nosnippet>808</a>    <span class="kw">use </span>casa_contracts::ProviderSurfaceKind;
+<a href=#809 id=809 data-nosnippet>809</a>
+<a href=#810 id=810 data-nosnippet>810</a>    <span class="kw">use super</span>::{
+<a href=#811 id=811 data-nosnippet>811</a>        CALIBRATION_TASK_PROTOCOL_NAME, CALIBRATION_TASK_PROTOCOL_VERSION, CalibrationTaskRequest,
+<a href=#812 id=812 data-nosnippet>812</a>        CalibrationTaskResult, SummaryTaskRequest, calibration_protocol_descriptor,
+<a href=#813 id=813 data-nosnippet>813</a>        calibration_task_schema_bundle,
+<a href=#814 id=814 data-nosnippet>814</a>    };
+<a href=#815 id=815 data-nosnippet>815</a>    <span class="kw">use </span>casa_calibration::table::{
+<a href=#816 id=816 data-nosnippet>816</a>        CalibrationColumnSummary, CalibrationIssueSeverity, CalibrationKeywordSummary,
+<a href=#817 id=817 data-nosnippet>817</a>        CalibrationParameterFamily, CalibrationSubtableSummary, CalibrationTableSummary,
+<a href=#818 id=818 data-nosnippet>818</a>        CalibrationValidationIssue,
+<a href=#819 id=819 data-nosnippet>819</a>    };
+<a href=#820 id=820 data-nosnippet>820</a>
+<a href=#821 id=821 data-nosnippet>821</a>    <span class="kw">fn </span>sample_summary() -&gt; CalibrationTableSummary {
+<a href=#822 id=822 data-nosnippet>822</a>        CalibrationTableSummary {
+<a href=#823 id=823 data-nosnippet>823</a>            path: PathBuf::from(<span class="string">"phase.gcal"</span>),
+<a href=#824 id=824 data-nosnippet>824</a>            table_type: <span class="string">"Calibration"</span>.into(),
+<a href=#825 id=825 data-nosnippet>825</a>            table_subtype: <span class="string">"G Jones"</span>.into(),
+<a href=#826 id=826 data-nosnippet>826</a>            row_count: <span class="number">2</span>,
+<a href=#827 id=827 data-nosnippet>827</a>            columns: <span class="macro">vec!</span>[<span class="string">"TIME"</span>.into(), <span class="string">"CPARAM"</span>.into()],
+<a href=#828 id=828 data-nosnippet>828</a>            keywords: CalibrationKeywordSummary {
+<a href=#829 id=829 data-nosnippet>829</a>                par_type: <span class="prelude-val">Some</span>(<span class="string">"Complex"</span>.into()),
+<a href=#830 id=830 data-nosnippet>830</a>                vis_cal: <span class="prelude-val">Some</span>(<span class="string">"G Jones"</span>.into()),
+<a href=#831 id=831 data-nosnippet>831</a>                ms_name: <span class="prelude-val">Some</span>(<span class="string">"dataset.ms"</span>.into()),
+<a href=#832 id=832 data-nosnippet>832</a>                pol_basis: <span class="prelude-val">Some</span>(<span class="string">"Circular"</span>.into()),
+<a href=#833 id=833 data-nosnippet>833</a>                casa_version: <span class="prelude-val">Some</span>(<span class="string">"6.7.0"</span>.into()),
+<a href=#834 id=834 data-nosnippet>834</a>            },
+<a href=#835 id=835 data-nosnippet>835</a>            subtables: <span class="macro">vec!</span>[CalibrationSubtableSummary {
+<a href=#836 id=836 data-nosnippet>836</a>                name: <span class="string">"FIELD"</span>.into(),
+<a href=#837 id=837 data-nosnippet>837</a>                stored_reference: <span class="prelude-val">Some</span>(<span class="string">"Table: FIELD"</span>.into()),
+<a href=#838 id=838 data-nosnippet>838</a>                resolved_path: <span class="prelude-val">Some</span>(PathBuf::from(<span class="string">"phase.gcal/FIELD"</span>)),
+<a href=#839 id=839 data-nosnippet>839</a>                exists: <span class="bool-val">true</span>,
+<a href=#840 id=840 data-nosnippet>840</a>                row_count: <span class="prelude-val">Some</span>(<span class="number">1</span>),
+<a href=#841 id=841 data-nosnippet>841</a>                open_error: <span class="prelude-val">None</span>,
+<a href=#842 id=842 data-nosnippet>842</a>            }],
+<a href=#843 id=843 data-nosnippet>843</a>            parameter_family: CalibrationParameterFamily::Complex,
+<a href=#844 id=844 data-nosnippet>844</a>            parameter_column: CalibrationColumnSummary {
+<a href=#845 id=845 data-nosnippet>845</a>                parameter_column: <span class="prelude-val">Some</span>(<span class="string">"CPARAM"</span>.into()),
+<a href=#846 id=846 data-nosnippet>846</a>                parameter_primitive_type: <span class="prelude-val">Some</span>(<span class="string">"Complex"</span>.into()),
+<a href=#847 id=847 data-nosnippet>847</a>                first_cell_shape: <span class="prelude-val">Some</span>(<span class="macro">vec!</span>[<span class="number">2</span>, <span class="number">1</span>]),
+<a href=#848 id=848 data-nosnippet>848</a>            },
+<a href=#849 id=849 data-nosnippet>849</a>            field_ids: <span class="macro">vec!</span>[<span class="number">0</span>],
+<a href=#850 id=850 data-nosnippet>850</a>            spectral_window_ids: <span class="macro">vec!</span>[<span class="number">0</span>],
+<a href=#851 id=851 data-nosnippet>851</a>            antenna1_ids: <span class="macro">vec!</span>[<span class="number">0</span>, <span class="number">1</span>],
+<a href=#852 id=852 data-nosnippet>852</a>            antenna2_ids: <span class="macro">vec!</span>[<span class="number">0</span>],
+<a href=#853 id=853 data-nosnippet>853</a>            observation_ids: <span class="macro">vec!</span>[<span class="number">0</span>],
+<a href=#854 id=854 data-nosnippet>854</a>            time_coverage: <span class="prelude-val">None</span>,
+<a href=#855 id=855 data-nosnippet>855</a>            issues: <span class="macro">vec!</span>[CalibrationValidationIssue {
+<a href=#856 id=856 data-nosnippet>856</a>                code: <span class="string">"warn/test"</span>.into(),
+<a href=#857 id=857 data-nosnippet>857</a>                severity: CalibrationIssueSeverity::Warning,
+<a href=#858 id=858 data-nosnippet>858</a>                message: <span class="string">"fixture warning"</span>.into(),
+<a href=#859 id=859 data-nosnippet>859</a>            }],
+<a href=#860 id=860 data-nosnippet>860</a>        }
+<a href=#861 id=861 data-nosnippet>861</a>    }
+<a href=#862 id=862 data-nosnippet>862</a>
+<a href=#863 id=863 data-nosnippet>863</a>    <span class="attr">#[test]
+<a href=#864 id=864 data-nosnippet>864</a>    </span><span class="kw">fn </span>protocol_info_matches_public_constants() {
+<a href=#865 id=865 data-nosnippet>865</a>        <span class="kw">let </span>info = calibration_protocol_descriptor();
+<a href=#866 id=866 data-nosnippet>866</a>        <span class="macro">assert_eq!</span>(info.protocol_name, CALIBRATION_TASK_PROTOCOL_NAME);
+<a href=#867 id=867 data-nosnippet>867</a>        <span class="macro">assert_eq!</span>(info.protocol_version, CALIBRATION_TASK_PROTOCOL_VERSION);
+<a href=#868 id=868 data-nosnippet>868</a>        <span class="macro">assert_eq!</span>(info.surface_kind, ProviderSurfaceKind::Task);
+<a href=#869 id=869 data-nosnippet>869</a>        <span class="macro">assert_eq!</span>(info.binary_version, <span class="macro">env!</span>(<span class="string">"CARGO_PKG_VERSION"</span>));
+<a href=#870 id=870 data-nosnippet>870</a>    }
+<a href=#871 id=871 data-nosnippet>871</a>
+<a href=#872 id=872 data-nosnippet>872</a>    <span class="attr">#[test]
+<a href=#873 id=873 data-nosnippet>873</a>    </span><span class="kw">fn </span>calibration_task_request_roundtrips_through_json() {
+<a href=#874 id=874 data-nosnippet>874</a>        <span class="kw">let </span>request = CalibrationTaskRequest::Summary(SummaryTaskRequest {
+<a href=#875 id=875 data-nosnippet>875</a>            paths: <span class="macro">vec!</span>[PathBuf::from(<span class="string">"phase.gcal"</span>), PathBuf::from(<span class="string">"bandpass.bcal"</span>)],
+<a href=#876 id=876 data-nosnippet>876</a>        });
+<a href=#877 id=877 data-nosnippet>877</a>        <span class="kw">let </span>encoded = serde_json::to_string(<span class="kw-2">&amp;</span>request).expect(<span class="string">"serialize request"</span>);
+<a href=#878 id=878 data-nosnippet>878</a>        <span class="kw">let </span>decoded =
+<a href=#879 id=879 data-nosnippet>879</a>            serde_json::from_str::&lt;CalibrationTaskRequest&gt;(<span class="kw-2">&amp;</span>encoded).expect(<span class="string">"deserialize request"</span>);
+<a href=#880 id=880 data-nosnippet>880</a>        <span class="macro">assert_eq!</span>(decoded, request);
+<a href=#881 id=881 data-nosnippet>881</a>    }
+<a href=#882 id=882 data-nosnippet>882</a>
+<a href=#883 id=883 data-nosnippet>883</a>    <span class="attr">#[test]
+<a href=#884 id=884 data-nosnippet>884</a>    </span><span class="kw">fn </span>calibration_task_result_roundtrips_through_json() {
+<a href=#885 id=885 data-nosnippet>885</a>        <span class="kw">let </span>result = CalibrationTaskResult::Summary(<span class="macro">vec!</span>[sample_summary()]);
+<a href=#886 id=886 data-nosnippet>886</a>        <span class="kw">let </span>encoded = serde_json::to_string(<span class="kw-2">&amp;</span>result).expect(<span class="string">"serialize result"</span>);
+<a href=#887 id=887 data-nosnippet>887</a>        <span class="kw">let </span>decoded =
+<a href=#888 id=888 data-nosnippet>888</a>            serde_json::from_str::&lt;CalibrationTaskResult&gt;(<span class="kw-2">&amp;</span>encoded).expect(<span class="string">"deserialize result"</span>);
+<a href=#889 id=889 data-nosnippet>889</a>        <span class="macro">assert_eq!</span>(decoded, result);
+<a href=#890 id=890 data-nosnippet>890</a>    }
+<a href=#891 id=891 data-nosnippet>891</a>
+<a href=#892 id=892 data-nosnippet>892</a>    <span class="attr">#[test]
+<a href=#893 id=893 data-nosnippet>893</a>    </span><span class="kw">fn </span>schema_bundle_uses_current_protocol_and_definitions() {
+<a href=#894 id=894 data-nosnippet>894</a>        <span class="kw">let </span>bundle = calibration_task_schema_bundle();
+<a href=#895 id=895 data-nosnippet>895</a>        bundle.validate().expect(<span class="string">"shared provider envelope"</span>);
+<a href=#896 id=896 data-nosnippet>896</a>        <span class="macro">assert_eq!</span>(
+<a href=#897 id=897 data-nosnippet>897</a>            bundle.protocol.protocol_name,
+<a href=#898 id=898 data-nosnippet>898</a>            CALIBRATION_TASK_PROTOCOL_NAME
+<a href=#899 id=899 data-nosnippet>899</a>        );
+<a href=#900 id=900 data-nosnippet>900</a>        <span class="macro">assert_eq!</span>(
+<a href=#901 id=901 data-nosnippet>901</a>            bundle.protocol.protocol_version,
+<a href=#902 id=902 data-nosnippet>902</a>            CALIBRATION_TASK_PROTOCOL_VERSION
+<a href=#903 id=903 data-nosnippet>903</a>        );
+<a href=#904 id=904 data-nosnippet>904</a>        <span class="macro">assert_eq!</span>(bundle.protocol.surface_kind, ProviderSurfaceKind::Task);
+<a href=#905 id=905 data-nosnippet>905</a>        <span class="macro">assert_eq!</span>(bundle.semantic.operations.len(), <span class="number">9</span>);
+<a href=#906 id=906 data-nosnippet>906</a>        <span class="macro">assert!</span>(
+<a href=#907 id=907 data-nosnippet>907</a>            bundle
+<a href=#908 id=908 data-nosnippet>908</a>                .semantic
+<a href=#909 id=909 data-nosnippet>909</a>                .operations
+<a href=#910 id=910 data-nosnippet>910</a>                .iter()
+<a href=#911 id=911 data-nosnippet>911</a>                .any(|operation| operation.request_kind == <span class="string">"flux_scale"</span>)
+<a href=#912 id=912 data-nosnippet>912</a>        );
+<a href=#913 id=913 data-nosnippet>913</a>        <span class="macro">assert!</span>(
+<a href=#914 id=914 data-nosnippet>914</a>            bundle
+<a href=#915 id=915 data-nosnippet>915</a>                .semantic
+<a href=#916 id=916 data-nosnippet>916</a>                .operations
+<a href=#917 id=917 data-nosnippet>917</a>                .iter()
+<a href=#918 id=918 data-nosnippet>918</a>                .any(|operation| operation.request_kind == <span class="string">"gencal"</span>)
+<a href=#919 id=919 data-nosnippet>919</a>        );
+<a href=#920 id=920 data-nosnippet>920</a>        <span class="macro">assert!</span>(bundle.components.contains_key(<span class="string">"SummaryTaskRequest"</span>));
+<a href=#921 id=921 data-nosnippet>921</a>        <span class="macro">assert!</span>(bundle.projections.cli.is_some());
+<a href=#922 id=922 data-nosnippet>922</a>        <span class="macro">assert_eq!</span>(
+<a href=#923 id=923 data-nosnippet>923</a>            bundle
+<a href=#924 id=924 data-nosnippet>924</a>                .parameter_surfaces
+<a href=#925 id=925 data-nosnippet>925</a>                .iter()
+<a href=#926 id=926 data-nosnippet>926</a>                .map(|surface| surface.surface.id())
+<a href=#927 id=927 data-nosnippet>927</a>                .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;(),
+<a href=#928 id=928 data-nosnippet>928</a>            [
+<a href=#929 id=929 data-nosnippet>929</a>                <span class="string">"calibrate"</span>,
+<a href=#930 id=930 data-nosnippet>930</a>                <span class="string">"applycal"</span>,
+<a href=#931 id=931 data-nosnippet>931</a>                <span class="string">"gaincal"</span>,
+<a href=#932 id=932 data-nosnippet>932</a>                <span class="string">"fringefit"</span>,
+<a href=#933 id=933 data-nosnippet>933</a>                <span class="string">"accor"</span>,
+<a href=#934 id=934 data-nosnippet>934</a>                <span class="string">"blcal"</span>,
+<a href=#935 id=935 data-nosnippet>935</a>                <span class="string">"pccor"</span>,
+<a href=#936 id=936 data-nosnippet>936</a>                <span class="string">"appendantab"</span>,
+<a href=#937 id=937 data-nosnippet>937</a>                <span class="string">"bandpass"</span>,
+<a href=#938 id=938 data-nosnippet>938</a>                <span class="string">"fluxscale"</span>,
+<a href=#939 id=939 data-nosnippet>939</a>                <span class="string">"gencal"</span>,
+<a href=#940 id=940 data-nosnippet>940</a>                <span class="string">"wvrgcal"</span>,
+<a href=#941 id=941 data-nosnippet>941</a>                <span class="string">"polcal"</span>,
+<a href=#942 id=942 data-nosnippet>942</a>                <span class="string">"polfromgain"</span>,
+<a href=#943 id=943 data-nosnippet>943</a>                <span class="string">"getantposalma"</span>,
+<a href=#944 id=944 data-nosnippet>944</a>                <span class="string">"getcalmodvla"</span>,
+<a href=#945 id=945 data-nosnippet>945</a>                <span class="string">"getephemtable"</span>,
+<a href=#946 id=946 data-nosnippet>946</a>                <span class="string">"getjyperkalma"</span>,
+<a href=#947 id=947 data-nosnippet>947</a>                <span class="string">"clearcal"</span>,
+<a href=#948 id=948 data-nosnippet>948</a>                <span class="string">"delmod"</span>,
+<a href=#949 id=949 data-nosnippet>949</a>                <span class="string">"uvsub"</span>,
+<a href=#950 id=950 data-nosnippet>950</a>                <span class="string">"ft"</span>,
+<a href=#951 id=951 data-nosnippet>951</a>                <span class="string">"setjy"</span>,
+<a href=#952 id=952 data-nosnippet>952</a>                <span class="string">"uvmodelfit"</span>,
+<a href=#953 id=953 data-nosnippet>953</a>                <span class="string">"smoothcal"</span>,
+<a href=#954 id=954 data-nosnippet>954</a>                <span class="string">"rerefant"</span>,
+<a href=#955 id=955 data-nosnippet>955</a>                <span class="string">"plotbandpass"</span>,
+<a href=#956 id=956 data-nosnippet>956</a>                <span class="string">"plotweather"</span>,
+<a href=#957 id=957 data-nosnippet>957</a>                <span class="string">"initweights"</span>,
+<a href=#958 id=958 data-nosnippet>958</a>                <span class="string">"statwt"</span>,
+<a href=#959 id=959 data-nosnippet>959</a>                <span class="string">"calstat"</span>,
+<a href=#960 id=960 data-nosnippet>960</a>                <span class="string">"listcal"</span>,
+<a href=#961 id=961 data-nosnippet>961</a>                <span class="string">"sdcal"</span>,
+<a href=#962 id=962 data-nosnippet>962</a>                <span class="string">"sdgaincal"</span>,
+<a href=#963 id=963 data-nosnippet>963</a>                <span class="string">"sdsmooth"</span>,
+<a href=#964 id=964 data-nosnippet>964</a>                <span class="string">"sdbaseline"</span>,
+<a href=#965 id=965 data-nosnippet>965</a>                <span class="string">"sdfit"</span>,
+<a href=#966 id=966 data-nosnippet>966</a>                <span class="string">"sdatmcor"</span>,
+<a href=#967 id=967 data-nosnippet>967</a>            ]
+<a href=#968 id=968 data-nosnippet>968</a>        );
+<a href=#969 id=969 data-nosnippet>969</a>        <span class="macro">assert!</span>(
+<a href=#970 id=970 data-nosnippet>970</a>            bundle
+<a href=#971 id=971 data-nosnippet>971</a>                .parameter_surfaces
+<a href=#972 id=972 data-nosnippet>972</a>                .iter()
+<a href=#973 id=973 data-nosnippet>973</a>                .all(|surface| surface.validate().is_ok())
+<a href=#974 id=974 data-nosnippet>974</a>        );
+<a href=#975 id=975 data-nosnippet>975</a>        <span class="macro">assert_eq!</span>(
+<a href=#976 id=976 data-nosnippet>976</a>            serde_json::to_value(<span class="kw-2">&amp;</span>bundle).unwrap()[<span class="string">"parameter_surfaces"</span>]
+<a href=#977 id=977 data-nosnippet>977</a>                .as_array()
+<a href=#978 id=978 data-nosnippet>978</a>                .unwrap()
+<a href=#979 id=979 data-nosnippet>979</a>                .len(),
+<a href=#980 id=980 data-nosnippet>980</a>            bundle.parameter_surfaces.len()
+<a href=#981 id=981 data-nosnippet>981</a>        );
+<a href=#982 id=982 data-nosnippet>982</a>        <span class="macro">assert!</span>(
+<a href=#983 id=983 data-nosnippet>983</a>            bundle
+<a href=#984 id=984 data-nosnippet>984</a>                .domain_schemas
+<a href=#985 id=985 data-nosnippet>985</a>                .request_schema
+<a href=#986 id=986 data-nosnippet>986</a>                .schema
+<a href=#987 id=987 data-nosnippet>987</a>                .metadata
+<a href=#988 id=988 data-nosnippet>988</a>                .as_ref()
+<a href=#989 id=989 data-nosnippet>989</a>                .and_then(|metadata| metadata.title.as_deref())
+<a href=#990 id=990 data-nosnippet>990</a>                == <span class="prelude-val">Some</span>(<span class="string">"CalibrationTaskRequest"</span>)
+<a href=#991 id=991 data-nosnippet>991</a>        );
+<a href=#992 id=992 data-nosnippet>992</a>        <span class="macro">assert!</span>(
+<a href=#993 id=993 data-nosnippet>993</a>            bundle
+<a href=#994 id=994 data-nosnippet>994</a>                .domain_schemas
+<a href=#995 id=995 data-nosnippet>995</a>                .request_schema
+<a href=#996 id=996 data-nosnippet>996</a>                .definitions
+<a href=#997 id=997 data-nosnippet>997</a>                .contains_key(<span class="string">"SummaryTaskRequest"</span>)
+<a href=#998 id=998 data-nosnippet>998</a>        );
+<a href=#999 id=999 data-nosnippet>999</a>        <span class="macro">assert!</span>(
+<a href=#1000 id=1000 data-nosnippet>1000</a>            bundle
+<a href=#1001 id=1001 data-nosnippet>1001</a>                .domain_schemas
+<a href=#1002 id=1002 data-nosnippet>1002</a>                .result_schema
+<a href=#1003 id=1003 data-nosnippet>1003</a>                .schema
+<a href=#1004 id=1004 data-nosnippet>1004</a>                .metadata
+<a href=#1005 id=1005 data-nosnippet>1005</a>                .as_ref()
+<a href=#1006 id=1006 data-nosnippet>1006</a>                .and_then(|metadata| metadata.title.as_deref())
+<a href=#1007 id=1007 data-nosnippet>1007</a>                == <span class="prelude-val">Some</span>(<span class="string">"CalibrationTaskResult"</span>)
+<a href=#1008 id=1008 data-nosnippet>1008</a>        );
+<a href=#1009 id=1009 data-nosnippet>1009</a>        <span class="macro">assert!</span>(
+<a href=#1010 id=1010 data-nosnippet>1010</a>            bundle
+<a href=#1011 id=1011 data-nosnippet>1011</a>                .domain_schemas
+<a href=#1012 id=1012 data-nosnippet>1012</a>                .result_schema
+<a href=#1013 id=1013 data-nosnippet>1013</a>                .definitions
+<a href=#1014 id=1014 data-nosnippet>1014</a>                .contains_key(<span class="string">"CalibrationTableSummary"</span>)
+<a href=#1015 id=1015 data-nosnippet>1015</a>        );
+<a href=#1016 id=1016 data-nosnippet>1016</a>    }
+<a href=#1017 id=1017 data-nosnippet>1017</a>}
 </code></pre></div></section></main></body></html>

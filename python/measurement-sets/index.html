@@ -595,10 +595,43 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#summarize-flags" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Summarize flags
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#summarize-an-observation" class="md-nav__link">
     <span class="md-ellipsis">
       
         Summarize an observation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#export-antenna-declination" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Export antenna declination
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#export-uv-coverage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Export UV coverage
       
     </span>
   </a>
@@ -775,6 +808,61 @@
     <span class="md-ellipsis">
       
         Write a calibration listing
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#transfer-a-flux-density-scale" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Transfer a flux density scale
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#estimate-fractional-polarization-from-gains" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Estimate fractional polarization from gains
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#apply-calibration-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Apply calibration tables
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#update-and-initialize-calibration-visibilities-and-weights" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Update and initialize calibration visibilities and weights
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fit-models-and-solve-autocorrelation-gains" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fit models and solve autocorrelation gains
       
     </span>
   </a>
@@ -946,10 +1034,43 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#summarize-flags" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Summarize flags
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#summarize-an-observation" class="md-nav__link">
     <span class="md-ellipsis">
       
         Summarize an observation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#export-antenna-declination" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Export antenna declination
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#export-uv-coverage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Export UV coverage
       
     </span>
   </a>
@@ -1132,6 +1253,61 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#transfer-a-flux-density-scale" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Transfer a flux density scale
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#estimate-fractional-polarization-from-gains" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Estimate fractional polarization from gains
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#apply-calibration-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Apply calibration tables
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#update-and-initialize-calibration-visibilities-and-weights" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Update and initialize calibration visibilities and weights
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fit-models-and-solve-autocorrelation-gains" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fit models and solve autocorrelation gains
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1250,6 +1426,13 @@ in <code>.ps.zarr</code>.</p>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_bandpass_formats.py">Verify per-channel gains and format limits</a></td>
 </tr>
 <tr>
+<td><code>tasks.fluxscale(vis=…)</code></td>
+<td>Bind reference and transfer fields for scaling calibration gains</td>
+<td>Yes</td>
+<td><a href="#transfer-a-flux-density-scale">Fixed fields bound to the calibration table</a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_fluxscale_formats.py">Verify flux densities, increments, and format limits</a></td>
+</tr>
+<tr>
 <td><code>tasks.gencal(vis=…)</code></td>
 <td>Read metadata for explicit calibration prescriptions</td>
 <td>Yes</td>
@@ -1264,28 +1447,142 @@ in <code>.ps.zarr</code>.</p>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_listcal_formats.py">Verify file output on both stores</a></td>
 </tr>
 <tr>
+<td><code>tasks.polfromgain(vis=…)</code></td>
+<td>Read observation geometry and receptor angles for gain polarization estimation</td>
+<td>Yes</td>
+<td><a href="#estimate-fractional-polarization-from-gains">Fixed fields and stored receptor angles</a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_polfromgain_formats.py">Verify Stokes estimates, normalized tables, and format limits</a></td>
+</tr>
+<tr>
+<td><code>tasks.applycal(vis=…)</code></td>
+<td>Apply calibration tables to visibilities, flags, and weights</td>
+<td>Yes</td>
+<td><a href="#apply-calibration-tables"><code>calflag</code> / <code>calonly</code> / <code>flagonly</code> / <code>trial</code> with <code>flagbackup=False</code></a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_applycal_formats.py">Apply, strict/trial modes, and format limits</a></td>
+</tr>
+<tr>
+<td><code>tasks.clearcal(vis=…)</code></td>
+<td>Initialize or reset <code>corrected</code> and <code>model</code> visibility data groups</td>
+<td>Yes</td>
+<td><a href="#update-and-initialize-calibration-visibilities-and-weights"><code>corrected</code> and optional <code>model</code> data-group reset</a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py">Calibration update format parity</a></td>
+</tr>
+<tr>
+<td><code>tasks.delmod(vis=…)</code></td>
+<td>Delete stored scratch model data</td>
+<td>Yes</td>
+<td><a href="#update-and-initialize-calibration-visibilities-and-weights"><code>scr=True</code> whole-store <code>model</code> group removal with <code>otf=False</code></a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py">Calibration update format parity</a></td>
+</tr>
+<tr>
+<td><code>tasks.uvsub(vis=…)</code></td>
+<td>Subtract or restore the <code>model</code> group in <code>corrected</code> visibilities</td>
+<td>Yes</td>
+<td>Yes</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py">Calibration update format parity</a></td>
+</tr>
+<tr>
+<td><code>tasks.initweights(vis=…)</code></td>
+<td>Initialize per-channel visibility weights</td>
+<td>Yes</td>
+<td><a href="#update-and-initialize-calibration-visibilities-and-weights"><code>wtmode="ones"</code>, <code>"nyq"</code>, or <code>"weight"</code> (<code>dowtsp=True</code>)</a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py">Calibration update format parity</a></td>
+</tr>
+<tr>
+<td><code>tasks.statwt(vis=…)</code></td>
+<td>Estimate statistical weights and propagate low-weight flags</td>
+<td>Yes</td>
+<td><a href="#update-and-initialize-calibration-visibilities-and-weights">Block/sliding variance reweighting with <code>flagbackup=False</code> or <code>preview=True</code></a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py">Calibration update format parity</a></td>
+</tr>
+<tr>
+<td><code>tasks.setjy(vis=…)</code></td>
+<td>Predict calibrator flux-density visibility models into <code>model</code></td>
+<td>Yes</td>
+<td><a href="#update-and-initialize-calibration-visibilities-and-weights"><code>usescratch=True</code> manual, catalog, and Solar2010 models</a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py">Calibration update format parity</a></td>
+</tr>
+<tr>
+<td><code>tasks.ft(vis=…)</code></td>
+<td>Predict component-list visibility models into <code>model</code></td>
+<td>Yes</td>
+<td><a href="#update-and-initialize-calibration-visibilities-and-weights"><code>usescratch=True</code> with <code>complist</code></a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py">Calibration update format parity</a></td>
+</tr>
+<tr>
+<td><code>tasks.uvmodelfit(vis=…)</code></td>
+<td>Fit a single sky component to selected visibilities</td>
+<td>Yes</td>
+<td><a href="#fit-models-and-solve-autocorrelation-gains">Point, Gaussian, or disk fit for one fixed field</a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py">Calibration update format parity</a></td>
+</tr>
+<tr>
+<td><code>tasks.accor(vis=…)</code></td>
+<td>Solve sampler normalization gains from autocorrelations</td>
+<td>Yes</td>
+<td><a href="#fit-models-and-solve-autocorrelation-gains">Time-interval <code>Accor Jones</code> solve with <code>field</code>/<code>scan</code>/<code>spw</code></a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py">Calibration update format parity</a></td>
+</tr>
+<tr>
+<td><code>tasks.flagdata(vis=…, mode="summary")</code></td>
+<td>Count flagged samples</td>
+<td>Yes</td>
+<td><a href="#summarize-flags">Read-only summary</a> with field, scan and whole-window selection, and optional channel and correlation counts</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_flagdata_formats.py">Verify installed reports and preservation</a></td>
+</tr>
+<tr>
 <td><code>tasks.msexplore(vis=…)</code></td>
 <td>Summarize a stored observation</td>
 <td>Yes</td>
-<td><a href="#summarize-an-observation">Unselected summary</a> with <code>preset="none"</code></td>
-<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py">Verify sparse counts and scan metadata</a></td>
+<td><a href="#summarize-an-observation">Summary with optional field, scan, time and spectral-window filters</a>, <code>preset="none"</code> and optional JSON or text file</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py">Verify selection, file output and scan metadata</a></td>
+</tr>
+<tr>
+<td><code>tasks.msexplore(vis=…)</code></td>
+<td>Export UV coverage in metres</td>
+<td>Yes</td>
+<td><a href="#export-uv-coverage">Unselected whole-window and nonspanning time average</a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py">Verify UV coverage and flag handling</a></td>
+</tr>
+<tr>
+<td><code>tasks.plotms(vis=…)</code></td>
+<td>Export time versus antenna declination</td>
+<td>Yes</td>
+<td><a href="#export-antenna-declination">Nearest J2000 pointing for one named autocorrelation</a>, TXT</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_plotms_formats.py">Verify pointing, flags and text columns</a></td>
 </tr>
 <tr>
 <td><code>tools.ms.open(thems=…)</code></td>
-<td>Open an observation for the CASA tool's summary</td>
+<td>Open an observation for the CASA tool's summary or metadata</td>
 <td>Yes</td>
-<td><a href="#summarize-an-observation">Read-only unselected summary</a></td>
-<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_ms_msv4_summary.py">Verify the held summary and reopen</a></td>
+<td><a href="#summarize-an-observation">Read-only unselected summary</a> and <a href="#read-the-stored-catalogue">held metadata catalogue</a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_ms_msv4_summary.py">Verify the held summary, metadata, and reopen</a></td>
 </tr>
 <tr>
 <td><code>tools.msmetadata.open(msfile=…)</code></td>
-<td>Read the stored antenna, field and observing-session catalogue</td>
+<td>Read stored antenna, field, observing-session, scan and spectral-window metadata</td>
 <td>Yes</td>
-<td><a href="#read-the-stored-catalogue">Basic catalogue queries</a></td>
-<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_msmetadata_formats.py">Verify names, counts and attachment lifecycle</a></td>
+<td><a href="#read-the-stored-catalogue">Catalogue, channel-axis and acquired time queries</a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_msmetadata_formats.py">Verify names, counts, frequencies, times and attachment lifecycle</a></td>
 </tr>
 </tbody>
 </table>
+<h2 id="summarize-flags">Summarize flags<a class="headerlink" href="#summarize-flags" title="Permanent link">&para;</a></h2>
+<p>Use <code>tasks.flagdata(vis="target.ps.zarr", mode="summary")</code> to count stored flags and acquired samples in an MSv4
+processing set. Use <code>spwchan=True</code> and <code>spwcorr=True</code> for per-window breakdowns.
+The report uses the stored antenna and field names, numeric scan names,
+and the same window IDs as a plain observation summary. The <code>array</code> entry
+is <code>-1</code> because the processing set omits the native array ID.</p>
+<p>Combine <code>field</code>, <code>scan</code> and <code>spw</code> to restrict the counts to their
+intersection. Use one stored field name, unambiguous XRADIO alias, or
+catalogue field ID. Scans accept numeric IDs, lists, ranges, and
+comparisons. For <code>spw</code>, use whole-window IDs from an unselected report,
+with optional lists or ranges. A selection with no acquired rows raises
+an error. Channel qualifiers such as <code>spw="0:8~15"</code> require MSv2.
+The channel breakdown follows the frequency order stored in the input.</p>
+<p>Every correlation and channel in an acquired row contributes to its
+total. A row with all nonfinite weights is padding and is omitted. The
+command leaves the observation and its flag backups unchanged.</p>
 <h2 id="summarize-an-observation">Summarize an observation<a class="headerlink" href="#summarize-an-observation" title="Permanent link">&para;</a></h2>
 <p>Use <code>tasks.msexplore(vis="target.ps.zarr", preset="none", format="json")</code>
 for a structured summary of an MSv4 processing set. The profile reads the
@@ -1305,8 +1602,31 @@ source, window, and data-description IDs belong to the base-group summary's
 namespace.
 The observation-level time range remains unset when the store does not
 declare it. Field times inferred from the acquisitions use the existing
-conversion convention. For MSv4, this profile accepts terminal or
-structured output without selectors, edits, plots, or output files.</p>
+conversion convention. MSv4 summary supports terminal output and JSON or
+text files named by <code>output</code> with <code>preset="none"</code>. With <code>selectdata=True</code>,
+it accepts one literal <code>field</code> name or summary-catalogue field ID, a numeric <code>scan</code> or <code>spw</code> ID,
+list or inclusive range, and one strict <code>timerange</code> comparison. The filters
+intersect. A disjoint combination returns an empty selected summary.</p>
+<p>Use the <code>spectral_window_id</code> values in <code>spectral_windows</code> from an
+unselected report of the same store. For MSv2, these are the native
+SPECTRAL_WINDOW row numbers. MSv4 uses the report's base-catalogue window
+IDs, which can differ from an original MSv2's row numbers. Selection keeps
+the reported IDs and each window's full channel descriptor. MSv4 summaries
+refuse channel qualifiers such as <code>spw="0:8~15"</code>.</p>
+<p>Write the time comparison as <code>&lt;YYYY/MM/DD/hh:mm:ss[.fraction]</code> or
+<code>&gt;YYYY/MM/DD/hh:mm:ss[.fraction]</code> in UTC. For example,
+<code>timerange="&lt;2014/09/20/10:37:40.800000"</code> selects integrations centred
+before that instant. Either comparison excludes a centre at the bound.
+MSv4 refuses other time expressions, including times that need a date
+or tolerance from a default row.</p>
+<p>For example, a field stored as <code>target_0</code> by XRADIO's MSv2 converter can
+be selected with <code>field="target", scan="1"</code> when <code>target</code> identifies one
+catalogue field. The report keeps the stored label. An alias removes only
+a canonical decimal suffix such as <code>_0</code> or <code>_12</code>. If more than one field
+has the alias, or the alias also matches another stored name, use an
+unambiguous stored name or catalogue ID.
+Field patterns, other selectors and edits require a different workflow on
+MSv4.</p>
 <p>For the CASA tool's per-field summary record, open the store in read-only
 mode and use <code>summary()</code> with its default report controls.</p>
 <div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars</span><span class="w"> </span><span class="kn">import</span> <span class="n">tools</span>
@@ -1327,6 +1647,44 @@ occupied row counts and effective integration times. A scan number
 shared by distinct observing sessions is unavailable in the tool's
 scan-number-keyed record. For this attachment, the implemented operations
 are <code>open</code>, <code>summary</code>, <code>name</code>, <code>iswritable</code>, <code>close</code>, and <code>done</code>.</p>
+<h2 id="export-antenna-declination">Export antenna declination<a class="headerlink" href="#export-antenna-declination" title="Permanent link">&para;</a></h2>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars</span><span class="w"> </span><span class="kn">import</span> <span class="n">tasks</span>
+
+<span class="n">tasks</span><span class="o">.</span><span class="n">plotms</span><span class="p">(</span>
+    <span class="n">vis</span><span class="o">=</span><span class="s2">"pointing.ps.zarr"</span><span class="p">,</span> <span class="n">xaxis</span><span class="o">=</span><span class="s2">"time"</span><span class="p">,</span> <span class="n">yaxis</span><span class="o">=</span><span class="s2">"ant-dec"</span><span class="p">,</span>
+    <span class="n">antenna</span><span class="o">=</span><span class="s2">"A0_P0&amp;&amp;&amp;"</span><span class="p">,</span> <span class="n">yframe</span><span class="o">=</span><span class="p">[</span><span class="s2">"j2000"</span><span class="p">],</span> <span class="n">yinterp</span><span class="o">=</span><span class="p">[</span><span class="s2">"nearest"</span><span class="p">],</span>
+    <span class="n">showgui</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">plotfile</span><span class="o">=</span><span class="s2">"pointing.txt"</span><span class="p">,</span> <span class="n">expformat</span><span class="o">=</span><span class="s2">"txt"</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+
+<p>This MSv4 profile uses one UTC dataset's base group, one autocorrelation,
+decimal scan names and at least four distinct J2000 beam pointing samples
+for the selected antenna. Use the exact stored antenna name. The text
+reports time in MJD seconds and declination in degrees, with the verbose
+identifiers from that store's catalogue. It includes an acquired sample
+when at least one channel/correlation is clear. For native MSv2 this
+geometry plot uses the element flags even if <code>FLAG_ROW</code> is set. A conversion
+that folds that row flag into every MSv4 element flag makes the sample
+invisible in the export.</p>
+<h2 id="export-uv-coverage">Export UV coverage<a class="headerlink" href="#export-uv-coverage" title="Permanent link">&para;</a></h2>
+<div class="codehilite"><pre><span></span><code><span class="n">tasks</span><span class="o">.</span><span class="n">msexplore</span><span class="p">(</span>
+    <span class="n">vis</span><span class="o">=</span><span class="s2">"target.ps.zarr"</span><span class="p">,</span> <span class="n">preset</span><span class="o">=</span><span class="s2">"uv_coverage"</span><span class="p">,</span>
+    <span class="n">avgchannel</span><span class="o">=</span><span class="mi">10000</span><span class="p">,</span> <span class="n">avgtime</span><span class="o">=</span><span class="mf">1e9</span><span class="p">,</span> <span class="n">avgscan</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">avgspw</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">color_by</span><span class="o">=</span><span class="s2">"field"</span><span class="p">,</span> <span class="n">plot_output</span><span class="o">=</span><span class="s2">"uv-coverage.txt"</span><span class="p">,</span> <span class="n">plot_format</span><span class="o">=</span><span class="s2">"txt"</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+
+<p>This profile uses the unselected base group and reports U and V in metres.
+Choose a channel bin that covers the widest used spectral window and a
+positive time averaging interval. Each average uses one field, scan,
+observing session, spectral window and ordered baseline. The first
+occupied acquisition anchors the time bins even when flagged. Each
+acquisition with an unflagged channel–correlation pair contributes once.
+Native MSv2 also applies the stored row flag to the entire acquisition.
+The summary still counts fully flagged acquisitions. MSv4 padding with
+only nonfinite weights supplies neither an anchor nor a contribution.
+Use MSv2 for unaveraged plots, partial channel bins, explicit row
+selectors and other plot axes or averaging modes.</p>
 <h2 id="read-the-stored-catalogue">Read the stored catalogue<a class="headerlink" href="#read-the-stored-catalogue" title="Permanent link">&para;</a></h2>
 <div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars</span><span class="w"> </span><span class="kn">import</span> <span class="n">tools</span>
 
@@ -1345,8 +1703,7 @@ chunks. Two fields with distinct stored identities can share a displayed
 name. Antenna names are returned as stored, including any station suffix.
 <code>antennanames</code> and <code>antennastations</code> accept catalogue indices in caller
 order. Antenna-name selectors and observation filters for <code>antennastations</code>
-raise <code>NotImplementedError</code> on MSv4, as do other catalogue or acquisition
-queries outside this set.</p>
+raise <code>NotImplementedError</code> on MSv4.</p>
 <p><code>projects</code>, <code>observers</code>, and <code>observatorynames</code> return one entry per observing
 session. Multiple observers for a session are joined by a comma and space.
 Partitions with the same explicit session or execution identity and matching
@@ -1354,6 +1711,46 @@ session metadata can share a session across constituent telescopes.
 <code>observatorynames</code> requires a consistent declared overall telescope for
 each session. <code>name()</code> returns the attachment path, including any alias.
 Reopen to see catalogue changes or to read from a replaced directory.</p>
+<p>You can also get a metadata tool from a read-only MSv4 <code>tools.ms</code>
+attachment with <code>ms.metadata()</code>. The returned tool stays attached to
+that processing set if you close or reopen the parent. If an alias now
+points at a different store, reopen the MS tool before requesting metadata
+from the new store.</p>
+<p>Use <code>nspw()</code> and <code>namesforspws()</code> to discover the stored spectral windows.
+<code>nchan</code>, <code>chanfreqs</code>, <code>chanwidths</code>, <code>meanfreq</code>, and <code>reffreq</code> take the
+catalogue window ID. Frequencies and signed widths follow the input's
+stored channel order. <code>wvrspws()</code> finds stored water-vapour radiometer
+windows by name. XRADIO conversions can omit unused MSv2 windows and
+renumber the remaining ones. <code>reffreq</code> raises <code>NotImplementedError</code> when
+the store omits the reference frequency.</p>
+<p><code>nscans()</code>, <code>scannumbers()</code>, <code>intents()</code>, <code>intentsforscan()</code>, and
+<code>scansforintent()</code> use the stored scan names and intent declarations.
+<code>nscans()</code> counts each scan within its observing session. <code>scannumbers()</code>
+returns unique numeric scan numbers, with optional selection by catalogue
+observation ID. The intent queries use the declarations in the selected
+sessions. Scan queries that return numbers require decimal scan names.
+MSv4 stores omit native array IDs, so use the default <code>arrayid=-1</code>.</p>
+<p><code>timesforfield()</code>, <code>timesforscan()</code>, <code>timesforscans()</code>, and
+<code>timesforspws()</code> return unique acquired integration centres in seconds
+from MJD zero. With <code>perspw=True</code>, <code>timesforscan()</code> groups the centres
+by catalogue window ID. Empty windows return an empty array in
+<code>timesforspws()</code>. An MSv4 integration is acquired when any base-group
+weight is finite, including zero. These queries use the attached catalogue
+and read the base-group weight chunks that cover the selected integrations.
+<code>timesforintent()</code> uses one exact stored intent label.
+<code>fieldsfortimes()</code> returns fields with an acquired centre within
+<code>time ± tol</code>. <code>scansfortimes()</code> uses the span from the first to last
+acquired centre in each session, including gaps inside that scan.</p>
+<p><code>fieldsforspw()</code>, <code>spwsforfield()</code>, and <code>spwsforfields()</code> report
+field/window associations from acquired samples. Select fields by their
+catalogue ID or exact stored name. <code>spwsfornames()</code> looks up exact
+catalogue window names, including windows with no acquired samples.</p>
+<p><code>nrows()</code> counts acquired rows. <code>nrows(autoc=False)</code> restricts the count
+to cross-correlations. With <code>flagged=False</code>, each row contributes its
+unflagged fraction by physical bandwidth. In MSv4, those fractions use
+the stored element flags. A row with at least one finite weight,
+including zero, counts as an acquisition. A row whose weights are all
+nonfinite is padding.</p>
 <h2 id="choose-the-output-format">Choose the output format<a class="headerlink" href="#choose-the-output-format" title="Permanent link">&para;</a></h2>
 <div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars</span><span class="w"> </span><span class="kn">import</span> <span class="n">tasks</span>
 
@@ -1589,10 +1986,14 @@ binding individual field identities across stores.</p>
 <p>For an MSv4 input, <code>tasks.gaincal</code> supports <code>gaintype="G"</code> with
 <code>calmode="ap"</code>, <code>calmode="p"</code> or <code>calmode="a"</code>. Give a positive duration
 such as <code>solint="60s"</code> and an explicit unpolarized point source such as
-<code>smodel=[1, 0, 0, 0]</code>. Use the default selection,
-no prior calibration tables, and the default averaging, flagging, and
-combination controls. Keep normalization and robust fitting at their
-defaults. Each MSv4 scan name must map to a distinct decimal scan number,
+<code>smodel=[1, 0, 0, 0]</code>. Select with <code>field</code>, numeric <code>scan</code>, and whole-window
+<code>spw</code> expressions. Use the field and spectral-window names in the input store.
+With <code>selectdata=False</code>, <code>field</code> and <code>spw</code> apply and <code>scan</code> is ignored.
+Channel sub-selections and parenthesized <code>spw</code> expressions require MSv2. Use
+defaults for the other selection controls,
+omit prior calibration tables, and keep averaging, flagging, combination,
+normalization, and robust fitting at their defaults. Each MSv4 scan name
+must map to a distinct decimal scan number,
 and each solution group must be contained in one observation partition.
 The task writes a CASA-format calibration table. MSv4 uses the processing
 set's stored weights. MSv2 uses weights derived from its stored sigmas,
@@ -1608,16 +2009,21 @@ following CASA.</p>
 
 <p>This MSv4 profile solves an explicit unpolarized point source in positive
 time bins. It solves each spectral window separately across its full channel
-axis, including windows with different channel counts. Use the default data
-selection, no prior calibration tables, and default normalization,
-parallactic-angle, and correlation-dependent flagging controls. Each scan name
+axis, including windows with different channel counts. Select with <code>field</code>,
+numeric <code>scan</code>, and whole-window <code>spw</code> expressions; with <code>selectdata=False</code>,
+<code>field</code> and <code>spw</code> apply while <code>scan</code> is ignored. Channel sub-selections and
+parenthesized <code>spw</code> expressions require MSv2. Keep the other data-selection
+controls at their defaults, omit prior calibration tables, and keep
+normalization, parallactic-angle, and correlation-dependent flagging controls at
+their defaults. Each scan name
 must map to a distinct decimal scan number and each solution group must fit
 within one observation partition. The store must supply <code>TIME_CENTROID</code> and
 <code>time.integration_time</code> for each dataset. Fields that follow an ephemeris
 are unavailable for this solve.</p>
 <p>The task writes a CASA-format B Jones calibration table. MSv4 inputs outside
-this profile, including BPOLY, append, combined windows, frequency binning, and
-nonzero <code>fillgaps</code>, raise a typed <code>vis</code> error before publishing an output.</p>
+this profile, including BPOLY, append, combined windows, frequency binning,
+channel sub-selections, and nonzero <code>fillgaps</code>, raise a typed parameter error
+before publishing an output.</p>
 <h2 id="prescribe-calibration-values">Prescribe calibration values<a class="headerlink" href="#prescribe-calibration-values" title="Permanent link">&para;</a></h2>
 <p><code>tasks.gencal</code> accepts MSv4 for explicit amplitude, phase, delay and opacity
 values. The task resolves antenna and spectral-window selectors in the
@@ -1650,6 +2056,79 @@ the same rows of that calibration table. Explicit spectral-window selections
 must agree at the selected windows and channel grids. With an empty or <code>"*"</code>
 <code>spw</code>, every window referenced by a calibration solution must agree. The task
 reports identity conflicts before printing or writing a listing.</p>
+<h2 id="transfer-a-flux-density-scale">Transfer a flux density scale<a class="headerlink" href="#transfer-a-flux-density-scale" title="Permanent link">&para;</a></h2>
+<p>For <code>tasks.fluxscale</code> with an MSv4 input, <code>reference</code> and <code>transfer</code> select
+rows of <code>caltable</code>'s <code>FIELD</code> subtable. The task verifies that each selected
+reference field and each selected (or implicit non-reference) transfer field
+identifies a unique fixed MSv4 field by name (allowing XRADIO's <code>_N</code> conversion
+suffix) and phase centre in the same reference frame. It refuses missing,
+ambiguous, indirect or polynomial calibration fields and ephemeris-tracking MSv4
+fields before publishing a scaled table, and leaves the MSv4 processing set
+unchanged (without writing MSv2 <code>HISTORY</code> rows). With <code>incremental=True</code> on an
+MSv4 input, the output copies its subtables from the MSv4 observation and
+therefore also checks that every field, antenna, and spectral window referenced
+in <code>caltable</code> matches the MSv4 entity at that row index before writing. With
+MSv2, selectors resolve against the MeasurementSet's <code>FIELD</code> subtable.</p>
+<h2 id="estimate-fractional-polarization-from-gains">Estimate fractional polarization from gains<a class="headerlink" href="#estimate-fractional-polarization-from-gains" title="Permanent link">&para;</a></h2>
+<p><code>tasks.polfromgain</code> accepts fixed-field MSv4 observations that supply stored
+receptor angles (<code>ANTENNA_RECEPTOR_ANGLE</code> in <code>antenna_xds</code>) for every solved antenna and
+spectral window. It returns per-field fractional Stokes dictionaries keyed by the
+observation's stored field names and optionally writes a normalized CASA
+calibration table without modifying the MSv4 store. Before solving or writing,
+it checks that every field, antenna and spectral window referenced by the input
+calibration solutions agrees physically with the MSv4 store, refusing mismatched
+or moving identities with a typed <code>vis</code> parameter error.</p>
+<h2 id="apply-calibration-tables">Apply calibration tables<a class="headerlink" href="#apply-calibration-tables" title="Permanent link">&para;</a></h2>
+<p><code>tasks.applycal</code> accepts MSv4 inputs across <code>calflag</code>, <code>calflagstrict</code>,
+<code>flagonly</code>, <code>flagonlystrict</code>, <code>calonly</code>, and <code>trial</code> modes. Corrected
+visibilities are written to the <code>corrected</code> data group (<code>VISIBILITY_CORRECTED</code>,
+created and seeded from <code>base</code> on demand without mutating <code>base</code>), calibrated
+flags are written to <code>FLAG</code>, and calibrated weights are written to <code>WEIGHT</code>.
+Because MSv4 stores do not maintain MSv2 <code>.flagversions</code> backups, modes that
+write flags require <code>flagbackup=False</code> (passing <code>flagbackup=True</code> raises a typed
+<code>flagbackup</code> error); <code>calonly</code> and <code>trial</code> accept default options without backup
+writes. Supplied calibration tables undergo physical <code>ANTENNA</code>,
+<code>SPECTRAL_WINDOW</code>, and (under default ordinal <code>gainfield=""</code>) <code>FIELD</code> identity
+checks against the MSv4 subtables before any mutation; explicit <code>gainfield</code> /
+<code>nearest</code> selectors may map across fields. Selections support <code>field</code>, <code>scan</code>,
+and whole-window <code>spw</code> selectors.</p>
+<h2 id="update-and-initialize-calibration-visibilities-and-weights">Update and initialize calibration visibilities and weights<a class="headerlink" href="#update-and-initialize-calibration-visibilities-and-weights" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>tasks.clearcal</code>: resets <code>corrected</code> visibilities to <code>base</code> (creating
+  <code>corrected</code> if absent) and resets <code>model</code> visibilities when <code>addmodel=True</code> or
+  when <code>model</code> already exists, with optional <code>field</code> and whole-window <code>spw</code>
+  selectors (<code>intent</code> requires MSv2).</li>
+<li><code>tasks.delmod</code>: with <code>scr=True</code> and <code>otf=False</code> (and no <code>field</code> filter),
+  removes the stored <code>model</code> data group cleanly; <code>otf=True</code> raises a typed
+  <code>otf</code> error because MSv4 stores have no MSv2 virtual-model keywords.</li>
+<li><code>tasks.uvsub</code>: subtracts (or adds when <code>reverse=True</code>) the <code>model</code> data group
+  (or default Stokes I point-source model) into <code>corrected</code>, creating <code>corrected</code>
+  from <code>base</code> if needed.</li>
+<li><code>tasks.initweights</code>: initializes per-channel MSv4 <code>WEIGHT</code> for <code>wtmode="ones"</code>,
+  <code>"nyq"</code>, and <code>"weight"</code> (with <code>dowtsp=True</code>); <code>sigma</code>, <code>delwtsp</code>, <code>delsigsp</code>,
+  and <code>tsys</code> modes raise a typed <code>wtmode</code> error on MSv4.</li>
+<li><code>tasks.statwt</code>: estimates statistical weights in block or sliding time/channel
+  bins over <code>base</code> (<code>"data"</code>), <code>corrected</code>, or residual visibilities and updates
+  <code>WEIGHT</code> and low-weight <code>FLAG</code> entries when <code>preview=False</code>; mutating MSv4 runs
+  require <code>flagbackup=False</code>.</li>
+<li><code>tasks.setjy</code> and <code>tasks.ft</code>: require <code>usescratch=True</code> (refusing
+  <code>usescratch=False</code> at <code>usescratch</code>) and write predicted component visibilities
+  into the <code>model</code> data group (<code>setjy</code> supports manual, catalog, and Solar2010
+  models; <code>ft</code> supports <code>complist</code> component lists).</li>
+</ul>
+<h2 id="fit-models-and-solve-autocorrelation-gains">Fit models and solve autocorrelation gains<a class="headerlink" href="#fit-models-and-solve-autocorrelation-gains" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>tasks.uvmodelfit</code>: fits a single point, Gaussian, or disk component to one
+  fixed field using <code>corrected</code> (or <code>base</code> if <code>corrected</code> is absent) with <code>field</code>,
+  <code>scan</code>, and whole-window <code>spw</code> selection without mutating the store.</li>
+<li><code>tasks.accor</code>: solves time-interval <code>Accor Jones</code> autocorrelation amplitude
+  tables using <code>field</code>, <code>scan</code>, and whole-window <code>spw</code> selectors.</li>
+</ul>
+<p>Specialized MSv2-only or deferred calibration tasks (<code>wvrgcal</code>, <code>pccor</code>,
+<code>appendantab</code>, <code>polcal</code>, <code>blcal</code>, <code>fringefit</code>, <code>getjyperkalma</code>, <code>plotweather</code>,
+and single-dish calibration tasks <code>sdcal</code>, <code>sdgaincal</code>, <code>sdatmcor</code>, <code>sdbaseline</code>,
+<code>sdfit</code>, <code>sdsmooth</code>) raise a typed MSv4 parameter error without modifying the
+input store.</p>
 
 
 

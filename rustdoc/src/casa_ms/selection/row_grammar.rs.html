@@ -160,7 +160,7 @@
 <a href=#160 id=160 data-nosnippet>160</a>}
 <a href=#161 id=161 data-nosnippet>161</a>
 <a href=#162 id=162 data-nosnippet>162</a><span class="doccomment">/// CASA's flagdata row lexers stop at the first non-ASCII byte.
-<a href=#163 id=163 data-nosnippet>163</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>flagdata_lexer_prefix(text: <span class="kw-2">&amp;</span>str) -&gt; <span class="kw-2">&amp;</span>str {
+<a href=#163 id=163 data-nosnippet>163</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>flagdata_lexer_prefix(text: <span class="kw-2">&amp;</span>str) -&gt; <span class="kw-2">&amp;</span>str {
 <a href=#164 id=164 data-nosnippet>164</a>    text.split_once(|character: char| !character.is_ascii())
 <a href=#165 id=165 data-nosnippet>165</a>        .map_or(text, |(prefix, <span class="kw">_</span>)| prefix)
 <a href=#166 id=166 data-nosnippet>166</a>}

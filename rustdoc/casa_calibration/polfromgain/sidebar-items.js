@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["polarization_from_gain"],"type":["FractionalPolarization"]};
+window.SIDEBAR_ITEMS = {"enum":["PolFromGainError"],"fn":["polarization_from_gain"],"type":["FractionalPolarization"]};

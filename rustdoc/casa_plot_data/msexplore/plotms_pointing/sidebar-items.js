@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["parse_axis"],"struct":["DirectionAxis","PointingAxes"]};
+window.SIDEBAR_ITEMS = {"fn":["nearest_declination_deg","parse_axis"],"struct":["DirectionAxis","PointingAxes"]};

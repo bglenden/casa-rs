@@ -2,7 +2,7 @@
     ms: &amp;mut <a class="struct" href="../casa_ms/ms/struct.MeasurementSet.html" title="struct casa_ms::ms::MeasurementSet">MeasurementSet</a>,
     rows: &amp;[<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.usize.html">usize</a>],
     columns: <a class="struct" href="struct.HanningColumns.html" title="struct casa_mstransform::HanningColumns">HanningColumns</a>&lt;'_&gt;,
-    lock: &amp;mut <a class="struct" href="../casa_tables/lock/write_lock/struct.TableWriteLock.html" title="struct casa_tables::lock::write_lock::TableWriteLock">TableWriteLock</a>,
+    lock: &amp;mut TableWriteLock,
 ) -&gt; <a class="type" href="../casa_ms/error/type.MsResult.html" title="type casa_ms::error::MsResult">MsResult</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>&gt;</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Smooth existing visibility, flags and weights at the specified MAIN rows.</p>
 <p>A present weight spectrum supplies channel-dependent weights and keeps
 scalar WEIGHT. Otherwise WEIGHT is multiplied by 8/3. SIGMA is unchanged.

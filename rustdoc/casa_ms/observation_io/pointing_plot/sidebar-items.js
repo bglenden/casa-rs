@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["read_msv4","read_native"],"struct":["Acquisition","PointingPlot"]};

@@ -90,48 +90,52 @@
 <a href=#90 id=90 data-nosnippet>90</a>                .map_err(|source| read_error(ms, source))<span class="question-mark">?</span>,
 <a href=#91 id=91 data-nosnippet>91</a>        };
 <a href=#92 id=92 data-nosnippet>92</a>        <span class="kw">if </span>!<span class="self">self</span>.<span class="number">0</span>.is_empty() {
-<a href=#93 id=93 data-nosnippet>93</a>            <span class="kw">let </span>feed = get_i32(ms.main_table(), first.row_index, <span class="string">"FEED1"</span>)<span class="question-mark">?</span>;
-<a href=#94 id=94 data-nosnippet>94</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(offset) = <span class="self">self</span>.resolve(first, feed)
-<a href=#95 id=95 data-nosnippet>95</a>                &amp;&amp; offset.sky != [<span class="number">0.</span>, <span class="number">0.</span>]
-<a href=#96 id=96 data-nosnippet>96</a>            {
-<a href=#97 id=97 data-nosnippet>97</a>                <span class="kw">let </span>[x, y] = offset.sky;
-<a href=#98 id=98 data-nosnippet>98</a>                <span class="kw">let </span>[x, y] = <span class="kw">if </span>offset.alt_az {
-<a href=#99 id=99 data-nosnippet>99</a>                    <span class="kw">let </span>angle = engine
-<a href=#100 id=100 data-nosnippet>100</a>                        .feed_parallactic_angle(epoch, first.field_id <span class="kw">as </span>usize, antenna)
-<a href=#101 id=101 data-nosnippet>101</a>                        .map_err(|source| read_error(ms, source))<span class="question-mark">?
-<a href=#102 id=102 data-nosnippet>102</a>                        </span>+ offset.receptor_angle;
-<a href=#103 id=103 data-nosnippet>103</a>                    <span class="kw">let </span>(sin, cos) = angle.sin_cos();
-<a href=#104 id=104 data-nosnippet>104</a>                    [cos * x - sin * y, sin * x + cos * y]
-<a href=#105 id=105 data-nosnippet>105</a>                } <span class="kw">else </span>{
-<a href=#106 id=106 data-nosnippet>106</a>                    [x, y]
-<a href=#107 id=107 data-nosnippet>107</a>                };
-<a href=#108 id=108 data-nosnippet>108</a>                direction = offset_true_angle(<span class="kw-2">&amp;</span>direction, [-x, y]).map_err(<span class="kw">super</span>::model_error)<span class="question-mark">?</span>;
-<a href=#109 id=109 data-nosnippet>109</a>            }
-<a href=#110 id=110 data-nosnippet>110</a>        }
-<a href=#111 id=111 data-nosnippet>111</a>        <span class="prelude-val">Ok</span>(MosaicPointing {
-<a href=#112 id=112 data-nosnippet>112</a>            buffer: first.row_index,
-<a href=#113 id=113 data-nosnippet>113</a>            antenna,
-<a href=#114 id=114 data-nosnippet>114</a>            second_antenna: first.antenna2,
-<a href=#115 id=115 data-nosnippet>115</a>            epoch,
-<a href=#116 id=116 data-nosnippet>116</a>            direction,
-<a href=#117 id=117 data-nosnippet>117</a>        })
-<a href=#118 id=118 data-nosnippet>118</a>    }
-<a href=#119 id=119 data-nosnippet>119</a>
-<a href=#120 id=120 data-nosnippet>120</a>    <span class="kw">fn </span>resolve(<span class="kw-2">&amp;</span><span class="self">self</span>, first: <span class="kw-2">&amp;</span>SelectedSolveRow, feed: i32) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>FeedOffset&gt; {
-<a href=#121 id=121 data-nosnippet>121</a>        <span class="kw">let </span>offsets = <span class="self">self</span>.<span class="number">0</span>.get(<span class="kw-2">&amp;</span>(first.antenna1, feed))<span class="question-mark">?</span>;
-<a href=#122 id=122 data-nosnippet>122</a>        <span class="kw">let </span>select = |row: &amp;&amp;FeedOffset| row.spw == first.data_spw_id || row.spw == -<span class="number">1</span>;
-<a href=#123 id=123 data-nosnippet>123</a>        <span class="kw">let </span>priority = |row: <span class="kw-2">&amp;</span>FeedOffset| {
-<a href=#124 id=124 data-nosnippet>124</a>            <span class="kw">let </span>distance =
-<a href=#125 id=125 data-nosnippet>125</a>                ((row.time - first.time_seconds).abs() - row.half_interval.max(<span class="number">0.</span>)).max(<span class="number">0.</span>);
-<a href=#126 id=126 data-nosnippet>126</a>            (row.spw != first.data_spw_id, distance)
-<a href=#127 id=127 data-nosnippet>127</a>        };
-<a href=#128 id=128 data-nosnippet>128</a>        offsets.iter().filter(select).min_by(|a, b| {
-<a href=#129 id=129 data-nosnippet>129</a>            <span class="kw">let </span>(a_specific, a_distance) = priority(a);
-<a href=#130 id=130 data-nosnippet>130</a>            <span class="kw">let </span>(b_specific, b_distance) = priority(b);
-<a href=#131 id=131 data-nosnippet>131</a>            a_specific
-<a href=#132 id=132 data-nosnippet>132</a>                .cmp(<span class="kw-2">&amp;</span>b_specific)
-<a href=#133 id=133 data-nosnippet>133</a>                .then(a_distance.total_cmp(<span class="kw-2">&amp;</span>b_distance))
-<a href=#134 id=134 data-nosnippet>134</a>        })
-<a href=#135 id=135 data-nosnippet>135</a>    }
-<a href=#136 id=136 data-nosnippet>136</a>}
+<a href=#93 id=93 data-nosnippet>93</a>            <span class="kw">let </span>feed = <span class="kw">if </span>ms.path().is_none() {
+<a href=#94 id=94 data-nosnippet>94</a>                <span class="number">0
+<a href=#95 id=95 data-nosnippet>95</a>            </span>} <span class="kw">else </span>{
+<a href=#96 id=96 data-nosnippet>96</a>                get_i32(ms.main_table(), first.row_index, <span class="string">"FEED1"</span>)<span class="question-mark">?
+<a href=#97 id=97 data-nosnippet>97</a>            </span>};
+<a href=#98 id=98 data-nosnippet>98</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(offset) = <span class="self">self</span>.resolve(first, feed)
+<a href=#99 id=99 data-nosnippet>99</a>                &amp;&amp; offset.sky != [<span class="number">0.</span>, <span class="number">0.</span>]
+<a href=#100 id=100 data-nosnippet>100</a>            {
+<a href=#101 id=101 data-nosnippet>101</a>                <span class="kw">let </span>[x, y] = offset.sky;
+<a href=#102 id=102 data-nosnippet>102</a>                <span class="kw">let </span>[x, y] = <span class="kw">if </span>offset.alt_az {
+<a href=#103 id=103 data-nosnippet>103</a>                    <span class="kw">let </span>angle = engine
+<a href=#104 id=104 data-nosnippet>104</a>                        .feed_parallactic_angle(epoch, first.field_id <span class="kw">as </span>usize, antenna)
+<a href=#105 id=105 data-nosnippet>105</a>                        .map_err(|source| read_error(ms, source))<span class="question-mark">?
+<a href=#106 id=106 data-nosnippet>106</a>                        </span>+ offset.receptor_angle;
+<a href=#107 id=107 data-nosnippet>107</a>                    <span class="kw">let </span>(sin, cos) = angle.sin_cos();
+<a href=#108 id=108 data-nosnippet>108</a>                    [cos * x - sin * y, sin * x + cos * y]
+<a href=#109 id=109 data-nosnippet>109</a>                } <span class="kw">else </span>{
+<a href=#110 id=110 data-nosnippet>110</a>                    [x, y]
+<a href=#111 id=111 data-nosnippet>111</a>                };
+<a href=#112 id=112 data-nosnippet>112</a>                direction = offset_true_angle(<span class="kw-2">&amp;</span>direction, [-x, y]).map_err(<span class="kw">super</span>::model_error)<span class="question-mark">?</span>;
+<a href=#113 id=113 data-nosnippet>113</a>            }
+<a href=#114 id=114 data-nosnippet>114</a>        }
+<a href=#115 id=115 data-nosnippet>115</a>        <span class="prelude-val">Ok</span>(MosaicPointing {
+<a href=#116 id=116 data-nosnippet>116</a>            buffer: first.row_index,
+<a href=#117 id=117 data-nosnippet>117</a>            antenna,
+<a href=#118 id=118 data-nosnippet>118</a>            second_antenna: first.antenna2,
+<a href=#119 id=119 data-nosnippet>119</a>            epoch,
+<a href=#120 id=120 data-nosnippet>120</a>            direction,
+<a href=#121 id=121 data-nosnippet>121</a>        })
+<a href=#122 id=122 data-nosnippet>122</a>    }
+<a href=#123 id=123 data-nosnippet>123</a>
+<a href=#124 id=124 data-nosnippet>124</a>    <span class="kw">fn </span>resolve(<span class="kw-2">&amp;</span><span class="self">self</span>, first: <span class="kw-2">&amp;</span>SelectedSolveRow, feed: i32) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>FeedOffset&gt; {
+<a href=#125 id=125 data-nosnippet>125</a>        <span class="kw">let </span>offsets = <span class="self">self</span>.<span class="number">0</span>.get(<span class="kw-2">&amp;</span>(first.antenna1, feed))<span class="question-mark">?</span>;
+<a href=#126 id=126 data-nosnippet>126</a>        <span class="kw">let </span>select = |row: &amp;&amp;FeedOffset| row.spw == first.data_spw_id || row.spw == -<span class="number">1</span>;
+<a href=#127 id=127 data-nosnippet>127</a>        <span class="kw">let </span>priority = |row: <span class="kw-2">&amp;</span>FeedOffset| {
+<a href=#128 id=128 data-nosnippet>128</a>            <span class="kw">let </span>distance =
+<a href=#129 id=129 data-nosnippet>129</a>                ((row.time - first.time_seconds).abs() - row.half_interval.max(<span class="number">0.</span>)).max(<span class="number">0.</span>);
+<a href=#130 id=130 data-nosnippet>130</a>            (row.spw != first.data_spw_id, distance)
+<a href=#131 id=131 data-nosnippet>131</a>        };
+<a href=#132 id=132 data-nosnippet>132</a>        offsets.iter().filter(select).min_by(|a, b| {
+<a href=#133 id=133 data-nosnippet>133</a>            <span class="kw">let </span>(a_specific, a_distance) = priority(a);
+<a href=#134 id=134 data-nosnippet>134</a>            <span class="kw">let </span>(b_specific, b_distance) = priority(b);
+<a href=#135 id=135 data-nosnippet>135</a>            a_specific
+<a href=#136 id=136 data-nosnippet>136</a>                .cmp(<span class="kw-2">&amp;</span>b_specific)
+<a href=#137 id=137 data-nosnippet>137</a>                .then(a_distance.total_cmp(<span class="kw-2">&amp;</span>b_distance))
+<a href=#138 id=138 data-nosnippet>138</a>        })
+<a href=#139 id=139 data-nosnippet>139</a>    }
+<a href=#140 id=140 data-nosnippet>140</a>}
 </code></pre></div></section></main></body></html>

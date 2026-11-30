@@ -7857,6 +7857,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#plotms-uv-coverage-can-include-a-row-flagged-in-flag_row" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PlotMS UV coverage can include a row flagged in FLAG_ROW
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#plotms-can-export-native-pointing-directions-at-the-wrong-angular-scale" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PlotMS can export native POINTING directions at the wrong angular scale
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#plotms-can-terminate-while-exporting-real-from-float_data" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -9154,6 +9176,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#msmetadata-counts-signed-channel-widths-for-partially-flagged-rows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        msmetadata counts signed channel widths for partially flagged rows
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -9190,6 +9223,7 @@ CASA behaviours casa-rs follows for parity:
 <a href="#tclean-images-data-when-corrected_data-is-missing-and-says-nothing"><code>datacolumn='corrected'</code> without <code>CORRECTED_DATA</code></a>,
 <a href="#w-projection-grids-a-support-the-grids-edge-cuts-and-never-its-last-row-and-column">W projection's sectioned grid edge</a>.
 CASA behaviours casa-rs does not follow:
+<a href="#msmetadata-counts-signed-channel-widths-for-partially-flagged-rows">signed channel widths in unflagged row counts</a>,
 <a href="#coordsyssetrestfrequency-can-store-an-infinite-frequency">a non-finite rest frequency</a>,
 <a href="#coordsyssetrestfrequency-can-crash-on-a-whitespace-only-string">a whitespace-only rest-frequency string</a>,
 <a href="#coordsyssetreferencelocation-can-crash-when-an-axis-is-masked">a masked coordinate reference-location edit</a>,
@@ -18970,6 +19004,35 @@ for the requested complex columns and preserves the constant value 1. The
 paired fixture checks the selected bins and metadata in both modes (#1032).
 <a href="https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/code/mstransform/MSTransform/MSTransformManager.cc?at=9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2">Pinned transform setup</a>
 <a href="https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/code/msvis/MSVis/AveragingTvi2.cc?at=9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2">Pinned time averager</a></p>
+<h2 id="plotms-uv-coverage-can-include-a-row-flagged-in-flag_row">PlotMS UV coverage can include a row flagged in FLAG_ROW<a class="headerlink" href="#plotms-uv-coverage-can-include-a-row-flagged-in-flag_row" title="Permanent link">&para;</a></h2>
+<p>In CASA 6.7.6.14, average a whole window in ten-second bins for three
+acquisitions at 0, 6 and 11 seconds in one scan, field and ordered
+baseline. Their U/V pairs in metres are <code>(100, 30)</code>, <code>(200, 60)</code> and
+<code>(300, 90)</code>. Setting every element of the first acquisition's <code>FLAG</code>
+cell makes PlotMS return <code>(200, 60)</code> and <code>(300, 90)</code>. Setting only its
+<code>FLAG_ROW</code> leaves clear elements and produces <code>(150, 45)</code> and
+<code>(300, 90)</code>, the same result as with no flags.</p>
+<p>The MSv2 specification applies <code>FLAG_ROW</code> to all data in the row.
+casa-rs honours that mask as well as the element flags. In either flag
+case, its whole-window UV coverage returns <code>(200, 60)</code> and
+<code>(300, 90)</code>. The first occupied acquisition still anchors the time bins
+at zero seconds (#1055).
+<a href="https://casacore.github.io/casacore/classcasacore_1_1MSMainEnums.html">casacore MAIN columns</a>
+<a href="https://casadocs.readthedocs.io/en/v6.7.4/notebooks/data_examination.html">CASA plotting documentation</a></p>
+<h2 id="plotms-can-export-native-pointing-directions-at-the-wrong-angular-scale">PlotMS can export native POINTING directions at the wrong angular scale<a class="headerlink" href="#plotms-can-export-native-pointing-directions-at-the-wrong-angular-scale" title="Permanent link">&para;</a></h2>
+<p>In CASA 6.7.6.14, export Time versus Antenna Declination as text for one
+autocorrelation in J2000 with nearest interpolation. Store the two
+axes of the native <code>POINTING.DIRECTION</code> coefficients in degrees and
+declare <code>QuantumUnits=["deg","deg"]</code>. For physical declinations of
+−28°, −25° and −32°, PlotMS exports approximately −0.48869, −0.43633
+and −0.55851 as degrees. The same synthetic observation encoded in
+radians exports the expected declinations.</p>
+<p>casa-rs interprets each direction axis using its declared unit before
+interpolation. Both encodings of the same physical track therefore
+export the same declinations. The installed regression also uses a
+radian longitude with a degree latitude to check per-axis units
+(#1055).
+<a href="https://casacore.github.io/casacore-notes/264.html">Casacore MeasurementSet units and measures</a></p>
 <h2 id="plotms-can-terminate-while-exporting-real-from-float_data">PlotMS can terminate while exporting Real from FLOAT_DATA<a class="headerlink" href="#plotms-can-terminate-while-exporting-real-from-float_data" title="Permanent link">&para;</a></h2>
 <p>With CASA 6.7.6.14 and casaplotms 2.9.1, select XX and channels 1 through
 3 from a float-only MeasurementSet. Use Channel versus Real with
@@ -20149,6 +20212,19 @@ and a SPECTRAL_WINDOW row that declares 511 channels. Changing the first
 <code>UV_DATA.SOURCE_ID</code> to 311 separately yields MAIN.FIELD_ID 310 with only two
 FIELD rows. casa-rs checks each visibility layout against the frequency and
 source tables and rejects either file before publishing the result.</p>
+<h2 id="msmetadata-counts-signed-channel-widths-for-partially-flagged-rows">msmetadata counts signed channel widths for partially flagged rows<a class="headerlink" href="#msmetadata-counts-signed-channel-widths-for-partially-flagged-rows" title="Permanent link">&para;</a></h2>
+<p>CASA 6.7.6.14 returns <code>689.0078125</code> from <code>msmetadata.nrows(flagged=False)</code>
+on <code>mssel_test_small.ms</code> in the repository's MeasurementSet test fixtures.
+It counts <code>1058</code> acquired rows. Rows 345 and 346 each have one flag in a
+64-channel, four-correlation window with <code>CHAN_WIDTH=-31250000 Hz</code> and
+<code>TOTAL_BANDWIDTH=2000000000 Hz</code>. The change in channel order leaves each
+row with <code>255/256</code> of its physical bandwidth unflagged.</p>
+<p><code>MSMetaData::_getUnflaggedRowStats</code> sums signed widths for the partially
+flagged correlation and adds the positive total bandwidth for each fully
+unflagged correlation. It counts each affected row as <code>0.50390625</code>.
+Summing widths by magnitude yields <code>0.99609375</code> per affected row and
+<code>689.9921875</code> row equivalents in both the native fixture and its XRADIO
+conversion. Casa-rs uses physical bandwidth for this fraction.</p>
 
 
 

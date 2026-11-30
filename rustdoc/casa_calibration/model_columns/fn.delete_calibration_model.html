@@ -4,7 +4,7 @@
     spw: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;&amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>&gt;,
     virtual_model: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>,
     scratch: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>,
-    lock: &amp;mut <a class="struct" href="../../casa_tables/lock/write_lock/struct.TableWriteLock.html" title="struct casa_tables::lock::write_lock::TableWriteLock">TableWriteLock</a>,
+    lock: &amp;mut TableWriteLock,
 ) -&gt; <a class="type" href="../../casa_ms/error/type.MsResult.html" title="type casa_ms::error::MsResult">MsResult</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>&gt;</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Delete selected virtual models and/or the entire scratch model column.</p>
 <p>CASA resolves <code>field</code> and <code>spw</code> when <code>virtual_model</code> is true. An empty
 field selection clears every virtual model. The scratch deletion includes

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["subtract_visibility_model"]};
+window.SIDEBAR_ITEMS = {"fn":["subtract_visibility_model","subtract_visibility_model_msv4"]};

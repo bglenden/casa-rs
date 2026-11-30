@@ -6,19 +6,26 @@
 <a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>casa_contracts::CasaValue;
 <a href=#7 id=7 data-nosnippet>7</a>
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>run(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
-<a href=#9 id=9 data-nosnippet>9</a>    <span class="kw">let </span>request = AppendantabRequest {
-<a href=#10 id=10 data-nosnippet>10</a>        input: task.input_path(<span class="string">"vis"</span>)<span class="question-mark">?</span>,
-<a href=#11 id=11 data-nosnippet>11</a>        output: task.path(<span class="string">"outvis"</span>)<span class="question-mark">?</span>,
-<a href=#12 id=12 data-nosnippet>12</a>        antab: task.input_path(<span class="string">"antab"</span>)<span class="question-mark">?</span>,
-<a href=#13 id=13 data-nosnippet>13</a>        overwrite: task.flag(<span class="string">"overwrite"</span>)<span class="question-mark">?</span>,
-<a href=#14 id=14 data-nosnippet>14</a>        append_tsys: task.flag(<span class="string">"append_tsys"</span>)<span class="question-mark">?</span>,
-<a href=#15 id=15 data-nosnippet>15</a>        append_gain: task.flag(<span class="string">"append_gc"</span>)<span class="question-mark">?</span>,
-<a href=#16 id=16 data-nosnippet>16</a>    };
-<a href=#17 id=17 data-nosnippet>17</a>    <span class="kw">let </span>summary = run_appendantab(<span class="kw-2">&amp;</span>request).map_err(|error| <span class="kw">match </span>error {
-<a href=#18 id=18 data-nosnippet>18</a>        AppendantabError::Message(message) =&gt; TaskFailure::execution(message),
-<a href=#19 id=19 data-nosnippet>19</a>        AppendantabError::At(parameter, message) =&gt; TaskFailure::execution(message).at(parameter),
-<a href=#20 id=20 data-nosnippet>20</a>    })<span class="question-mark">?</span>;
-<a href=#21 id=21 data-nosnippet>21</a>    casa_calibration::timing::report_process_memory();
-<a href=#22 id=22 data-nosnippet>22</a>    TaskSuccess::new(CasaValue::None, <span class="kw-2">&amp;</span>summary)
-<a href=#23 id=23 data-nosnippet>23</a>}
+<a href=#9 id=9 data-nosnippet>9</a>    <span class="kw">let </span>input = task.input_path(<span class="string">"vis"</span>)<span class="question-mark">?</span>;
+<a href=#10 id=10 data-nosnippet>10</a>    <span class="kw">if </span>casa_ms::observation_io::is_msv4_store(<span class="kw-2">&amp;</span>input) {
+<a href=#11 id=11 data-nosnippet>11</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">crate</span>::calibration::cli::refuse_msv4(
+<a href=#12 id=12 data-nosnippet>12</a>            <span class="string">"vis"</span>,
+<a href=#13 id=13 data-nosnippet>13</a>            <span class="string">"appendantab requires an MSv2 MeasurementSet (#1055)"</span>,
+<a href=#14 id=14 data-nosnippet>14</a>        ));
+<a href=#15 id=15 data-nosnippet>15</a>    }
+<a href=#16 id=16 data-nosnippet>16</a>    <span class="kw">let </span>request = AppendantabRequest {
+<a href=#17 id=17 data-nosnippet>17</a>        input,
+<a href=#18 id=18 data-nosnippet>18</a>        output: task.path(<span class="string">"outvis"</span>)<span class="question-mark">?</span>,
+<a href=#19 id=19 data-nosnippet>19</a>        antab: task.input_path(<span class="string">"antab"</span>)<span class="question-mark">?</span>,
+<a href=#20 id=20 data-nosnippet>20</a>        overwrite: task.flag(<span class="string">"overwrite"</span>)<span class="question-mark">?</span>,
+<a href=#21 id=21 data-nosnippet>21</a>        append_tsys: task.flag(<span class="string">"append_tsys"</span>)<span class="question-mark">?</span>,
+<a href=#22 id=22 data-nosnippet>22</a>        append_gain: task.flag(<span class="string">"append_gc"</span>)<span class="question-mark">?</span>,
+<a href=#23 id=23 data-nosnippet>23</a>    };
+<a href=#24 id=24 data-nosnippet>24</a>    <span class="kw">let </span>summary = run_appendantab(<span class="kw-2">&amp;</span>request).map_err(|error| <span class="kw">match </span>error {
+<a href=#25 id=25 data-nosnippet>25</a>        AppendantabError::Message(message) =&gt; TaskFailure::execution(message),
+<a href=#26 id=26 data-nosnippet>26</a>        AppendantabError::At(parameter, message) =&gt; TaskFailure::execution(message).at(parameter),
+<a href=#27 id=27 data-nosnippet>27</a>    })<span class="question-mark">?</span>;
+<a href=#28 id=28 data-nosnippet>28</a>    casa_calibration::timing::report_process_memory();
+<a href=#29 id=29 data-nosnippet>29</a>    TaskSuccess::new(CasaValue::None, <span class="kw-2">&amp;</span>summary)
+<a href=#30 id=30 data-nosnippet>30</a>}
 </code></pre></div></section></main></body></html>

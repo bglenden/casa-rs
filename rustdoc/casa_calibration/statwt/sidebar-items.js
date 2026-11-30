@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["StatWtAlgorithm","StatWtChannelBin","StatWtDataColumn","StatWtTimeBin"],"fn":["estimate_statwt","reweight_legacy","statwt_weight_range"],"struct":["LegacyStatWtOptions","StatWtCombine","StatWtMs","StatWtOptions","StatWtSummary"]};
+window.SIDEBAR_ITEMS = {"enum":["StatWtAlgorithm","StatWtChannelBin","StatWtDataColumn","StatWtTimeBin"],"fn":["estimate_statwt","estimate_statwt_msv4","reweight_legacy","statwt_weight_range"],"struct":["LegacyStatWtOptions","StatWtCombine","StatWtMs","StatWtOptions","StatWtSummary"]};

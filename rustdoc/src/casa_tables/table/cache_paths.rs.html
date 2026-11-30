@@ -7,8 +7,8 @@
 <a href=#7 id=7 data-nosnippet>7</a><span class="kw">use super</span>::{Table, TableError, TableOptions};
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span><span class="kw">crate</span>::storage::TABLE_CONTROL_FILE;
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span><span class="kw">crate</span>::storage::table_control::{
-<a href=#10 id=10 data-nosnippet>10</a>    RefTableDatContents, TableDatResult, read_table_dat_dispatch, write_concat_table_dat,
-<a href=#11 id=11 data-nosnippet>11</a>    write_ref_table_dat,
+<a href=#10 id=10 data-nosnippet>10</a>    RefTableDatContents, TableDatResult, TableLink, read_table_dat_dispatch, read_table_link,
+<a href=#11 id=11 data-nosnippet>11</a>    write_concat_table_dat, write_ref_table_dat,
 <a href=#12 id=12 data-nosnippet>12</a>};
 <a href=#13 id=13 data-nosnippet>13</a><span class="kw">use </span><span class="kw">crate</span>::table_path::{add_directory_for_link, strip_directory};
 <a href=#14 id=14 data-nosnippet>14</a>
@@ -231,104 +231,127 @@
 <a href=#231 id=231 data-nosnippet>231</a>        }
 <a href=#232 id=232 data-nosnippet>232</a>    }
 <a href=#233 id=233 data-nosnippet>233</a>
-<a href=#234 id=234 data-nosnippet>234</a>    <span class="doccomment">/// Open the physical parent and projection of a direct on-disk reference
-<a href=#235 id=235 data-nosnippet>235</a>    /// whose parent is plain. Other layouts return `None`.
+<a href=#234 id=234 data-nosnippet>234</a>    <span class="doccomment">/// Whether this persisted table is a concatenation, possibly reached
+<a href=#235 id=235 data-nosnippet>235</a>    /// through references. Reads the type marker and reference path only.
 <a href=#236 id=236 data-nosnippet>236</a>    ///
 <a href=#237 id=237 data-nosnippet>237</a>    /// # Errors
-<a href=#238 id=238 data-nosnippet>238</a>    /// A required descriptor is missing or cannot be decoded.
-<a href=#239 id=239 data-nosnippet>239</a>    </span><span class="attr">#[doc(hidden)]
-<a href=#240 id=240 data-nosnippet>240</a>    </span><span class="kw">pub fn </span>open_plain_reference(path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;PlainReferenceRead&gt;, TableError&gt; {
-<a href=#241 id=241 data-nosnippet>241</a>        <span class="kw">let </span>control = <span class="kw">crate</span>::storage::TABLE_CONTROL_FILE;
-<a href=#242 id=242 data-nosnippet>242</a>        <span class="kw">let </span>TableDatResult::Ref(reference) = read_table_dat_dispatch(<span class="kw-2">&amp;</span>path.join(control))<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#243 id=243 data-nosnippet>243</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#244 id=244 data-nosnippet>244</a>        };
-<a href=#245 id=245 data-nosnippet>245</a>        <span class="kw">let </span>parent_path = add_directory_for_link(<span class="kw-2">&amp;</span>reference.parent_relative_path, path);
-<a href=#246 id=246 data-nosnippet>246</a>        <span class="kw">if </span>!<span class="macro">matches!</span>(
-<a href=#247 id=247 data-nosnippet>247</a>            read_table_dat_dispatch(<span class="kw-2">&amp;</span>parent_path.join(control))<span class="question-mark">?</span>,
-<a href=#248 id=248 data-nosnippet>248</a>            TableDatResult::Plain(<span class="kw">_</span>)
-<a href=#249 id=249 data-nosnippet>249</a>        ) {
-<a href=#250 id=250 data-nosnippet>250</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#238 id=238 data-nosnippet>238</a>    ///
+<a href=#239 id=239 data-nosnippet>239</a>    /// A required header or reference path is unreadable, or the reference
+<a href=#240 id=240 data-nosnippet>240</a>    /// chain is too deep.
+<a href=#241 id=241 data-nosnippet>241</a>    </span><span class="kw">pub fn </span>has_concatenated_parts(path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;bool, TableError&gt; {
+<a href=#242 id=242 data-nosnippet>242</a>        <span class="kw">let </span><span class="kw-2">mut </span>next = table_cache_name(path)<span class="question-mark">?</span>;
+<a href=#243 id=243 data-nosnippet>243</a>        <span class="kw">for _ in </span><span class="number">0</span>..<span class="number">128 </span>{
+<a href=#244 id=244 data-nosnippet>244</a>            <span class="kw">match </span>read_table_link(<span class="kw-2">&amp;</span>next.join(TABLE_CONTROL_FILE))<span class="question-mark">? </span>{
+<a href=#245 id=245 data-nosnippet>245</a>                TableLink::Plain =&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="bool-val">false</span>),
+<a href=#246 id=246 data-nosnippet>246</a>                TableLink::Reference(parent) =&gt; {
+<a href=#247 id=247 data-nosnippet>247</a>                    next = table_cache_name(<span class="kw-2">&amp;</span>add_directory_for_link(<span class="kw-2">&amp;</span>parent, <span class="kw-2">&amp;</span>next))<span class="question-mark">?</span>;
+<a href=#248 id=248 data-nosnippet>248</a>                }
+<a href=#249 id=249 data-nosnippet>249</a>                TableLink::Concatenation =&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="bool-val">true</span>),
+<a href=#250 id=250 data-nosnippet>250</a>            }
 <a href=#251 id=251 data-nosnippet>251</a>        }
-<a href=#252 id=252 data-nosnippet>252</a>        <span class="kw">let </span>parent = <span class="self">Self</span>::open(TableOptions::new(parent_path))<span class="question-mark">?</span>;
-<a href=#253 id=253 data-nosnippet>253</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(PlainReferenceRead { parent, reference }))
-<a href=#254 id=254 data-nosnippet>254</a>    }
-<a href=#255 id=255 data-nosnippet>255</a>
-<a href=#256 id=256 data-nosnippet>256</a>    <span class="doccomment">/// Return the absolute plain-table cache names held by this table. A
-<a href=#257 id=257 data-nosnippet>257</a>    /// reference contributes its root and a concatenation contributes its
-<a href=#258 id=258 data-nosnippet>258</a>    /// constituents; memory tables contribute none. Names are sorted and
-<a href=#259 id=259 data-nosnippet>259</a>    /// deduplicated without resolving symlinks. Missing, cyclic, or malformed
-<a href=#260 id=260 data-nosnippet>260</a>    /// references return an error. This reads metadata only, never cells.
-<a href=#261 id=261 data-nosnippet>261</a>    </span><span class="kw">pub fn </span>cache_plain_table_paths(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;PathBuf&gt;, TableError&gt; {
-<a href=#262 id=262 data-nosnippet>262</a>        <span class="kw">if </span><span class="self">self</span>.is_memory() {
-<a href=#263 id=263 data-nosnippet>263</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
-<a href=#264 id=264 data-nosnippet>264</a>        }
-<a href=#265 id=265 data-nosnippet>265</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(path) = <span class="self">self</span>.source_path.as_ref() <span class="kw">else </span>{
-<a href=#266 id=266 data-nosnippet>266</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
+<a href=#252 id=252 data-nosnippet>252</a>        <span class="prelude-val">Err</span>(TableError::Storage(
+<a href=#253 id=253 data-nosnippet>253</a>            <span class="string">"table reference chain is too deep"</span>.into(),
+<a href=#254 id=254 data-nosnippet>254</a>        ))
+<a href=#255 id=255 data-nosnippet>255</a>    }
+<a href=#256 id=256 data-nosnippet>256</a>
+<a href=#257 id=257 data-nosnippet>257</a>    <span class="doccomment">/// Open the physical parent and projection of a direct on-disk reference
+<a href=#258 id=258 data-nosnippet>258</a>    /// whose parent is plain. Other layouts return `None`.
+<a href=#259 id=259 data-nosnippet>259</a>    ///
+<a href=#260 id=260 data-nosnippet>260</a>    /// # Errors
+<a href=#261 id=261 data-nosnippet>261</a>    /// A required descriptor is missing or cannot be decoded.
+<a href=#262 id=262 data-nosnippet>262</a>    </span><span class="attr">#[doc(hidden)]
+<a href=#263 id=263 data-nosnippet>263</a>    </span><span class="kw">pub fn </span>open_plain_reference(path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;PlainReferenceRead&gt;, TableError&gt; {
+<a href=#264 id=264 data-nosnippet>264</a>        <span class="kw">let </span>control = <span class="kw">crate</span>::storage::TABLE_CONTROL_FILE;
+<a href=#265 id=265 data-nosnippet>265</a>        <span class="kw">let </span>TableDatResult::Ref(reference) = read_table_dat_dispatch(<span class="kw-2">&amp;</span>path.join(control))<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#266 id=266 data-nosnippet>266</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
 <a href=#267 id=267 data-nosnippet>267</a>        };
-<a href=#268 id=268 data-nosnippet>268</a>        <span class="kw">let </span><span class="kw-2">mut </span>paths = BTreeSet::new();
-<a href=#269 id=269 data-nosnippet>269</a>        visit(path, <span class="kw-2">&amp;mut </span>HashSet::new(), <span class="number">0</span>, <span class="bool-val">false</span>, <span class="kw-2">&amp;mut </span>|path| {
-<a href=#270 id=270 data-nosnippet>270</a>            paths.insert(table_cache_name(path)<span class="question-mark">?</span>);
-<a href=#271 id=271 data-nosnippet>271</a>            <span class="prelude-val">Ok</span>(())
-<a href=#272 id=272 data-nosnippet>272</a>        })<span class="question-mark">?</span>;
-<a href=#273 id=273 data-nosnippet>273</a>        <span class="prelude-val">Ok</span>(paths.into_iter().collect())
-<a href=#274 id=274 data-nosnippet>274</a>    }
-<a href=#275 id=275 data-nosnippet>275</a>
-<a href=#276 id=276 data-nosnippet>276</a>    <span class="doccomment">/// Visit the descriptor and every persisted table required to open it.
-<a href=#277 id=277 data-nosnippet>277</a>    /// Relative reference and concatenation paths keep their on-disk meaning.
-<a href=#278 id=278 data-nosnippet>278</a>    </span><span class="attr">#[doc(hidden)]
-<a href=#279 id=279 data-nosnippet>279</a>    </span><span class="kw">pub fn </span>visit_layout_paths(
-<a href=#280 id=280 data-nosnippet>280</a>        path: <span class="kw-2">&amp;</span>Path,
-<a href=#281 id=281 data-nosnippet>281</a>        <span class="kw-2">mut </span>record: <span class="kw">impl </span>FnMut(<span class="kw-2">&amp;</span>Path),
-<a href=#282 id=282 data-nosnippet>282</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), TableError&gt; {
-<a href=#283 id=283 data-nosnippet>283</a>        visit(path, <span class="kw-2">&amp;mut </span>HashSet::new(), <span class="number">0</span>, <span class="bool-val">true</span>, <span class="kw-2">&amp;mut </span>|path| {
-<a href=#284 id=284 data-nosnippet>284</a>            record(path);
-<a href=#285 id=285 data-nosnippet>285</a>            <span class="prelude-val">Ok</span>(())
-<a href=#286 id=286 data-nosnippet>286</a>        })
-<a href=#287 id=287 data-nosnippet>287</a>    }
-<a href=#288 id=288 data-nosnippet>288</a>
-<a href=#289 id=289 data-nosnippet>289</a>    <span class="doccomment">/// Resolve the underlying descriptor that supplies a reference's keywords.
-<a href=#290 id=290 data-nosnippet>290</a>    /// A non-reference table returns its own canonical path.
-<a href=#291 id=291 data-nosnippet>291</a>    </span><span class="attr">#[doc(hidden)]
-<a href=#292 id=292 data-nosnippet>292</a>    </span><span class="kw">pub fn </span>keyword_descriptor_path(path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;PathBuf, TableError&gt; {
-<a href=#293 id=293 data-nosnippet>293</a>        <span class="kw">let </span>canonical = |path: <span class="kw-2">&amp;</span>Path| {
-<a href=#294 id=294 data-nosnippet>294</a>            path.canonicalize()
-<a href=#295 id=295 data-nosnippet>295</a>                .map_err(|error| TableError::Storage(error.to_string()))
-<a href=#296 id=296 data-nosnippet>296</a>        };
-<a href=#297 id=297 data-nosnippet>297</a>        <span class="kw">let </span><span class="kw-2">mut </span>path = canonical(path)<span class="question-mark">?</span>;
-<a href=#298 id=298 data-nosnippet>298</a>        <span class="kw">for _ in </span><span class="number">0</span>..<span class="number">64 </span>{
-<a href=#299 id=299 data-nosnippet>299</a>            <span class="kw">let </span>TablePartNames::Reference(parent) = <span class="self">Self</span>::immediate_part_names(<span class="kw-2">&amp;</span>path, <span class="kw-2">&amp;</span>path)<span class="question-mark">?
-<a href=#300 id=300 data-nosnippet>300</a>            </span><span class="kw">else </span>{
-<a href=#301 id=301 data-nosnippet>301</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(path);
-<a href=#302 id=302 data-nosnippet>302</a>            };
-<a href=#303 id=303 data-nosnippet>303</a>            path = canonical(<span class="kw-2">&amp;</span>parent)<span class="question-mark">?</span>;
-<a href=#304 id=304 data-nosnippet>304</a>        }
-<a href=#305 id=305 data-nosnippet>305</a>        <span class="prelude-val">Err</span>(TableError::Storage(
-<a href=#306 id=306 data-nosnippet>306</a>            <span class="string">"table reference chain is too deep"</span>.into(),
-<a href=#307 id=307 data-nosnippet>307</a>        ))
-<a href=#308 id=308 data-nosnippet>308</a>    }
-<a href=#309 id=309 data-nosnippet>309</a>
-<a href=#310 id=310 data-nosnippet>310</a>    <span class="doccomment">/// Open a table and refresh the tile cache across its persisted layout.
-<a href=#311 id=311 data-nosnippet>311</a>    ///
-<a href=#312 id=312 data-nosnippet>312</a>    /// The callback runs before reading each path's descriptor so a caller
-<a href=#313 id=313 data-nosnippet>313</a>    /// can capture publication stamps for the full metadata dependency chain.
-<a href=#314 id=314 data-nosnippet>314</a>    /// Relative links retain their on-disk interpretation and paths shared by
-<a href=#315 id=315 data-nosnippet>315</a>    /// multiple branches can be visited more than once. Cells remain lazy.
-<a href=#316 id=316 data-nosnippet>316</a>    ///
-<a href=#317 id=317 data-nosnippet>317</a>    /// # Errors
-<a href=#318 id=318 data-nosnippet>318</a>    /// A path is missing, cyclic, too deeply nested, or has invalid metadata.
-<a href=#319 id=319 data-nosnippet>319</a>    </span><span class="attr">#[doc(hidden)]
-<a href=#320 id=320 data-nosnippet>320</a>    </span><span class="kw">pub fn </span>open_with_layout_paths(
-<a href=#321 id=321 data-nosnippet>321</a>        options: TableOptions,
-<a href=#322 id=322 data-nosnippet>322</a>        <span class="kw-2">mut </span>record: <span class="kw">impl </span>FnMut(<span class="kw-2">&amp;</span>Path),
-<a href=#323 id=323 data-nosnippet>323</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="self">Self</span>, TableError&gt; {
-<a href=#324 id=324 data-nosnippet>324</a>        visit(options.path(), <span class="kw-2">&amp;mut </span>HashSet::new(), <span class="number">0</span>, <span class="bool-val">true</span>, <span class="kw-2">&amp;mut </span>|path| {
-<a href=#325 id=325 data-nosnippet>325</a>            record(path);
-<a href=#326 id=326 data-nosnippet>326</a>            <span class="kw">if </span>path != options.path() {
-<a href=#327 id=327 data-nosnippet>327</a>                <span class="kw">crate</span>::storage::tiled_stman::invalidate_shared_tile_cache_for_table(path);
-<a href=#328 id=328 data-nosnippet>328</a>            }
-<a href=#329 id=329 data-nosnippet>329</a>            <span class="prelude-val">Ok</span>(())
-<a href=#330 id=330 data-nosnippet>330</a>        })<span class="question-mark">?</span>;
-<a href=#331 id=331 data-nosnippet>331</a>        <span class="self">Self</span>::open(options)
-<a href=#332 id=332 data-nosnippet>332</a>    }
-<a href=#333 id=333 data-nosnippet>333</a>}
+<a href=#268 id=268 data-nosnippet>268</a>        <span class="kw">let </span>parent_path = add_directory_for_link(<span class="kw-2">&amp;</span>reference.parent_relative_path, path);
+<a href=#269 id=269 data-nosnippet>269</a>        <span class="kw">if </span>!<span class="macro">matches!</span>(
+<a href=#270 id=270 data-nosnippet>270</a>            read_table_dat_dispatch(<span class="kw-2">&amp;</span>parent_path.join(control))<span class="question-mark">?</span>,
+<a href=#271 id=271 data-nosnippet>271</a>            TableDatResult::Plain(<span class="kw">_</span>)
+<a href=#272 id=272 data-nosnippet>272</a>        ) {
+<a href=#273 id=273 data-nosnippet>273</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#274 id=274 data-nosnippet>274</a>        }
+<a href=#275 id=275 data-nosnippet>275</a>        <span class="kw">let </span>parent = <span class="self">Self</span>::open(TableOptions::new(parent_path))<span class="question-mark">?</span>;
+<a href=#276 id=276 data-nosnippet>276</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(PlainReferenceRead { parent, reference }))
+<a href=#277 id=277 data-nosnippet>277</a>    }
+<a href=#278 id=278 data-nosnippet>278</a>
+<a href=#279 id=279 data-nosnippet>279</a>    <span class="doccomment">/// Return the absolute plain-table cache names held by this table. A
+<a href=#280 id=280 data-nosnippet>280</a>    /// reference contributes its root and a concatenation contributes its
+<a href=#281 id=281 data-nosnippet>281</a>    /// constituents; memory tables contribute none. Names are sorted and
+<a href=#282 id=282 data-nosnippet>282</a>    /// deduplicated without resolving symlinks. Missing, cyclic, or malformed
+<a href=#283 id=283 data-nosnippet>283</a>    /// references return an error. This reads metadata only, never cells.
+<a href=#284 id=284 data-nosnippet>284</a>    </span><span class="kw">pub fn </span>cache_plain_table_paths(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;PathBuf&gt;, TableError&gt; {
+<a href=#285 id=285 data-nosnippet>285</a>        <span class="kw">if </span><span class="self">self</span>.is_memory() {
+<a href=#286 id=286 data-nosnippet>286</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
+<a href=#287 id=287 data-nosnippet>287</a>        }
+<a href=#288 id=288 data-nosnippet>288</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(path) = <span class="self">self</span>.source_path.as_ref() <span class="kw">else </span>{
+<a href=#289 id=289 data-nosnippet>289</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
+<a href=#290 id=290 data-nosnippet>290</a>        };
+<a href=#291 id=291 data-nosnippet>291</a>        <span class="kw">let </span><span class="kw-2">mut </span>paths = BTreeSet::new();
+<a href=#292 id=292 data-nosnippet>292</a>        visit(path, <span class="kw-2">&amp;mut </span>HashSet::new(), <span class="number">0</span>, <span class="bool-val">false</span>, <span class="kw-2">&amp;mut </span>|path| {
+<a href=#293 id=293 data-nosnippet>293</a>            paths.insert(table_cache_name(path)<span class="question-mark">?</span>);
+<a href=#294 id=294 data-nosnippet>294</a>            <span class="prelude-val">Ok</span>(())
+<a href=#295 id=295 data-nosnippet>295</a>        })<span class="question-mark">?</span>;
+<a href=#296 id=296 data-nosnippet>296</a>        <span class="prelude-val">Ok</span>(paths.into_iter().collect())
+<a href=#297 id=297 data-nosnippet>297</a>    }
+<a href=#298 id=298 data-nosnippet>298</a>
+<a href=#299 id=299 data-nosnippet>299</a>    <span class="doccomment">/// Visit the descriptor and every persisted table required to open it.
+<a href=#300 id=300 data-nosnippet>300</a>    /// Relative reference and concatenation paths keep their on-disk meaning.
+<a href=#301 id=301 data-nosnippet>301</a>    </span><span class="attr">#[doc(hidden)]
+<a href=#302 id=302 data-nosnippet>302</a>    </span><span class="kw">pub fn </span>visit_layout_paths(
+<a href=#303 id=303 data-nosnippet>303</a>        path: <span class="kw-2">&amp;</span>Path,
+<a href=#304 id=304 data-nosnippet>304</a>        <span class="kw-2">mut </span>record: <span class="kw">impl </span>FnMut(<span class="kw-2">&amp;</span>Path),
+<a href=#305 id=305 data-nosnippet>305</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), TableError&gt; {
+<a href=#306 id=306 data-nosnippet>306</a>        visit(path, <span class="kw-2">&amp;mut </span>HashSet::new(), <span class="number">0</span>, <span class="bool-val">true</span>, <span class="kw-2">&amp;mut </span>|path| {
+<a href=#307 id=307 data-nosnippet>307</a>            record(path);
+<a href=#308 id=308 data-nosnippet>308</a>            <span class="prelude-val">Ok</span>(())
+<a href=#309 id=309 data-nosnippet>309</a>        })
+<a href=#310 id=310 data-nosnippet>310</a>    }
+<a href=#311 id=311 data-nosnippet>311</a>
+<a href=#312 id=312 data-nosnippet>312</a>    <span class="doccomment">/// Resolve the underlying descriptor that supplies a reference's keywords.
+<a href=#313 id=313 data-nosnippet>313</a>    /// A non-reference table returns its own canonical path.
+<a href=#314 id=314 data-nosnippet>314</a>    </span><span class="attr">#[doc(hidden)]
+<a href=#315 id=315 data-nosnippet>315</a>    </span><span class="kw">pub fn </span>keyword_descriptor_path(path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;PathBuf, TableError&gt; {
+<a href=#316 id=316 data-nosnippet>316</a>        <span class="kw">let </span>canonical = |path: <span class="kw-2">&amp;</span>Path| {
+<a href=#317 id=317 data-nosnippet>317</a>            path.canonicalize()
+<a href=#318 id=318 data-nosnippet>318</a>                .map_err(|error| TableError::Storage(error.to_string()))
+<a href=#319 id=319 data-nosnippet>319</a>        };
+<a href=#320 id=320 data-nosnippet>320</a>        <span class="kw">let </span><span class="kw-2">mut </span>path = canonical(path)<span class="question-mark">?</span>;
+<a href=#321 id=321 data-nosnippet>321</a>        <span class="kw">for _ in </span><span class="number">0</span>..<span class="number">64 </span>{
+<a href=#322 id=322 data-nosnippet>322</a>            <span class="kw">let </span>TablePartNames::Reference(parent) = <span class="self">Self</span>::immediate_part_names(<span class="kw-2">&amp;</span>path, <span class="kw-2">&amp;</span>path)<span class="question-mark">?
+<a href=#323 id=323 data-nosnippet>323</a>            </span><span class="kw">else </span>{
+<a href=#324 id=324 data-nosnippet>324</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(path);
+<a href=#325 id=325 data-nosnippet>325</a>            };
+<a href=#326 id=326 data-nosnippet>326</a>            path = canonical(<span class="kw-2">&amp;</span>parent)<span class="question-mark">?</span>;
+<a href=#327 id=327 data-nosnippet>327</a>        }
+<a href=#328 id=328 data-nosnippet>328</a>        <span class="prelude-val">Err</span>(TableError::Storage(
+<a href=#329 id=329 data-nosnippet>329</a>            <span class="string">"table reference chain is too deep"</span>.into(),
+<a href=#330 id=330 data-nosnippet>330</a>        ))
+<a href=#331 id=331 data-nosnippet>331</a>    }
+<a href=#332 id=332 data-nosnippet>332</a>
+<a href=#333 id=333 data-nosnippet>333</a>    <span class="doccomment">/// Open a table and refresh the tile cache across its persisted layout.
+<a href=#334 id=334 data-nosnippet>334</a>    ///
+<a href=#335 id=335 data-nosnippet>335</a>    /// The callback runs before reading each path's descriptor so a caller
+<a href=#336 id=336 data-nosnippet>336</a>    /// can capture publication stamps for the full metadata dependency chain.
+<a href=#337 id=337 data-nosnippet>337</a>    /// Relative links retain their on-disk interpretation and paths shared by
+<a href=#338 id=338 data-nosnippet>338</a>    /// multiple branches can be visited more than once. Cells remain lazy.
+<a href=#339 id=339 data-nosnippet>339</a>    ///
+<a href=#340 id=340 data-nosnippet>340</a>    /// # Errors
+<a href=#341 id=341 data-nosnippet>341</a>    /// A path is missing, cyclic, too deeply nested, or has invalid metadata.
+<a href=#342 id=342 data-nosnippet>342</a>    </span><span class="attr">#[doc(hidden)]
+<a href=#343 id=343 data-nosnippet>343</a>    </span><span class="kw">pub fn </span>open_with_layout_paths(
+<a href=#344 id=344 data-nosnippet>344</a>        options: TableOptions,
+<a href=#345 id=345 data-nosnippet>345</a>        <span class="kw-2">mut </span>record: <span class="kw">impl </span>FnMut(<span class="kw-2">&amp;</span>Path),
+<a href=#346 id=346 data-nosnippet>346</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="self">Self</span>, TableError&gt; {
+<a href=#347 id=347 data-nosnippet>347</a>        visit(options.path(), <span class="kw-2">&amp;mut </span>HashSet::new(), <span class="number">0</span>, <span class="bool-val">true</span>, <span class="kw-2">&amp;mut </span>|path| {
+<a href=#348 id=348 data-nosnippet>348</a>            record(path);
+<a href=#349 id=349 data-nosnippet>349</a>            <span class="kw">if </span>path != options.path() {
+<a href=#350 id=350 data-nosnippet>350</a>                <span class="kw">crate</span>::storage::tiled_stman::invalidate_shared_tile_cache_for_table(path);
+<a href=#351 id=351 data-nosnippet>351</a>            }
+<a href=#352 id=352 data-nosnippet>352</a>            <span class="prelude-val">Ok</span>(())
+<a href=#353 id=353 data-nosnippet>353</a>        })<span class="question-mark">?</span>;
+<a href=#354 id=354 data-nosnippet>354</a>        <span class="self">Self</span>::open(options)
+<a href=#355 id=355 data-nosnippet>355</a>    }
+<a href=#356 id=356 data-nosnippet>356</a>}
 </code></pre></div></section></main></body></html>

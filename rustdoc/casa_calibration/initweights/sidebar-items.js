@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["Mode"],"fn":["initialize","initialize_tsys"]};
+window.SIDEBAR_ITEMS = {"enum":["Mode"],"fn":["initialize","initialize_msv4","initialize_tsys"]};

@@ -4,38 +4,37 @@
 <a href=#4 id=4 data-nosnippet>4</a></span><span class="kw">use crate</span>::{TaskFailure, TaskInvocation, TaskSuccess};
 <a href=#5 id=5 data-nosnippet>5</a><span class="kw">use </span>casa_calibration::rerefant::{RereferenceError, rereference_calibration_table};
 <a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>casa_contracts::CasaValue;
-<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>casa_observation::ObservationError;
-<a href=#8 id=8 data-nosnippet>8</a>
-<a href=#9 id=9 data-nosnippet>9</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>run(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
-<a href=#10 id=10 data-nosnippet>10</a>    <span class="kw">let </span>vis = task.input_path(<span class="string">"vis"</span>)<span class="question-mark">?</span>;
-<a href=#11 id=11 data-nosnippet>11</a>    <span class="kw">let </span>input = task.input_path(<span class="string">"tablein"</span>)<span class="question-mark">?</span>;
-<a href=#12 id=12 data-nosnippet>12</a>    <span class="kw">let </span>destination = task
-<a href=#13 id=13 data-nosnippet>13</a>        .paths(<span class="string">"caltable"</span>)<span class="question-mark">?
-<a href=#14 id=14 data-nosnippet>14</a>        </span>.into_iter()
-<a href=#15 id=15 data-nosnippet>15</a>        .find(|path| !path.as_os_str().is_empty());
-<a href=#16 id=16 data-nosnippet>16</a>    <span class="kw">let </span>flexible = <span class="kw">match </span>task.text(<span class="string">"refantmode"</span>)<span class="question-mark">?</span>.as_deref() {
-<a href=#17 id=17 data-nosnippet>17</a>        <span class="prelude-val">Some</span>(<span class="string">"flex"</span>) =&gt; <span class="bool-val">true</span>,
-<a href=#18 id=18 data-nosnippet>18</a>        <span class="prelude-val">Some</span>(<span class="string">"strict"</span>) =&gt; <span class="bool-val">false</span>,
-<a href=#19 id=19 data-nosnippet>19</a>        <span class="kw">_ </span>=&gt; {
-<a href=#20 id=20 data-nosnippet>20</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(
-<a href=#21 id=21 data-nosnippet>21</a>                TaskFailure::validation(<span class="string">"refantmode must be flex or strict"</span>).at(<span class="string">"refantmode"</span>)
-<a href=#22 id=22 data-nosnippet>22</a>            );
-<a href=#23 id=23 data-nosnippet>23</a>        }
-<a href=#24 id=24 data-nosnippet>24</a>    };
-<a href=#25 id=25 data-nosnippet>25</a>    <span class="kw">let </span>selector = task.text(<span class="string">"refant"</span>)<span class="question-mark">?</span>.unwrap_or_default();
-<a href=#26 id=26 data-nosnippet>26</a>    rereference_calibration_table(
-<a href=#27 id=27 data-nosnippet>27</a>        <span class="kw-2">&amp;</span>vis,
-<a href=#28 id=28 data-nosnippet>28</a>        <span class="kw-2">&amp;</span>input,
-<a href=#29 id=29 data-nosnippet>29</a>        destination.as_deref().unwrap_or(<span class="kw-2">&amp;</span>input),
-<a href=#30 id=30 data-nosnippet>30</a>        flexible,
-<a href=#31 id=31 data-nosnippet>31</a>        <span class="kw-2">&amp;</span>selector,
-<a href=#32 id=32 data-nosnippet>32</a>    )
-<a href=#33 id=33 data-nosnippet>33</a>    .map_err(|error| <span class="kw">match </span>error {
-<a href=#34 id=34 data-nosnippet>34</a>        RereferenceError::Observation(ObservationError::Unsupported { .. }) =&gt; {
-<a href=#35 id=35 data-nosnippet>35</a>            TaskFailure::validation(error.to_string()).at(<span class="string">"vis"</span>)
-<a href=#36 id=36 data-nosnippet>36</a>        }
-<a href=#37 id=37 data-nosnippet>37</a>        <span class="kw">_ </span>=&gt; TaskFailure::execution(error.to_string()),
-<a href=#38 id=38 data-nosnippet>38</a>    })<span class="question-mark">?</span>;
-<a href=#39 id=39 data-nosnippet>39</a>    TaskSuccess::new(CasaValue::None, <span class="kw-2">&amp;</span>())
-<a href=#40 id=40 data-nosnippet>40</a>}
+<a href=#7 id=7 data-nosnippet>7</a>
+<a href=#8 id=8 data-nosnippet>8</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>run(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
+<a href=#9 id=9 data-nosnippet>9</a>    <span class="kw">let </span>vis = task.input_path(<span class="string">"vis"</span>)<span class="question-mark">?</span>;
+<a href=#10 id=10 data-nosnippet>10</a>    <span class="kw">let </span>input = task.input_path(<span class="string">"tablein"</span>)<span class="question-mark">?</span>;
+<a href=#11 id=11 data-nosnippet>11</a>    <span class="kw">let </span>destination = task
+<a href=#12 id=12 data-nosnippet>12</a>        .paths(<span class="string">"caltable"</span>)<span class="question-mark">?
+<a href=#13 id=13 data-nosnippet>13</a>        </span>.into_iter()
+<a href=#14 id=14 data-nosnippet>14</a>        .find(|path| !path.as_os_str().is_empty());
+<a href=#15 id=15 data-nosnippet>15</a>    <span class="kw">let </span>flexible = <span class="kw">match </span>task.text(<span class="string">"refantmode"</span>)<span class="question-mark">?</span>.as_deref() {
+<a href=#16 id=16 data-nosnippet>16</a>        <span class="prelude-val">Some</span>(<span class="string">"flex"</span>) =&gt; <span class="bool-val">true</span>,
+<a href=#17 id=17 data-nosnippet>17</a>        <span class="prelude-val">Some</span>(<span class="string">"strict"</span>) =&gt; <span class="bool-val">false</span>,
+<a href=#18 id=18 data-nosnippet>18</a>        <span class="kw">_ </span>=&gt; {
+<a href=#19 id=19 data-nosnippet>19</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(
+<a href=#20 id=20 data-nosnippet>20</a>                TaskFailure::validation(<span class="string">"refantmode must be flex or strict"</span>).at(<span class="string">"refantmode"</span>)
+<a href=#21 id=21 data-nosnippet>21</a>            );
+<a href=#22 id=22 data-nosnippet>22</a>        }
+<a href=#23 id=23 data-nosnippet>23</a>    };
+<a href=#24 id=24 data-nosnippet>24</a>    <span class="kw">let </span>selector = task.text(<span class="string">"refant"</span>)<span class="question-mark">?</span>.unwrap_or_default();
+<a href=#25 id=25 data-nosnippet>25</a>    rereference_calibration_table(
+<a href=#26 id=26 data-nosnippet>26</a>        <span class="kw-2">&amp;</span>vis,
+<a href=#27 id=27 data-nosnippet>27</a>        <span class="kw-2">&amp;</span>input,
+<a href=#28 id=28 data-nosnippet>28</a>        destination.as_deref().unwrap_or(<span class="kw-2">&amp;</span>input),
+<a href=#29 id=29 data-nosnippet>29</a>        flexible,
+<a href=#30 id=30 data-nosnippet>30</a>        <span class="kw-2">&amp;</span>selector,
+<a href=#31 id=31 data-nosnippet>31</a>    )
+<a href=#32 id=32 data-nosnippet>32</a>    .map_err(|error| <span class="kw">match </span>error {
+<a href=#33 id=33 data-nosnippet>33</a>        RereferenceError::Observation(error) =&gt; {
+<a href=#34 id=34 data-nosnippet>34</a>            <span class="kw">super</span>::observation_task_failure(<span class="kw-2">&amp;</span>error, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>vis), <span class="string">"vis"</span>)
+<a href=#35 id=35 data-nosnippet>35</a>        }
+<a href=#36 id=36 data-nosnippet>36</a>        <span class="kw">_ </span>=&gt; TaskFailure::execution(error.to_string()),
+<a href=#37 id=37 data-nosnippet>37</a>    })<span class="question-mark">?</span>;
+<a href=#38 id=38 data-nosnippet>38</a>    TaskSuccess::new(CasaValue::None, <span class="kw-2">&amp;</span>())
+<a href=#39 id=39 data-nosnippet>39</a>}
 </code></pre></div></section></main></body></html>

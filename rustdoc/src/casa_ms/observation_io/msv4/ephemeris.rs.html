@@ -27,12 +27,12 @@
 <a href=#27 id=27 data-nosnippet>27</a>
 <a href=#28 id=28 data-nosnippet>28</a><span class="kw">use </span>casa_core::measures::radial_velocity::RadialVelocityRef;
 <a href=#29 id=29 data-nosnippet>29</a><span class="kw">use </span>casa_observation::{FieldEntry, FieldEphemeris, FieldId, ObservationError};
-<a href=#30 id=30 data-nosnippet>30</a><span class="kw">use </span>zarrs::filesystem::FilesystemStore;
-<a href=#31 id=31 data-nosnippet>31</a>
-<a href=#32 id=32 data-nosnippet>32</a><span class="kw">use </span><span class="kw">super</span>::metadata::{
-<a href=#33 id=33 data-nosnippet>33</a>    UNIX_EPOCH_MJD, direction_frame, has_node, invalid, numbers, open_array, require_layout,
-<a href=#34 id=34 data-nosnippet>34</a>    require_units, strings, text, time_reference,
-<a href=#35 id=35 data-nosnippet>35</a>};
+<a href=#30 id=30 data-nosnippet>30</a>
+<a href=#31 id=31 data-nosnippet>31</a><span class="kw">use </span><span class="kw">super</span>::metadata::{
+<a href=#32 id=32 data-nosnippet>32</a>    UNIX_EPOCH_MJD, direction_frame, has_node, invalid, numbers, open_array, require_layout,
+<a href=#33 id=33 data-nosnippet>33</a>    require_units, strings, text, time_reference,
+<a href=#34 id=34 data-nosnippet>34</a>};
+<a href=#35 id=35 data-nosnippet>35</a><span class="kw">use </span><span class="kw">super</span>::read_store::ReadStore;
 <a href=#36 id=36 data-nosnippet>36</a>
 <a href=#37 id=37 data-nosnippet>37</a><span class="doccomment">/// The `type` of a field dataset whose fields follow an ephemeris.
 <a href=#38 id=38 data-nosnippet>38</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">const </span>EPHEMERIS_DATASET: <span class="kw-2">&amp;</span>str = <span class="string">"field_and_source_ephemeris"</span>;
@@ -81,7 +81,7 @@
 <a href=#81 id=81 data-nosnippet>81</a>/// another frame than its ephemeris, or one stated from another observer
 <a href=#82 id=82 data-nosnippet>82</a>/// than the Earth's centre.
 <a href=#83 id=83 data-nosnippet>83</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>read(
-<a href=#84 id=84 data-nosnippet>84</a>    store: <span class="kw-2">&amp;</span>Arc&lt;FilesystemStore&gt;,
+<a href=#84 id=84 data-nosnippet>84</a>    store: <span class="kw-2">&amp;</span>Arc&lt;ReadStore&gt;,
 <a href=#85 id=85 data-nosnippet>85</a>    path: <span class="kw-2">&amp;</span>str,
 <a href=#86 id=86 data-nosnippet>86</a>    times_s: <span class="kw-2">&amp;</span>[f64],
 <a href=#87 id=87 data-nosnippet>87</a>    per_time: <span class="kw-2">&amp;</span>[String],
@@ -190,7 +190,7 @@
 <a href=#190 id=190 data-nosnippet>190</a><span class="doccomment">/// Variable `name` of the dataset at `path`: `float64` of `dimensions` and
 <a href=#191 id=191 data-nosnippet>191</a>/// `shape`, in `units`, with its attributes.
 <a href=#192 id=192 data-nosnippet>192</a></span><span class="kw">fn </span>series(
-<a href=#193 id=193 data-nosnippet>193</a>    store: <span class="kw-2">&amp;</span>Arc&lt;FilesystemStore&gt;,
+<a href=#193 id=193 data-nosnippet>193</a>    store: <span class="kw-2">&amp;</span>Arc&lt;ReadStore&gt;,
 <a href=#194 id=194 data-nosnippet>194</a>    path: <span class="kw-2">&amp;</span>str,
 <a href=#195 id=195 data-nosnippet>195</a>    name: <span class="kw-2">&amp;</span>str,
 <a href=#196 id=196 data-nosnippet>196</a>    dimensions: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>str],
@@ -218,7 +218,7 @@
 <a href=#218 id=218 data-nosnippet>218</a>/// `GeoDist` on the WGS84 ellipsoid, the distance as a height.) The schema
 <a href=#219 id=219 data-nosnippet>219</a>/// makes `OBSERVER_POSITION` optional; a dataset without one is read as
 <a href=#220 id=220 data-nosnippet>220</a>/// geocentric, the only kind XRADIO writes.
-<a href=#221 id=221 data-nosnippet>221</a></span><span class="kw">fn </span>require_geocentric(store: <span class="kw-2">&amp;</span>Arc&lt;FilesystemStore&gt;, path: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
+<a href=#221 id=221 data-nosnippet>221</a></span><span class="kw">fn </span>require_geocentric(store: <span class="kw-2">&amp;</span>Arc&lt;ReadStore&gt;, path: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
 <a href=#222 id=222 data-nosnippet>222</a>    <span class="kw">let </span>observer = <span class="macro">format!</span>(<span class="string">"{path}/OBSERVER_POSITION"</span>);
 <a href=#223 id=223 data-nosnippet>223</a>    <span class="kw">if </span>!has_node(store, <span class="kw-2">&amp;</span>observer)<span class="question-mark">? </span>{
 <a href=#224 id=224 data-nosnippet>224</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
