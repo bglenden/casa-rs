@@ -6,47 +6,60 @@
 //! baseline are read in batches, and pointing, weather and the other
 //! datasets only when asked for.
 
-use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 
 use casa_observation::ObservationError;
-use zarrs::array::ArrayMetadata;
+use serde::Deserialize;
+use zarrs::array::{Array, ArrayMetadata};
 use zarrs::group::Group;
-use zarrs_filesystem::FilesystemStore;
+use zarrs::storage::{ReadableStorageTraits, WritableStorageTraits, store::MemoryStore};
 
-use super::metadata::{chunk_bytes, open_array, selected_data_groups, storage};
+use super::metadata::{chunk_bytes, selected_data_groups, storage};
+use super::read_store::{ReadStore, metadata_key};
 
 /// Times their files' size the processing set's metadata (`zarr.json`)
 /// holds once parsed: array descriptions and attributes.
 const METADATA_FACTOR: usize = 16;
 
-/// What the processing set at `path` holds of its metadata once opened.
-pub(super) fn metadata_bytes(path: &Path) -> usize {
-    METADATA_FACTOR * metadata_files(path, 3)
+/// What the processing set holds of its metadata once opened.
+pub(super) fn metadata_bytes(store: &ReadStore) -> Result<usize, ObservationError> {
+    #[cfg(unix)]
+    if let ReadStore::Held { root, .. } = store {
+        return super::bound_root::header_tree_bytes(root, 3)
+            .map(|bytes| METADATA_FACTOR.saturating_mul(bytes))
+            .map_err(storage);
+    }
+    Ok(METADATA_FACTOR.saturating_mul(metadata_files(store, "", 3)?))
 }
 
 /// Admitted bytes for decoding one Zarr group's header.
 #[cfg(unix)]
-pub(super) fn group_metadata_bytes(directory: &Path) -> usize {
-    METADATA_FACTOR.saturating_mul(metadata_files(directory, 0))
+pub(super) fn group_metadata_bytes(
+    store: &ReadStore,
+    directory: &str,
+) -> Result<usize, ObservationError> {
+    Ok(METADATA_FACTOR.saturating_mul(metadata_files(store, directory, 0)?))
 }
 
 /// The bytes of the `zarr.json` files at most `depth` levels below
 /// `directory`, its own included.
-fn metadata_files(directory: &Path, depth: usize) -> usize {
-    let own = fs::metadata(directory.join("zarr.json")).map_or(0, |meta| meta.len() as usize);
-    if depth == 0 {
-        return own;
+fn metadata_files(
+    store: &ReadStore,
+    directory: &str,
+    depth: usize,
+) -> Result<usize, ObservationError> {
+    let mut bytes = store
+        .size_key(&metadata_key(directory)?)
+        .map_err(storage)?
+        .map_or(0, |bytes| usize::try_from(bytes).unwrap_or(usize::MAX));
+    if depth > 0 {
+        store.visit_directories(directory, |name| {
+            let child = format!("{directory}/{name}");
+            bytes = bytes.saturating_add(metadata_files(store, &child, depth - 1)?);
+            Ok(())
+        })?;
     }
-    let Ok(entries) = fs::read_dir(directory) else {
-        return own;
-    };
-    own + entries
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| metadata_files(&entry.path(), depth - 1))
-        .sum::<usize>()
+    Ok(bytes)
 }
 
 /// What reading the opening's arrays of dataset `dataset` (`/name`) of the
@@ -58,8 +71,7 @@ fn metadata_files(directory: &Path, depth: usize) -> usize {
 ///
 /// A dataset directory or array metadata that cannot be read.
 pub(super) fn dataset_bytes(
-    store: &Arc<FilesystemStore>,
-    root: &Path,
+    store: &Arc<ReadStore>,
     dataset: &str,
     only_group: Option<&str>,
 ) -> Result<usize, ObservationError> {
@@ -71,37 +83,25 @@ pub(super) fn dataset_bytes(
     } else {
         None
     };
-    let directory = root.join(dataset.trim_start_matches('/'));
-    let mut bytes = 0;
-    for entry in fs::read_dir(&directory).map_err(storage)?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = entry.path();
+    let mut bytes = 0_usize;
+    store.visit_directories(dataset, |name| {
+        let path = format!("{dataset}/{name}");
         let field_dataset = selected.as_ref().map_or_else(
             || name.starts_with("field_and_source"),
-            |selected| *selected == name,
+            |selected| selected == name,
         );
         if name.starts_with("antenna_xds") || field_dataset {
-            for nested in fs::read_dir(&path).map_err(storage)?.flatten() {
-                if is_array(&nested.path()) {
-                    let nested = nested.file_name().to_string_lossy().into_owned();
-                    bytes += decoded(store, &format!("{dataset}/{name}/{nested}"), false)?;
-                }
-            }
-        } else if is_array(&path) {
-            bytes += decoded(store, &format!("{dataset}/{name}"), true)?;
+            store.visit_directories(&path, |nested| {
+                let nested = format!("{path}/{nested}");
+                bytes = bytes.saturating_add(decoded(store, &nested, false)?);
+                Ok(())
+            })?;
+        } else {
+            bytes = bytes.saturating_add(decoded(store, &path, true)?);
         }
-    }
+        Ok(())
+    })?;
     Ok(bytes)
-}
-
-/// Whether `directory` holds a Zarr array.
-fn is_array(directory: &Path) -> bool {
-    fs::read(directory.join("zarr.json"))
-        .ok()
-        .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
-        .is_some_and(|metadata| {
-            metadata.get("node_type").and_then(|kind| kind.as_str()) == Some("array")
-        })
 }
 
 /// The bytes reading the array at `path` whole decodes: its elements at
@@ -109,12 +109,27 @@ fn is_array(directory: &Path) -> bool {
 /// string's text beside its characters) with a string's two headers each;
 /// nothing for an array whose elements have no fixed size, which no
 /// opening reads whole, or, when `batched`, for one over time and baseline.
-fn decoded(
-    store: &Arc<FilesystemStore>,
-    path: &str,
-    batched: bool,
-) -> Result<usize, ObservationError> {
-    let array = open_array(store, path)?;
+/// A directory holding no Zarr array decodes no bytes.
+fn decoded(store: &ReadStore, path: &str, batched: bool) -> Result<usize, ObservationError> {
+    #[derive(Deserialize)]
+    struct NodeType<'a> {
+        #[serde(borrow)]
+        node_type: std::borrow::Cow<'a, str>,
+    }
+
+    let key = metadata_key(path)?;
+    let Some(header) = store.get(&key).map_err(storage)? else {
+        return Ok(0);
+    };
+    if !serde_json::from_slice::<NodeType<'_>>(&header)
+        .is_ok_and(|metadata| metadata.node_type == "array")
+    {
+        return Ok(0);
+    }
+    // Use Zarr's normal metadata validation on the document already read.
+    let document = Arc::new(MemoryStore::new());
+    document.set(&key, header).map_err(storage)?;
+    let array = Array::open(document, path).map_err(storage)?;
     if batched && let ArrayMetadata::V3(metadata) = array.metadata() {
         let named = |dimension: &str| {
             metadata

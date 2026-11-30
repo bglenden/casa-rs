@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::storage::TABLE_INFO_FILE;
 use crate::storage::standard_stman::{DEFAULT_SSM_BUCKET_SIZE, SSM_HEADER_SIZE, StagedRecords};
-use crate::storage::table_control::{StagedTableDat, TableDatCommit};
+use crate::storage::table_control::{StagedTableDat, TableDatCommit, TableDatContents};
 
 use super::{Extension, StagedEdit, StorageError, TABLE_CONTROL_FILE, tiled_stman};
 
@@ -173,28 +173,7 @@ impl FullRewrite {
     }
 
     fn open_target(&self) -> io::Result<File> {
-        let mut options = File::options();
-        options.read(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        let file = options.open(&self.target)?;
-        let current = file.metadata()?;
-        let same_file = current.is_file();
-        #[cfg(unix)]
-        let same_file = {
-            use std::os::unix::fs::MetadataExt;
-            same_file
-                && current.nlink() == 1
-                && current.dev() == self.identity.dev()
-                && current.ino() == self.identity.ino()
-        };
-        if !same_file {
-            return Err(self.changed_target());
-        }
-        Ok(file)
+        open_verified_private_file(&self.target, &self.identity)
     }
 
     fn changed_target(&self) -> io::Error {
@@ -227,6 +206,34 @@ impl FullRewrite {
         }
         Ok(())
     }
+}
+
+fn open_verified_private_file(target: &Path, identity: &fs::Metadata) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(target)?;
+    let current = file.metadata()?;
+    let same_file = current.is_file();
+    #[cfg(unix)]
+    let same_file = {
+        use std::os::unix::fs::MetadataExt;
+        same_file
+            && current.nlink() == 1
+            && current.dev() == identity.dev()
+            && current.ino() == identity.ino()
+    };
+    if !same_file {
+        return Err(io::Error::other(format!(
+            "table target changed during publication: {}",
+            target.display()
+        )));
+    }
+    Ok(file)
 }
 
 fn rewrite(
@@ -267,6 +274,77 @@ fn rollback_path(staging: &Path, name: &std::ffi::OsStr) -> PathBuf {
 }
 
 impl StagedEdit<'_> {
+    /// Atomically publish replaced manager files under their existing sequence
+    /// numbers and remove stale indirect array files before publishing `table.dat`.
+    pub(crate) fn prepare_manager_replacement(
+        self,
+        control: StagedTableDat<'_>,
+        contents: &TableDatContents,
+        replaced_sequences: &[u32],
+    ) -> Result<ReversibleEdit, StorageError> {
+        let staging = self.staged.path();
+        let mut entries = fs::read_dir(staging)?.collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(fs::DirEntry::file_name);
+        let staged_files: Vec<(PathBuf, OsString)> = entries
+            .into_iter()
+            .map(|entry| (entry.path(), entry.file_name()))
+            .collect();
+        let staged_names: BTreeSet<OsString> =
+            staged_files.iter().map(|(_, name)| name.clone()).collect();
+        let commit = control.stage_contents(contents)?;
+        let descriptor_backup = rollback_path(staging, TABLE_CONTROL_FILE.as_ref());
+        commit.backup(&descriptor_backup)?;
+        let mut changes = Vec::with_capacity(staged_files.len() + replaced_sequences.len() + 1);
+        for (staged, name) in staged_files {
+            let target = self.table.join(&name);
+            match target.symlink_metadata() {
+                Ok(_) => changes.push(Update::FullRewrite(FullRewrite::prepare(
+                    target,
+                    rollback_path(staging, &name),
+                    staged,
+                )?)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    changes.push(Update::Replace {
+                        staged,
+                        target,
+                        original: None,
+                    });
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        for &seq_nr in replaced_sequences {
+            let indirect = OsString::from(format!("table.f{seq_nr}i"));
+            if staged_names.contains(&indirect) {
+                continue;
+            }
+            let target = self.table.join(&indirect);
+            match target.symlink_metadata() {
+                Ok(_) => {
+                    let identity = crate::publication::private_table_file_metadata(&target)?;
+                    let _ = open_verified_private_file(&target, &identity)?;
+                    changes.push(Update::Remove {
+                        target,
+                        original: rollback_path(staging, &indirect),
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        changes.push(Update::PublishFullControl {
+            commit: Some(commit),
+            target: self.table.join(TABLE_CONTROL_FILE),
+            original: descriptor_backup.exists().then_some(descriptor_backup),
+        });
+        Ok(ReversibleEdit {
+            table: self.table.to_path_buf(),
+            staging: self.staged,
+            changes,
+            applied: 0,
+        })
+    }
+
     /// Prepare every destination and rollback copy before changing the table.
     /// A casacore reader can keep a manager file open across lock periods.
     pub(crate) fn prepare_full_publication(

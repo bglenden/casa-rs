@@ -334,7 +334,7 @@ pub fn impv(request: &ImpvRequest) -> Result<PvImageSummary, ImageError> {
 /// selection and sampling, up to acceptance of the staged output.
 ///
 /// # Errors
-/// Returns [`ImageError::Interrupted`] on cancellation or the same errors as [`impv`].
+/// Returns [`ImageError::Interrupted`] on cancellation or the same errors as [`impv()`].
 pub fn impv_with_cancellation(
     request: &ImpvRequest,
     cancellation: Option<&Cancellation>,
@@ -360,7 +360,7 @@ pub fn imsubimage(request: &ImsubimageRequest) -> Result<ImageSubimageSummary, I
 /// acceptance of the staged output.
 ///
 /// # Errors
-/// Returns [`ImageError::Interrupted`] on cancellation or the same errors as [`imsubimage`].
+/// Returns [`ImageError::Interrupted`] on cancellation or the same errors as [`imsubimage()`].
 pub fn imsubimage_with_cancellation(
     request: &ImsubimageRequest,
     cancellation: Option<&Cancellation>,

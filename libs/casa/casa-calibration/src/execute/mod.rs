@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Apply execution for the first calibration workflow slice.
 //!
-//! This module consumes an [`ApplyPlan`](crate::apply::ApplyPlan) and applies
+//! This module consumes an [`ApplyPlan`] and applies
 //! diagonal complex antenna-based calibration solutions to MS `DATA`,
 //! writing `CORRECTED_DATA` and optionally propagating calibration flags.
 //!

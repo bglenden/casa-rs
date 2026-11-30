@@ -28,19 +28,19 @@ use casa_observation::{
 };
 use serde_json::{Map, Value};
 use zarrs::array::ArraySubset;
-use zarrs::filesystem::FilesystemStore;
 
 use super::metadata::{
     direction_frame, frequency_frame, has_node, invalid, open_array, require_layout, require_units,
     storage, strings,
 };
+use super::read_store::ReadStore;
 
 type NumericSourceVariable = Option<(Vec<f64>, Map<String, Value>)>;
 
 /// A source variable in field-major order, with its second axis named by
 /// `axis`. A flat element count alone cannot distinguish a transposed array.
 fn variable(
-    store: &Arc<FilesystemStore>,
+    store: &Arc<ReadStore>,
     path: &str,
     name: &str,
     rows: usize,
@@ -81,7 +81,7 @@ fn variable(
 /// A variable whose shape is not one value (two for a direction) per field
 /// and line, whose units are not the schema's, or whose frame is unknown.
 pub(super) fn records(
-    store: &Arc<FilesystemStore>,
+    store: &Arc<ReadStore>,
     path: &str,
     rows: usize,
     window: WindowId,
@@ -102,11 +102,7 @@ struct Stated {
 
 impl Stated {
     /// The source variables of the dataset at `path`, of `rows` fields.
-    fn read(
-        store: &Arc<FilesystemStore>,
-        path: &str,
-        rows: usize,
-    ) -> Result<Self, ObservationError> {
+    fn read(store: &Arc<ReadStore>, path: &str, rows: usize) -> Result<Self, ObservationError> {
         let label = format!("{path}/line_label");
         let lines = if has_node(store, &label)? {
             let array = open_array(store, &label)?;
@@ -346,7 +342,7 @@ mod tests {
     #[test]
     fn source_variables_require_field_major_axes_and_shape() {
         let root = tempfile::tempdir().expect("root");
-        let store = Arc::new(FilesystemStore::new(root.path()).expect("store"));
+        let store = Arc::new(ReadStore::open_path(root.path()).expect("store"));
         for (name, axis) in [
             ("SOURCE_DIRECTION", "sky_dir_label"),
             ("LINE_REST_FREQUENCY", "line_label"),

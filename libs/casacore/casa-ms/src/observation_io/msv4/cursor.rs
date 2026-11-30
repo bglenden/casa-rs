@@ -19,11 +19,11 @@ use zarrs::array::{
     Array, ArrayBytesDecodeIntoTarget, ArrayBytesFixedDisjointView, ArrayMetadata, ArraySubset,
     CodecOptions,
 };
-use zarrs::filesystem::FilesystemStore;
 use zarrs::storage::ReadableStorageTraits;
 
 use super::metadata::{chunk_bytes, invalid, storage};
 use super::read::{Dataset, GroupArrays, Msv4Observation};
+use super::read_store::ReadStore;
 #[cfg(unix)]
 use super::store::ReplacingStore;
 use crate::observation_io::grouping::GroupIndex;
@@ -131,12 +131,13 @@ impl Msv4Observation {
     pub(in crate::observation_io) fn visit_stored_flag_batches(
         &self,
         request: &AccessRequest,
+        selected_times: Option<TimeRuns>,
         mut visit: impl FnMut(
             &casa_observation::VisibilityBatch<'_>,
             &[u8],
         ) -> Result<bool, ObservationError>,
     ) -> Result<(), ObservationError> {
-        let mut cursor = self.held_summary_cursor(request, None)?;
+        let mut cursor = self.held_summary_cursor(request, selected_times)?;
         let estimate = Estimate {
             partitions: vec![cursor.estimate.clone()],
         };
@@ -278,7 +279,7 @@ fn requested<'a>(
     dataset: &'a Dataset,
     arrays: &'a GroupArrays,
     roles: Roles,
-) -> Vec<(&'a Array<FilesystemStore>, Extent, bool)> {
+) -> Vec<(&'a Array<ReadStore>, Extent, bool)> {
     let mut read = Vec::new();
     for (decoded, delivered, array, extent) in [
         (roles.values, true, Some(&arrays.values), Extent::Cube),
@@ -423,11 +424,9 @@ fn estimate_with_times(
         baselines * (bytes_per_sample + scratch_bytes_per_sample) + bytes_per_time,
         times,
     )?;
-    let mut batches = 0;
-    let (mut decode_units, mut decoded, mut selected) = (0, 0, 0);
+    let (mut batches, mut decode_units, mut decoded, mut selected) = (0, 0, 0, 0);
     let variables = requested(dataset, arrays, roles);
-    // A zero batch size means an empty resolved time selection.
-    for rows in resolved.times.blocks(times_per_batch.max(1)) {
+    for rows in resolved.times.blocks(times_per_batch) {
         batches += 1;
         for &(array, extent, delivered) in &variables {
             let subset = subset(array, rows.clone(), &request.channels, extent);
@@ -469,7 +468,7 @@ fn estimate_with_times(
 
 /// The array subset of times `rows` and, for a cube, channels `channels`.
 fn subset(
-    array: &Array<FilesystemStore>,
+    array: &Array<ReadStore>,
     rows: Range<usize>,
     channels: &Range<usize>,
     extent: Extent,
@@ -490,7 +489,7 @@ fn subset(
 
 /// The chunks `subset` touches and the elements those chunks hold.
 fn chunk_cost(
-    array: &Array<FilesystemStore>,
+    array: &Array<ReadStore>,
     subset: &ArraySubset,
 ) -> Result<(usize, usize), ObservationError> {
     let chunks = array
@@ -662,7 +661,7 @@ impl Msv4Cursor<'_> {
         let counters = &mut self.counters;
         let scratch = &mut self.scratch;
         let mut prepare = |wanted: bool,
-                           array: Option<&Array<FilesystemStore>>,
+                           array: Option<&Array<ReadStore>>,
                            extent: Extent|
          -> Result<Option<ArraySubset>, ObservationError> {
             let (true, Some(array)) = (wanted, array) else {
@@ -704,7 +703,7 @@ impl Msv4Cursor<'_> {
             #[cfg(unix)]
             let held = self.held_summary.as_ref().map(|held| &held.weights);
             #[cfg(not(unix))]
-            let held = None::<&Array<FilesystemStore>>;
+            let held = None::<&Array<ReadStore>>;
             match held {
                 Some(array) => decode_into(array, "float32", &subset, target, options)?,
                 None => decode_into(&arrays.weights, "float32", &subset, target, options)?,
@@ -718,7 +717,7 @@ impl Msv4Cursor<'_> {
                 .as_ref()
                 .and_then(|held| held.flags.as_ref());
             #[cfg(not(unix))]
-            let held = None::<&Array<FilesystemStore>>;
+            let held = None::<&Array<ReadStore>>;
             match held {
                 Some(array) => {
                     decode_into(array, "bool", &subset, &mut scratch.flag_bytes, options)?
@@ -775,7 +774,7 @@ impl Msv4Cursor<'_> {
             #[cfg(unix)]
             let held = self.held_uvw.as_deref();
             #[cfg(not(unix))]
-            let held = None::<&Array<FilesystemStore>>;
+            let held = None::<&Array<ReadStore>>;
             match held {
                 Some(array) => decode_into(array, "float64", &subset, &mut batch.uvw, options)?,
                 None => decode_into(&arrays.uvw, "float64", &subset, &mut batch.uvw, options)?,
@@ -787,7 +786,7 @@ impl Msv4Cursor<'_> {
             .as_ref()
             .and_then(|held| held.exposure.as_ref());
         #[cfg(not(unix))]
-        let held_exposure = None::<&Array<FilesystemStore>>;
+        let held_exposure = None::<&Array<ReadStore>>;
         for (wanted, array, held, extent, target) in [
             (
                 roles.time_centroid,

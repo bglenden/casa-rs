@@ -132,6 +132,28 @@ pub(crate) fn parse_numeric_id_ranges(value: &str, label: &str) -> MsResult<Vec<
     Ok(canonical_numeric_ranges(ranges))
 }
 
+/// Whole-window flag summary selectors accept one ID or ascending interval
+/// per nonempty term. Keep the bounds compact regardless of their width.
+#[cfg(all(unix, feature = "msv4"))]
+pub(crate) fn parse_flag_summary_window_ranges(value: &str) -> MsResult<Vec<(i32, i32)>> {
+    let ranges = value
+        .split(',')
+        .map(|term| {
+            let (first, last) = term.split_once('~').unwrap_or((term, term));
+            let invalid = || MsError::InvalidInput(format!("invalid spw selector term {term:?}"));
+            let (start, end) = (
+                row_id_number(first).ok_or_else(invalid)?,
+                row_id_number(last).ok_or_else(invalid)?,
+            );
+            if start > end {
+                return Err(invalid());
+            }
+            Ok((start, end))
+        })
+        .collect::<MsResult<Vec<_>>>()?;
+    Ok(canonical_numeric_ranges(ranges))
+}
+
 /// Parse CASA's numeric scan/observation list into compact inclusive intervals.
 /// A term may be a nonnegative ID, an ascending range, a comparison, or a pair
 /// of strict or inclusive bounds. Terms combine by union. Valid bounds that

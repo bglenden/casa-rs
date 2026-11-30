@@ -48,6 +48,8 @@ mod row_grammar;
 pub use row_grammar::first_unflagged_time_row;
 pub use row_grammar::flagdata_c_string;
 pub use row_grammar::flagdata_channel_ranges;
+#[cfg(all(unix, feature = "msv4"))]
+pub(crate) use row_grammar::flagdata_lexer_prefix;
 pub mod spw_expr;
 pub mod syntax;
 mod taql_geometry;

@@ -599,7 +599,7 @@ struct StoreReads {
 /// ([`CubeSpectralSetup::source_channel_support`]) and that the window's
 /// frequency bands, tuned to the image's band `image_band` where CASA
 /// tunes the selection ([`tunes_selection`]), select at some epoch of its
-/// samples ([`cube_bands`]); a `fitspw` fit, which has no bands, reads
+/// samples ([`frequency_bands::cube_read_bands`]); a `fitspw` fit, which has no bands, reads
 /// those `spw` names. Where the bands do not
 /// select every channel read at every epoch, the window carries them and
 /// each time reads only the channels they select then, as CASA's iterator

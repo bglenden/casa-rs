@@ -20,13 +20,14 @@ mod metadata;
 mod opening;
 mod pointing;
 mod read;
+mod read_store;
 mod sources;
 pub(super) mod store;
 pub(super) mod update;
 mod window;
 mod write;
 
-pub use catalogue_source::Msv4CatalogueSource;
+pub use catalogue_source::{Msv4CatalogueSource, Msv4TimeSelection};
 #[cfg(unix)]
 pub use copy::copy_held_msv4;
 pub use cursor::Msv4Cursor;

@@ -5,21 +5,33 @@
 //! first row the other expressions select (`MSTimeParse::getDefaults`), which
 //! a partition traversal cannot name.
 
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 
-use casa_core::ArrayValue;
+use casa_core::{ArrayValue, ScalarValue};
 use casa_observation::ObservationError;
-use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut};
+use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut, Table};
 
-use super::{Msv2Observation, table_error};
+use super::{Msv2Observation, storage, table_error};
+use crate::{MeasurementSet, MsError, MsResult};
 
 /// Rows read per block while searching MAIN in order.
 const ROWS_PER_BLOCK: usize = 4096;
+const METADATA_ROWS_PER_BLOCK: usize = 1 << 16;
+const INTEGER_KEYS: [&str; 8] = [
+    "FIELD_ID",
+    "DATA_DESC_ID",
+    "ANTENNA1",
+    "ANTENNA2",
+    "SCAN_NUMBER",
+    "OBSERVATION_ID",
+    "STATE_ID",
+    "ARRAY_ID",
+];
 
 /// The key columns of one MAIN row a row-level selection tests.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MainRowKeys {
-    /// The physical row.
+    /// The zero-based row in the MAIN table or view being visited.
     pub row: usize,
     /// `FIELD_ID`.
     pub field: i32,
@@ -39,6 +51,216 @@ pub struct MainRowKeys {
     pub array: i32,
     /// `TIME`, in seconds as stored.
     pub time_s: f64,
+}
+
+/// A persisted scan sample with its spectral window resolved by the adapter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Msv2ScanSample {
+    /// The observing session ID.
+    pub observation: i32,
+    /// The stored array ID.
+    pub array: i32,
+    /// The scan number within the session and array.
+    pub scan: i32,
+    /// The field ID.
+    pub field: i32,
+    /// The spectral-window ID.
+    pub window: i32,
+    /// The stored state ID, which can be negative when absent.
+    pub state: i32,
+    /// The recorded pair of antennas in their stored order.
+    pub antennas: [i32; 2],
+    /// Seconds in the stored TIME reference.
+    pub time_s: f64,
+}
+
+/// A bounded block of held MSv2 scan samples in MAIN row order.
+pub struct Msv2ScanSamples<'a> {
+    rows: &'a MainRowBlock,
+    windows: &'a [i32],
+}
+
+impl Msv2ScanSamples<'_> {
+    /// Iterate the samples without cloning the block.
+    /// A row referring to an unknown data description returns an error.
+    pub fn samples(&self) -> impl Iterator<Item = MsResult<Msv2ScanSample>> + '_ {
+        self.rows.keys().map(|row| {
+            let window = *self
+                .windows
+                .get(row.data_description as usize)
+                .ok_or_else(|| {
+                    MsError::InvalidInput(format!(
+                        "Unknown data description ID {}",
+                        row.data_description
+                    ))
+                })?;
+            Ok(Msv2ScanSample {
+                observation: row.observation,
+                array: row.array,
+                scan: row.scan,
+                field: row.field,
+                window,
+                state: row.state,
+                antennas: [row.antenna1, row.antenna2],
+                time_s: row.time_s,
+            })
+        })
+    }
+}
+
+/// Visit ordered scan metadata through an already-held MeasurementSet.
+/// References and concatenations use their routed row IDs. Reads only the
+/// scalar acquisition keys and the data-description-to-window mapping.
+///
+/// # Errors
+/// A required column cannot be read or the visitor returns an error.
+pub fn visit_msv2_scan_samples(
+    ms: &MeasurementSet,
+    mut visit: impl FnMut(Msv2ScanSamples<'_>) -> MsResult<()>,
+) -> MsResult<()> {
+    let descriptions = ms.data_description()?;
+    let windows = (0..descriptions.row_count())
+        .map(|row| descriptions.spectral_window_id(row))
+        .collect::<MsResult<Vec<_>>>()?;
+    visit_msv2_main_blocks(ms, |rows| {
+        visit(Msv2ScanSamples {
+            rows,
+            windows: &windows,
+        })
+    })
+}
+
+/// Visit the stored scalar acquisition keys through a held MeasurementSet,
+/// in its row order. Reference and concatenated tables resolve their own
+/// row mappings. The returned row index is local to the supplied table or
+/// view. Raw data-description IDs are preserved for CASA records that
+/// distinguish descriptions sharing the same spectral window.
+///
+/// # Errors
+///
+/// A required column cannot be read or the visitor returns an error.
+pub fn visit_msv2_main_rows(
+    ms: &MeasurementSet,
+    mut visit: impl FnMut(MainRowKeys) -> MsResult<()>,
+) -> MsResult<()> {
+    visit_msv2_main_blocks(ms, |block| block.keys().try_for_each(&mut visit))
+}
+
+fn visit_msv2_main_blocks(
+    ms: &MeasurementSet,
+    mut visit: impl FnMut(&MainRowBlock) -> MsResult<()>,
+) -> MsResult<()> {
+    let main = ms.main_table();
+    let direct = if let Some(path) = ms.path() {
+        !main.is_reference_table()? && Table::concatenated_source_paths(path)?.is_none()
+    } else {
+        false
+    };
+    let rows = main.row_count();
+    let mut block = MainRowBlock::new(rows.min(METADATA_ROWS_PER_BLOCK));
+    for start in (0..rows).step_by(METADATA_ROWS_PER_BLOCK) {
+        let end = (start + METADATA_ROWS_PER_BLOCK).min(rows);
+        block.read(main, start..end, direct)?;
+        visit(&block)?;
+    }
+    Ok(())
+}
+
+struct MainRowBlock {
+    rows: Vec<usize>,
+    columns: [Vec<i32>; 8],
+    times: Vec<f64>,
+}
+
+impl MainRowBlock {
+    fn new(capacity: usize) -> Self {
+        Self {
+            rows: Vec::with_capacity(capacity),
+            columns: Default::default(),
+            times: Vec::new(),
+        }
+    }
+
+    fn read(&mut self, main: &Table, rows: Range<usize>, direct: bool) -> MsResult<()> {
+        self.rows.clear();
+        self.rows.extend(rows);
+        if !direct {
+            for (column, values) in INTEGER_KEYS.into_iter().zip(&mut self.columns) {
+                read_selected(main, &self.rows, column, values, |value| match value {
+                    ScalarValue::Int32(value) => Some(value),
+                    _ => None,
+                })?;
+            }
+            return read_selected(
+                main,
+                &self.rows,
+                "TIME",
+                &mut self.times,
+                |value| match value {
+                    ScalarValue::Float64(value) => Some(value),
+                    _ => None,
+                },
+            );
+        }
+        self.times.clear();
+        let mut destinations = INTEGER_KEYS
+            .into_iter()
+            .zip(&mut self.columns)
+            .map(|(name, values)| {
+                values.clear();
+                RequiredScalarColumnDestination::new(
+                    name,
+                    RequiredScalarColumnValuesMut::Int32(values),
+                )
+            })
+            .chain(std::iter::once(RequiredScalarColumnDestination::new(
+                "TIME",
+                RequiredScalarColumnValuesMut::Float64(&mut self.times),
+            )))
+            .collect::<Vec<_>>();
+        main.required_scalar_columns_for_rows_into(&self.rows, &mut destinations)?;
+        Ok(())
+    }
+
+    fn keys(&self) -> impl Iterator<Item = MainRowKeys> + '_ {
+        self.rows
+            .iter()
+            .enumerate()
+            .map(|(offset, &row)| MainRowKeys {
+                row,
+                field: self.columns[0][offset],
+                data_description: self.columns[1][offset],
+                antenna1: self.columns[2][offset],
+                antenna2: self.columns[3][offset],
+                scan: self.columns[4][offset],
+                observation: self.columns[5][offset],
+                state: self.columns[6][offset],
+                array: self.columns[7][offset],
+                time_s: self.times[offset],
+            })
+    }
+}
+
+fn read_selected<T>(
+    main: &Table,
+    rows: &[usize],
+    column: &str,
+    values: &mut Vec<T>,
+    cast: impl Fn(ScalarValue) -> Option<T>,
+) -> MsResult<()> {
+    values.clear();
+    for cell in main
+        .column_accessor(column)?
+        .scalar_cells_owned_for_rows(rows)?
+    {
+        let value = cell.and_then(&cast).ok_or_else(|| {
+            MsError::InvalidInput(format!(
+                "MAIN.{column} has a missing or wrongly typed value"
+            ))
+        })?;
+        values.push(value);
+    }
+    Ok(())
 }
 
 impl Msv2Observation {
@@ -85,64 +307,13 @@ impl Msv2Observation {
         mut visit: impl FnMut(&MainRowKeys) -> Result<ControlFlow<()>, ObservationError>,
     ) -> Result<(), ObservationError> {
         let rows = self.ms.row_count();
-        let mut columns: [Vec<i32>; 8] = Default::default();
-        let mut times = Vec::new();
-        let mut block = Vec::with_capacity(ROWS_PER_BLOCK.min(rows));
+        let mut block = MainRowBlock::new(ROWS_PER_BLOCK.min(rows));
         for start in (0..rows).step_by(ROWS_PER_BLOCK) {
-            block.clear();
-            block.extend(start..(start + ROWS_PER_BLOCK).min(rows));
-            times.clear();
-            let [
-                field,
-                ddid,
-                antenna1,
-                antenna2,
-                scan,
-                observation,
-                state,
-                array,
-            ] = &mut columns;
-            let mut destinations = [
-                ("FIELD_ID", field),
-                ("DATA_DESC_ID", ddid),
-                ("ANTENNA1", antenna1),
-                ("ANTENNA2", antenna2),
-                ("SCAN_NUMBER", scan),
-                ("OBSERVATION_ID", observation),
-                ("STATE_ID", state),
-                ("ARRAY_ID", array),
-            ]
-            .map(|(name, values)| {
-                values.clear();
-                RequiredScalarColumnDestination::new(
-                    name,
-                    RequiredScalarColumnValuesMut::Int32(values),
-                )
-            })
-            .into_iter()
-            .chain(std::iter::once(RequiredScalarColumnDestination::new(
-                "TIME",
-                RequiredScalarColumnValuesMut::Float64(&mut times),
-            )))
-            .collect::<Vec<_>>();
-            self.ms
-                .main_table()
-                .required_scalar_columns_for_rows_into(&block, &mut destinations)
-                .map_err(table_error)?;
-            drop(destinations);
-            for (offset, &row) in block.iter().enumerate() {
-                let keys = MainRowKeys {
-                    row,
-                    field: columns[0][offset],
-                    data_description: columns[1][offset],
-                    antenna1: columns[2][offset],
-                    antenna2: columns[3][offset],
-                    scan: columns[4][offset],
-                    observation: columns[5][offset],
-                    state: columns[6][offset],
-                    array: columns[7][offset],
-                    time_s: times[offset],
-                };
+            let end = (start + ROWS_PER_BLOCK).min(rows);
+            block
+                .read(self.ms.main_table(), start..end, true)
+                .map_err(storage)?;
+            for keys in block.keys() {
                 if visit(&keys)?.is_break() {
                     return Ok(());
                 }

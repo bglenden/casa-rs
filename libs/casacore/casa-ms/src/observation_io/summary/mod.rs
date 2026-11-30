@@ -13,9 +13,19 @@ use crate::tool_scan_summary::{take_double, take_integer};
 use crate::{MeasurementSet, MsError, MsReadPlan, MsResult, MsSelectionIoBudget};
 
 #[cfg(all(unix, feature = "msv4"))]
+mod acquired_times;
+#[cfg(all(unix, feature = "msv4"))]
+pub(super) use acquired_times::{
+    field_window_membership, fields_at_times, read_acquired_times, scans_at_times,
+};
+#[cfg(all(unix, feature = "msv4"))]
 mod msv4;
 #[cfg(all(unix, feature = "msv4"))]
-pub use msv4::{Msv4FlagRow, Msv4SummarySource, visit_msv4_flag_rows};
+pub use msv4::{Msv4FlagRow, Msv4FlagSelection, Msv4SummarySource, visit_msv4_flag_rows};
+#[cfg(all(unix, feature = "msv4"))]
+mod row_count;
+#[cfg(all(unix, feature = "msv4"))]
+pub(super) use row_count::count_acquired_rows;
 #[cfg(unix)]
 mod uv_coverage;
 #[cfg(unix)]

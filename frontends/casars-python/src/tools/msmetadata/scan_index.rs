@@ -4,11 +4,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 
+use casa_ms::observation_io::visit_msv2_scan_samples;
 use casa_ms::{MeasurementSet, MsError, MsResult};
-
-use super::main_scalar_batches::main_scalar_batches;
-
-const CHUNK_ROWS: usize = 1 << 16;
 
 fn tree_bytes(entries: usize, entry_bytes: usize) -> usize {
     if entries == 0 {
@@ -81,82 +78,45 @@ pub(super) struct ScanIndex {
 
 impl ScanIndex {
     pub(super) fn read(ms: &MeasurementSet) -> MsResult<Self> {
-        let descriptions = ms.data_description()?;
-        let windows = (0..descriptions.row_count())
-            .map(|row| descriptions.spectral_window_id(row))
-            .collect::<MsResult<Vec<_>>>()?;
         let mut result = Self::default();
         let mut last_max_array = -1;
-        main_scalar_batches(
-            ms,
-            [
-                "OBSERVATION_ID",
-                "ARRAY_ID",
-                "SCAN_NUMBER",
-                "FIELD_ID",
-                "ANTENNA1",
-                "ANTENNA2",
-                "DATA_DESC_ID",
-                "STATE_ID",
-            ],
-            ["TIME"],
-            false,
-            CHUNK_ROWS,
-            |rows,
-             [
-                observations,
-                arrays,
-                numbers,
-                fields,
-                ant1,
-                ant2,
-                dd_ids,
-                states,
-            ],
-             [times],
-             _| {
-                let mut previous_scan = None;
-                let mut previous_sample = None;
-                let mut scan = None;
-                for index in 0..rows.len() {
-                    let [first, second] = [ant1[index], ant2[index]];
-                    let key = ScanKey {
-                        observation: observations[index],
-                        array: arrays[index],
-                        number: numbers[index],
-                    };
-                    if previous_scan != Some(key) {
-                        last_max_array = last_max_array.max(key.array);
-                        previous_scan = Some(key);
-                        previous_sample = None;
-                        scan = Some(result.scans.entry(key).or_default());
-                    }
-                    let scan = scan.as_deref_mut().expect("the current scan was inserted");
-                    scan.fields.insert(fields[index]);
-                    scan.antennas.extend([first, second]);
-                    let spw = *windows.get(dd_ids[index] as usize).ok_or_else(|| {
-                        MsError::InvalidInput(format!(
-                            "Unknown data description ID {}",
-                            dd_ids[index]
-                        ))
-                    })?;
-                    let sample = Sample {
-                        time: Time(times[index]),
-                        field: fields[index],
-                        spw,
-                        state: states[index],
-                    };
-                    if previous_sample != Some(sample) {
-                        scan.samples.insert(sample);
-                        previous_sample = Some(sample);
-                    }
-                    result
-                        .baselines
-                        .insert([first.min(second), first.max(second)]);
+        visit_msv2_scan_samples(ms, |batch| {
+            let mut previous_scan = None;
+            let mut previous_sample = None;
+            let mut scan = None;
+            for row in batch.samples() {
+                let row = row?;
+                let [first, second] = row.antennas;
+                let key = ScanKey {
+                    observation: row.observation,
+                    array: row.array,
+                    number: row.scan,
+                };
+                if previous_scan != Some(key) {
+                    last_max_array = last_max_array.max(key.array);
+                    previous_scan = Some(key);
+                    previous_sample = None;
+                    scan = Some(result.scans.entry(key).or_default());
                 }
-                Ok(())
-            },
-        )?;
+                let scan = scan.as_deref_mut().expect("the current scan was inserted");
+                scan.fields.insert(row.field);
+                scan.antennas.extend([first, second]);
+                let sample = Sample {
+                    time: Time(row.time_s),
+                    field: row.field,
+                    spw: row.window,
+                    state: row.state,
+                };
+                if previous_sample != Some(sample) {
+                    scan.samples.insert(sample);
+                    previous_sample = Some(sample);
+                }
+                result
+                    .baselines
+                    .insert([first.min(second), first.max(second)]);
+            }
+            Ok(())
+        })?;
         result.arrays = (i64::from(last_max_array) + 1) as usize;
         Ok(result)
     }

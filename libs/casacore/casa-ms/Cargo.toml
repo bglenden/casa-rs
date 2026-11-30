@@ -20,7 +20,7 @@ targets = ["x86_64-unknown-linux-gnu"]
 default = []
 slow-tests = []
 # The MSv4 (XRADIO VisibilityXds 4.0.1, local Zarr v3) adapter.
-msv4 = ["dep:zarrs", "dep:zarrs_filesystem", "dep:bytemuck", "dep:unsafe_cell_slice"]
+msv4 = ["dep:zarrs", "dep:zarrs_filesystem", "dep:bytemuck", "dep:unsafe_cell_slice", "dep:errno"]
 
 [dependencies]
 casa-coordinates.workspace = true
@@ -52,6 +52,9 @@ zarrs = { version = "=0.23.14", default-features = false, features = ["filesyste
 # process visits, not with passes).
 zarrs_filesystem = { version = "=0.3.14", optional = true }
 quick-xml = { version = "0.42", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+errno = { version = "0.3", optional = true }
 
 [dev-dependencies]
 casa-simulation = { path = "../../casa/casa-simulation" }

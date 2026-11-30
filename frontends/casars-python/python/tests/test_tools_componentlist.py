@@ -533,11 +533,19 @@ def test_casa_reads_what_casars_writes_when_casa_is_importable(tmp_path: Path) -
 
 
 
-def test_logger_retention_keeps_levels_dynamic_and_allows_reentrant_handlers():
+def test_logger_retention_keeps_levels_dynamic_and_allows_reentrant_handlers(
+    monkeypatch: pytest.MonkeyPatch,
+):
     cl = componentlist()
     logger = logging.getLogger(LOGGER)
     previous = logger.level
     messages = []
+    dispatched = []
+    original_warning = logger.warning
+
+    def record_warning(msg, *args, **kwargs):
+        dispatched.append(msg)
+        return original_warning(msg, *args, **kwargs)
 
     class Handler(logging.Handler):
         def emit(self, record):
@@ -549,13 +557,22 @@ def test_logger_retention_keeps_levels_dynamic_and_allows_reentrant_handlers():
 
     handler = Handler()
     logger.addHandler(handler)
+    monkeypatch.setattr(logger, "warning", record_warning)
     try:
         logger.setLevel(logging.ERROR)
         assert cl.getfreq(0) == {}
         assert messages == []
+        dispatched.clear()
         logger.setLevel(logging.WARNING)
         assert cl.getfreq(0) == {}
-        assert messages == ["getfreq not implemented yet", "getfluxpol not implemented yet"]
+        assert dispatched == ["getfreq not implemented yet", "getfluxpol not implemented yet"]
+        # CPython 3.13.5+ suppresses same-thread re-entrant Logger.handle() calls.
+        expected_messages = (
+            ["getfreq not implemented yet"]
+            if hasattr(logger, "_is_disabled")
+            else ["getfreq not implemented yet", "getfluxpol not implemented yet"]
+        )
+        assert messages == expected_messages
     finally:
         logger.removeHandler(handler)
         logger.setLevel(previous)

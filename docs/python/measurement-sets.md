@@ -22,12 +22,12 @@ in `.ps.zarr`.
 | `tasks.bandpass(vis=…)` | Solve per-channel B gains in time bins | Yes | [Point-source B solve](#solve-time-binned-bandpass) | [Verify per-channel gains and format limits][bandpass-tests] |
 | `tasks.gencal(vis=…)` | Read metadata for explicit calibration prescriptions | Yes | `amp`, `ph`, `sbd`, `mbd`, `opac`, [manual antenna offsets](#prescribe-calibration-values) | [Create and accumulate priors on both stores][gencal-tests] |
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
-| `tasks.flagdata(vis=…, mode="summary")` | Count flagged samples | Yes | [Read-only unselected summary](#summarize-flags), with optional channel and correlation counts | [Verify installed reports and preservation][flagdata-format-tests] |
+| `tasks.flagdata(vis=…, mode="summary")` | Count flagged samples | Yes | [Read-only summary](#summarize-flags) with field, scan and whole-window selection, and optional channel and correlation counts | [Verify installed reports and preservation][flagdata-format-tests] |
 | `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Summary with optional field, scan, time and spectral-window filters](#summarize-an-observation), `preset="none"` and optional JSON or text file | [Verify selection, file output and scan metadata][msexplore-tests] |
 | `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
 | `tasks.plotms(vis=…)` | Export time versus antenna declination | Yes | [Nearest J2000 pointing for one named autocorrelation](#export-antenna-declination), TXT | [Verify pointing, flags and text columns][plotms-format-tests] |
-| `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary | Yes | [Read-only unselected summary](#summarize-an-observation) | [Verify the held summary and reopen][ms-tool-summary-tests] |
-| `tools.msmetadata.open(msfile=…)` | Read the stored antenna, field and observing-session catalogue | Yes | [Basic catalogue queries](#read-the-stored-catalogue) | [Verify names, counts and attachment lifecycle][msmetadata-format-tests] |
+| `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary or metadata | Yes | [Read-only unselected summary](#summarize-an-observation) and [held metadata catalogue](#read-the-stored-catalogue) | [Verify the held summary, metadata, and reopen][ms-tool-summary-tests] |
+| `tools.msmetadata.open(msfile=…)` | Read stored antenna, field, observing-session, scan and spectral-window metadata | Yes | [Catalogue, channel-axis and acquired time queries](#read-the-stored-catalogue) | [Verify names, counts, frequencies, times and attachment lifecycle][msmetadata-format-tests] |
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
 [simulator-tp-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_simulator.py
@@ -59,6 +59,14 @@ processing set. Use `spwchan=True` and `spwcorr=True` for per-window breakdowns.
 The report uses the stored antenna and field names, numeric scan names,
 and the same window IDs as a plain observation summary. The `array` entry
 is `-1` because the processing set omits the native array ID.
+
+Combine `field`, `scan` and `spw` to restrict the counts to their
+intersection. Use one stored field name, unambiguous XRADIO alias, or
+catalogue field ID. Scans accept numeric IDs, lists, ranges, and
+comparisons. For `spw`, use whole-window IDs from an unselected report,
+with optional lists or ranges. A selection with no acquired rows raises
+an error. Channel qualifiers such as `spw="0:8~15"` require MSv2.
+The channel breakdown follows the frequency order stored in the input.
 
 Every correlation and channel in an acquired row contributes to its
 total. A row with all nonfinite weights is padding and is omitted. The
@@ -201,8 +209,7 @@ chunks. Two fields with distinct stored identities can share a displayed
 name. Antenna names are returned as stored, including any station suffix.
 `antennanames` and `antennastations` accept catalogue indices in caller
 order. Antenna-name selectors and observation filters for `antennastations`
-raise `NotImplementedError` on MSv4, as do other catalogue or acquisition
-queries outside this set.
+raise `NotImplementedError` on MSv4.
 
 `projects`, `observers`, and `observatorynames` return one entry per observing
 session. Multiple observers for a session are joined by a comma and space.
@@ -211,6 +218,52 @@ session metadata can share a session across constituent telescopes.
 `observatorynames` requires a consistent declared overall telescope for
 each session. `name()` returns the attachment path, including any alias.
 Reopen to see catalogue changes or to read from a replaced directory.
+
+You can also get a metadata tool from a read-only MSv4 `tools.ms`
+attachment with `ms.metadata()`. The returned tool stays attached to
+that processing set if you close or reopen the parent. If an alias now
+points at a different store, reopen the MS tool before requesting metadata
+from the new store.
+
+Use `nspw()` and `namesforspws()` to discover the stored spectral windows.
+`nchan`, `chanfreqs`, `chanwidths`, `meanfreq`, and `reffreq` take the
+catalogue window ID. Frequencies and signed widths follow the input's
+stored channel order. `wvrspws()` finds stored water-vapour radiometer
+windows by name. XRADIO conversions can omit unused MSv2 windows and
+renumber the remaining ones. `reffreq` raises `NotImplementedError` when
+the store omits the reference frequency.
+
+`nscans()`, `scannumbers()`, `intents()`, `intentsforscan()`, and
+`scansforintent()` use the stored scan names and intent declarations.
+`nscans()` counts each scan within its observing session. `scannumbers()`
+returns unique numeric scan numbers, with optional selection by catalogue
+observation ID. The intent queries use the declarations in the selected
+sessions. Scan queries that return numbers require decimal scan names.
+MSv4 stores omit native array IDs, so use the default `arrayid=-1`.
+
+`timesforfield()`, `timesforscan()`, `timesforscans()`, and
+`timesforspws()` return unique acquired integration centres in seconds
+from MJD zero. With `perspw=True`, `timesforscan()` groups the centres
+by catalogue window ID. Empty windows return an empty array in
+`timesforspws()`. An MSv4 integration is acquired when any base-group
+weight is finite, including zero. These queries use the attached catalogue
+and read the base-group weight chunks that cover the selected integrations.
+`timesforintent()` uses one exact stored intent label.
+`fieldsfortimes()` returns fields with an acquired centre within
+`time ± tol`. `scansfortimes()` uses the span from the first to last
+acquired centre in each session, including gaps inside that scan.
+
+`fieldsforspw()`, `spwsforfield()`, and `spwsforfields()` report
+field/window associations from acquired samples. Select fields by their
+catalogue ID or exact stored name. `spwsfornames()` looks up exact
+catalogue window names, including windows with no acquired samples.
+
+`nrows()` counts acquired rows. `nrows(autoc=False)` restricts the count
+to cross-correlations. With `flagged=False`, each row contributes its
+unflagged fraction by physical bandwidth. In MSv4, those fractions use
+the stored element flags. A row with at least one finite weight,
+including zero, counts as an acquisition. A row whose weights are all
+nonfinite is padding.
 
 ## Choose the output format
 

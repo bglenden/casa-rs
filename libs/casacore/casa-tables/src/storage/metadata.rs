@@ -557,7 +557,7 @@ impl CompositeStorage {
         let mut parent = if metadata_only {
             self.load_metadata_only(&parent_path)?
         } else {
-            self.load(&parent_path)?
+            self.load_with_row_hint(&parent_path, published_row_count(&parent_path))?
         };
         let names: Vec<_> = reference
             .column_names
@@ -571,15 +571,18 @@ impl CompositeStorage {
                 (name, base)
             })
             .collect();
-        if reference.parent_nrrow > parent.row_count as u64
-            && reference
-                .row_map
-                .iter()
-                .any(|&row| row >= parent.row_count as u64)
-        {
+        let parent_rows = parent.row_count as u64;
+        let check_selected_rows = reference.parent_nrrow > parent_rows;
+        // A parent descriptor can trail the casacore synchronization record.
+        // Use the same published row count as a direct Table::open.
+        let parent_rows = if metadata_only && check_selected_rows {
+            parent_rows.max(published_row_count(&parent_path).unwrap_or(0))
+        } else {
+            parent_rows
+        };
+        if check_selected_rows && reference.row_map.iter().any(|&row| row >= parent_rows) {
             return Err(StorageError::FormatMismatch(format!(
-                "RefTable references a row beyond its parent ({} rows)",
-                parent.row_count
+                "RefTable references a row beyond its parent ({parent_rows} rows)"
             )));
         }
         let mut rows = Vec::new();
@@ -797,5 +800,36 @@ impl CompositeStorage {
         let info_path = table_path.join(TABLE_INFO_FILE);
         fs::write(&info_path, table_info.to_string())?;
         Ok(())
+    }
+}
+
+/// A whole-column read needs the published extent when a selected row
+/// lies beyond both the descriptor and the caller's retained row hint.
+pub(super) fn row_hint_for_selected_rows(
+    table: &Path,
+    descriptor: &TableDatContents,
+    selected_rows: &[usize],
+    row_hint: Option<u64>,
+) -> Option<u64> {
+    let known_rows = descriptor
+        .nrrow
+        .max(descriptor.column_set.nrrow)
+        .max(row_hint.unwrap_or(0));
+    if selected_rows.iter().any(|&row| row as u64 >= known_rows) {
+        return row_hint.max(published_row_count(table));
+    }
+    row_hint
+}
+
+fn published_row_count(table: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    return crate::lock::read_sync_data_from_table_dir(table)
+        .ok()
+        .flatten()
+        .map(|sync| sync.nrrow);
+    #[cfg(not(unix))]
+    {
+        let _ = table;
+        None
     }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use super::metadata::row_hint_for_selected_rows;
 use super::*;
 
 impl CompositeStorage {
@@ -997,6 +998,8 @@ impl CompositeStorage {
         }
 
         if column_is_virtual(table_dat, column) {
+            let row_hint =
+                row_hint_for_selected_rows(table_path, table_dat, selected_rows, row_hint);
             let snapshot = self.load_plain_table_filtered(table_path, table_dat, row_hint, None)?;
             let values = scalar_column_from_snapshot(&snapshot, column)?;
             return Ok(select_scalar_rows(&values, selected_rows));
@@ -1092,6 +1095,7 @@ impl CompositeStorage {
             _ => {}
         }
 
+        let row_hint = row_hint_for_selected_rows(table_path, table_dat, selected_rows, row_hint);
         let values = self.load_plain_scalar_column(table_path, table_dat, column, row_hint)?;
         Ok(select_scalar_rows(&values, selected_rows))
     }

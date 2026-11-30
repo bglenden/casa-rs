@@ -18,13 +18,15 @@
 
 use std::path::Path;
 
-use casa_core::{ArrayValue, Complex32, PrimitiveType, RecordField, RecordValue, Value};
+use casa_core::{
+    ArrayValue, Complex32, PrimitiveType, RecordField, RecordValue, ScalarValue, Value,
+};
 
 use super::table_array;
 use crate::lock::{LockFile, SyncData, TableWriteLock};
 use crate::schema::{ColumnSchema, TableSchema};
 use crate::storage::table_control::{
-    TableDatContents, TableDatResult, read_table_dat_dispatch, write_table_dat,
+    TableDatContents, TableDatResult, read_table_dat_dispatch, write_ref_table_dat, write_table_dat,
 };
 use crate::table::{DataManagerKind, Table, TableError, TableOptions};
 use crate::{LockMode, LockOptions, LockType};
@@ -85,8 +87,13 @@ fn stale_table(root: &Path) {
     table
         .save(TableOptions::new(root).with_data_manager(DataManagerKind::TiledShapeStMan))
         .expect("save the tiled table");
+    leave_stale_descriptor(root);
+}
+
+fn leave_stale_descriptor(root: &Path) {
     let mut stale = table_dat(root);
     let managers = stale.column_set.data_managers.len();
+    let columns = u32::try_from(stale.table_desc.columns.len()).expect("column count");
     stale.nrrow = STALE_ROWS;
     stale.column_set.nrrow = STALE_ROWS;
     write_table_dat(&root.join(crate::storage::TABLE_CONTROL_FILE), &stale)
@@ -96,8 +103,140 @@ fn stale_table(root: &Path) {
         .read_sync_data()
         .expect("read sync")
         .unwrap_or_else(SyncData::new);
-    sync.record_write(ROWS, 1, true, &vec![true; managers]);
+    sync.record_write(ROWS, columns, true, &vec![true; managers]);
     lock.write_sync_data(&sync).expect("publish the rows");
+}
+
+#[test]
+fn reference_reads_rows_published_beyond_its_parent_descriptor() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let parent = scratch.path().join("parent.tab");
+    let reference = scratch.path().join("reference.tab");
+    stale_table(&parent);
+
+    let main = Table::open(TableOptions::new(&parent)).expect("open parent");
+    assert_eq!(main.row_count(), ROWS as usize);
+    main.select_rows(&[3, 1])
+        .expect("select published rows")
+        .save(TableOptions::new(&reference))
+        .expect("save reference");
+    drop(main);
+
+    let parent_files = ["table.dat", "table.lock"].map(|name| parent.join(name));
+    let before = parent_files
+        .each_ref()
+        .map(|file| std::fs::read(file).unwrap());
+    let view = Table::open(TableOptions::new(&reference)).expect("open saved reference");
+    assert_eq!(view.row_count(), 2);
+    for (index, expected) in [3.0, 1.0].into_iter().enumerate() {
+        let ArrayValue::Complex32(values) = table_array(&view, index, "DATA").unwrap() else {
+            panic!("read the complex array");
+        };
+        assert!(
+            values
+                .iter()
+                .all(|value| *value == Complex32::new(expected, 0.0))
+        );
+    }
+    assert_eq!(view.rows().expect("materialize reference rows").len(), 2);
+    drop(view);
+    assert_eq!(
+        parent_files
+            .each_ref()
+            .map(|file| std::fs::read(file).unwrap()),
+        before
+    );
+    assert_eq!(table_dat_rows(&parent), (STALE_ROWS, STALE_ROWS));
+    assert_eq!(published_rows(&parent), ROWS);
+
+    let malformed = scratch.path().join("malformed.tab");
+    std::fs::create_dir(&malformed).expect("malformed reference directory");
+    let control = crate::storage::TABLE_CONTROL_FILE;
+    let TableDatResult::Ref(mut reference_data) =
+        read_table_dat_dispatch(&reference.join(control)).expect("reference descriptor")
+    else {
+        panic!("saved reference descriptor");
+    };
+    reference_data.row_map[0] = ROWS;
+    write_ref_table_dat(&malformed.join(control), &reference_data).expect("save invalid row index");
+    assert!(matches!(
+        Table::open(TableOptions::new(&malformed)),
+        Err(TableError::Storage(message)) if message.contains("beyond its parent (4 rows)")
+    ));
+
+    let lock = LockFile::create_or_open(&parent, false, 5.0, false).expect("table.lock");
+    let mut sync = lock.read_sync_data().unwrap().unwrap();
+    sync.nrrow = ROWS - 1;
+    lock.write_sync_data(&sync)
+        .expect("publish a shorter parent");
+    drop(lock);
+    assert!(matches!(
+        Table::open(TableOptions::new(&reference)),
+        Err(TableError::Storage(message)) if message.contains("beyond its parent (3 rows)")
+    ));
+}
+
+#[test]
+fn reference_whole_column_fallbacks_read_the_published_parent_rows() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let backing = scratch.path().join("backing.tab");
+    let parent = scratch.path().join("parent.tab");
+    let reference = scratch.path().join("reference.tab");
+    let scalar = ColumnSchema::scalar("VALUE", PrimitiveType::Int32);
+    let mut source = Table::with_schema(TableSchema::new(vec![scalar.clone()]).unwrap());
+    let mut main = Table::with_schema(
+        TableSchema::new(vec![
+            scalar,
+            ColumnSchema::array_variable("LABEL", PrimitiveType::String, Some(1)),
+        ])
+        .unwrap(),
+    );
+    for index in 0..ROWS {
+        let stored = ScalarValue::Int32(40 + index as i32);
+        source
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "VALUE",
+                Value::Scalar(stored),
+            )]))
+            .expect("append backing row");
+        let label = ArrayValue::String(ndarray::arr1(&[format!("row {index}")]).into_dyn());
+        main.add_row(RecordValue::new(vec![
+            RecordField::new("VALUE", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("LABEL", Value::Array(label)),
+        ]))
+        .expect("append parent row");
+    }
+    source
+        .save(TableOptions::new(&backing))
+        .expect("save backing table");
+    main.bind_forward_column("VALUE", &backing)
+        .expect("bind virtual scalar");
+    main.save(TableOptions::new(&parent).with_data_manager(DataManagerKind::StandardStMan))
+        .expect("save parent");
+    drop(main);
+    leave_stale_descriptor(&parent);
+    let main = Table::open(TableOptions::new(&parent)).expect("open parent");
+    main.select_rows(&[3])
+        .expect("select a published row")
+        .save(TableOptions::new(&reference))
+        .expect("save reference");
+    let view = Table::open(TableOptions::new(&reference)).expect("open saved reference");
+    let expected_scalar = ScalarValue::Int32(43);
+    let expected_array = ArrayValue::String(ndarray::arr1(&["row 3".into()]).into_dyn());
+    let selected = (
+        view.column_accessor("VALUE")
+            .expect("virtual scalar")
+            .scalar_cells_owned_for_rows(&[0]),
+        table_array(&view, 0, "LABEL").cloned(),
+    );
+    assert!(
+        matches!(&selected, (Ok(scalar), Ok(array))
+            if scalar.as_slice() == [Some(expected_scalar.clone())] && array == &expected_array),
+        "selected whole-column fallbacks returned {selected:?}",
+    );
+    let rows = view.rows().expect("materialize published row");
+    assert_eq!(rows[0].get("VALUE"), Some(&Value::Scalar(expected_scalar)));
+    assert_eq!(rows[0].get("LABEL"), Some(&Value::Array(expected_array)));
 }
 
 /// An unsaved change to the rows of an open table.

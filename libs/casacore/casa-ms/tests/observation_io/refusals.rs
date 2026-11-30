@@ -891,6 +891,7 @@ fn stored_flag_summary_needs_no_release_date_and_distinguishes_padding() {
     let mut counts = (0, 0);
     let status = visit_msv4_flag_rows(
         &store,
+        Default::default(),
         true,
         true,
         None,
@@ -909,24 +910,31 @@ fn stored_flag_summary_needs_no_release_date_and_distinguishes_padding() {
 #[test]
 fn stored_flag_summary_reports_cancellation_and_applies_result_reservation() {
     use casa_core::cancellation::Cancellation;
-    use casa_ms::observation_io::visit_msv4_flag_rows;
+    use casa_ms::observation_io::{PlainSummaryError, visit_msv4_flag_rows};
 
     let root = tempfile::tempdir().expect("root");
     let store = fixture(root.path(), "ms_trial.ps.zarr");
     let refused = visit_msv4_flag_rows(
         &store,
+        Default::default(),
         true,
         true,
         None,
         |_, _| usize::MAX,
         |_| panic!("insufficient result reservation reached the payload"),
     );
-    assert!(matches!(refused, Err(ObservationError::OverBudget { .. })));
+    assert!(matches!(
+        refused,
+        Err(PlainSummaryError::Observation(
+            ObservationError::OverBudget { .. }
+        ))
+    ));
 
     let cancel = Cancellation::default();
     let mut visited = 0;
     let status = visit_msv4_flag_rows(
         &store,
+        Default::default(),
         false,
         false,
         Some(&cancel),
@@ -939,4 +947,57 @@ fn stored_flag_summary_reports_cancellation_and_applies_result_reservation() {
     .expect("cancellation outcome");
     assert!(status.is_break());
     assert_eq!(visited, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn stored_flag_summary_reserves_report_entries_for_selected_windows() {
+    use casa_ms::observation_io::{Msv4FlagSelection, PlainSummaryError, visit_msv4_flag_rows};
+
+    let root = tempfile::tempdir().expect("root");
+    let store = fixture(root.path(), "mssel_test_small.ps.zarr");
+    let mut unselected_entries = 0;
+    let refused = visit_msv4_flag_rows(
+        &store,
+        Msv4FlagSelection::default(),
+        true,
+        true,
+        None,
+        |entries, _| {
+            unselected_entries = entries;
+            usize::MAX
+        },
+        |_| panic!("unadmitted report reached the payload"),
+    );
+    assert!(matches!(
+        refused,
+        Err(PlainSummaryError::Observation(
+            ObservationError::OverBudget { .. }
+        ))
+    ));
+
+    let mut tallied = 0;
+    let selected = visit_msv4_flag_rows(
+        &store,
+        Msv4FlagSelection {
+            spw: Some("1"),
+            ..Msv4FlagSelection::default()
+        },
+        true,
+        true,
+        None,
+        |entries, _| {
+            // The three 64-channel partitions in the excluded window must
+            // not contribute their per-channel entries to this grant.
+            assert!(entries + 192 <= unselected_entries);
+            0
+        },
+        |row| {
+            assert_eq!(row.window, 1);
+            tallied += row.flags.len();
+        },
+    )
+    .expect("admit the selected one-channel window");
+    assert!(selected.is_continue());
+    assert_eq!(tallied, 2116);
 }

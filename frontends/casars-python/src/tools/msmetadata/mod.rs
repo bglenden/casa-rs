@@ -3,6 +3,7 @@
 //! with its signature (ADR-0017, #1025).
 
 mod antenna_metadata;
+mod catalogue_scans;
 mod column_units;
 mod data_description;
 mod direction_metadata;
@@ -124,6 +125,30 @@ impl Attachment {
         self.retain_snapshot(snapshot)?;
         result
     }
+
+    fn query_scan_index<T>(
+        &mut self,
+        query: impl FnOnce(&MeasurementSet, &ScanIndex) -> MsResult<T>,
+    ) -> MsResult<T> {
+        let snapshot = self.snapshot()?;
+        let ms = &snapshot.ms;
+        if self.scan_source.as_ptr() != Arc::as_ptr(&snapshot) {
+            self.scans = None;
+            self.scan_source = Arc::downgrade(&snapshot);
+        }
+        let result = if let Some(index) = &self.scans {
+            query(ms, index)
+        } else {
+            let index = ScanIndex::read(ms)?;
+            if index.cached_bytes() <= self.max_cache_bytes {
+                query(ms, self.scans.insert(index))
+            } else {
+                query(ms, &index)
+            }
+        };
+        self.retain_snapshot(snapshot)?;
+        result
+    }
 }
 
 impl PyMsMetadata {
@@ -132,6 +157,13 @@ impl PyMsMetadata {
             attached: Mutex::new(
                 link.map(|link| Binding::Native(Attachment::new(Source::Linked(link), maxcache))),
             ),
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn from_msv4(source: Msv4CatalogueSource) -> Self {
+        Self {
+            attached: Mutex::new(Some(Binding::Msv4(source))),
         }
     }
 
@@ -188,25 +220,18 @@ impl PyMsMetadata {
         py: Python<'_>,
         query: impl FnOnce(&MeasurementSet, &ScanIndex) -> MsResult<T> + Send,
     ) -> PyResult<T> {
-        self.with_attachment(py, |attached| {
-            let snapshot = attached.snapshot()?;
-            let ms = &snapshot.ms;
-            if attached.scan_source.as_ptr() != Arc::as_ptr(&snapshot) {
-                attached.scans = None;
-                attached.scan_source = Arc::downgrade(&snapshot);
-            }
-            let result = if let Some(index) = &attached.scans {
-                query(ms, index)
-            } else {
-                let index = ScanIndex::read(ms)?;
-                if index.cached_bytes() <= attached.max_cache_bytes {
-                    query(ms, attached.scans.insert(index))
-                } else {
-                    query(ms, &index)
-                }
-            };
-            attached.retain_snapshot(snapshot)?;
-            result
+        self.with_attachment(py, |attached| attached.query_scan_index(query))
+    }
+
+    fn query_scan_catalogue<T: Send>(
+        &self,
+        py: Python<'_>,
+        native: impl FnOnce(&MeasurementSet, &ScanIndex) -> MsResult<T> + Send,
+        msv4: impl FnOnce(&Msv4CatalogueSource) -> PyResult<T> + Send,
+    ) -> PyResult<T> {
+        self.with_binding(py, |binding| match binding {
+            Binding::Native(attached) => attached.query_scan_index(native).map_err(runtime_error),
+            Binding::Msv4(source) => msv4(source),
         })
     }
 }
@@ -253,9 +278,12 @@ impl PyMsMetadata {
             let binding = if is_msv4_store(&path) {
                 Binding::Msv4(Msv4CatalogueSource::open(path).map_err(msv4_error)?)
             } else {
-                let ms = MeasurementSet::open(path).map_err(runtime_error)?;
-                ms.check_referential_integrity().map_err(runtime_error)?;
-                let source = Source::Open(Arc::new(MetadataSnapshot::from_open(ms)));
+                let snapshot = MetadataSnapshot::open(&path).map_err(runtime_error)?;
+                snapshot
+                    .ms
+                    .check_referential_integrity()
+                    .map_err(runtime_error)?;
+                let source = Source::Open(Arc::new(snapshot));
                 Binding::Native(Attachment::new(source, maxcache))
             };
             *attached = Some(binding);

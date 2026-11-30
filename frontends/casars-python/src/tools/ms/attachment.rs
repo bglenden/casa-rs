@@ -82,7 +82,7 @@ pub(super) fn unsupported_msv4(what: &str) -> PyErr {
 #[cfg(unix)]
 fn native_only_error() -> PyErr {
     unsupported_msv4(
-        "This ms operation (only the unselected summary and basic attachment methods are available)",
+        "This ms operation (the attachment supports metadata, the unselected summary, and basic attachment methods)",
     )
 }
 

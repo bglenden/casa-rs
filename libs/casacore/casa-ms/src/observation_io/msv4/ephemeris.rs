@@ -27,12 +27,12 @@ use std::sync::Arc;
 
 use casa_core::measures::radial_velocity::RadialVelocityRef;
 use casa_observation::{FieldEntry, FieldEphemeris, FieldId, ObservationError};
-use zarrs::filesystem::FilesystemStore;
 
 use super::metadata::{
     UNIX_EPOCH_MJD, direction_frame, has_node, invalid, numbers, open_array, require_layout,
     require_units, strings, text, time_reference,
 };
+use super::read_store::ReadStore;
 
 /// The `type` of a field dataset whose fields follow an ephemeris.
 pub(super) const EPHEMERIS_DATASET: &str = "field_and_source_ephemeris";
@@ -81,7 +81,7 @@ pub(super) struct MovingField {
 /// another frame than its ephemeris, or one stated from another observer
 /// than the Earth's centre.
 pub(super) fn read(
-    store: &Arc<FilesystemStore>,
+    store: &Arc<ReadStore>,
     path: &str,
     times_s: &[f64],
     per_time: &[String],
@@ -190,7 +190,7 @@ pub(super) fn read(
 /// Variable `name` of the dataset at `path`: `float64` of `dimensions` and
 /// `shape`, in `units`, with its attributes.
 fn series(
-    store: &Arc<FilesystemStore>,
+    store: &Arc<ReadStore>,
     path: &str,
     name: &str,
     dimensions: &[&str],
@@ -218,7 +218,7 @@ fn series(
 /// `GeoDist` on the WGS84 ellipsoid, the distance as a height.) The schema
 /// makes `OBSERVER_POSITION` optional; a dataset without one is read as
 /// geocentric, the only kind XRADIO writes.
-fn require_geocentric(store: &Arc<FilesystemStore>, path: &str) -> Result<(), ObservationError> {
+fn require_geocentric(store: &Arc<ReadStore>, path: &str) -> Result<(), ObservationError> {
     let observer = format!("{path}/OBSERVER_POSITION");
     if !has_node(store, &observer)? {
         return Ok(());
