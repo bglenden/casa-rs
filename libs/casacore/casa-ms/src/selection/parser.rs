@@ -7,6 +7,7 @@ use std::{borrow::Cow, collections::BTreeMap};
 
 use casa_core::quanta::MvTime;
 
+use super::field_syntax::{field_list, field_name_byte, field_terms};
 use super::intent::MatchMode;
 use crate::selection::antenna_expr::regex::FieldRegex;
 use crate::selection::syntax::{canonical_numeric_ranges, dedup_i32, parse_numeric_id_selector};
@@ -15,6 +16,8 @@ use crate::subtables::{MsField, get_f64, has_column, optional_string};
 use crate::{MeasurementSet, MsError, MsResult, SubtableId};
 
 use crate::listobs::{ListObsOptions, format_float_compact};
+
+pub use super::field_syntax::field_selector_workspace_bytes;
 
 pub(crate) fn selection_from_options(
     ms: &MeasurementSet,
@@ -214,74 +217,6 @@ fn resolve_field_predicate(ms: &MeasurementSet, value: &str) -> MsResult<Option<
     resolve_field_predicate_rows(&borrow_field_rows(&rows), value).map(Some)
 }
 
-/// Scratch for resolving a nonempty FIELD selector. Numeric intervals,
-/// matched rows, and decimal aliases grow independently. A NAME/CODE or
-/// pattern term can match every row, but it merges into the same row mask.
-/// Only one pattern matcher is live at a time.
-#[must_use]
-pub fn field_selector_workspace_bytes(fields: usize, value: &str) -> usize {
-    let mut terms = 0usize;
-    let mut matcher = 0usize;
-    let list = value
-        .strip_prefix('(')
-        .and_then(|inside| inside.strip_suffix(')'))
-        .unwrap_or(value);
-    for raw in field_terms(list) {
-        terms += 1;
-        let term = raw.trim_matches([' ', '\t', '\n']);
-        if let Some(prefix) = term.chars().next() {
-            let pattern = matches!(prefix, '"' | '/')
-                || (!term.starts_with(['<', '>'])
-                    && !term.contains('~')
-                    && !term.bytes().all(|byte| byte.is_ascii_digit())
-                    && !raw.bytes().all(field_name_byte));
-            if pattern {
-                matcher = matcher.max(FieldRegex::workspace_bytes(term, prefix == '/'));
-            }
-        }
-    }
-    let ranges = terms
-        .saturating_mul(2)
-        .max(4)
-        .saturating_mul(size_of::<(i32, i32)>());
-    let rows = fields
-        .saturating_mul(size_of::<bool>() + size_of::<i32>())
-        .saturating_add(
-            fields
-                .saturating_mul(2)
-                .max(4)
-                .saturating_mul(size_of::<i32>()),
-        );
-    let aliases = casa_core::memory::btree_node_bytes::<i32, i32>(fields.saturating_mul(2));
-    ranges
-        .saturating_add(rows)
-        .saturating_add(aliases)
-        .saturating_add(matcher)
-}
-
-fn field_list(value: &str) -> MsResult<&str> {
-    // MSFieldGram permits a single pair of parentheses around the list.
-    if let Some(inside) = value.strip_prefix('(') {
-        inside
-            .strip_suffix(')')
-            .ok_or_else(|| MsError::InvalidInput(format!("unclosed FIELD list {value:?}")))
-    } else {
-        Ok(value)
-    }
-}
-
-fn field_terms(list: &str) -> impl Iterator<Item = &str> {
-    let mut delimiter = None;
-    list.split(move |character| {
-        match delimiter {
-            Some(close) if character == close => delimiter = None,
-            None if matches!(character, '"' | '/') => delimiter = Some(character),
-            _ => {}
-        }
-        character == ',' && delimiter.is_none()
-    })
-}
-
 /// The FIELD rows of `fields` that the nonempty selector `value` names,
 /// sorted and unique; possibly none.
 fn resolve_field_predicate_rows(
@@ -352,11 +287,6 @@ fn resolve_field_predicate_rows(
             .filter_map(|(id, holds)| holds.then_some(id as i32)),
     );
     Ok(ids)
-}
-
-/// MSFieldGram reads the full IDENTIFIER before SIDENTIFIER on a tie.
-fn field_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || b"_.{}+-=;@#%:! ".contains(&byte)
 }
 
 fn field_pattern_byte(byte: u8) -> bool {

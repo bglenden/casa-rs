@@ -41,6 +41,7 @@ pub use columns::load_uvw_column;
 use columns::{SelectedRowColumns, load_f64_column, load_field_ids, load_i32_column};
 mod edit;
 mod feed_expr;
+mod field_syntax;
 mod intent;
 pub mod parser;
 mod row_grammar;
