@@ -137,6 +137,22 @@ def test_ms_metadata_on_genuine_multi_ms(native_dataset, tmp_path):
     assert metadata.nrows() == metadata.summary()["nrows"] == original_rows + 1
     assert metadata.done() and native.done()
 
+    shutil.rmtree(mms / "SUBMSS" / b.name / "FEED")
+    broken = casa.msmetadata()
+    with pytest.raises(RuntimeError, match="FEED"):
+        broken.open(str(mms))
+    assert broken.done()
+
+    standalone = tools.msmetadata()
+    assert standalone.open(str(native_dataset))
+    try:
+        with pytest.raises(RuntimeError, match="FEED"):
+            standalone.open(str(mms))
+        assert standalone.name() == str(native_dataset)
+        assert standalone.fieldnames() == ["F"]
+    finally:
+        assert standalone.done()
+
 
 def test_ms_metadata_selected_reference_preserves_field_ephemeris(ephemeris_dataset):
     casa = pinned_casa()
