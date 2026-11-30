@@ -29,6 +29,12 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         return Err(TaskFailure::execution(format!("{outfile} exists.")).at("outfile"));
     }
     let infile = task.input_path("infile")?;
+    if casa_ms::observation_io::is_msv4_store(&infile) {
+        return Err(crate::calibration::cli::refuse_msv4(
+            "infile",
+            "sdgaincal requires an MSv2 MeasurementSet (#1055)",
+        ));
+    }
     let selection = MsSelection {
         selectdata: true,
         antenna: selector(task, "antenna")?.map(|antenna| format!("{antenna}&&&")),

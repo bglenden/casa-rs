@@ -1,0 +1,527 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//! Observation-boundary execution of `statwt` on MSv4 stores.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use casa_core::Complex32;
+use casa_core::measures::MjdHighPrec;
+use casa_ms::observation_io::{OpenOptions, open_update, with_calibration_observation};
+use casa_ms::schema::main_table::initial_model_visibility;
+use casa_ms::{MsSelection, ResolvedMsSelectionRow};
+use casa_observation::{
+    AccessRequest, AliasScope, BatchBuffers, CorrelationRequest, Grouping, ObservationError,
+    PartitionId, PatchValues, ReadEvent, Roles, TimeSelection, UpdateTarget, WeightChannels,
+    WeightRequest, WritableRole,
+};
+use ndarray::{Array3, ArrayD, Axis, IxDyn, ShapeBuilder, s};
+
+use super::channels::Channels;
+use super::classic::Moments;
+use super::grouping::Boundary;
+use super::{
+    Samples, StatWtChannelBin, StatWtOptions, StatWtSummary, StatWtTimeBin, add_summary,
+    estimate_variances,
+};
+use crate::solve::observation_selection::GainObservationSelection;
+
+struct SampleRecord {
+    row: ResolvedMsSelectionRow,
+    boundary: Boundary,
+    exposure: f64,
+    sample: Samples,
+}
+
+struct ComputedRow {
+    spw_id: i32,
+    n_corr: usize,
+    weights: Vec<f32>,
+}
+
+/// Run CASA `statwt` on an MSv4 store, returning summary statistics and optionally
+/// persisting per-channel weights and flags when `preview` is false.
+pub fn estimate_statwt_msv4(
+    path: &Path,
+    selection: &MsSelection,
+    options: &StatWtOptions,
+    preview: bool,
+) -> Result<StatWtSummary, ObservationError> {
+    validate_options(options)?;
+
+    let (selected_partitions, resolved, records, channels, batch_bytes) =
+        collect_records_and_channels(path, selection, options)?;
+
+    let mut grouped: super::grouping::GroupedRows<'_> = BTreeMap::new();
+    for rec in &records {
+        grouped.entry((0, rec.row.data_desc_id)).or_default().push((
+            &rec.row,
+            rec.boundary,
+            rec.exposure,
+        ));
+    }
+    let groups = super::grouping::split_groups(grouped, options.time_bin, options.sliding)
+        .map_err(|err| ObservationError::InvalidRequest {
+            reason: err.to_string(),
+        })?;
+
+    let mut summary = Moments::default();
+    let mut computed: Vec<Option<ComputedRow>> = (0..records.len()).map(|_| None).collect();
+    for group in &groups {
+        let channel_plan = &channels[&group.rows[0].spectral_window_id];
+        let group_samples: Vec<Samples> = group
+            .rows
+            .iter()
+            .map(|row| {
+                let src = &records[row.row_index].sample;
+                Samples {
+                    values: src.values.clone(),
+                    flags: src.flags.clone(),
+                }
+            })
+            .collect();
+        let n_corr = group_samples[0].values.len_of(Axis(0));
+        let n_chan = group_samples[0].values.len_of(Axis(1));
+        if n_chan != channel_plan.fit.len()
+            || group_samples
+                .iter()
+                .any(|s| s.values.shape() != [n_corr, n_chan])
+        {
+            return Err(ObservationError::InvalidBatch {
+                reason: "visibility shape disagrees with spectral window".into(),
+            });
+        }
+        let mut previous_window = 0..0;
+        let mut variances = Vec::new();
+        let mut weights = Vec::new();
+        for (index, (&row, sample)) in group.rows.iter().zip(&group_samples).enumerate() {
+            let window = group.window(index, options.time_bin, options.sliding);
+            if window != previous_window {
+                variances = estimate_variances(
+                    &group_samples[window.clone()],
+                    &group.exposures[window.clone()],
+                    channel_plan,
+                    options,
+                );
+                previous_window = window;
+            }
+            let exposure = group.exposures[index];
+            weights.clear();
+            weights.extend(variances.iter().map(|&variance| {
+                if variance == 0.0 {
+                    0.0
+                } else {
+                    (exposure / variance) as f32
+                }
+            }));
+            add_summary(
+                &mut summary,
+                sample,
+                &weights,
+                channel_plan,
+                true,
+                options.combine.correlations,
+            );
+            computed[row.row_index] = Some(ComputedRow {
+                spw_id: row.spectral_window_id,
+                n_corr,
+                weights: weights.clone(),
+            });
+        }
+    }
+
+    if !preview {
+        persist_msv4_updates(
+            path,
+            &selected_partitions,
+            &resolved,
+            &channels,
+            &computed,
+            batch_bytes,
+            options,
+        )?;
+    }
+
+    Ok(StatWtSummary {
+        mean: summary.mean(),
+        variance: summary.sample_variance(),
+    })
+}
+
+fn validate_options(options: &StatWtOptions) -> Result<(), ObservationError> {
+    if options.minimum_samples < 2 {
+        return Err(ObservationError::InvalidRequest {
+            reason: "minsamp must be at least 2".into(),
+        });
+    }
+    if matches!(options.time_bin, StatWtTimeBin::Timestamps(0))
+        || matches!(options.time_bin, StatWtTimeBin::Seconds(v) if v <= 0.0 || !v.is_finite())
+    {
+        return Err(ObservationError::InvalidRequest {
+            reason: "statwt time bin must be positive".into(),
+        });
+    }
+    if matches!(options.channel_bin, StatWtChannelBin::Channels(0))
+        || matches!(options.channel_bin, StatWtChannelBin::Hertz(v) if v <= 0.0 || !v.is_finite())
+    {
+        return Err(ObservationError::InvalidRequest {
+            reason: "statwt channel bin must be positive".into(),
+        });
+    }
+    Ok(())
+}
+
+type CollectedStatWt = (
+    Vec<PartitionId>,
+    GainObservationSelection,
+    Vec<SampleRecord>,
+    BTreeMap<i32, Channels>,
+    usize,
+);
+
+fn collect_records_and_channels(
+    path: &Path,
+    selection: &MsSelection,
+    options: &StatWtOptions,
+) -> Result<CollectedStatWt, ObservationError> {
+    with_calibration_observation(
+        path,
+        |_| Ok(()),
+        |input| {
+            let resolved = GainObservationSelection::resolve_msv4_field_scan_spw(
+                &input,
+                selection,
+                "MSv4 statwt only supports field, scan, array, observation, and whole-window spw via field/scan/spw",
+            )?;
+            let catalogue = input.observation.catalogue();
+            let read_group = if options.data_column.raw() {
+                "base"
+            } else {
+                "corrected"
+            };
+            let mut selected_partitions = Vec::new();
+            let mut spw_ids = Vec::new();
+            for id in catalogue.partition_ids() {
+                let partition = catalogue.partition(id);
+                let persisted = &input.partitions[id.0 as usize];
+                if !resolved.holds_partition(partition, persisted) {
+                    continue;
+                }
+                if !options.data_column.raw() && partition.data_group("corrected").is_none() {
+                    return Err(ObservationError::InvalidRequest {
+                        reason: "statwt requires the corrected data group".into(),
+                    });
+                }
+                selected_partitions.push(id);
+                spw_ids.push(persisted.window as i32);
+            }
+            if selected_partitions.is_empty() {
+                return Err(ObservationError::InvalidRequest {
+                    reason: "MeasurementSet has zero selected rows".into(),
+                });
+            }
+            let channels = super::channels::prepare_spws(input.subtables, &spw_ids, options)
+                .map_err(|err| ObservationError::InvalidRequest {
+                    reason: err.to_string(),
+                })?;
+            let ddid_table = input.subtables.data_description().map_err(|err| {
+                ObservationError::InvalidRequest {
+                    reason: err.to_string(),
+                }
+            })?;
+
+            let mut records = Vec::new();
+            for &id in &selected_partitions {
+                let part_has_model = options.data_column.residual()
+                    && catalogue.partition(id).data_group("model").is_some();
+                collect_partition_records(
+                    &input,
+                    id,
+                    read_group,
+                    part_has_model,
+                    &resolved,
+                    &ddid_table,
+                    options,
+                    &mut records,
+                )?;
+            }
+            if records.is_empty() {
+                return Err(ObservationError::InvalidRequest {
+                    reason: "MeasurementSet has zero selected rows".into(),
+                });
+            }
+            Ok((
+                selected_partitions,
+                resolved,
+                records,
+                channels,
+                (input.available_bytes / 2).max(1),
+            ))
+        },
+    )?
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reads one partition's occupied statwt samples into the accumulator"
+)]
+fn collect_partition_records(
+    input: &casa_ms::observation_io::CalibrationObservation<'_>,
+    id: PartitionId,
+    read_group: &str,
+    has_model: bool,
+    resolved: &GainObservationSelection,
+    ddid_table: &casa_ms::MsDataDescription<'_>,
+    options: &StatWtOptions,
+    records: &mut Vec<SampleRecord>,
+) -> Result<(), ObservationError> {
+    let catalogue = input.observation.catalogue();
+    let partition = catalogue.partition(id);
+    let persisted = &input.partitions[id.0 as usize];
+    let pol_id = ddid_table
+        .polarization_id(persisted.data_description as usize)
+        .map_err(|err| ObservationError::InvalidRequest {
+            reason: err.to_string(),
+        })?;
+    let corr_init: Vec<Complex32> = partition
+        .correlations
+        .iter()
+        .map(|c| initial_model_visibility(c.casacore_code()))
+        .collect();
+    let req = AccessRequest {
+        partitions: vec![id],
+        data_group: read_group.to_owned(),
+        roles: Roles {
+            values: true,
+            flags: true,
+            weights: true,
+            uvw: false,
+            time_centroid: false,
+            interval: false,
+            exposure: true,
+            scan: true,
+        },
+        channels: 0..partition.frequencies_hz.len(),
+        correlations: CorrelationRequest::ALL,
+        times: TimeSelection::All,
+        fields: resolved.fields.clone(),
+        weights: WeightRequest::Stored,
+        grouping: Grouping::None,
+        batch_bytes: input.available_bytes / if has_model { 2 } else { 1 },
+    };
+    let mut trav = input.observation.bind_read(&req)?;
+    let mut model_trav = if has_model {
+        let mut mreq = req.clone();
+        mreq.data_group = "model".to_owned();
+        Some(input.observation.bind_read(&mreq)?)
+    } else {
+        None
+    };
+    let mut bufs = BatchBuffers::default();
+    let mut m_bufs = BatchBuffers::default();
+    let zero = MjdHighPrec::new(0.0, 0.0);
+    while let Some(ReadEvent::Batch(batch)) = trav.next(&mut bufs)? {
+        let m_batch = match model_trav.as_mut() {
+            Some(mt) => loop {
+                match mt.next(&mut m_bufs)? {
+                    Some(ReadEvent::Batch(mb)) => break Some(mb),
+                    Some(_) => continue,
+                    None => {
+                        return Err(ObservationError::InvalidBatch {
+                            reason: "model data group ended early".into(),
+                        });
+                    }
+                }
+            },
+            None => None,
+        };
+        let vals = batch.group.values.expect("values requested");
+        let flags = batch.group.flags.expect("flags requested");
+        let weights = batch.group.weights.expect("weights requested");
+        let m_vals = m_batch.as_ref().map(|mb| mb.group.values.expect("model"));
+        let per_time = batch.samples_per_time().max(1);
+        let n_chan = partition.frequencies_hz.len();
+        let n_corr = partition.correlations.len();
+        for time_index in 0..batch.times() {
+            let scan_id = batch.scan.map(|scans| scans[time_index]);
+            if !resolved.holds_scan(scan_id) {
+                continue;
+            }
+            let scan_number = scan_id
+                .and_then(|s| batch.catalogue.scans[s.0 as usize].number)
+                .unwrap_or(-1);
+            let field_id = batch.field[time_index].0 as i32;
+            let time_mjd = batch.time.seconds_since(time_index, zero);
+            let boundary = Boundary {
+                scan: if options.combine.scans {
+                    0
+                } else {
+                    scan_number
+                },
+                state: 0,
+                field: if options.combine.fields { 0 } else { field_id },
+            };
+            for (baseline_offset, baseline) in batch.baselines.iter().enumerate() {
+                let sample = time_index * per_time + baseline_offset;
+                if !weights
+                    .slice(s![sample, .., ..])
+                    .iter()
+                    .any(|w| w.is_finite())
+                {
+                    continue;
+                }
+                let exposure = batch.exposure_s(sample).unwrap_or(1.0);
+                let mut v_buf = Vec::with_capacity(n_corr * n_chan);
+                let mut f_buf = Vec::with_capacity(n_corr * n_chan);
+                for chan in 0..n_chan {
+                    for corr in 0..n_corr {
+                        let mut v = vals[[sample, chan, corr]];
+                        if options.data_column.residual() {
+                            let m = m_vals.map_or(corr_init[corr], |mv| mv[[sample, chan, corr]]);
+                            v -= m;
+                        }
+                        v_buf.push(v);
+                        f_buf.push(flags[[sample, chan, corr]]);
+                    }
+                }
+                let row_index = records.len();
+                let row = ResolvedMsSelectionRow {
+                    row_index,
+                    field_id,
+                    data_desc_id: persisted.data_description as i32,
+                    spectral_window_id: persisted.window as i32,
+                    polarization_id: pol_id,
+                    antenna1_id: baseline.antenna1.0 as i32,
+                    antenna2_id: baseline.antenna2.0 as i32,
+                    flag_row: false,
+                    time_mjd_seconds: time_mjd,
+                };
+                records.push(SampleRecord {
+                    row,
+                    boundary,
+                    exposure,
+                    sample: Samples {
+                        values: ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), v_buf)
+                            .expect("valid sample shape"),
+                        flags: ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), f_buf)
+                            .expect("valid flag shape"),
+                    },
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn persist_msv4_updates(
+    path: &Path,
+    selected_partitions: &[PartitionId],
+    resolved: &GainObservationSelection,
+    channels: &BTreeMap<i32, Channels>,
+    computed: &[Option<ComputedRow>],
+    batch_bytes: usize,
+    options: &StatWtOptions,
+) -> Result<(), ObservationError> {
+    let targets = [
+        UpdateTarget {
+            aliases: AliasScope::Accept,
+            ..UpdateTarget::new("base", WritableRole::Weights)
+        },
+        UpdateTarget {
+            aliases: AliasScope::Accept,
+            ..UpdateTarget::new("base", WritableRole::Flags)
+        },
+    ];
+    let session = open_update(path, &OpenOptions::default(), &targets)?;
+    let obs = session.observation();
+    let catalogue = obs.catalogue();
+    let mut row_cursor = 0usize;
+    for &id in selected_partitions {
+        let partition = catalogue.partition(id);
+        let req = AccessRequest {
+            partitions: vec![id],
+            data_group: "base".to_owned(),
+            roles: Roles {
+                values: false,
+                flags: true,
+                weights: true,
+                uvw: false,
+                time_centroid: false,
+                interval: false,
+                exposure: false,
+                scan: true,
+            },
+            channels: 0..partition.frequencies_hz.len(),
+            correlations: CorrelationRequest::ALL,
+            times: TimeSelection::All,
+            fields: resolved.fields.clone(),
+            weights: WeightRequest::Stored,
+            grouping: Grouping::None,
+            batch_bytes,
+        };
+        let mut trav = obs.bind_read(&req)?;
+        let mut updater = session.updater(&req, &[0, 1])?;
+        let mut bufs = BatchBuffers::default();
+        while let Some(ReadEvent::Batch(batch)) = trav.next(&mut bufs)? {
+            let flags = batch.group.flags.expect("flags requested");
+            let weights = batch.group.weights.expect("weights requested");
+            let shape = batch.shape();
+            let mut out_weights: Array3<f32> = weights.to_owned();
+            let mut set_flags = Array3::<bool>::from_elem(shape, false);
+            let per_time = batch.samples_per_time().max(1);
+            let mut any_written = false;
+            for time_index in 0..batch.times() {
+                let scan_id = batch.scan.map(|scans| scans[time_index]);
+                if !resolved.holds_scan(scan_id) {
+                    continue;
+                }
+                for baseline_offset in 0..batch.baselines.len() {
+                    let sample = time_index * per_time + baseline_offset;
+                    if !weights
+                        .slice(s![sample, .., ..])
+                        .iter()
+                        .any(|w| w.is_finite())
+                    {
+                        continue;
+                    }
+                    any_written = true;
+                    let computed_row = computed[row_cursor]
+                        .as_ref()
+                        .expect("matching selected statwt row");
+                    row_cursor += 1;
+                    let ch_plan = &channels[&computed_row.spw_id];
+                    for (bin, bounds) in ch_plan.bins.iter().enumerate() {
+                        for corr in 0..computed_row.n_corr {
+                            let weight = computed_row.weights[bin * computed_row.n_corr + corr];
+                            let rejected = weight == 0.0
+                                || options.weight_range.is_some_and(|[low, high]| {
+                                    f64::from(weight) < low || f64::from(weight) > high
+                                });
+                            for chan in bounds.clone() {
+                                out_weights[[sample, chan, corr]] =
+                                    if rejected { 0.0 } else { weight };
+                                if rejected && !flags[[sample, chan, corr]] {
+                                    set_flags[[sample, chan, corr]] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if any_written {
+                let patches = [
+                    PatchValues::Weights {
+                        values: out_weights.view(),
+                        channels: WeightChannels::Delivered,
+                    },
+                    PatchValues::Flags {
+                        set: Some(set_flags.view()),
+                        clear: None,
+                    },
+                ];
+                updater.write(&batch, &patches)?;
+            }
+        }
+        updater.finish()?;
+    }
+    Ok(())
+}

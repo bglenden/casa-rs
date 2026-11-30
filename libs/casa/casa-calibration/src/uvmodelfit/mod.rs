@@ -129,7 +129,9 @@ pub fn fit_visibility_component(
         (model, Equations::default())
     } else {
         let input = samples::FitSamples::new(ms, selection)?;
-        solve_model(&input, model, vary, request.iterations as usize)?
+        solve_model(model, vary, request.iterations as usize, |trial| {
+            input.equations(trial, &vary)
+        })?
     };
     let mut parameters = fitted.values[..count].to_vec();
     let mut formal_errors = equations.formal_errors(&vary[..count]);
@@ -182,12 +184,12 @@ fn fit_phase_centre(
 }
 
 fn solve_model(
-    input: &samples::FitSamples<'_>,
     mut model: FitModel,
-    vary: [bool; PARAMETERS],
+    _vary: [bool; PARAMETERS],
     iterations: usize,
+    mut evaluate: impl FnMut(FitModel) -> MsResult<Equations>,
 ) -> MsResult<(FitModel, Equations)> {
-    let mut previous = input.equations(model, &vary)?;
+    let mut previous = evaluate(model)?;
     let mut damping = 0.001;
     let mut accepted = 0;
     // UVMod limits retries as well as accepted steps.
@@ -206,7 +208,7 @@ fn solve_model(
             continue;
         };
         let trial = model.update(delta.try_into().expect("one step per parameter"));
-        let attempted = input.equations(trial, &vary)?;
+        let attempted = evaluate(trial)?;
         // UVMod accepts improvements and tolerates rounding at the same chi-square.
         let increase = attempted.chi_square - previous.chi_square;
         if increase < f64::EPSILON {
@@ -407,4 +409,280 @@ impl Equations {
 
 fn invalid(error: impl std::fmt::Display) -> MsError {
     MsError::InvalidInput(error.to_string())
+}
+
+/// Fit one single-component visibility model to selected MSv4 data without modifying the store.
+pub fn fit_visibility_component_msv4(
+    path: &std::path::Path,
+    selection: &casa_ms::MsSelection,
+    request: VisibilityFitRequest<'_>,
+) -> Result<VisibilityComponentFit, casa_ms::observation_io::ObservationError> {
+    use casa_ms::observation_io::with_calibration_observation;
+    use casa_observation::ObservationError;
+
+    let count = request.shape.count();
+    if request.initial.len() != count || request.initial.iter().any(|number| !number.is_finite()) {
+        return Err(ObservationError::InvalidRequest {
+            reason: format!("the component needs {count} finite parameter values"),
+        });
+    }
+    if request
+        .vary
+        .get(count..)
+        .is_some_and(|extra| extra.contains(&false))
+    {
+        return Err(ObservationError::InvalidRequest {
+            reason: "varypar selects a parameter outside the component".into(),
+        });
+    }
+    let mut values = [0.0; PARAMETERS];
+    values[..count].copy_from_slice(request.initial);
+    values[5] = values[5].to_radians();
+    let vary =
+        std::array::from_fn(|index| index < count && request.vary.get(index) != Some(&false));
+    let model = FitModel {
+        shape: request.shape,
+        values,
+    };
+
+    with_calibration_observation(
+        path,
+        |_| Ok(()),
+        |input| {
+            let (resolved, selected_partitions, parallel_by_partition, centre) =
+                resolve_msv4_fit_context(&input, selection)?;
+            let evaluate = |trial: FitModel| {
+                accumulate_msv4_equations(
+                    &input,
+                    &resolved,
+                    &selected_partitions,
+                    &parallel_by_partition,
+                    trial,
+                    &vary,
+                )
+            };
+            let (fitted, equations) = if request.iterations < 0 {
+                (model, Equations::default())
+            } else {
+                solve_model(model, vary, request.iterations as usize, evaluate).map_err(|err| {
+                    ObservationError::InvalidRequest {
+                        reason: err.to_string(),
+                    }
+                })?
+            };
+            let mut parameters = fitted.values[..count].to_vec();
+            let mut formal_errors = equations.formal_errors(&vary[..count]);
+            if count == PARAMETERS {
+                parameters[5] = parameters[5].to_degrees();
+                formal_errors[5] = formal_errors[5].to_degrees();
+            }
+            let component =
+                fitted
+                    .component(&centre)
+                    .map_err(|err| ObservationError::InvalidRequest {
+                        reason: err.to_string(),
+                    })?;
+            Ok(VisibilityComponentFit {
+                parameters,
+                formal_errors,
+                component,
+            })
+        },
+    )?
+}
+
+type Msv4FitContext = (
+    crate::solve::observation_selection::GainObservationSelection,
+    Vec<casa_observation::PartitionId>,
+    std::collections::BTreeMap<casa_observation::PartitionId, Vec<usize>>,
+    MDirection,
+);
+
+fn resolve_msv4_fit_context(
+    input: &casa_ms::observation_io::CalibrationObservation<'_>,
+    selection: &casa_ms::MsSelection,
+) -> Result<Msv4FitContext, casa_ms::observation_io::ObservationError> {
+    use casa_observation::ObservationError;
+    use std::collections::BTreeSet;
+
+    let resolved =
+        crate::solve::observation_selection::GainObservationSelection::resolve_msv4_field_scan_spw(
+            input,
+            selection,
+            "MSv4 uvmodelfit only supports field, scan, and whole-window spw selection",
+        )?;
+    let catalogue = input.observation.catalogue();
+    let mut selected_fields = BTreeSet::new();
+    let mut selected_partitions = Vec::new();
+    let mut parallel_by_partition = std::collections::BTreeMap::new();
+    for id in catalogue.partition_ids() {
+        let partition = catalogue.partition(id);
+        let persisted = &input.partitions[id.0 as usize];
+        if !resolved.holds_partition(partition, persisted) {
+            continue;
+        }
+        selected_partitions.push(id);
+        let parallel: Vec<usize> = partition
+            .correlations
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, c)| matches!(c.casacore_code(), 5 | 8 | 9 | 12).then_some(idx))
+            .collect();
+        parallel_by_partition.insert(id, parallel);
+        if let Some(fields) = persisted.base_fields {
+            for (index, &field) in fields.iter().enumerate() {
+                let scan_ok = persisted
+                    .scans
+                    .and_then(|scans| scans.get(index).copied())
+                    .is_none_or(|scan| resolved.holds_scan(Some(scan)));
+                if resolved.fields.holds(field) && scan_ok {
+                    selected_fields.insert(field.0 as i32);
+                }
+            }
+        }
+    }
+    let Some(&field_id) = selected_fields.iter().next() else {
+        return Err(ObservationError::InvalidRequest {
+            reason: "no rows in the visibility fit selection".into(),
+        });
+    };
+    if selected_fields.len() != 1 {
+        return Err(ObservationError::InvalidRequest {
+            reason: "visibility model fitting requires a single field".into(),
+        });
+    }
+    let field_table = input
+        .subtables
+        .field()
+        .map_err(|err| ObservationError::InvalidRequest {
+            reason: err.to_string(),
+        })?;
+    if field_table
+        .num_poly(field_id as usize)
+        .map_err(|err| ObservationError::InvalidRequest {
+            reason: err.to_string(),
+        })?
+        != 0
+    {
+        return Err(ObservationError::Unsupported {
+            what: "MSv4 uvmodelfit does not support polynomial FIELD phase centers",
+        });
+    }
+    let centre = raw_field_phase_direction(input.subtables, field_id as usize).map_err(|err| {
+        ObservationError::InvalidRequest {
+            reason: err.to_string(),
+        }
+    })?;
+    Ok((resolved, selected_partitions, parallel_by_partition, centre))
+}
+
+fn accumulate_msv4_equations(
+    input: &casa_ms::observation_io::CalibrationObservation<'_>,
+    resolved: &crate::solve::observation_selection::GainObservationSelection,
+    selected_partitions: &[casa_observation::PartitionId],
+    parallel_by_partition: &std::collections::BTreeMap<casa_observation::PartitionId, Vec<usize>>,
+    trial: FitModel,
+    vary: &[bool; PARAMETERS],
+) -> MsResult<Equations> {
+    use casa_observation::{
+        AccessRequest, BatchBuffers, CorrelationRequest, Grouping, ReadEvent, Roles, TimeSelection,
+        WeightRequest,
+    };
+    use ndarray::s;
+
+    let catalogue = input.observation.catalogue();
+    let transform = trial.transform()?;
+    let mut equations = Equations::default();
+    for &id in selected_partitions {
+        let partition = catalogue.partition(id);
+        let data_group = if partition.data_group("corrected").is_some() {
+            "corrected"
+        } else {
+            "base"
+        };
+        let parallel = &parallel_by_partition[&id];
+        let request = AccessRequest {
+            partitions: vec![id],
+            data_group: data_group.to_owned(),
+            roles: Roles {
+                values: true,
+                flags: true,
+                weights: true,
+                uvw: true,
+                time_centroid: false,
+                interval: false,
+                exposure: false,
+                scan: resolved.scans.is_some(),
+            },
+            channels: 0..partition.frequencies_hz.len(),
+            correlations: CorrelationRequest::ALL,
+            times: TimeSelection::All,
+            fields: resolved.fields.clone(),
+            weights: WeightRequest::Stored,
+            grouping: Grouping::None,
+            batch_bytes: input.available_bytes,
+        };
+        let mut traversal = input.observation.bind_read(&request).map_err(invalid)?;
+        let mut buffers = BatchBuffers::default();
+        while let Some(ReadEvent::Batch(batch)) = traversal.next(&mut buffers).map_err(invalid)? {
+            let vals = batch.group.values.expect("values requested");
+            let flags = batch.group.flags.expect("flags requested");
+            let weights = batch.group.weights.expect("weights requested");
+            let uvw = batch.group.uvw.expect("uvw requested");
+            let per_time = batch.samples_per_time().max(1);
+            let frequencies = &partition.frequencies_hz;
+            for time_index in 0..batch.times() {
+                if !resolved.holds_scan(batch.scan.map(|scans| scans[time_index])) {
+                    continue;
+                }
+                for (baseline_offset, baseline) in batch.baselines.iter().enumerate() {
+                    if baseline.is_auto() {
+                        continue;
+                    }
+                    let sample = time_index * per_time + baseline_offset;
+                    if !weights
+                        .slice(s![sample, .., ..])
+                        .iter()
+                        .any(|w| w.is_finite())
+                    {
+                        continue;
+                    }
+                    let n_corr = partition.correlations.len();
+                    let uvw_metres = uvw.metres();
+                    let coord = [
+                        uvw_metres[[sample, 0]],
+                        uvw_metres[[sample, 1]],
+                        uvw_metres[[sample, 2]],
+                    ];
+                    let baseline_transform = transform.at_baseline(coord);
+                    for (chan, &frequency) in frequencies.iter().enumerate() {
+                        if flags.slice(s![sample, chan, ..]).iter().any(|&f| f) {
+                            continue;
+                        }
+                        let w_first = weights[[sample, chan, 0]];
+                        let w_last = weights[[sample, chan, n_corr - 1]];
+                        let weight = f64::from((w_first + w_last) * 0.5);
+                        if !weight.is_finite() || weight <= 0.0 {
+                            continue;
+                        }
+                        let shape = baseline_transform
+                            .at_frequency(frequency)
+                            .map_err(invalid)?;
+                        let (predicted, slopes) = trial.derivatives(coord, frequency, shape);
+                        for &corr in parallel {
+                            let value = vals[[sample, chan, corr]];
+                            let measured = Complex64::new(f64::from(value.re), f64::from(value.im));
+                            equations.add(measured - predicted, &slopes, weight, vary);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if equations.sum_weight.is_nan() || equations.sum_weight <= 0.0 {
+        return Err(invalid(
+            "found no unflagged weighted visibility data to fit",
+        ));
+    }
+    Ok(equations)
 }

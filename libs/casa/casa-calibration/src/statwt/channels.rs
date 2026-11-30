@@ -18,11 +18,19 @@ pub(super) fn prepare(
     selection: &[ResolvedMsSelectionRow],
     options: &StatWtOptions,
 ) -> MsResult<BTreeMap<i32, Channels>> {
+    let spws: Vec<i32> = selection.iter().map(|row| row.spectral_window_id).collect();
+    prepare_spws(ms, &spws, options)
+}
+
+pub(super) fn prepare_spws(
+    ms: &MeasurementSet,
+    spw_ids: &[i32],
+    options: &StatWtOptions,
+) -> MsResult<BTreeMap<i32, Channels>> {
     let fitted = ms.resolve_spw_selector(&options.fit_spw)?;
     let windows = ms.spectral_window()?;
     let mut channels = BTreeMap::new();
-    for row in selection {
-        let spw = row.spectral_window_id;
+    for &spw in spw_ids {
         let std::collections::btree_map::Entry::Vacant(entry) = channels.entry(spw) else {
             continue;
         };

@@ -385,8 +385,16 @@ impl ModelInputs {
         };
         for ((_, state), rows) in buffers {
             let first = rows[0];
-            let state =
-                state.map_or_else(|| get_i32(ms.main_table(), first.row_index, "STATE_ID"), Ok)?;
+            let state = state.map_or_else(
+                || {
+                    if ms.path().is_none() {
+                        Ok(0)
+                    } else {
+                        get_i32(ms.main_table(), first.row_index, "STATE_ID")
+                    }
+                },
+                Ok,
+            )?;
             let selection = [first.field_id, first.data_spw_id, first.scan_number, state];
             let focus_rows = if self.finite_fields.contains(&first.field_id) {
                 rows.iter()

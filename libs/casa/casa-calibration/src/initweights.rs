@@ -392,3 +392,147 @@ fn write_values(
     }
     Ok(())
 }
+
+/// Initialize per-channel MSv4 `WEIGHT` values (`ones`, `nyq`, or `weight` validation).
+pub fn initialize_msv4(
+    path: &std::path::Path,
+    mode: Mode,
+) -> Result<(), casa_ms::observation_io::ObservationError> {
+    use casa_ms::observation_io::{OpenOptions, default_memory_bytes, open, open_update};
+    use casa_observation::{
+        AccessRequest, AliasScope, BatchBuffers, CorrelationRequest, FieldSelection, Grouping,
+        ObservationError, PatchValues, ReadEvent, Roles, TimeSelection, UpdateTarget,
+        WeightChannels, WeightRequest, WritableRole,
+    };
+    use ndarray::{Array3, s};
+
+    if mode == Mode::Weight {
+        let _obs = open(path, &OpenOptions::default())?;
+        return Ok(());
+    }
+    if !matches!(mode, Mode::Ones | Mode::Nyquist) {
+        return Err(ObservationError::Unsupported {
+            what: "initweights mode on MSv4 (supported: ones, nyq, weight with dowtsp=True)",
+        });
+    }
+    let (spw_bandwidths, partition_windows): (Vec<f64>, Vec<usize>) = if mode == Mode::Nyquist {
+        casa_ms::observation_io::with_calibration_observation(
+            path,
+            |_| Ok(()),
+            |input| {
+                let spw = input.subtables.spectral_window().map_err(|err| {
+                    ObservationError::InvalidRequest {
+                        reason: err.to_string(),
+                    }
+                })?;
+                let bws = (0..spw.row_count())
+                    .map(|id| {
+                        let widths = spw.effective_bw(id).map_err(|err| {
+                            ObservationError::InvalidRequest {
+                                reason: err.to_string(),
+                            }
+                        })?;
+                        Ok::<_, ObservationError>(
+                            widths.iter().sum::<f64>() / widths.len().max(1) as f64,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let windows = input
+                    .partitions
+                    .iter()
+                    .map(|p| p.window as usize)
+                    .collect::<Vec<_>>();
+                Ok((bws, windows))
+            },
+        )??
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let batch_bytes = (default_memory_bytes()? / 2).max(1);
+    let targets = [UpdateTarget {
+        aliases: AliasScope::Accept,
+        ..UpdateTarget::new("base", WritableRole::Weights)
+    }];
+    let session = open_update(path, &OpenOptions::default(), &targets)?;
+    let obs = session.observation();
+    let catalogue = obs.catalogue();
+    for id in catalogue.partition_ids() {
+        let partition = catalogue.partition(id);
+        let request = AccessRequest {
+            partitions: vec![id],
+            data_group: "base".to_owned(),
+            roles: Roles {
+                values: false,
+                flags: false,
+                weights: true,
+                uvw: false,
+                time_centroid: false,
+                interval: false,
+                exposure: mode == Mode::Nyquist,
+                scan: false,
+            },
+            channels: 0..partition.frequencies_hz.len(),
+            correlations: CorrelationRequest::ALL,
+            times: TimeSelection::All,
+            fields: FieldSelection::All,
+            weights: WeightRequest::Stored,
+            grouping: Grouping::None,
+            batch_bytes,
+        };
+        let mut traversal = obs.bind_read(&request)?;
+        let mut updater = session.updater(&request, &[0])?;
+        let mut buffers = BatchBuffers::default();
+        while let Some(ReadEvent::Batch(batch)) = traversal.next(&mut buffers)? {
+            let weights = batch.group.weights.expect("weights requested");
+            let mut out: Array3<f32> = weights.to_owned();
+            let [n_samples, n_chan, n_corr] = batch.shape();
+            let per_time = batch.samples_per_time().max(1);
+            let mut any_written = false;
+            for sample in 0..n_samples {
+                if !weights
+                    .slice(s![sample, .., ..])
+                    .iter()
+                    .any(|w| w.is_finite())
+                {
+                    continue;
+                }
+                any_written = true;
+                let value = match mode {
+                    Mode::Ones => 1.0_f32,
+                    Mode::Nyquist => {
+                        let baseline = batch.baselines[sample % per_time];
+                        let factor = if baseline.is_auto() { 1.0 } else { 2.0 };
+                        let exposure = batch.exposure_s(sample).ok_or(
+                            ObservationError::Unsupported {
+                                what: "MSv4 initweights nyq requires EFFECTIVE_INTEGRATION_TIME",
+                            },
+                        )?;
+                        let spw_id = partition_windows[id.0 as usize];
+                        let bw = spw_bandwidths.get(spw_id).copied().ok_or(
+                            ObservationError::InvalidRequest {
+                                reason: "missing spectral window effective bandwidth".into(),
+                            },
+                        )?;
+                        (factor * bw * exposure) as f32
+                    }
+                    _ => unreachable!(),
+                };
+                for chan in 0..n_chan {
+                    for corr in 0..n_corr {
+                        out[[sample, chan, corr]] = value;
+                    }
+                }
+            }
+            if any_written {
+                let patch = [PatchValues::Weights {
+                    values: out.view(),
+                    channels: WeightChannels::All,
+                }];
+                updater.write(&batch, &patch)?;
+            }
+        }
+        updater.finish()?;
+    }
+    Ok(())
+}

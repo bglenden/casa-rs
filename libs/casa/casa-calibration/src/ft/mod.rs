@@ -8,6 +8,7 @@ mod imager_sources;
 pub(crate) mod legacy_aw;
 pub(crate) mod legacy_pbw;
 pub(crate) mod moving_source;
+pub mod observation;
 pub(crate) mod predictcomp;
 pub mod setjy;
 pub(crate) mod settings;
@@ -90,13 +91,15 @@ pub fn model_entry(
             }
         }
     }
+    let index_combination = if ms.path().is_none() {
+        vec![[-1, -1, -1, 0]]
+    } else {
+        selected_model_combinations(ms, &selected.row_indices().collect::<Vec<_>>())?
+            .index_combination
+    };
     Ok(VirtualModelEntry {
         kind,
-        index_combination: selected_model_combinations(
-            ms,
-            &selected.row_indices().collect::<Vec<_>>(),
-        )?
-        .index_combination,
+        index_combination,
         channel_selection,
         container,
     })

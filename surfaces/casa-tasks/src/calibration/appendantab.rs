@@ -6,8 +6,15 @@ use casa_calibration::appendantab::{AppendantabError, AppendantabRequest, run_ap
 use casa_contracts::CasaValue;
 
 pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+    let input = task.input_path("vis")?;
+    if casa_ms::observation_io::is_msv4_store(&input) {
+        return Err(crate::calibration::cli::refuse_msv4(
+            "vis",
+            "appendantab requires an MSv2 MeasurementSet (#1055)",
+        ));
+    }
     let request = AppendantabRequest {
-        input: task.input_path("vis")?,
+        input,
         output: task.path("outvis")?,
         antab: task.input_path("antab")?,
         overwrite: task.flag("overwrite")?,

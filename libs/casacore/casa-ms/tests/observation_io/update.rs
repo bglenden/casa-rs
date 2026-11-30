@@ -147,10 +147,60 @@ fn a_model_pass_reads_one_group_and_writes_another() {
     }
 
     let v4 = fixture(root.path(), "ms_trial.ps.zarr");
-    assert!(matches!(
-        open_update(&v4, &OpenOptions::default(), &[created]),
-        Err(ObservationError::Unsupported { .. })
-    ));
+    let unsupported_group = UpdateTarget {
+        create: true,
+        ..UpdateTarget::new("custom", WritableRole::Visibilities)
+    };
+    assert!(open_update(&v4, &OpenOptions::default(), &[unsupported_group]).is_err());
+
+    let session_model = open_update(&v4, &OpenOptions::default(), std::slice::from_ref(&created))
+        .expect("v4 model create");
+    assert!(session_model.targets()[0].created);
+    assert_eq!(session_model.targets()[0].variable, "VISIBILITY_MODEL");
+    let four_model = per_times(session_model.observation(), request(0..8, 0), 4);
+    pass(&session_model, &four_model, &[0], |batch| {
+        vec![Owned::Visibilities(
+            batch.group.values.expect("values").mapv(model),
+        )]
+    })
+    .expect("v4 model pass");
+    drop(session_model);
+    let v4_model = read(&v4, "model", 0..8);
+    assert_eq!(
+        read(&v4, "base", 0..8),
+        reference,
+        "base VISIBILITY unchanged"
+    );
+    for (key, sample) in &reference {
+        let expected: Vec<Complex32> = sample.values.iter().map(|v| model(*v)).collect();
+        assert_eq!(v4_model[key].values, expected, "v4 model {key:?}");
+    }
+    assert!(casa_ms::observation_io::remove_msv4_data_group(&v4, "model").expect("remove model"));
+    assert!(!v4.join("ms_trial_0/VISIBILITY_MODEL").exists());
+    assert!(!casa_ms::observation_io::remove_msv4_data_group(&v4, "model").expect("idempotent"));
+    assert!(casa_ms::observation_io::remove_msv4_data_group(&v4, "base").is_err());
+
+    let corrected = UpdateTarget {
+        create: true,
+        ..UpdateTarget::new("corrected", WritableRole::Visibilities)
+    };
+    let session_corr = open_update(
+        &v4,
+        &OpenOptions::default(),
+        std::slice::from_ref(&corrected),
+    )
+    .expect("v4 corrected create");
+    assert_eq!(
+        read(&v4, "corrected", 0..8),
+        reference,
+        "corrected seeded from base"
+    );
+    drop(session_corr);
+    assert!(
+        casa_ms::observation_io::remove_msv4_data_group(&v4, "corrected")
+            .expect("remove corrected")
+    );
+
     let base = UpdateTarget::new("base", WritableRole::Visibilities);
     let session = open_update(&v4, &OpenOptions::default(), &[base]).expect("v4");
     let four = per_times(session.observation(), request(0..8, 0), 4);

@@ -214,12 +214,21 @@ pub(crate) fn run_task(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFai
                     ApplyExecutionError::Interrupted => {
                         TaskFailure::interrupted("applycal interrupted")
                     }
+                    ApplyExecutionError::FlagBackupUnsupported { .. } => {
+                        TaskFailure::execution(error.to_string()).at("flagbackup")
+                    }
+                    ApplyExecutionError::Observation(ref obs) => {
+                        observation_task_failure(obs, Some(&request.measurement_set), "vis")
+                    }
                     ApplyExecutionError::Plan(source) => match *source {
                         ApplyPlanError::Argument(ApplyArgumentError::MissingCalwt) => {
                             failure.at("calwt")
                         }
                         ApplyPlanError::Argument(ApplyArgumentError::SpwMap(_)) => {
                             failure.at("spwmap")
+                        }
+                        ApplyPlanError::Observation(ref obs) => {
+                            observation_task_failure(obs, Some(&request.measurement_set), "vis")
                         }
                         _ => failure,
                     },
@@ -523,6 +532,33 @@ fn refuse_existing_report(path: &Path, overwrite: bool) -> Result<(), TaskFailur
         .at("output"));
     }
     Ok(())
+}
+
+pub(crate) fn observation_task_failure(
+    error: &casa_observation::ObservationError,
+    vis: Option<&Path>,
+    parameter: &'static str,
+) -> TaskFailure {
+    use casa_observation::ObservationError;
+
+    let vis_is_msv4 = vis.is_some_and(casa_ms::observation_io::is_msv4_store);
+    match error {
+        ObservationError::Unsupported { .. }
+        | ObservationError::InvalidRequest { .. }
+        | ObservationError::OverBudget { .. } => {
+            TaskFailure::validation(error.to_string()).at(parameter)
+        }
+        ObservationError::Storage(source) if !vis_is_msv4 => {
+            TaskFailure::execution(source.to_string())
+        }
+        _ if vis_is_msv4 => TaskFailure::execution(error.to_string()).at(parameter),
+        _ => TaskFailure::execution(error.to_string()),
+    }
+}
+
+pub(crate) fn refuse_msv4(parameter: &'static str, what: &'static str) -> TaskFailure {
+    TaskFailure::validation(casa_observation::ObservationError::Unsupported { what }.to_string())
+        .at(parameter)
 }
 
 #[cfg(test)]

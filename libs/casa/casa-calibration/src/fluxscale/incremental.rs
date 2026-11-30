@@ -5,13 +5,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use casa_core::{ArrayValue, Complex32, RecordValue, ScalarValue, Value};
-use casa_ms::SubtableId;
-use casa_ms::observation_io::{NamespaceRows, ObservationError};
+use casa_ms::observation_io::ObservationError;
 use casa_tables::{Table, TableOptions};
 use ndarray::ArrayD;
 
 use super::{FluxScaleError, FluxScaleEstimate, GainSampleRow, selection::SampleMasks};
-use crate::rerefant::{names_agree, same_antenna};
+use crate::observation_identities::{CalIdentityError, validate_msv4_subtable_identities};
 
 /// `createMemCalTable` starts again from the MS metadata, collapsing every
 /// window to its mean frequency and signed aggregate widths, including unused
@@ -69,32 +68,6 @@ fn incremental_identity_error(reason: impl Into<String>) -> FluxScaleError {
     }))
 }
 
-fn open_caltable_subtable(
-    table: &Table,
-    owner: &Path,
-    name: &str,
-) -> Result<Table, FluxScaleError> {
-    let reference = match table.keywords().get(name) {
-        Some(Value::TableRef(value) | Value::Scalar(ScalarValue::String(value))) => Some(value),
-        _ => None,
-    };
-    let path = reference
-        .map(|link| casa_tables::add_directory(link, owner))
-        .unwrap_or_else(|| owner.join(name));
-    Table::open(TableOptions::new(path))
-        .map_err(|error| incremental_identity_error(error.to_string()))
-}
-
-fn obs_subtable(ms: &casa_ms::MeasurementSet, id: SubtableId) -> Result<&Table, FluxScaleError> {
-    ms.subtable(id).ok_or_else(|| {
-        incremental_identity_error(format!("the observation has no {id:?} subtable"))
-    })
-}
-
-fn obs_error(error: ObservationError) -> FluxScaleError {
-    FluxScaleError::Observation(Box::new(error))
-}
-
 fn distinct_non_negative_ids(
     rows: &[GainSampleRow],
     pick: impl Fn(&GainSampleRow) -> i32,
@@ -127,63 +100,13 @@ pub(super) fn validate_msv4_identities(
     let fields = distinct_non_negative_ids(rows, |row| row.field_id, "field")?;
     let antennas = distinct_non_negative_ids(rows, |row| row.antenna_id, "antenna")?;
     let windows = distinct_non_negative_ids(rows, |row| row.spw_id, "spectral-window")?;
-
-    let obs_field = obs_subtable(ms, SubtableId::Field)?;
-    let cal_field = open_caltable_subtable(table, &owner, "FIELD")?;
-    for &field in &fields {
-        if field >= obs_field.row_count() || field >= cal_field.row_count() {
-            return Err(incremental_identity_error(format!(
-                "field {field} referenced by caltable is absent in the MSv4 or calibration FIELD subtable"
-            )));
-        }
-        if !NamespaceRows::same_fixed_field(obs_field, &cal_field, field).map_err(obs_error)? {
-            return Err(incremental_identity_error(format!(
-                "field {field} does not match the MSv4 field at row {field} for incremental=True"
-            )));
-        }
-    }
-
-    let obs_antenna = obs_subtable(ms, SubtableId::Antenna)?;
-    let cal_antenna = open_caltable_subtable(table, &owner, "ANTENNA")?;
-    for &antenna in &antennas {
-        if antenna >= obs_antenna.row_count() || antenna >= cal_antenna.row_count() {
-            return Err(incremental_identity_error(format!(
-                "antenna {antenna} referenced by caltable is absent in the MSv4 or calibration ANTENNA subtable"
-            )));
-        }
-        let expected = NamespaceRows::antenna_at(obs_antenna, antenna).map_err(obs_error)?;
-        let actual = NamespaceRows::antenna_at(&cal_antenna, antenna).map_err(obs_error)?;
-        if !same_antenna(&expected, &actual, 0.0) || !names_agree(&expected, &actual) {
-            return Err(incremental_identity_error(format!(
-                "antenna {antenna} ({}) does not match MSv4 antenna {} for incremental=True",
-                actual.name, expected.name
-            )));
-        }
-    }
-
-    let obs_spw = obs_subtable(ms, SubtableId::SpectralWindow)?;
-    let cal_spw = open_caltable_subtable(table, &owner, "SPECTRAL_WINDOW")?;
-    let obs_reader = NamespaceRows::spectral_window_reader(obs_spw).map_err(obs_error)?;
-    let cal_reader = NamespaceRows::spectral_window_reader(&cal_spw).map_err(obs_error)?;
-    for &spw in &windows {
-        if spw >= obs_spw.row_count() || spw >= cal_spw.row_count() {
-            return Err(incremental_identity_error(format!(
-                "spectral window {spw} referenced by caltable is absent in the MSv4 or calibration SPECTRAL_WINDOW subtable"
-            )));
-        }
-        let expected = obs_reader(spw).map_err(obs_error)?;
-        let actual = cal_reader(spw).map_err(obs_error)?;
-        if !expected.matches_persisted_name(&actual, spw)
-            || (!expected.describes_solution_axis(&actual)
-                && !expected.describes_middle_channel_axis(&actual))
-        {
-            return Err(incremental_identity_error(format!(
-                "spectral window {spw} ({}) does not match MSv4 spectral window {} for incremental=True",
-                actual.name, expected.name
-            )));
-        }
-    }
-    Ok(())
+    validate_msv4_subtable_identities(ms, table, &owner, None, &fields, &antennas, &windows, true)
+        .map_err(|error| match error {
+            CalIdentityError::Observation(obs) => FluxScaleError::Observation(Box::new(obs)),
+            CalIdentityError::Mismatch { axis, reason } => incremental_identity_error(format!(
+                "incompatible MSv4 calibration {axis} identity: {reason} for incremental=True"
+            )),
+        })
 }
 
 fn collapse_spectral_windows(stage: &Path) -> Result<(), FluxScaleError> {

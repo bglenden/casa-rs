@@ -126,6 +126,57 @@ impl GainObservationSelection {
         !matches!(self.fields, FieldSelection::All) || self.scans.is_some() || self.ddids.is_some()
     }
 
+    pub(crate) fn resolve_msv4_field_scan_spw(
+        input: &CalibrationObservation<'_>,
+        request: &MsSelection,
+        surface: &'static str,
+    ) -> Result<Self, ObservationError> {
+        if request.selectdata {
+            let unsupported = [
+                !request.timerange.as_deref().unwrap_or("").trim().is_empty(),
+                !request.uvrange.as_deref().unwrap_or("").trim().is_empty(),
+                !request.antenna.as_deref().unwrap_or("").trim().is_empty(),
+                !request
+                    .correlation
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty(),
+                !request.array.as_deref().unwrap_or("").trim().is_empty(),
+                !request
+                    .observation
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty(),
+                !request.intent.as_deref().unwrap_or("").trim().is_empty(),
+                !request.feed.as_deref().unwrap_or("").trim().is_empty(),
+                !request
+                    .data_description
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty(),
+                !request.state.as_deref().unwrap_or("").trim().is_empty(),
+                !request.msselect.as_deref().unwrap_or("").trim().is_empty(),
+            ];
+            if unsupported.into_iter().any(|bad| bad) {
+                return Err(ObservationError::Unsupported { what: surface });
+            }
+        }
+        Self::resolve(input, request).map_err(|err| match err {
+            GainSolveError::Observation(obs) => obs,
+            GainSolveError::ObservationSelector { parameter, reason } => {
+                ObservationError::InvalidRequest {
+                    reason: format!("{parameter}: {reason}"),
+                }
+            }
+            other => ObservationError::InvalidRequest {
+                reason: other.to_string(),
+            },
+        })
+    }
+
     pub(crate) fn holds_scan(&self, scan: Option<ScanId>) -> bool {
         self.scans
             .as_ref()

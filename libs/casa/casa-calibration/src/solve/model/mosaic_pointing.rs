@@ -90,7 +90,11 @@ impl FeedOffsets {
                 .map_err(|source| read_error(ms, source))?,
         };
         if !self.0.is_empty() {
-            let feed = get_i32(ms.main_table(), first.row_index, "FEED1")?;
+            let feed = if ms.path().is_none() {
+                0
+            } else {
+                get_i32(ms.main_table(), first.row_index, "FEED1")?
+            };
             if let Some(offset) = self.resolve(first, feed)
                 && offset.sky != [0., 0.]
             {

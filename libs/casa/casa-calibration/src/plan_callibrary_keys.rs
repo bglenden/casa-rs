@@ -13,17 +13,28 @@ pub(super) fn groups(
     contexts: &HashMap<(i32, i32, i32, i32), BTreeSet<i32>>,
 ) -> Result<Vec<PatchGroup>, ApplyPlanError> {
     let library = plan.spec.callibrary.as_ref().expect("library");
-    let raw = resolve_calibration_selection(ms, &library.selection).map_err(|error| {
-        ApplyPlanError::Callibrary {
-            message: error.to_string(),
-        }
-    })?;
-    let mut indices = raw.row_indices().collect::<Vec<_>>();
-    indices.sort_unstable();
-    let rows = selected
-        .iter()
-        .filter(|row| indices.binary_search(&row.row_index).is_ok())
-        .collect::<Vec<_>>();
+    let rows = if library.selection == MsSelection::new() {
+        selected.iter().collect::<Vec<_>>()
+    } else if ms.path().is_none() {
+        let mut indices = super::select_msv4_library_rows(ms, library, selected)?;
+        indices.sort_unstable();
+        selected
+            .iter()
+            .filter(|row| indices.binary_search(&row.row_index).is_ok())
+            .collect::<Vec<_>>()
+    } else {
+        let raw = resolve_calibration_selection(ms, &library.selection).map_err(|error| {
+            ApplyPlanError::Callibrary {
+                message: error.to_string(),
+            }
+        })?;
+        let mut indices = raw.row_indices().collect::<Vec<_>>();
+        indices.sort_unstable();
+        selected
+            .iter()
+            .filter(|row| indices.binary_search(&row.row_index).is_ok())
+            .collect::<Vec<_>>()
+    };
     if rows.is_empty() {
         return Ok(Vec::new());
     }

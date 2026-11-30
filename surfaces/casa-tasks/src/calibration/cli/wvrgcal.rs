@@ -15,6 +15,12 @@ use casa_calibration::wvr::{
 
 pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
+    if casa_ms::observation_io::is_msv4_store(&vis) {
+        return Err(super::refuse_msv4(
+            "vis",
+            "wvrgcal requires an MSv2 MeasurementSet with WVR spectral windows (#1055)",
+        ));
+    }
     let destination = task.path("caltable")?;
     if destination.as_os_str().is_empty() || destination.symlink_metadata().is_ok() {
         return Err(TaskFailure::validation(format!(

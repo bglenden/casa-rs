@@ -1,0 +1,401 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+
+from pathlib import Path
+import shutil
+
+import numpy as np
+import pytest
+
+from casars import tasks, tools
+from test_gaincal_formats import prepare_multi_spw_stores, prepare_store
+from test_fluxscale_formats import snapshot_tree
+
+
+def _normalized_rms(actual, expected):
+    diff = actual - expected
+    denom = np.sqrt(np.mean(np.abs(expected) ** 2))
+    return float(np.sqrt(np.mean(np.abs(diff) ** 2)) / max(denom, 1e-12))
+
+
+def _partition_dir(store):
+    for child in sorted(Path(store).iterdir()):
+        if child.is_dir() and (child / "VISIBILITY").is_dir():
+            return child
+    raise AssertionError(f"no MSv4 partition directory under {store}")
+
+
+def _read_msv2_main(ms_path, sort_by_key=False):
+    table = tools.table()
+    assert table.open(str(ms_path))
+    try:
+        cols = set(table.colnames())
+        data = table.getcol("DATA")
+        corrected = table.getcol("CORRECTED_DATA") if "CORRECTED_DATA" in cols else None
+        model = table.getcol("MODEL_DATA") if "MODEL_DATA" in cols else None
+        flag = table.getcol("FLAG")
+        weight = table.getcol("WEIGHT_SPECTRUM") if "WEIGHT_SPECTRUM" in cols else table.getcol("WEIGHT")
+        if sort_by_key:
+            order = np.lexsort((
+                table.getcol("ANTENNA2"),
+                table.getcol("ANTENNA1"),
+                table.getcol("FIELD_ID"),
+                table.getcol("DATA_DESC_ID"),
+                table.getcol("TIME"),
+            ))
+            data = data[..., order]
+            corrected = corrected[..., order] if corrected is not None else None
+            model = model[..., order] if model is not None else None
+            flag = flag[..., order]
+            weight = weight[..., order]
+        return {
+            "data": data,
+            "corrected": corrected,
+            "model": model,
+            "flag": flag,
+            "weight": weight,
+        }
+    finally:
+        assert table.close()
+
+
+def test_clearcal_delmod_uvsub_formats(tmp_path, monkeypatch):
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ps.zarr")
+
+    tasks.clearcal(vis="ms_trial.ms", addmodel=True)
+    tasks.clearcal(vis="ms_trial.ps.zarr", addmodel=True)
+
+    part = _partition_dir("ms_trial.ps.zarr")
+    assert (part / "VISIBILITY_CORRECTED").is_dir()
+    assert (part / "VISIBILITY_MODEL").is_dir()
+
+    tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="clear_rt.ms", outformat="msv2")
+    v2 = _read_msv2_main("ms_trial.ms")
+    v4 = _read_msv2_main("clear_rt.ms")
+    assert _normalized_rms(v4["corrected"], v2["corrected"]) < 1e-6
+    assert _normalized_rms(v4["model"], v2["model"]) < 1e-6
+
+    # uvsub subtracts and reverse=True restores.
+    tasks.uvsub(vis="ms_trial.ms")
+    tasks.uvsub(vis="ms_trial.ps.zarr")
+    tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="uvsub_rt.ms", outformat="msv2")
+    v2_sub = _read_msv2_main("ms_trial.ms")
+    v4_sub = _read_msv2_main("uvsub_rt.ms")
+    assert _normalized_rms(v4_sub["corrected"], v2_sub["corrected"]) < 1e-6
+
+    tasks.uvsub(vis="ms_trial.ms", reverse=True)
+    tasks.uvsub(vis="ms_trial.ps.zarr", reverse=True)
+    tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="uvadd_rt.ms", outformat="msv2")
+    v4_restored = _read_msv2_main("uvadd_rt.ms")
+    assert _normalized_rms(v4_restored["corrected"], v4["corrected"]) < 1e-6
+
+    # delmod refuses otf=True cleanly, removes model group with scr=True.
+    with pytest.raises((ValueError, RuntimeError)):
+        tasks.delmod(vis="ms_trial.ps.zarr", otf=True, scr=False)
+    assert (part / "VISIBILITY_MODEL").is_dir()
+
+    tasks.delmod(vis="ms_trial.ps.zarr", otf=False, scr=True)
+    assert not (part / "VISIBILITY_MODEL").exists()
+
+
+def _collapsed_weight(readback):
+    weight = readback["weight"]
+    if weight.ndim == 3:
+        # Uniform per-channel MSv2 WEIGHT_SPECTRUM matches scalar MSv2 WEIGHT on every channel.
+        assert np.allclose(weight, weight[:, :1, :], rtol=1e-6, atol=1e-6)
+        return weight[:, 0, :]
+    return weight
+
+
+def test_initweights_and_statwt_formats(tmp_path, monkeypatch):
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ps.zarr")
+
+    tasks.initweights(vis="ms_trial.ms", wtmode="ones", dowtsp=True)
+    tasks.initweights(vis="ms_trial.ps.zarr", wtmode="ones", dowtsp=True)
+    tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="ones_rt.ms", outformat="msv2")
+    assert _normalized_rms(
+        _collapsed_weight(_read_msv2_main("ones_rt.ms")),
+        _collapsed_weight(_read_msv2_main("ms_trial.ms")),
+    ) < 1e-6
+
+    tasks.initweights(vis="ms_trial.ms", wtmode="nyq", dowtsp=True)
+    tasks.initweights(vis="ms_trial.ps.zarr", wtmode="nyq", dowtsp=True)
+    tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="nyq_rt.ms", outformat="msv2")
+    assert _normalized_rms(
+        _collapsed_weight(_read_msv2_main("nyq_rt.ms")),
+        _collapsed_weight(_read_msv2_main("ms_trial.ms")),
+    ) < 1e-5
+
+    with pytest.raises((AssertionError, ValueError, RuntimeError)):
+        tasks.initweights(vis="ms_trial.ps.zarr", wtmode="sigma")
+
+    # statwt preview leaves store untouched, mutating mode matches MSv2 summary & weights.
+    before = snapshot_tree("ms_trial.ps.zarr")
+    prev_v2 = tasks.statwt(vis="ms_trial.ms", datacolumn="data", preview=True)
+    prev_v4 = tasks.statwt(vis="ms_trial.ps.zarr", datacolumn="data", preview=True)
+    assert snapshot_tree("ms_trial.ps.zarr") == before
+    assert prev_v4["mean"] == pytest.approx(prev_v2["mean"], rel=1e-5)
+    assert prev_v4["variance"] == pytest.approx(prev_v2["variance"], rel=1e-5)
+
+    with pytest.raises((ValueError, RuntimeError), match="flagbackup"):
+        tasks.statwt(vis="ms_trial.ps.zarr", datacolumn="data", flagbackup=True)
+
+    run_v2 = tasks.statwt(vis="ms_trial.ms", datacolumn="data", flagbackup=False)
+    run_v4 = tasks.statwt(vis="ms_trial.ps.zarr", datacolumn="data", flagbackup=False)
+    assert run_v4["mean"] == pytest.approx(run_v2["mean"], rel=1e-5)
+    assert run_v4["variance"] == pytest.approx(run_v2["variance"], rel=1e-5)
+
+    tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="statwt_rt.ms", outformat="msv2")
+    assert _normalized_rms(
+        _collapsed_weight(_read_msv2_main("statwt_rt.ms")),
+        _collapsed_weight(_read_msv2_main("ms_trial.ms")),
+    ) < 1e-5
+
+    # Channel-binned statwt writes distinct per-channel weights (WeightChannels::Delivered)
+    cb_dir = tmp_path / "statwt_chanbin"
+    cb_dir.mkdir()
+    prepare_store(cb_dir, monkeypatch, "ms_trial.ms")
+    prepare_store(cb_dir, monkeypatch, "ms_trial.ps.zarr")
+    cb_v2 = tasks.statwt(vis="ms_trial.ms", datacolumn="data", chanbin=1, flagbackup=False)
+    cb_v4 = tasks.statwt(vis="ms_trial.ps.zarr", datacolumn="data", chanbin=1, flagbackup=False)
+    assert cb_v4["mean"] == pytest.approx(cb_v2["mean"], rel=1e-5)
+    assert cb_v4["variance"] == pytest.approx(cb_v2["variance"], rel=1e-5)
+    monkeypatch.chdir(tmp_path)
+
+
+def test_setjy_ft_uvmodelfit_and_accor_formats(tmp_path, monkeypatch):
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ps.zarr")
+
+    # setjy manual requires usescratch=True on MSv4
+    with pytest.raises((ValueError, RuntimeError), match="usescratch"):
+        tasks.setjy(
+            vis="ms_trial.ps.zarr",
+            field="0",
+            fluxdensity=[2.5, 0.0, 0.0, 0.0],
+            standard="manual",
+            usescratch=False,
+        )
+
+    v2_flux = tasks.setjy(
+        vis="ms_trial.ms",
+        field="0",
+        fluxdensity=[2.5, 0.0, 0.0, 0.0],
+        standard="manual",
+        usescratch=True,
+    )
+    v4_flux = tasks.setjy(
+        vis="ms_trial.ps.zarr",
+        field="0",
+        fluxdensity=[2.5, 0.0, 0.0, 0.0],
+        standard="manual",
+        usescratch=True,
+    )
+    assert v4_flux["0"]["0"]["fluxd"] == pytest.approx(v2_flux["0"]["0"]["fluxd"], rel=1e-6)
+
+    tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="setjy_rt.ms", outformat="msv2")
+    assert _normalized_rms(
+        _read_msv2_main("setjy_rt.ms")["model"],
+        _read_msv2_main("ms_trial.ms")["model"],
+    ) < 1e-6
+
+    # uvmodelfit fits identical componentlist parameters on MSv2 and MSv4
+    tasks.clearcal(vis="ms_trial.ms", addmodel=False)
+    tasks.clearcal(vis="ms_trial.ps.zarr", addmodel=False)
+    assert (
+        tasks.uvmodelfit(
+            vis="ms_trial.ms", comptype="P", sourcepar=[1.0, 0.0, 0.0], niter=3, outfile="fit_v2.cl"
+        )
+        is None
+    )
+    assert (
+        tasks.uvmodelfit(
+            vis="ms_trial.ps.zarr",
+            comptype="P",
+            sourcepar=[1.0, 0.0, 0.0],
+            niter=3,
+            outfile="fit_v4.cl",
+        )
+        is None
+    )
+    cl = tools.componentlist()
+    assert cl.open("fit_v2.cl")
+    rec_v2 = cl.torecord()
+    assert cl.close()
+    assert cl.open("fit_v4.cl")
+    rec_v4 = cl.torecord()
+    assert cl.close()
+    assert np.allclose(
+        rec_v4["component0"]["flux"]["value"],
+        rec_v2["component0"]["flux"]["value"],
+        rtol=1e-5,
+        atol=1e-6,
+    )
+    assert np.allclose(
+        rec_v4["component0"]["shape"]["direction"]["m0"]["value"],
+        rec_v2["component0"]["shape"]["direction"]["m0"]["value"],
+        rtol=1e-6,
+        atol=1e-10,
+    )
+    assert np.allclose(
+        rec_v4["component0"]["shape"]["direction"]["m1"]["value"],
+        rec_v2["component0"]["shape"]["direction"]["m1"]["value"],
+        rtol=1e-6,
+        atol=1e-10,
+    )
+
+    # uvmodelfit reads per-channel MSv4 WEIGHT rather than dropping samples when channel 0 is 0
+    ws_ms = "uvmodelfit_ws.ms"
+    shutil.copytree("ms_trial.ms", ws_ms)
+    tasks.initweights(vis=ws_ms, wtmode="ones", dowtsp=True)
+    table = tools.table()
+    assert table.open(ws_ms, nomodify=False)
+    try:
+        ws = np.full(table.getcol("DATA").shape, 2.0, dtype=np.float32)
+        ws[:, 0, :] = 0.0
+        assert table.putcol("WEIGHT_SPECTRUM", ws)
+    finally:
+        assert table.close()
+    tasks.msconvert(vis=ws_ms, outputvis="uvmodelfit_ws.ps.zarr", outformat="msv4", withpointing=False)
+    # MSv2 uvmodelfit reads scalar WEIGHT rather than WEIGHT_SPECTRUM, so flag channel 0 on ws_ms
+    # to match MSv4's exclusion of channel 0 via per-channel WEIGHT[:, 0, :] == 0.0.
+    assert table.open(ws_ms, nomodify=False)
+    try:
+        flags = table.getcol("FLAG")
+        flags[:, 0, :] = True
+        assert table.putcol("FLAG", flags)
+    finally:
+        assert table.close()
+    tasks.uvmodelfit(vis=ws_ms, comptype="P", sourcepar=[1.0, 0.0, 0.0], niter=3, outfile="fit_ws_v2.cl")
+    tasks.uvmodelfit(
+        vis="uvmodelfit_ws.ps.zarr",
+        comptype="P",
+        sourcepar=[1.0, 0.0, 0.0],
+        niter=3,
+        outfile="fit_ws_v4.cl",
+    )
+    assert cl.open("fit_ws_v2.cl")
+    rec_ws_v2 = cl.torecord()
+    assert cl.close()
+    assert cl.open("fit_ws_v4.cl")
+    rec_ws_v4 = cl.torecord()
+    assert cl.close()
+    assert np.allclose(
+        rec_ws_v4["component0"]["flux"]["value"],
+        rec_ws_v2["component0"]["flux"]["value"],
+        rtol=1e-5,
+        atol=1e-6,
+    )
+    assert np.allclose(
+        rec_ws_v4["component0"]["shape"]["direction"]["m0"]["value"],
+        rec_ws_v2["component0"]["shape"]["direction"]["m0"]["value"],
+        rtol=1e-5,
+        atol=1e-8,
+    )
+    assert np.allclose(
+        rec_ws_v4["component0"]["shape"]["direction"]["m1"]["value"],
+        rec_ws_v2["component0"]["shape"]["direction"]["m1"]["value"],
+        rtol=1e-5,
+        atol=1e-8,
+    )
+
+    # accor solves on autocorrelation rows on un-modeled stores, and refuses MSv4 with a model group
+    with pytest.raises((ValueError, RuntimeError), match="model data group"):
+        tasks.accor(vis="ms_trial.ps.zarr", caltable="accor_refused.cal", solint="60s")
+
+    accor_dir = tmp_path / "accor_clean"
+    accor_dir.mkdir()
+    prepare_store(accor_dir, monkeypatch, "ms_trial.ms")
+    table = tools.table()
+    assert table.open("ms_trial.ms", nomodify=False)
+    try:
+        for row in range(5):
+            assert table.putcell("ANTENNA1", row, row)
+            assert table.putcell("ANTENNA2", row, row)
+            assert table.putcell("UVW", row, np.zeros(3))
+            shape = table.getcell("DATA", row).shape
+            scale = np.full(shape, 1.5 + 0.25 * row, dtype=np.complex64)
+            assert table.putcell("DATA", row, scale)
+            assert table.putcell("FLAG", row, np.zeros(shape, dtype=bool))
+    finally:
+        assert table.close()
+    tasks.msconvert(vis="ms_trial.ms", outputvis="accor.ps.zarr", outformat="msv4", withpointing=False)
+    tasks.accor(vis="ms_trial.ms", caltable="accor_v2.cal", solint="60s")
+    tasks.accor(vis="accor.ps.zarr", caltable="accor_v4.cal", solint="60s")
+    assert table.open("accor_v2.cal")
+    cparam_v2 = table.getcol("CPARAM")
+    assert table.close()
+    assert table.open("accor_v4.cal")
+    cparam_v4 = table.getcol("CPARAM")
+    assert table.close()
+    assert _normalized_rms(cparam_v4, cparam_v2) < 1e-5
+    monkeypatch.chdir(tmp_path)
+
+    # ft with complist requires usescratch=True
+    with pytest.raises((ValueError, RuntimeError), match="usescratch"):
+        tasks.ft(vis="ms_trial.ps.zarr", complist="fit_v4.cl", usescratch=False)
+    tasks.ft(vis="ms_trial.ms", complist="fit_v4.cl", usescratch=True)
+    tasks.ft(vis="ms_trial.ps.zarr", complist="fit_v4.cl", usescratch=True)
+    tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="ft_rt.ms", outformat="msv2")
+    assert _normalized_rms(
+        _read_msv2_main("ft_rt.ms")["model"],
+        _read_msv2_main("ms_trial.ms")["model"],
+    ) < 1e-6
+
+    # Multi-field catalog setjy skips UnknownSource target fields cleanly on MSv4
+    mf_v2, _ = prepare_multi_spw_stores(tmp_path / "mf_setjy", monkeypatch)
+    mf_dir = tmp_path / "mf_setjy"
+    table = tools.table()
+    assert table.open(f"{mf_dir}/{mf_v2}/FIELD", nomodify=False)
+    try:
+        # Set field 0 to recognized catalog source 3C286, field 1 to unknown source
+        assert table.putcell("NAME", 0, "3C286")
+        assert table.putcell("PHASE_DIR", 0, np.array([[3.5298], [0.5325]]))
+        assert table.putcell("NAME", 1, "unknown_science_target")
+    finally:
+        assert table.close()
+    mf_v4 = "mf_setjy.ps.zarr"
+    tasks.msconvert(vis=mf_v2, outputvis=mf_v4, outformat="msv4", withpointing=False)
+    sj_v2 = tasks.setjy(vis=mf_v2, field="", standard="Perley-Butler 2010", usescratch=True)
+    sj_v4 = tasks.setjy(vis=mf_v4, field="", standard="Perley-Butler 2010", usescratch=True)
+    assert sj_v4["0"]["0"]["fluxd"] == pytest.approx(sj_v2["0"]["0"]["fluxd"], rel=1e-6)
+    tasks.msconvert(vis=mf_v4, outputvis="mf_setjy_rt.ms", outformat="msv2")
+    assert _normalized_rms(
+        _read_msv2_main("mf_setjy_rt.ms", sort_by_key=True)["model"],
+        _read_msv2_main(mf_v2, sort_by_key=True)["model"],
+    ) < 1e-5
+    monkeypatch.chdir(tmp_path)
+
+
+def test_msv4_calibration_typed_refusals(tmp_path, monkeypatch):
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ps.zarr")
+    Path("dummy.antab").write_text("")
+    before = snapshot_tree("ms_trial.ps.zarr")
+
+    for call, expected_text in [
+        (lambda: tasks.wvrgcal(vis="ms_trial.ps.zarr", caltable="wvr.cal"), "MSv2"),
+        (lambda: tasks.pccor(vis="ms_trial.ps.zarr", pccor_caltable="pccor.cal"), "MSv2"),
+        (
+            lambda: tasks.appendantab(vis="ms_trial.ps.zarr", outvis="out.ms", antab="dummy.antab"),
+            "MSv2",
+        ),
+        (lambda: tasks.polcal(vis="ms_trial.ps.zarr", caltable="pol.cal"), "MSv2"),
+        (lambda: tasks.blcal(vis="ms_trial.ps.zarr", caltable="bl.cal"), "MSv2"),
+        (lambda: tasks.fringefit(vis="ms_trial.ps.zarr", caltable="ff.cal"), "MSv2"),
+        (
+            lambda: tasks.getjyperkalma(vis="ms_trial.ps.zarr", caltable="jy.cal", endpoint="asdm"),
+            "MSv2",
+        ),
+        (lambda: tasks.plotweather(vis="ms_trial.ps.zarr"), "MSv2"),
+        (lambda: tasks.sdcal(infile="ms_trial.ps.zarr", calmode="ps", outfile="sd.cal"), "MSv2"),
+        (lambda: tasks.sdgaincal(infile="ms_trial.ps.zarr", outfile="sdg.cal"), "MSv2"),
+        (lambda: tasks.sdatmcor(infile="ms_trial.ps.zarr", outfile="sdatm.ms"), "MSv2"),
+        (lambda: tasks.sdbaseline(infile="ms_trial.ps.zarr", outfile="sdbl.ms"), "MSv2"),
+        (lambda: tasks.sdfit(infile="ms_trial.ps.zarr", outfile="sdfit.txt"), "MSv2"),
+        (lambda: tasks.sdsmooth(infile="ms_trial.ps.zarr", outfile="sdsmooth.ms"), "MSv2"),
+    ]:
+        with pytest.raises((AssertionError, ValueError, RuntimeError), match=expected_text):
+            call()
+
+    assert snapshot_tree("ms_trial.ps.zarr") == before

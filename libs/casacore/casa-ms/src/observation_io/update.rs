@@ -270,7 +270,7 @@ impl UpdateSession {
 
     /// The session of `store`, its `targets` resolved, under `intent`.
     fn with(
-        store: Store,
+        mut store: Store,
         targets: &[UpdateTarget],
         intent: Intent,
     ) -> Result<Self, ObservationError> {
@@ -279,7 +279,8 @@ impl UpdateSession {
             #[cfg(feature = "msv4")]
             Store::V4(update) => update.observation().catalogue(),
         };
-        let creatable = matches!(store, Store::V2(_));
+        let is_msv4 = !matches!(store, Store::V2(_));
+        let creatable = true;
         // A group the session creates shares the MSv2 flags and weights, so it
         // is an alias of their targets before it exists.
         let creating: Vec<String> = targets
@@ -296,13 +297,12 @@ impl UpdateSession {
             .collect();
         let targets = targets
             .iter()
-            .map(|target| resolve(catalogue, target, creatable, &creating))
+            .map(|target| resolve(catalogue, target, creatable, is_msv4, &creating))
             .collect::<Result<Vec<_>, _>>()?;
-        match &store {
+        match &mut store {
             Store::V2(update) => update.preflight(&targets)?,
-            // An MSv4 chunk is replaced whole, however the store lays it out.
             #[cfg(feature = "msv4")]
-            Store::V4(_) => {}
+            Store::V4(update) => update.prepare_targets(&targets)?,
         }
         Ok(UpdateSession {
             store,
@@ -472,6 +472,7 @@ fn resolve(
     catalogue: &Catalogue,
     target: &UpdateTarget,
     creatable: bool,
+    is_msv4: bool,
     creating: &[String],
 ) -> Result<ResolvedTarget, ObservationError> {
     let mut variable: Option<String> = None;
@@ -503,7 +504,7 @@ fn resolve(
     }
     let (variable, created) = match variable {
         Some(variable) => (variable, false),
-        None => (created_variable(target, creatable)?, true),
+        None => (created_variable(target, creatable, is_msv4)?, true),
     };
     if target.role != WritableRole::Visibilities {
         for group in creating {
@@ -532,10 +533,16 @@ fn resolve(
 /// The column a target creates, where the store can add one: the
 /// visibilities of `corrected` or `model` (the MSv2 updater says how each
 /// is seeded).
-fn created_variable(target: &UpdateTarget, creatable: bool) -> Result<String, ObservationError> {
-    let column = match (target.role, target.data_group.as_str()) {
-        (WritableRole::Visibilities, "corrected") => "CORRECTED_DATA",
-        (WritableRole::Visibilities, "model") => "MODEL_DATA",
+fn created_variable(
+    target: &UpdateTarget,
+    creatable: bool,
+    is_msv4: bool,
+) -> Result<String, ObservationError> {
+    let column = match (target.role, target.data_group.as_str(), is_msv4) {
+        (WritableRole::Visibilities, "corrected", false) => "CORRECTED_DATA",
+        (WritableRole::Visibilities, "model", false) => "MODEL_DATA",
+        (WritableRole::Visibilities, "corrected", true) => "VISIBILITY_CORRECTED",
+        (WritableRole::Visibilities, "model", true) => "VISIBILITY_MODEL",
         _ => {
             return Err(request_error(format!(
                 "no partition has data group {}",

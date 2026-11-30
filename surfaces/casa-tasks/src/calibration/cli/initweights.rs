@@ -29,6 +29,30 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
             })?),
         };
     let spectrum = task.flag("dowtsp")?;
+    if casa_ms::observation_io::is_msv4_store(&path) {
+        match &mode {
+            Weights::Ordinary(ordinary @ (Mode::Ones | Mode::Nyquist | Mode::Weight)) => {
+                if *ordinary == Mode::Weight && !spectrum {
+                    return Err(TaskFailure::execution("Specified wtmode requires dowtsp=T"));
+                }
+                casa_calibration::initweights::initialize_msv4(&path, *ordinary)
+                    .map_err(|error| super::observation_task_failure(&error, Some(&path), "vis"))?;
+            }
+            Weights::Ordinary(_) => {
+                return Err(super::refuse_msv4(
+                    "wtmode",
+                    "MSv4 stores only support initweights wtmode='ones', 'nyq', or 'weight' with dowtsp=True",
+                ));
+            }
+            Weights::Tsys(..) => {
+                return Err(super::refuse_msv4(
+                    "wtmode",
+                    "MSv4 initweights does not support Tsys weight initialization yet",
+                ));
+            }
+        }
+        return TaskSuccess::new(CasaValue::None, &());
+    }
     if let Some(parts) = partition_paths(&path)? {
         for part in parts {
             run_one(&part, &mode, spectrum)?;

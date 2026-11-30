@@ -231,6 +231,7 @@ struct ObservationBins<'a, Finish> {
     groups: BTreeMap<GroupKey, ScanAccumulator>,
     width_s: f64,
     require_finite_weights: bool,
+    autocorrelations_only: bool,
     selection: SelectedDataBuilder,
     flags: Vec<bool>,
     finish: Finish,
@@ -350,6 +351,32 @@ pub(crate) fn read_groups<Error: From<GainSolveError>>(
     control: SolveControl<'_>,
     finish: impl FnMut(SolveAccumulator) -> Result<(), Error>,
 ) -> Result<SelectedDataBuilder, Error> {
+    read_groups_filtered(
+        input,
+        batch_bytes,
+        options,
+        require_finite_weights,
+        false,
+        selection,
+        control,
+        finish,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared observation bin reader parameterized by cross vs auto baseline selection"
+)]
+pub(crate) fn read_groups_filtered<Error: From<GainSolveError>>(
+    input: &CalibrationObservation<'_>,
+    batch_bytes: usize,
+    options: SolveGroupOptions,
+    require_finite_weights: bool,
+    autocorrelations_only: bool,
+    selection: &GainObservationSelection,
+    control: SolveControl<'_>,
+    finish: impl FnMut(SolveAccumulator) -> Result<(), Error>,
+) -> Result<SelectedDataBuilder, Error> {
     let GainSolveInterval::Seconds(width_s) = options.solve_interval else {
         return Err(GainSolveError::UnsupportedSolveInterval {
             solve_interval: options.solve_interval,
@@ -362,6 +389,7 @@ pub(crate) fn read_groups<Error: From<GainSolveError>>(
         groups: BTreeMap::new(),
         width_s,
         require_finite_weights,
+        autocorrelations_only,
         selection: SelectedDataBuilder::default(),
         flags: Vec::new(),
         finish,
@@ -535,6 +563,7 @@ impl<Error: From<GainSolveError>, Finish: FnMut(SolveAccumulator) -> Result<(), 
         let zero = MjdHighPrec::new(0.0, 0.0);
         let control = self.control;
         let require_finite_weights = self.require_finite_weights;
+        let autocorrelations_only = self.autocorrelations_only;
         for start in fragment.samples.clone().step_by(per_time.max(1)) {
             let mut usable = batch
                 .baselines
@@ -548,7 +577,7 @@ impl<Error: From<GainSolveError>, Finish: FnMut(SolveAccumulator) -> Result<(), 
                     {
                         return Some(Err(error));
                     }
-                    if baseline.is_auto() {
+                    if autocorrelations_only != baseline.is_auto() {
                         return None;
                     }
                     let weights = weights.slice_move(s![sample, .., ..]).reversed_axes();

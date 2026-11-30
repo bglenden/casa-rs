@@ -18,12 +18,18 @@ use crate::calibration::managed_output::{
 
 pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
-    if task.surface() == "gaincal" && casa_ms::observation_io::is_msv4_store(&vis) {
-        let gain = task.required_text("gaintype")?;
-        return Err(TaskFailure::validation(format!(
-            "gaincal {gain} is unavailable for MSv4 MeasurementSets (#1055)"
-        ))
-        .at("vis"));
+    if casa_ms::observation_io::is_msv4_store(&vis) {
+        if task.surface() == "gaincal" {
+            let gain = task.required_text("gaintype")?;
+            return Err(TaskFailure::validation(format!(
+                "gaincal {gain} is unavailable for MSv4 MeasurementSets (#1055)"
+            ))
+            .at("vis"));
+        }
+        return Err(super::refuse_msv4(
+            "vis",
+            "polcal requires an MSv2 MeasurementSet (#1055)",
+        ));
     }
     let request = super::casa_read::leakage_request(task, &vis)?;
     if casa_calibration::paths::overlap(&vis, &request.output)

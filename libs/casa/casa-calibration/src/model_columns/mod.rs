@@ -767,3 +767,175 @@ fn copy_channels(
 fn invalid(error: impl std::fmt::Display) -> MsError {
     MsError::InvalidInput(error.to_string())
 }
+
+/// Reset `corrected` (and optionally `model`) data groups on an MSv4 store.
+pub fn reset_scratch_columns_msv4(
+    path: &Path,
+    selection: &MsSelection,
+    add_model: bool,
+) -> Result<(), casa_ms::observation_io::ObservationError> {
+    use casa_ms::observation_io::{OpenOptions, open_update, with_calibration_observation};
+    use casa_observation::{
+        AccessRequest, BatchBuffers, CorrelationRequest, Grouping, PatchValues, ReadEvent, Roles,
+        TimeSelection, UpdateTarget, WeightRequest, WritableRole,
+    };
+    use ndarray::{Array3, s};
+
+    let (selected_partitions, fields, had_corrected, any_corrected, any_model, batch_bytes) =
+        with_calibration_observation(
+            path,
+            |_| Ok(()),
+            |input| {
+                let resolved = crate::solve::observation_selection::GainObservationSelection::resolve_msv4_field_scan_spw(
+                    &input,
+                    selection,
+                    "MSv4 clearcal only supports field and whole-window spw selectors",
+                )?;
+                let catalogue = input.observation.catalogue();
+                let mut had_corrected = Vec::with_capacity(catalogue.partitions.len());
+                for partition in &catalogue.partitions {
+                    had_corrected.push(partition.data_group("corrected").is_some());
+                }
+                let any_corrected = had_corrected.iter().any(|&has| has);
+                let any_model = catalogue
+                    .partitions
+                    .iter()
+                    .any(|partition| partition.data_group("model").is_some());
+                let partitions = catalogue
+                    .partition_ids()
+                    .into_iter()
+                    .filter(|&id| {
+                        resolved.holds_partition(
+                            catalogue.partition(id),
+                            &input.partitions[id.0 as usize],
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                Ok((
+                    partitions,
+                    resolved.fields,
+                    had_corrected,
+                    any_corrected,
+                    any_model,
+                    (input.available_bytes / 2).max(1),
+                ))
+            },
+        )??;
+
+    let write_model = add_model || any_model;
+    if !any_corrected && !write_model {
+        let targets = [UpdateTarget {
+            create: true,
+            ..UpdateTarget::new("corrected", WritableRole::Visibilities)
+        }];
+        let _session = open_update(path, &OpenOptions::default(), &targets)?;
+        return Ok(());
+    }
+
+    let mut targets = vec![UpdateTarget {
+        create: true,
+        ..UpdateTarget::new("corrected", WritableRole::Visibilities)
+    }];
+    let corrected_index = any_corrected.then_some(0usize);
+    let model_index = write_model.then(|| {
+        let index = targets.len();
+        targets.push(UpdateTarget {
+            create: add_model,
+            ..UpdateTarget::new("model", WritableRole::Visibilities)
+        });
+        index
+    });
+    let session = open_update(path, &OpenOptions::default(), &targets)?;
+    let observation = session.observation();
+    let catalogue = observation.catalogue();
+    for id in selected_partitions {
+        let partition = catalogue.partition(id);
+        let part_reset_corrected = corrected_index.filter(|_| had_corrected[id.0 as usize]);
+        let part_write_model =
+            model_index.filter(|_| add_model || partition.data_group("model").is_some());
+        let target_indices: Vec<usize> = [part_reset_corrected, part_write_model]
+            .into_iter()
+            .flatten()
+            .collect();
+        if target_indices.is_empty() {
+            continue;
+        }
+        let request = AccessRequest {
+            partitions: vec![id],
+            data_group: "base".to_owned(),
+            roles: Roles {
+                values: part_reset_corrected.is_some(),
+                flags: false,
+                weights: true,
+                uvw: false,
+                time_centroid: false,
+                interval: false,
+                exposure: false,
+                scan: false,
+            },
+            channels: 0..partition.frequencies_hz.len(),
+            correlations: CorrelationRequest::ALL,
+            times: TimeSelection::All,
+            fields: fields.clone(),
+            weights: WeightRequest::Stored,
+            grouping: Grouping::None,
+            batch_bytes,
+        };
+        let corr_init: Vec<Complex32> = partition
+            .correlations
+            .iter()
+            .map(|c| initial_model_visibility(c.casacore_code()))
+            .collect();
+        let mut traversal = observation.bind_read(&request)?;
+        let mut updater = session.updater(&request, &target_indices)?;
+        let mut buffers = BatchBuffers::default();
+        while let Some(ReadEvent::Batch(batch)) = traversal.next(&mut buffers)? {
+            let shape = batch.shape();
+            let weights = batch.group.weights.expect("weights requested");
+            let [n_samples, n_chan, n_corr] = shape;
+            let mut written = Array3::<bool>::from_elem(shape, false);
+            let mut corr_out =
+                part_reset_corrected.map(|_| batch.group.values.expect("base values").to_owned());
+            let mut model_out = part_write_model.map(|_| Array3::<Complex32>::zeros(shape));
+            let mut any_written = false;
+            for sample in 0..n_samples {
+                if !weights
+                    .slice(s![sample, .., ..])
+                    .iter()
+                    .any(|w| w.is_finite())
+                {
+                    continue;
+                }
+                any_written = true;
+                for chan in 0..n_chan {
+                    for corr in 0..n_corr {
+                        written[[sample, chan, corr]] = true;
+                        if let Some(model) = model_out.as_mut() {
+                            model[[sample, chan, corr]] = corr_init[corr];
+                        }
+                    }
+                }
+            }
+            if !any_written {
+                continue;
+            }
+            let _ = &mut corr_out;
+            let mut patches = Vec::with_capacity(target_indices.len());
+            if let Some(corr) = corr_out.as_ref() {
+                patches.push(PatchValues::Visibilities {
+                    values: corr.view(),
+                    written: Some(written.view()),
+                });
+            }
+            if let Some(model) = model_out.as_ref() {
+                patches.push(PatchValues::Visibilities {
+                    values: model.view(),
+                    written: Some(written.view()),
+                });
+            }
+            updater.write(&batch, &patches)?;
+        }
+        updater.finish()?;
+    }
+    Ok(())
+}

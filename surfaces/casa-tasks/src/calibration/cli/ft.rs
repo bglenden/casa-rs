@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! CASA ft task selection, prediction and provenance.
 
+use std::path::Path;
+
 use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_components::ComponentList;
 use casa_contracts::{CasaValue, NumpyScalarType, ParameterValue};
@@ -11,6 +13,7 @@ use casa_ms::{
 };
 
 use casa_calibration::ft::image::{ImageModel, TaylorTerm, prepare_image, reference_frequency};
+use casa_calibration::ft::observation::write_model_scratch_msv4;
 use casa_calibration::ft::virtual_publication::VirtualFtPublication;
 use casa_calibration::ft::{model_entry, write_model_scratch};
 
@@ -39,6 +42,16 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         .at("usescratch"));
     }
     let path = task.input_path("vis")?;
+    if casa_ms::observation_io::is_msv4_store(&path) {
+        if !scratch {
+            return Err(super::refuse_msv4(
+                "usescratch",
+                "MSv4 stores have no MSv2 virtual-model OTF keywords; pass usescratch=True to write the model data group",
+            ));
+        }
+        run_msv4(task, &path, &selection)?;
+        return TaskSuccess::new(CasaValue::None, &());
+    }
     let mut ms = OpenedMs::open(&path).map_err(execution)?;
     let mut parts = super::multi_ms::partition_paths(&path)?
         .unwrap_or_default()
@@ -325,6 +338,55 @@ fn image_models(
         }
     }
     Ok(images)
+}
+
+fn run_msv4(
+    task: &TaskInvocation<'_>,
+    path: &Path,
+    selection: &MsSelection,
+) -> Result<(), TaskFailure> {
+    let request = read_model(task, true)?;
+    if request.images.iter().any(|name| !name.is_empty()) {
+        return Err(super::refuse_msv4(
+            "model",
+            "MSv4 ft supports complist component-list prediction; image Fourier prediction is not supported yet",
+        ));
+    }
+    if !request.images_are_tables(task) {
+        return Ok(());
+    }
+    write_model_scratch_msv4(
+        path,
+        selection,
+        "MSv4 ft only supports field, scan, and whole-window spw selection",
+        request.incremental,
+        true,
+        |subtables, selected| {
+            if request.component.is_empty() || request.incremental {
+                return Ok(Vec::new());
+            }
+            let list = ComponentList::read_table(task.workspace().join(&request.component))
+                .map_err(|error| casa_observation::ObservationError::InvalidRequest {
+                    reason: error.to_string(),
+                })?;
+            let container = list.to_record().map_err(|error| {
+                casa_observation::ObservationError::InvalidRequest {
+                    reason: error.to_string(),
+                }
+            })?;
+            let entry = model_entry(
+                subtables,
+                selected,
+                VirtualModelKind::ComponentList,
+                container,
+            )
+            .map_err(|error| casa_observation::ObservationError::InvalidRequest {
+                reason: error.to_string(),
+            })?;
+            Ok(vec![entry])
+        },
+    )
+    .map_err(|error| super::observation_task_failure(&error, Some(path), "vis"))
 }
 
 fn selection(task: &TaskInvocation<'_>) -> Result<MsSelection, TaskFailure> {

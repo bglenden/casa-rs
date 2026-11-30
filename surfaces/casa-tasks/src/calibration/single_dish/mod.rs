@@ -29,6 +29,12 @@ pub(crate) fn sdcal(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailur
     let mode = task.required_text("calmode")?;
     let generates_table = matches!(mode.as_str(), "ps" | "tsys" | "otfraster" | "otf");
     let infile = task.input_path("infile")?;
+    if casa_ms::observation_io::is_msv4_store(&infile) {
+        return Err(crate::calibration::cli::refuse_msv4(
+            "infile",
+            "sdcal requires an MSv2 MeasurementSet (#1055)",
+        ));
+    }
     let outfile = task.file_text("outfile")?.unwrap_or_default();
     let overwrite = task.flag("overwrite")?;
     let selection = MsSelection {

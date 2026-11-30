@@ -35,6 +35,8 @@ use casa_observation::Observation;
 
 pub use casa_observation::ObservationError;
 
+#[cfg(unix)]
+pub use creation::default_memory_bytes;
 pub use field_namespace::{
     FieldNamespace, Msv2FieldSelection, Msv4FieldSelection, with_field_namespace,
 };
@@ -57,6 +59,8 @@ pub use msv2::{
 };
 #[cfg(all(unix, feature = "msv4"))]
 pub use msv4::copy_held_msv4;
+#[cfg(all(unix, feature = "msv4"))]
+pub use msv4::update::remove_data_group as remove_msv4_data_group;
 #[cfg(feature = "msv4")]
 pub use msv4::{
     Msv4CatalogueSource, Msv4Codec, Msv4Cursor, Msv4Observation, Msv4ProcessingSetWriter,

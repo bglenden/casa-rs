@@ -2,6 +2,7 @@
 //! Resolve CLPatchPanel data slices against the globally selected MS.
 use super::*;
 use crate::session::resolve_calibration_selection;
+use casa_ms::SubTable;
 use std::collections::HashMap;
 #[path = "plan_callibrary_keys.rs"]
 mod keys;
@@ -162,6 +163,9 @@ pub(super) fn selected_rows(
     else {
         return Ok(None);
     };
+    if ms.path().is_none() {
+        return select_msv4_library_rows(ms, library, selected).map(Some);
+    }
     if let Some(spw) = &library.selection.spw {
         ms.resolve_spw_selector(spw)
             .map_err(|source| ApplyPlanError::Selection { source })?;
@@ -390,4 +394,160 @@ pub(super) fn buffer_observations(
         row.calibration_observation_id = *first.entry(key).or_insert(row.observation_id);
     }
     Ok(())
+}
+
+pub(super) fn select_msv4_library_rows(
+    ms: &MeasurementSet,
+    library: &crate::callib::CallibraryOptions,
+    selected: &[ApplyRowPlan],
+) -> Result<Vec<usize>, ApplyPlanError> {
+    let selection = &library.selection;
+    if selection
+        .timerange
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || selection
+            .uvrange
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || selection
+            .antenna
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || selection
+            .correlation
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || selection
+            .array
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || selection
+            .observation
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || selection
+            .intent
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || selection
+            .feed
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || selection
+            .data_description
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || selection
+            .state
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || selection
+            .msselect
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        return Err(ApplyPlanError::Selection {
+            source: MsError::InvalidInput(
+                "MSv4 callibrary selection supports field, scan, and whole-window spw selectors"
+                    .into(),
+            ),
+        });
+    }
+    let field_ids: Option<BTreeSet<i32>> = selection
+        .field
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| {
+            let field_table = ms
+                .field()
+                .map_err(|source| ApplyPlanError::Selection { source })?;
+            let mut rows = Vec::with_capacity(field_table.row_count());
+            for row in 0..field_table.row_count() {
+                let code = field_table
+                    .table()
+                    .cell_accessor(row, "CODE")
+                    .and_then(|cell| cell.scalar())
+                    .ok()
+                    .and_then(|scalar| match scalar {
+                        casa_core::ScalarValue::String(value) => Some(value.clone()),
+                        _ => None,
+                    });
+                rows.push((
+                    field_table
+                        .name(row)
+                        .map_err(|source| ApplyPlanError::Selection { source })?,
+                    code,
+                    field_table.flag_row(row).unwrap_or(false),
+                ));
+            }
+            let borrowed = rows
+                .iter()
+                .map(
+                    |(name, code, flagged)| casa_ms::selection::FieldSelectorRow {
+                        name: name.as_str(),
+                        code: code.as_deref(),
+                        flagged: *flagged,
+                    },
+                )
+                .collect::<Vec<_>>();
+            casa_ms::selection::resolve_field_selector_rows(&borrowed, text)
+                .map(|ids| ids.into_iter().collect())
+                .map_err(|source| ApplyPlanError::Selection { source })
+        })
+        .transpose()?;
+    let spw_ids: Option<BTreeSet<i32>> = selection
+        .spw
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| {
+            let resolved = ms
+                .resolve_spw_selector(text)
+                .map_err(|source| ApplyPlanError::Selection { source })?;
+            let spw_table = ms
+                .spectral_window()
+                .map_err(|source| ApplyPlanError::Selection { source })?;
+            for range in resolved.channel_list() {
+                let num_chan = spw_table
+                    .num_chan(range.spw_id)
+                    .map_err(|source| ApplyPlanError::Selection { source })?;
+                if range.start != 0 || range.stop + 1 != num_chan || range.step != 1 {
+                    return Err(ApplyPlanError::Selection {
+                        source: MsError::InvalidInput(
+                            "MSv4 callibrary spw selector does not support partial channel ranges"
+                                .into(),
+                        ),
+                    });
+                }
+            }
+            Ok(resolved.spw_ids().iter().map(|&id| id as i32).collect())
+        })
+        .transpose()?;
+    let scan_ranges = selection
+        .scan
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| {
+            casa_ms::selection::syntax::parse_numeric_row_id_ranges(text, "scan")
+                .map_err(|source| ApplyPlanError::Selection { source })
+        })
+        .transpose()?;
+    Ok(selected
+        .iter()
+        .filter(|row| {
+            field_ids
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&row.field_id))
+                && spw_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&row.data_spw_id))
+                && scan_ranges.as_ref().is_none_or(|ranges| {
+                    let index = ranges.partition_point(|&(_, end)| end < row.scan_number);
+                    ranges
+                        .get(index)
+                        .is_some_and(|&(start, _)| start <= row.scan_number)
+                })
+        })
+        .map(|row| row.row_index)
+        .collect())
 }
