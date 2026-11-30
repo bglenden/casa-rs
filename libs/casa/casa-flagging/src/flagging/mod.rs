@@ -79,6 +79,8 @@ use shared_average::{SharedAgentSelection, SharedFlagView};
 mod version_backup;
 mod version_storage;
 pub use clip_models::{FlagDataModelFactory, FlagDataModelPredictor};
+#[cfg(all(unix, feature = "msv4"))]
+pub use summary::flagdata_msv4_summary;
 pub use summary::{FlagCounts, FlagSummaryBreakdown, FlagSummaryOptions};
 pub use version_backup::{
     save_next_casa_flag_backup, save_next_flag_backup, save_next_flag_backup_without_replacing,

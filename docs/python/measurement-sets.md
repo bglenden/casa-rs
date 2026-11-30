@@ -22,6 +22,7 @@ in `.ps.zarr`.
 | `tasks.bandpass(vis=…)` | Solve per-channel B gains in time bins | Yes | [Point-source B solve](#solve-time-binned-bandpass) | [Verify per-channel gains and format limits][bandpass-tests] |
 | `tasks.gencal(vis=…)` | Read metadata for explicit calibration prescriptions | Yes | `amp`, `ph`, `sbd`, `mbd`, `opac`, [manual antenna offsets](#prescribe-calibration-values) | [Create and accumulate priors on both stores][gencal-tests] |
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
+| `tasks.flagdata(vis=…, mode="summary")` | Count flagged samples | Yes | [Read-only unselected summary](#summarize-flags), with optional channel and correlation counts | [Verify installed reports and preservation][flagdata-format-tests] |
 | `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Summary with optional field, scan, time and spectral-window filters](#summarize-an-observation), `preset="none"` and optional JSON or text file | [Verify selection, file output and scan metadata][msexplore-tests] |
 | `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
 | `tasks.plotms(vis=…)` | Export time versus antenna declination | Yes | [Nearest J2000 pointing for one named autocorrelation](#export-antenna-declination), TXT | [Verify pointing, flags and text columns][plotms-format-tests] |
@@ -45,10 +46,23 @@ in `.ps.zarr`.
 [bandpass-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_bandpass_formats.py
 [gencal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_gencal_formats.py
 [listcal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_listcal_formats.py
+[flagdata-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_flagdata_formats.py
 [msexplore-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py
 [plotms-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_plotms_formats.py
 [ms-tool-summary-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_ms_msv4_summary.py
 [msmetadata-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_msmetadata_formats.py
+
+## Summarize flags
+
+Use `tasks.flagdata(vis="target.ps.zarr", mode="summary")` to count stored flags and acquired samples in an MSv4
+processing set. Use `spwchan=True` and `spwcorr=True` for per-window breakdowns.
+The report uses the stored antenna and field names, numeric scan names,
+and the same window IDs as a plain observation summary. The `array` entry
+is `-1` because the processing set omits the native array ID.
+
+Every correlation and channel in an acquired row contributes to its
+total. A row with all nonfinite weights is padding and is omitted. The
+command leaves the observation and its flag backups unchanged.
 
 ## Summarize an observation
 

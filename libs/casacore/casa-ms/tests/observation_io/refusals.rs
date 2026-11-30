@@ -847,3 +847,96 @@ fn a_group_is_refused_for_what_it_is_before_its_antennas() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn stored_flag_summary_needs_no_release_date_and_distinguishes_padding() {
+    use casa_ms::observation_io::visit_msv4_flag_rows;
+
+    let root = tempfile::tempdir().expect("root");
+    let store = fixture(root.path(), "ms_trial.ps.zarr");
+    let dataset = dataset(&store);
+    edit_json(&dataset.join("zarr.json"), |value| {
+        value["attributes"]["observation_info"]
+            .as_object_mut()
+            .expect("observation info")
+            .remove("release_date");
+    });
+    let zarr = Arc::new(FilesystemStore::new(dataset).expect("store"));
+    let weights = Array::open(zarr.clone(), "/WEIGHT").expect("weights");
+    let flags = Array::open(zarr, "/FLAG").expect("flags");
+    let all = ArraySubset::new_with_ranges(&[0..12, 0..10, 0..8, 0..4]);
+    weights
+        .store_array_subset(&all, vec![1.0_f32; 3840])
+        .expect("finite weights");
+    flags
+        .store_array_subset(&all, vec![false; 3840])
+        .expect("clear flags");
+    let lost_weight = ArraySubset::new_with_ranges(&[0..1, 0..1, 0..1, 0..1]);
+    weights
+        .store_array_subset(&lost_weight, vec![f32::NAN])
+        .expect("one nonfinite weight");
+    let real_flag = ArraySubset::new_with_ranges(&[0..1, 0..1, 0..1, 1..2]);
+    flags
+        .store_array_subset(&real_flag, vec![true])
+        .expect("one stored flag");
+    let padded = ArraySubset::new_with_ranges(&[0..1, 1..2, 0..8, 0..4]);
+    weights
+        .store_array_subset(&padded, vec![f32::NAN; 32])
+        .expect("padding");
+    flags
+        .store_array_subset(&padded, vec![true; 32])
+        .expect("flags in absent row");
+
+    let mut counts = (0, 0);
+    let status = visit_msv4_flag_rows(
+        &store,
+        true,
+        true,
+        None,
+        |_, _| 0,
+        |row| {
+            counts.0 += row.flags.len();
+            counts.1 += row.flags.iter().filter(|&&flag| flag != 0).count();
+        },
+    )
+    .expect("read-only flag summary");
+    assert!(status.is_continue());
+    assert_eq!(counts, (3808, 1));
+}
+
+#[cfg(unix)]
+#[test]
+fn stored_flag_summary_reports_cancellation_and_applies_result_reservation() {
+    use casa_core::cancellation::Cancellation;
+    use casa_ms::observation_io::visit_msv4_flag_rows;
+
+    let root = tempfile::tempdir().expect("root");
+    let store = fixture(root.path(), "ms_trial.ps.zarr");
+    let refused = visit_msv4_flag_rows(
+        &store,
+        true,
+        true,
+        None,
+        |_, _| usize::MAX,
+        |_| panic!("insufficient result reservation reached the payload"),
+    );
+    assert!(matches!(refused, Err(ObservationError::OverBudget { .. })));
+
+    let cancel = Cancellation::default();
+    let mut visited = 0;
+    let status = visit_msv4_flag_rows(
+        &store,
+        false,
+        false,
+        Some(&cancel),
+        |_, _| 0,
+        |_| {
+            visited += 1;
+            cancel.cancel();
+        },
+    )
+    .expect("cancellation outcome");
+    assert!(status.is_break());
+    assert_eq!(visited, 1);
+}
