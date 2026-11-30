@@ -247,6 +247,7 @@ def test_msmetadata_uses_only_occupied_times_and_requested_scan_runs(tmp_path):
     write_labels(scans, ["1"] * 11 + ["2"])
     padded = np.full((1, 10, 8, 4), np.nan, dtype="<f4")
     (weights / "1/0/0/0").write_bytes(padded.tobytes())
+    (weights / "10/0/0/0").write_bytes(padded.tobytes())
     padded[0, 0, 0, 0] = 0
     (weights / "0/0/0/0").write_bytes(padded.tobytes())
     (weights / "11/0/0/0").write_bytes(b"invalid weights in scan 2")
@@ -256,7 +257,7 @@ def test_msmetadata_uses_only_occupied_times_and_requested_scan_runs(tmp_path):
                 chunk.write_bytes(b"invalid payload")
     persisted = stored_entries(store)
 
-    expected = 4895231290.733246 + 10.0 * np.array([0, *range(2, 11)])
+    expected = 4895231290.733246 + 10.0 * np.array([0, *range(2, 10)])
     metadata = tools.msmetadata()
     assert metadata.open(str(store))
     np.testing.assert_array_equal(metadata.timesforscan(1), expected, strict=True)
@@ -283,6 +284,11 @@ def test_msmetadata_uses_only_occupied_times_and_requested_scan_runs(tmp_path):
     np.testing.assert_array_equal(metadata.timesforintent(intent), expected, strict=True)
     np.testing.assert_array_equal(metadata.timesforintent("OBSERVE*"), np.array([], dtype=np.float64), strict=True)
     np.testing.assert_array_equal(metadata.scansfortimes(gap), np.array([1]), strict=True)
+    padded_end = 4895231390.733246
+    np.testing.assert_array_equal(metadata.scansfortimes(padded_end), np.array([], dtype=np.int64), strict=True)
+    # The symmetric interval touches the last acquired centre of scan 1 and the
+    # first of scan 2 exactly, while the padded centre alone hits neither.
+    np.testing.assert_array_equal(metadata.scansfortimes(padded_end, tol=10), np.array([1, 2]), strict=True)
     np.testing.assert_array_equal(metadata.scansfortimes(expected[-1]), np.array([2]), strict=True)
     with pytest.raises(NotImplementedError, match="array IDs for scan queries"):
         metadata.scansfortimes(gap, arrayid=0)
@@ -349,7 +355,8 @@ def test_msmetadata_refuses_ambiguous_numeric_scan_names(tmp_path):
     metadata = tools.msmetadata()
     assert metadata.open(str(store))
     assert metadata.nscans() == 2
-    for query in (metadata.scannumbers, lambda: metadata.intentsforscan(1)):
+    for query in (metadata.scannumbers, lambda: metadata.intentsforscan(1),
+                  lambda: metadata.timesforscan(1), lambda: metadata.scansfortimes(4895231290.733246)):
         with pytest.raises(NotImplementedError, match="distinct names for the same scan number"):
             query()
     assert metadata.done()

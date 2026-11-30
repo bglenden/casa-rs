@@ -9,7 +9,7 @@ use casa_core::{
     memory::btree_node_bytes,
 };
 use casa_observation::{
-    BatchBuffers, ObservationError, PartitionId, ReadEvent, TimeRuns, VisibilityBatch,
+    BatchBuffers, ObservationError, PartitionId, ReadEvent, ScanId, TimeRuns, VisibilityBatch,
 };
 use ndarray::{ArrayView1, Axis};
 
@@ -144,6 +144,13 @@ fn plan_times(
         Msv4TimeSelection::Scans { numbers, .. } => btree_node_bytes::<i64, ()>(numbers.len()),
     };
     let budget = budget.saturating_sub(selection_bytes);
+    if let Msv4TimeSelection::Scans {
+        observation: session,
+        ..
+    } = selection
+    {
+        check_scan_identities(observation, session, budget)?;
+    }
     let (count, largest) = selected_partitions(observation, selection).try_fold(
         (0_usize, 0_usize),
         |(total, largest), id| {
@@ -160,6 +167,59 @@ fn plan_times(
         budget,
         fixed,
     })
+}
+
+fn check_scan_identities(
+    observation: &Msv4Observation,
+    session: Option<usize>,
+    budget: usize,
+) -> Result<(), ObservationError> {
+    let catalogue = observation.catalogue();
+    if let Some(session) = session.filter(|id| *id >= catalogue.observations.len()) {
+        return Err(ObservationError::InvalidRequest {
+            reason: format!(
+                "Observation ID {session} out of range, must be less than {}",
+                catalogue.observations.len()
+            ),
+        });
+    }
+    let all_numbers = BTreeSet::new();
+    let all_scans = Msv4TimeSelection::Scans {
+        observation: session,
+        numbers: &all_numbers,
+    };
+    let mut identities = BTreeMap::new();
+    for id in selected_partitions(observation, all_scans) {
+        let part = catalogue.partition(id);
+        if part.scans.is_empty() {
+            return Err(ObservationError::Unsupported {
+                what: "a partition without scan_name for scan queries",
+            });
+        }
+        for &scan in &part.scans {
+            let number =
+                catalogue.scans[scan.0 as usize]
+                    .number
+                    .ok_or(ObservationError::Unsupported {
+                        what: "a nonnumeric scan name",
+                    })?;
+            let key = (part.observation.0, number);
+            if let Some(&known) = identities.get(&key) {
+                if known != scan {
+                    return Err(ObservationError::Unsupported {
+                        what: "distinct names for the same scan number in one observation",
+                    });
+                }
+            } else {
+                grant(
+                    btree_node_bytes::<(u32, i32), ScanId>(identities.len() + 1),
+                    budget,
+                )?;
+                identities.insert(key, scan);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn visit_acquired(

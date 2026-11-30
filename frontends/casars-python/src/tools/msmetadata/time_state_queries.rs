@@ -7,7 +7,7 @@ use casa_ms::observation_io::{Msv4CatalogueSource, Msv4TimeSelection};
 use casa_ms::{MeasurementSet, MsError, MsResult};
 use pyo3::prelude::*;
 
-use super::catalogue_scans::{numbered_scans, stored_acquisition_scans};
+use super::catalogue_scans::check_scan_scope;
 use super::names::Indices;
 use super::scan_index::{ScanIndex, Time};
 use super::scan_queries::{int_array, matching_scan};
@@ -96,7 +96,8 @@ fn msv4_scan_times(
     arrayid: i64,
     perspw: bool,
 ) -> PyResult<CasaValue> {
-    numbered_scans(stored_acquisition_scans(source, obsid, arrayid)?)?;
+    let observations = source.catalogue().map_err(msv4_error)?.observations.len();
+    check_scan_scope(observations, obsid, arrayid)?;
     let times = source
         .acquired_times(Msv4TimeSelection::Scans {
             observation: usize::try_from(obsid).ok(),
@@ -246,7 +247,8 @@ impl PyMsMetadata {
                 Ok(int_array(scans))
             },
             |source| {
-                numbered_scans(stored_acquisition_scans(source, obsid, arrayid)?)?;
+                let observations = source.catalogue().map_err(msv4_error)?.observations.len();
+                check_scan_scope(observations, obsid, arrayid)?;
                 let range = interval(time, tol).map_err(runtime_error)?;
                 let scans = source
                     .scans_at_times(&range, usize::try_from(obsid).ok())

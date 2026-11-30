@@ -157,13 +157,6 @@ impl Msv4CatalogueSource {
         Ok(self.observation.catalogue())
     }
 
-    /// Whether a partition of the retained catalogue has a time, baseline,
-    /// channel and correlation grid that can contain acquired samples.
-    #[must_use]
-    pub fn partition_has_samples(&self, index: usize) -> bool {
-        self.observation.partition_has_samples(index)
-    }
-
     /// Count the acquired base-group rows, optionally restricting to cross
     /// correlations. When flagged cells are excluded, each row contributes
     /// the unflagged fraction of its stored correlation and channel cells.
@@ -352,6 +345,32 @@ mod tests {
             .unpack(root)
             .expect("unpack trial");
         root.join("ms_trial.ps.zarr")
+    }
+
+    #[test]
+    fn time_queries_reject_ambiguous_scan_names_in_the_held_catalogue() {
+        use casa_observation::ScanId;
+
+        let scratch = tempfile::tempdir().expect("scratch");
+        let mut attached =
+            Msv4CatalogueSource::open(unpack(&scratch.path().join("trial"))).expect("attach");
+        let observation = &mut attached.observation;
+        let catalogue = observation.catalogue_mut();
+        let mut alias = catalogue.scans[0].clone();
+        assert_eq!(alias.number, Some(1));
+        alias.name = "01".into();
+        let alias_id = ScanId(catalogue.scans.len() as u32);
+        catalogue.scans.push(alias);
+        catalogue.partitions[0].scans.push(alias_id);
+        observation.datasets[0].scans.as_mut().unwrap()[1] = alias_id;
+
+        let result = attached.scans_at_times(&(0.0..=f64::MAX), None);
+        assert!(matches!(
+            result,
+            Err(ObservationError::Unsupported {
+                what: "distinct names for the same scan number in one observation",
+            })
+        ));
     }
 
     #[test]
