@@ -36,6 +36,7 @@ solve-test-hooks = ["calibration", "casa-calibration/solve-test-hooks"]
 ms = [
     "dep:casa-tables",
     "dep:casa-flagging",
+    "casa-flagging/msv4",
     "casa-mstransform/msv4",
     "dep:casa-atmosphere",
     "dep:casa-measures",

@@ -117,9 +117,53 @@ impl Msv4Observation {
         request: &AccessRequest,
         selected_times: Option<TimeRuns>,
     ) -> Result<Traversal<'_>, ObservationError> {
+        let cursor = self.held_summary_cursor(request, selected_times)?;
+        let estimate = cursor.estimate.clone();
+        Ok(Traversal::new(
+            vec![Box::new(cursor)],
+            Estimate {
+                partitions: vec![estimate],
+            },
+        ))
+    }
+
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn visit_stored_flag_batches(
+        &self,
+        request: &AccessRequest,
+        mut visit: impl FnMut(
+            &casa_observation::VisibilityBatch<'_>,
+            &[u8],
+        ) -> Result<bool, ObservationError>,
+    ) -> Result<(), ObservationError> {
+        let mut cursor = self.held_summary_cursor(request, None)?;
+        let estimate = Estimate {
+            partitions: vec![cursor.estimate.clone()],
+        };
+        let mut buffers = BatchBuffers::with_envelope(estimate.peak_buffer_bytes());
+        while matches!(cursor.step(), Step::Batch) {
+            cursor.fill(&mut buffers)?;
+            let batch = buffers
+                .batch()
+                .ok_or_else(|| invalid("the flag summary filled no batch"))?;
+            // The ordinary visibility flags include absence from WEIGHT.
+            // Flag reporting needs the separately decoded stored booleans.
+            if !visit(&batch, &cursor.scratch.flag_bytes)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn held_summary_cursor(
+        &self,
+        request: &AccessRequest,
+        selected_times: Option<TimeRuns>,
+    ) -> Result<Msv4Cursor<'_>, ObservationError> {
         let (estimate, resolved) =
             estimate_with_times(self, request, request.partitions[0], selected_times)?;
-        let mut cursor = Msv4Cursor::bind(self, request, estimate.clone(), resolved)?;
+        let mut cursor = Msv4Cursor::bind(self, request, estimate, resolved)?;
         let storage = Arc::new(ReplacingStore::new(self.directory.clone()).map_err(storage)?);
         if request.roles.uvw {
             cursor.held_uvw = Some(Box::new(cursor.arrays.uvw.with_storage(storage.clone())));
@@ -137,12 +181,7 @@ impl Msv4Observation {
                 .filter(|_| request.roles.exposure)
                 .map(|array| array.with_storage(storage)),
         }));
-        Ok(Traversal::new(
-            vec![Box::new(cursor)],
-            Estimate {
-                partitions: vec![estimate],
-            },
-        ))
+        Ok(cursor)
     }
 }
 
