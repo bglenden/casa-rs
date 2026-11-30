@@ -20,7 +20,6 @@ use casa_observation::{
     Traversal, UvwFrame, WindowEntry, WindowId,
 };
 use zarrs::array::{Array, CodecOptions};
-use zarrs::filesystem::FilesystemStore;
 use zarrs::group::Group;
 
 use super::cursor::Msv4Cursor;
@@ -31,6 +30,7 @@ use super::metadata::{
     strings, text, time_reference, visibility_units,
 };
 use super::opening::{self, OpeningProfile, open_processing_set};
+use super::read_store::ReadStore;
 use crate::observation_io::OpenOptions;
 use crate::observation_io::msv2::{metres, radians};
 
@@ -43,10 +43,10 @@ pub(super) const TIME_BASELINE: [&str; 2] = ["time", "baseline_id"];
 /// of each time (from its `field_and_source` dataset) and its UVW frame.
 pub(super) struct GroupArrays {
     pub(super) record: DataGroupRecord,
-    pub(super) values: Array<FilesystemStore>,
-    pub(super) flags: Array<FilesystemStore>,
-    pub(super) weights: Array<FilesystemStore>,
-    pub(super) uvw: Array<FilesystemStore>,
+    pub(super) values: Array<ReadStore>,
+    pub(super) flags: Array<ReadStore>,
+    pub(super) weights: Array<ReadStore>,
+    pub(super) uvw: Array<ReadStore>,
     /// Catalogue field at each time.
     pub(super) fields: Vec<FieldId>,
     pub(super) uvw_frame: UvwFrame,
@@ -64,13 +64,13 @@ pub(super) struct Dataset {
     /// `time.integration_time`, when stated.
     pub(super) interval_s: Option<f64>,
     /// `TIME_CENTROID`, when present.
-    pub(super) centroid: Option<Array<FilesystemStore>>,
+    pub(super) centroid: Option<Array<ReadStore>>,
     /// Whether `TIME_CENTROID_EXTRA_PRECISION` is present: the profile
     /// carries one `f64` offset per centroid, so a request for centroids is
     /// refused rather than truncated to the primary component.
     pub(super) centroid_extra_precision: bool,
     /// `EFFECTIVE_INTEGRATION_TIME`, when present.
-    pub(super) exposure: Option<Array<FilesystemStore>>,
+    pub(super) exposure: Option<Array<ReadStore>>,
     /// Catalogue scan at each time, when `scan_name` is present.
     pub(super) scans: Option<Vec<ScanId>>,
     pub(super) groups: Vec<GroupArrays>,
@@ -106,7 +106,7 @@ pub struct Msv4Observation {
     pub(super) root: PathBuf,
     #[cfg(unix)]
     pub(super) directory: Arc<std::fs::File>,
-    pub(super) store: Arc<FilesystemStore>,
+    pub(super) store: Arc<ReadStore>,
     pub(super) catalogue: Arc<Catalogue>,
     pub(super) datasets: Vec<Dataset>,
     pub(super) options: CodecOptions,
@@ -151,8 +151,7 @@ impl Msv4Observation {
             + size_of::<Catalogue>()
             + self.catalogue.held_bytes()
             + 2 * size_of::<usize>()
-            + size_of::<FilesystemStore>()
-            + self.root.capacity()
+            + self.store.held_bytes(self.root.capacity())
             + self.datasets.capacity() * size_of::<Dataset>()
             + self
                 .datasets
@@ -197,8 +196,7 @@ impl Msv4Observation {
     /// (each with its catalogue id).
     pub(super) fn add_dataset(
         &mut self,
-        store: &Arc<FilesystemStore>,
-        root: &Path,
+        store: &Arc<ReadStore>,
         path: &str,
         antennas: &[(String, AntennaId)],
         receptors: BTreeMap<AntennaId, Receptors>,
@@ -206,7 +204,7 @@ impl Msv4Observation {
     ) -> Result<(), ObservationError> {
         let group = visibility_group(store, path)?;
         let attributes = group.attributes();
-        if exists(root, &format!("{path}/polarization_mixed")) {
+        if has_node(store, &format!("{path}/polarization_mixed"))? {
             // The partition's correlations are one list for every baseline;
             // a per-baseline basis under `PP`, `PQ`, `QP`, `QQ` would be
             // lost (or misread as those labels' own types).
@@ -237,7 +235,7 @@ impl Msv4Observation {
             .transpose()?;
         let auxiliary = |name: &str, time_like: bool| -> Result<_, ObservationError> {
             let variable = format!("{path}/{name}");
-            if !exists(root, &variable) {
+            if !has_node(store, &variable)? {
                 return Ok(None);
             }
             let array = open_array(store, &variable)?;
@@ -258,9 +256,9 @@ impl Msv4Observation {
         };
         let centroid = auxiliary("TIME_CENTROID", true)?;
         let centroid_extra_precision =
-            exists(root, &format!("{path}/TIME_CENTROID_EXTRA_PRECISION"));
+            has_node(store, &format!("{path}/TIME_CENTROID_EXTRA_PRECISION"))?;
         let exposure = auxiliary("EFFECTIVE_INTEGRATION_TIME", false)?;
-        let (scans, intents) = self.scans(store, root, path)?;
+        let (scans, intents) = self.scans(store, path)?;
         let (partition, window, channel_width_hz) = self.partition(store, path)?;
         let window = self.window(window, &partition, channel_width_hz)?;
         let processor = self.processor(attributes);
@@ -358,7 +356,7 @@ impl Msv4Observation {
     /// groups explicitly identified sessions spanning constituent arrays.
     fn observation_info(
         &mut self,
-        store: &Arc<FilesystemStore>,
+        store: &Arc<ReadStore>,
         path: &str,
         attributes: &serde_json::Map<String, serde_json::Value>,
         profile: OpeningProfile,
@@ -513,7 +511,7 @@ impl Msv4Observation {
     /// The caller adds the data groups.
     fn partition(
         &self,
-        store: &Arc<FilesystemStore>,
+        store: &Arc<ReadStore>,
         path: &str,
     ) -> Result<(PartitionEntry, WindowEntry, f64), ObservationError> {
         let (frequencies_hz, attributes) = numbers::<f64>(store, &format!("{path}/frequency"))?;
@@ -591,12 +589,11 @@ impl Msv4Observation {
     /// and the dataset's intents (`scan_intents`, sorted).
     fn scans(
         &mut self,
-        store: &Arc<FilesystemStore>,
-        root: &Path,
+        store: &Arc<ReadStore>,
         path: &str,
     ) -> Result<(Option<Vec<ScanId>>, Vec<String>), ObservationError> {
         let variable = format!("{path}/scan_name");
-        if !exists(root, &variable) {
+        if !has_node(store, &variable)? {
             return Ok((None, Vec::new()));
         }
         let names = strings(store, &variable)?;
@@ -649,7 +646,7 @@ impl Msv4Observation {
     /// ([`super::ephemeris`]).
     fn fields(
         &mut self,
-        store: &Arc<FilesystemStore>,
+        store: &Arc<ReadStore>,
         path: &str,
         (times, per_time): (&[f64], &[String]),
         (uvw_frame, window): (DirectionRef, WindowId),
@@ -742,7 +739,7 @@ impl Msv4Observation {
     /// (`MSFieldColumns::extractDirMeas`).
     fn moving_fields(
         &mut self,
-        store: &Arc<FilesystemStore>,
+        store: &Arc<ReadStore>,
         path: &str,
         (times, per_time): (&[f64], &[String]),
         uvw_frame: DirectionRef,
@@ -830,18 +827,11 @@ pub(super) fn same_field(a: &FieldEntry, b: &FieldEntry) -> bool {
         && a.phase_centre.as_angles() == b.phase_centre.as_angles()
 }
 
-/// Whether the processing set at `root` has node `variable`.
-fn exists(root: &Path, variable: &str) -> bool {
-    root.join(variable.trim_start_matches('/'))
-        .join("zarr.json")
-        .is_file()
-}
-
 /// Open data group `record`'s variables, checking their types, dimensions
 /// and shapes; `fields` are its times' fields and `effective` its UVW
 /// frame, checked against its fields' already.
 fn open_group(
-    store: &Arc<FilesystemStore>,
+    store: &Arc<ReadStore>,
     path: &str,
     record: DataGroupRecord,
     cube: [usize; 4],
@@ -896,9 +886,9 @@ pub(in crate::observation_io) fn antenna_catalogue(
 /// The group at `path`, refused unless it is a visibility dataset of the
 /// profile's schema version.
 fn visibility_group(
-    store: &Arc<FilesystemStore>,
+    store: &Arc<ReadStore>,
     path: &str,
-) -> Result<Group<FilesystemStore>, ObservationError> {
+) -> Result<Group<ReadStore>, ObservationError> {
     let group = Group::open(store.clone(), path).map_err(storage)?;
     if text(group.attributes(), "type", path)? != "visibility" {
         return Err(ObservationError::Unsupported {
@@ -928,7 +918,7 @@ type DatasetReceptors = Vec<BTreeMap<AntennaId, Receptors>>;
 /// does wherever the datasets determine it, and no baseline's antennas
 /// change places.
 pub(super) fn dataset_antennas(
-    store: &Arc<FilesystemStore>,
+    store: &Arc<ReadStore>,
     names: &[String],
 ) -> Result<(Vec<AntennaEntry>, DatasetAntennas, DatasetReceptors), ObservationError> {
     let mut known: HashMap<(String, String), usize> = HashMap::new();
@@ -1012,7 +1002,7 @@ pub(super) fn dataset_antennas(
 /// The baselines of the dataset at `path`, resolved by name through its
 /// `antennas`.
 fn baselines(
-    store: &Arc<FilesystemStore>,
+    store: &Arc<ReadStore>,
     path: &str,
     antennas: &[(String, AntennaId)],
 ) -> Result<Vec<OrderedBaseline>, ObservationError> {
@@ -1101,7 +1091,7 @@ fn merge_orders<T, K: Eq + std::hash::Hash>(lists: Vec<Vec<T>>, key: impl Fn(&T)
 
 /// The antennas of the `antenna_xds` at `path`, with their receptors.
 fn read_antennas(
-    store: &Arc<FilesystemStore>,
+    store: &Arc<ReadStore>,
     path: &str,
 ) -> Result<Vec<(AntennaEntry, Receptors)>, ObservationError> {
     let names = strings(store, &format!("{path}/antenna_name"))?;

@@ -37,13 +37,11 @@ pub fn copy_held_msv4(
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod traversal {
-    use std::ffi::{CStr, OsStr};
+    use std::ffi::OsStr;
     use std::fs::{self, File};
     use std::io;
-    use std::os::fd::{AsRawFd, IntoRawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
-    use std::ptr::NonNull;
 
     use super::super::bound_root;
 
@@ -52,7 +50,7 @@ mod traversal {
         destination: &Path,
         preserve_permissions: bool,
     ) -> io::Result<()> {
-        let mut entries = Entries::open(source)?;
+        let mut entries = bound_root::DirectoryEntries::open(source)?;
         fs::create_dir(destination)?;
         while let Some(name) = entries.next_name()? {
             let mut object = bound_root::open_at(source, name, libc::O_RDONLY)?;
@@ -76,64 +74,6 @@ mod traversal {
             fs::set_permissions(destination, source.metadata()?.permissions())?;
         }
         Ok(())
-    }
-
-    struct Entries(NonNull<libc::DIR>);
-
-    impl Entries {
-        fn open(directory: &File) -> io::Result<Self> {
-            // Opening '.' gives this stream its own directory offset.
-            let scan = bound_root::open_at(directory, c".", libc::O_RDONLY | libc::O_DIRECTORY)?;
-            // SAFETY: scan is a live descriptor for a directory.
-            let stream = unsafe { libc::fdopendir(scan.as_raw_fd()) };
-            let stream = NonNull::new(stream).ok_or_else(io::Error::last_os_error)?;
-            // fdopendir takes ownership on success. Entries closes it.
-            let _ = scan.into_raw_fd();
-            Ok(Self(stream))
-        }
-
-        fn next_name(&mut self) -> io::Result<Option<&CStr>> {
-            loop {
-                // SAFETY: only this traversal advances its stream. errno
-                // is local to this thread. The returned name borrows the
-                // stream and must be consumed before its next read.
-                let name = unsafe {
-                    *errno() = 0;
-                    let entry = libc::readdir(self.0.as_ptr());
-                    if entry.is_null() {
-                        return if *errno() == 0 {
-                            Ok(None)
-                        } else {
-                            Err(io::Error::last_os_error())
-                        };
-                    }
-                    CStr::from_ptr((*entry).d_name.as_ptr())
-                };
-                if !matches!(name.to_bytes(), b"." | b"..") {
-                    return Ok(Some(name));
-                }
-            }
-        }
-    }
-
-    impl Drop for Entries {
-        fn drop(&mut self) {
-            // SAFETY: this is the stream's unique owner.
-            unsafe { libc::closedir(self.0.as_ptr()) };
-        }
-    }
-
-    unsafe fn errno() -> *mut libc::c_int {
-        #[cfg(target_os = "linux")]
-        // SAFETY: libc returns the current thread's errno location.
-        unsafe {
-            libc::__errno_location()
-        }
-        #[cfg(target_os = "macos")]
-        // SAFETY: libc returns the current thread's errno location.
-        unsafe {
-            libc::__error()
-        }
     }
 
     #[cfg(test)]

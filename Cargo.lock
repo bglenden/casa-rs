@@ -608,6 +608,7 @@ dependencies = [
  "casa-simulation",
  "casa-tables",
  "casa-test-support",
+ "errno",
  "fancy-regex",
  "fitsio",
  "flate2",

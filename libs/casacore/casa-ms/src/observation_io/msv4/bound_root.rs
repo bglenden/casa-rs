@@ -4,9 +4,10 @@
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
+use std::ptr::NonNull;
 
 use casa_observation::ObservationError;
 
@@ -54,6 +55,51 @@ pub(super) fn open_at(directory: &File, name: &CStr, flags: libc::c_int) -> io::
 
 fn open_child(parent: &File, name: &CStr) -> io::Result<File> {
     open_at(parent, name, libc::O_RDONLY | libc::O_DIRECTORY)
+}
+
+/// A stream of entry names from a held directory descriptor.
+pub(super) struct DirectoryEntries(NonNull<libc::DIR>);
+
+impl DirectoryEntries {
+    pub(super) fn open(directory: &File) -> io::Result<Self> {
+        // Opening '.' gives this stream its own directory offset.
+        let scan = open_child(directory, c".")?;
+        // SAFETY: scan is a live descriptor for a directory.
+        let stream = unsafe { libc::fdopendir(scan.as_raw_fd()) };
+        let stream = NonNull::new(stream).ok_or_else(io::Error::last_os_error)?;
+        // fdopendir takes ownership on success.
+        let _ = scan.into_raw_fd();
+        Ok(Self(stream))
+    }
+
+    pub(super) fn next_name(&mut self) -> io::Result<Option<&CStr>> {
+        loop {
+            errno::set_errno(errno::Errno(0));
+            // SAFETY: this traversal uniquely owns the stream. The name
+            // borrows the stream and is consumed before its next read.
+            let entry = unsafe { libc::readdir(self.0.as_ptr()) };
+            if entry.is_null() {
+                let error = errno::errno().0;
+                return if error == 0 {
+                    Ok(None)
+                } else {
+                    Err(io::Error::from_raw_os_error(error))
+                };
+            }
+            // SAFETY: a non-null dirent contains a NUL-terminated d_name.
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            if !matches!(name.to_bytes(), b"." | b"..") {
+                return Ok(Some(name));
+            }
+        }
+    }
+}
+
+impl Drop for DirectoryEntries {
+    fn drop(&mut self) {
+        // SAFETY: this is the stream's unique owner.
+        unsafe { libc::closedir(self.0.as_ptr()) };
+    }
 }
 
 /// Open `path`'s directory inside `root`, creating absent directories

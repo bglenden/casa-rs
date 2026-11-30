@@ -11,7 +11,6 @@ use casa_core::measures::{EpochRef, MjdHighPrec};
 use casa_observation::{ObservationError, PartitionEntry, PartitionId, VisibilityUnits};
 use serde_json::{Map, Value};
 use zarrs::array::{Array, ArrayMetadata, ArraySubset};
-use zarrs::filesystem::FilesystemStore;
 use zarrs::storage::{ReadableStorageTraits, StoreKey};
 
 /// The schema version this profile reads and writes.
@@ -152,8 +151,7 @@ impl super::Msv4Observation {
                 continue;
             }
             let path = format!("{}/antenna_xds", dataset.path);
-            let directory = self.root.join(path.trim_start_matches('/'));
-            let header_bytes = super::held::group_metadata_bytes(&directory);
+            let header_bytes = super::held::group_metadata_bytes(&self.store, &path)?;
             grant(retained.saturating_add(header_bytes))?;
             let group = zarrs::group::Group::open(self.store.clone(), &path).map_err(storage)?;
             let name = group
@@ -504,7 +502,7 @@ pub(crate) fn chunk_bytes<S>(array: &Array<S>) -> Result<usize, ObservationError
 
 /// Every element of a one-dimensional `fixed_length_utf32` coordinate.
 pub(crate) fn strings(
-    store: &Arc<FilesystemStore>,
+    store: &Arc<impl ReadableStorageTraits + 'static>,
     path: &str,
 ) -> Result<Vec<String>, ObservationError> {
     let array = open_array(store, path)?;
@@ -520,7 +518,7 @@ pub(crate) fn strings(
 
 /// Every element of a numeric coordinate or small variable.
 pub(crate) fn numbers<T: zarrs::array::ElementOwned>(
-    store: &Arc<FilesystemStore>,
+    store: &Arc<impl ReadableStorageTraits + 'static>,
     path: &str,
 ) -> Result<(Vec<T>, Map<String, Value>), ObservationError> {
     let array = open_array(store, path)?;
