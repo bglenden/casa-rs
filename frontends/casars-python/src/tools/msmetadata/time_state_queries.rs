@@ -282,7 +282,7 @@ impl PyMsMetadata {
                     return Err(runtime_error(format!("Field ID {field} is out of range")));
                 }
                 let times = source
-                    .acquired_times(Msv4TimeSelection::Field(field as usize))
+                    .acquired_times(Msv4TimeSelection::Fields(&[field as usize]))
                     .map_err(msv4_error)?;
                 Ok(acquired_times_array(times))
             },

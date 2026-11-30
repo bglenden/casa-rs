@@ -15,7 +15,9 @@ use crate::{MeasurementSet, MsError, MsReadPlan, MsResult, MsSelectionIoBudget};
 #[cfg(all(unix, feature = "msv4"))]
 mod acquired_times;
 #[cfg(all(unix, feature = "msv4"))]
-pub(super) use acquired_times::{fields_at_times, read_acquired_times, scans_at_times};
+pub(super) use acquired_times::{
+    field_window_membership, fields_at_times, read_acquired_times, scans_at_times,
+};
 #[cfg(all(unix, feature = "msv4"))]
 mod msv4;
 #[cfg(all(unix, feature = "msv4"))]

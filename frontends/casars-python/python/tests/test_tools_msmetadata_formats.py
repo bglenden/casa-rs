@@ -561,6 +561,58 @@ def test_msmetadata_skips_partitions_with_empty_sample_axes(tmp_path):
     assert metadata.done()
 
 
+def test_msmetadata_field_window_membership_uses_only_acquired_weights(tmp_path):
+    store = uncompressed_trial_msv4(tmp_path)
+    original, = store.glob("*/WEIGHT")
+    padded = store / "padded_window"
+    shutil.copytree(original.parent, padded)
+    update_attributes(padded / "frequency", spectral_window_name="PAD_ONLY")
+    weights = np.full((12, 10, 8, 4), np.nan, dtype="<f4")
+    padding_chunk = padded / "WEIGHT/c/0/0/0/0"
+    padding_chunk.write_bytes(weights.tobytes())
+    weights[0, 0, 0, 0] = 0.0
+    (original / "c/0/0/0/0").write_bytes(weights.tobytes())
+    for partition in (original.parent, padded):
+        for role in ("FLAG", "VISIBILITY"):
+            chunk = next(path for path in (partition / role / "c").rglob("*") if path.is_file())
+            chunk.write_bytes(b"invalid payload")
+    before = stored_entries(store)
+
+    metadata = tools.msmetadata()
+    assert metadata.open(str(store))
+    names = metadata.namesforspws()
+    assert len(names) == 2
+    unused = names.index("PAD_ONLY")
+    acquired = 1 - unused
+    field, = metadata.fieldnames()
+    np.testing.assert_array_equal(metadata.fieldsforspw(acquired), np.array([0]), strict=True)
+    assert list(metadata.fieldsforspw(acquired, asnames=True)) == [field]
+    assert metadata.fieldsforspw(unused).size == 0
+    assert metadata.fieldsforspw(unused, asnames=True).size == 0
+    for selector in (0, field, field.encode()):
+        np.testing.assert_array_equal(metadata.spwsforfield(selector), np.array([acquired]), strict=True)
+    with pytest.raises(RuntimeError, match="Unknown field"):
+        metadata.spwsforfield("unmatched")
+    with pytest.raises(RuntimeError, match="Spectral window ID .* out of range"):
+        metadata.fieldsforspw(2)
+    membership = metadata.spwsforfields()
+    assert list(membership) == ["0"]
+    np.testing.assert_array_equal(membership["0"], np.array([acquired], dtype=np.uint64), strict=True)
+    catalogue = metadata.spwsfornames(np.array(["PAD_ONLY", "unknown"]))
+    assert list(catalogue) == ["PAD_ONLY"]
+    np.testing.assert_array_equal(catalogue["PAD_ONLY"], np.array([unused], dtype=np.uint64), strict=True)
+    assert metadata.done()
+    assert stored_entries(store) == before
+
+    padding_chunk.write_bytes(b"invalid weights in unrelated window")
+    assert metadata.open(str(store))
+    np.testing.assert_array_equal(metadata.fieldsforspw(acquired), [0])
+    assert set(metadata.spwsfornames()) == set(names)
+    with pytest.raises(RuntimeError, match="decoded chunk"):
+        metadata.fieldsforspw(unused)
+    assert metadata.done()
+
+
 def test_msmetadata_one_explicit_session_across_constituent_telescopes(tmp_path):
     store = unpack(tmp_path, "ms_trial.ps.zarr")
     first = store / "ms_trial_0"

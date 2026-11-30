@@ -247,6 +247,11 @@ and read the base-group weight chunks that cover the selected integrations.
 `time ± tol`. `scansfortimes()` uses the span from the first to last
 acquired centre in each session, including gaps inside that scan.
 
+`fieldsforspw()`, `spwsforfield()`, and `spwsforfields()` report
+field/window associations from acquired samples. Select fields by their
+catalogue ID or exact stored name. `spwsfornames()` looks up exact
+catalogue window names, including windows with no acquired samples.
+
 `nrows()` counts acquired rows. `nrows(autoc=False)` restricts the count
 to cross-correlations. With `flagged=False`, each row contributes its
 unflagged fraction by physical bandwidth. In MSv4, those fractions use
