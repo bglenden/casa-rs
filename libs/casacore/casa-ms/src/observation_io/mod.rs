@@ -51,7 +51,10 @@ pub use msv2::packed::{
     Msv2PackedError, Msv2PackedGeneration, Msv2PackedPatch, Msv2PackedRows, Msv2VisibilityBatch,
     Msv2VisibilityLayout,
 };
-pub use msv2::{MainRowKeys, Msv2Cursor, Msv2Observation};
+pub use msv2::{
+    MainRowKeys, Msv2Cursor, Msv2Observation, Msv2ScanSample, Msv2ScanSamples,
+    visit_msv2_scan_samples,
+};
 #[cfg(all(unix, feature = "msv4"))]
 pub use msv4::copy_held_msv4;
 #[cfg(feature = "msv4")]

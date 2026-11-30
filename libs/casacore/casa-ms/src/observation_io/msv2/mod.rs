@@ -41,7 +41,7 @@ use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut
 use super::{OpenOptions, heap};
 use crate::{MeasurementSet, MsError};
 use index::{Grid, Index, PartitionKey, ROWS_PER_CHUNK};
-pub use main_rows::MainRowKeys;
+pub use main_rows::{MainRowKeys, Msv2ScanSample, Msv2ScanSamples, visit_msv2_scan_samples};
 
 /// The most rows [`Msv2Observation::grid`] reads at once.
 pub(crate) const GRID_READ_ROWS: usize = ROWS_PER_CHUNK;
