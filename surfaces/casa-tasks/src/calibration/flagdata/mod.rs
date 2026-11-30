@@ -16,10 +16,12 @@ use casa_contracts::{
     TaskFailureKind, python_repr,
 };
 use casa_core::quanta::Quantity;
-use casa_flagging::{AntennaIntegrationOptions, RFlagThresholdReport, ShadowOptions};
+use casa_flagging::{
+    AntennaIntegrationOptions, RFlagThresholdReport, ShadowOptions, flagdata_path_with_model,
+};
 use casa_flagging::{
     FlagDataAction, FlagDataColumn, FlagDataMode, FlagDataReport, FlagDataRequest,
-    FlagSummaryOptions, QuackMode, append_flag_command, save_next_casa_flag_backup,
+    FlagSummaryOptions, FlaggingError, QuackMode, append_flag_command, save_next_casa_flag_backup,
 };
 use casa_ms::MeasurementSet;
 use casa_ms::selection::MsSelection;
@@ -35,7 +37,6 @@ mod command_values;
 mod list;
 #[path = "python_literal.rs"]
 mod python_literal;
-mod report;
 #[path = "rflag.rs"]
 mod rflag;
 #[path = "shadow.rs"]
@@ -181,7 +182,45 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
     }
     // The CASA task derives persistence from action, including when the
     // caller supplied its hidden writeflags argument explicitly.
-    let report = report::run(task, &path, &request, !calculate)?;
+    let report = flagdata_path_with_model(
+        &path,
+        &request,
+        !calculate,
+        Some(casa_calibration::models::flagdata_model),
+    )
+    .map_err(|error| match error {
+        FlaggingError::Interrupted => TaskFailure::interrupted(error.to_string()),
+        FlaggingError::MissingCorrelationSummary => {
+            TaskFailure::execution(error.to_string()).at("correlation")
+        }
+        FlaggingError::CalibrationSelection(_) => {
+            TaskFailure::execution(error.to_string()).at("calibration-selection")
+        }
+        FlaggingError::UnsupportedCalibrationAgent(_) | FlaggingError::CalibrationAntint => {
+            TaskFailure::execution(error.to_string()).at("calibration-agent")
+        }
+        FlaggingError::MissingClipColumn
+        | FlaggingError::MissingTfcropColumn
+        | FlaggingError::MissingRflagColumn => {
+            TaskFailure::validation(error.to_string()).at("datacolumn")
+        }
+        FlaggingError::InvalidRFlagScale(parameter) => {
+            TaskFailure::validation(error.to_string()).at(parameter)
+        }
+        FlaggingError::InvalidAutomaticAverageVector(parameter) => {
+            TaskFailure::execution(error.to_string()).at(parameter)
+        }
+        FlaggingError::UnknownTfcropProduct(_) => {
+            TaskFailure::execution(error.to_string()).at("correlation")
+        }
+        FlaggingError::DisplayColumnVector => {
+            TaskFailure::execution(error.to_string()).at("datacolumn")
+        }
+        FlaggingError::InvalidClipChannelBins => {
+            TaskFailure::execution(error.to_string()).at("chanbin")
+        }
+        error => TaskFailure::execution(error.to_string()),
+    })?;
     if calculate {
         // Decide once before publishing threshold files or saved commands.
         check_cancelled(task)?;
