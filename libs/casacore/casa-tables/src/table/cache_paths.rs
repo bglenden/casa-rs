@@ -7,8 +7,8 @@ use std::path::{Component, Path, PathBuf};
 use super::{Table, TableError, TableOptions};
 use crate::storage::TABLE_CONTROL_FILE;
 use crate::storage::table_control::{
-    RefTableDatContents, TableDatResult, read_table_dat_dispatch, write_concat_table_dat,
-    write_ref_table_dat,
+    RefTableDatContents, TableDatResult, TableLink, read_table_dat_dispatch, read_table_link,
+    write_concat_table_dat, write_ref_table_dat,
 };
 use crate::table_path::{add_directory_for_link, strip_directory};
 
@@ -229,6 +229,29 @@ impl Table {
             TableDatResult::Concat(concat) => immediate_names(&path, &concat.table_paths).map(Some),
             _ => Ok(None),
         }
+    }
+
+    /// Whether this persisted table is a concatenation, possibly reached
+    /// through references. Reads the type marker and reference path only.
+    ///
+    /// # Errors
+    ///
+    /// A required header or reference path is unreadable, or the reference
+    /// chain is too deep.
+    pub fn has_concatenated_parts(path: &Path) -> Result<bool, TableError> {
+        let mut next = table_cache_name(path)?;
+        for _ in 0..128 {
+            match read_table_link(&next.join(TABLE_CONTROL_FILE))? {
+                TableLink::Plain => return Ok(false),
+                TableLink::Reference(parent) => {
+                    next = table_cache_name(&add_directory_for_link(&parent, &next))?;
+                }
+                TableLink::Concatenation => return Ok(true),
+            }
+        }
+        Err(TableError::Storage(
+            "table reference chain is too deep".into(),
+        ))
     }
 
     /// Open the physical parent and projection of a direct on-disk reference

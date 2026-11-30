@@ -88,20 +88,42 @@ pub(crate) fn read_ref_table_file(
     read_ref_table_payload(&mut io, rows, big_endian)
 }
 
-pub(super) fn read_ref_table_payload(
-    io: &mut AipsIo,
-    nrrow: u64,
-    big_endian: bool,
-) -> Result<RefTableDatContents, StorageError> {
+pub(crate) enum TableLink {
+    Plain,
+    Reference(String),
+    Concatenation,
+}
+
+/// Read only the links needed to follow a reference chain to its root.
+pub(crate) fn read_table_link(path: &Path) -> Result<TableLink, StorageError> {
+    let mut io = AipsIo::open(path, AipsOpenOption::Old)?;
+    let (_, _, _, kind) = read_table_header(&mut io)?;
+    match kind.as_str() {
+        "PlainTable" => Ok(TableLink::Plain),
+        "RefTable" => read_ref_parent(&mut io).map(|(_, parent)| TableLink::Reference(parent)),
+        "ConcatTable" => Ok(TableLink::Concatenation),
+        other => Err(StorageError::FormatMismatch(format!(
+            "unsupported table type: {other}"
+        ))),
+    }
+}
+
+fn read_ref_parent(io: &mut AipsIo) -> Result<(u32, String), StorageError> {
     let version = io.getstart("RefTable")?;
     if version > 3 {
         return Err(StorageError::FormatMismatch(format!(
             "unsupported RefTable version: {version}"
         )));
     }
+    Ok((version, io.get_string()?))
+}
 
-    // Parent table relative path.
-    let parent_relative_path = io.get_string()?;
+pub(super) fn read_ref_table_payload(
+    io: &mut AipsIo,
+    nrrow: u64,
+    big_endian: bool,
+) -> Result<RefTableDatContents, StorageError> {
+    let (version, parent_relative_path) = read_ref_parent(io)?;
 
     // Column name map: C++ serializes std::map<String, String> as a
     // "SimpleOrderedMap" AipsIO object with a default value, count, old incr,

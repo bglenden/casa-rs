@@ -24,10 +24,11 @@ impl MeasurementSet {
     }
 
     /// Resolve several subtable links in one traversal of the MAIN descriptor.
-    /// Tables missing from any contributing member are omitted.
+    /// A named concatenated subtable must be present in every member.
     ///
     /// # Errors
-    /// A contributing MAIN descriptor is unreadable or its chain is too deep.
+    /// A contributing MAIN descriptor is unreadable, the chain is too deep,
+    /// or a member is missing a requested subtable named for concatenation.
     pub fn linked_subtables(
         main: &Table,
         ids: &[SubtableId],
@@ -116,24 +117,27 @@ fn collect(
             let member_ids = ids
                 .iter()
                 .copied()
-                .filter(|id| {
-                    result.contains_key(id) && subtable_names.iter().any(|name| name == id.name())
-                })
+                .filter(|id| subtable_names.iter().any(|name| name == id.name()))
                 .collect::<Vec<_>>();
             if member_ids.is_empty() {
                 return Ok(result);
+            }
+            for id in &member_ids {
+                if !result.contains_key(id) {
+                    return Err(MsError::MissingSubtable(id.name().into()));
+                }
             }
             for path in parts {
                 let main = Table::open(TableOptions::new(path))?;
                 let mut linked = collect(&main, &member_ids, strict, depth + 1)?;
                 for id in &member_ids {
-                    if let Some(paths) = linked.remove(id) {
-                        if let Some(existing) = result.get_mut(id) {
-                            existing.extend(paths);
-                        }
-                    } else {
-                        result.remove(id);
-                    }
+                    let paths = linked
+                        .remove(id)
+                        .ok_or_else(|| MsError::MissingSubtable(id.name().into()))?;
+                    result
+                        .get_mut(id)
+                        .expect("the first member supplied the named subtable")
+                        .extend(paths);
                 }
             }
             Ok(result)
