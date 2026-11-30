@@ -28,6 +28,8 @@ use super::{
     load_i32_cells,
 };
 use casa_ms::MeasurementSet;
+#[cfg(all(unix, feature = "msv4"))]
+use casa_ms::observation_io::Msv4FlagSelection;
 use casa_ms::stokes_name;
 
 /// Rows read at once; the summary holds a block's ids, never all of them.
@@ -346,7 +348,8 @@ fn summary_report(summary: FlagSummaryBreakdown, selected_rows: usize) -> FlagDa
     }
 }
 
-/// Summarize the stored flags of an unselected MSv4 base observation.
+/// Summarize the stored flags of an MSv4 base observation, with optional
+/// field, scan and whole spectral-window selectors.
 /// The projection estimate receives the maximum number of entries and
 /// key bytes for a caller that encodes the report into another representation.
 ///
@@ -355,11 +358,14 @@ fn summary_report(summary: FlagSummaryBreakdown, selected_rows: usize) -> FlagDa
 #[cfg(all(unix, feature = "msv4"))]
 pub fn flagdata_msv4_summary(
     path: &Path,
+    selectors: Msv4FlagSelection<'_>,
     spwchan: bool,
     spwcorr: bool,
     cancellation: Option<&Cancellation>,
     reserve_result: impl FnOnce(usize, usize) -> usize,
 ) -> Result<FlagDataReport, FlaggingError> {
+    use casa_ms::observation_io::{PlainSummaryError, visit_msv4_flag_rows};
+
     check_cancelled(cancellation)?;
     let mut summary = FlagSummaryBreakdown::with_options(FlagSummaryOptions {
         spwchan,
@@ -367,8 +373,9 @@ pub fn flagdata_msv4_summary(
         ..FlagSummaryOptions::default()
     });
     let mut selected_rows = 0;
-    let result = casa_ms::observation_io::visit_msv4_flag_rows(
+    let result = visit_msv4_flag_rows(
         path,
+        selectors,
         spwchan,
         spwcorr,
         cancellation,
@@ -407,12 +414,23 @@ pub fn flagdata_msv4_summary(
         },
     );
     check_cancelled(cancellation)?;
-    let outcome = result.map_err(|source| FlaggingError::MutateFlags {
-        path: path.display().to_string(),
-        reason: source.to_string(),
+    let outcome = result.map_err(|source| match source {
+        PlainSummaryError::Selector { parameter, reason } => {
+            FlaggingError::Msv4SummarySelector { parameter, reason }
+        }
+        source => FlaggingError::MutateFlags {
+            path: path.display().to_string(),
+            reason: source.to_string(),
+        },
     })?;
     if outcome.is_break() {
         return Err(FlaggingError::Interrupted);
+    }
+    if selectors.is_selected() && selected_rows == 0 {
+        return Err(FlaggingError::MutateFlags {
+            path: path.display().to_string(),
+            reason: "MSSelectionNullSelection : The selected table has zero rows.".into(),
+        });
     }
     Ok(summary_report(summary, selected_rows))
 }

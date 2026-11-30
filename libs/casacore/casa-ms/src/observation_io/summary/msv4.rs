@@ -12,8 +12,8 @@ use casa_core::measures::MjdHighPrec;
 use casa_core::memory::btree_node_bytes;
 use casa_observation::{
     AccessRequest, BatchBuffers, Catalogue, CorrelationRequest, FieldId, FieldSelection, Grouping,
-    OrderedBaseline, PartitionId, ReadEvent, Roles, ScanId, TimeRuns, TimeSelection,
-    VisibilityBatch, WeightRequest,
+    OrderedBaseline, PartitionEntry, PartitionId, ReadEvent, Roles, ScanId, TimeRuns,
+    TimeSelection, VisibilityBatch, WeightRequest,
 };
 use ndarray::Axis;
 
@@ -26,11 +26,49 @@ use crate::listobs::{MainUsage, ScanSummary};
 use crate::observation_io::creation::{catalogue_subtables, default_memory_bytes, subtables_bytes};
 use crate::observation_io::update::storage;
 use crate::observation_io::{Msv4Observation, has_finite_weight};
+use crate::selection::flagdata_lexer_prefix;
 use crate::selection::parser::{AbsoluteTimeComparison, resolve_absolute_time_comparison};
-use crate::selection::syntax::parse_numeric_id_ranges;
+use crate::selection::syntax::{
+    parse_flag_summary_window_ranges, parse_numeric_id_ranges, parse_numeric_row_id_ranges,
+};
 use crate::subtables::MetadataDirection;
 
 const UNAVAILABLE_ARRAY: i32 = -1;
+
+/// Field, scan and whole-window restrictions for an MSv4 flag summary.
+#[derive(Clone, Copy, Default)]
+pub struct Msv4FlagSelection<'a> {
+    /// One literal stored field name, XRADIO alias or catalogue ID.
+    pub field: Option<&'a str>,
+    /// CASA numeric scan IDs, ranges or comparisons.
+    pub scan: Option<&'a str>,
+    /// Whole spectral-window IDs or inclusive ranges in the report namespace.
+    pub spw: Option<&'a str>,
+}
+
+impl Msv4FlagSelection<'_> {
+    /// Whether a supplied restriction requires a nonempty result.
+    pub fn is_selected(self) -> bool {
+        self.field.is_some() || self.scan.is_some() || self.spw.is_some()
+    }
+
+    fn workspace_bytes(self) -> usize {
+        // A refused term may appear in a debug-escaped diagnostic.
+        let selector_text = |value: &str| value.len().saturating_mul(8).saturating_add(96);
+        let ranges = |value: Option<&str>| {
+            value.map_or(0, |value| {
+                (value.bytes().filter(|&byte| byte == b',').count() + 1)
+                    .saturating_mul(2)
+                    .max(4)
+                    .saturating_mul(size_of::<(i32, i32)>())
+                    .saturating_add(selector_text(value))
+            })
+        };
+        ranges(self.scan)
+            .saturating_add(ranges(self.spw))
+            .saturating_add(self.field.map_or(0, selector_text))
+    }
+}
 
 /// The stored element flags and report identities of one acquired MSv4 row.
 pub struct Msv4FlagRow<'a> {
@@ -66,16 +104,17 @@ pub struct Msv4FlagRow<'a> {
 /// means cancellation and the caller must discard the partial visit.
 ///
 /// # Errors
-/// The input lacks the required catalogue or payload, changes generation
-/// while it is being read, or exceeds the observation budget.
+/// A selector is invalid, or the input lacks the required catalogue or
+/// payload, changes generation during the visit, or exceeds the budget.
 pub fn visit_msv4_flag_rows(
     path: &Path,
+    selectors: Msv4FlagSelection<'_>,
     per_channel: bool,
     per_correlation: bool,
     cancellation: Option<&Cancellation>,
     reserve_report: impl FnOnce(usize, usize) -> usize,
     mut visit: impl FnMut(Msv4FlagRow<'_>),
-) -> Result<ControlFlow<()>, ObservationError> {
+) -> Result<ControlFlow<()>, PlainSummaryError> {
     let cancelled = || cancellation.is_some_and(Cancellation::is_cancelled);
     if cancelled() {
         return Ok(ControlFlow::Break(()));
@@ -83,7 +122,6 @@ pub fn visit_msv4_flag_rows(
     let source = Msv4SummarySource::bind(path)?;
     let observation = source.open_base()?;
     let catalogue = observation.catalogue();
-    let (entries, key_bytes) = flag_report_size(catalogue, per_channel, per_correlation);
     let fixed = observation
         .held_bytes()
         .saturating_add(
@@ -92,15 +130,74 @@ pub fn visit_msv4_flag_rows(
                 .len()
                 .saturating_mul(size_of::<Option<i32>>()),
         )
-        .saturating_add(reserve_report(entries, key_bytes));
+        .saturating_add(selectors.workspace_bytes());
     grant(fixed, source.budget)?;
     let windows = flag_summary_window_rows(catalogue)?;
+    let selection = selectors
+        .is_selected()
+        .then(|| SummarySelection::resolve_flag_report(catalogue, selectors))
+        .transpose()?;
+    let window_selected = |window: i32| {
+        selection
+            .as_ref()
+            .is_none_or(|selection| matches_number(&selection.windows, window))
+    };
+    let selected_windows = windows
+        .iter()
+        .flatten()
+        .filter(|&&window| window_selected(window))
+        .count();
+    if selected_windows == 0
+        && selection
+            .as_ref()
+            .is_some_and(|selection| !selection.windows.is_empty())
+    {
+        return Err(PlainSummaryError::Selector {
+            parameter: "spw",
+            reason: "No Spw ID(s) matched specifications".into(),
+        });
+    }
+    let window_ids = |partition: &PartitionEntry| {
+        windows[partition.window.0 as usize].expect("catalogue window is in use")
+    };
+    let partitions = catalogue
+        .partitions
+        .iter()
+        .filter(|partition| window_selected(window_ids(partition)));
+    let (entries, key_bytes) = flag_report_size(
+        catalogue,
+        partitions,
+        selected_windows,
+        per_channel,
+        per_correlation,
+    );
+    let fixed = fixed.saturating_add(reserve_report(entries, key_bytes));
+    grant(fixed, source.budget)?;
     for id in catalogue.partition_ids() {
         if cancelled() {
             return Ok(ControlFlow::Break(()));
         }
         let partition = catalogue.partition(id);
-        let window = windows[partition.window.0 as usize].expect("catalogue window is in use");
+        let window = window_ids(partition);
+        if !window_selected(window) {
+            continue;
+        }
+        let mut partition_fixed = fixed;
+        let selected_times =
+            if let Some(selection) = selection.as_ref().filter(|s| s.filters_integrations()) {
+                let times = observation.time_offsets_s(id)?.len();
+                // Time runs, cursor and estimate copies, and temporary blocks.
+                partition_fixed =
+                    fixed.saturating_add(times.saturating_mul(6 * size_of::<Range<usize>>()));
+                grant(partition_fixed, source.budget)?;
+                let times = selection.times(&observation, id)?;
+                if times.is_empty() {
+                    continue;
+                }
+                Some(times)
+            } else {
+                None
+            };
         let names_bytes = partition
             .correlations
             .len()
@@ -108,7 +205,7 @@ pub fn visit_msv4_flag_rows(
         let request = request(
             &observation,
             id,
-            fixed.saturating_add(names_bytes),
+            partition_fixed.saturating_add(names_bytes),
             source.budget,
             ReadKind::FlagReport,
         )?;
@@ -117,7 +214,7 @@ pub fn visit_msv4_flag_rows(
             .iter()
             .map(|correlation| crate::stokes_name(correlation.casacore_code()))
             .collect();
-        observation.visit_stored_flag_batches(&request, |batch, raw| {
+        observation.visit_stored_flag_batches(&request, selected_times, |batch, raw| {
             visit_flag_batch(batch, raw, window, &names, &cancelled, &mut visit)
         })?;
     }
@@ -194,8 +291,10 @@ fn visit_flag_batch(
     Ok(true)
 }
 
-fn flag_report_size(
+fn flag_report_size<'a>(
     catalogue: &Catalogue,
+    partitions: impl Iterator<Item = &'a PartitionEntry>,
+    windows: usize,
     per_channel: bool,
     per_correlation: bool,
 ) -> (usize, usize) {
@@ -204,8 +303,8 @@ fn flag_report_size(
         .saturating_add(catalogue.fields.len())
         .saturating_add(catalogue.scans.len())
         .saturating_add(catalogue.observations.len())
-        .saturating_add(catalogue.windows.len());
-    for partition in &catalogue.partitions {
+        .saturating_add(windows);
+    for partition in partitions {
         entries = entries
             .saturating_add(partition.correlations.len())
             .saturating_add(if per_channel {
@@ -485,8 +584,9 @@ impl Msv4SummarySource {
         let mut rows = ScanRows::with_capacity(integrations);
         let integration_selection = selection.filter(|selection| selection.filters_integrations());
         for (id, description) in partitions {
-            let selected_times =
-                integration_selection.map(|selection| selection.times(observation, id));
+            let selected_times = integration_selection
+                .map(|selection| selection.times(observation, id))
+                .transpose()?;
             if selected_times.as_ref().is_some_and(TimeRuns::is_empty) {
                 continue;
             }
@@ -536,7 +636,7 @@ enum Field<'a> {
 
 struct SummarySelection<'a> {
     field: Field<'a>,
-    scans: Vec<(i32, i32)>,
+    scans: Option<Vec<(i32, i32)>>,
     windows: Vec<(i32, i32)>,
     time: Option<AbsoluteTimeComparison>,
 }
@@ -553,84 +653,11 @@ impl<'a> SummarySelection<'a> {
                 "selectdata=false cannot be combined with selection options".into(),
             ));
         }
-        let text = options.field.as_deref().unwrap_or("").trim();
-        let field = if text.is_empty() {
-            Field::All
-        } else if text.bytes().all(|byte| byte.is_ascii_digit()) {
-            let id = text
-                .parse::<u32>()
-                .ok()
-                .filter(|&id| (id as usize) < catalogue.fields.len())
-                .ok_or_else(|| {
-                    error(
-                        "field",
-                        format!("MSv4 summary catalogue has no field ID {text}"),
-                    )
-                })?;
-            Field::Id(FieldId(id))
-        } else {
-            if text.contains([
-                ',', '*', '?', '/', '"', '\'', '~', '<', '>', '(', ')', '[', ']',
-            ]) {
-                return Err(error(
-                    "field",
-                    "MSv4 summary field selection requires one literal field name or catalogue ID"
-                        .into(),
-                ));
-            }
-            let (mut exact, mut alias, mut ambiguous_alias) = (false, None, false);
-            for (id, field) in catalogue.fields.iter().enumerate() {
-                let name = field.name.trim();
-                exact |= name == text;
-                if xradio_field_base(name) == Some(text) {
-                    ambiguous_alias |= alias.replace(FieldId(id as u32)).is_some();
-                }
-            }
-            if exact && alias.is_some() {
-                return Err(error(
-                    "field",
-                    format!(
-                        "field {text:?} matches both a stored MSv4 name and another field's XRADIO name without its numeric suffix"
-                    ),
-                ));
-            }
-            if ambiguous_alias {
-                return Err(error(
-                    "field",
-                    format!(
-                        "field {text:?} is an ambiguous XRADIO alias for multiple MSv4 fields; use a stored field name or catalogue ID"
-                    ),
-                ));
-            }
-            if exact {
-                Field::Name(text)
-            } else {
-                Field::Id(alias.ok_or_else(|| {
-                    error(
-                        "field",
-                        format!("field selector {text:?} did not match any existing MSv4 fields"),
-                    )
-                })?)
-            }
-        };
+        let field = resolve_summary_field(catalogue, options.field.as_deref())?;
         let scans = parse_numeric_id_ranges(options.scan.as_deref().unwrap_or(""), "scan")
             .map_err(|source| error("scan", source.to_string()))?;
-        let windows = if let Some(text) = options.spw.as_deref() {
-            if text.contains(':') {
-                return Err(error(
-                    "spw",
-                    "channel qualifiers are unavailable in an MSv4 summary; use whole spectral-window IDs".into(),
-                ));
-            }
-            let ranges = parse_numeric_id_ranges(text, "spw")
-                .map_err(|source| error("spw", source.to_string()))?;
-            if ranges.is_empty() {
-                return Err(error("spw", "spw selector was empty".into()));
-            }
-            ranges
-        } else {
-            Vec::new()
-        };
+        let scans = (!scans.is_empty()).then_some(scans);
+        let windows = resolve_summary_windows(options.spw.as_deref())?;
         let time = options
             .timerange
             .as_deref()
@@ -645,26 +672,78 @@ impl<'a> SummarySelection<'a> {
         })
     }
 
-    fn filters_integrations(&self) -> bool {
-        !matches!(self.field, Field::All) || !self.scans.is_empty() || self.time.is_some()
+    fn resolve_flag_report(
+        catalogue: &Catalogue,
+        selectors: Msv4FlagSelection<'a>,
+    ) -> Result<Self, PlainSummaryError> {
+        let field = resolve_summary_field(catalogue, selectors.field)?;
+        let scans = selectors
+            .scan
+            .map(|text| parse_numeric_row_id_ranges(flagdata_lexer_prefix(text), "scan"))
+            .transpose()
+            .map_err(|error| PlainSummaryError::Selector {
+                parameter: "scan",
+                reason: error.to_string(),
+            })?;
+        let windows = selectors.spw
+            .map(|text| {
+                if text.contains(':') {
+                    return Err(PlainSummaryError::Selector {
+                        parameter: "spw",
+                        reason: "channel qualifiers are unavailable in an MSv4 flag summary; use whole spectral-window IDs".into(),
+                    });
+                }
+                parse_flag_summary_window_ranges(text).map_err(|error| PlainSummaryError::Selector {
+                    parameter: "spw",
+                    reason: error.to_string(),
+                })
+            })
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self {
+            field,
+            scans,
+            windows,
+            time: None,
+        })
     }
 
-    fn times(&self, observation: &Msv4Observation, partition: PartitionId) -> TimeRuns {
+    fn filters_integrations(&self) -> bool {
+        !matches!(self.field, Field::All) || self.scans.is_some() || self.time.is_some()
+    }
+
+    fn times(
+        &self,
+        observation: &Msv4Observation,
+        partition: PartitionId,
+    ) -> Result<TimeRuns, ObservationError> {
         let catalogue = observation.catalogue();
         let (fields, scans) = observation
             .calibration_fields_and_scans(partition)
-            .expect("base arrays checked by planning");
-        let time_selection = self.time.map(|comparison| {
+            .ok_or_else(|| unsupported("a base group without field or scan identities"))?;
+        if self.scans.is_some()
+            && scans
+                .iter()
+                .any(|id| catalogue.scans[id.0 as usize].number.is_none())
+        {
+            return Err(unsupported(
+                "a nonnumeric MSv4 scan name in a scan selection",
+            ));
+        }
+        let time_selection = if let Some(comparison) = self.time {
             let entry = catalogue.partition(partition);
             // The base reader admits UTC Unix time only. Use the same UTC
             // MJD seconds as the reported integration centres.
             let origin_mjd_s = entry.time_origin.as_mjd() * 86_400.0;
-            let offsets = observation
-                .time_offsets_s(partition)
-                .expect("known partition");
-            (comparison, origin_mjd_s, offsets)
-        });
-        TimeRuns::matching(0..fields.len(), |time| {
+            Some((
+                comparison,
+                origin_mjd_s,
+                observation.time_offsets_s(partition)?,
+            ))
+        } else {
+            None
+        };
+        Ok(TimeRuns::matching(0..fields.len(), |time| {
             let field = fields[time];
             let field_matches = match self.field {
                 Field::All => true,
@@ -672,17 +751,106 @@ impl<'a> SummarySelection<'a> {
                 Field::Name(text) => catalogue.fields[field.0 as usize].name.trim() == text,
             };
             field_matches
-                && matches_number(
-                    &self.scans,
-                    catalogue.scans[scans[time].0 as usize]
+                && self.scans.as_ref().is_none_or(|ranges| {
+                    let number = catalogue.scans[scans[time].0 as usize]
                         .number
-                        .expect("scan numbers checked by planning"),
-                )
+                        .expect("scan numbers checked for this partition");
+                    !ranges.is_empty() && matches_number(ranges, number)
+                })
                 && time_selection.is_none_or(|(comparison, origin, offsets)| {
                     comparison.holds(origin + offsets[time])
                 })
-        })
+        }))
     }
+}
+
+fn resolve_summary_field<'a>(
+    catalogue: &Catalogue,
+    value: Option<&'a str>,
+) -> Result<Field<'a>, PlainSummaryError> {
+    let error = |parameter, reason| PlainSummaryError::Selector { parameter, reason };
+    let text = value.unwrap_or("").trim();
+    let field = if text.is_empty() {
+        Field::All
+    } else if text.bytes().all(|byte| byte.is_ascii_digit()) {
+        let id = text
+            .parse::<u32>()
+            .ok()
+            .filter(|&id| (id as usize) < catalogue.fields.len())
+            .ok_or_else(|| {
+                error(
+                    "field",
+                    format!("MSv4 summary catalogue has no field ID {text}"),
+                )
+            })?;
+        Field::Id(FieldId(id))
+    } else {
+        if text.contains([
+            ',', '*', '?', '/', '"', '\'', '~', '<', '>', '(', ')', '[', ']',
+        ]) {
+            return Err(error(
+                "field",
+                "MSv4 summary field selection requires one literal field name or catalogue ID"
+                    .into(),
+            ));
+        }
+        let (mut exact, mut alias, mut ambiguous_alias) = (false, None, false);
+        for (id, field) in catalogue.fields.iter().enumerate() {
+            let name = field.name.trim();
+            exact |= name == text;
+            if xradio_field_base(name) == Some(text) {
+                ambiguous_alias |= alias.replace(FieldId(id as u32)).is_some();
+            }
+        }
+        if exact && alias.is_some() {
+            return Err(error(
+                "field",
+                format!(
+                    "field {text:?} matches both a stored MSv4 name and another field's XRADIO name without its numeric suffix"
+                ),
+            ));
+        }
+        if ambiguous_alias {
+            return Err(error(
+                "field",
+                format!(
+                    "field {text:?} is an ambiguous XRADIO alias for multiple MSv4 fields; use a stored field name or catalogue ID"
+                ),
+            ));
+        }
+        if exact {
+            Field::Name(text)
+        } else {
+            Field::Id(alias.ok_or_else(|| {
+                error(
+                    "field",
+                    format!("field selector {text:?} did not match any existing MSv4 fields"),
+                )
+            })?)
+        }
+    };
+    Ok(field)
+}
+
+fn resolve_summary_windows(value: Option<&str>) -> Result<Vec<(i32, i32)>, PlainSummaryError> {
+    let error = |parameter, reason| PlainSummaryError::Selector { parameter, reason };
+    let windows = if let Some(text) = value {
+        if text.contains(':') {
+            return Err(error(
+                "spw",
+                "channel qualifiers are unavailable in an MSv4 summary; use whole spectral-window IDs".into(),
+            ));
+        }
+        let ranges = parse_numeric_id_ranges(text, "spw")
+            .map_err(|source| error("spw", source.to_string()))?;
+        if ranges.is_empty() {
+            return Err(error("spw", "spw selector was empty".into()));
+        }
+        ranges
+    } else {
+        Vec::new()
+    };
+    Ok(windows)
 }
 
 /// The numeric parser returns sorted, disjoint inclusive ranges. Empty

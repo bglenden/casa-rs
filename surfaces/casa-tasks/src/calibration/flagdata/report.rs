@@ -6,6 +6,8 @@ use std::path::Path;
 #[cfg(unix)]
 use casa_flagging::FlagDataMode;
 use casa_flagging::{FlagDataReport, FlagDataRequest, FlaggingError, flagdata_path_with_model};
+#[cfg(unix)]
+use casa_ms::{observation_io::Msv4FlagSelection, selection::flagdata_c_string};
 
 use crate::{TaskFailure, TaskInvocation};
 
@@ -29,8 +31,18 @@ pub(super) fn run(
         && casa_ms::observation_io::is_msv4_store(path)
     {
         let options = request.summary_options;
-        if request.selection.has_text_selection()
-            || request.spw.is_some()
+        let selection = &request.selection;
+        if selection.antenna.is_some()
+            || selection.array.is_some()
+            || selection.observation.is_some()
+            || selection.timerange.is_some()
+            || selection.uvrange.is_some()
+            || selection.correlation.is_some()
+            || selection.intent.is_some()
+            || selection.msselect.is_some()
+            || selection.feed.is_some()
+            || selection.data_description.is_some()
+            || selection.state.is_some()
             || request.correlation.is_some()
             || request.autocorr
             || options.basecnt
@@ -41,7 +53,7 @@ pub(super) fn run(
             || options.maxabs >= 0
         {
             return Err(TaskFailure::validation(
-                "MSv4 flagdata summary currently supports the unselected observation, with optional channel and correlation breakdowns (#1055)",
+                "MSv4 flagdata summary supports field, scan and whole spectral-window selection, with optional channel and correlation breakdowns (#1055)",
             )
             .at("vis"));
         }
@@ -49,6 +61,11 @@ pub(super) fn run(
             let name_bytes = task.required_text("name")?.len();
             casa_flagging::flagdata_msv4_summary(
                 path,
+                Msv4FlagSelection {
+                    field: flag_selector(&selection.field),
+                    scan: flag_selector(&selection.scan),
+                    spw: flag_selector(&request.spw),
+                },
                 options.spwchan,
                 options.spwcorr,
                 request.cancellation.as_ref(),
@@ -69,11 +86,22 @@ pub(super) fn run(
     result
 }
 
+#[cfg(unix)]
+fn flag_selector(selection: &Option<String>) -> Option<&str> {
+    selection
+        .as_deref()
+        .map(flagdata_c_string)
+        .filter(|text| !text.is_empty())
+}
+
 fn flagging_failure(error: FlaggingError) -> TaskFailure {
     match error {
         FlaggingError::Interrupted => TaskFailure::interrupted(error.to_string()),
         FlaggingError::MissingCorrelationSummary => {
             TaskFailure::execution(error.to_string()).at("correlation")
+        }
+        FlaggingError::Msv4SummarySelector { parameter, reason } => {
+            TaskFailure::execution(reason).at(parameter)
         }
         FlaggingError::CalibrationSelection(_) => {
             TaskFailure::execution(error.to_string()).at("calibration-selection")

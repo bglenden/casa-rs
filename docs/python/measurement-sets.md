@@ -22,7 +22,7 @@ in `.ps.zarr`.
 | `tasks.bandpass(vis=…)` | Solve per-channel B gains in time bins | Yes | [Point-source B solve](#solve-time-binned-bandpass) | [Verify per-channel gains and format limits][bandpass-tests] |
 | `tasks.gencal(vis=…)` | Read metadata for explicit calibration prescriptions | Yes | `amp`, `ph`, `sbd`, `mbd`, `opac`, [manual antenna offsets](#prescribe-calibration-values) | [Create and accumulate priors on both stores][gencal-tests] |
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
-| `tasks.flagdata(vis=…, mode="summary")` | Count flagged samples | Yes | [Read-only unselected summary](#summarize-flags), with optional channel and correlation counts | [Verify installed reports and preservation][flagdata-format-tests] |
+| `tasks.flagdata(vis=…, mode="summary")` | Count flagged samples | Yes | [Read-only summary](#summarize-flags) with field, scan and whole-window selection, and optional channel and correlation counts | [Verify installed reports and preservation][flagdata-format-tests] |
 | `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Summary with optional field, scan, time and spectral-window filters](#summarize-an-observation), `preset="none"` and optional JSON or text file | [Verify selection, file output and scan metadata][msexplore-tests] |
 | `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
 | `tasks.plotms(vis=…)` | Export time versus antenna declination | Yes | [Nearest J2000 pointing for one named autocorrelation](#export-antenna-declination), TXT | [Verify pointing, flags and text columns][plotms-format-tests] |
@@ -59,6 +59,14 @@ processing set. Use `spwchan=True` and `spwcorr=True` for per-window breakdowns.
 The report uses the stored antenna and field names, numeric scan names,
 and the same window IDs as a plain observation summary. The `array` entry
 is `-1` because the processing set omits the native array ID.
+
+Combine `field`, `scan` and `spw` to restrict the counts to their
+intersection. Use one stored field name, unambiguous XRADIO alias, or
+catalogue field ID. Scans accept numeric IDs, lists, ranges, and
+comparisons. For `spw`, use whole-window IDs from an unselected report,
+with optional lists or ranges. A selection with no acquired rows raises
+an error. Channel qualifiers such as `spw="0:8~15"` require MSv2.
+The channel breakdown follows the frequency order stored in the input.
 
 Every correlation and channel in an acquired row contributes to its
 total. A row with all nonfinite weights is padding and is omitted. The

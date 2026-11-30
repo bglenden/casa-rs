@@ -131,12 +131,13 @@ impl Msv4Observation {
     pub(in crate::observation_io) fn visit_stored_flag_batches(
         &self,
         request: &AccessRequest,
+        selected_times: Option<TimeRuns>,
         mut visit: impl FnMut(
             &casa_observation::VisibilityBatch<'_>,
             &[u8],
         ) -> Result<bool, ObservationError>,
     ) -> Result<(), ObservationError> {
-        let mut cursor = self.held_summary_cursor(request, None)?;
+        let mut cursor = self.held_summary_cursor(request, selected_times)?;
         let estimate = Estimate {
             partitions: vec![cursor.estimate.clone()],
         };

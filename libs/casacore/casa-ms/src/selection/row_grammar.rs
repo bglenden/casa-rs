@@ -160,7 +160,7 @@ pub fn flagdata_c_string(text: &str) -> &str {
 }
 
 /// CASA's flagdata row lexers stop at the first non-ASCII byte.
-pub(super) fn flagdata_lexer_prefix(text: &str) -> &str {
+pub(crate) fn flagdata_lexer_prefix(text: &str) -> &str {
     text.split_once(|character: char| !character.is_ascii())
         .map_or(text, |(prefix, _)| prefix)
 }
