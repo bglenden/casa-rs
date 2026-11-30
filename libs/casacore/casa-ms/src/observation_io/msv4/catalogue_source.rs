@@ -11,7 +11,7 @@ use casa_observation::{Catalogue, ObservationError};
 #[cfg(unix)]
 use super::{Msv4Observation, metadata::storage, opening::directory_generation};
 #[cfg(unix)]
-use crate::observation_io::creation::default_memory_bytes;
+use crate::observation_io::{creation::default_memory_bytes, heap, summary::count_acquired_rows};
 
 #[cfg(unix)]
 struct CatalogueDirectory {
@@ -42,6 +42,23 @@ impl CatalogueDirectory {
         verify_generation(&self.physical, self.generation)?;
         observation
     }
+
+    fn count_rows(
+        &self,
+        budget: usize,
+        include_autocorrelations: bool,
+        include_flagged: bool,
+    ) -> Result<f64, ObservationError> {
+        let count = count_acquired_rows(
+            &self.physical,
+            &self.handle,
+            budget,
+            include_autocorrelations,
+            include_flagged,
+        );
+        verify_generation(&self.physical, self.generation)?;
+        count
+    }
 }
 
 /// The catalogue read at attachment time from one MSv4 processing set.
@@ -49,9 +66,7 @@ impl CatalogueDirectory {
 pub struct Msv4CatalogueSource {
     path: PathBuf,
     #[cfg(unix)]
-    generation: (u64, u64, i64, i64),
-    #[cfg(unix)]
-    _directory: File,
+    directory: CatalogueDirectory,
     catalogue: Arc<Catalogue>,
     telescopes: Result<Vec<String>, &'static str>,
 }
@@ -94,8 +109,7 @@ impl Msv4CatalogueSource {
         };
         Ok(Self {
             path,
-            generation,
-            _directory: directory.handle,
+            directory,
             catalogue: Arc::clone(observation.catalogue()),
             telescopes,
         })
@@ -125,6 +139,44 @@ impl Msv4CatalogueSource {
         Ok(&self.catalogue)
     }
 
+    /// Count the acquired base-group rows, optionally restricting to cross
+    /// correlations. When flagged cells are excluded, each row contributes
+    /// the unflagged fraction of its stored correlation and channel cells.
+    /// An all-nonfinite weight row denotes absent padding.
+    ///
+    /// # Errors
+    /// The directory changed, a required array could not be read, or the
+    /// retained catalogue and read workspace exceed the observation budget.
+    #[cfg(unix)]
+    pub fn row_count(
+        &self,
+        include_autocorrelations: bool,
+        include_flagged: bool,
+    ) -> Result<f64, ObservationError> {
+        self.verify()?;
+        let retained = (size_of::<Self>() + size_of::<Catalogue>() + 2 * size_of::<usize>())
+            .saturating_add(self.path.capacity())
+            .saturating_add(self.directory.physical.capacity())
+            .saturating_add(heap::catalogue_bytes(&self.catalogue))
+            .saturating_add(self.telescopes.as_ref().map_or(0, heap::strings));
+        let budget = default_memory_bytes()?.saturating_sub(retained);
+        let count = self
+            .directory
+            .count_rows(budget, include_autocorrelations, include_flagged);
+        self.verify()?;
+        count
+    }
+
+    /// Row counts require a held MSv4 directory.
+    /// # Errors
+    /// This build cannot bind the MSv4 directory identity.
+    #[cfg(not(unix))]
+    pub fn row_count(&self, _: bool, _: bool) -> Result<f64, ObservationError> {
+        Err(ObservationError::Unsupported {
+            what: "an MSv4 row count in this build",
+        })
+    }
+
     /// Each session's declared overall telescope, in catalogue order.
     /// # Errors
     /// A declaration is absent or inconsistent, or the directory changed.
@@ -137,7 +189,7 @@ impl Msv4CatalogueSource {
 
     #[cfg(unix)]
     fn verify(&self) -> Result<(), ObservationError> {
-        verify_generation(&self.path, self.generation)
+        verify_generation(&self.path, self.directory.generation)
     }
 
     #[cfg(not(unix))]
@@ -165,6 +217,9 @@ fn verify_generation(
 mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
+
+    use zarrs::array::{Array, ArraySubset};
+    use zarrs_filesystem::FilesystemStore;
 
     use super::*;
 
@@ -195,10 +250,29 @@ mod tests {
                 .expect("antenna JSON");
         antennas["attributes"]["overall_telescope_name"] = "ACA".into();
         fs::write(&attributes, antennas.to_string()).expect("different overall telescope");
+        let store = Arc::new(FilesystemStore::new(&b).expect("replacement store"));
+        let first = super::super::metadata::strings(&store, "/ms_trial_0/baseline_antenna1_name")
+            .expect("first antenna names");
+        let second_name = "/ms_trial_0/baseline_antenna2_name";
+        let mut second =
+            super::super::metadata::strings(&store, second_name).expect("second antenna names");
+        second[0].clone_from(&first[0]);
+        let labels = second
+            .iter()
+            .map(|name| name.chars().collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        let array = Array::open(store, second_name).expect("second antenna array");
+        array
+            .store_array_subset(
+                &ArraySubset::new_with_shape(array.shape().to_vec()),
+                &labels,
+            )
+            .expect("one autocorrelation baseline in B");
 
         let alias = scratch.path().join("store-alias");
         symlink(&a, &alias).expect("alias to A");
         let captured = CatalogueDirectory::capture(&alias).expect("bind A");
+        let attached = Msv4CatalogueSource::open(alias.clone()).expect("attach A");
         fs::remove_file(&alias).expect("drop original alias");
         symlink(&b, &alias).expect("alias to B");
         assert!(verify_generation(&alias, captured.generation).is_err());
@@ -208,6 +282,10 @@ mod tests {
             "other project"
         );
         assert_eq!(through_b.observatory_names().unwrap(), ["ACA"]);
+        assert_eq!(
+            through_b.row_count(false, true).expect("cross rows of B"),
+            108.0
+        );
 
         let through_capture = captured.open(&mut |_| Ok(())).expect("read held A");
         assert_eq!(
@@ -220,8 +298,21 @@ mod tests {
                 .unwrap(),
             ["VLA"]
         );
+        // Interleave the retargeting after row_count's initial alias check.
+        // The held reader must still use A's baseline identities and weights.
+        let held_rows = attached
+            .directory
+            .count_rows(default_memory_bytes().unwrap(), false, true)
+            .expect("cross rows from A while the alias names B");
         fs::remove_file(&alias).expect("drop replacement alias");
         symlink(&a, &alias).expect("restore alias to A");
         verify_generation(&alias, captured.generation).expect("restored alias matches A");
+        assert_eq!(held_rows, 120.0);
+        assert_eq!(
+            attached
+                .row_count(false, true)
+                .expect("cross rows from restored A"),
+            120.0
+        );
     }
 }
