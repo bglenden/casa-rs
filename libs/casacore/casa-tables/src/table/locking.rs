@@ -32,7 +32,7 @@ impl Table {
         options: TableOptions,
         lock_opts: LockOptions,
     ) -> Result<Self, TableError> {
-        Self::open_with_lock_using(options, lock_opts, Self::open)
+        Self::open_with_lock_standard(options, lock_opts, None)
     }
 
     /// Opens a locked table with an explicit limit on its initial lock wait.
@@ -46,7 +46,7 @@ impl Table {
         lock_opts: LockOptions,
         attempts: u32,
     ) -> Result<Self, TableError> {
-        Self::open_with_lock_loading(options, lock_opts, Self::open, Some(attempts))
+        Self::open_with_lock_standard(options, lock_opts, Some(attempts))
     }
 
     #[cfg(unix)]
@@ -55,13 +55,23 @@ impl Table {
         lock_opts: LockOptions,
         load: impl FnOnce(TableOptions) -> Result<Self, TableError>,
     ) -> Result<Self, TableError> {
-        Self::open_with_lock_loading(options, lock_opts, load, None)
+        Self::open_with_lock_loading(options, lock_opts, false, load, None)
+    }
+
+    #[cfg(unix)]
+    fn open_with_lock_standard(
+        options: TableOptions,
+        lock_opts: LockOptions,
+        initial_attempts: Option<u32>,
+    ) -> Result<Self, TableError> {
+        Self::open_with_lock_loading(options, lock_opts, true, Self::open, initial_attempts)
     }
 
     #[cfg(unix)]
     fn open_with_lock_loading(
         options: TableOptions,
         lock_opts: LockOptions,
+        standard_disk_open: bool,
         load: impl FnOnce(TableOptions) -> Result<Self, TableError>,
         initial_attempts: Option<u32>,
     ) -> Result<Self, TableError> {
@@ -116,28 +126,56 @@ impl Table {
             }
         }
 
-        if super::reference_writes::reference_lock_path(&options.path)? != lock_path {
-            return Err(TableError::Storage(
-                "the saved reference changed while acquiring its lock; reopen it".into(),
-            ));
-        }
+        // For plain tables opened with a lock already held, read sync data once
+        // from the open lock handle so `Table::open_with_sync_row_hint` does not
+        // reopen `table.lock`, and skip re-parsing `table.dat` when the loaded
+        // table confirms it is plain at `lock_path == options.path`.
+        let preloaded_sync = if standard_disk_open && initial.is_some() && lock_path == options.path
+        {
+            Some(lock_file.read_sync_data().map_err(|e| TableError::LockIo {
+                path: options.path.display().to_string(),
+                message: e.to_string(),
+            })?)
+        } else {
+            if super::reference_writes::reference_lock_path(&options.path)? != lock_path {
+                return Err(TableError::Storage(
+                    "the saved reference changed while acquiring its lock; reopen it".into(),
+                ));
+            }
+            None
+        };
 
         // Metadata must be read only after the initial lock is acquired. A
         // writer may publish a new table generation while this opener waits;
         // opening first would retain the stale pre-publication descriptor.
         // Ordinary open remains lazy, so retained readers do not materialize
         // row payloads here.
-        let mut table = load(options.clone())?;
+        let mut table = match &preloaded_sync {
+            Some(sync) => Self::open_with_sync_row_hint(
+                options.clone(),
+                Some(sync.as_ref().map_or(0, |s| s.nrrow as usize)),
+            )?,
+            None => load(options.clone())?,
+        };
+        if preloaded_sync.is_some()
+            && !table.inner.has_cached_control_metadata()
+            && super::reference_writes::reference_lock_path(&options.path)? != lock_path
+        {
+            return Err(TableError::Storage(
+                "the saved reference changed while acquiring its lock; reopen it".into(),
+            ));
+        }
         table.inner.track_dirty_changes();
 
-        // Read sync data if available.
-        let observed_modify_counter = lock_file
-            .read_sync_data()
-            .map_err(|e| TableError::LockIo {
+        // Read sync data if not already read from the lock handle above.
+        let sync_data = match preloaded_sync {
+            Some(sync) => sync,
+            None => lock_file.read_sync_data().map_err(|e| TableError::LockIo {
                 path: options.path.display().to_string(),
                 message: e.to_string(),
-            })?
-            .map_or(0, |sync| sync.modify_counter);
+            })?,
+        };
+        let observed_modify_counter = sync_data.map_or(0, |sync| sync.modify_counter);
 
         table.lock_state = Some(LockState {
             path: lock_path,

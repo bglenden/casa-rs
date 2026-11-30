@@ -495,3 +495,60 @@ fn adding_a_column_with_a_stale_descriptor_keeps_the_first_added_column() {
         );
     }
 }
+
+#[test]
+fn lazy_plain_rows_reload_after_resync() {
+    let options = one_row_table("lazy_rows_resync");
+    let mut reader =
+        Table::open_with_lock(options.clone(), LockOptions::new(LockMode::AutoLocking))
+            .expect("open locked reader");
+    assert!(reader.inner.has_cached_control_metadata());
+    assert!(!reader.inner.has_loaded_rows());
+
+    let mut writer = handle(&options);
+    assert!(writer.lock(LockType::Write, 1).expect("write lock"));
+    writer
+        .add_row(RecordValue::new(vec![RecordField::new(
+            "id",
+            Value::Scalar(ScalarValue::Int32(2)),
+        )]))
+        .expect("append row");
+    writer.publish_writes().expect("publish second row");
+    writer.unlock().expect("unlock writer");
+
+    assert!(reader.resync_locked().expect("resync reader"));
+    assert!(reader.inner.has_cached_control_metadata());
+    assert!(!reader.inner.has_loaded_rows());
+    let rows = reader.rows().expect("materialize resynced rows");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[1].get("id"),
+        Some(&Value::Scalar(ScalarValue::Int32(2)))
+    );
+}
+
+#[test]
+fn locked_open_handles_saved_reference_tables() {
+    let options = one_row_table("locked_reftable");
+    let parent = Table::open(options.clone()).expect("open parent");
+    let view_path = options.path.with_file_name("view.table");
+    parent
+        .select_rows(&[0])
+        .expect("select row")
+        .save(TableOptions::new(&view_path))
+        .expect("save reference");
+
+    let view = Table::open_with_lock(
+        TableOptions::new(&view_path),
+        LockOptions::new(LockMode::AutoLocking),
+    )
+    .expect("open locked reference");
+    assert!(view.is_reference_table().expect("reference table"));
+    assert!(!view.inner.has_cached_control_metadata());
+    let rows = view.rows().expect("load reference rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].get("id"),
+        Some(&Value::Scalar(ScalarValue::Int32(1)))
+    );
+}

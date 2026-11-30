@@ -45,10 +45,31 @@ const READ: [SubtableId; 10] = [
 
 /// What opening the MeasurementSet at `path` holds before a row is read:
 /// each table's description and keywords (MAIN's, every subtable's, and
-/// those nested in them: a field's ephemerides).
+/// those nested in `FIELD`: a field's ephemerides).
 pub(crate) fn opening_bytes(path: &Path) -> usize {
     let mut bytes = 0;
-    visit(path, 2, &mut |table| bytes += table_opening_bytes(table));
+    if path.join("table.dat").is_file() {
+        bytes += table_opening_bytes(path);
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return bytes;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let child = entry.path();
+        if child.join("table.dat").is_file() {
+            bytes += table_opening_bytes(&child);
+        }
+        if entry.file_name() == "FIELD" {
+            visit(&child, 1, &mut |table| {
+                if table != child {
+                    bytes += table_opening_bytes(table);
+                }
+            });
+        }
+    }
     bytes
 }
 
@@ -72,25 +93,58 @@ pub(crate) fn loaded_bytes(table: &Table) -> usize {
 }
 
 /// What the readers of `ms`'s catalogue load: the rows of the subtables
-/// they read ([`loaded_bytes`]) and of the tables nested in them.
+/// they read ([`loaded_bytes`]) and of the tables nested in `FIELD`.
 pub(crate) fn read_bytes(ms: &MeasurementSet) -> usize {
-    let nested = ms
-        .subtable(SubtableId::Field)
-        .and_then(Table::path)
-        .map_or(0, |field| {
-            let mut bytes = 0;
-            visit(field, 1, &mut |table| {
-                if table != field {
-                    bytes += TABLE_BYTES + NESTED_FACTOR * storage_bytes(table);
-                }
-            });
-            bytes
-        });
-    READ.iter()
-        .filter_map(|id| ms.subtable(*id))
-        .map(loaded_bytes)
-        .sum::<usize>()
-        + nested
+    let field_path = ms.subtable(SubtableId::Field).and_then(Table::path);
+    let mut total = 0usize;
+    for id in READ {
+        let Some(table) = ms.subtable(id) else {
+            continue;
+        };
+        if Some(id) == Some(SubtableId::Field)
+            && let Some(field) = field_path
+        {
+            let columns = table.schema().map_or(0, |schema| schema.columns().len());
+            let (files, nested) = field_dir_bytes(field);
+            total += table
+                .row_count()
+                .saturating_mul(columns)
+                .saturating_mul(CELL_BYTES)
+                .saturating_add(2 * files)
+                .saturating_add(nested);
+        } else {
+            total += loaded_bytes(table);
+        }
+    }
+    total
+}
+
+/// Sum `FIELD`'s own storage files and any nested ephemeris tables in one
+/// directory pass.
+fn field_dir_bytes(field: &Path) -> (usize, usize) {
+    let Ok(entries) = fs::read_dir(field) else {
+        return (0, 0);
+    };
+    let mut files = 0usize;
+    let mut nested = 0usize;
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_file() {
+            if entry.file_name().to_string_lossy().starts_with("table.f")
+                && let Ok(meta) = entry.metadata()
+            {
+                files += meta.len() as usize;
+            }
+        } else if kind.is_dir() {
+            let child = entry.path();
+            if child.join("table.dat").is_file() {
+                nested += TABLE_BYTES + NESTED_FACTOR * storage_bytes(&child);
+            }
+        }
+    }
+    (files, nested)
 }
 
 /// Warm the admitted catalogue tables with one row read per table. Readers
