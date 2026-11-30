@@ -24,6 +24,16 @@ in `.ps.zarr`.
 | `tasks.gencal(vis=…)` | Read metadata for explicit calibration prescriptions | Yes | `amp`, `ph`, `sbd`, `mbd`, `opac`, [manual antenna offsets](#prescribe-calibration-values) | [Create and accumulate priors on both stores][gencal-tests] |
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
 | `tasks.polfromgain(vis=…)` | Read observation geometry and receptor angles for gain polarization estimation | Yes | [Fixed fields and stored receptor angles](#estimate-fractional-polarization-from-gains) | [Verify Stokes estimates, normalized tables, and format limits][polfromgain-tests] |
+| `tasks.applycal(vis=…)` | Apply calibration tables to visibilities, flags, and weights | Yes | [`calflag` / `calonly` / `flagonly` / `trial` with `flagbackup=False`](#apply-calibration-tables) | [Apply, strict/trial modes, and format limits][applycal-tests] |
+| `tasks.clearcal(vis=…)` | Initialize or reset `corrected` and `model` visibility data groups | Yes | [`corrected` and optional `model` data-group reset](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
+| `tasks.delmod(vis=…)` | Delete stored scratch model data | Yes | [`scr=True` whole-store `model` group removal with `otf=False`](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
+| `tasks.uvsub(vis=…)` | Subtract or restore the `model` group in `corrected` visibilities | Yes | Yes | [Calibration update format parity][cal-update-tests] |
+| `tasks.initweights(vis=…)` | Initialize per-channel visibility weights | Yes | [`wtmode="ones"`, `"nyq"`, or `"weight"` (`dowtsp=True`)](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
+| `tasks.statwt(vis=…)` | Estimate statistical weights and propagate low-weight flags | Yes | [Block/sliding variance reweighting with `flagbackup=False` or `preview=True`](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
+| `tasks.setjy(vis=…)` | Predict calibrator flux-density visibility models into `model` | Yes | [`usescratch=True` manual, catalog, and Solar2010 models](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
+| `tasks.ft(vis=…)` | Predict component-list visibility models into `model` | Yes | [`usescratch=True` with `complist`](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
+| `tasks.uvmodelfit(vis=…)` | Fit a single sky component to selected visibilities | Yes | [Point, Gaussian, or disk fit for one fixed field](#fit-models-and-solve-autocorrelation-gains) | [Calibration update format parity][cal-update-tests] |
+| `tasks.accor(vis=…)` | Solve sampler normalization gains from autocorrelations | Yes | [Time-interval `Accor Jones` solve with `field`/`scan`/`spw`](#fit-models-and-solve-autocorrelation-gains) | [Calibration update format parity][cal-update-tests] |
 | `tasks.flagdata(vis=…, mode="summary")` | Count flagged samples | Yes | [Read-only summary](#summarize-flags) with field, scan and whole-window selection, and optional channel and correlation counts | [Verify installed reports and preservation][flagdata-format-tests] |
 | `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Summary with optional field, scan, time and spectral-window filters](#summarize-an-observation), `preset="none"` and optional JSON or text file | [Verify selection, file output and scan metadata][msexplore-tests] |
 | `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
@@ -50,6 +60,8 @@ in `.ps.zarr`.
 [gencal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_gencal_formats.py
 [listcal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_listcal_formats.py
 [polfromgain-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_polfromgain_formats.py
+[applycal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_applycal_formats.py
+[cal-update-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py
 [flagdata-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_flagdata_formats.py
 [msexplore-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py
 [plotms-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_plotms_formats.py
@@ -651,3 +663,57 @@ calibration table without modifying the MSv4 store. Before solving or writing,
 it checks that every field, antenna and spectral window referenced by the input
 calibration solutions agrees physically with the MSv4 store, refusing mismatched
 or moving identities with a typed `vis` parameter error.
+
+## Apply calibration tables
+
+`tasks.applycal` accepts MSv4 inputs across `calflag`, `calflagstrict`,
+`flagonly`, `flagonlystrict`, `calonly`, and `trial` modes. Corrected
+visibilities are written to the `corrected` data group (`VISIBILITY_CORRECTED`,
+created and seeded from `base` on demand without mutating `base`), calibrated
+flags are written to `FLAG`, and calibrated weights are written to `WEIGHT`.
+Because MSv4 stores do not maintain MSv2 `.flagversions` backups, modes that
+write flags require `flagbackup=False` (passing `flagbackup=True` raises a typed
+`flagbackup` error); `calonly` and `trial` accept default options without backup
+writes. Supplied calibration tables undergo physical `ANTENNA`,
+`SPECTRAL_WINDOW`, and (under default ordinal `gainfield=""`) `FIELD` identity
+checks against the MSv4 subtables before any mutation; explicit `gainfield` /
+`nearest` selectors may map across fields. Selections support `field`, `scan`,
+and whole-window `spw` selectors.
+
+## Update and initialize calibration visibilities and weights
+
+- `tasks.clearcal`: resets `corrected` visibilities to `base` (creating
+  `corrected` if absent) and resets `model` visibilities when `addmodel=True` or
+  when `model` already exists, with optional `field` and whole-window `spw`
+  selectors (`intent` requires MSv2).
+- `tasks.delmod`: with `scr=True` and `otf=False` (and no `field` filter),
+  removes the stored `model` data group cleanly; `otf=True` raises a typed
+  `otf` error because MSv4 stores have no MSv2 virtual-model keywords.
+- `tasks.uvsub`: subtracts (or adds when `reverse=True`) the `model` data group
+  (or default Stokes I point-source model) into `corrected`, creating `corrected`
+  from `base` if needed.
+- `tasks.initweights`: initializes per-channel MSv4 `WEIGHT` for `wtmode="ones"`,
+  `"nyq"`, and `"weight"` (with `dowtsp=True`); `sigma`, `delwtsp`, `delsigsp`,
+  and `tsys` modes raise a typed `wtmode` error on MSv4.
+- `tasks.statwt`: estimates statistical weights in block or sliding time/channel
+  bins over `base` (`"data"`), `corrected`, or residual visibilities and updates
+  `WEIGHT` and low-weight `FLAG` entries when `preview=False`; mutating MSv4 runs
+  require `flagbackup=False`.
+- `tasks.setjy` and `tasks.ft`: require `usescratch=True` (refusing
+  `usescratch=False` at `usescratch`) and write predicted component visibilities
+  into the `model` data group (`setjy` supports manual, catalog, and Solar2010
+  models; `ft` supports `complist` component lists).
+
+## Fit models and solve autocorrelation gains
+
+- `tasks.uvmodelfit`: fits a single point, Gaussian, or disk component to one
+  fixed field using `corrected` (or `base` if `corrected` is absent) with `field`,
+  `scan`, and whole-window `spw` selection without mutating the store.
+- `tasks.accor`: solves time-interval `Accor Jones` autocorrelation amplitude
+  tables using `field`, `scan`, and whole-window `spw` selectors.
+
+Specialized MSv2-only or deferred calibration tasks (`wvrgcal`, `pccor`,
+`appendantab`, `polcal`, `blcal`, `fringefit`, `getjyperkalma`, `plotweather`,
+and single-dish calibration tasks `sdcal`, `sdgaincal`, `sdatmcor`, `sdbaseline`,
+`sdfit`, `sdsmooth`) raise a typed MSv4 parameter error without modifying the
+input store.

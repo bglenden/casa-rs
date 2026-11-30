@@ -77,6 +77,15 @@ pub(super) fn execute_apply_from_path_inner(
     prefer_float: bool,
     cancellation: Option<&Cancellation>,
 ) -> Result<ApplyExecutionReport, ApplyExecutionError> {
+    if casa_ms::observation_io::is_msv4_store(path) {
+        return super::observation_apply::execute_msv4(
+            path,
+            request,
+            options,
+            preparation_error,
+            cancellation,
+        );
+    }
     let path = path.to_path_buf();
     let total_started_at = Instant::now();
     let mut perf_tracer = CalibrationPerfTracer::from_env();

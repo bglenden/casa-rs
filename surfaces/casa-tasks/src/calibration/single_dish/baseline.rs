@@ -19,6 +19,12 @@ use super::selector;
 
 pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let input = task.input_path("infile")?;
+    if casa_ms::observation_io::is_msv4_store(&input) {
+        return Err(crate::calibration::cli::refuse_msv4(
+            "infile",
+            "sdbaseline requires an MSv2 MeasurementSet (#1055)",
+        ));
+    }
     let output = task
         .file_text("outfile")?
         .filter(|text| !text.is_empty())

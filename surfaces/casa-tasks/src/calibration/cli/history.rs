@@ -57,6 +57,9 @@ fn append(
     messages: Vec<String>,
     task: Option<&TaskInvocation<'_>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if casa_ms::observation_io::is_msv4_store(vis) {
+        return Ok(());
+    }
     let path = vis.join("HISTORY");
     #[cfg(unix)]
     let delegated = task

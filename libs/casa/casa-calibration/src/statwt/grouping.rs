@@ -9,10 +9,10 @@ use casa_ms::{MsResult, ResolvedMsSelectionRow};
 use super::{StatWtCombine, StatWtMs, StatWtTimeBin};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Boundary {
-    scan: i32,
-    state: i32,
-    field: i32,
+pub(super) struct Boundary {
+    pub(super) scan: i32,
+    pub(super) state: i32,
+    pub(super) field: i32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -82,6 +82,25 @@ pub(super) fn groups<'a>(
             .or_default()
             .push((row, key, metadata.exposure));
     }
+    ordered_from_map(groups, time_bin, sliding)
+}
+
+pub(super) type GroupedRows<'a> =
+    BTreeMap<(i32, i32), Vec<(&'a ResolvedMsSelectionRow, Boundary, f64)>>;
+
+pub(super) fn split_groups<'a>(
+    rows: GroupedRows<'a>,
+    time_bin: StatWtTimeBin,
+    sliding: bool,
+) -> MsResult<Vec<Group<'a>>> {
+    ordered_from_map(rows, time_bin, sliding)
+}
+
+fn ordered_from_map<'a>(
+    mut groups: GroupedRows<'a>,
+    time_bin: StatWtTimeBin,
+    sliding: bool,
+) -> MsResult<Vec<Group<'a>>> {
     let mut ordered = Vec::new();
     for rows in groups.values_mut() {
         rows.sort_unstable_by(|left, right| {

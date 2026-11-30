@@ -5,9 +5,12 @@ mod channels;
 mod classic;
 mod grouping;
 mod legacy;
+mod observation;
 mod output;
 mod robust;
 mod storage;
+
+pub use observation::estimate_statwt_msv4;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

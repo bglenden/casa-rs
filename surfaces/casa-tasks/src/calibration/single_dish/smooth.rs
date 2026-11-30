@@ -12,8 +12,15 @@ use casa_singledish::{SingleDishSession, SingleDishSmoothing};
 use super::selector;
 
 pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+    let infile = task.input_path("infile")?;
+    if casa_ms::observation_io::is_msv4_store(&infile) {
+        return Err(crate::calibration::cli::refuse_msv4(
+            "infile",
+            "sdsmooth requires an MSv2 MeasurementSet (#1055)",
+        ));
+    }
     let mut session = SingleDishSession::default();
-    session.open(task.input_path("infile")?);
+    session.open(infile);
     session
         .set_selection(
             MsSelection {

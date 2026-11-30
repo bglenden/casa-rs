@@ -79,6 +79,10 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         )));
     }
     let scratch = task.flag("usescratch")?;
+    if casa_ms::observation_io::is_msv4_store(&path) {
+        let value = run_msv4(task, &path, scratch)?;
+        return TaskSuccess::new(value, &());
+    }
     let value = if let Some(paths) = super::multi_ms::partition_paths(&path)? {
         run_multi(task, &path, &paths, scratch)?
     } else {
@@ -578,12 +582,9 @@ fn prepare(
     .map_err(execution)?;
     let field_table = ms.field().map_err(execution)?;
     let windows = ms.spectral_window().map_err(execution)?;
-    let time = ms.main_table().column_accessor("TIME").map_err(execution)?;
-    let ScalarValue::Float64(epoch) = time.scalar_cell(0).map_err(execution)? else {
-        return Err(execution("expected a double-precision visibility epoch"));
-    };
+    let (main_time, epoch) = read_reference_epoch(ms, selected)?;
     let frame = engine
-        .antenna_frame(*epoch, selected.selected_rows[0].antenna1_id as usize)
+        .antenna_frame(epoch, selected.selected_rows[0].antenna1_id as usize)
         .map_err(execution)?
         .with_position(engine.observatory_position().clone());
     let mut models = FieldModels::new();
@@ -595,7 +596,7 @@ fn prepare(
     for (field, windows_for_field) in groups.into_iter().rev() {
         manual_samples.clear();
         let direction = engine
-            .observation_direction_j2000(*epoch, field as usize)
+            .observation_direction_j2000(epoch, field as usize)
             .map_err(execution)?;
         let frame = frame.clone().with_direction(direction.clone());
         let name = field_table.name(field as usize).map_err(execution)?;
@@ -604,7 +605,11 @@ fn prepare(
                 catalog,
                 interpolation,
             } => {
-                let midpoint = field_midpoint(&time, &windows_for_field)?;
+                let midpoint = resolve_midpoint(
+                    main_time.as_ref(),
+                    &selected.selected_rows,
+                    &windows_for_field,
+                )?;
                 match catalog
                     .spectrum(&name, &direction, midpoint, *interpolation)
                     .map_err(execution)?
@@ -626,7 +631,11 @@ fn prepare(
             && image.is_none()
         {
             let midpoint = MEpoch::from_mjd(
-                field_midpoint(&time, &windows_for_field)?,
+                resolve_midpoint(
+                    main_time.as_ref(),
+                    &selected.selected_rows,
+                    &windows_for_field,
+                )?,
                 engine.time_reference(),
             );
             match Solar2010::open(workspace, &name, &midpoint, &frame) {
@@ -692,11 +701,10 @@ fn prepare(
                 let container = ComponentList::from(vec![component])
                     .to_record()
                     .map_err(execution)?;
+                let index_combination = model_combinations(ms, rows, field, spw)?;
                 model.entries.push(VirtualModelEntry {
                     kind: VirtualModelKind::ComponentList,
-                    index_combination: selected_model_combinations(ms, rows)
-                        .map_err(execution)?
-                        .index_combination,
+                    index_combination,
                     channel_selection: vec![[spw, 0, num_channels, 1]],
                     container,
                 });
@@ -712,7 +720,7 @@ fn prepare(
             };
             use resolved::ResolvedFlux;
             let image_spectrum =
-                image_catalog_spectrum(flux, by_channel, &name, &direction, *epoch)?;
+                image_catalog_spectrum(flux, by_channel, &name, &direction, epoch)?;
             let flux = match flux {
                 FluxParameters::Manual(manual) if manual.intensity_jy() != 0. => {
                     ResolvedFlux::Manual(manual)
@@ -921,10 +929,149 @@ fn model_frequencies(
     Ok((planned, num_channels))
 }
 
+fn model_combinations(
+    ms: &MeasurementSet,
+    rows: &[usize],
+    field: i32,
+    spw: i32,
+) -> Result<Vec<[i32; 4]>, TaskFailure> {
+    if ms.path().is_none() {
+        return Ok(vec![[field, spw, -1, 0]]);
+    }
+    Ok(selected_model_combinations(ms, rows)
+        .map_err(execution)?
+        .index_combination)
+}
+
 fn entry(key: impl Into<String>, value: CasaValue) -> CasaEntry {
     CasaEntry {
         key: CasaKey::String(key.into()),
         value,
+    }
+}
+
+fn read_reference_epoch<'a>(
+    ms: &'a MeasurementSet,
+    selected: &ResolvedMsSelection,
+) -> Result<(Option<casa_tables::TableColumn<'a>>, f64), TaskFailure> {
+    if ms.path().is_none() {
+        return Ok((None, selected.selected_rows[0].time_mjd_seconds));
+    }
+    let time = ms.main_table().column_accessor("TIME").map_err(execution)?;
+    let ScalarValue::Float64(epoch) = time.scalar_cell(0).map_err(execution)? else {
+        return Err(execution("expected a double-precision visibility epoch"));
+    };
+    Ok((Some(time), *epoch))
+}
+
+fn resolve_midpoint(
+    main_time: Option<&casa_tables::TableColumn<'_>>,
+    rows: &[casa_ms::ResolvedMsSelectionRow],
+    windows: &BTreeMap<i32, Vec<usize>>,
+) -> Result<f64, TaskFailure> {
+    match main_time {
+        Some(time) => field_midpoint(time, windows),
+        None => Ok(field_midpoint_selected(rows, windows)),
+    }
+}
+
+fn field_midpoint_selected(
+    rows: &[casa_ms::ResolvedMsSelectionRow],
+    windows: &BTreeMap<i32, Vec<usize>>,
+) -> f64 {
+    let mut min_t = f64::INFINITY;
+    let mut max_t = f64::NEG_INFINITY;
+    for &idx in windows.values().flatten() {
+        let t = rows[idx].time_mjd_seconds;
+        min_t = min_t.min(t);
+        max_t = max_t.max(t);
+    }
+    (min_t + (max_t - min_t) * 0.5) / 86_400.
+}
+
+fn run_msv4(
+    task: &TaskInvocation<'_>,
+    path: &Path,
+    scratch: bool,
+) -> Result<CasaValue, TaskFailure> {
+    if !scratch {
+        return Err(super::refuse_msv4(
+            "usescratch",
+            "MSv4 stores have no MSv2 virtual-model OTF keywords; pass usescratch=True to write the model data group",
+        ));
+    }
+    let standard = task.text("standard")?;
+    if matches!(
+        standard.as_deref(),
+        Some("Butler-JPL-Horizons 2012" | "fluxscale")
+    ) {
+        return Err(super::refuse_msv4(
+            "standard",
+            "MSv4 setjy currently supports flux-catalog, manual, and Butler-JPL-Horizons 2010 standards",
+        ));
+    }
+    let Some(flux) = flux_parameters(task)? else {
+        return Ok(CasaValue::Dict {
+            entries: Vec::new(),
+        });
+    };
+    if model_files::task_image(task)?.is_some() {
+        return Err(super::refuse_msv4(
+            "model",
+            "MSv4 setjy currently supports point/catalog component models without image models",
+        ));
+    }
+    let mut selection = selection(task)?;
+    add_time_selection(task, &mut selection)?;
+    let by_channel = task.flag("scalebychan")?;
+    let calibration_directions = matches!(flux, FluxParameters::Solar2010(_));
+    let mut outcome: Option<(CasaValue, bool)> = None;
+    casa_calibration::ft::observation::write_model_scratch_msv4(
+        path,
+        &selection,
+        "MSv4 setjy only supports field, scan, and whole-window spw selection",
+        false,
+        calibration_directions,
+        |subtables, selected| {
+            let spws = requested_windows(subtables, selection.spw.as_deref()).map_err(|err| {
+                casa_observation::ObservationError::InvalidRequest {
+                    reason: err.message,
+                }
+            })?;
+            let mut imager_history = Vec::new();
+            let PreparedModels {
+                models,
+                fluxes,
+                completed,
+                manual_samples: _,
+            } = prepare(
+                subtables,
+                selected,
+                &flux,
+                &spws,
+                by_channel,
+                None,
+                &mut imager_history,
+            )
+            .map_err(|err| casa_observation::ObservationError::InvalidRequest {
+                reason: err.message,
+            })?;
+            let entries: Vec<_> = models
+                .values()
+                .flat_map(|m| m.entries.iter().cloned())
+                .collect();
+            let partially_written = !completed && !entries.is_empty();
+            outcome = Some((fluxes, partially_written));
+            Ok(entries)
+        },
+    )
+    .map_err(|error| super::observation_task_failure(&error, Some(path), "vis"))?;
+    match outcome {
+        Some((_, true)) => Err(execution(
+            "flux coefficients are missing for a later field after earlier models were written",
+        )),
+        Some((fluxes, false)) => Ok(fluxes),
+        None => empty_selection(task, false),
     }
 }
 

@@ -5,7 +5,6 @@ use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_contracts::CasaValue;
 
 use casa_calibration::polfromgain::{PolFromGainError, polarization_from_gain};
-use casa_ms::observation_io::{ObservationError, is_msv4_store};
 
 pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
@@ -41,18 +40,9 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
 
 fn polfromgain_failure(error: PolFromGainError, vis: &std::path::Path) -> TaskFailure {
     match error {
-        PolFromGainError::Observation(error) => match error.as_ref() {
-            ObservationError::Unsupported { .. }
-            | ObservationError::OverBudget { .. }
-            | ObservationError::InvalidRequest { .. } => {
-                TaskFailure::validation(error.to_string()).at("vis")
-            }
-            ObservationError::Storage(source) if !is_msv4_store(vis) => {
-                TaskFailure::execution(source.to_string())
-            }
-            _ if is_msv4_store(vis) => TaskFailure::execution(error.to_string()).at("vis"),
-            _ => TaskFailure::execution(error.to_string()),
-        },
+        PolFromGainError::Observation(error) => {
+            super::observation_task_failure(error.as_ref(), Some(vis), "vis")
+        }
         PolFromGainError::Identity { .. } => TaskFailure::validation(error.to_string()).at("vis"),
         PolFromGainError::Calibration(message) => TaskFailure::execution(message),
     }

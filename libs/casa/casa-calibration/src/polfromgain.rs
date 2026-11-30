@@ -10,16 +10,19 @@ use casa_core::{
     measures::{EpochRef, MEpoch},
 };
 use casa_ms::{
-    MeasurementSet, SubtableId,
+    MeasurementSet,
     derived::engine::MsCalEngine,
-    observation_io::{NamespaceRows, ObservationError, calibration_subtables},
+    observation_io::{ObservationError, calibration_subtables},
     subtables::MsField,
 };
 use casa_tables::{RequiredScalarColumnValues, Table, TableOptions};
 
+use crate::observation_identities::{
+    CalIdentityError, open_caltable_subtable as open_cal_subtable,
+    validate_msv4_subtable_identities,
+};
 use crate::output::CalibrationOutputMode;
 use crate::paths::{overlap, subtable_owner};
-use crate::rerefant::{names_agree, same_antenna};
 use crate::solution_edit::{error_text, stage_calibration_table_edit_with_mode};
 
 type Stokes = [f64; 4];
@@ -49,13 +52,6 @@ pub enum PolFromGainError {
 impl From<String> for PolFromGainError {
     fn from(message: String) -> Self {
         Self::Calibration(message)
-    }
-}
-
-fn invalid_identity(axis: &'static str, reason: impl std::fmt::Display) -> PolFromGainError {
-    PolFromGainError::Identity {
-        axis,
-        reason: reason.to_string(),
     }
 }
 
@@ -274,16 +270,22 @@ impl SolutionRows {
     }
 }
 
-fn open_caltable_subtable(table: &Table, owner: &Path, name: &str) -> Result<Table, String> {
-    let subtable_path = table
-        .keywords()
-        .get(name)
-        .and_then(Value::as_table_ref)
-        .map_or_else(
-            || owner.join(name),
-            |link| casa_tables::add_directory(link, owner),
-        );
-    Table::open(TableOptions::new(subtable_path)).map_err(error_text)
+impl From<CalIdentityError> for PolFromGainError {
+    fn from(error: CalIdentityError) -> Self {
+        match error {
+            CalIdentityError::Observation(error) => Self::Observation(Box::new(error)),
+            CalIdentityError::Mismatch { axis, reason } => Self::Identity { axis, reason },
+        }
+    }
+}
+
+fn open_caltable_subtable(
+    table: &Table,
+    owner: &Path,
+    name: &str,
+) -> Result<Table, PolFromGainError> {
+    open_cal_subtable(table, owner, name)
+        .map_err(|error| PolFromGainError::Observation(Box::new(error)))
 }
 
 fn validate_msv4_identities(
@@ -293,88 +295,22 @@ fn validate_msv4_identities(
     field_table: &Table,
     rows: &SolutionRows,
 ) -> Result<(), PolFromGainError> {
-    let subtable = |id, axis: &'static str| {
-        ms.subtable(id)
-            .ok_or_else(|| invalid_identity(axis, format!("the observation has no {id:?} table")))
-    };
-    let obs_field = subtable(SubtableId::Field, "field")?;
-    for &field in &rows.fields {
-        if field >= obs_field.row_count() || field >= field_table.row_count() {
-            return Err(invalid_identity(
-                "field",
-                format!("field {field} required for estimation is absent in one input"),
-            ));
-        }
-        if !NamespaceRows::same_fixed_field(obs_field, field_table, field)
-            .map_err(|error| invalid_identity("field", error))?
-        {
-            return Err(invalid_identity(
-                "field",
-                format!("field {field} does not describe the calibration field in that row"),
-            ));
-        }
-    }
-
-    let obs_antenna = subtable(SubtableId::Antenna, "antenna")?;
-    let cal_antenna = open_caltable_subtable(table, owner, "ANTENNA")?;
     let used_antennas: BTreeSet<usize> = rows
         .groups
         .values()
         .flat_map(|by_antenna| by_antenna.keys().copied())
         .collect();
-    for antenna in used_antennas {
-        if antenna >= obs_antenna.row_count() || antenna >= cal_antenna.row_count() {
-            return Err(invalid_identity(
-                "antenna",
-                format!("antenna {antenna} required for estimation is absent in one input"),
-            ));
-        }
-        let expected = NamespaceRows::antenna_at(obs_antenna, antenna)
-            .map_err(|error| invalid_identity("antenna", error))?;
-        let actual = NamespaceRows::antenna_at(&cal_antenna, antenna)
-            .map_err(|error| invalid_identity("antenna", error))?;
-        if !same_antenna(&expected, &actual, 0.0) || !names_agree(&expected, &actual) {
-            return Err(invalid_identity(
-                "antenna",
-                format!(
-                    "antenna {antenna} ({}) does not describe calibration antenna {}",
-                    expected.name, actual.name,
-                ),
-            ));
-        }
-    }
-
-    let obs_spw = subtable(SubtableId::SpectralWindow, "spectral-window")?;
-    let cal_spw = open_caltable_subtable(table, owner, "SPECTRAL_WINDOW")?;
-    let obs_reader = NamespaceRows::spectral_window_reader(obs_spw)
-        .map_err(|error| invalid_identity("spectral-window", error))?;
-    let cal_reader = NamespaceRows::spectral_window_reader(&cal_spw)
-        .map_err(|error| invalid_identity("spectral-window", error))?;
-    for &window in &rows.windows {
-        if window >= obs_spw.row_count() || window >= cal_spw.row_count() {
-            return Err(invalid_identity(
-                "spectral-window",
-                format!("window {window} required for estimation is absent in one input"),
-            ));
-        }
-        let row_error =
-            |error| invalid_identity("spectral-window", format!("window {window}: {error}"));
-        let expected = obs_reader(window).map_err(row_error)?;
-        let actual = cal_reader(window).map_err(row_error)?;
-        if !expected.matches_persisted_name(&actual, window)
-            || (!expected.describes_solution_axis(&actual)
-                && !expected.describes_middle_channel_axis(&actual))
-        {
-            return Err(invalid_identity(
-                "spectral-window",
-                format!(
-                    "window {window} ({}) does not describe calibration window {}",
-                    expected.name, actual.name
-                ),
-            ));
-        }
-    }
-    Ok(())
+    validate_msv4_subtable_identities(
+        ms,
+        table,
+        owner,
+        Some(field_table),
+        &rows.fields,
+        &used_antennas,
+        &rows.windows,
+        true,
+    )
+    .map_err(Into::into)
 }
 
 fn estimate(

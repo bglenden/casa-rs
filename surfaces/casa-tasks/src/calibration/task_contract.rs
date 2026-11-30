@@ -592,11 +592,40 @@ impl CalibrationTaskRequest {
                 },
             )
             .map(CalibrationTaskResult::PlanApply)
-            .map_err(|error| TaskFailure::execution(error.to_string())),
+            .map_err(|error| match &error {
+                casa_calibration::apply::ApplyPlanError::Observation(obs) => {
+                    super::cli::observation_task_failure(obs, Some(&request.measurement_set), "vis")
+                }
+                _ => TaskFailure::execution(error.to_string()),
+            }),
             Self::ExecuteApply(request) => request
                 .execute_apply()
                 .map(CalibrationTaskResult::Apply)
-                .map_err(|error| TaskFailure::execution(error.to_string())),
+                .map_err(|error| match error.as_ref() {
+                    casa_calibration::apply::ApplyExecutionError::FlagBackupUnsupported {
+                        ..
+                    } => TaskFailure::execution(error.to_string()).at("flagbackup"),
+                    casa_calibration::apply::ApplyExecutionError::Observation(obs) => {
+                        super::cli::observation_task_failure(
+                            obs,
+                            Some(&request.measurement_set),
+                            "vis",
+                        )
+                    }
+                    casa_calibration::apply::ApplyExecutionError::Plan(plan_error) => {
+                        match plan_error.as_ref() {
+                            casa_calibration::apply::ApplyPlanError::Observation(obs) => {
+                                super::cli::observation_task_failure(
+                                    obs,
+                                    Some(&request.measurement_set),
+                                    "vis",
+                                )
+                            }
+                            _ => TaskFailure::execution(error.to_string()),
+                        }
+                    }
+                    _ => TaskFailure::execution(error.to_string()),
+                }),
             Self::ExportCorrectedData(request) => {
                 casa_calibration::corrected_export::export_corrected_data_with_overwrite(
                     &casa_calibration::corrected_export::ExportCorrectedDataRequest {
@@ -722,20 +751,11 @@ fn fluxscale_failure(
     measurement_set: Option<&std::path::Path>,
 ) -> TaskFailure {
     match error {
-        FluxScaleError::Observation(error) => {
-            use casa_observation::ObservationError;
-
-            let vis_is_msv4 = measurement_set.is_some_and(casa_ms::observation_io::is_msv4_store);
-            match error.as_ref() {
-                ObservationError::Unsupported { .. }
-                | ObservationError::InvalidRequest { .. }
-                | ObservationError::OverBudget { .. } => {
-                    TaskFailure::validation(error.to_string()).at("vis")
-                }
-                _ if vis_is_msv4 => TaskFailure::execution(error.to_string()).at("vis"),
-                _ => TaskFailure::execution(error.to_string()),
-            }
-        }
+        FluxScaleError::Observation(error) => crate::calibration::cli::observation_task_failure(
+            error.as_ref(),
+            measurement_set,
+            "vis",
+        ),
         other => TaskFailure::execution(other.to_string()),
     }
 }

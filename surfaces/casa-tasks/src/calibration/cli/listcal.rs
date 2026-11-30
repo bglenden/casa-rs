@@ -3,7 +3,7 @@
 
 use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_contracts::CasaValue;
-use casa_ms::observation_io::{ObservationError, calibration_subtables, is_msv4_store};
+use casa_ms::observation_io::calibration_subtables;
 
 use casa_calibration::listing::{
     CalibrationListingError, CalibrationListingReport, list_calibration_named, publish_listing,
@@ -18,15 +18,8 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
     // CASA's Python bridge passes a long to Calibrater's signed Int.
     let page_rows = task.integer("pagerows")? as i32;
     let listfile = task.text("listfile")?.filter(|path| !path.is_empty());
-    let ms = calibration_subtables(&vis).map_err(|error| match error {
-        ObservationError::Unsupported { .. } => {
-            TaskFailure::validation(error.to_string()).at("vis")
-        }
-        ObservationError::Storage(source) if !is_msv4_store(&vis) => {
-            TaskFailure::execution(source.to_string()).at("vis")
-        }
-        _ => TaskFailure::execution(error.to_string()).at("vis"),
-    })?;
+    let ms = calibration_subtables(&vis)
+        .map_err(|error| super::observation_task_failure(&error, Some(&vis), "vis").at("vis"))?;
     let listing = list_calibration_named(&ms, Some(&vis), &path, &field, &antenna, &spw, page_rows)
         .map_err(|error| match error {
             CalibrationListingError::Identity { .. } => {

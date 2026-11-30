@@ -287,3 +287,122 @@ fn solve_group(
         })
         .collect()
 }
+
+#[cfg(unix)]
+pub(crate) fn solve_msv4(
+    path: &std::path::Path,
+    request: &GainSolveRequest,
+    mode: CalibrationOutputMode,
+    control: SolveControl<'_>,
+) -> Result<GainSolveReport, GainSolveError> {
+    use super::grouping::{all_antenna_ids, resolve_refants};
+    use super::observation_gain::{admit_msv2, read_groups_filtered};
+    use super::observation_selection::GainObservationSelection;
+    use casa_ms::observation_io::with_calibration_observation;
+    use casa_observation::ObservationError;
+
+    super::validate_solve_interval(request.solve_interval)?;
+    if !matches!(
+        request.solve_interval,
+        super::GainSolveInterval::Seconds(s) if s.is_finite() && s > 0.0
+    ) || !request.prior_calibration_tables.is_empty()
+        || request.parang
+        || request.combine != super::GainSolveCombine::default()
+        || request.correlation_dependent_flags
+    {
+        return Err(ObservationError::Unsupported {
+            what: "MSv4 accor only supports time-interval autocorrelation solves without priors, combine, or parang",
+        }
+        .into());
+    }
+
+    with_calibration_observation(path, admit_msv2, |input| {
+        control.check()?;
+        if request.model_source == super::GainSolveModelSource::FromMeasurementSet
+            && input
+                .observation
+                .catalogue()
+                .partitions
+                .iter()
+                .any(|partition| partition.data_group("model").is_some())
+        {
+            return Err(ObservationError::Unsupported {
+                what: "MSv4 accor when a model data group is present (#1055)",
+            }
+            .into());
+        }
+        let selection = GainObservationSelection::resolve_msv4_field_scan_spw(
+            &input,
+            &request.selection,
+            "MSv4 accor only supports field, scan, and whole-window spw selection",
+        )?;
+        let refant_id = resolve_refants(input.subtables, &request.refant)?
+            .into_iter()
+            .next()
+            .unwrap_or(-1);
+        let available_antennas = all_antenna_ids(input.subtables)?;
+        let mut solved = SolvedGains {
+            rows: Vec::new(),
+            refant_id,
+            attempted_spw_ids: BTreeSet::new(),
+            channel_selections: BTreeMap::new(),
+            selected_data: SelectedData::default(),
+            solve_stats: Default::default(),
+        };
+        let options = SolveGroupOptions {
+            input_rows: super::grouping::SolveInputRows::Autocorrelations,
+            gain_type: GainType::G,
+            model_source: request.model_source,
+            point_stokes: request.smodel,
+            rotate_model: false,
+            solve_interval: request.solve_interval,
+            combine: request.combine,
+            preaverage_max_span: None,
+            correlation_dependent_flags: false,
+            robust_seed: false,
+            legacy_g_receptors: false,
+            channelized: false,
+            polynomial_bandpass: false,
+        };
+        let batch_bytes = input.available_bytes / 2;
+        let selected = read_groups_filtered(
+            &input,
+            batch_bytes,
+            options,
+            false,
+            true,
+            &selection,
+            control,
+            |group| -> Result<(), GainSolveError> {
+                control.check()?;
+                let rows = solve_group(
+                    input.subtables,
+                    &group,
+                    &available_antennas,
+                    GainSolveMode::AmplitudePhase,
+                    control,
+                )?;
+                if !rows.is_empty() {
+                    solved.attempted_spw_ids.insert(group.spw_id);
+                    solved.rows.extend(rows);
+                }
+                Ok(())
+            },
+        )?;
+        if selected.is_empty() {
+            return Err(GainSolveError::EmptySelection);
+        }
+        solved.selected_data = selected.finish(input.subtables)?;
+        let write_request = GainSolveRequest {
+            gain_type: GainType::G,
+            ..request.clone()
+        };
+        write_new_style_gain_caltable(
+            input.subtables,
+            &write_request,
+            &solved,
+            (mode, control),
+            "Accor Jones",
+        )
+    })?
+}

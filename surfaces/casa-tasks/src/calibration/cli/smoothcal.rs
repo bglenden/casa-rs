@@ -5,7 +5,6 @@ use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_contracts::CasaValue;
 
 use casa_calibration::smooth::{SmoothError, Smoother, smooth_calibration_table};
-use casa_observation::ObservationError;
 
 pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
@@ -41,7 +40,7 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         ratesmooth,
     )
     .map_err(|error| match error {
-        SmoothError::Observation(ObservationError::Unsupported { .. }) => {
+        SmoothError::Observation(casa_observation::ObservationError::Unsupported { .. }) => {
             TaskFailure::validation(error.to_string()).at("vis")
         }
         _ => TaskFailure::execution(error.to_string()),

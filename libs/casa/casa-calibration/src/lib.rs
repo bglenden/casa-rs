@@ -35,6 +35,7 @@ mod lookup_frequency;
 mod model;
 pub mod model_columns;
 pub mod models;
+mod observation_identities;
 pub mod output;
 mod output_merge;
 pub mod paths;

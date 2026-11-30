@@ -15,6 +15,12 @@ struct WeatherReport {
 
 pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let path = task.input_path("vis")?;
+    if casa_ms::observation_io::is_msv4_store(&path) {
+        return Err(super::refuse_msv4(
+            "vis",
+            "plotweather requires an MSv2 MeasurementSet with a WEATHER subtable (#1055)",
+        ));
+    }
     let vis = task.text("vis")?.unwrap_or_default();
     let plot_name = task.text("plotName")?.unwrap_or_default();
     let estimate = casa_calibration::weather::estimate_weather(

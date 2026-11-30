@@ -8,6 +8,7 @@ use casa_ms::MsSelection;
 
 use casa_calibration::models::{
     VisibilityFitRequest, VisibilityFitShape, fit_visibility_component,
+    fit_visibility_component_msv4,
 };
 
 use casa_calibration::attachment::OpenedMs;
@@ -16,6 +17,30 @@ use super::multi_ms::partition_paths;
 
 pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let path = task.input_path("vis")?;
+    if casa_ms::observation_io::is_msv4_store(&path) {
+        let sel = selection(task)?;
+        let shape = VisibilityFitShape::parse(&task.text("comptype")?.unwrap_or_default())
+            .map_err(failed_fit)?;
+        let parameters = task.numbers("sourcepar")?;
+        let vary = task.flags("varypar")?;
+        let fitted = fit_visibility_component_msv4(
+            &path,
+            &sel,
+            VisibilityFitRequest {
+                shape,
+                initial: &parameters,
+                vary: &vary,
+                iterations: task.integer("niter")?,
+            },
+        )
+        .map_err(|error| super::observation_task_failure(&error, Some(&path), "vis"))?;
+        if let Some(outfile) = task.text("outfile")?.filter(|value| !value.is_empty()) {
+            let list = ComponentList::from(vec![fitted.component]);
+            list.write_table(task.workspace().join(outfile))
+                .map_err(failed_fit)?;
+        }
+        return format_report(fitted.parameters, fitted.formal_errors);
+    }
     let root = OpenedMs::open(&path).map_err(execution)?;
     let parts = partition_paths(&path)?
         .unwrap_or_default()
@@ -60,7 +85,14 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         part.release().map_err(execution)?;
     }
     root.release().map_err(execution)?;
-    let mut report = TaskSuccess::new(CasaValue::None, &fitted.parameters)?
+    format_report(fitted.parameters, fitted.formal_errors)
+}
+
+fn format_report(
+    parameters: Vec<f64>,
+    formal_errors: Vec<f64>,
+) -> Result<TaskSuccess, TaskFailure> {
+    let mut report = TaskSuccess::new(CasaValue::None, &parameters)?
         .with_output_line("Formal errors assume the visibility weights are correctly scaled.");
     let labels = [
         ("I", " Jy"),
@@ -70,12 +102,7 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         ("r", ""),
         ("p", " deg"),
     ];
-    for ((value, error), (label, unit)) in fitted
-        .parameters
-        .into_iter()
-        .zip(fitted.formal_errors)
-        .zip(labels)
-    {
+    for ((value, error), (label, unit)) in parameters.into_iter().zip(formal_errors).zip(labels) {
         report = report.with_output_line(format!("{label} = {value:.9e} +/- {error:.9e}{unit}"));
     }
     Ok(report)

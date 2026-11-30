@@ -24,10 +24,131 @@ const MODEL: VisibilityDataColumn = VisibilityDataColumn::ModelData;
 /// Create the corrected column from observed data when it is absent.
 /// An existing virtual model takes precedence over the scratch model.
 pub fn subtract_visibility_model(path: impl AsRef<Path>, reverse: bool) -> MsResult<()> {
-    for path in visibility_model_source_paths(path.as_ref())? {
+    let path = path.as_ref();
+    if casa_ms::observation_io::is_msv4_store(path) {
+        return subtract_visibility_model_msv4(path, reverse).map_err(invalid);
+    }
+    for path in visibility_model_source_paths(path)? {
         let mut lock = TableWriteLock::acquire_to_reread(&path, 0)?;
         subtract_visibility_model_holding(&path, reverse, &mut lock)?;
         lock.release()?;
+    }
+    Ok(())
+}
+
+/// Add or subtract the MSv4 `model` (or default Stokes I point-source) data group in `corrected`.
+pub fn subtract_visibility_model_msv4(
+    path: &Path,
+    reverse: bool,
+) -> Result<(), casa_ms::observation_io::ObservationError> {
+    use casa_ms::observation_io::{OpenOptions, default_memory_bytes, open_update};
+    use casa_observation::{
+        AccessRequest, BatchBuffers, CorrelationRequest, FieldSelection, Grouping,
+        ObservationError, PatchValues, ReadEvent, Roles, TimeSelection, UpdateTarget,
+        WeightRequest, WritableRole,
+    };
+    use ndarray::{Array3, s};
+
+    let batch_bytes = (default_memory_bytes()? / 2).max(1);
+    let targets = [UpdateTarget {
+        create: true,
+        ..UpdateTarget::new("corrected", WritableRole::Visibilities)
+    }];
+    let session = open_update(path, &OpenOptions::default(), &targets)?;
+    let obs = session.observation();
+    let catalogue = obs.catalogue();
+    let sign = if reverse { 1.0_f32 } else { -1.0_f32 };
+    for id in catalogue.partition_ids() {
+        let partition = catalogue.partition(id);
+        let part_has_model = partition.data_group("model").is_some();
+        let default_model: Vec<Complex32> = partition
+            .correlations
+            .iter()
+            .map(|c| initial_model_visibility(c.casacore_code()))
+            .collect();
+        let req_corr = AccessRequest {
+            partitions: vec![id],
+            data_group: "corrected".to_owned(),
+            roles: Roles {
+                values: true,
+                flags: false,
+                weights: true,
+                uvw: false,
+                time_centroid: false,
+                interval: false,
+                exposure: false,
+                scan: false,
+            },
+            channels: 0..partition.frequencies_hz.len(),
+            correlations: CorrelationRequest::ALL,
+            times: TimeSelection::All,
+            fields: FieldSelection::All,
+            weights: WeightRequest::Stored,
+            grouping: Grouping::None,
+            batch_bytes,
+        };
+        let mut corr_trav = obs.bind_read(&req_corr)?;
+        let mut model_trav = if part_has_model {
+            let mut req_model = req_corr.clone();
+            req_model.data_group = "model".to_owned();
+            Some(obs.bind_read(&req_model)?)
+        } else {
+            None
+        };
+        let mut updater = session.updater(&req_corr, &[0])?;
+        let mut corr_buf = BatchBuffers::default();
+        let mut model_buf = BatchBuffers::default();
+        while let Some(ReadEvent::Batch(batch)) = corr_trav.next(&mut corr_buf)? {
+            let model_batch = match model_trav.as_mut() {
+                Some(trav) => loop {
+                    match trav.next(&mut model_buf)? {
+                        Some(ReadEvent::Batch(mb)) => break Some(mb),
+                        Some(_) => continue,
+                        None => {
+                            return Err(ObservationError::InvalidBatch {
+                                reason: "model data group ended before corrected data group".into(),
+                            });
+                        }
+                    }
+                },
+                None => None,
+            };
+            let shape = batch.shape();
+            let [n_samples, n_chan, n_corr] = shape;
+            let weights = batch.group.weights.expect("weights requested");
+            let mut out = batch.group.values.expect("corrected values").to_owned();
+            let model_vals = model_batch
+                .as_ref()
+                .map(|mb| mb.group.values.expect("model values"));
+            let mut written = Array3::<bool>::from_elem(shape, false);
+            let mut any_written = false;
+            for sample in 0..n_samples {
+                if !weights
+                    .slice(s![sample, .., ..])
+                    .iter()
+                    .any(|w| w.is_finite())
+                {
+                    continue;
+                }
+                any_written = true;
+                for chan in 0..n_chan {
+                    for corr in 0..n_corr {
+                        written[[sample, chan, corr]] = true;
+                        let delta =
+                            model_vals.map_or(default_model[corr], |m| m[[sample, chan, corr]]);
+                        out[[sample, chan, corr]] += delta * sign;
+                    }
+                }
+            }
+            if any_written {
+                let patch = [PatchValues::Visibilities {
+                    values: out.view(),
+                    written: Some(written.view()),
+                }];
+                updater.write(&batch, &patch)?;
+            }
+        }
+        updater.finish()?;
     }
     Ok(())
 }

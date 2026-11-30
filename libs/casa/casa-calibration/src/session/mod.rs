@@ -292,6 +292,30 @@ pub(crate) fn solve_calibration_with_activity(
                     )).into());
                 }
             }
+            #[cfg(unix)]
+            if let CalibrationSolveRequest::Accor(gain) = &request
+                && casa_ms::observation_io::is_msv4_store(&path)
+            {
+                if activity.is_none() && !options.legacy_iterator && !options.invalid_mode {
+                    return Ok(CalibrationSolveResult::Gain(
+                        crate::solve::accor::solve_msv4(&path, gain, mode, options.control)?,
+                    ));
+                }
+                return Err(GainSolveError::from(
+                    casa_observation::ObservationError::Unsupported {
+                        what: "MSv4 accor only supports standard task solves (#1055)",
+                    },
+                )
+                .into());
+            }
+            if casa_ms::observation_io::is_msv4_store(&path) {
+                return Err(GainSolveError::from(
+                    casa_observation::ObservationError::Unsupported {
+                        what: "blcal and fringefit calibration require an MSv2 MeasurementSet (#1055)",
+                    },
+                )
+                .into());
+            }
             let open_phase = crate::timing::Phase::start("open_ms");
             let measurement_set = MeasurementSet::open(&path).map_err(|source| {
                 CalibrationError::OpenMeasurementSet {

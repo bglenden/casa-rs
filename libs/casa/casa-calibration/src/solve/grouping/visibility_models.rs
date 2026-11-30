@@ -89,6 +89,16 @@ impl VisibilityModels {
             .iter()
             .map(|row| selected_solve_row(ms, row, None))
             .collect::<Result<Vec<_>, _>>()?;
+        Self::from_selected_entries(ms, rows, entries)
+    }
+
+    /// Prepares visibility predictors from pre-resolved solve rows and virtual model entries,
+    /// avoiding `MAIN` table reads when callers already supply MSv4-derived coordinates.
+    pub(crate) fn from_selected_entries(
+        ms: &MeasurementSet,
+        rows: Vec<SelectedSolveRow>,
+        entries: &[VirtualModelEntry],
+    ) -> Result<Self, GainSolveError> {
         let models = ModelInputs::from_entries(ms, &rows, entries)?;
         Self::with_models(ms, rows, models, LEGACY_COMBINE, None)
     }

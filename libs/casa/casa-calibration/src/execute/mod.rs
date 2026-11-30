@@ -68,6 +68,8 @@ use crate::plan::{
 
 mod availability;
 use availability::execute as execute_apply_plan;
+mod observation_apply;
+pub(crate) use observation_apply::plan_apply_msv4_from_path;
 mod fields;
 mod fringe;
 mod gspline;
@@ -552,6 +554,19 @@ pub enum ApplyExecutionError {
         #[source]
         source: Box<FlaggingError>,
     },
+
+    /// MSv4 stores do not maintain `.flagversions` backups.
+    #[error(
+        "MSv4 store {path} does not support .flagversions flag backup; rerun with flagbackup=False"
+    )]
+    FlagBackupUnsupported {
+        /// MSv4 path.
+        path: String,
+    },
+
+    /// Observation-boundary execution failed.
+    #[error("{0}")]
+    Observation(#[from] Box<casa_ms::observation_io::ObservationError>),
 
     /// Opening an auxiliary calibration subtable failed.
     #[error("failed to open calibration subtable {subtable} in {path}: {source}")]

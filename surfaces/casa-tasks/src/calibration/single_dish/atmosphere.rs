@@ -27,6 +27,12 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
     let outfile = task.required_file_text("outfile")?;
     let overwrite = task.flag("overwrite")?;
     let (input, output) = check_paths(&infile, &outfile, overwrite)?;
+    if casa_ms::observation_io::is_msv4_store(input) {
+        return Err(crate::calibration::cli::refuse_msv4(
+            "infile",
+            "sdatmcor requires an MSv2 MeasurementSet (#1055)",
+        ));
+    }
     let atmosphere = task.integer("atmtype")?;
     if !(1..=5).contains(&atmosphere) {
         return Err(TaskFailure::execution(format!(

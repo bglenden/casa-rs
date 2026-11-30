@@ -9,7 +9,7 @@ use casa_ms::{MeasurementSet, MsSelection};
 use casa_calibration::{
     statwt::{
         StatWtAlgorithm, StatWtChannelBin, StatWtCombine, StatWtDataColumn, StatWtMs,
-        StatWtOptions, StatWtTimeBin, estimate_statwt, statwt_weight_range,
+        StatWtOptions, StatWtTimeBin, estimate_statwt, estimate_statwt_msv4, statwt_weight_range,
     },
     uvsub::visibility_model_source_paths,
 };
@@ -32,7 +32,23 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         scan: selector("scan")?,
         ..MsSelection::default()
     };
-    let result = if task.flag("preview")? {
+    let preview = task.flag("preview")?;
+    if casa_ms::observation_io::is_msv4_store(&path) {
+        if !preview && task.flag("flagbackup")? {
+            return Err(super::refuse_msv4(
+                "flagbackup",
+                "MSv4 stores do not maintain .flagversions backups; pass flagbackup=False or preview=True",
+            ));
+        }
+        let result = estimate_statwt_msv4(&path, &selection, &options, preview)
+            .map_err(|error| super::observation_task_failure(&error, Some(&path), "vis"))?;
+        let value = CasaValue::dict([
+            ("mean", CasaValue::float(result.mean)),
+            ("variance", CasaValue::float(result.variance)),
+        ]);
+        return TaskSuccess::new(value, &result);
+    }
+    let result = if preview {
         let mut ms = StatWtMs::open(&path, true).map_err(runtime_error)?;
         let selection = ms.select(&selection).map_err(runtime_error)?;
         estimate_statwt(&mut ms, &selection, &options, None).map_err(runtime_error)?

@@ -867,6 +867,25 @@ impl SolveAccumulator {
         channels: &[usize],
         options: &SolveGroupOptions,
     ) -> Result<(), GainSolveError> {
+        if options.input_rows.is_accor() {
+            let candidate = FirstTBuffer {
+                field: row.field_id,
+                data_desc_id: row.data_desc_id,
+                spw_id: self.spw_id,
+                observation_id: self.observation_id,
+                scan_number: row.scan_number,
+                time: row.time_seconds,
+                max_span: options.preaverage_max_span,
+                skipped_baseline: (row.antenna1, row.antenna2),
+            };
+            let replace = self.first_t_buffer.is_none_or(|current| {
+                (row.field_id, row.data_desc_id, row.time_seconds)
+                    < (current.field, current.data_desc_id, current.time)
+            });
+            if replace {
+                self.first_t_buffer = Some(candidate);
+            }
+        }
         self.observe_selected_samples(
             row,
             samples,

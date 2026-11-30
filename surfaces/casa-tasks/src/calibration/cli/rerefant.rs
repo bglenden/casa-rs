@@ -4,7 +4,6 @@
 use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_calibration::rerefant::{RereferenceError, rereference_calibration_table};
 use casa_contracts::CasaValue;
-use casa_observation::ObservationError;
 
 pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
@@ -31,8 +30,8 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         &selector,
     )
     .map_err(|error| match error {
-        RereferenceError::Observation(ObservationError::Unsupported { .. }) => {
-            TaskFailure::validation(error.to_string()).at("vis")
+        RereferenceError::Observation(error) => {
+            super::observation_task_failure(&error, Some(&vis), "vis")
         }
         _ => TaskFailure::execution(error.to_string()),
     })?;
