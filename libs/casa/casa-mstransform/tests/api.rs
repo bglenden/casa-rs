@@ -1361,6 +1361,10 @@ fn an_in_place_save_refuses_main_written_while_it_waited_for_a_subtable() {
 fn flag_row_0(table: &std::path::Path) -> bool {
     let table = casa_tables::Table::open(casa_tables::TableOptions::new(table))
         .expect("open the flag version");
+    flag_row_0_cell(&table)
+}
+
+fn flag_row_0_cell(table: &casa_tables::Table) -> bool {
     match table
         .cell_accessor(0, "FLAG_ROW")
         .and_then(|cell| cell.scalar())
@@ -1404,7 +1408,14 @@ fn saving_into_an_existing_flag_version_waits_for_its_write_lock() {
         let version = version.clone();
         std::thread::spawn(move || {
             let requested = this_process_requests_the_lock(&version);
-            let unchanged = flag_row_0(&version) == saved_flag_row;
+            // The holder only takes a lock. Inspect the file as a test
+            // observer and keep the competing save waiting until this check.
+            let table = casa_tables::Table::open_with_lock(
+                casa_tables::TableOptions::new(&version),
+                casa_tables::LockOptions::new(casa_tables::LockMode::NoLocking),
+            )
+            .expect("inspect the unchanged flag version without taking its read lock");
+            let unchanged = flag_row_0_cell(&table) == saved_flag_row;
             std::fs::write(&release, "release").expect("release the holder");
             (requested, unchanged)
         })
