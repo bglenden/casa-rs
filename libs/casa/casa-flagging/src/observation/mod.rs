@@ -14,7 +14,12 @@ mod tfcrop;
 use std::collections::VecDeque;
 use std::path::Path;
 
-use casa_observation::{BatchAddress, FieldId, ObservationError, PatchValues, ScanId, Updater};
+use casa_ms::observation_io::UpdateSession;
+use casa_observation::{
+    AccessRequest, BatchAddress, CorrelationRequest, FieldId, FieldSelection, Grouping,
+    Observation, ObservationError, PartitionId, PatchValues, Roles, ScanId, TimeSelection, Updater,
+    WeightRequest,
+};
 use ndarray::Array3;
 
 use crate::{FlagDataColumn, FlagDataMode, FlagDataReport, FlagDataRequest, FlaggingError};
@@ -248,6 +253,93 @@ pub(crate) fn flush_completed_batches(
         }
     }
     update_pending_queued(pending, tracker, label)
+}
+
+pub(crate) fn bind_uniform_updater<'s>(
+    obs: &dyn Observation,
+    session: Option<&'s UpdateSession>,
+    pids: &[PartitionId],
+    data_group: &str,
+    roles: Roles,
+    batch_bytes: usize,
+) -> Result<Option<Box<dyn Updater + 's>>, FlaggingError> {
+    let Some(s) = session else {
+        return Ok(None);
+    };
+    let Some(&first) = pids.first() else {
+        return Ok(None);
+    };
+    let cat = obs.catalogue();
+    let n_ch = cat.partition(first).frequencies_hz.len();
+    if !pids
+        .iter()
+        .all(|&pid| cat.partition(pid).frequencies_hz.len() == n_ch)
+    {
+        return Ok(None);
+    }
+    let probe = AccessRequest {
+        partitions: pids.to_vec(),
+        data_group: data_group.to_string(),
+        roles,
+        channels: 0..n_ch,
+        times: TimeSelection::All,
+        fields: FieldSelection::All,
+        weights: WeightRequest::Stored,
+        correlations: CorrelationRequest::ALL,
+        grouping: Grouping::None,
+        batch_bytes: usize::MAX,
+    };
+    let est = obs
+        .estimate(&probe)
+        .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
+    let min_time_bytes = est
+        .partitions
+        .iter()
+        .map(casa_observation::PartitionEstimate::held_bytes_per_time)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let req = AccessRequest {
+        batch_bytes: batch_bytes.max(min_time_bytes),
+        ..probe
+    };
+    s.updater(&req, &[0])
+        .map(Some)
+        .map_err(|e| map_obs_error("<obs>".as_ref(), e))
+}
+
+pub(crate) fn sync_model_batch(
+    model_trav: &mut Option<casa_observation::Traversal<'_>>,
+    model_buf: &mut casa_observation::BatchBuffers,
+    expected_times: usize,
+) -> Result<bool, FlaggingError> {
+    let Some(m_trav) = model_trav else {
+        return Ok(false);
+    };
+    loop {
+        match m_trav
+            .next(model_buf)
+            .map_err(|e| map_obs_error("<obs>".as_ref(), e))?
+        {
+            Some(casa_observation::ReadEvent::Batch(mb)) => {
+                if mb.times() != expected_times {
+                    return Err(FlaggingError::MutateFlags {
+                        path: "<obs>".to_string(),
+                        reason: "model traversal batch size diverged from visibility batch"
+                            .to_string(),
+                    });
+                }
+                return Ok(true);
+            }
+            Some(_) => continue,
+            None => {
+                return Err(FlaggingError::MutateFlags {
+                    path: "<obs>".to_string(),
+                    reason: "model traversal ended before visibility traversal".to_string(),
+                });
+            }
+        }
+    }
 }
 
 pub(crate) fn map_obs_error(path: &Path, err: ObservationError) -> FlaggingError {

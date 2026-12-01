@@ -9,8 +9,8 @@ use casa_ms::observation_io::selection::ObservationSelection;
 use casa_ms::observation_io::{OpenOptions, UpdateSession, open, open_update};
 use casa_observation::{
     AccessRequest, AliasScope, BatchBuffers, Catalogue, CorrelationRequest, FieldSelection,
-    Grouping, Observation, PartitionId, PatchValues, ReadEvent, Roles, TimeSelection, UpdateTarget,
-    WeightRequest, WritableRole,
+    Grouping, Observation, ObservationError, PartitionId, PatchValues, ReadEvent, Roles,
+    TimeSelection, UpdateTarget, WeightRequest, WritableRole,
 };
 use ndarray::Array3;
 
@@ -33,31 +33,31 @@ pub(crate) fn run_single(
     let spw_str = request.spw.as_deref().unwrap_or("");
     let read_only = !write_flags || request.mode == FlagDataMode::Summary;
 
-    let ro_obs = open(path, &OpenOptions::default()).map_err(|e| map_obs_error(path, e))?;
-    let selection = ObservationSelection::resolve(ro_obs.as_ref(), spw_str, &request.selection)
-        .map_err(|e| map_obs_error(path, e))?;
-    let plan = FlaggingPlan::build(ro_obs.as_ref(), &selection, request, write_flags, policy)?;
-    validate_requested_data_groups(ro_obs.catalogue(), &selection, request, &plan)?;
-    drop(ro_obs);
-
-    let session = if !read_only {
+    let mut open_update_err = None;
+    let (session, ro_obs) = if read_only {
+        let obs = open(path, &OpenOptions::default()).map_err(|e| map_obs_error(path, e))?;
+        (None, Some(obs))
+    } else {
         let open_opts = OpenOptions::default();
         let probe_group = primary_group_name(request).to_string();
         let target = UpdateTarget {
-            data_group: probe_group,
+            data_group: probe_group.clone(),
             role: WritableRole::Flags,
             aliases: AliasScope::Accept,
             create: false,
         };
-        Some(open_update(path, &open_opts, &[target]).map_err(|e| map_obs_error(path, e))?)
-    } else {
-        None
-    };
-
-    let ro_obs = if session.is_none() {
-        Some(open(path, &OpenOptions::default()).map_err(|e| map_obs_error(path, e))?)
-    } else {
-        None
+        match open_update(path, &open_opts, &[target]) {
+            Ok(session) => (Some(session), None),
+            Err(err @ ObservationError::InvalidRequest { .. }) if probe_group != "base" => {
+                // Non-base target data group (e.g. "corrected") may be missing; open
+                // read-only first so validate_requested_data_groups emits Missing*Column.
+                open_update_err = Some(err);
+                let obs =
+                    open(path, &OpenOptions::default()).map_err(|e| map_obs_error(path, e))?;
+                (None, Some(obs))
+            }
+            Err(err) => return Err(map_obs_error(path, err)),
+        }
     };
 
     let obs: &dyn Observation = match (&session, &ro_obs) {
@@ -65,6 +65,16 @@ pub(crate) fn run_single(
         (_, Some(o)) => o.as_ref(),
         _ => unreachable!(),
     };
+    let selection = ObservationSelection::resolve(obs, spw_str, &request.selection)
+        .map_err(|e| map_obs_error(path, e))?;
+    let plan = FlaggingPlan::build(obs, &selection, request, write_flags, policy)?;
+    validate_requested_data_groups(obs.catalogue(), &selection, request, &plan)?;
+    if !read_only && session.is_none() {
+        return Err(map_obs_error(
+            path,
+            open_update_err.expect("open_update failure retained"),
+        ));
+    }
 
     let cat = obs.catalogue();
     let spw_ids: BTreeMap<PartitionId, i32> = selection
@@ -362,32 +372,9 @@ fn run_direct_partition(
         let ReadEvent::Batch(b) = ev else {
             continue;
         };
-        let has_model = model_trav.is_some();
-        let model_vals = if let Some(m_trav) = &mut model_trav {
-            loop {
-                match m_trav
-                    .next(&mut model_buf)
-                    .map_err(|e| map_obs_error(ctx.path, e))?
-                {
-                    Some(ReadEvent::Batch(mb)) => {
-                        if mb.times() != b.times() {
-                            return Err(FlaggingError::MutateFlags {
-                                path: ctx.path.display().to_string(),
-                                reason: "model traversal batch size diverged from visibility batch"
-                                    .to_string(),
-                            });
-                        }
-                        break mb.group.values;
-                    }
-                    Some(_) => continue,
-                    None => {
-                        return Err(FlaggingError::MutateFlags {
-                            path: ctx.path.display().to_string(),
-                            reason: "model traversal ended before visibility traversal".to_string(),
-                        });
-                    }
-                }
-            }
+        let has_model = super::sync_model_batch(&mut model_trav, &mut model_buf, b.times())?;
+        let model_vals = if has_model {
+            model_buf.batch().expect("synced model batch").group.values
         } else {
             None
         };
@@ -467,6 +454,8 @@ fn run_direct_partition(
             && any_changed
             && let Some(up) = updater.as_deref_mut()
         {
+            ctx.tracker
+                .set_queued("direct updater window", patch_mask.len())?;
             let pv = if unflag {
                 PatchValues::Flags {
                     set: None,
@@ -482,6 +471,8 @@ fn run_direct_partition(
                 .map_err(|e| map_obs_error(ctx.path, e))?;
         }
     }
+    ctx.tracker.set_payload("direct payload released", 0)?;
+    ctx.tracker.set_masks("direct masks released", 0)?;
     if let Some(up) = updater.take() {
         let rep = up.finish().map_err(|e| map_obs_error(ctx.path, e))?;
         ctx.tracker

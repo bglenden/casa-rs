@@ -627,6 +627,12 @@ impl CalibrationTaskRequest {
                     _ => TaskFailure::execution(error.to_string()),
                 }),
             Self::ExportCorrectedData(request) => {
+                if casa_ms::observation_io::is_msv4_store(&request.input_ms) {
+                    return Err(TaskFailure::validation(
+                        "calibrate mode='export_corrected_data' only supports MSv2 MeasurementSets; use tasks.split(datacolumn='corrected', outformat=...) for XRADIO MSv4 stores (#1055)",
+                    )
+                    .at("vis"));
+                }
                 casa_calibration::corrected_export::export_corrected_data_with_overwrite(
                     &casa_calibration::corrected_export::ExportCorrectedDataRequest {
                         input_ms: request.input_ms.clone(),
