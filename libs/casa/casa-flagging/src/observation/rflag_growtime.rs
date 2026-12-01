@@ -89,6 +89,7 @@ impl GrowtimeTracker {
         chunk_id: usize,
         ob: usize,
         valid: &[bool],
+        orig: &[bool],
         newly: &[bool],
     ) {
         if self.active_key != Some(chunk_id) {
@@ -101,7 +102,7 @@ impl GrowtimeTracker {
                 let dst = (ob * self.n_ch + ci) * self.n_p + pi;
                 if valid[src] {
                     self.valid_total[dst] += 1;
-                    if newly[src] {
+                    if orig[src] || newly[src] {
                         self.newly_flagged[dst] += 1;
                     }
                 }
@@ -242,6 +243,8 @@ pub(super) fn apply_rflag_growtime_pass(
             .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
         }
     }
+    tracker.set_payload("rflag growtime payload released", 0)?;
+    tracker.set_masks("rflag growtime masks released", 0)?;
     if let Some(up) = updater.take() {
         let rep = up
             .finish()

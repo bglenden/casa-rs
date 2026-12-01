@@ -345,6 +345,7 @@ fn patch_extend_partition(
                 && patch.any_changed
                 && let Some(up) = updater.as_deref_mut()
             {
+                tracker.set_queued("extend updater window", patch_mask.len())?;
                 let pv = if target_val {
                     PatchValues::Flags {
                         set: Some(patch_mask.view()),
@@ -386,6 +387,8 @@ fn patch_extend_partition(
         }
     }
 
+    tracker.set_payload("extend payload released", 0)?;
+    tracker.set_masks("extend masks released", 0)?;
     if let Some(up) = updater.take() {
         let rep = up
             .finish()

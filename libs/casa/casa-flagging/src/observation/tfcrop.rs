@@ -25,7 +25,7 @@ use super::memory::{FlaggingRunPolicy, MemoryTracker, ObservationFlagReport};
 use super::plan::FlaggingPlan;
 use super::{
     PendingBatchPatch, TimeChunkTracker, any_finite_weight, flush_completed_batches, map_obs_error,
-    mark_skipped_time, update_pending_queued,
+    mark_skipped_time, sync_model_batch, update_pending_queued,
 };
 
 /// Per-baseline amplitude/flag time series buffered ONLY for one logical chunk.
@@ -94,6 +94,20 @@ pub(crate) fn run_tfcrop(
         FlagDataColumn::Residual | FlagDataColumn::ResidualData
     );
 
+    let all_pids: Vec<PartitionId> = selection.channels_by_partition.keys().copied().collect();
+    let mut shared_updater = if write_flags {
+        super::bind_uniform_updater(
+            obs,
+            session,
+            &all_pids,
+            &plan.data_group,
+            tfcrop_roles(request),
+            policy.batch_bytes,
+        )?
+    } else {
+        None
+    };
+
     for (&pid, sel_chans) in &selection.channels_by_partition {
         let entry = cat.partition(pid);
         if entry.data_group(&plan.data_group).is_none()
@@ -125,6 +139,7 @@ pub(crate) fn run_tfcrop(
             write_flags,
             needs_model,
             session,
+            &mut shared_updater,
             eff_batch,
             sel_chans,
             kept_bls,
@@ -135,6 +150,12 @@ pub(crate) fn run_tfcrop(
         )?;
     }
 
+    if let Some(up) = shared_updater.take() {
+        let rep = up
+            .finish()
+            .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
+        tracker.set_queued("updater finish held bytes", rep.held_bytes)?;
+    }
     let (peak_memory, peak_total_bytes) = tracker.peak();
     Ok(ObservationFlagReport {
         report: FlagDataReport {
@@ -172,11 +193,26 @@ fn empty_report() -> FlagDataReport {
     }
 }
 
+fn record_tfcrop_queued(
+    pending: &VecDeque<PendingBatchPatch>,
+    updater_window_bytes: usize,
+    tracker: &mut MemoryTracker,
+) -> Result<(), FlaggingError> {
+    if updater_window_bytes == 0 {
+        return Ok(());
+    }
+    let pending_bytes: usize = pending.iter().map(|b| b.mask.len() + 128).sum();
+    tracker.set_queued(
+        "tfcrop pending + updater window",
+        pending_bytes + updater_window_bytes,
+    )
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "streams single-pass chunk-buffered TFCrop over one partition"
 )]
-fn run_tfcrop_partition(
+fn run_tfcrop_partition<'s>(
     obs: &dyn Observation,
     selection: &ObservationSelection,
     pid: PartitionId,
@@ -185,7 +221,8 @@ fn run_tfcrop_partition(
     tfcrop_opts: TfcropOptions,
     write_flags: bool,
     needs_model: bool,
-    session: Option<&UpdateSession>,
+    session: Option<&'s UpdateSession>,
+    shared_updater: &mut Option<Box<dyn casa_observation::Updater + 's>>,
     eff_batch: usize,
     sel_chans: &[usize],
     kept_bls: &[usize],
@@ -216,13 +253,23 @@ fn run_tfcrop_partition(
     } else {
         None
     };
-    let mut updater = if write_flags {
+    let mut local_updater = if write_flags && shared_updater.is_none() {
         session
             .map(|s| s.updater(&req, &[0]))
             .transpose()
             .map_err(|e| map_obs_error("<obs>".as_ref(), e))?
     } else {
         None
+    };
+    let updater = if shared_updater.is_some() {
+        shared_updater
+    } else {
+        &mut local_updater
+    };
+    let updater_window_bytes = if updater.is_some() {
+        kept_bls.len() * entry.frequencies_hz.len() * entry.correlations.len()
+    } else {
+        0
     };
     let mut trav = obs
         .bind_read(&req)
@@ -242,6 +289,7 @@ fn run_tfcrop_partition(
     let mut chunk_slots: Vec<ChunkSlot> = Vec::new();
     let mut pending_batches: VecDeque<PendingBatchPatch> = VecDeque::new();
     let mut batch_ord = 0usize;
+    record_tfcrop_queued(&pending_batches, updater_window_bytes, tracker)?;
 
     while let Some(ev) = trav
         .next(&mut buf)
@@ -250,32 +298,9 @@ fn run_tfcrop_partition(
         let ReadEvent::Batch(b) = ev else {
             continue;
         };
-        let has_model = model_trav.is_some();
-        let model_vals = if let Some(m_trav) = &mut model_trav {
-            loop {
-                match m_trav
-                    .next(&mut model_buf)
-                    .map_err(|e| map_obs_error("<obs>".as_ref(), e))?
-                {
-                    Some(ReadEvent::Batch(mb)) => {
-                        if mb.times() != b.times() {
-                            return Err(FlaggingError::MutateFlags {
-                                path: "<obs>".to_string(),
-                                reason: "model traversal batch size diverged from visibility batch"
-                                    .to_string(),
-                            });
-                        }
-                        break mb.group.values;
-                    }
-                    Some(_) => continue,
-                    None => {
-                        return Err(FlaggingError::MutateFlags {
-                            path: "<obs>".to_string(),
-                            reason: "model traversal ended before visibility traversal".to_string(),
-                        });
-                    }
-                }
-            }
+        let has_model = sync_model_batch(&mut model_trav, &mut model_buf, b.times())?;
+        let model_vals = if has_model {
+            model_buf.batch().expect("synced model batch").group.values
         } else {
             None
         };
@@ -292,6 +317,7 @@ fn run_tfcrop_partition(
             total_times: b.times(),
         });
         update_pending_queued(&pending_batches, tracker, "tfcrop pending batch masks")?;
+        record_tfcrop_queued(&pending_batches, updater_window_bytes, tracker)?;
 
         let scans = b.scan.expect("scan");
         let weights = b.group.weights.expect("weights");
@@ -314,10 +340,11 @@ fn run_tfcrop_partition(
                 mark_skipped_time(&mut pending_batches, cur_ord);
                 flush_completed_batches(
                     &mut pending_batches,
-                    &mut updater,
+                    updater,
                     tracker,
                     "tfcrop pending batch masks",
                 )?;
+                record_tfcrop_queued(&pending_batches, updater_window_bytes, tracker)?;
                 continue;
             }
             let (_, broke) = chunks.advance(b.field[t], scans[t], mjd_s, request);
@@ -336,10 +363,11 @@ fn run_tfcrop_partition(
                 )?;
                 flush_completed_batches(
                     &mut pending_batches,
-                    &mut updater,
+                    updater,
                     tracker,
                     "tfcrop pending batch masks",
                 )?;
+                record_tfcrop_queued(&pending_batches, updater_window_bytes, tracker)?;
             }
 
             append_time_to_chunk(
@@ -384,11 +412,12 @@ fn run_tfcrop_partition(
     )?;
     flush_completed_batches(
         &mut pending_batches,
-        &mut updater,
+        updater,
         tracker,
         "tfcrop pending batch masks",
     )?;
-    if let Some(up) = updater.take() {
+    record_tfcrop_queued(&pending_batches, updater_window_bytes, tracker)?;
+    if let Some(up) = local_updater.take() {
         let rep = up
             .finish()
             .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;

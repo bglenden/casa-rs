@@ -890,6 +890,7 @@ pub(super) fn tfcrop_fit_base_and_flag(
     }
 }
 
+#[inline]
 pub(crate) fn tfcrop_window_flags(
     normalized: &[f32],
     roundoff: Option<&[f32]>,
@@ -945,6 +946,7 @@ pub(super) fn sample_is_modified(sample: &Sample, modified: &[bool]) -> bool {
     sample.flag || modified.get(sample.index).copied().unwrap_or(false)
 }
 
+#[inline(always)]
 pub(crate) fn tfcrop_fit_piecewise_poly(
     data: &[f32],
     flag: &mut [bool],
@@ -1211,6 +1213,7 @@ pub(super) fn tfcrop_mean(values: &[f32], flags: &[bool]) -> f32 {
     if count == 0 { 0.0 } else { sum / count as f32 }
 }
 
+#[inline]
 pub(super) fn tfcrop_std_about_fit(values: &[f32], flags: &[bool], fit: &[f32]) -> f32 {
     let mut sum = 0.0f32;
     let mut count = 0usize;
@@ -1227,6 +1230,7 @@ pub(super) fn tfcrop_std_about_fit(values: &[f32], flags: &[bool], fit: &[f32]) 
     }
 }
 
+#[inline]
 pub(crate) fn tfcrop_std_about_mean(values: &[f32], flags: &[bool], mean: f32) -> f32 {
     let mut sum = 0.0f32;
     let mut count = 0usize;
@@ -1247,6 +1251,7 @@ pub(crate) fn median(mut values: Vec<f64>) -> f64 {
     median_in_place(&mut values)
 }
 
+#[inline]
 pub(crate) fn median_in_place(values: &mut [f64]) -> f64 {
     if values.is_empty() {
         return 0.0;

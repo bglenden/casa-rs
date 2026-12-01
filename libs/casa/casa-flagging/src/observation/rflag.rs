@@ -24,10 +24,11 @@ use super::plan::FlaggingPlan;
 use super::rflag_growtime::{GrowtimeTracker, Pass2Totals, apply_rflag_growtime_pass};
 use super::{
     PendingBatchPatch, TimeChunkTracker, any_finite_weight, flush_completed_batches, map_obs_error,
-    mark_skipped_time, update_pending_queued,
+    mark_skipped_time, sync_model_batch, update_pending_queued,
 };
 
 type Key = (i32, i32); // (field_id, spw_id)
+type ChunkKey = (usize, i32, i32); // (chunk_id, field_id, spw_id)
 
 #[derive(Clone)]
 struct RFlagTimeSlice {
@@ -80,6 +81,11 @@ pub(crate) fn run_rflag(
         });
     };
 
+    let window_size = if window_size <= 1 {
+        1
+    } else {
+        2 * ((window_size - 1) / 2) + 1
+    };
     let mjd0 = MjdHighPrec::new(0.0, 0.0);
     let casa_arith = request.casa_row_selection;
 
@@ -97,11 +103,46 @@ pub(crate) fn run_rflag(
     }
 
     for (&spw_id, pids) in &pids_by_spw {
-        let mut time_hists: BTreeMap<Key, ChannelHistogram> = BTreeMap::new();
-        let mut freq_hists: BTreeMap<Key, ChannelHistogram> = BTreeMap::new();
-        let mut active_keys: BTreeMap<Key, ()> = BTreeMap::new();
+        if !write_flags {
+            let mut time_hists: BTreeMap<Key, ChannelHistogram> = BTreeMap::new();
+            let mut freq_hists: BTreeMap<Key, ChannelHistogram> = BTreeMap::new();
+            let mut active_keys: BTreeMap<Key, ()> = BTreeMap::new();
+            for &pid in pids {
+                run_rflag_pass1_partition(
+                    obs,
+                    selection,
+                    pid,
+                    spw_id,
+                    request,
+                    plan,
+                    policy,
+                    window_size,
+                    casa_arith,
+                    mjd0,
+                    &mut time_hists,
+                    &mut freq_hists,
+                    &mut active_keys,
+                    None,
+                    &mut tracker,
+                )?;
+            }
+            for &key in active_keys.keys() {
+                let (th_t, th_f, _, _) =
+                    threshold_pair_for_key(key, request, &time_hists, &freq_hists, casa_arith);
+                unscaled_timedev.insert(key, th_t);
+                unscaled_freqdev.insert(key, th_f);
+            }
+            time_hists.clear();
+            freq_hists.clear();
+            tracker.set_aggregate("rflag histograms", 0)?;
+            continue;
+        }
 
         for &pid in pids {
+            let mut time_hists: BTreeMap<Key, ChannelHistogram> = BTreeMap::new();
+            let mut freq_hists: BTreeMap<Key, ChannelHistogram> = BTreeMap::new();
+            let mut active_keys: BTreeMap<Key, ()> = BTreeMap::new();
+            let mut chunk_thresholds = ChunkThresholdMaps::default();
             run_rflag_pass1_partition(
                 obs,
                 selection,
@@ -116,65 +157,12 @@ pub(crate) fn run_rflag(
                 &mut time_hists,
                 &mut freq_hists,
                 &mut active_keys,
+                Some(&mut chunk_thresholds),
                 &mut tracker,
             )?;
-        }
+            time_hists.clear();
+            freq_hists.clear();
 
-        let mut scaled_timedev = BTreeMap::new();
-        let mut scaled_freqdev = BTreeMap::new();
-        for &key in active_keys.keys() {
-            let th_t = request
-                .timedev_by_field_spw
-                .get(&key)
-                .copied()
-                .filter(|&v| v > 0.0)
-                .or(request.timedev.filter(|&v| !casa_arith || v > 0.0))
-                .unwrap_or_else(|| {
-                    time_hists
-                        .get(&key)
-                        .map_or(0.0, ChannelHistogram::threshold)
-                });
-            let th_f = request
-                .freqdev_by_field_spw
-                .get(&key)
-                .copied()
-                .filter(|&v| v > 0.0)
-                .or(request.freqdev.filter(|&v| !casa_arith || v > 0.0))
-                .unwrap_or_else(|| {
-                    freq_hists
-                        .get(&key)
-                        .map_or(0.0, ChannelHistogram::threshold)
-                });
-            if !write_flags {
-                unscaled_timedev.insert(key, th_t);
-                unscaled_freqdev.insert(key, th_f);
-            }
-            let st = scale_threshold(
-                th_t,
-                request.timedev,
-                request.timedev_by_field_spw.get(&key).copied(),
-                request.timedevscale,
-                casa_arith,
-            );
-            let sf = scale_threshold(
-                th_f,
-                request.freqdev,
-                request.freqdev_by_field_spw.get(&key).copied(),
-                request.freqdevscale,
-                casa_arith,
-            );
-            scaled_timedev.insert(key, st);
-            scaled_freqdev.insert(key, sf);
-        }
-        time_hists.clear();
-        freq_hists.clear();
-        tracker.set_aggregate("rflag histograms", 0)?;
-
-        if !write_flags {
-            continue;
-        }
-
-        for &pid in pids {
             let mut totals = Pass2Totals {
                 selected_rows: &mut selected_rows,
                 changed_rows: &mut changed_rows,
@@ -193,12 +181,12 @@ pub(crate) fn run_rflag(
                 window_size,
                 casa_arith,
                 mjd0,
-                &scaled_timedev,
-                &scaled_freqdev,
+                &chunk_thresholds,
                 session,
                 &mut tracker,
                 &mut totals,
             )?;
+            tracker.set_aggregate("rflag histograms", 0)?;
         }
     }
 
@@ -284,6 +272,106 @@ fn build_calculate_report(
     }
 }
 
+#[derive(Default)]
+struct ChunkThresholdMaps {
+    scaled_timedev: BTreeMap<ChunkKey, f64>,
+    scaled_freqdev: BTreeMap<ChunkKey, f64>,
+}
+
+impl ChunkThresholdMaps {
+    fn byte_len(&self) -> usize {
+        (self.scaled_timedev.len() + self.scaled_freqdev.len()) * 64
+    }
+}
+
+fn threshold_pair_for_key(
+    key: Key,
+    request: &FlagDataRequest,
+    time_hists: &BTreeMap<Key, ChannelHistogram>,
+    freq_hists: &BTreeMap<Key, ChannelHistogram>,
+    casa_arith: bool,
+) -> (f64, f64, f64, f64) {
+    let th_t = request
+        .timedev_by_field_spw
+        .get(&key)
+        .copied()
+        .filter(|&v| v > 0.0)
+        .or(request.timedev.filter(|&v| !casa_arith || v > 0.0))
+        .unwrap_or_else(|| {
+            time_hists
+                .get(&key)
+                .map_or(0.0, ChannelHistogram::threshold)
+        });
+    let th_f = request
+        .freqdev_by_field_spw
+        .get(&key)
+        .copied()
+        .filter(|&v| v > 0.0)
+        .or(request.freqdev.filter(|&v| !casa_arith || v > 0.0))
+        .unwrap_or_else(|| {
+            freq_hists
+                .get(&key)
+                .map_or(0.0, ChannelHistogram::threshold)
+        });
+    let st = scale_threshold(
+        th_t,
+        request.timedev,
+        request.timedev_by_field_spw.get(&key).copied(),
+        request.timedevscale,
+        casa_arith,
+    );
+    let sf = scale_threshold(
+        th_f,
+        request.freqdev,
+        request.freqdev_by_field_spw.get(&key).copied(),
+        request.freqdevscale,
+        casa_arith,
+    );
+    (th_t, th_f, st, sf)
+}
+
+fn seal_chunk_thresholds(
+    chunk_id: Option<usize>,
+    request: &FlagDataRequest,
+    casa_arith: bool,
+    time_hists: &mut BTreeMap<Key, ChannelHistogram>,
+    freq_hists: &mut BTreeMap<Key, ChannelHistogram>,
+    active_keys: &mut BTreeMap<Key, ()>,
+    chunk_thresholds: Option<&mut ChunkThresholdMaps>,
+) -> Result<usize, FlaggingError> {
+    let (Some(cid), Some(out)) = (chunk_id, chunk_thresholds) else {
+        return Ok(0);
+    };
+    for &key in active_keys.keys() {
+        if casa_arith {
+            if request
+                .timedev_by_field_spw
+                .get(&key)
+                .is_some_and(|&v| v > 0.0)
+                && request.timedevscale <= 0.0
+            {
+                return Err(FlaggingError::InvalidRFlagScale("timedevscale"));
+            }
+            if request
+                .freqdev_by_field_spw
+                .get(&key)
+                .is_some_and(|&v| v > 0.0)
+                && request.freqdevscale <= 0.0
+            {
+                return Err(FlaggingError::InvalidRFlagScale("freqdevscale"));
+            }
+        }
+        let (_, _, st, sf) =
+            threshold_pair_for_key(key, request, time_hists, freq_hists, casa_arith);
+        out.scaled_timedev.insert((cid, key.0, key.1), st);
+        out.scaled_freqdev.insert((cid, key.0, key.1), sf);
+    }
+    time_hists.clear();
+    freq_hists.clear();
+    active_keys.clear();
+    Ok(out.byte_len())
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "runs bounded Pass 1 histogram accumulation for one partition"
@@ -302,6 +390,7 @@ fn run_rflag_pass1_partition(
     time_hists: &mut BTreeMap<Key, ChannelHistogram>,
     freq_hists: &mut BTreeMap<Key, ChannelHistogram>,
     active_keys: &mut BTreeMap<Key, ()>,
+    mut chunk_thresholds: Option<&mut ChunkThresholdMaps>,
     tracker: &mut MemoryTracker,
 ) -> Result<(), FlaggingError> {
     let cat = obs.catalogue();
@@ -358,6 +447,7 @@ fn run_rflag_pass1_partition(
     let mut model_buf = BatchBuffers::default();
     let mut halo: VecDeque<RFlagTimeSlice> = VecDeque::with_capacity(window_size);
     let mut chunk_tracker = TimeChunkTracker::default();
+    let mut active_chunk_id: Option<usize> = None;
     let mut scan_times_seen = 0usize;
 
     while let Some(ev) = trav
@@ -410,9 +500,19 @@ fn run_rflag_pass1_partition(
                     time_hists,
                     freq_hists,
                 );
+                seal_chunk_thresholds(
+                    active_chunk_id.take(),
+                    request,
+                    casa_arith,
+                    time_hists,
+                    freq_hists,
+                    active_keys,
+                    chunk_thresholds.as_deref_mut(),
+                )?;
                 halo.clear();
                 scan_times_seen = 0;
             }
+            active_chunk_id = Some(cid);
             scan_times_seen += 1;
             active_keys.insert((field_id.0 as i32, spw_id), ());
 
@@ -451,7 +551,8 @@ fn run_rflag_pass1_partition(
             }
             let halo_bytes = halo.len() * n_bl * n_ch * n_p * 10;
             tracker.set_masks("rflag pass1 halo", halo_bytes)?;
-            let agg_bytes = (time_hists.len() + freq_hists.len()) * (n_ch * 16 + 32);
+            let sealed_bytes = chunk_thresholds.as_ref().map_or(0, |m| m.byte_len());
+            let agg_bytes = (time_hists.len() + freq_hists.len()) * (n_ch * 16 + 32) + sealed_bytes;
             tracker.set_aggregate("rflag histograms", agg_bytes)?;
         }
     }
@@ -469,6 +570,18 @@ fn run_rflag_pass1_partition(
             freq_hists,
         );
         halo.clear();
+    }
+    let after_sealed = seal_chunk_thresholds(
+        active_chunk_id.take(),
+        request,
+        casa_arith,
+        time_hists,
+        freq_hists,
+        active_keys,
+        chunk_thresholds,
+    )?;
+    if after_sealed > 0 || active_keys.is_empty() {
+        tracker.set_aggregate("rflag histograms", after_sealed)?;
     }
     tracker.release_partition_scratch()
 }
@@ -488,8 +601,7 @@ fn run_rflag_pass2_partition(
     window_size: usize,
     casa_arith: bool,
     mjd0: MjdHighPrec,
-    scaled_timedev: &BTreeMap<Key, f64>,
-    scaled_freqdev: &BTreeMap<Key, f64>,
+    chunk_thresholds: &ChunkThresholdMaps,
     session: Option<&UpdateSession>,
     tracker: &mut MemoryTracker,
     totals: &mut Pass2Totals<'_>,
@@ -545,6 +657,8 @@ fn run_rflag_pass2_partition(
         .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
     let mut buf = BatchBuffers::default();
     let mut model_buf = BatchBuffers::default();
+    let threshold_bytes = chunk_thresholds.byte_len();
+    tracker.set_aggregate("rflag pass2 aggregate", threshold_bytes)?;
     let mut pass2 = RflagPass2State {
         halo: VecDeque::with_capacity(window_size),
         pending_batches: VecDeque::new(),
@@ -578,8 +692,9 @@ fn run_rflag_pass2_partition(
             casa_arith,
             mjd0,
             request,
-            scaled_timedev,
-            scaled_freqdev,
+            &chunk_thresholds.scaled_timedev,
+            &chunk_thresholds.scaled_freqdev,
+            threshold_bytes,
             &mut updater,
             tracker,
             totals,
@@ -600,8 +715,8 @@ fn run_rflag_pass2_partition(
             &corr_indices,
             kept_bls,
             request,
-            scaled_timedev,
-            scaled_freqdev,
+            &chunk_thresholds.scaled_timedev,
+            &chunk_thresholds.scaled_freqdev,
             &mut pass2.pending_batches,
             pass2.growtime.as_mut(),
             totals,
@@ -613,6 +728,8 @@ fn run_rflag_pass2_partition(
             "rflag pending batch masks",
         )?;
     }
+    tracker.set_payload("rflag pass2 payload released", 0)?;
+    tracker.set_masks("rflag pass2 masks released", 0)?;
     if let Some(up) = updater.take() {
         let rep = up
             .finish()
@@ -621,7 +738,7 @@ fn run_rflag_pass2_partition(
     }
     if let Some(mut gt) = pass2.growtime {
         gt.flush_chunk();
-        tracker.set_aggregate("rflag growtime state", gt.held_bytes())?;
+        tracker.set_aggregate("rflag growtime state", threshold_bytes + gt.held_bytes())?;
         if !gt.chunks.is_empty() {
             apply_rflag_growtime_pass(
                 obs,
@@ -642,40 +759,6 @@ fn run_rflag_pass2_partition(
         }
     }
     tracker.release_partition_scratch()
-}
-
-fn sync_model_batch(
-    model_trav: &mut Option<casa_observation::Traversal<'_>>,
-    model_buf: &mut BatchBuffers,
-    expected_times: usize,
-) -> Result<bool, FlaggingError> {
-    let Some(m_trav) = model_trav else {
-        return Ok(false);
-    };
-    loop {
-        match m_trav
-            .next(model_buf)
-            .map_err(|e| map_obs_error("<obs>".as_ref(), e))?
-        {
-            Some(ReadEvent::Batch(mb)) => {
-                if mb.times() != expected_times {
-                    return Err(FlaggingError::MutateFlags {
-                        path: "<obs>".to_string(),
-                        reason: "model traversal batch size diverged from visibility batch"
-                            .to_string(),
-                    });
-                }
-                return Ok(true);
-            }
-            Some(_) => continue,
-            None => {
-                return Err(FlaggingError::MutateFlags {
-                    path: "<obs>".to_string(),
-                    reason: "model traversal ended before visibility traversal".to_string(),
-                });
-            }
-        }
-    }
 }
 
 struct RflagPass2State {
@@ -703,8 +786,9 @@ fn process_rflag_pass2_batch(
     casa_arith: bool,
     mjd0: MjdHighPrec,
     request: &FlagDataRequest,
-    scaled_timedev: &BTreeMap<Key, f64>,
-    scaled_freqdev: &BTreeMap<Key, f64>,
+    scaled_timedev: &BTreeMap<ChunkKey, f64>,
+    scaled_freqdev: &BTreeMap<ChunkKey, f64>,
+    threshold_bytes: usize,
     updater: &mut Option<Box<dyn Updater + '_>>,
     tracker: &mut MemoryTracker,
     totals: &mut Pass2Totals<'_>,
@@ -852,9 +936,11 @@ fn process_rflag_pass2_batch(
             )?;
         }
         tracker.set_masks("rflag pass2 halo", state.halo.len() * slice_bytes)?;
-        if let Some(gt) = &state.growtime {
-            tracker.set_aggregate("rflag growtime state", gt.held_bytes())?;
-        }
+        let grow_bytes = state
+            .growtime
+            .as_ref()
+            .map_or(0, GrowtimeTracker::held_bytes);
+        tracker.set_aggregate("rflag pass2 aggregate", threshold_bytes + grow_bytes)?;
     }
     Ok(())
 }
@@ -948,6 +1034,35 @@ fn extract_rflag_slice(
     }
 }
 
+fn window_time_dev(slices: &[RFlagTimeSlice], k: usize, casa_arith: bool) -> Option<f64> {
+    let mut count = 0usize;
+    let (mut sr, mut si, mut ssr, mut ssi) = (0.0, 0.0, 0.0, 0.0);
+    for sl in slices {
+        if sl.flags[k] {
+            continue;
+        }
+        count += 1;
+        let (r, im) = (sl.vals[k].re, sl.vals[k].im);
+        sr += f64::from(r);
+        si += f64::from(im);
+        if casa_arith {
+            ssr += f64::from(r * r);
+            ssi += f64::from(im * im);
+        } else {
+            let (r64, im64) = (f64::from(r), f64::from(im));
+            ssr += r64 * r64;
+            ssi += im64 * im64;
+        }
+    }
+    if count == 0 {
+        return (!casa_arith).then_some(0.0);
+    }
+    let n = count as f64;
+    let vr = (ssr / n - (sr / n).powi(2)).max(0.0);
+    let vi = (ssi / n - (si / n).powi(2)).max(0.0);
+    Some((vr + vi).sqrt())
+}
+
 fn accumulate_time_window_stats(
     slices: &[RFlagTimeSlice],
     spw_id: i32,
@@ -964,30 +1079,10 @@ fn accumulate_time_window_stats(
     for ob in 0..n_bl {
         for pi in 0..n_p {
             for ci in 0..n_ch {
-                let mut count = 0usize;
-                let (mut sr, mut si, mut ssr, mut ssi) = (0.0, 0.0, 0.0, 0.0);
-                for sl in slices {
-                    let k = (ob * n_ch + ci) * n_p + pi;
-                    if sl.flags[k] {
-                        continue;
-                    }
-                    count += 1;
-                    let (r, im) = (f64::from(sl.vals[k].re), f64::from(sl.vals[k].im));
-                    sr += r;
-                    si += im;
-                    ssr += r * r;
-                    ssi += im * im;
+                let k = (ob * n_ch + ci) * n_p + pi;
+                if let Some(dev) = window_time_dev(slices, k, casa_arith) {
+                    hist.add(ci, dev);
                 }
-                if count == 0 {
-                    if !casa_arith {
-                        hist.add(ci, 0.0);
-                    }
-                    continue;
-                }
-                let n = count as f64;
-                let vr = (ssr / n - (sr / n).powi(2)).max(0.0);
-                let vi = (ssi / n - (si / n).powi(2)).max(0.0);
-                hist.add(ci, (vr + vi).sqrt());
             }
         }
     }
@@ -1083,10 +1178,10 @@ fn flag_spectral_on_slice(
     n_ch: usize,
     n_p: usize,
     request: &FlagDataRequest,
-    scaled_freqdev: &BTreeMap<Key, f64>,
+    scaled_freqdev: &BTreeMap<ChunkKey, f64>,
     casa_arith: bool,
 ) {
-    let key = (sl.field_id.0 as i32, spw_id);
+    let key = (sl.chunk_id, sl.field_id.0 as i32, spw_id);
     let freqdev = scaled_freqdev.get(&key).copied().unwrap_or(f64::INFINITY);
     if freqdev < 0.0 && casa_arith {
         return;
@@ -1101,7 +1196,7 @@ fn flag_spectral_on_slice(
             imags.clear();
             for ci in 0..n_ch {
                 let k = (ob * n_ch + ci) * n_p + pi;
-                if !(sl.flags[k] || sl.out_flags[k]) {
+                if !sl.flags[k] {
                     reals.push(f64::from(sl.vals[k].re));
                     imags.push(f64::from(sl.vals[k].im));
                 }
@@ -1115,7 +1210,7 @@ fn flag_spectral_on_slice(
             i_res.clear();
             for ci in 0..n_ch {
                 let k = (ob * n_ch + ci) * n_p + pi;
-                if !(sl.flags[k] || sl.out_flags[k]) {
+                if !sl.flags[k] {
                     let dr = f64::from(sl.vals[k].re) - avg_r;
                     let di = f64::from(sl.vals[k].im) - avg_i;
                     r_res.push(if casa_arith { dr } else { dr.abs() });
@@ -1149,12 +1244,12 @@ fn flag_time_window_on_halo(
     n_bl: usize,
     n_ch: usize,
     n_p: usize,
-    scaled_timedev: &BTreeMap<Key, f64>,
+    scaled_timedev: &BTreeMap<ChunkKey, f64>,
     casa_arith: bool,
 ) {
-    let field_id = slices[0].field_id.0 as i32;
+    let first = &slices[0];
     let timedev = scaled_timedev
-        .get(&(field_id, spw_id))
+        .get(&(first.chunk_id, first.field_id.0 as i32, spw_id))
         .copied()
         .unwrap_or(f64::INFINITY);
     if timedev < 0.0 && casa_arith {
@@ -1164,28 +1259,7 @@ fn flag_time_window_on_halo(
         for pi in 0..n_p {
             for ci in 0..n_ch {
                 let k = (ob * n_ch + ci) * n_p + pi;
-                let mut count = 0usize;
-                let (mut sr, mut si, mut ssr, mut ssi) = (0.0, 0.0, 0.0, 0.0);
-                for sl in slices.iter() {
-                    if sl.flags[k] {
-                        continue;
-                    }
-                    count += 1;
-                    let r = f64::from(sl.vals[k].re);
-                    let im = f64::from(sl.vals[k].im);
-                    sr += r;
-                    si += im;
-                    ssr += r * r;
-                    ssi += im * im;
-                }
-                let dev = if count == 0 {
-                    if casa_arith { None } else { Some(0.0) }
-                } else {
-                    let n = count as f64;
-                    let vr = (ssr / n - (sr / n).powi(2)).max(0.0);
-                    let vi = (ssi / n - (si / n).powi(2)).max(0.0);
-                    Some((vr + vi).sqrt())
-                };
+                let dev = window_time_dev(slices, k, casa_arith);
                 if dev.is_some_and(|d| d > timedev) {
                     for sl in slices.iter_mut() {
                         if !sl.flags[k] {
@@ -1214,8 +1288,8 @@ fn finalize_pass2_halo(
     corr_indices: &[usize],
     kept_bls: &[usize],
     request: &FlagDataRequest,
-    scaled_timedev: &BTreeMap<Key, f64>,
-    scaled_freqdev: &BTreeMap<Key, f64>,
+    scaled_timedev: &BTreeMap<ChunkKey, f64>,
+    scaled_freqdev: &BTreeMap<ChunkKey, f64>,
     pending_batches: &mut VecDeque<PendingBatchPatch>,
     mut growtime: Option<&mut GrowtimeTracker>,
     totals: &mut Pass2Totals<'_>,
@@ -1296,7 +1370,7 @@ fn commit_slice_to_pending(
                 let (fl, tot) = (0..n_ch).fold((0usize, 0usize), |(fl, tot), ci| {
                     let k = ci * n_p + pi;
                     if valid[k] {
-                        (fl + usize::from(newly[k]), tot + 1)
+                        (fl + usize::from(orig[k] || newly[k]), tot + 1)
                     } else {
                         (fl, tot)
                     }
@@ -1311,7 +1385,7 @@ fn commit_slice_to_pending(
                 }
             }
             if let Some(gt) = growtime.as_deref_mut() {
-                gt.record_slice(sl.chunk_id, ob, valid, &newly);
+                gt.record_slice(sl.chunk_id, ob, valid, orig, &sl.out_flags[start..end]);
             }
             for ci in 0..n_ch {
                 if (0..n_p).any(|pi| {
