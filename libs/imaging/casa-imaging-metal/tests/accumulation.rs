@@ -9,8 +9,8 @@ use casa_imaging_operator::{
     Basis, CfKey, CpuBackend, GridAccumulator, GridBackend, GridPrecision, GridScalar, Mode,
     ModeSet, Placement, PlaneRange, SampleBuffer, Work,
 };
-use common::{Kernels, Rng, metal, operator};
-use num_complex::Complex32;
+use common::{Kernels, MOSAIC_FREQUENCIES_HZ, Rng, metal, operator, operator_with_precision};
+use num_complex::{Complex32, Complex64};
 
 #[test]
 fn changing_apply_boundaries_preserves_the_compensated_sum() {
@@ -139,5 +139,141 @@ fn compact_contributions_match_f64_across_applies_and_reset() {
         eprintln!("iteration={iteration}, compact grid NRMS={nrms}");
         assert!(nrms < 1e-5, "compact accumulation NRMS={nrms}");
         assert_eq!(actual.sumwt(), reference.sumwt());
+    }
+}
+
+fn weight_error_vs_f64(actual: &[Complex32], reference: &[Complex64]) -> (f64, f64) {
+    assert_eq!(actual.len(), reference.len());
+    let mut err_sq = 0.0_f64;
+    let mut ref_sq = 0.0_f64;
+    let mut max_err = 0.0_f64;
+    let mut peak = 0.0_f64;
+    for (a, r) in actual.iter().zip(reference) {
+        let diff = (Complex64::new(f64::from(a.re), f64::from(a.im)) - r).norm();
+        err_sq += diff * diff;
+        ref_sq += r.norm_sqr();
+        max_err = max_err.max(diff);
+        peak = peak.max(r.norm());
+    }
+    assert!(peak > 0.0 && ref_sq > 0.0, "empty reference weight grid");
+    ((err_sq / ref_sq).sqrt(), max_err / peak)
+}
+
+/// #804: Astra's 400k-sample MosaicPb distinct-gradient probe on CPU `f32` and
+/// Metal against `f64`. Compensated `f32` accumulation (#991) keeps `.weight`
+/// accurate to <= 1e-6 even when every sample's pointing gradient is distinct
+/// and `WeightSums` grouping cannot merge samples.
+#[test]
+fn mosaic_weight_with_distinct_pointing_gradients_matches_f64() {
+    const SAMPLES: usize = 400_000;
+    const CHUNK: usize = 16_384;
+
+    let basis = Basis::Taylor {
+        terms: 2,
+        reference_hz: MOSAIC_FREQUENCIES_HZ[0],
+    };
+    let mut rng = Rng::new(7);
+    let f64_operator =
+        operator_with_precision(Kernels::Mosaic, basis, GridPrecision::F64, &mut rng);
+    let f32_operator =
+        operator_with_precision(Kernels::Mosaic, basis, GridPrecision::F32, &mut rng);
+    let keys = Kernels::Mosaic.keys();
+    let spectral_steps = [-0.02_f32, 0.0, 0.02];
+
+    let mut chunks = Vec::new();
+    for chunk_start in (0..SAMPLES).step_by(CHUNK) {
+        let len = (SAMPLES - chunk_start).min(CHUNK);
+        let mut samples = SampleBuffer::with_capacity(2, len);
+        for offset in 0..len {
+            let index = chunk_start + offset;
+            let step_a = ((index % 1024) as f32) * 1.0e-4 - 0.05 + ((index / 1024) as f32) * 1.0e-7;
+            let step_b =
+                (((index * 7) % 1024) as f32) * 1.0e-4 - 0.05 - ((index / 1024) as f32) * 1.0e-7;
+            let w = if index % 2 == 0 { 25.0 } else { -25.0 };
+            let w0 = 0.5 + (index % 997) as f32 / 997.0;
+            let w1 = 0.4 + ((index * 13) % 991) as f32 / 991.0;
+            samples.push(
+                Placement {
+                    u: 0.0,
+                    v: 0.0,
+                    w,
+                    prediction_w_positive: w > 0.0,
+                    phase: 0.0,
+                    plane: 0,
+                    spectral: spectral_steps[index % spectral_steps.len()],
+                    cf: keys[index % keys.len()],
+                    gradient: [step_a, step_b],
+                },
+                &[Complex32::default(); 2],
+                &[w0, w1],
+            );
+        }
+        chunks.push(samples);
+    }
+
+    let layout = f64_operator.accumulator_layout(PlaneRange::single(0), None, ModeSet::ALL);
+    let mut ref_acc = GridAccumulator::new(layout.clone(), GridPrecision::F64);
+    let mut cpu_f32_acc = GridAccumulator::new(layout.clone(), GridPrecision::F32);
+    let mut cpu = CpuBackend::new();
+
+    for slice in &chunks {
+        cpu.apply(
+            &slice.block(),
+            f64_operator.cf(),
+            Work::Grid {
+                mode: Mode::Weight,
+                acc: &mut ref_acc,
+            },
+        )
+        .unwrap();
+        cpu.apply(
+            &slice.block(),
+            f32_operator.cf(),
+            Work::Grid {
+                mode: Mode::Weight,
+                acc: &mut cpu_f32_acc,
+            },
+        )
+        .unwrap();
+    }
+
+    let expected = f64::cells(ref_acc.storage());
+    let (cpu_l2, cpu_max) = weight_error_vs_f64(f32::cells(cpu_f32_acc.storage()), expected);
+    eprintln!(
+        "mosaic distinct-gradient 400k CPU f32 vs f64: rel_l2={cpu_l2:e}, max_peak={cpu_max:e}"
+    );
+    assert!(cpu_l2 <= 1.0e-6, "CPU f32 weight rel_l2={cpu_l2:e}");
+    assert!(cpu_max <= 1.0e-6, "CPU f32 weight max_peak={cpu_max:e}");
+
+    let Some(metal_backend) = metal(&f32_operator) else {
+        return;
+    };
+    let mut metal_backend = metal_backend.with_deferred_grid_completion();
+    let mut metal_acc = MetalBackend::accumulator(layout).unwrap();
+    for slice in &chunks {
+        metal_backend
+            .apply(
+                &slice.block(),
+                f32_operator.cf(),
+                Work::Grid {
+                    mode: Mode::Weight,
+                    acc: &mut metal_acc,
+                },
+            )
+            .unwrap();
+    }
+    metal_backend.complete().unwrap();
+
+    let (metal_l2, metal_max) = weight_error_vs_f64(f32::cells(metal_acc.storage()), expected);
+    eprintln!(
+        "mosaic distinct-gradient 400k Metal vs f64: rel_l2={metal_l2:e}, max_peak={metal_max:e}"
+    );
+    assert!(metal_l2 <= 1.0e-6, "Metal weight rel_l2={metal_l2:e}");
+    assert!(metal_max <= 1.0e-6, "Metal weight max_peak={metal_max:e}");
+    for (actual, expected) in metal_acc.sumwt().iter().zip(ref_acc.sumwt()) {
+        assert!(
+            (actual - expected).abs() <= 1.0e-6 * expected.abs().max(1.0),
+            "Metal sumwt mismatch: {actual} vs {expected}"
+        );
     }
 }
