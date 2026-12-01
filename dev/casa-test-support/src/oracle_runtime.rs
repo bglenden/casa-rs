@@ -394,7 +394,8 @@ impl CasacoreOracleRuntime {
             || operation.starts_with("taql.")
         {
             Some(OracleDomain::Tables)
-        } else if operation.starts_with("gridder.")
+        } else if operation.starts_with("direction.")
+            || operation.starts_with("gridder.")
             || operation.starts_with("hogbom.")
             || operation.starts_with("image.")
         {

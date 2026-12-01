@@ -999,40 +999,31 @@ impl DirectionCoordinate {
     /// offset is a multiple of 180°, and from `acos` of the native
     /// longitude's arguments where `|sin θ| > 0.99`, since `asin` near ±1
     /// loses half the precision (up to 1.5e-8 rad at the reference
-    /// direction itself, 0.009 of a 0.35″ pixel). The native longitude is
-    /// normalized to `[-π, π]`, as `sphs2x` normalizes it, so a projection
-    /// whose reference is on its native equator places a direction near
-    /// its reference near the reference pixel whatever its native pole's
-    /// longitude (180° south of the celestial equator).
+    /// direction itself, 0.009 of a 0.35″ pixel). WCSLIB chooses a longitude
+    /// at the native poles by shifting the origin and reduces the longitude
+    /// to `[-π, π]`, keeping the sign of either exact seam endpoint.
     fn celestial_to_native(&self, lon: f64, lat: f64) -> (f64, f64) {
         let (alpha_p, delta_p) = (self.native_pole[0], self.native_pole[1]);
-        let to_degrees = 180.0 / PI;
+        let to_degrees = 1.0 / (PI / 180.0);
+        let longitude_degrees = lon * to_degrees;
         let latitude_degrees = lat * to_degrees;
+        let euler_0 = alpha_p * to_degrees;
         let euler_1 = 90.0 - delta_p * to_degrees;
+        let euler_2 = self.longpole * to_degrees;
         if euler_1 == 0.0 || euler_1 == 180.0 {
             // Coincident polar axes need only a longitude shift and an
             // optional pole flip. At a pole this retains the longitude
             // supplied for cylindrical projections.
             let (phi, theta) = if euler_1 == 0.0 {
-                (lon + (self.longpole - PI - alpha_p) % (2.0 * PI), lat)
+                (longitude_degrees + (euler_2 - 180.0 - euler_0) % 360.0, lat)
             } else {
-                ((self.longpole + alpha_p) % (2.0 * PI) - lon, -lat)
+                ((euler_2 + euler_0) % 360.0 - longitude_degrees, -lat)
             };
-            let phi = phi % (2.0 * PI);
-            return (
-                if phi > PI {
-                    phi - 2.0 * PI
-                } else if phi < -PI {
-                    phi + 2.0 * PI
-                } else {
-                    phi
-                },
-                theta,
-            );
+            return (native_longitude_degrees(phi).to_radians(), theta);
         }
         let (euler_4, euler_3) = wcslib_sin_cos_degrees(euler_1);
         let (sin_lat, cos_lat) = wcslib_sin_cos_degrees(latitude_degrees);
-        let dlng = (lon - alpha_p) * to_degrees;
+        let dlng = longitude_degrees - euler_0;
         let (sin_dlng, cos_dlng) = wcslib_sin_cos_degrees(dlng);
 
         let cos_lat_3 = cos_lat * euler_3;
@@ -1046,12 +1037,14 @@ impl DirectionCoordinate {
             x = -wcslib_cos_degrees(latitude_degrees + euler_1) + cos_lat_3 * (1.0 - cos_dlng);
         }
         let y = -cos_lat * sin_dlng;
-        let mut phi = self.longpole + y.atan2(x);
-        if phi > PI {
-            phi -= 2.0 * PI;
-        } else if phi < -PI {
-            phi += 2.0 * PI;
-        }
+        let delta_phi = if x != 0.0 || y != 0.0 {
+            wcslib_atan2_degrees(y, x)
+        } else if euler_1 < 90.0 {
+            dlng - 180.0
+        } else {
+            -dlng
+        };
+        let phi = native_longitude_degrees(euler_2 + delta_phi);
 
         // Native latitude.
         let theta_degrees = if dlng % 180.0 == 0.0 {
@@ -1072,7 +1065,21 @@ impl DirectionCoordinate {
             }
         };
 
-        (phi, theta_degrees / to_degrees)
+        (phi.to_radians(), theta_degrees / to_degrees)
+    }
+}
+
+/// Reduce a native longitude the way `sphs2x` does, including both endpoints.
+fn native_longitude_degrees(mut phi: f64) -> f64 {
+    if phi.abs() >= 360.0 {
+        phi %= 360.0;
+    }
+    if phi > 180.0 {
+        phi - 360.0
+    } else if phi < -180.0 {
+        phi + 360.0
+    } else {
+        phi
     }
 }
 

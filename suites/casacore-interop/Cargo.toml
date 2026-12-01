@@ -75,6 +75,11 @@ path = "tests/images_interop.rs"
 required-features = ["cpp-interop-tests"]
 
 [[test]]
+name = "direction_interop"
+path = "tests/direction_interop.rs"
+required-features = ["cpp-interop-tests"]
+
+[[test]]
 name = "measures_interop"
 path = "tests/measures_interop.rs"
 required-features = ["cpp-interop-tests"]
