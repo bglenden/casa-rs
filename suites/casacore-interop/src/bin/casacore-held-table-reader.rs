@@ -12,11 +12,13 @@
 //! input. A failure prints `error <message>` and exits with status 1.
 //! If `rows_to_keep` is given, the process removes trailing rows under a write
 //! lock and releases that lock before it prints `ready`.
+//! `casacore-held-table-reader --delete <table_dir>` attempts a casacore
+//! deletion from the separate process.
 
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
-use casa_test_support::HeldCppTableReader;
+use casa_test_support::{HeldCppTableReader, TableOracle};
 
 fn fail(message: impl std::fmt::Display) -> ExitCode {
     println!("error {message}");
@@ -26,9 +28,20 @@ fn fail(message: impl std::fmt::Display) -> ExitCode {
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let (Some(table_dir), rows_to_keep, None) = (args.next(), args.next(), args.next()) else {
-        eprintln!("usage: casacore-held-table-reader <table_dir> [rows_to_keep]");
+        eprintln!(
+            "usage: casacore-held-table-reader <table_dir> [rows_to_keep] or --delete <table_dir>"
+        );
         return ExitCode::from(2);
     };
+    if table_dir == "--delete" {
+        let Some(path) = rows_to_keep.as_deref() else {
+            return fail("missing table path");
+        };
+        return match TableOracle::delete(std::path::Path::new(path)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(error),
+        };
+    }
     let table_dir = std::path::Path::new(&table_dir);
     let open = match rows_to_keep {
         Some(rows) => match rows.to_str().and_then(|rows| rows.parse::<u64>().ok()) {

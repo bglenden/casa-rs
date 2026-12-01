@@ -28,7 +28,7 @@ pub(super) struct OutputSpectra<'a> {
 
 pub(super) struct OutputWrite<'a> {
     pub(super) main: &'a mut Table,
-    pub(super) session: MeasurementSetWriteSession,
+    pub(super) session: MeasurementSetWriteSession<'static>,
     pub(super) overrides: &'a mut ColumnOverrides,
     pub(super) visibility: &'a VisibilityColumns,
     pub(super) spectra_output: Vec<&'static str>,

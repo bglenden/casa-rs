@@ -759,7 +759,7 @@ fn start_flag_mutation(
     plan: MeasurementSetWritePlan,
     ms_path: &str,
     cancellation: Option<&Cancellation>,
-) -> Result<MeasurementSetWriteSession, FlaggingError> {
+) -> Result<MeasurementSetWriteSession<'static>, FlaggingError> {
     let start_failed = |error| FlaggingError::MutateFlags {
         path: ms_path.to_owned(),
         reason: format!("start changed MAIN flag rows: {error}"),

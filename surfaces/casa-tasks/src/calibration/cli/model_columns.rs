@@ -64,7 +64,7 @@ fn run_one(task: &TaskInvocation<'_>, path: &Path, partition: bool) -> Result<()
             TaskFailure::execution(error.to_string()).at("vis")
         }
     })?;
-    let mut ms = MeasurementSet::open(path)
+    let mut ms = MeasurementSet::open_under_write_lock(path, &lock)
         .map_err(|error| TaskFailure::execution(error.to_string()).at("vis"))?;
     if !partition {
         check_native_flags(task)?;

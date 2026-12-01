@@ -60,6 +60,7 @@ impl Table {
             }
             if let Some(lock) = external {
                 self.publish_full_table(path, lock.sync_file()?, state, write)?;
+                self.observe_guard_publication(Some(lock));
                 return Ok(());
             }
 

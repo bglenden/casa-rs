@@ -95,7 +95,7 @@ fn column_error(error: casa_tables::TableError) -> MeasurementSetWriteError {
     MeasurementSetWriteError::Column(error.to_string())
 }
 
-impl MeasurementSetWriteSession {
+impl MeasurementSetWriteSession<'_> {
     /// Resolve a scalar column of this creation session, once, for the
     /// columnar pushes.
     ///

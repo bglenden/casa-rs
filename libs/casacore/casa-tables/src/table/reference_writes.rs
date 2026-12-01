@@ -38,7 +38,9 @@ fn reference_chain(
             Ok(false) if root != ReferenceRoot::Plain || chain.is_empty() => {
                 return Ok((path, chain));
             }
-            Err(_) if root == ReferenceRoot::LockPath => return Ok((path, chain)),
+            Err(_) if root == ReferenceRoot::LockPath && path.join("table.lock").is_file() => {
+                return Ok((path, chain));
+            }
             Err(error) => return Err(error.into()),
             Ok(_) => {}
         }
@@ -383,7 +385,7 @@ impl Table {
         let source = self.source_path.as_ref().expect("saved reference");
         let (root, chain) = reference_chain(source.clone(), ReferenceRoot::Plain)?;
         self.check_reference_base(&root)?;
-        let mut base = Table::open(TableOptions::new(&root))?;
+        let mut base = Table::open_without_lock(TableOptions::new(&root))?;
         let mut selected_columns: Vec<_> =
             columns.iter().map(|col| base_name(&chain, col)).collect();
         selected_columns.sort_unstable();
@@ -472,7 +474,7 @@ impl Table {
         }
         let (root, chain) = reference_chain(destination.to_path_buf(), ReferenceRoot::Plain)?;
         self.check_reference_base(&root)?;
-        let mut table = Table::open(TableOptions::new(&root))?;
+        let mut table = Table::open_without_lock(TableOptions::new(&root))?;
         let view = self.source_path.as_deref().expect("saved reference");
         let mut keywords = self.keywords().clone();
         rebase_table_keywords(&mut keywords, view, &root);

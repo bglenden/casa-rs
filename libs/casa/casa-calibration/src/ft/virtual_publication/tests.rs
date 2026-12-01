@@ -110,7 +110,7 @@ fn stale_main(ms: &mut MeasurementSet, lock: &mut TableWriteLock) {
         "definedmodel_field_0",
         Value::Scalar(ScalarValue::String("model_0".to_owned())),
     );
-    main.save_metadata_only(TableOptions::new(lock.path()))
+    main.save_metadata_with_write_lock(TableOptions::new(lock.path()), lock)
         .unwrap();
     lock.record_write();
 }

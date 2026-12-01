@@ -11,6 +11,7 @@
 #include <casacore/tables/Tables/ConcatTable.h>
 #include <casacore/tables/Tables/TableCopy.h>
 #include <casacore/tables/Tables/TableColumn.h>
+#include <casacore/tables/Tables/TableUtil.h>
 #include <casacore/casa/Containers/Block.h>
 
 #include <chrono>
@@ -686,6 +687,14 @@ void verify_mixed_managers_impl(const std::string& path) {
 } // anonymous namespace
 
 extern "C" {
+
+int32_t cpp_table_delete(const char* path, char** out_error) {
+    try {
+        casacore::TableUtil::deleteTable(path, true);
+        return 0;
+    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
+    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+}
 
 // Mixed data managers
 int32_t cpp_table_write_mixed_managers(const char* path, char** out_error) {

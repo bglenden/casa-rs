@@ -232,6 +232,7 @@ fn cpp_relocks_a_stale_table_after_casa_rs_writes_it() {
     lock.record_write();
     handle
         .prepare_write()
+        .using_write_lock(Some(&lock))
         .save_selected_rows(&["DATA"], &[2])
         .expect("write row 2 in place");
     lock.release().expect("publish");
@@ -253,6 +254,7 @@ fn cpp_relocks_a_stale_table_after_casa_rs_writes_it() {
     assert!(
         handle
             .prepare_write()
+            .using_write_lock(Some(&lock))
             .save_selected_rows(&["DATA"], &[2])
             .is_err()
     );
@@ -267,8 +269,80 @@ fn cpp_relocks_a_stale_table_after_casa_rs_writes_it() {
     let mut lock = TableWriteLock::acquire(&table, 1).expect("write lock");
     lock.record_write();
     handle
-        .save_metadata_only(TableOptions::new(&table))
+        .save_metadata_with_write_lock(TableOptions::new(&table), &lock)
         .expect("save the keywords");
     lock.release().expect("publish");
     assert_cpp_relocks_four_rows(&table, "a keyword save");
+}
+
+#[test]
+fn a_default_reader_can_save_main_after_its_selected_row_session() {
+    use casa_core::{ScalarValue, Value};
+    use casa_ms::{
+        MeasurementSet, MeasurementSetColumnStorage, MeasurementSetColumnWriteMode,
+        MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch,
+        MeasurementSetMutationColumnValues, MeasurementSetWriteColumnPlan, MeasurementSetWritePlan,
+        MeasurementSetWriteResources, MeasurementSetWriteSession,
+    };
+
+    if !casacore_oracle_available() {
+        eprintln!("skipping: C++ casacore not available");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = common::create_msexplore_spectrum_fixture_ms(dir.path(), true, &[]);
+    let mut ms = MeasurementSet::open(&path).unwrap();
+    let plan = MeasurementSetWritePlan::selected_row_mutation(
+        vec![0],
+        vec![MeasurementSetWriteColumnPlan {
+            name: "SCAN_NUMBER".into(),
+            bytes_per_row: 4,
+            mode: MeasurementSetColumnWriteMode::Replace,
+            storage_manager: MeasurementSetColumnStorage::Persisted,
+            tile_shape: None,
+            create_source_column: None,
+        }],
+        MeasurementSetWriteResources {
+            available_bytes: 256,
+            maximum_live_batches: 1,
+            tiled_column_buffer_bytes: 0,
+        },
+    )
+    .unwrap();
+
+    let mut session =
+        MeasurementSetWriteSession::start_selected_row_mutation(&mut ms, plan).unwrap();
+    session
+        .write_mutation_batch(
+            &mut ms,
+            MeasurementSetMutationBatch {
+                row_indices: vec![0],
+                columns: vec![MeasurementSetMutationColumnBatch {
+                    name: "SCAN_NUMBER".into(),
+                    values: MeasurementSetMutationColumnValues::Scalars(vec![ScalarValue::Int32(
+                        12,
+                    )]),
+                }],
+            },
+        )
+        .unwrap();
+    session.finish_mutation().unwrap();
+    ms.main_table_mut()
+        .keywords_mut()
+        .upsert("session", Value::Scalar(ScalarValue::Bool(true)));
+    ms.save_main_table_only().unwrap();
+    assert_cpp_relocks(&path);
+    let disk = MeasurementSet::open(&path).unwrap();
+    assert_eq!(
+        disk.main_table()
+            .cell_accessor(0, "SCAN_NUMBER")
+            .unwrap()
+            .scalar()
+            .unwrap(),
+        &ScalarValue::Int32(12)
+    );
+    assert_eq!(
+        disk.main_table().keywords().get("session"),
+        Some(&Value::Scalar(ScalarValue::Bool(true)))
+    );
 }

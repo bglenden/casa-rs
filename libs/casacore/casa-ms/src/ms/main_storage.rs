@@ -8,6 +8,8 @@ use super::*;
 /// A table being created has no preexisting lock.
 pub(super) struct InPlaceSaveLocks {
     pub(super) locks: Vec<(Option<SubtableId>, TableWriteLock)>,
+    #[cfg(unix)]
+    pub(super) yielded_reads: Vec<Option<SubtableId>>,
 }
 
 impl InPlaceSaveLocks {
@@ -19,12 +21,32 @@ impl InPlaceSaveLocks {
     }
 
     /// Release the locks after the saves have published their changes.
-    pub(super) fn release(self) -> MsResult<()> {
+    pub(super) fn release(self, ms: &mut MeasurementSet) -> MsResult<()> {
+        #[cfg(unix)]
+        restore_table_reads(ms, &self.yielded_reads)?;
+        #[cfg(not(unix))]
+        let _ = ms;
         for (_, lock) in self.locks.into_iter().rev() {
             lock.release()?;
         }
         Ok(())
     }
+}
+
+#[cfg(unix)]
+pub(super) fn restore_table_reads(
+    ms: &mut MeasurementSet,
+    yielded: &[Option<SubtableId>],
+) -> MsResult<()> {
+    let mut result = Ok(());
+    for id in yielded {
+        let table = match id {
+            Some(id) => ms.subtables.get_mut(id).expect("known subtable"),
+            None => &mut ms.main,
+        };
+        result = result.and(table.restore_automatic_read_lock().map_err(MsError::from));
+    }
+    result
 }
 
 /// Save MAIN with CASA's mixed storage managers
