@@ -1036,6 +1036,20 @@ void held_image_read_impl(HeldImageReader& reader, double* out_sum,
     reader.image.unlock();
 }
 
+// Take a read lock, read only pixels (leaving any default mask lazily unopened),
+// and release the lock, keeping the image open.
+void held_image_read_pixels_only_impl(HeldImageReader& reader, double* out_sum,
+                                      int64_t* out_values) {
+    if (!reader.image.lock(casacore::FileLocker::Read, 1))
+        throw std::runtime_error("read lock was not acquired");
+    casacore::Array<casacore::Float> pixels = reader.image.get();
+    double sum = 0.0;
+    for (const casacore::Float value : pixels) sum += value;
+    *out_sum = sum;
+    *out_values = static_cast<int64_t>(pixels.nelements());
+    reader.image.unlock();
+}
+
 } // namespace
 
 extern "C" {
@@ -1068,6 +1082,23 @@ int32_t cpp_image_held_reader_read(void* reader, double* out_sum,
         return -1;
     } catch (...) {
         *out_error = make_error("unknown exception reading a held PagedImage<Float>");
+        return -1;
+    }
+}
+
+int32_t cpp_image_held_reader_read_pixels_only(void* reader, double* out_sum,
+                                               int64_t* out_values,
+                                               char** out_error) {
+    try {
+        casacore_shim::TerminateGuard tg;
+        held_image_read_pixels_only_impl(*static_cast<HeldImageReader*>(reader),
+                                         out_sum, out_values);
+        return 0;
+    } catch (const std::exception& e) {
+        *out_error = make_error(e.what());
+        return -1;
+    } catch (...) {
+        *out_error = make_error("unknown exception reading pixels of a held PagedImage<Float>");
         return -1;
     }
 }

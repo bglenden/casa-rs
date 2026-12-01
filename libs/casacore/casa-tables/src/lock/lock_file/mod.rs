@@ -815,6 +815,14 @@ impl LockFile {
         !fcntl_can_lock(self.shared.fd, libc::F_WRLCK as i32, 1, 1).unwrap_or(false)
     }
 
+    /// Returns `true` when another handle in this process also holds this
+    /// lock file open in the process registry.
+    pub(crate) fn has_other_in_process_handles(&self) -> bool {
+        registry()
+            .get(&self.key)
+            .is_some_and(|entry| entry.handles > 1)
+    }
+
     // --- Private helpers ---
 
     /// Read the request count from the first SIZEINT bytes of the lock file.

@@ -12,12 +12,14 @@
 //! fails; the set is then incomplete and the run must be repeated.
 //!
 //! Limits:
-//! - **A held reader keeps only what it has opened.** casacore opens some
-//!   storage, such as a pixel mask, by path when it is first read. A reader
-//!   that holds the old image across a replacement and first reads such
-//!   storage afterwards reads the new image's, or fails if the new image has
-//!   none. Reopen an image after a run replaces it. CASA's own in-place
-//!   overwrite gives a held reader no coherence at all.
+//! - **A held reader blocks replacement.** casacore opens some storage, such
+//!   as a pixel mask (`mask0`), by path when it is first read. Replacing an
+//!   image whose top-level table or any subtable (`mask0`, `logtable`, ...) is
+//!   held open by casacore or a locked `casa-rs` handle is refused with
+//!   [`ProductsError::ImageInUse`] (or [`std::io::ErrorKind::ResourceBusy`]
+//!   from [`publish_staged_image`]) instead of swapping directories underneath
+//!   it. Once every held reader closes, a re-run replaces the image
+//!   atomically.
 //! - **Exchange needs local filesystem support.** A filesystem without an
 //!   atomic exchange (SMB, some NFS) refuses a run into an existing image,
 //!   with [`ProductsError::Io`].
@@ -26,7 +28,7 @@
 //!   directories beside the targets, which are safe to delete.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CString, OsString};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,7 +36,10 @@ use std::time::Instant;
 
 use casa_coordinates::CoordinateSystem;
 use casa_core::{RecordField, RecordValue, ScalarValue, Value};
-use casa_images::{GaussianBeam, ImageBeamSet, ImageInfo, ImageType, PagedImage};
+use casa_images::{
+    GaussianBeam, ImageBeamSet, ImageInfo, ImageReplacementError, ImageReplacementLock, ImageType,
+    PagedImage,
+};
 use casa_imaging_model::{
     ImageDomainRole, ProductPixelMask, ProductRole, ProductTerm, ProductUnit,
 };
@@ -337,22 +342,33 @@ impl CasaImageWriter {
     /// Replace every staged member's target, in generation order, telling
     /// `published` each target once it is replaced.
     ///
+    /// Before replacing any member, acquires casacore write locks covering each
+    /// existing target image and its table subtables (`mask0`, `logtable`, ...).
+    /// If any member is held open, no targets are replaced and
+    /// [`ProductsError::ImageInUse`] is returned.
+    ///
     /// # Errors
     ///
-    /// The first replacement that fails. Members replaced before it stay
-    /// replaced, and `published` has heard of each; the run must be
-    /// repeated.
+    /// Returns [`ProductsError::ImageInUse`] if an existing target or subtable is
+    /// held open, or the first replacement I/O failure. Members replaced before
+    /// an I/O failure stay replaced, and `published` has heard of each; the run
+    /// must be repeated.
     pub fn publish(&self, mut published: impl FnMut(&Path)) -> Result<(), ProductsError> {
         let staged =
             std::mem::take(&mut *self.staged.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut locks = acquire_replacement_locks(&staged)?;
         for image in staged {
             let failed = |source| ProductsError::Io {
                 operation: "replacing",
                 path: image.target.clone(),
                 source,
             };
+            let lock = locks
+                .remove(&image.target)
+                .expect("preflight lock captured every staged target");
             carry_history(&image.target, &image.staging).map_err(failed)?;
-            publish_staged_image(&image.staging, &image.target).map_err(failed)?;
+            publish_staged_image_unlocked(&image.staging, &image.target, &lock).map_err(failed)?;
+            drop(lock);
             published(&image.target);
         }
         Ok(())
@@ -901,17 +917,72 @@ const fn role_label(role: ProductRole) -> &'static str {
     }
 }
 
+/// Preflight-lock every distinct existing target image (and its table subtables)
+/// in sorted path order before exchanging any staged directory (#703).
+fn acquire_replacement_locks(
+    staged: &[StagedImage],
+) -> Result<BTreeMap<PathBuf, ImageReplacementLock>, ProductsError> {
+    let mut locks = BTreeMap::new();
+    let targets: BTreeSet<&PathBuf> = staged.iter().map(|image| &image.target).collect();
+    for target in targets {
+        let lock = ImageReplacementLock::acquire(target).map_err(|error| match error {
+            ImageReplacementError::InUse {
+                image,
+                table,
+                reason,
+            } => ProductsError::ImageInUse {
+                path: image,
+                table,
+                reason,
+            },
+            ImageReplacementError::Io { path, source } => ProductsError::Io {
+                operation: "locking",
+                path,
+                source,
+            },
+        })?;
+        locks.insert(target.clone(), lock);
+    }
+    Ok(locks)
+}
+
 /// Publish a complete image from a private staging directory inside the
-/// target's parent. An existing target is exchanged atomically; its old
-/// contents remain at `staging` for the caller's staging guard to remove.
-/// Both containing directories are synced before success is returned.
+/// target's parent. An existing target is exchanged atomically after confirming
+/// neither the target image nor any subtable (`mask0`, `logtable`, ...) is held
+/// open by casacore or a locked `casa-rs` handle (#703); its old contents
+/// remain at `staging` for the caller's staging guard to remove. Both containing
+/// directories are synced before success is returned.
 ///
 /// # Errors
 ///
-/// Invalid staging placement, unsupported directory exchange or an I/O error.
+/// [`std::io::ErrorKind::ResourceBusy`] if the target or a subtable is open,
+/// invalid staging placement, unsupported directory exchange, or an I/O error.
 /// A failed exchange leaves the previous target intact; a sync error after
 /// publication can report failure with the complete new image already visible.
 pub fn publish_staged_image(staging: &Path, target: &Path) -> std::io::Result<()> {
+    let guard = ImageReplacementLock::acquire(target).map_err(|error| match error {
+        ImageReplacementError::InUse {
+            image,
+            table,
+            reason,
+        } => std::io::Error::new(
+            std::io::ErrorKind::ResourceBusy,
+            format!(
+                "cannot replace {} while {} is open ({reason})",
+                image.display(),
+                table.display()
+            ),
+        ),
+        ImageReplacementError::Io { source, .. } => source,
+    })?;
+    publish_staged_image_unlocked(staging, target, &guard)
+}
+
+fn publish_staged_image_unlocked(
+    staging: &Path,
+    target: &Path,
+    lock: &ImageReplacementLock,
+) -> std::io::Result<()> {
     let parent = target.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -924,11 +995,7 @@ pub fn publish_staged_image(staging: &Path, target: &Path) -> std::io::Result<()
             "product staging must be private to the output directory",
         ));
     }
-    if target.exists() {
-        exchange_directories(staging, target)?;
-    } else {
-        fs::rename(staging, target)?;
-    }
+    lock.publish_directory(staging, target)?;
     File::open(parent).and_then(|directory| directory.sync_all())?;
     File::open(
         staging
@@ -937,51 +1004,6 @@ pub fn publish_staged_image(staging: &Path, target: &Path) -> std::io::Result<()
     )
     .and_then(|directory| directory.sync_all())?;
     Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn exchange_directories(staging: &Path, target: &Path) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let staging = CString::new(staging.as_os_str().as_bytes())
-        .map_err(|_| std::io::Error::other("staging path contains NUL"))?;
-    let target = CString::new(target.as_os_str().as_bytes())
-        .map_err(|_| std::io::Error::other("target path contains NUL"))?;
-    // SAFETY: both C strings remain valid for the duration of this atomic call.
-    let status = unsafe { libc::renamex_np(staging.as_ptr(), target.as_ptr(), libc::RENAME_SWAP) };
-    (status == 0)
-        .then_some(())
-        .ok_or_else(std::io::Error::last_os_error)
-}
-
-#[cfg(target_os = "linux")]
-fn exchange_directories(staging: &Path, target: &Path) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let staging = CString::new(staging.as_os_str().as_bytes())
-        .map_err(|_| std::io::Error::other("staging path contains NUL"))?;
-    let target = CString::new(target.as_os_str().as_bytes())
-        .map_err(|_| std::io::Error::other("target path contains NUL"))?;
-    // SAFETY: both C strings remain valid for the duration of this atomic call.
-    let status = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            staging.as_ptr(),
-            libc::AT_FDCWD,
-            target.as_ptr(),
-            libc::RENAME_EXCHANGE,
-        )
-    };
-    (status == 0)
-        .then_some(())
-        .ok_or_else(std::io::Error::last_os_error)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn exchange_directories(_: &Path, _: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "atomic non-empty directory exchange is unavailable",
-    ))
 }
 
 fn pixel_mask_planes(mask: ndarray::ArrayD<bool>) -> Vec<bool> {
@@ -1156,5 +1178,25 @@ mod tests {
         let missing = private.path().join("missing");
         assert!(super::publish_staged_image(&missing, &target).is_err());
         assert_eq!(std::fs::read(target.join("pixels")).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publish_staged_image_refuses_in_process_held_image() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("held.image");
+        let mut image =
+            casa_images::PagedImage::<f32>::create(vec![4, 4], CoordinateSystem::new(), &target)
+                .unwrap();
+        image.save().unwrap();
+        drop(image);
+
+        let held = casa_images::AnyPagedImage::open_with_lock(&target, 1).unwrap();
+        let private = tempfile::tempdir_in(root.path()).unwrap();
+        let staged = private.path().join("held.image");
+        std::fs::create_dir(&staged).unwrap();
+        let err = super::publish_staged_image(&staged, &target).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::ResourceBusy);
+        drop(held);
     }
 }

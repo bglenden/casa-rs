@@ -28,7 +28,6 @@ casa-imaging-deconvolution.workspace = true
 casa-imaging-model.workspace = true
 casa-numerics.workspace = true
 casa-core.workspace = true
-libc = "0.2"
 ndarray.workspace = true
 num-complex.workspace = true
 tempfile = "3"

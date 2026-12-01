@@ -303,6 +303,25 @@ impl TableWriteLock {
         }
     }
 
+    /// Whether another handle in this process also holds the table's lock file
+    /// open, even without an active read or write lock.
+    ///
+    /// Pair this with [`Self::is_multi_used`] before deleting or replacing a
+    /// locked table, matching casacore's `TableUtil::canDeleteTable` check.
+    #[must_use]
+    pub fn is_shared_in_process(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.lock_file
+                .as_ref()
+                .is_some_and(LockFile::has_other_in_process_handles)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
     /// Take the write lock on the table at `table_dir`.
     ///
     /// `nattempts` has the meaning of [`Table::lock`](crate::Table::lock): 1 tries once without

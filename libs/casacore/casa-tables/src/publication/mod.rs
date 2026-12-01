@@ -92,12 +92,37 @@ pub fn lock_table_tree_for_replacement(root: &Path) -> Result<Vec<TableWriteLock
     lock_table_tree_for_replacement_with_held(root, &BTreeMap::new())
 }
 
+/// Lock an existing casacore table and its physical subtables for replacement,
+/// also refusing any table currently held open in this process (even without an
+/// active access lock).
+///
+/// Checking in-process holders before acquiring write locks avoids taking a
+/// transient write lock on a parent table that is already held open. Keep the
+/// returned guards alive through publication.
+///
+/// # Errors
+/// Returns an error for unreadable paths or any table held in this process or
+/// another process.
+pub fn lock_table_tree_for_exclusive_replacement(
+    root: &Path,
+) -> Result<Vec<TableWriteLock>, TableError> {
+    lock_table_tree_inner(root, &BTreeMap::new(), true)
+}
+
 /// Lock a table tree while reusing the caller's verified write guards.
 /// The caller must retain both its write guards and the returned guards
 /// until replacement is complete.
 pub fn lock_table_tree_for_replacement_with_held(
     root: &Path,
     held: &BTreeMap<PathBuf, TableWriteLock>,
+) -> Result<Vec<TableWriteLock>, TableError> {
+    lock_table_tree_inner(root, held, false)
+}
+
+fn lock_table_tree_inner(
+    root: &Path,
+    held: &BTreeMap<PathBuf, TableWriteLock>,
+    refuse_in_process_handles: bool,
 ) -> Result<Vec<TableWriteLock>, TableError> {
     let mut pending = vec![root.to_owned()];
     let mut locks = Vec::new();
@@ -107,6 +132,12 @@ pub fn lock_table_tree_for_replacement_with_held(
             message: error.to_string(),
         };
         if directory == root || directory.join("table.dat").is_file() {
+            if refuse_in_process_handles && directory_held_in_process(&directory)? {
+                return Err(TableError::LockFailed {
+                    path: directory.display().to_string(),
+                    message: "table is held open in this process".into(),
+                });
+            }
             let lock = if let Some(lock) = held.get(&directory) {
                 if !lock.matches_table_path(&directory) {
                     return Err(TableError::LockFailed {
@@ -125,6 +156,12 @@ pub fn lock_table_tree_for_replacement_with_held(
                     message: "table is open in another process".into(),
                 });
             }
+            if refuse_in_process_handles && lock.is_shared_in_process() {
+                return Err(TableError::LockFailed {
+                    path: directory.display().to_string(),
+                    message: "table is held open in this process".into(),
+                });
+            }
         }
         for entry in directory.read_dir().map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
@@ -134,6 +171,23 @@ pub fn lock_table_tree_for_replacement_with_held(
         }
     }
     Ok(locks)
+}
+
+#[cfg(unix)]
+fn directory_held_in_process(directory: &Path) -> Result<bool, TableError> {
+    match crate::table_holder(directory) {
+        Ok(Some(crate::TableHolder::ThisProcess)) => Ok(true),
+        Ok(_) => Ok(false),
+        Err(error) => Err(TableError::LockIo {
+            path: directory.display().to_string(),
+            message: error.to_string(),
+        }),
+    }
+}
+
+#[cfg(not(unix))]
+fn directory_held_in_process(_: &Path) -> Result<bool, TableError> {
+    Ok(false)
 }
 
 /// Check write access to an existing publication path as the current process.

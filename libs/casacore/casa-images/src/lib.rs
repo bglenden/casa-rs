@@ -105,9 +105,10 @@ pub use error::ImageError;
 pub use fits_read::{FitsImage, fits_image_shape, read_fits_image};
 pub use image::{
     AnyPagedImage, Image, ImageHistoryEntry, ImageHistoryRow, ImageInterface, ImagePixel,
-    ImagePixelType, MaskSliceWriter, MutableImageInterface, PagedImage, StoredImageMasks,
-    add_image_history, append_image_history_entries, image_history_entries, image_history_rows,
-    image_pixel_type, make_paged_mask_record,
+    ImagePixelType, ImageReplacementError, ImageReplacementLock, MaskSliceWriter,
+    MutableImageInterface, PagedImage, StoredImageMasks, add_image_history,
+    append_image_history_entries, image_history_entries, image_history_rows, image_pixel_type,
+    make_paged_mask_record,
 };
 pub use image_expr::{
     ImageExprBinaryOp, ImageExprBuilder, ImageExprCompareOp, ImageExprMeta, ImageExprUnaryOp,

@@ -519,7 +519,6 @@ dependencies = [
  "casa-imaging-deconvolution",
  "casa-imaging-model",
  "casa-numerics",
- "libc",
  "ndarray",
  "num-complex",
  "tempfile",
