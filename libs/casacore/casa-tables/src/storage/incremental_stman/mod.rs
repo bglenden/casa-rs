@@ -58,18 +58,42 @@ use cells::{decode_array_cell, encode_cell, flatten_array_cells};
 
 const ISM_HEADER_SIZE: u64 = 512;
 
-/// Rows of values a scalar bucket is sized for.
-const ISM_BUCKET_TARGET_ROWS: usize = 32;
+/// Rows of values an automatic ISM bucket targets first (`ISMBase::init()`).
+const ISM_BUCKET_TARGET_ROWS: usize = 100;
+
+/// Fallback target row count when 100 rows exceed [`ISM_MAX_AUTO_BUCKET_SIZE`].
+const ISM_BUCKET_FALLBACK_ROWS: usize = 10;
+
+/// Minimum target row count when 10 rows still exceed [`ISM_MAX_AUTO_BUCKET_SIZE`].
+const ISM_BUCKET_MIN_ROWS: usize = 2;
+
+/// Minimum automatic bucket size in bytes (`ISMBase::init()`).
+const ISM_MIN_BUCKET_SIZE: usize = 32_768;
+
+/// Maximum automatic bucket size threshold in bytes (`ISMBase::init()`).
+const ISM_MAX_AUTO_BUCKET_SIZE: usize = 327_680;
+
+/// Maximum valid ISM bucket size (`ISMBase::init()` 28-bit offset limit).
+const ISM_MAX_BUCKET_SIZE: usize = 1 << 28;
+
+/// Estimated bytes per variable-length (string) element (`ISMBase::init()`).
+const ISM_VAR_ELEMENT_ESTIMATE_BYTES: usize = 32;
+
+/// Canonical unsigned int byte width used in `ISMBase::init()` size math.
+const ISM_UINT_SIZE: usize = 4;
 
 /// The most a fixed-width scalar column adds to a bucket's size per row:
 /// an 8-byte value and its 8-byte index entry.
 const ISM_MAX_SCALAR_ROW_BYTES: usize = 16;
 
-/// Heap the scalar source writer holds per column while it assembles a
-/// bucket: the bucket it writes, beside the data and index it is building,
-/// which grow by doubling to at most twice their bytes.
+/// Per-column variable growth held for a streamed scalar ISM bucket:
+/// the bucket being filled beside doubling `BucketBuilder` buffers.
 pub(super) const ISM_SCALAR_BUCKET_BYTES_PER_COLUMN: usize =
     4 * ISM_BUCKET_TARGET_ROWS * ISM_MAX_SCALAR_ROW_BYTES;
+
+/// Base heap held for a streamed scalar ISM group's bucket at the 32 KiB
+/// minimum (`raw` plus doubling builder buffers).
+pub(super) const ISM_SCALAR_BUCKET_BASE_BYTES: usize = 4 * ISM_MIN_BUCKET_SIZE;
 
 type SparseScalarRowValues = Vec<(usize, Option<casa_core::ScalarValue>)>;
 

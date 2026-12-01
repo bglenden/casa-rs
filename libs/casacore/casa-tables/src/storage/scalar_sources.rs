@@ -22,7 +22,7 @@ use casa_core::{RecordValue, ScalarValue, Value};
 use super::StorageError;
 use super::array_sources::GeneratedArraySource;
 use super::data_type::CasacoreDataType;
-use super::incremental_stman::ISM_SCALAR_BUCKET_BYTES_PER_COLUMN;
+use super::incremental_stman::{ISM_SCALAR_BUCKET_BASE_BYTES, ISM_SCALAR_BUCKET_BYTES_PER_COLUMN};
 use super::standard_stman::DEFAULT_SSM_BUCKET_SIZE;
 use super::table_control::ColumnDescContents;
 use crate::table::{
@@ -57,10 +57,17 @@ const SAVE_BYTES_PER_COLUMN: usize = READER_BUFFER_BYTES
     + SCALAR_BLOCK_CELLS * MAX_CELL_BYTES
     + ISM_SCALAR_BUCKET_BYTES_PER_COLUMN;
 
-/// Heap a table save holds once, for the group it is writing: a
-/// StandardStMan bucket and the block of encoded cells it is filled from.
-const SAVE_BYTES_PER_GROUP: usize =
+const SSM_SAVE_BYTES_PER_GROUP: usize =
     DEFAULT_SSM_BUCKET_SIZE as usize + SCALAR_BLOCK_CELLS * MAX_CELL_BYTES;
+
+/// Heap a table save holds once, for the group it is writing: the larger of a
+/// StandardStMan group (one SSM bucket plus one encoded cell block) and an
+/// IncrementalStMan group's 32 KiB minimum bucket budget (`ISMBase`).
+const SAVE_BYTES_PER_GROUP: usize = if SSM_SAVE_BYTES_PER_GROUP > ISM_SCALAR_BUCKET_BASE_BYTES {
+    SSM_SAVE_BYTES_PER_GROUP
+} else {
+    ISM_SCALAR_BUCKET_BASE_BYTES
+};
 
 /// Heap that `column_count` streamed scalar columns hold at most: the
 /// larger of what their construction writers hold while rows are appended

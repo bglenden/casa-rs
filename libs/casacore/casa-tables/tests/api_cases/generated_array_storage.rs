@@ -656,10 +656,29 @@ fn generated_incremental_columns_write_the_files_of_materialized_cells() {
     }
 }
 
-/// IncrementalStMan columns whose values each fill about half a bucket:
-/// buckets are sized for 12-byte strings, so in a table of TIME and these
-/// NAMEs a bucket starts at every row, with changed values.
+fn string_row_cell(row: usize, len: usize) -> Option<Value> {
+    let letter = char::from(b'a' + (row % 26) as u8);
+    Some(Value::Scalar(ScalarValue::String(format!(
+        "r{row}:{}",
+        String::from(letter).repeat(len)
+    ))))
+}
+
+fn long_string_cell(row: usize) -> Option<Value> {
+    string_row_cell(row, 600)
+}
+
+fn near_bucket_string_cell(row: usize) -> Option<Value> {
+    string_row_cell(row, if row == 4 { 31_000 } else { 17_000 })
+}
+
+/// IncrementalStMan columns of 600-byte strings (TIME + NAME) used across
+/// both old 12-byte/32-row heuristics and casacore's 32 KiB buckets.
 fn long_string_columns() -> Vec<Column> {
+    string_columns(long_string_cell)
+}
+
+fn string_columns(name_cell: fn(usize) -> Option<Value>) -> Vec<Column> {
     vec![
         Column {
             schema: || ColumnSchema::scalar("TIME", PrimitiveType::Float64),
@@ -668,43 +687,107 @@ fn long_string_columns() -> Vec<Column> {
         },
         Column {
             schema: || ColumnSchema::scalar("NAME", PrimitiveType::String),
-            cell: |row| {
-                let letter = char::from(b'a' + (row % 26) as u8);
-                Some(Value::Scalar(ScalarValue::String(format!(
-                    "r{row}:{}",
-                    String::from(letter).repeat(600)
-                ))))
-            },
+            cell: name_cell,
             runs: false,
         },
     ]
 }
 
-/// Values that change at a bucket's first row keep their values from row
-/// records as from generated cells. The row writer once wrote the previous
-/// row's values there too, overflowed the bucket and lost the tail of its
-/// data to the bucket index (#852, ISM bucket layouts).
+fn near_bucket_string_columns() -> Vec<Column> {
+    string_columns(near_bucket_string_cell)
+}
+
+fn save_scalar_runs(path: &Path, columns: &[Column], rows: usize, endian: EndianFormat) {
+    let mut table = Table::with_schema(schema(columns));
+    let mut overrides = ColumnOverrides::for_row_count(rows);
+    for column in columns {
+        let name = (column.schema)().name().to_string();
+        let runs = (0..rows)
+            .map(|row| {
+                let scalar = (column.cell)(row).map(|value| match value {
+                    Value::Scalar(scalar) => scalar,
+                    other => panic!("scalar cell {other:?}"),
+                });
+                GeneratedScalarValueRun::new(row, scalar)
+            })
+            .collect();
+        overrides.insert_generated_scalar(
+            name,
+            GeneratedScalarColumn::from_scalar_runs(rows, runs).expect("scalar runs"),
+        );
+    }
+    table
+        .prepare_write()
+        .save_with_column_overrides(
+            options(path, DataManagerKind::IncrementalStMan, endian),
+            &HashMap::new(),
+            &overrides,
+        )
+        .expect("save scalar runs");
+}
+
+/// Values that change across rows and near casacore's 32 KiB bucket limit
+/// keep their values from row records, per-row generators, and scalar-run
+/// generators (#852, #868).
 #[test]
 fn incremental_values_that_change_at_a_bucket_start_keep_their_values() {
     let root = tempfile::tempdir().expect("tempdir");
-    let columns = long_string_columns();
     let manager = DataManagerKind::IncrementalStMan;
-    for endian in [EndianFormat::LittleEndian, EndianFormat::BigEndian] {
-        let case = format!("long strings {endian:?}");
-        let from_rows = root.path().join(format!("long-{endian:?}-rows"));
-        save_rows(&from_rows, &columns, 8, manager, endian);
-        assert_cells(&from_rows, &columns, 8, &case);
-        let generated = root.path().join(format!("long-{endian:?}-generated"));
-        save_generated(&generated, &columns, 8, manager, endian, Generated::PerRow);
-        assert_same_files(&from_rows, &generated, &case);
+    for (prefix, columns, rows) in [
+        ("long", long_string_columns(), 8usize),
+        ("near-bucket", near_bucket_string_columns(), 5usize),
+    ] {
+        for endian in [EndianFormat::LittleEndian, EndianFormat::BigEndian] {
+            let case = format!("{prefix} strings {endian:?}");
+            let from_rows = root.path().join(format!("{prefix}-{endian:?}-rows"));
+            save_rows(&from_rows, &columns, rows, manager, endian);
+            assert_cells(&from_rows, &columns, rows, &case);
+            let generated = root.path().join(format!("{prefix}-{endian:?}-generated"));
+            save_generated(
+                &generated,
+                &columns,
+                rows,
+                manager,
+                endian,
+                Generated::PerRow,
+            );
+            assert_same_files(&from_rows, &generated, &case);
+            let runs = root.path().join(format!("{prefix}-{endian:?}-runs"));
+            save_scalar_runs(&runs, &columns, rows, endian);
+            assert_same_files(&from_rows, &runs, &case);
+        }
     }
 }
 
-/// A row whose values cannot fit one bucket is refused rather than written
-/// over the bucket index.
+/// A 2000-byte string fits casacore's 32 KiB minimum bucket (#868), while a
+/// value larger than the 32,768-byte bucket is refused rather than written
+/// over the bucket index (for both row records and scalar-run writers).
 #[test]
 fn incremental_rows_larger_than_a_bucket_are_refused() {
     let root = tempfile::tempdir().expect("tempdir");
+    let ok_path = root.path().join("fits-2k");
+    let mut fits = Table::with_schema(
+        TableSchema::new(vec![ColumnSchema::scalar("NAME", PrimitiveType::String)])
+            .expect("schema"),
+    );
+    let expected = "x".repeat(2000);
+    fits.add_row(RecordValue::new(vec![RecordField::new(
+        "NAME",
+        Value::Scalar(ScalarValue::String(expected.clone())),
+    )]))
+    .expect("add 2k row");
+    fits.save(options(
+        &ok_path,
+        DataManagerKind::IncrementalStMan,
+        EndianFormat::LittleEndian,
+    ))
+    .expect("2000-byte string must fit casacore 32 KiB ISM bucket");
+    let reopened = Table::open(TableOptions::new(&ok_path)).expect("reopen 2k");
+    assert_eq!(
+        reopened.row_accessor().row(0).expect("row 0").get("NAME"),
+        Some(&Value::Scalar(ScalarValue::String(expected)))
+    );
+
     let mut table = Table::with_schema(
         TableSchema::new(vec![ColumnSchema::scalar("NAME", PrimitiveType::String)])
             .expect("schema"),
@@ -712,15 +795,47 @@ fn incremental_rows_larger_than_a_bucket_are_refused() {
     table
         .add_row(RecordValue::new(vec![RecordField::new(
             "NAME",
-            Value::Scalar(ScalarValue::String("x".repeat(2000))),
+            Value::Scalar(ScalarValue::String("x".repeat(33_000))),
         )]))
-        .expect("add row");
+        .expect("add oversized row");
     let message = refusal(table.save(options(
         &root.path().join("too-long"),
         DataManagerKind::IncrementalStMan,
         EndianFormat::LittleEndian,
     )));
     assert!(message.contains("exceeds planned bucket size"), "{message}");
+
+    // Also test the scalar-run writer boundary where data fits within bucket_size - 4
+    // (4 + 32_758 = 32_762 <= 32_764) yet 4 + data + 12-byte index = 32_778 > 32_768.
+    let mut runs_table = Table::with_schema(
+        TableSchema::new(vec![ColumnSchema::scalar("NAME", PrimitiveType::String)])
+            .expect("schema"),
+    );
+    let mut runs_overrides = ColumnOverrides::for_row_count(1);
+    runs_overrides.insert_generated_scalar(
+        "NAME",
+        GeneratedScalarColumn::from_scalar_runs(
+            1,
+            vec![GeneratedScalarValueRun::new(
+                0,
+                Some(ScalarValue::String("x".repeat(32_758))),
+            )],
+        )
+        .expect("scalar run"),
+    );
+    let run_message = refusal(runs_table.prepare_write().save_with_column_overrides(
+        options(
+            &root.path().join("runs-too-long"),
+            DataManagerKind::IncrementalStMan,
+            EndianFormat::LittleEndian,
+        ),
+        &HashMap::new(),
+        &runs_overrides,
+    ));
+    assert!(
+        run_message.contains("exceeds planned bucket size"),
+        "{run_message}"
+    );
 }
 
 #[test]

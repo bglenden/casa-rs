@@ -248,10 +248,6 @@ pub(super) fn write_ism_file_scalar_run_columns(
     let nr_buckets = buckets.len();
     let mut raw_buckets = Vec::with_capacity(nr_buckets);
     for bucket in &buckets {
-        let mut raw = vec![0u8; bucket_size as usize];
-        let data_len = bucket.data.len().min(bucket_size as usize - 4);
-        raw[4..4 + data_len].copy_from_slice(&bucket.data[..data_len]);
-
         let mut index_area = Vec::new();
         for (row_nrs, offsets) in &bucket.col_indices {
             let n = row_nrs.len() as u32;
@@ -273,6 +269,18 @@ pub(super) fn write_ism_file_scalar_run_columns(
                 }
             }
         }
+
+        let required = 4usize
+            .saturating_add(bucket.data.len())
+            .saturating_add(index_area.len());
+        if required > bucket_size as usize {
+            return Err(StorageError::FormatMismatch(format!(
+                "ISM bucket requires {required} bytes, exceeds planned bucket size {bucket_size}"
+            )));
+        }
+
+        let mut raw = vec![0u8; bucket_size as usize];
+        raw[4..4 + bucket.data.len()].copy_from_slice(&bucket.data);
 
         let index_start = bucket_size as usize - index_area.len();
         let index_offset = index_start as u32;

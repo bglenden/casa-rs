@@ -362,3 +362,230 @@ fn selected_scalar_reader_ignores_array_siblings_owned_by_same_manager() {
     );
     assert_eq!(selected[1], vec![None, None, None]);
 }
+
+/// Verifies `ism_source_layout` against the intended `ISMBase::init()` +
+/// `ISMColumn::init()` arithmetic (and checks overflow/28-bit bounds). Note:
+/// C++ casacore 3.7.1's `ISMBase::create64()` calls `ISMBase::init()` before
+/// `ISMColumn::init()` (documented in `docs/CASA (C++) bugs.md`); casa-rs
+/// follows the intended `ISMColumn::init()` semantics.
+#[test]
+fn ism_source_layout_matches_casacore_ismbase_init() {
+    use casa_core::{PrimitiveType, RecordValue};
+
+    let make_desc = |name: &str,
+                     dt: CasacoreDataType,
+                     pt: PrimitiveType,
+                     is_array: bool,
+                     shape: Vec<i32>,
+                     direct: bool| ColumnDescContents {
+        class_name: if is_array {
+            "ArrayColumnDesc"
+        } else {
+            "ScalarColumnDesc"
+        }
+        .to_string(),
+        col_name: name.to_string(),
+        comment: String::new(),
+        data_manager_type: "IncrementalStMan".to_string(),
+        data_manager_group: "ISMData".to_string(),
+        data_type: dt,
+        option: i32::from(direct),
+        nrdim: shape.len() as i32,
+        shape,
+        max_length: 0,
+        keywords: RecordValue::default(),
+        is_array,
+        primitive_type: Some(pt),
+    };
+
+    // 1) Empty and small scalar columns hit the 32,768-byte floor.
+    let (_, empty_bucket) = write_columns::ism_source_layout(&[]).expect("empty");
+    assert_eq!(empty_bucket, 32_768);
+
+    let time_col = make_desc(
+        "TIME",
+        CasacoreDataType::TpDouble,
+        PrimitiveType::Float64,
+        false,
+        vec![],
+        false,
+    );
+    let name_col = make_desc(
+        "NAME",
+        CasacoreDataType::TpString,
+        PrimitiveType::String,
+        false,
+        vec![],
+        false,
+    );
+    let (_, scalar_bucket) =
+        write_columns::ism_source_layout(&[time_col, name_col]).expect("scalar");
+    // header = 4*(2+1)=12; TIME fixed=8+8=16; NAME fixed=8+4*(1+1)=16, var=32;
+    // 100*(16+16+32)+12 = 6412 < 32768 => clamped to 32,768.
+    assert_eq!(scalar_bucket, 32_768);
+
+    // 2) 100-row target within (32_768, 327_680]: Float64[100] direct -> fixed=8+800=808,
+    //    header=8 -> 8 + 100*808 = 80_808.
+    let f64_100 = make_desc(
+        "A100",
+        CasacoreDataType::TpArrayDouble,
+        PrimitiveType::Float64,
+        true,
+        vec![100],
+        true,
+    );
+    let (_, b100) = write_columns::ism_source_layout(&[f64_100]).expect("100-row target");
+    assert_eq!(b100, 80_808);
+
+    // 3) 100-row target > 327_680 steps down to 10 rows: Float64[1000] direct ->
+    //    fixed=8+8000=8008, header=8 -> 8 + 10*8008 = 80_088.
+    let f64_1000 = make_desc(
+        "A1000",
+        CasacoreDataType::TpArrayDouble,
+        PrimitiveType::Float64,
+        true,
+        vec![1000],
+        true,
+    );
+    let (_, b10) = write_columns::ism_source_layout(&[f64_1000]).expect("10-row fallback");
+    assert_eq!(b10, 80_088);
+
+    // 4) 10-row target > 327_680 and 2-row < 327_680 clamps to 327_680: Float64[5000] direct ->
+    //    fixed=40_008, 10 rows = 400_088 > 327_680, 2 rows = 80_024 < 327_680 => 327_680.
+    let f64_5000 = make_desc(
+        "A5000",
+        CasacoreDataType::TpArrayDouble,
+        PrimitiveType::Float64,
+        true,
+        vec![5000],
+        true,
+    );
+    let (_, b_clamp) = write_columns::ism_source_layout(&[f64_5000]).expect("2-row clamped");
+    assert_eq!(b_clamp, 327_680);
+
+    // 5) 2-row target > 327_680 keeps exact 2-row size: Float64[25000] direct ->
+    //    fixed=200_008, header=8 -> 8 + 2*200_008 = 400_024.
+    let f64_25000 = make_desc(
+        "A25000",
+        CasacoreDataType::TpArrayDouble,
+        PrimitiveType::Float64,
+        true,
+        vec![25_000],
+        true,
+    );
+    let (_, b2) = write_columns::ism_source_layout(&[f64_25000]).expect("2-row > 327680");
+    assert_eq!(b2, 400_024);
+
+    // 6) Direct string array nrelem=4: fixed=8 + 4*(4+1) = 28, var=32*4=128 -> row=156;
+    //    with 45 elements: fixed=8 + 4*46 = 192, var=32*45=1440 -> row=1632; 8 + 100*1632 = 163_208.
+    let str_45 = make_desc(
+        "S45",
+        CasacoreDataType::TpArrayString,
+        PrimitiveType::String,
+        true,
+        vec![45],
+        true,
+    );
+    let (_, b_str_arr) = write_columns::ism_source_layout(&[str_45]).expect("direct string array");
+    assert_eq!(b_str_arr, 163_208);
+
+    // 7) Indirect fixed-shape array (!direct) acts as an 8-byte TpInt64 offset column -> 32_768.
+    let indirect = make_desc(
+        "INDIRECT",
+        CasacoreDataType::TpArrayDouble,
+        PrimitiveType::Float64,
+        true,
+        vec![25_000],
+        false,
+    );
+    let (indirect_info, b_ind) = write_columns::ism_source_layout(&[indirect]).expect("indirect");
+    assert_eq!(indirect_info, vec![(CasacoreDataType::TpInt64, 1)]);
+    assert_eq!(b_ind, 32_768);
+
+    // 8) Direct Bool array bit-packing branch: nrelem.div_ceil(8).
+    //    65 bools -> 9 bytes fixed + 8 index = 17 row_size -> 32_768 floor.
+    let bool_65 = make_desc(
+        "B65",
+        CasacoreDataType::TpArrayBool,
+        PrimitiveType::Bool,
+        true,
+        vec![65],
+        true,
+    );
+    let (_, b_bool_65) = write_columns::ism_source_layout(&[bool_65]).expect("bool[65]");
+    assert_eq!(b_bool_65, 32_768);
+    //    4000 bools -> 500 bytes fixed + 8 index = 508 row_size -> 8 + 100*508 = 50_808.
+    let bool_4000 = make_desc(
+        "B4000",
+        CasacoreDataType::TpArrayBool,
+        PrimitiveType::Bool,
+        true,
+        vec![4000],
+        true,
+    );
+    let (_, b_bool_4000) = write_columns::ism_source_layout(&[bool_4000]).expect("bool[4000]");
+    assert_eq!(b_bool_4000, 50_808);
+
+    // 9) Exact 327_680 and 28-bit ceiling boundaries ((1 << 28) - 2 ok vs 1 << 28 refused).
+    let exact_327680 = make_desc(
+        "U327680",
+        CasacoreDataType::TpArrayUChar,
+        PrimitiveType::UInt8,
+        true,
+        vec![163_828],
+        true,
+    );
+    let (_, b_exact) = write_columns::ism_source_layout(&[exact_327680]).expect("exact 327_680");
+    assert_eq!(b_exact, 327_680);
+
+    let max_valid_28 = make_desc(
+        "UMAX",
+        CasacoreDataType::TpArrayUChar,
+        PrimitiveType::UInt8,
+        true,
+        vec![134_217_715],
+        true,
+    );
+    let (_, b_max_ok) =
+        write_columns::ism_source_layout(&[max_valid_28]).expect("(1 << 28) - 2 fits");
+    assert_eq!(b_max_ok, (1 << 28) - 2);
+
+    let exact_1_shl_28 = make_desc(
+        "UOVER",
+        CasacoreDataType::TpArrayUChar,
+        PrimitiveType::UInt8,
+        true,
+        vec![134_217_716],
+        true,
+    );
+    let err =
+        write_columns::ism_source_layout(&[exact_1_shl_28]).expect_err("1 << 28 exact must fail");
+    assert!(err.to_string().contains("28 bits"), "{err}");
+
+    // 10) Malformed negative shape extent or multi-axis shape product overflow is refused cleanly.
+    let neg_shape = make_desc(
+        "NEG",
+        CasacoreDataType::TpArrayDouble,
+        PrimitiveType::Float64,
+        true,
+        vec![-4],
+        true,
+    );
+    let neg_err = write_columns::ism_source_layout(&[neg_shape]).expect_err("negative shape");
+    assert!(
+        neg_err.to_string().contains("negative shape extent"),
+        "{neg_err}"
+    );
+
+    let overflow_shape = make_desc(
+        "OVF",
+        CasacoreDataType::TpArrayUChar,
+        PrimitiveType::UInt8,
+        true,
+        vec![i32::MAX, i32::MAX, i32::MAX],
+        true,
+    );
+    let ovf_err =
+        write_columns::ism_source_layout(&[overflow_shape]).expect_err("shape product overflow");
+    assert!(ovf_err.to_string().contains("overflows usize"), "{ovf_err}");
+}
