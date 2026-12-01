@@ -3,5 +3,7 @@
 #![doc = include_str!("../README.md")]
 
 mod flagging;
+#[cfg(unix)]
+pub mod observation;
 pub mod shadowing;
 pub use flagging::*;

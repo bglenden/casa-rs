@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! CASA's simulation-scoped `concat` task over the observation creation plan.
+//! CASA's simulation-scoped `concat` task over the observation boundary.
 //!
-//! Inputs are ordered by their earliest integration, their weights travel
-//! with them, and an existing destination is the first input. Publication
-//! uses the creation plan's staged replacement; input stores stay read-only.
+//! Inputs are ordered by their earliest integration across MSv2 and MSv4
+//! stores, their weights travel with them, and an existing destination is the
+//! first input (keeping or enforcing its format). Publication uses staged
+//! replacement; input stores stay read-only.
+
+#[cfg(all(unix, feature = "msv4"))]
+mod msv4;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use casa_core::measures::EpochView;
+use casa_core::measures::MjdHighPrec;
 use casa_core::quanta::{Quantity, Unit};
 use casa_observation::{MergeTolerance, ObservationError};
+use ndarray::ArrayView1;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,9 +25,17 @@ use casa_ms::observation_io::creation::{
     CreationInput, CreationOptions, CreationPlan, Destination, HistoryRow, Loss, LossKind,
     PaddingRows, default_memory_bytes,
 };
-use casa_ms::observation_io::{Msv2Observation, OpenOptions};
+use casa_ms::observation_io::{OpenOptions, is_msv4_store, open};
 
-/// CASA's nine task arguments, after its scalar/list coercions.
+const SECONDS_PER_DAY: f64 = 86_400.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConcatFormat {
+    Msv2,
+    Msv4,
+}
+
+/// CASA's nine task arguments plus `outformat`, after its scalar/list coercions.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ConcatRequest {
     /// MeasurementSets to combine, in any chronological order.
@@ -41,6 +56,9 @@ pub struct ConcatRequest {
     pub visweightscale: Vec<f64>,
     /// Ephemeris-field forcing, outside this simulation subset.
     pub forcesingleephemfield: Value,
+    /// Output MeasurementSet format (`""`, `msv2`, or `msv4`).
+    #[serde(default)]
+    pub outformat: String,
 }
 
 /// What the task wrote, without retaining scientific payload in its reply.
@@ -60,15 +78,16 @@ pub struct ConcatReport {
     pub notices: Vec<String>,
 }
 
-/// Concatenate simulation MeasurementSets through the bounded creation plan.
+/// Concatenate MeasurementSets across MSv2 and MSv4 through the shared boundary.
 ///
 /// All arguments and losses are checked before writing. New outputs publish
 /// atomically, and appending holds the destination lock through replacement.
 ///
 /// # Errors
 ///
-/// Invalid arguments, unsupported behavior (named with #939), unrepresentable
-/// inputs, insufficient resources, or a storage/locking/publication failure.
+/// Invalid arguments, unsupported behavior (named with #939 or #1055),
+/// unrepresentable inputs, insufficient resources, or a storage/locking/publication
+/// failure.
 pub fn concat(request: &ConcatRequest) -> Result<ConcatReport, ObservationError> {
     concat_with_memory(request, default_memory_bytes()?)
 }
@@ -85,13 +104,37 @@ pub fn concat_with_memory(
     memory_bytes: usize,
 ) -> Result<ConcatReport, ObservationError> {
     validate(request)?;
+    let target_format = resolve_format(request)?;
     let inputs = ordered_inputs(request, memory_bytes)?;
+    let tolerance = MergeTolerance {
+        frequency_hz: tolerance(&request.freqtol, "freqtol", "Hz", 1.0)?,
+        direction_rad: tolerance(
+            &request.dirtol,
+            "dirtol",
+            "rad",
+            std::f64::consts::PI / 648_000_000.0,
+        )?,
+        ..MergeTolerance::default()
+    };
+    match target_format {
+        ConcatFormat::Msv2 => write_msv2(request, inputs, tolerance, memory_bytes),
+        ConcatFormat::Msv4 => write_msv4_dispatch(request, inputs, tolerance, memory_bytes),
+    }
+}
+
+fn write_msv2(
+    request: &ConcatRequest,
+    inputs: Vec<CreationInput>,
+    tolerance: MergeTolerance,
+    memory_bytes: usize,
+) -> Result<ConcatReport, ObservationError> {
+    let has_msv4_input = inputs.iter().any(|input| is_msv4_store(&input.path));
     let history = HistoryRow {
         time_s: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| invalid(e.to_string()))?
             .as_secs_f64()
-            + 40_587.0 * 86_400.0,
+            + 40_587.0 * SECONDS_PER_DAY,
         observation: -1,
         message: "MeasurementSets concatenated".into(),
         priority: "NORMAL".into(),
@@ -108,16 +151,7 @@ pub fn concat_with_memory(
         batch_bytes: (16 << 20).min(memory_bytes / 8),
         memory_bytes,
         padding: PaddingRows::Omitted,
-        tolerance: MergeTolerance {
-            frequency_hz: tolerance(&request.freqtol, "freqtol", "Hz", 1.0)?,
-            direction_rad: tolerance(
-                &request.dirtol,
-                "dirtol",
-                "rad",
-                std::f64::consts::PI / 648_000_000.0,
-            )?,
-            ..MergeTolerance::default()
-        },
+        tolerance,
         history: vec![history],
         creation_date: String::new(),
     };
@@ -127,22 +161,7 @@ pub fn concat_with_memory(
         Destination::New(request.concatvis.clone())
     };
     let plan = CreationPlan::new(&inputs, &options, destination)?;
-    let unsupported: Vec<_> = plan
-        .losses()
-        .iter()
-        .filter(|loss| match loss {
-            Loss::Defaulted(_) => false,
-            Loss::Table(name) if matches!(name.as_str(), "HISTORY" | "SORTED_TABLE") => false,
-            _ => true,
-        })
-        .map(ToString::to_string)
-        .collect();
-    if !unsupported.is_empty() {
-        return Err(invalid(format!(
-            "concat cannot preserve {}; outside the simulation subset (#939)",
-            unsupported.join("; ")
-        )));
-    }
+    check_concat_losses(plan.losses(), has_msv4_input, false, request.copypointing)?;
     let report = plan.write()?;
     Ok(ConcatReport {
         concatvis: request.concatvis.clone(),
@@ -152,6 +171,55 @@ pub fn concat_with_memory(
         batches: report.batches,
         notices: report.losses.iter().map(ToString::to_string).collect(),
     })
+}
+
+#[cfg(all(unix, feature = "msv4"))]
+fn write_msv4_dispatch(
+    request: &ConcatRequest,
+    inputs: Vec<CreationInput>,
+    tolerance: MergeTolerance,
+    memory_bytes: usize,
+) -> Result<ConcatReport, ObservationError> {
+    msv4::write_msv4(request, inputs, tolerance, memory_bytes)
+}
+
+#[cfg(not(all(unix, feature = "msv4")))]
+fn write_msv4_dispatch(
+    _request: &ConcatRequest,
+    _inputs: Vec<CreationInput>,
+    _tolerance: MergeTolerance,
+    _memory_bytes: usize,
+) -> Result<ConcatReport, ObservationError> {
+    Err(ObservationError::Unsupported {
+        what: "MSv4 concat requires casa-mstransform's msv4 feature on Unix",
+    })
+}
+
+fn resolve_format(request: &ConcatRequest) -> Result<ConcatFormat, ObservationError> {
+    let requested = request.outformat.trim().to_ascii_lowercase();
+    let existing = request.concatvis.exists().then(|| {
+        if is_msv4_store(&request.concatvis) {
+            ConcatFormat::Msv4
+        } else {
+            ConcatFormat::Msv2
+        }
+    });
+    match (requested.as_str(), existing) {
+        ("", Some(fmt)) => Ok(fmt),
+        ("", None) | ("msv2", None) => Ok(ConcatFormat::Msv2),
+        ("msv4", None) => Ok(ConcatFormat::Msv4),
+        ("msv2", Some(ConcatFormat::Msv2)) => Ok(ConcatFormat::Msv2),
+        ("msv4", Some(ConcatFormat::Msv4)) => Ok(ConcatFormat::Msv4),
+        ("msv2", Some(ConcatFormat::Msv4)) => Err(invalid(
+            "outformat: existing concatvis is an MSv4 processing set; pass outformat='msv4' or '' to append",
+        )),
+        ("msv4", Some(ConcatFormat::Msv2)) => Err(invalid(
+            "outformat: existing concatvis is an MSv2 MeasurementSet; pass outformat='msv2' or '' to append",
+        )),
+        (other, _) => Err(invalid(format!(
+            "outformat: unsupported value {other:?}; expected '', msv2, or msv4"
+        ))),
+    }
 }
 
 fn validate(request: &ConcatRequest) -> Result<(), ObservationError> {
@@ -225,21 +293,40 @@ fn ordered_inputs(
 }
 
 fn earliest(path: &Path, budget: usize) -> Result<f64, ObservationError> {
-    let observation =
-        Msv2Observation::open_granted(path, &OpenOptions::default(), &mut |required| {
-            if required > budget {
-                Err(ObservationError::OverBudget {
-                    what: "concat input ordering",
-                    required,
-                    budget,
-                })
-            } else {
-                Ok(())
-            }
-        })?;
-    observation
-        .earliest_time_s()
-        .ok_or_else(|| invalid("concat input has no integrations"))
+    let observation = open(path, &OpenOptions::default())?;
+    let catalogue = observation.catalogue();
+    let mut earliest: Option<f64> = None;
+    for id in catalogue.partition_ids() {
+        let entry = catalogue.partition(id);
+        let Some(group) = entry.data_groups.first() else {
+            continue;
+        };
+        let grid = observation.grid(id, &group.name)?;
+        let required = grid
+            .times_s
+            .len()
+            .saturating_mul(entry.baselines.len())
+            .saturating_mul(size_of::<f32>());
+        if required > budget {
+            return Err(ObservationError::OverBudget {
+                what: "concat input ordering",
+                required,
+                budget,
+            });
+        }
+        let Some(offset_s) = grid.times_s.first().copied() else {
+            continue;
+        };
+        let mjd0 = MjdHighPrec::new(0.0, 0.0);
+        let time = EpochView::new(
+            grid.time_scale,
+            grid.time_origin,
+            ArrayView1::from(&[offset_s]),
+        )
+        .seconds_since(0, mjd0);
+        earliest = Some(earliest.map_or(time, |known| known.min(time)));
+    }
+    earliest.ok_or_else(|| invalid("concat input has no integrations"))
 }
 
 fn tolerance(value: &Value, name: &str, unit: &str, default: f64) -> Result<f64, ObservationError> {
@@ -269,8 +356,64 @@ fn tolerance(value: &Value, name: &str, unit: &str, default: f64) -> Result<f64,
     Ok(converted)
 }
 
-fn invalid(message: impl Into<String>) -> ObservationError {
+pub(crate) fn invalid(message: impl Into<String>) -> ObservationError {
     ObservationError::InvalidRequest {
         reason: message.into(),
     }
+}
+
+pub(super) fn check_concat_losses(
+    losses: &[Loss],
+    allow_msv4_source_losses: bool,
+    destination_is_msv4: bool,
+    copypointing: bool,
+) -> Result<(), ObservationError> {
+    let unsupported: Vec<_> = losses
+        .iter()
+        .filter(|loss| match loss {
+            Loss::Defaulted(_) => false,
+            Loss::Table(name) if matches!(name.as_str(), "HISTORY" | "SORTED_TABLE") => false,
+            Loss::Column(col)
+                if matches!(
+                    col.as_str(),
+                    "OBSERVATION LOG" | "OBSERVATION SCHEDULE" | "OBSERVATION SCHEDULE_TYPE"
+                ) =>
+            {
+                false
+            }
+            Loss::Table(_)
+                if (allow_msv4_source_losses || destination_is_msv4) && !copypointing =>
+            {
+                false
+            }
+            Loss::SigmaDerived if allow_msv4_source_losses => false,
+            Loss::Column(_) if allow_msv4_source_losses => false,
+            Loss::Sigma | Loss::UnusedAntennas(_) | Loss::DataGroup(_) if destination_is_msv4 => {
+                false
+            }
+            Loss::Table(name)
+                if destination_is_msv4 && matches!(name.as_str(), "SOURCE" | "PROCESSOR") =>
+            {
+                false
+            }
+            Loss::Column(col)
+                if destination_is_msv4
+                    && matches!(
+                        col.as_str(),
+                        "SOURCE SOURCE_MODEL" | "STATE SUB_SCAN, CAL, LOAD, SIG and REF"
+                    ) =>
+            {
+                false
+            }
+            _ => true,
+        })
+        .map(ToString::to_string)
+        .collect();
+    if !unsupported.is_empty() {
+        return Err(invalid(format!(
+            "concat cannot preserve {}; outside the simulation subset (#939)",
+            unsupported.join("; ")
+        )));
+    }
+    Ok(())
 }

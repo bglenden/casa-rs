@@ -35,7 +35,7 @@ fn parameter_order_and_defaults_match_casa_67614() {
     let bundle = casa_contracts::builtin_surface_bundle("concat").unwrap();
     let bindings = bundle.surface.bindings();
     let parameters = reference["parameters"].as_array().unwrap();
-    assert_eq!(bindings.len(), parameters.len());
+    assert_eq!(bindings.len(), parameters.len() + 1);
     for (binding, parameter) in bindings.iter().zip(parameters) {
         assert_eq!(binding.name, parameter["name"].as_str().unwrap());
         let value = match parameter["default"].as_str().unwrap() {
@@ -50,6 +50,12 @@ fn parameter_order_and_defaults_match_casa_67614() {
             json!({"kind":"literal","value":value})
         );
     }
+    let outformat = &bindings[parameters.len()];
+    assert_eq!(outformat.name, "outformat");
+    assert_eq!(
+        serde_json::to_value(&outformat.default).unwrap(),
+        json!({"kind":"literal","value":{"kind":"string","value":""}})
+    );
 }
 
 fn request(root: &Path, parameters: &Json, output: &str) -> ConcatRequest {

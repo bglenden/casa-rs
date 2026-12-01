@@ -27,6 +27,7 @@ use casa_ms::observation_io::creation::{
 };
 pub use casa_ms::observation_io::creation::{Loss, LossKind, PaddingRows};
 pub use chunks::{BLOSC_MAX_BUFFER_BYTES, DEFAULT_CHUNK_BYTES, xradio_chunks};
+pub(crate) use chunks::{resolve_chunks, resolved_xradio_chunks};
 pub use to_msv4::{ChunkShape, Msv4Conversion, to_msv4, to_msv4_with};
 
 use casa_ms::observation_io::Msv4Codec;

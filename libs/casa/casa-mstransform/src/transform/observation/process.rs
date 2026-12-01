@@ -1,0 +1,1076 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//! Streaming transform execution over [`casa_observation`] (`split` / `mstransform`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use casa_core::measures::MjdHighPrec;
+use casa_observation::{
+    Catalogue, Correlation, DataGroupEntry, FieldId, Observation, OrderedBaseline, PartitionEntry,
+    PartitionId, Roles, ScanId, TimeBaselineGrid, VisibilityBatch, WindowEntry, WindowId,
+};
+
+use casa_ms::observation_io::creation::{lockstep, name_msv4_entities};
+use casa_ms::observation_io::selection::ObservationSelection;
+use casa_ms::observation_io::{
+    Msv2Observation, Msv4Observation, Msv4ProcessingSetWriter, OpenOptions, default_memory_bytes,
+    is_msv4_store,
+};
+use casa_ms::selection::MsSelection;
+
+use super::super::{
+    ContinuumFitOptions, MsTransformError, MsTransformReport, MsTransformRequest,
+    MsTransformTaskOptions, TimeAverageOptions, TransformDataColumn, TransformOutputFormat,
+};
+use super::c6_refusal;
+use super::stream::write_partition;
+use super::write::{OutputPublishStats, map_obs_err, publish_staged_msv4, unused_sibling_stage};
+
+struct OpenedSource {
+    observation: Box<dyn Observation>,
+    catalogue: Catalogue,
+    spw_ids: Vec<i32>,
+    dataset_names: Vec<String>,
+}
+
+#[derive(Clone)]
+pub(super) struct ContinuumPartitionSpec {
+    pub(super) fit_mask: Vec<bool>,
+    pub(super) norm_freqs: Vec<f64>,
+    pub(super) options: ContinuumFitOptions,
+}
+
+pub(super) enum TimeSchedule {
+    Direct {
+        kept_times: Vec<bool>,
+    },
+    Averaged {
+        options: TimeAverageOptions,
+        /// Maps `(bl_out, first_in_t_idx)` -> `(out_t_idx, end_in_t_idx)`.
+        bin_map: BTreeMap<(usize, usize), (usize, usize)>,
+        /// For each `out_t_idx`, how many baselines must complete it.
+        expected_baselines: Vec<usize>,
+    },
+}
+
+pub(super) struct PartitionPlan {
+    pub(super) input_pid: PartitionId,
+    pub(super) out_pid: PartitionId,
+    pub(super) spw_id: i32,
+    pub(super) dataset_name: String,
+    pub(super) read_groups: Vec<String>,
+    pub(super) out_groups: Vec<String>,
+    pub(super) sel_channels: Vec<usize>,
+    pub(super) chan_bins: Vec<Vec<usize>>,
+    pub(super) kept_baselines: Vec<usize>,
+    pub(super) corr_indices: Vec<usize>,
+    pub(super) continuum: Option<ContinuumPartitionSpec>,
+    pub(super) out_grid: TimeBaselineGrid,
+    pub(super) schedule: TimeSchedule,
+}
+
+struct StageGuard(Option<PathBuf>);
+
+impl StageGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StageGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+pub(super) fn execute(
+    request: &MsTransformRequest,
+    options: &MsTransformTaskOptions,
+) -> Result<MsTransformReport, MsTransformError> {
+    let started = Instant::now();
+    let memory_bytes = default_memory_bytes().map_err(map_obs_err)?;
+    let batch_bytes = (16 << 20).min(memory_bytes / 8).max(1 << 20);
+    let source = open_source(&request.input_ms, &request.output_ms, options.output_format)?;
+    let selection = ObservationSelection::resolve(
+        source.observation.as_ref(),
+        &request.spw,
+        &request.selection,
+    )
+    .map_err(|err| map_selection_error(request, err))?;
+
+    let (read_groups, out_groups, src_label, out_label) = resolve_groups(
+        &request.input_ms,
+        &source.catalogue,
+        &selection,
+        request.data_column,
+    )?;
+    let widths_by_pid = resolve_channel_widths(request, options, &source.spw_ids, &selection)?;
+    let fit_spw_sel = resolve_fit_spw(source.observation.as_ref(), options.continuum.as_ref())?;
+
+    let mut out_catalogue = source.catalogue.clone();
+    out_catalogue.windows.clear();
+    out_catalogue.partitions.clear();
+
+    let mut plans = Vec::new();
+    let mut spw_set = BTreeSet::new();
+    let mut output_channels_by_spw = BTreeMap::new();
+    for (&input_pid, sel_channels) in &selection.channels_by_partition {
+        options.check_cancelled()?;
+        let width = widths_by_pid[&input_pid];
+        let mut plan = build_partition_plan(
+            &source,
+            &selection,
+            fit_spw_sel.as_ref(),
+            request,
+            options,
+            input_pid,
+            sel_channels,
+            width,
+            &read_groups,
+            &out_groups,
+            &mut out_catalogue,
+            batch_bytes,
+        )?;
+        let Some(mut plan) = plan.take() else {
+            continue;
+        };
+        let spw_id = plan.spw_id;
+        let out_chans = plan.chan_bins.len();
+        spw_set.insert(spw_id);
+        output_channels_by_spw.entry(spw_id).or_insert(out_chans);
+        plan.out_pid = PartitionId(out_catalogue.partitions.len() as u32);
+        let entry = build_out_partition_entry(
+            &source.catalogue,
+            input_pid,
+            out_catalogue.windows.len() as u32,
+            &plan,
+        );
+        let src_win =
+            &source.catalogue.windows[source.catalogue.partition(input_pid).window.0 as usize];
+        out_catalogue.windows.push(WindowEntry {
+            name: entry.spectral_window.clone(),
+            total_bandwidth_hz: src_win
+                .total_bandwidth_hz
+                .map(|_| entry.channel_widths_hz.iter().map(|w| w.abs()).sum()),
+            effective_bandwidths_hz: src_win.effective_bandwidths_hz.as_ref().map(|ebw| {
+                plan.chan_bins
+                    .iter()
+                    .map(|bin| bin.iter().map(|&c| ebw[c]).sum())
+                    .collect()
+            }),
+            resolutions_hz: src_win.resolutions_hz.as_ref().map(|res| {
+                plan.chan_bins
+                    .iter()
+                    .map(|bin| bin.iter().map(|&c| res[c]).sum())
+                    .collect()
+            }),
+            ..src_win.clone()
+        });
+        out_catalogue.partitions.push(entry);
+        plans.push(plan);
+    }
+    if plans.is_empty() {
+        return Err(MsTransformError::EmptySelection {
+            path: request.input_ms.display().to_string(),
+        });
+    }
+
+    let out_catalogue = Arc::new(out_catalogue);
+    let staged_msv4 = unused_sibling_stage(&request.output_ms)?;
+    let mut guard = StageGuard(Some(staged_msv4.clone()));
+    let creator = format!("casa-rs transform {}", env!("CARGO_PKG_VERSION"));
+    let creation_date = casa_core::quanta::time::utc_now_iso8601();
+    let set = Msv4ProcessingSetWriter::create(&staged_msv4).map_err(map_obs_err)?;
+    let mut total_samples = 0usize;
+    let collapse_scalar_weights = options.output_format == TransformOutputFormat::Msv2;
+
+    for plan in &plans {
+        options.check_cancelled()?;
+        total_samples += write_partition(
+            &set,
+            source.observation.as_ref(),
+            &source.catalogue,
+            &out_catalogue,
+            plan,
+            &selection,
+            request.keep_flags,
+            options.hanning,
+            collapse_scalar_weights,
+            &creator,
+            &creation_date,
+            batch_bytes,
+        )?;
+    }
+    set.finish().map_err(map_obs_err)?;
+
+    let report = publish_staged_msv4(
+        &staged_msv4,
+        request,
+        options,
+        OutputPublishStats {
+            row_count: total_samples,
+            elapsed_ns: started.elapsed().as_nanos() as u64,
+            source_column: src_label,
+            output_column: out_label,
+            spectral_window_ids: spw_set.into_iter().collect(),
+            output_channels_by_spw,
+        },
+    )?;
+    if options.output_format == TransformOutputFormat::Msv4 {
+        guard.disarm();
+    }
+    drop(guard);
+    Ok(report)
+}
+
+fn open_source(
+    input: &Path,
+    output: &Path,
+    out_format: TransformOutputFormat,
+) -> Result<OpenedSource, MsTransformError> {
+    let opts = OpenOptions::default();
+    if is_msv4_store(input) {
+        let obs = Msv4Observation::open_with(input, &opts).map_err(map_obs_err)?;
+        let cat = obs.catalogue().as_ref().clone();
+        let ids = cat.partition_ids();
+        let spw_ids = ids
+            .iter()
+            .map(|id| cat.partition(*id).window.0 as i32)
+            .collect();
+        let dataset_names = ids
+            .iter()
+            .map(|id| obs.dataset_name(*id).to_string())
+            .collect();
+        return Ok(OpenedSource {
+            observation: Box::new(obs),
+            catalogue: cat,
+            spw_ids,
+            dataset_names,
+        });
+    }
+    let obs = Msv2Observation::open_with(input, &opts).map_err(map_obs_err)?;
+    let ids = obs.catalogue().partition_ids();
+    let spw_ids: Vec<i32> = ids
+        .iter()
+        .map(|id| obs.spectral_window_id(*id) as i32)
+        .collect();
+    let first_rows: Vec<Option<u32>> = ids.iter().map(|id| obs.first_row(*id)).collect();
+    let mut catalogue = obs.catalogue().as_ref().clone();
+    if out_format == TransformOutputFormat::Msv4 {
+        let windows: Vec<u32> = ids.iter().map(|id| obs.spectral_window_id(*id)).collect();
+        let fields =
+            obs.measurement_set()
+                .field()
+                .map_err(|e| MsTransformError::PrepareOutput {
+                    path: input.display().to_string(),
+                    reason: e.to_string(),
+                })?;
+        let sources = (0..catalogue.fields.len())
+            .map(|r| {
+                fields
+                    .source_id(r)
+                    .map_err(|e| MsTransformError::PrepareOutput {
+                        path: input.display().to_string(),
+                        reason: e.to_string(),
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        name_msv4_entities(&mut catalogue, &windows, &sources);
+    }
+    let stem = output
+        .file_name()
+        .map(|n| n.to_string_lossy().replace(".zarr", "").replace(".ms", ""))
+        .unwrap_or_else(|| "dataset".to_string());
+    let mut order: Vec<usize> = (0..first_rows.len()).collect();
+    order.sort_by_key(|idx| (first_rows[*idx].unwrap_or(u32::MAX), *idx));
+    let width = first_rows.len().saturating_sub(1).to_string().len();
+    let mut dataset_names = vec![String::new(); first_rows.len()];
+    for (num, idx) in order.into_iter().enumerate() {
+        dataset_names[idx] = format!("{stem}_{num:0width$}");
+    }
+    Ok(OpenedSource {
+        observation: Box::new(obs),
+        catalogue,
+        spw_ids,
+        dataset_names,
+    })
+}
+
+fn resolve_groups(
+    input_path: &Path,
+    catalogue: &Catalogue,
+    selection: &ObservationSelection,
+    data_column: TransformDataColumn,
+) -> Result<(Vec<String>, Vec<String>, String, String), MsTransformError> {
+    let has_on_all = |group: &str| {
+        selection
+            .channels_by_partition
+            .keys()
+            .all(|pid| catalogue.partition(*pid).data_group(group).is_some())
+    };
+    let missing = |col: &str| MsTransformError::MissingDataColumn {
+        path: input_path.display().to_string(),
+        column: col.to_string(),
+    };
+    match data_column {
+        TransformDataColumn::Data => {
+            if !has_on_all("base") {
+                return Err(missing("DATA"));
+            }
+            Ok((
+                vec!["base".to_string()],
+                vec!["base".to_string()],
+                "DATA".to_string(),
+                "DATA".to_string(),
+            ))
+        }
+        TransformDataColumn::CorrectedData => {
+            if !has_on_all("corrected") {
+                return Err(missing("CORRECTED_DATA"));
+            }
+            Ok((
+                vec!["corrected".to_string()],
+                vec!["base".to_string()],
+                "CORRECTED_DATA".to_string(),
+                "DATA".to_string(),
+            ))
+        }
+        TransformDataColumn::ModelData => {
+            if !has_on_all("model") {
+                return Err(missing("MODEL_DATA"));
+            }
+            Ok((
+                vec!["model".to_string()],
+                vec!["base".to_string()],
+                "MODEL_DATA".to_string(),
+                "DATA".to_string(),
+            ))
+        }
+        TransformDataColumn::DataModelCorrected => {
+            if !has_on_all("base") {
+                return Err(missing("DATA"));
+            }
+            if !has_on_all("model") {
+                return Err(missing("MODEL_DATA"));
+            }
+            if !has_on_all("corrected") {
+                return Err(missing("CORRECTED_DATA"));
+            }
+            Ok((
+                vec!["base".into(), "model".into(), "corrected".into()],
+                vec!["base".into(), "model".into(), "corrected".into()],
+                "DATA,MODEL_DATA,CORRECTED_DATA".to_string(),
+                "DATA,MODEL_DATA,CORRECTED_DATA".to_string(),
+            ))
+        }
+        TransformDataColumn::All => {
+            let mut groups = Vec::new();
+            let mut labels = Vec::new();
+            for (group, col) in [
+                ("base", "DATA"),
+                ("corrected", "CORRECTED_DATA"),
+                ("model", "MODEL_DATA"),
+            ] {
+                if has_on_all(group) {
+                    groups.push(group.to_string());
+                    labels.push(col);
+                }
+            }
+            if groups.is_empty() {
+                return Err(MsTransformError::NoDataColumns);
+            }
+            let joined = labels.join(",");
+            Ok((groups.clone(), groups, joined.clone(), joined))
+        }
+        _ => Err(c6_refusal(
+            "datacolumn",
+            "FLOAT_DATA and LAG_DATA are unsupported on MSv4 (#1055)",
+        )),
+    }
+}
+
+fn resolve_channel_widths(
+    request: &MsTransformRequest,
+    options: &MsTransformTaskOptions,
+    spw_ids: &[i32],
+    selection: &ObservationSelection,
+) -> Result<BTreeMap<PartitionId, usize>, MsTransformError> {
+    let mut distinct_spws = Vec::new();
+    for pid in selection.channels_by_partition.keys() {
+        let spw = spw_ids[pid.0 as usize];
+        if !distinct_spws.contains(&spw) {
+            distinct_spws.push(spw);
+        }
+    }
+    let widths_per_spw: Vec<usize> = match &options.channel_widths {
+        Some(widths) => {
+            if widths.contains(&0) {
+                return Err(MsTransformError::InvalidSplitStep);
+            }
+            if widths.len() > 1 && widths.len() != distinct_spws.len() {
+                return Err(MsTransformError::ChannelWidthCount);
+            }
+            distinct_spws
+                .iter()
+                .enumerate()
+                .map(|(i, _)| {
+                    if widths.len() == 1 {
+                        widths[0]
+                    } else {
+                        widths[i]
+                    }
+                })
+                .collect()
+        }
+        None => {
+            if request.width == 0 {
+                return Err(MsTransformError::InvalidSplitStep);
+            }
+            vec![request.width; distinct_spws.len()]
+        }
+    };
+    let mut map = BTreeMap::new();
+    for &pid in selection.channels_by_partition.keys() {
+        let spw = spw_ids[pid.0 as usize];
+        let idx = distinct_spws.iter().position(|&s| s == spw).unwrap_or(0);
+        map.insert(pid, widths_per_spw[idx]);
+    }
+    Ok(map)
+}
+
+fn resolve_fit_spw(
+    obs: &dyn Observation,
+    continuum: Option<&ContinuumFitOptions>,
+) -> Result<Option<ObservationSelection>, MsTransformError> {
+    let Some(cont) = continuum else {
+        return Ok(None);
+    };
+    let spec = cont.fit_spw.trim();
+    if spec.is_empty() || spec == "NONE" {
+        return Ok(None);
+    }
+    ObservationSelection::resolve(obs, spec, &MsSelection::default())
+        .map(Some)
+        .map_err(|err| MsTransformError::Spectrum(format!("invalid fitspw {spec:?}: {err}")))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "plans one partition transform cleanly"
+)]
+fn build_partition_plan(
+    source: &OpenedSource,
+    selection: &ObservationSelection,
+    fit_spw_sel: Option<&ObservationSelection>,
+    request: &MsTransformRequest,
+    options: &MsTransformTaskOptions,
+    pid: PartitionId,
+    sel_channels: &[usize],
+    width: usize,
+    read_groups: &[String],
+    out_groups: &[String],
+    _out_cat: &mut Catalogue,
+    batch_bytes: usize,
+) -> Result<Option<PartitionPlan>, MsTransformError> {
+    let entry = source.catalogue.partition(pid);
+    let chan_bins: Vec<Vec<usize>> = sel_channels
+        .chunks_exact(width)
+        .map(|chunk| chunk.to_vec())
+        .collect();
+    if chan_bins.is_empty() {
+        return Err(MsTransformError::NoCompleteChannelBins);
+    }
+    let kept_baselines = selection.baseline_indices(pid).to_vec();
+    let corr_indices = selection
+        .correlation_indices(pid)
+        .map(<[usize]>::to_vec)
+        .unwrap_or_else(|| (0..entry.correlations.len()).collect());
+    let continuum = options.continuum.as_ref().and_then(|cont_opts| {
+        if cont_opts.fit_spw.trim().eq_ignore_ascii_case("NONE") {
+            return None;
+        }
+        let fit_mask: Vec<bool> = if let Some(sel) = fit_spw_sel {
+            let allowed = sel.channels_by_partition.get(&pid)?;
+            let allowed: BTreeSet<_> = allowed.iter().copied().collect();
+            sel_channels.iter().map(|c| allowed.contains(c)).collect()
+        } else {
+            vec![true; sel_channels.len()]
+        };
+        if !fit_mask.iter().any(|&m| m) {
+            return None;
+        }
+        let freqs: Vec<f64> = sel_channels
+            .iter()
+            .map(|&c| entry.frequencies_hz[c])
+            .collect();
+        let (min_f, max_f) = freqs
+            .iter()
+            .copied()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+                (a.min(x), b.max(x))
+            });
+        let mid = 0.5 * (min_f + max_f);
+        let norm_freqs = freqs
+            .into_iter()
+            .map(|f| {
+                if min_f == max_f {
+                    0.0
+                } else {
+                    (f - mid) / (max_f - min_f)
+                }
+            })
+            .collect();
+        Some(ContinuumPartitionSpec {
+            fit_mask,
+            norm_freqs,
+            options: cont_opts.clone(),
+        })
+    });
+
+    let in_grid = source
+        .observation
+        .grid(pid, &read_groups[0])
+        .map_err(map_obs_err)?;
+    let out_baselines: Vec<OrderedBaseline> = kept_baselines
+        .iter()
+        .map(|&idx| entry.baselines[idx])
+        .collect();
+
+    let (out_grid, schedule) = match options.time_averaging {
+        None => scan_direct_grid(
+            source.observation.as_ref(),
+            &source.catalogue,
+            pid,
+            &read_groups[0],
+            &in_grid,
+            &kept_baselines,
+            &out_baselines,
+            sel_channels,
+            &corr_indices,
+            selection,
+            request.keep_flags,
+            batch_bytes,
+        )?,
+        Some(ta) => scan_averaged_grid(
+            source.observation.as_ref(),
+            &source.catalogue,
+            pid,
+            &read_groups[0],
+            &in_grid,
+            &kept_baselines,
+            &out_baselines,
+            sel_channels,
+            &chan_bins,
+            &corr_indices,
+            selection,
+            request.keep_flags,
+            ta,
+            batch_bytes,
+        )?,
+    };
+
+    if out_grid.times_s.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(PartitionPlan {
+        input_pid: pid,
+        out_pid: pid,
+        spw_id: source.spw_ids[pid.0 as usize],
+        dataset_name: source.dataset_names[pid.0 as usize].clone(),
+        read_groups: read_groups.to_vec(),
+        out_groups: out_groups.to_vec(),
+        sel_channels: sel_channels.to_vec(),
+        chan_bins,
+        kept_baselines,
+        corr_indices,
+        continuum,
+        out_grid,
+        schedule,
+    }))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pass-1 metadata scan avoids buffering visibilities"
+)]
+fn scan_direct_grid(
+    obs: &dyn Observation,
+    cat: &Catalogue,
+    pid: PartitionId,
+    group: &str,
+    in_grid: &TimeBaselineGrid,
+    kept_baselines: &[usize],
+    out_baselines: &[OrderedBaseline],
+    sel_channels: &[usize],
+    corr_indices: &[usize],
+    selection: &ObservationSelection,
+    keep_flags: bool,
+    batch_bytes: usize,
+) -> Result<(TimeBaselineGrid, TimeSchedule), MsTransformError> {
+    let mut kept_times = Vec::with_capacity(in_grid.times_s.len());
+    let mut out_times = Vec::new();
+    let mut out_fields = Vec::new();
+    let mut out_scans = Vec::new();
+    let mjd0 = MjdHighPrec::new(0.0, 0.0);
+    let roles = Roles {
+        values: !keep_flags,
+        flags: !keep_flags,
+        weights: true,
+        uvw: selection.uv_intervals.is_some(),
+        time_centroid: false,
+        interval: false,
+        exposure: false,
+        scan: true,
+    };
+    lockstep::read(
+        obs,
+        pid,
+        &[group.to_string()],
+        roles,
+        (batch_bytes, None),
+        |batches| {
+            let b = &batches[0];
+            let in_b = b.samples_per_time();
+            let scans = b.scan.expect("requested scan role");
+            for t in 0..b.times() {
+                let field = b.field[t];
+                let scan = scans[t];
+                let mjd_s = b.time.seconds_since(t, mjd0);
+                let time_ok = selection.field_selected(field)
+                    && selection.scan_selected(cat, scan)
+                    && selection.scan_intent_selected(cat, pid, scan)
+                    && selection.time_selected(mjd_s);
+                let mut has_sample = false;
+                if time_ok {
+                    for &bl in kept_baselines {
+                        let s = t * in_b + bl;
+                        if sample_kept(b, s, sel_channels, corr_indices, selection, keep_flags) {
+                            has_sample = true;
+                            break;
+                        }
+                    }
+                }
+                kept_times.push(has_sample);
+                if has_sample {
+                    out_times.push(b.time.offsets_s()[t]);
+                    out_fields.push(field);
+                    out_scans.push(scan);
+                }
+            }
+            Ok(())
+        },
+    )
+    .map_err(map_obs_err)?;
+    let grid = TimeBaselineGrid {
+        time_scale: in_grid.time_scale,
+        time_origin: in_grid.time_origin,
+        interval_s: in_grid.interval_s,
+        times_s: out_times,
+        baselines: out_baselines.to_vec(),
+        field_per_time: out_fields,
+        scan_per_time: out_scans,
+    };
+    Ok((grid, TimeSchedule::Direct { kept_times }))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ActiveBinMeta {
+    pub(super) bl_out: usize,
+    pub(super) first_in_t: usize,
+    pub(super) last_in_t: usize,
+    pub(super) bin_start_time_s: f64,
+    pub(super) first_time_s: f64,
+    pub(super) last_time_s: f64,
+    pub(super) first_field: FieldId,
+    pub(super) first_scan: ScanId,
+    pub(super) first_uvw: [f64; 3],
+    pub(super) has_unflagged: bool,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pass-1 time-average schedule planner"
+)]
+fn scan_averaged_grid(
+    obs: &dyn Observation,
+    cat: &Catalogue,
+    pid: PartitionId,
+    group: &str,
+    in_grid: &TimeBaselineGrid,
+    kept_baselines: &[usize],
+    out_baselines: &[OrderedBaseline],
+    sel_channels: &[usize],
+    chan_bins: &[Vec<usize>],
+    corr_indices: &[usize],
+    selection: &ObservationSelection,
+    keep_flags: bool,
+    ta: TimeAverageOptions,
+    batch_bytes: usize,
+) -> Result<(TimeBaselineGrid, TimeSchedule), MsTransformError> {
+    let mut active: Vec<Option<ActiveBinMeta>> = vec![None; kept_baselines.len()];
+    let mut finished: Vec<ActiveBinMeta> = Vec::new();
+    let max_time = 0.999 * ta.interval_seconds;
+    let max_uvw_sq = if ta.max_uvw_distance > 0.0 {
+        ta.max_uvw_distance.powi(2)
+    } else {
+        f64::INFINITY
+    };
+    let mjd0 = MjdHighPrec::new(0.0, 0.0);
+    let mut in_t_cursor = 0usize;
+    let roles = Roles {
+        values: !keep_flags,
+        flags: true,
+        weights: true,
+        uvw: true,
+        time_centroid: false,
+        interval: false,
+        exposure: false,
+        scan: true,
+    };
+    lockstep::read(
+        obs,
+        pid,
+        &[group.to_string()],
+        roles,
+        (batch_bytes, None),
+        |batches| {
+            let b = &batches[0];
+            let in_b = b.samples_per_time();
+            let scans = b.scan.expect("requested scan role");
+            let uvw = b.group.uvw.expect("requested uvw role").metres();
+            for t in 0..b.times() {
+                let in_t = in_t_cursor;
+                in_t_cursor += 1;
+                let field = b.field[t];
+                let scan = scans[t];
+                let time_s = b.time.offsets_s()[t];
+                let mjd_s = b.time.seconds_since(t, mjd0);
+                if !(selection.field_selected(field)
+                    && selection.scan_selected(cat, scan)
+                    && selection.scan_intent_selected(cat, pid, scan)
+                    && selection.time_selected(mjd_s))
+                {
+                    continue;
+                }
+                for (bl_out, &bl_in) in kept_baselines.iter().enumerate() {
+                    let s = t * in_b + bl_in;
+                    if !sample_kept(b, s, sel_channels, corr_indices, selection, keep_flags) {
+                        continue;
+                    }
+                    let uvw_s = [uvw[[s, 0]], uvw[[s, 1]], uvw[[s, 2]]];
+                    let starts_new = match active[bl_out] {
+                        None => true,
+                        Some(prev) => {
+                            bin_exceeded(prev, time_s, field, scan, uvw_s, max_time, max_uvw_sq, ta)
+                        }
+                    };
+                    let row_all_flagged = sample_row_all_flagged(b, s, chan_bins, corr_indices);
+                    if starts_new {
+                        if let Some(prev) = active[bl_out].take() {
+                            finished.push(prev);
+                        }
+                        active[bl_out] = Some(ActiveBinMeta {
+                            bl_out,
+                            first_in_t: in_t,
+                            last_in_t: in_t,
+                            bin_start_time_s: time_s,
+                            first_time_s: time_s,
+                            last_time_s: time_s,
+                            first_field: field,
+                            first_scan: scan,
+                            first_uvw: uvw_s,
+                            has_unflagged: !row_all_flagged,
+                        });
+                    } else if let Some(prev) = &mut active[bl_out] {
+                        prev.last_in_t = in_t;
+                        if !row_all_flagged || !prev.has_unflagged {
+                            if !prev.has_unflagged && !row_all_flagged {
+                                prev.first_time_s = time_s;
+                                prev.has_unflagged = true;
+                            }
+                            prev.last_time_s = time_s;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        },
+    )
+    .map_err(map_obs_err)?;
+    for bin in active.into_iter().flatten() {
+        finished.push(bin);
+    }
+
+    finished.sort_by(|a, b| {
+        let ta_mid = 0.5 * (a.first_time_s + a.last_time_s);
+        let tb_mid = 0.5 * (b.first_time_s + b.last_time_s);
+        ta_mid
+            .total_cmp(&tb_mid)
+            .then_with(|| a.first_field.cmp(&b.first_field))
+            .then_with(|| a.first_scan.cmp(&b.first_scan))
+            .then_with(|| a.bl_out.cmp(&b.bl_out))
+    });
+
+    let mut out_times = Vec::new();
+    let mut out_fields = Vec::new();
+    let mut out_scans = Vec::new();
+    let mut expected_baselines = Vec::new();
+    let mut bin_map = BTreeMap::new();
+    let mut key_to_slot: BTreeMap<(u64, FieldId, ScanId), usize> = BTreeMap::new();
+    for meta in finished {
+        let mid_s = 0.5 * (meta.first_time_s + meta.last_time_s);
+        let key = (mid_s.to_bits(), meta.first_field, meta.first_scan);
+        let slot = match key_to_slot.get(&key).copied() {
+            Some(existing) => existing,
+            None => {
+                if let Some(&prev_t) = out_times.last()
+                    && mid_s <= prev_t
+                {
+                    return Err(MsTransformError::Spectrum(format!(
+                        "time averaging produced non-ascending timestamps ({mid_s} <= {prev_t}) across field or scan boundaries"
+                    )));
+                }
+                let idx = out_times.len();
+                out_times.push(mid_s);
+                out_fields.push(meta.first_field);
+                out_scans.push(meta.first_scan);
+                expected_baselines.push(0);
+                key_to_slot.insert(key, idx);
+                idx
+            }
+        };
+        expected_baselines[slot] += 1;
+        bin_map.insert((meta.bl_out, meta.first_in_t), (slot, meta.last_in_t));
+    }
+
+    let interval_out = if ta.interval_seconds > 0.0 {
+        ta.interval_seconds.max(in_grid.interval_s)
+    } else {
+        in_grid.interval_s
+    };
+    let grid = TimeBaselineGrid {
+        time_scale: in_grid.time_scale,
+        time_origin: in_grid.time_origin,
+        interval_s: interval_out,
+        times_s: out_times,
+        baselines: out_baselines.to_vec(),
+        field_per_time: out_fields,
+        scan_per_time: out_scans,
+    };
+    Ok((
+        grid,
+        TimeSchedule::Averaged {
+            options: ta,
+            bin_map,
+            expected_baselines,
+        },
+    ))
+}
+
+#[expect(clippy::too_many_arguments, reason = "single bin break predicate")]
+pub(super) fn bin_exceeded(
+    prev: ActiveBinMeta,
+    time_s: f64,
+    field: FieldId,
+    scan: ScanId,
+    uvw_s: [f64; 3],
+    max_time: f64,
+    max_uvw_sq: f64,
+    ta: TimeAverageOptions,
+) -> bool {
+    if time_s - prev.bin_start_time_s > max_time {
+        return true;
+    }
+    if !ta.span_fields && field != prev.first_field {
+        return true;
+    }
+    if !ta.span_scans && scan != prev.first_scan {
+        return true;
+    }
+    if max_uvw_sq.is_finite() {
+        let disp: f64 = uvw_s
+            .iter()
+            .zip(prev.first_uvw)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum();
+        if disp > max_uvw_sq {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn sample_kept(
+    batch: &VisibilityBatch<'_>,
+    sample: usize,
+    sel_channels: &[usize],
+    corr_indices: &[usize],
+    selection: &ObservationSelection,
+    keep_flags: bool,
+) -> bool {
+    let weights = batch.group.weights.expect("requested weights role");
+    let has_finite = corr_indices.iter().any(|&p| {
+        sel_channels
+            .iter()
+            .any(|&c| weights[[sample, c, p]].is_finite())
+    });
+    if !has_finite {
+        return false;
+    }
+    if selection.uv_intervals.is_some()
+        && let Some(uvw) = batch.group.uvw
+    {
+        let m = uvw.metres();
+        if !selection.uv_selected(batch.partition, m[[sample, 0]], m[[sample, 1]]) {
+            return false;
+        }
+    }
+    if !keep_flags {
+        let validity = batch.validity();
+        let any_unflagged = sel_channels.iter().any(|&c| {
+            corr_indices
+                .iter()
+                .any(|&p| !validity.excluded(sample, c, p))
+        });
+        if !any_unflagged {
+            return false;
+        }
+    }
+    true
+}
+
+fn sample_row_all_flagged(
+    batch: &VisibilityBatch<'_>,
+    sample: usize,
+    chan_bins: &[Vec<usize>],
+    corr_indices: &[usize],
+) -> bool {
+    let flags = batch.group.flags.expect("requested flags role");
+    let weights = batch.group.weights.expect("requested weights role");
+    let values = batch.group.values;
+    !corr_indices.iter().any(|&corr| {
+        chan_bins.iter().any(|bin| {
+            bin.iter().any(|&ch| {
+                !flags[[sample, ch, corr]]
+                    && weights[[sample, ch, corr]].is_finite()
+                    && values.is_none_or(|v| v[[sample, ch, corr]].is_finite())
+            })
+        })
+    })
+}
+
+fn build_out_partition_entry(
+    in_cat: &Catalogue,
+    in_pid: PartitionId,
+    out_window_idx: u32,
+    plan: &PartitionPlan,
+) -> PartitionEntry {
+    let src = in_cat.partition(in_pid);
+    let out_freqs: Vec<f64> = plan
+        .chan_bins
+        .iter()
+        .map(|bin| bin.iter().map(|&c| src.frequencies_hz[c]).sum::<f64>() / bin.len() as f64)
+        .collect();
+    let out_widths: Vec<f64> = plan
+        .chan_bins
+        .iter()
+        .map(|bin| bin.iter().map(|&c| src.channel_widths_hz[c]).sum::<f64>())
+        .collect();
+    let out_corrs: Vec<Correlation> = plan
+        .corr_indices
+        .iter()
+        .map(|&i| src.correlations[i])
+        .collect();
+    let mut fields: Vec<FieldId> = plan.out_grid.field_per_time.clone();
+    fields.sort();
+    fields.dedup();
+    let mut scans: Vec<ScanId> = plan.out_grid.scan_per_time.clone();
+    scans.sort();
+    scans.dedup();
+    let mut antennas_kept = BTreeSet::new();
+    for bl in &plan.out_grid.baselines {
+        antennas_kept.insert(bl.antenna1);
+        antennas_kept.insert(bl.antenna2);
+    }
+    let receptors = src
+        .receptors
+        .iter()
+        .filter(|(ant, _)| antennas_kept.contains(ant))
+        .map(|(ant, rec)| (*ant, rec.clone()))
+        .collect();
+    let data_groups = plan
+        .read_groups
+        .iter()
+        .zip(&plan.out_groups)
+        .map(|(in_name, out_name)| {
+            let (_, dg) = src.data_group(in_name).expect("checked group");
+            DataGroupEntry {
+                name: out_name.clone(),
+                visibilities: if out_name == "base" {
+                    "VISIBILITY".to_string()
+                } else {
+                    format!("VISIBILITY_{}", out_name.to_uppercase())
+                },
+                flags: "FLAG".to_string(),
+                weights: "WEIGHT".to_string(),
+                uvw: "UVW".to_string(),
+                units: dg.units.clone(),
+                uvw_frame: dg.uvw_frame,
+            }
+        })
+        .collect();
+
+    PartitionEntry {
+        spectral_window: src.spectral_window.clone(),
+        window: WindowId(out_window_idx),
+        frequencies_hz: out_freqs,
+        channel_widths_hz: out_widths,
+        frequency_frame: src.frequency_frame,
+        correlations: out_corrs,
+        intents: src.intents.clone(),
+        observation: src.observation,
+        feeds: src.feeds,
+        fields,
+        scans,
+        baselines: plan.out_grid.baselines.clone(),
+        time_scale: src.time_scale,
+        time_origin: src.time_origin,
+        data_groups,
+        receptors,
+        states: src.states.clone(),
+        processor: src.processor,
+    }
+}
+
+fn map_selection_error(
+    request: &MsTransformRequest,
+    err: casa_observation::ObservationError,
+) -> MsTransformError {
+    match err {
+        casa_observation::ObservationError::InvalidRequest { reason }
+            if reason.contains("MSSelectionNullSelection") || reason.contains("zero rows") =>
+        {
+            MsTransformError::EmptySelection {
+                path: request.input_ms.display().to_string(),
+            }
+        }
+        casa_observation::ObservationError::InvalidRequest { reason }
+            if reason.to_ascii_lowercase().contains("spectral")
+                || reason.to_ascii_lowercase().contains("spw") =>
+        {
+            MsTransformError::InvalidSpw {
+                selector: request.spw.clone(),
+                reason,
+            }
+        }
+        casa_observation::ObservationError::InvalidRequest { reason } => {
+            MsTransformError::Spectrum(reason)
+        }
+        other => map_obs_err(other),
+    }
+}

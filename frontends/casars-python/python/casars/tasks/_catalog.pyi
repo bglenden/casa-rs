@@ -451,6 +451,8 @@ def mstransform(
     taql: str = ...,
     monolithic_processing: bool = ...,
     reindex: bool = ...,
+    *,
+    outformat: Literal['msv2', 'msv4'] = ...,
 ) -> Any:
     ...
 
@@ -476,6 +478,7 @@ def split(
     combine: str | list[str] | tuple[str, ...] = ...,
     *,
     msselect: str = ...,
+    outformat: Literal['msv2', 'msv4'] = ...,
 ) -> Any:
     ...
 
@@ -1264,6 +1267,8 @@ def concat(
     copypointing: bool = ...,
     visweightscale: float | list[float] | tuple[float, ...] = ...,
     forcesingleephemfield: int | float | str | dict[str, object] = ...,
+    *,
+    outformat: Literal['', 'msv2', 'msv4'] = ...,
 ) -> Any:
     ...
 

@@ -575,7 +575,7 @@ fn populate_subtables(ms: &mut MeasurementSet) {
     }
 }
 
-fn add_main_row(ms: &mut MeasurementSet, overrides: &[(&str, Value)]) {
+pub fn add_main_row(ms: &mut MeasurementSet, overrides: &[(&str, Value)]) {
     let schema = ms.main_table().schema().unwrap().clone();
     let all_cols: Vec<&ColumnDef> = schema::main_table::REQUIRED_COLUMNS
         .iter()
@@ -601,7 +601,7 @@ fn add_main_row(ms: &mut MeasurementSet, overrides: &[(&str, Value)]) {
         .unwrap();
 }
 
-fn make_subtable_row(defs: &[ColumnDef], overrides: &[(&str, Value)]) -> RecordValue {
+pub fn make_subtable_row(defs: &[ColumnDef], overrides: &[(&str, Value)]) -> RecordValue {
     let fields: Vec<RecordField> = defs
         .iter()
         .map(|c| {

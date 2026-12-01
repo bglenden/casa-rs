@@ -206,6 +206,7 @@
    "casa-components",
    "casa-ms",
    "casa-numerics",
+   "casa-observation",
    "casa-tables"
   ],
   "casa-mstransform": [

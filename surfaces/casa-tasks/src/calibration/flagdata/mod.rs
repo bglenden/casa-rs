@@ -117,13 +117,22 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         "" | "none" => {
             if save_parameters {
                 let path = task.path("vis")?;
-                MeasurementSet::open(&path).map_err(|_| {
-                    TaskFailure::validation(format!(
-                        "Cannot open MeasurementSet {}",
-                        path.display()
-                    ))
-                    .at("vis")
-                })?;
+                if casa_ms::observation_io::is_msv4_store(&path) {
+                    if task.required_file_text("outfile")?.is_empty() {
+                        return Err(TaskFailure::validation(
+                            "savepars to MSv2 FLAG_CMD table requires an MSv2 MeasurementSet or explicit outfile on MSv4 (#1055)",
+                        )
+                        .at("savepars"));
+                    }
+                } else {
+                    MeasurementSet::open(&path).map_err(|_| {
+                        TaskFailure::validation(format!(
+                            "Cannot open MeasurementSet {}",
+                            path.display()
+                        ))
+                        .at("vis")
+                    })?;
+                }
                 save_flag_parameters(
                     task,
                     &path,
@@ -159,7 +168,12 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         })?;
     }
     let path = task.path("vis")?;
-    let calibration = automatic_calibration.unwrap_or_else(|| is_calibration_table(&path));
+    let is_msv4 = casa_ms::observation_io::is_msv4_store(&path);
+    let calibration = if is_msv4 {
+        false
+    } else {
+        automatic_calibration.unwrap_or_else(|| is_calibration_table(&path))
+    };
     let (mut request, threshold_inputs) = prepare_flagdata_request(
         task,
         &mode,
@@ -169,6 +183,23 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         calibration,
         time_chunk,
     )?;
+    if is_msv4 {
+        if !calculate && request.mode != FlagDataMode::Summary && request.flagbackup {
+            return Err(TaskFailure::validation(
+                "flagbackup writes MSv2 .flagversions backup tables and requires flagbackup=False on MSv4 (#1055)",
+            )
+            .at("flagbackup"));
+        }
+        if save_parameters
+            && display_option.is_empty()
+            && task.required_file_text("outfile")?.is_empty()
+        {
+            return Err(TaskFailure::validation(
+                "savepars to MSv2 FLAG_CMD table requires an MSv2 MeasurementSet or explicit outfile on MSv4 (#1055)",
+            )
+            .at("savepars"));
+        }
+    }
     if let Some(parameters) = &shadow {
         request.shadow = parameters.options.clone();
     }
@@ -202,6 +233,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
     }
     if !calculate
         && !calibration
+        && !is_msv4
         && request.mode != FlagDataMode::Summary
         && let Err(error) =
             append_task_history(&path, &flagdata_history(task, &path, &display_option))
@@ -744,8 +776,15 @@ fn time_chunk_argument(task: &TaskInvocation<'_>) -> Result<Option<f64>, TaskFai
 
 fn backup_before_failed_apply(task: &TaskInvocation<'_>, action: &str) -> Result<(), TaskFailure> {
     if action == "apply" && task.required_text("mode")? != "summary" && task.flag("flagbackup")? {
-        let ms = MeasurementSet::open(task.path("vis")?)
-            .map_err(|error| TaskFailure::execution(error.to_string()))?;
+        let vis = task.path("vis")?;
+        if casa_ms::observation_io::is_msv4_store(&vis) {
+            return Err(TaskFailure::validation(
+                "flagbackup writes MSv2 .flagversions backup tables and requires flagbackup=False on MSv4 (#1055)",
+            )
+            .at("flagbackup"));
+        }
+        let ms =
+            MeasurementSet::open(vis).map_err(|error| TaskFailure::execution(error.to_string()))?;
         save_next_casa_flag_backup(&ms, "flagdata")
             .map_err(|error| TaskFailure::execution(error.to_string()))?;
     }

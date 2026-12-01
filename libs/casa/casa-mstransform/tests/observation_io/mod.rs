@@ -22,6 +22,9 @@ mod namespace;
 #[cfg(unix)]
 #[path = "receptors.rs"]
 mod receptors;
+#[cfg(unix)]
+#[path = "review_regressions.rs"]
+mod review_regressions;
 
 use std::collections::BTreeMap;
 use std::fs::File;

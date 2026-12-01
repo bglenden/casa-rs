@@ -59,6 +59,24 @@ pub fn xradio_chunks(extents: [usize; 4]) -> [u64; 4] {
     chunks
 }
 
+/// Clamp `requested` XRADIO chunks (where 0 means the full axis) to valid nonzero Zarr chunk sizes.
+#[must_use]
+pub(crate) fn resolve_chunks(requested: [u64; 4], extents: [usize; 4]) -> [u64; 4] {
+    std::array::from_fn(|axis| {
+        let extent = extents[axis].max(1) as u64;
+        match requested[axis] {
+            0 => extent,
+            chunk => chunk.min(extent),
+        }
+    })
+}
+
+/// Compute XRADIO's default chunks for `extents` with full axes resolved to nonzero Zarr sizes.
+#[must_use]
+pub(crate) fn resolved_xradio_chunks(extents: [usize; 4]) -> [u64; 4] {
+    resolve_chunks(xradio_chunks(extents), extents)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

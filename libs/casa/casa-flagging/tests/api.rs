@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 mod common;
+#[cfg(feature = "msv4")]
+#[path = "common/observation_memory_gate.rs"]
+mod observation_memory_gate;
+#[cfg(feature = "msv4")]
+#[path = "common/review_regressions.rs"]
+mod review_regressions;
 
 use casa_core::{ArrayValue, Complex32, PrimitiveType, ScalarValue, Value};
 use casa_flagging::{

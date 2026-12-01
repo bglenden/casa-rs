@@ -10,9 +10,9 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 
 - Parameter catalog schema version: `1`
 - Parameter surface schema version: `1`
-- Concepts: 977
+- Concepts: 979
 - Surfaces: 64 (64 task, 0 session)
-- Surface bindings: 1446
+- Surface bindings: 1449
 
 | Surface | Kind | Contract | Provider family | Parameters | Summary |
 |---|---|---:|---|---:|---|
@@ -25,8 +25,8 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | [Image Statistics](#surface-imstat)<br><code>imstat</code> | task | 4 | <code>image_analysis</code> | 20 | Compute CASA image statistics over optional pixel, region, and channel selections. |
 | [Image Moments](#surface-immoments)<br><code>immoments</code> | task | 6 | <code>image_analysis</code> | 13 | Create CASA-style image moment maps |
 | [Export FITS](#surface-exportfits)<br><code>exportfits</code> | task | 5 | <code>image_analysis</code> | 12 | Export CASA images to FITS |
-| [MSTransform](#surface-mstransform)<br><code>mstransform</code> | task | 8 | <code>mstransform</code> | 55 | Materialize a selected MeasurementSet into a new output MS. |
-| [Split](#surface-split)<br><code>split</code> | task | 8 | <code>mstransform</code> | 20 | Create a selected MeasurementSet subset, equivalent to CASA split. |
+| [MSTransform](#surface-mstransform)<br><code>mstransform</code> | task | 8 | <code>mstransform</code> | 56 | Materialize a selected MeasurementSet into a new output MS. |
+| [Split](#surface-split)<br><code>split</code> | task | 8 | <code>mstransform</code> | 21 | Create a selected MeasurementSet subset, equivalent to CASA split. |
 | [Applycal](#surface-applycal)<br><code>applycal</code> | task | 7 | <code>calibration</code> | 25 | Apply one or more calibration tables to a MeasurementSet. |
 | [Gaincal](#surface-gaincal)<br><code>gaincal</code> | task | 6 | <code>calibration</code> | 42 | Solve antenna gain calibration for a MeasurementSet. |
 | [ACCOR](#surface-accor)<br><code>accor</code> | task | 1 | <code>calibration</code> | 24 | Normalize sampler amplitudes using antenna autocorrelations. |
@@ -57,7 +57,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | [MS Convert](#surface-msconvert)<br><code>msconvert</code> | task | 1 | <code>msconvert</code> | 11 | Convert between MeasurementSet v2 and MSv4, in either direction. |
 | [SimAnalyze](#surface-simanalyze)<br><code>simanalyze</code> | task | 2 | <code>simanalyze</code> | 32 | Image and analyze a simulated observation: CASA's simanalyze |
 | [Tsdimaging](#surface-tsdimaging)<br><code>tsdimaging</code> | task | 1 | <code>single_dish</code> | 33 | Grid total-power spectra by pointing into a CASA image and weight image. |
-| [Concat](#surface-concat)<br><code>concat</code> | task | 1 | <code>concat</code> | 9 | Concatenate simulated interferometric MeasurementSets with per-input weights. |
+| [Concat](#surface-concat)<br><code>concat</code> | task | 1 | <code>concat</code> | 10 | Concatenate simulated interferometric MeasurementSets with per-input weights. |
 | [SimALMA](#surface-simalma)<br><code>simalma</code> | task | 1 | <code>simalma</code> | 32 | Simulate ALMA and ACA observations and combine their images |
 | [Get ALMA Antenna Positions](#surface-getantposalma)<br><code>getantposalma</code> | task | 1 | <code>calibration</code> | 10 | Retrieve antenna positions from the ALMA archive. |
 | [Smooth Calibration Solutions](#surface-smoothcal)<br><code>smoothcal</code> | task | 1 | <code>calibration</code> | 7 | Smooth selected calibration solutions in time. |
@@ -600,6 +600,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | <code>taql</code> | <code>mstransform.taql@r1</code> | <code>string</code> | <code>""</code>; optional | Selection | TaQL expression that selects rows. |
 | <code>monolithic_processing</code> | <code>mstransform.monolithic_processing@r1</code> | <code>bool</code> | <code>false</code>; optional | Output | CASA's internal control of multi-MS processing. |
 | <code>reindex</code> | <code>mstransform.reindex@r1</code> | <code>bool</code> | <code>true</code>; optional | Output | Re-index the output's subtable ids from zero. |
+| <code>outformat</code> | <code>ms.transform.outformat@r1</code> | <code>choice (2 values)</code> | <code>"msv2"</code>; optional | Output | MeasurementSet format written by the transform. |
 
 <a id="surface-split"></a>
 
@@ -633,6 +634,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | <code>timebin</code> | <code>parameter.timebin@r2</code> | <code>string</code> | <code>"0s"</code>; optional | Averaging | Averaging time bin, a time quantity as CASA writes it. |
 | <code>combine</code> | <code>parameter.combine@r2</code> | <code>variant</code> | <code>""</code>; optional | Averaging | Let time averages span scan, field or state boundaries. |
 | <code>msselect</code> | <code>ms.selection.msselect@r1</code> | <code>string</code> | <code>""</code>; optional | Selection | Raw TaQL WHERE expression to AND with the structured selectors<br><em>Surface:</em> casa-rs's own control: CASA's split has no msselect parameter. |
+| <code>outformat</code> | <code>ms.transform.outformat@r1</code> | <code>choice (2 values)</code> | <code>"msv2"</code>; optional | Output | MeasurementSet format written by the transform. |
 
 <a id="surface-applycal"></a>
 
@@ -1706,6 +1708,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | <code>copypointing</code> | <code>parameter.copypointing@r1</code> | <code>bool</code> | <code>true</code>; optional | MeasurementSet | Make a proper copy of the POINTING subtable |
 | <code>visweightscale</code> | <code>parameter.visweightscale@r1</code> | <code>array&lt;float&gt;</code> | <code>[]</code>; optional | MeasurementSet | List of the weight scaling factors to be applied to the |
 | <code>forcesingleephemfield</code> | <code>parameter.forcesingleephemfield@r1</code> | <code>variant</code> | <code>""</code>; optional | MeasurementSet | Make sure that there is only one joint ephemeris for every field in this list |
+| <code>outformat</code> | <code>ms.concat.outformat@r1</code> | <code>choice (3 values)</code> | <code>""</code>; optional | Output | MeasurementSet format written by concat. |
 
 <a id="surface-simalma"></a>
 

@@ -655,27 +655,27 @@ impl RFlagThresholds {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ChannelHistogram {
-    pub(super) sum: Vec<f64>,
-    pub(super) counts: Vec<f64>,
+pub(crate) struct ChannelHistogram {
+    pub(crate) sum: Vec<f64>,
+    pub(crate) counts: Vec<f64>,
 }
 
 impl ChannelHistogram {
-    pub(super) fn new(nchan: usize) -> Self {
+    pub(crate) fn new(nchan: usize) -> Self {
         Self {
             sum: vec![0.0; nchan],
             counts: vec![0.0; nchan],
         }
     }
 
-    pub(super) fn add(&mut self, chan: usize, value: f64) {
+    pub(crate) fn add(&mut self, chan: usize, value: f64) {
         if let (Some(sum), Some(count)) = (self.sum.get_mut(chan), self.counts.get_mut(chan)) {
             *sum += value;
             *count += 1.0;
         }
     }
 
-    pub(super) fn threshold(&self) -> f64 {
+    pub(crate) fn threshold(&self) -> f64 {
         let samples = self
             .sum
             .iter()
@@ -988,7 +988,7 @@ pub(super) fn rflag_group_flags(
     Ok(())
 }
 
-pub(super) fn rflag_time_window_at(
+pub(crate) fn rflag_time_window_at(
     len: usize,
     window_size: usize,
     center: usize,
@@ -1073,7 +1073,7 @@ pub(super) fn rflag_row_roundoff(samples: &[Sample], roundoff: RflagRoundoff<'_>
         .fold(0.0, f32::max)
 }
 
-pub(super) fn rflag_clamped_deviation(deviation: f64, roundoff_bound: f64) -> f64 {
+pub(crate) fn rflag_clamped_deviation(deviation: f64, roundoff_bound: f64) -> f64 {
     if roundoff_bound > 0.0 && deviation <= roundoff_bound {
         0.0
     } else {

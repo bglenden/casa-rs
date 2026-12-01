@@ -50,6 +50,12 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
 }
 
 fn execute(request: FlagManagerTaskRequest) -> Result<FlagManagerTaskResult, TaskFailure> {
+    if casa_ms::observation_io::is_msv4_store(&request.vis) {
+        return Err(TaskFailure::validation(
+            "flagmanager manages MSv2 .flagversions backup tables and requires an MSv2 MeasurementSet (#1055)",
+        )
+        .at("vis"));
+    }
     let failed = |error: casa_flagging::FlaggingError| TaskFailure::execution(error.to_string());
     let require_version = |message| {
         request

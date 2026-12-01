@@ -620,8 +620,8 @@ pub(super) fn tfcrop_flag_coordinates<'a>(
         .flat_map(move |&row| channels.iter().map(move |&chan| (row, sample.corr, chan)))
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) enum TfcropDirection {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TfcropDirection {
     Freq,
     Time,
 }
@@ -649,7 +649,7 @@ pub enum TfcropPasses {
 }
 
 impl TfcropPasses {
-    fn directions(self) -> &'static [TfcropDirection] {
+    pub(crate) fn directions(self) -> &'static [TfcropDirection] {
         use TfcropDirection::{Freq, Time};
         match self {
             Self::Frequency => &[Freq],
@@ -890,7 +890,7 @@ pub(super) fn tfcrop_fit_base_and_flag(
     }
 }
 
-pub(super) fn tfcrop_window_flags(
+pub(crate) fn tfcrop_window_flags(
     normalized: &[f32],
     roundoff: Option<&[f32]>,
     flags: &mut [bool],
@@ -945,7 +945,7 @@ pub(super) fn sample_is_modified(sample: &Sample, modified: &[bool]) -> bool {
     sample.flag || modified.get(sample.index).copied().unwrap_or(false)
 }
 
-pub(super) fn tfcrop_fit_piecewise_poly(
+pub(crate) fn tfcrop_fit_piecewise_poly(
     data: &[f32],
     flag: &mut [bool],
     max_pieces: usize,
@@ -1227,7 +1227,7 @@ pub(super) fn tfcrop_std_about_fit(values: &[f32], flags: &[bool], fit: &[f32]) 
     }
 }
 
-pub(super) fn tfcrop_std_about_mean(values: &[f32], flags: &[bool], mean: f32) -> f32 {
+pub(crate) fn tfcrop_std_about_mean(values: &[f32], flags: &[bool], mean: f32) -> f32 {
     let mut sum = 0.0f32;
     let mut count = 0usize;
     for (value, flag) in values.iter().zip(flags.iter()) {
@@ -1243,11 +1243,11 @@ pub(super) fn tfcrop_std_about_mean(values: &[f32], flags: &[bool], mean: f32) -
     }
 }
 
-pub(super) fn median(mut values: Vec<f64>) -> f64 {
+pub(crate) fn median(mut values: Vec<f64>) -> f64 {
     median_in_place(&mut values)
 }
 
-pub(super) fn median_in_place(values: &mut [f64]) -> f64 {
+pub(crate) fn median_in_place(values: &mut [f64]) -> f64 {
     if values.is_empty() {
         return 0.0;
     }

@@ -16,7 +16,8 @@ use casa_ms::selection::MsSelection;
 use casa_mstransform::{
     ContinuumFitOptions, MsPartitionAxis, MsRegridOptions, MsTransformError,
     MsTransformMultiMsOptions, MsTransformRequest, MsTransformTaskOptions, MsTransformTiling,
-    TimeAverageOptions, TransformDataColumn, TransformTaskHistory, mstransform_task,
+    TimeAverageOptions, TransformDataColumn, TransformOutputFormat, TransformTaskHistory,
+    mstransform_task,
 };
 
 /// Front end of the `mstransform` binary, hosting `mstransform` and `split`.
@@ -34,7 +35,15 @@ pub fn mstransform_front_end()
 /// Run the shared transform and project the public task's return value.
 pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let (request, mut options) = transform_request(task)?;
-    if request.input_ms != request.output_ms && !request.output_ms.exists() {
+    let is_obs = casa_ms::observation_io::is_msv4_store(&request.input_ms)
+        || options.output_format == TransformOutputFormat::Msv4;
+    if is_obs && task.surface() == "mstransform" && task.flag("docallib")? {
+        return Err(TaskFailure::validation(
+            "docallib is unsupported on MSv4 or MSv4 output (#1055)",
+        )
+        .at("docallib"));
+    }
+    if !is_obs && request.input_ms != request.output_ms && !request.output_ms.exists() {
         let calibration = callibrary(task)?;
         // CASA builds a continuum iterator in place of the calibration
         // iterator when both task switches are enabled.
@@ -69,7 +78,8 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
             "Desired column ({column}) not found in the input MS ({path})."
         )),
         MsTransformError::RegridParameter { parameter, reason }
-        | MsTransformError::MultiMsParameter { parameter, reason } => {
+        | MsTransformError::MultiMsParameter { parameter, reason }
+        | MsTransformError::ObservationParameter { parameter, reason } => {
             TaskFailure::validation(reason).at(parameter)
         }
         MsTransformError::ChannelWidthCount => {
@@ -115,6 +125,21 @@ fn transform_request(
     } else {
         (None, None)
     };
+    let output_format = match task
+        .required_text("outformat")?
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "msv2" => TransformOutputFormat::Msv2,
+        "msv4" => TransformOutputFormat::Msv4,
+        other => {
+            return Err(TaskFailure::validation(format!(
+                "unsupported outformat {other:?}; expected 'msv2' or 'msv4'"
+            ))
+            .at("outformat"));
+        }
+    };
     let options = MsTransformTaskOptions {
         cancel: task.cancellation().cloned(),
         use_weight_spectrum: task.surface() == "mstransform" && task.flag("usewtspectrum")?,
@@ -136,6 +161,7 @@ fn transform_request(
         keep_mms,
         retained_scan_span,
         multi_ms: multi_ms_options(task)?,
+        output_format,
         ..MsTransformTaskOptions::default()
     };
     Ok((request, options))
@@ -569,7 +595,12 @@ fn selection(task: &TaskInvocation<'_>) -> Result<MsSelection, TaskFailure> {
     };
     // Earlier releases accepted absolute MJD seconds as a numeric pair.
     // CASA reads bare numbers in its clock grammar as seconds within the minute.
-    if let Some((start, end)) = selection.timerange.as_deref().and_then(absolute_time_range) {
+    let vis = task.path("vis")?;
+    let outformat = task.required_text("outformat")?;
+    if !casa_ms::observation_io::is_msv4_store(&vis)
+        && outformat.trim().eq_ignore_ascii_case("msv2")
+        && let Some((start, end)) = selection.timerange.as_deref().and_then(absolute_time_range)
+    {
         selection.timerange = None;
         selection = selection.time_range(start, end);
     }

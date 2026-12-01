@@ -34,7 +34,11 @@ in `.ps.zarr`.
 | `tasks.ft(vis=…)` | Predict component-list visibility models into `model` | Yes | [`usescratch=True` with `complist`](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
 | `tasks.uvmodelfit(vis=…)` | Fit a single sky component to selected visibilities | Yes | [Point, Gaussian, or disk fit for one fixed field](#fit-models-and-solve-autocorrelation-gains) | [Calibration update format parity][cal-update-tests] |
 | `tasks.accor(vis=…)` | Solve sampler normalization gains from autocorrelations | Yes | [Time-interval `Accor Jones` solve with `field`/`scan`/`spw`](#fit-models-and-solve-autocorrelation-gains) | [Calibration update format parity][cal-update-tests] |
-| `tasks.flagdata(vis=…, mode="summary")` | Count flagged samples | Yes | [Read-only summary](#summarize-flags) with field, scan and whole-window selection, and optional channel and correlation counts | [Verify installed reports and preservation][flagdata-format-tests] |
+| `tasks.flagdata(vis=…, mode=…, action=…)` | Summarize or apply flags (`summary`, `manual`, `clip`, `quack`, `shadow`, `elevation`, `tfcrop`, `rflag`, `extend`, `antint`, `list`) | Yes | [Observation-boundary flagging](#summarize-flags) with `flagbackup=False` on `apply`, explicit `outfile` for `savepars`, and full MSv4 selection | [Verify all modes, list mode, and preservation][flagdata-format-tests] |
+| `tasks.flagmanager(vis=…)` | Manage `.flagversions` backups | Yes | No (`vis` validation refusal; no MSv2 `.flagversions` backups) | [Verify flagmanager MSv4 refusal][flagdata-format-tests] |
+| `tasks.split(vis=…, outputvis=…, outformat=…)` | Select, average, and write a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings | [All four split pairings][transform-format-tests] |
+| `tasks.mstransform(vis=…, outputvis=…, outformat=…)` | Select, average, Hanning-smooth, subtract continuum, or regrid into a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings (`docallib` MSv2-only) | [All four mstransform pairings][transform-format-tests] |
+| `tasks.concat(vis=…, concatvis=…, outformat=…)` | Concatenate multiple MeasurementSets into a new or existing store | Default / MSv2 target | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings | [All four concat pairings][transform-format-tests] |
 | `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Summary with optional field, scan, time and spectral-window filters](#summarize-an-observation), `preset="none"` and optional JSON or text file | [Verify selection, file output and scan metadata][msexplore-tests] |
 | `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
 | `tasks.plotms(vis=…)` | Export time versus antenna declination | Yes | [Nearest J2000 pointing for one named autocorrelation](#export-antenna-declination), TXT | [Verify pointing, flags and text columns][plotms-format-tests] |
@@ -63,6 +67,7 @@ in `.ps.zarr`.
 [applycal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_applycal_formats.py
 [cal-update-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py
 [flagdata-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_flagdata_formats.py
+[transform-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_transform_formats.py
 [msexplore-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py
 [plotms-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_plotms_formats.py
 [ms-tool-summary-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_ms_msv4_summary.py
@@ -71,22 +76,10 @@ in `.ps.zarr`.
 ## Summarize flags
 
 Use `tasks.flagdata(vis="target.ps.zarr", mode="summary")` to count stored flags and acquired samples in an MSv4
-processing set. Use `spwchan=True` and `spwcorr=True` for per-window breakdowns.
-The report uses the stored antenna and field names, numeric scan names,
-and the same window IDs as a plain observation summary. The `array` entry
-is `-1` because the processing set omits the native array ID.
+processing set, or run mutating/calculating modes (`manual`, `clip`, `quack`, `shadow`, `elevation`, `tfcrop`, `rflag`, `extend`, `antint`, and `list`) directly against MSv4.
+When mutating an MSv4 store (`action="apply"`), set `flagbackup=False` because MSv4 stores do not maintain MSv2 `.flagversions` backup tables; `tasks.flagmanager` refuses MSv4 inputs at `vis`. `savepars=True` requires an explicit `outfile` path on MSv4 rather than writing an MSv2 `FLAG_CMD` subtable.
 
-Combine `field`, `scan` and `spw` to restrict the counts to their
-intersection. Use one stored field name, unambiguous XRADIO alias, or
-catalogue field ID. Scans accept numeric IDs, lists, ranges, and
-comparisons. For `spw`, use whole-window IDs from an unselected report,
-with optional lists or ranges. A selection with no acquired rows raises
-an error. Channel qualifiers such as `spw="0:8~15"` require MSv2.
-The channel breakdown follows the frequency order stored in the input.
-
-Every correlation and channel in an acquired row contributes to its
-total. A row with all nonfinite weights is padding and is omitted. The
-command leaves the observation and its flag backups unchanged.
+Combine standard MS selection parameters (`field`, `scan`, `spw` including channel ranges such as `spw="0:8~15"`, `antenna`, `timerange`, `uvrange`, `observation`, `intent`, and `correlation`); `msselect`/TaQL expressions remain MSv2-only and fail at `msselect`. For `summary`, the report uses the stored antenna and field names, numeric scan names, and the processing set's window IDs, with `array="-1"` because MSv4 omits native `ARRAY_ID`. Channel breakdowns follow the frequency order stored in the input, and rows with all nonfinite weights are treated as grid padding and omitted.
 
 ## Summarize an observation
 
@@ -711,6 +704,25 @@ and whole-window `spw` selectors.
   `scan`, and whole-window `spw` selection without mutating the store.
 - `tasks.accor`: solves time-interval `Accor Jones` autocorrelation amplitude
   tables using `field`, `scan`, and whole-window `spw` selectors.
+
+## Split, transform, and concatenate observations
+
+`tasks.split`, `tasks.mstransform`, and `tasks.concat` support both MSv2 and MSv4
+inputs and can emit either format (`outformat="msv2"` or `"msv4"`, defaulting
+to `"msv2"` when omitted on `split`/`mstransform` or matching existing
+`concatvis` format on append).
+
+- `tasks.split` and `tasks.mstransform` stream through the observation boundary
+  with bounded batch memory for selection (`field`, `spw`, `scan`, `antenna`,
+  `correlation`, `timerange`, `uvrange`, `observation`, `intent`), `datacolumn`,
+  `keepflags`, `timeaverage`/`timebin`/`timespan`, `chanaverage`/`chanbin`/`width`,
+  `hanning`, and continuum subtraction (`fitspw`, `fitorder`, `want_cont`). `taql`, MMS creation
+  (`createmms`), `combinespws`, `usewtspectrum=True` into `outformat="msv2"`, and `docallib` on MSv4 raise typed parameter errors without
+  publishing an output.
+- `tasks.concat` supports all four input/output format pairings (including mixed
+  MSv2 and MSv4 inputs), preserves distinct fields and spectral windows within
+  `freqtol` / `dirtol`, enforces compatible target format on in-place MSv4 append,
+  and honors `visweightscale`.
 
 Specialized MSv2-only or deferred calibration tasks (`wvrgcal`, `pccor`,
 `appendantab`, `polcal`, `blcal`, `fringefit`, `getjyperkalma`, `plotweather`,

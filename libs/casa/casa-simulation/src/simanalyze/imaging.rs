@@ -77,6 +77,7 @@ pub(super) fn execute(
                 copypointing: true,
                 visweightscale: plan.concat_weights.clone(),
                 forcesingleephemfield: json!(""),
+                outformat: String::new(),
             },
             usize::try_from(memory).map_err(failure)?,
         )

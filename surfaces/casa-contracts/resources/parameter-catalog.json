@@ -12175,6 +12175,61 @@
       "persistence_class": "profile"
     },
     {
+      "id": "ms.transform.outformat",
+      "semantic_revision": 1,
+      "casa_name": "outformat",
+      "value_domain": {
+        "kind": "choice",
+        "values": [
+          "msv2",
+          "msv4"
+        ]
+      },
+      "normalization": {
+        "kind": "lowercase"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "output_policy",
+      "documentation": {
+        "summary": "MeasurementSet format written by the transform.",
+        "details": "MSv2 is the default. MSv4 writes an XRADIO processing set via the observation boundary.",
+        "examples": [
+          "msv2",
+          "msv4"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "ms.concat.outformat",
+      "semantic_revision": 1,
+      "casa_name": "outformat",
+      "value_domain": {
+        "kind": "choice",
+        "values": [
+          "",
+          "msv2",
+          "msv4"
+        ]
+      },
+      "normalization": {
+        "kind": "lowercase"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "output_policy",
+      "documentation": {
+        "summary": "MeasurementSet format written by concat.",
+        "details": "Empty preserves an existing destination format when appending or defaults to MSv2 for a new destination. Setting msv2 or msv4 selects that format explicitly.",
+        "examples": [
+          "msv2",
+          "msv4"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
       "id": "msconvert.datagroups",
       "semantic_revision": 1,
       "casa_name": "datagroups",

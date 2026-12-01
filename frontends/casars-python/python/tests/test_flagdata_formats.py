@@ -71,12 +71,21 @@ def test_flagdata_summary_counts_stored_flags_in_both_formats(tmp_path):
         assert second_scan["spw:channel"]["0:1"] == {"flagged": 1, "total": 240}
         assert not source.with_name(source.name + ".flagversions").exists()
 
-    selected = dict(vis=str(msv4), mode="summary", antenna="0")
-    with pytest.raises(ValueError, match="whole spectral-window selection"):
-        tasks.flagdata(**selected)
-    with pytest.raises(tasks.TaskParameterError, match="whole spectral-window selection") as refusal:
-        tasks.run("flagdata", **selected)
-    assert refusal.value.completion.parameter == "vis"
+    selected_v2 = tasks.flagdata(vis=str(native), mode="summary", antenna="0")
+    selected_v4 = tasks.flagdata(vis=str(msv4), mode="summary", antenna="0")
+    assert selected_v4["flagged"] == selected_v2["flagged"] == 2
+    assert selected_v4["total"] == selected_v2["total"] == 1536
+
+    with pytest.raises(ValueError, match="flagbackup=False"):
+        tasks.flagdata(vis=str(msv4), mode="manual", action="apply", flagbackup=True)
+    with pytest.raises(tasks.TaskParameterError, match="flagbackup=False") as refusal:
+        tasks.run("flagdata", vis=str(msv4), mode="manual", action="apply", flagbackup=True)
+    assert refusal.value.completion.parameter == "flagbackup"
+    assert digests(msv4) == before
+
+    with pytest.raises(tasks.TaskParameterError, match="MSv2") as mgr_refusal:
+        tasks.run("flagmanager", vis=str(msv4), mode="list")
+    assert mgr_refusal.value.completion.parameter == "vis"
     assert digests(msv4) == before
 
 
@@ -118,7 +127,59 @@ def test_flagdata_summary_intersects_field_scan_and_whole_window(
             tasks.flagdata(**args, spw=invalid)
     assert not source.with_name(source.name + ".flagversions").exists()
     if before is not None:
-        with pytest.raises(tasks.TaskExecutionError, match="channel qualifiers") as refusal:
-            tasks.run("flagdata", **args, spw=f"{window}:0")
-        assert refusal.value.completion.parameter == "spw"
+        chan_subset = tasks.flagdata(vis=str(source), mode="summary", spw=f"{window}:0~3")
+        assert chan_subset["total"] > 0
+        with pytest.raises(tasks.TaskParameterError, match="savepars") as refusal:
+            tasks.run("flagdata", vis=str(source), mode="manual", savepars=True, flagbackup=False)
+        assert refusal.value.completion.parameter == "savepars"
         assert digests(source) == before
+
+
+def test_flagdata_msv4_mutating_modes_list_and_calculate(tmp_path):
+    native = trial_store(tmp_path, "ms_trial.ms")
+    msv4 = tmp_path / "flags_target.ps.zarr"
+    converted = tasks.msconvert(vis=native, outputvis=msv4)
+    assert converted.successful, converted.describe()
+
+    calc = tasks.flagdata(
+        vis=str(msv4),
+        mode="rflag",
+        action="calculate",
+        timedevscale=4.0,
+        freqdevscale=4.0,
+    )
+    assert calc["nreport"] == 1
+    assert "timedev" in calc["report0"] and "freqdev" in calc["report0"]
+
+    tasks.flagdata(vis=str(msv4), mode="manual", spw="0:0", action="apply", flagbackup=False)
+    after_manual = tasks.flagdata(vis=str(msv4), mode="summary")
+    assert after_manual["flagged"] > 0
+
+    cmd_out = tmp_path / "saved_cmds.txt"
+    tasks.flagdata(
+        vis=str(msv4),
+        mode="list",
+        inpfile=["mode='clip' clipminmax=[0.0,10.0]", "mode='extend' growtime=50.0"],
+        action="apply",
+        flagbackup=False,
+        savepars=True,
+        outfile=str(cmd_out),
+    )
+    assert cmd_out.is_file() and "mode='clip'" in cmd_out.read_text()
+
+    tasks.flagdata(vis=str(msv4), mode="quack", quackinterval=1.0, action="apply", flagbackup=False)
+    tasks.flagdata(vis=str(msv4), mode="elevation", lowerlimit=5.0, action="apply", flagbackup=False)
+    tasks.flagdata(vis=str(msv4), mode="shadow", tolerance=0.0, action="apply", flagbackup=False)
+    tasks.flagdata(vis=str(msv4), mode="tfcrop", action="apply", flagbackup=False)
+
+    with pytest.raises(tasks.TaskParameterError) as savepars_refusal:
+        tasks.run(
+            "flagdata",
+            vis=str(msv4),
+            mode="manual",
+            action="apply",
+            flagbackup=False,
+            savepars=True,
+            outfile="",
+        )
+    assert savepars_refusal.value.completion.parameter == "savepars"
