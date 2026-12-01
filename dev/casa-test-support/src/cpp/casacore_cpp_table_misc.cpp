@@ -178,10 +178,21 @@ struct HeldTableReader {
     casacore::Table table;
     casacore::ScalarColumn<casacore::Int> id;
 
-    explicit HeldTableReader(const std::string& path)
+    explicit HeldTableReader(const std::string& path, const uint64_t* rows_to_keep)
         : table(path, casacore::TableLock(casacore::TableLock::UserLocking),
-                casacore::Table::Old),
-          id(table, "id") {}
+                rows_to_keep ? casacore::Table::Update : casacore::Table::Old),
+          id(table, "id") {
+        if (rows_to_keep) {
+            if (!table.lock(casacore::FileLocker::Write, 1))
+                throw std::runtime_error("write lock for row removal was not acquired");
+            if (*rows_to_keep >= table.nrow())
+                throw std::runtime_error("row removal must shrink the table");
+            while (table.nrow() > *rows_to_keep) {
+                table.removeRow(table.nrow() - 1);
+            }
+            table.unlock();
+        }
+    }
 };
 
 // Take a read lock, read an Int keyword or id(0), then release the lock.
@@ -748,9 +759,9 @@ int32_t cpp_table_keyword_double_array(const char* path, const char* keyword,
     } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
     } catch (...) { *out_error = make_error("unknown exception"); return -1; }
 }
-int32_t cpp_table_held_reader_open(const char* path, void** out_reader,
+int32_t cpp_table_held_reader_open(const char* path, const uint64_t* rows_to_keep, void** out_reader,
                                    char** out_error) {
-    try { *out_reader = new HeldTableReader(path); return 0;
+    try { *out_reader = new HeldTableReader(path, rows_to_keep); return 0;
     } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
     } catch (...) { *out_error = make_error("unknown exception"); return -1; }
 }

@@ -126,10 +126,14 @@ pub fn append_tool_history(
     };
     with_history_write_lock(&history, held_locks, |table, lock| {
         let rows = history_rows(&table, messages, cli_command, origin, application)?;
-        if !rows.is_empty() {
-            lock.record_write();
+        if rows.is_empty() {
+            return Ok(());
         }
-        table.append_records_and_close(&rows)?;
+        let mut edit = table.prepare_record_append(&rows, lock)?;
+        if let Err(error) = edit.publish().and_then(|()| edit.synchronize()) {
+            edit.restore()?;
+            return Err(error.into());
+        }
         Ok(())
     })
 }

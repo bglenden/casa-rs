@@ -24,8 +24,8 @@ use casa_test_support::{
 
 use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
 use casa_tables::{
-    ColumnBinding, ColumnSchema, DataManagerKind, LockMode, LockOptions, LockType, Table,
-    TableOptions, TableSchema, TableWriteLock,
+    ColumnBinding, ColumnSchema, DataManagerKind, EndianFormat, LockMode, LockOptions, LockType,
+    Table, TableOptions, TableSchema, TableWriteLock,
 };
 
 /// Build the same table as the C++ `write_with_lock_impl` fixture:
@@ -330,8 +330,13 @@ struct HeldCppReaderProcess {
 
 impl HeldCppReaderProcess {
     fn open(table: &Path) -> Self {
+        Self::spawn(table, None)
+    }
+
+    fn spawn(table: &Path, rows_to_keep: Option<u64>) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_casacore-held-table-reader"))
             .arg(table)
+            .args(rows_to_keep.map(|rows| rows.to_string()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -373,6 +378,188 @@ impl HeldCppReaderProcess {
             .and_then(|value| value.parse().ok())
             .unwrap_or_else(|| panic!("C++ reader replied {reply:?}"))
     }
+}
+
+fn sync_extent_row(id: i32) -> RecordValue {
+    let data = ndarray::arr1(&[id, -id]).into_dyn();
+    RecordValue::new(vec![
+        RecordField::new("id", Value::Scalar(ScalarValue::Int32(id))),
+        RecordField::new("data", Value::Array(casa_core::ArrayValue::Int32(data))),
+    ])
+}
+
+fn write_sync_extent_table(path: &Path, endian: EndianFormat) -> TableOptions {
+    let schema = TableSchema::new(vec![
+        ColumnSchema::scalar("id", PrimitiveType::Int32),
+        ColumnSchema::array_fixed("data", PrimitiveType::Int32, vec![2]),
+    ])
+    .expect("schema");
+    let mut table = Table::with_schema(schema);
+    for id in 1..=4 {
+        table.add_row(sync_extent_row(id)).expect("add row");
+    }
+    let options = TableOptions::new(path)
+        .with_data_manager(DataManagerKind::StandardStMan)
+        .with_endian_format(endian);
+    table.save(options.clone()).expect("save four rows");
+    let mut lock = TableWriteLock::acquire(path, 1).expect("initial write lock");
+    lock.record_write();
+    lock.release().expect("publish four rows");
+    options
+}
+
+#[test]
+fn cpp_shrink_sets_the_extent_for_rust_reads_and_in_place_writes() {
+    if !casacore_oracle_available() {
+        eprintln!("skipping: C++ casacore not available");
+        return;
+    }
+    for endian in [EndianFormat::LittleEndian, EndianFormat::BigEndian] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("shrink.tab");
+        let options = write_sync_extent_table(&path, endian);
+        let mut cpp = HeldCppReaderProcess::spawn(&path, Some(2));
+        assert_eq!(persisted_table_shape(&path).rows, 4);
+        assert_eq!(published_table_sync(&path).unwrap().shape.rows, 2);
+        assert_eq!(TableOracle::lock_read_relock(&path).unwrap().0, 2);
+
+        assert_eq!(Table::rows_on_disk(&path).unwrap(), 2);
+        let locked =
+            Table::open_with_lock(options.clone(), LockOptions::new(LockMode::AutoLocking))
+                .expect("open using the sync data under a read lock");
+        assert_eq!(locked.row_count(), 2);
+        drop(locked);
+        let mut rust = Table::open(options).expect("open using sync data");
+        assert_eq!(rust.row_count(), 2);
+        assert_eq!(rust.scalar_columns_owned(&["id"]).unwrap()["id"].len(), 2);
+        assert_eq!(
+            Table::read_scalar_columns_from_disk(&path, &["id"]).unwrap()["id"].len(),
+            2
+        );
+        assert_eq!(rust.rows().unwrap().len(), 2);
+        rust.row_accessor_mut()
+            .set_cell(0, "id", Value::Scalar(ScalarValue::Int32(42)))
+            .expect("update the surviving row");
+
+        let mut lock = TableWriteLock::acquire(&path, 1).expect("write lock");
+        lock.record_write();
+        rust.prepare_write()
+            .save_selected_rows(&["id"], &[0])
+            .expect("persist the surviving row in place");
+        lock.release().expect("publish the write");
+        assert_eq!(persisted_table_shape(&path).rows, 2);
+        assert_eq!(published_table_sync(&path).unwrap().shape.rows, 2);
+        assert_eq!(TableOracle::lock_read_relock(&path).unwrap().0, 2);
+        assert_eq!(cpp.read_id(), 42);
+    }
+}
+
+#[test]
+fn ordinary_full_save_updates_the_count_seen_by_cpp() {
+    if !casacore_oracle_available() {
+        eprintln!("skipping: C++ casacore not available");
+        return;
+    }
+    for endian in [EndianFormat::LittleEndian, EndianFormat::BigEndian] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("grow.tab");
+        let options = write_sync_extent_table(&path, endian);
+        assert_eq!(TableOracle::lock_read_relock(&path).unwrap().0, 4);
+        let mut rust = Table::open(options.clone()).expect("plain open");
+        rust.add_row(sync_extent_row(5))
+            .expect("append a fifth row");
+        rust.save(options).expect("save through an ordinary handle");
+
+        assert_eq!(published_table_sync(&path).unwrap().shape.rows, 5);
+        assert_eq!(TableOracle::lock_read_relock(&path).unwrap().0, 5);
+        assert_eq!(Table::rows_on_disk(&path).unwrap(), 5);
+    }
+}
+
+#[test]
+fn flush_with_appended_rows_and_keywords_publishes_the_new_extent() {
+    if !casacore_oracle_available() {
+        eprintln!("skipping: C++ casacore not available");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    for own_lock in [false, true] {
+        let path = dir
+            .path()
+            .join(format!("append_and_metadata_{own_lock}.tab"));
+        let options = write_sync_extent_table(&path, EndianFormat::LittleEndian);
+        let before = published_table_sync(&path).unwrap().modify_counter;
+        let mut rust = if own_lock {
+            let mut table = Table::open_with_lock(options, LockOptions::new(LockMode::UserLocking))
+                .expect("open with user locking");
+            assert!(table.lock(LockType::Write, 1).unwrap());
+            table
+        } else {
+            Table::open(options).expect("ordinary open")
+        };
+        rust.add_row(sync_extent_row(5))
+            .expect("append a fifth row");
+        rust.keywords_mut()
+            .upsert("revision", Value::Scalar(ScalarValue::Int32(2)));
+        rust.flush().expect("persist the rows and keyword");
+
+        let flush_sync = published_table_sync(&path).unwrap();
+        assert_eq!(flush_sync.shape.rows, 5);
+        if own_lock {
+            assert_eq!(flush_sync.modify_counter, before);
+            rust.unlock().expect("publish the flush");
+        }
+        assert_eq!(
+            published_table_sync(&path).unwrap().modify_counter,
+            before + 1
+        );
+        assert_eq!(TableOracle::lock_read_relock(&path).unwrap().0, 5);
+        assert_eq!(
+            HeldCppReaderProcess::open(&path).read_keyword("revision"),
+            2
+        );
+        let cpp = TaqlOracle::query(&path, "SELECT id FROM $1 WHERE id = 5").unwrap();
+        assert_eq!(cpp.grid.rows, [vec!["5"]]);
+    }
+}
+
+#[test]
+fn ordinary_in_place_row_edits_publish_before_reload_or_close() {
+    if !casacore_oracle_available() {
+        eprintln!("skipping: C++ casacore not available");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("in_place_extent.tab");
+    let options = write_sync_extent_table(&path, EndianFormat::BigEndian);
+    let mut rust = Table::open(options).expect("open four rows");
+    rust.append_rows_in_place(1, &sync_extent_row(5))
+        .expect("append in place and reload");
+    assert_eq!(rust.row_count(), 5);
+    assert_eq!(TableOracle::lock_read_relock(&path).unwrap().0, 5);
+
+    rust.retain_rows_in_place(&[1, 4])
+        .expect("remove rows in place and reload");
+    assert_eq!(rust.row_count(), 2);
+    assert_eq!(TableOracle::lock_read_relock(&path).unwrap().0, 2);
+
+    rust.append_records_and_close(&[sync_extent_row(6)])
+        .expect("append and close");
+    assert_eq!(published_table_sync(&path).unwrap().shape.rows, 3);
+    let cpp = TaqlOracle::query(&path, "SELECT id FROM $1").unwrap();
+    assert_eq!(cpp.grid.rows, [vec!["2"], vec!["5"], vec!["6"]]);
+
+    let mut lock = TableWriteLock::acquire(&path, 1).expect("caller-owned write lock");
+    let table = Table::open(TableOptions::new(&path)).expect("reopen under the write lock");
+    let mut append = table
+        .prepare_record_append(&[sync_extent_row(7)], &mut lock)
+        .expect("stage an append under the caller's lock");
+    append.publish().expect("write the prepared append");
+    append.synchronize().expect("publish the row extent");
+    drop(append);
+    assert_eq!(Table::rows_on_disk(&path).unwrap(), 4);
+    lock.release().expect("release the caller's lock");
+    assert_eq!(TableOracle::lock_read_relock(&path).unwrap().0, 4);
 }
 
 impl Drop for HeldCppReaderProcess {

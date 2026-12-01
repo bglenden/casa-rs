@@ -949,12 +949,18 @@ pub(crate) struct CppHeldReaderHandle(std::ptr::NonNull<std::ffi::c_void>);
 /// Open the table at `path` in C++ casacore with `UserLocking`, without
 /// taking a lock, and keep it and its Int column "id" open.
 #[cfg(has_casacore_cpp)]
-pub(crate) fn cpp_held_reader_open(path: &std::path::Path) -> Result<CppHeldReaderHandle, String> {
+pub(crate) fn cpp_held_reader_open(
+    path: &std::path::Path,
+    rows_to_keep: Option<u64>,
+) -> Result<CppHeldReaderHandle, String> {
     let c_path =
         CasacoreOracleRuntime::c_path("table path", path).map_err(|error| error.to_string())?;
     let mut reader: *mut std::ffi::c_void = std::ptr::null_mut();
     let mut error: *mut std::ffi::c_char = std::ptr::null_mut();
-    let rc = unsafe { cpp_table_held_reader_open(c_path.as_ptr(), &mut reader, &mut error) };
+    let rows_to_keep = rows_to_keep.as_ref().map_or(std::ptr::null(), |rows| rows);
+    let rc = unsafe {
+        cpp_table_held_reader_open(c_path.as_ptr(), rows_to_keep, &mut reader, &mut error)
+    };
     unsafe {
         CasacoreOracleRuntime::cpp_status("table.held_reader_open", rc, error, cpp_table_free_error)
     }

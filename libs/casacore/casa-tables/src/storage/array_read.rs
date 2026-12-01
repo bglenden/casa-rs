@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use super::metadata::row_hint_for_selected_rows;
 use super::*;
 
 impl CompositeStorage {
@@ -280,10 +279,7 @@ impl CompositeStorage {
             return array_column_from_snapshot(&snapshot, column);
         }
 
-        let nrrow = table_dat
-            .nrrow
-            .max(table_dat.column_set.nrrow)
-            .max(row_hint.unwrap_or(0)) as usize;
+        let nrrow = table_dat.effective_row_count(table_path, row_hint) as usize;
         let dm_seq_nr = table_dat
             .column_set
             .columns
@@ -416,7 +412,6 @@ impl CompositeStorage {
         }
         // A virtual column, or a layout its data manager cannot read row by
         // row, is read as a whole column.
-        let row_hint = row_hint_for_selected_rows(table_path, table_dat, selected_rows, row_hint);
         let values = self.load_plain_array_column(table_path, table_dat, column, row_hint)?;
         Ok(select_array_rows(&values, selected_rows))
     }

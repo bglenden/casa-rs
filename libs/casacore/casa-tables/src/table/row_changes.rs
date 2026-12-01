@@ -455,6 +455,7 @@ impl Table {
         &mut self,
         path: &Path,
         first: usize,
+        lock: Option<&mut TableWriteLock>,
     ) -> Result<(), TableError> {
         let dat = crate::storage::table_control::read_table_dat(
             &path.join(crate::storage::TABLE_CONTROL_FILE),
@@ -491,10 +492,44 @@ impl Table {
                 existing_scalar: None,
             },
         )?;
-        self.note_persisted_write(path);
-        plan.publish()?;
+        self.publish_row_edit(path, plan, lock)?;
         self.inner.note_rows_persisted();
         self.inner.note_append_saved();
+        Ok(())
+    }
+
+    fn publish_row_edit(
+        &self,
+        path: &Path,
+        plan: StagedEdit<'_>,
+        mut external: Option<&mut TableWriteLock>,
+    ) -> Result<(), TableError> {
+        let mut edit = plan.prepare_publication(true)?;
+        self.note_persisted_write(path);
+        if let Some(lock) = external.as_mut() {
+            lock.record_write();
+        }
+        #[cfg(unix)]
+        let lock = match external {
+            Some(lock) => Some(lock.sync_file()?),
+            None => self
+                .lock_state
+                .as_ref()
+                .filter(|state| state.lock_file.has_lock(LockType::Write))
+                .map(|state| &state.lock_file),
+        };
+        let result = edit.apply().and_then(|()| {
+            // Later I/O can run before the write lock releases and advances
+            // the modify counters. Give it the descriptor's new extent now.
+            #[cfg(unix)]
+            if let Some(lock) = lock {
+                crate::lock::publish_persisted_rows(lock, path)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            return Err(edit.restore_after(error).into());
+        }
         Ok(())
     }
 
@@ -534,7 +569,7 @@ impl Table {
             return Ok(());
         }
         self.edit_clean_layout("add columns in place", move |this, path, mut dat, old| {
-            dat.raise_row_count(old);
+            dat.set_row_count(old);
             let plan =
                 StagedEdit::stage_columns(path, dat, columns, manager, this.data_manager_info())?;
             this.note_persisted_write(path);
@@ -572,7 +607,7 @@ impl Table {
         self.edit_clean_layout(
             "add compressed arrays in place",
             move |this, path, mut dat, old| {
-                dat.raise_row_count(old);
+                dat.set_row_count(old);
                 let groups = arrays.iter().flat_map(CompressedComplexArray::groups);
                 let plan =
                     StagedEdit::stage_column_groups(path, dat, groups, this.data_manager_info())?;
@@ -584,7 +619,15 @@ impl Table {
     }
 
     fn edit_rows_in_place(&mut self, rows: Rows<'_>, reload: bool) -> Result<(), TableError> {
-        self.edit_clean_layout("edit rows in place", |this, path, dat, old| {
+        #[cfg(unix)]
+        let mut lock = self
+            .path()
+            .filter(|_| self.kind == TableKind::Plain && self.lock_state.is_none())
+            .map(|path| TableWriteLock::acquire(path, 1))
+            .transpose()?;
+        #[cfg(not(unix))]
+        let mut lock = None;
+        let result = self.edit_clean_layout("edit rows in place", |this, path, dat, old| {
             if let Rows::Keep(kept) = rows {
                 if kept.last().is_some_and(|&row| row as u64 >= old) {
                     return Err(TableError::Storage("retained row is out of range".into()));
@@ -594,22 +637,8 @@ impl Table {
                 }
             }
             let plan = StagedEdit::stage(path, dat, old, rows)?;
-            this.note_persisted_write(path);
-            plan.publish()?;
+            this.publish_row_edit(path, plan, lock.as_mut())?;
             if reload {
-                // Publish the count before reopening; the old lock sync
-                // count otherwise hides removals.
-                #[cfg(unix)]
-                if let Some(state) = this.lock_state.as_ref()
-                    && state.lock_file.has_lock(LockType::Write)
-                {
-                    crate::lock::publish_persisted_rows(&state.lock_file, &state.path).map_err(
-                        |error| TableError::LockIo {
-                            path: state.path.display().to_string(),
-                            message: error.to_string(),
-                        },
-                    )?;
-                }
                 this.note_full_save(path);
                 this.reload_disk_state_at(path)
             } else {
@@ -618,7 +647,8 @@ impl Table {
                 this.mark_flushed();
                 Ok(())
             }
-        })
+        });
+        result.and(lock.map_or(Ok(()), TableWriteLock::release))
     }
 
     fn edit_clean_layout(
@@ -679,6 +709,27 @@ mod prepared_append_tests {
         lock.record_write();
         lock.sync_recorded_write().unwrap();
         (Table::open(TableOptions::new(path)).unwrap(), lock)
+    }
+
+    #[test]
+    fn failed_in_place_append_sync_restores_the_previous_extent() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("append.tab");
+        let (mut table, lock) = make_table(&path);
+        lock.release().unwrap();
+        let files = ["table.dat", "table.f0"].map(|file| path.join(file));
+        let read_files = || files.each_ref().map(|file| std::fs::read(file).unwrap());
+        let before = read_files();
+
+        crate::lock::inject_short_sync_write();
+        assert!(table.append_records_in_place(&[record(8)]).is_err());
+        assert_eq!(read_files(), before);
+        assert_eq!(Table::rows_on_disk(&path).unwrap(), 1);
+        assert_eq!(table.row_count(), 1);
+
+        table.append_records_in_place(&[record(8)]).unwrap();
+        assert_eq!(Table::rows_on_disk(&path).unwrap(), 2);
+        assert_eq!(table.row_count(), 2);
     }
 
     #[test]

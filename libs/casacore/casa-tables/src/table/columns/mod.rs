@@ -1006,16 +1006,9 @@ impl Table {
         path: &Path,
         columns: &[&str],
     ) -> Result<HashMap<String, Vec<Option<ScalarValue>>>, TableError> {
-        #[cfg(unix)]
-        let row_hint = crate::lock::read_sync_data_from_table_dir(path)
-            .ok()
-            .flatten()
-            .map(|sync| sync.nrrow);
-        #[cfg(not(unix))]
-        let row_hint = None;
         let names = columns.iter().copied().collect::<HashSet<_>>();
         let snapshot =
-            CompositeStorage.load_named_scalar_columns_with_row_hint(path, &names, row_hint)?;
+            CompositeStorage.load_named_scalar_columns_with_row_hint(path, &names, None)?;
         for &column in columns {
             if !snapshot.columns.contains_key(column) {
                 return Err(TableError::SchemaColumnUnknown {

@@ -3,43 +3,18 @@
 //! `table.dat` describing (#880).
 //!
 //! casacore rewrites `table.dat` only when a table's structure changed or
-//! the table is closed (`PlainTable::putFile`). Adding rows does not count
-//! as a change, so between those writes it publishes new rows in
-//! `table.lock`'s sync data alone, and `table.dat` trails them; a process
-//! that never closes the table, as CASA 6.7.6's simulator after a mosaic
-//! predict, leaves it so. casa-rs opens such a table with the published
-//! count. A partial save reads `table.dat` back from disk and writes it
-//! again, so it must bring the file's counts up to the table's: casacore
-//! checks every storage manager's rows against them.
+//! the table is closed (`PlainTable::putFile`). Row additions and removals
+//! can publish a different count in `table.lock`'s sync data. A partial save
+//! that rewrites `table.dat` uses the persisted count for both descriptor
+//! fields because casacore reconciles storage managers against that count.
 
 use super::*;
 use crate::storage::table_control::TableDatContents;
 
 /// The rows the table at `table_dir` holds as persisted, counted as
-/// [`Table::open`] counts them: the largest of `table.dat`'s two counts and
-/// the count the sync data publishes.
+/// [`Table::open`] counts them, preferring a nonzero published sync count.
 pub(super) fn persisted_row_count(table_dir: &Path, table_dat: &TableDatContents) -> u64 {
-    table_dat
-        .nrrow
-        .max(table_dat.column_set.nrrow)
-        .max(published_row_count(table_dir))
-}
-
-/// The row count `table.lock`'s sync data publishes for the table at
-/// `table_dir`, 0 when there is none to read.
-pub(super) fn published_row_count(table_dir: &Path) -> u64 {
-    #[cfg(unix)]
-    {
-        crate::lock::read_sync_data_from_table_dir(table_dir)
-            .ok()
-            .flatten()
-            .map_or(0, |sync| sync.nrrow)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = table_dir;
-        0
-    }
+    table_dat.effective_row_count(table_dir, None)
 }
 
 impl Table {

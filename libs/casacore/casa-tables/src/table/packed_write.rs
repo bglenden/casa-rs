@@ -71,7 +71,7 @@ impl TableWritePlan<'_> {
             return Ok(false);
         }
         let persisted_rows = table.require_persisted_rows(path, &table_dat)?;
-        table_dat.raise_row_count(persisted_rows);
+        table_dat.set_row_count(persisted_rows);
         let Some(update) = CompositeStorage.prepare_packed_array_update(
             path,
             &table_dat,
@@ -133,7 +133,7 @@ impl TableWritePlan<'_> {
             return Ok(false);
         }
         let persisted_rows = table.require_persisted_rows(path, &table_dat)?;
-        table_dat.raise_row_count(persisted_rows);
+        table_dat.set_row_count(persisted_rows);
         let mut updates = Vec::with_capacity(columns.len());
         let mut names = HashSet::with_capacity(columns.len());
         for &(name, array) in columns {

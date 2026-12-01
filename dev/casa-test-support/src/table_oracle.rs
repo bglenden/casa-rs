@@ -267,8 +267,22 @@ impl HeldCppTableReader {
     /// Open the table at `path`, which has an Int column "id", without
     /// taking a lock.
     pub fn open(path: &std::path::Path) -> Result<Self, OracleError> {
+        Self::open_impl(path, None)
+    }
+
+    /// Remove trailing rows under a C++ write lock and release the lock
+    /// while keeping the table open. The lock's sync data reflects the
+    /// shorter table before casacore rewrites `table.dat` at close.
+    pub fn open_after_shrink(
+        path: &std::path::Path,
+        rows_to_keep: u64,
+    ) -> Result<Self, OracleError> {
+        Self::open_impl(path, Some(rows_to_keep))
+    }
+
+    fn open_impl(path: &std::path::Path, rows_to_keep: Option<u64>) -> Result<Self, OracleError> {
         table_operation!("table.held_reader_open", {
-            cpp_held_reader_open(path)
+            cpp_held_reader_open(path, rows_to_keep)
                 .map(|handle| Self {
                     handle: Some(handle),
                 })

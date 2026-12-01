@@ -137,19 +137,25 @@ impl TableDatContents {
         super::asdm_stman::Column::of(name, column.require_primitive_type()?)
     }
 
-    /// Bring both of `table.dat`'s row counts up to `rows`, the table's rows
-    /// as persisted, read from the disk (`table.lock`'s sync data) and not
-    /// from a handle, before the file read from disk is written back, as
-    /// casacore's `PlainTable::putFile` writes its `nrrow_p`.
-    /// The file can trail the table: casacore publishes added rows in the
-    /// sync data, which casa-rs takes as the table's count, and rewrites
-    /// `table.dat` only at its next full write, which a process that never
-    /// closes the table never makes (CASA 6.7.6's simulator after a mosaic
-    /// predict, #880). casacore checks every storage manager's rows against
-    /// the count the file gives. No count is lowered, as casa-rs opens a
-    /// table with the largest count (#882).
-    pub(crate) fn raise_row_count(&mut self, rows: u64) {
-        let rows = rows.max(self.nrrow).max(self.column_set.nrrow);
+    /// Resolve the row count as casacore's `PlainTable` does. A nonzero
+    /// sync count takes precedence over the Table header. `row_hint` holds
+    /// an already observed count when the caller has one.
+    pub(crate) fn effective_row_count(&self, table: &Path, row_hint: Option<u64>) -> u64 {
+        #[cfg(unix)]
+        let row_hint = row_hint.or_else(|| {
+            crate::lock::read_sync_data_from_table_dir(table)
+                .ok()
+                .flatten()
+                .map(|sync| sync.nrrow)
+        });
+        #[cfg(not(unix))]
+        let _ = table;
+        row_hint.filter(|&rows| rows != 0).unwrap_or(self.nrrow)
+    }
+
+    /// Set both descriptor counts to the persisted row count. Casacore
+    /// can publish a grow or shrink in the lock file ahead of `table.dat`.
+    pub(crate) fn set_row_count(&mut self, rows: u64) {
         self.nrrow = rows;
         self.column_set.nrrow = rows;
     }

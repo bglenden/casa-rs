@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 use super::*;
-#[cfg(unix)]
-use crate::lock::read_sync_data_from_table_dir;
 use crate::storage::StorageProfiler;
 use crate::storage::table_control::StagedTableDat;
 use casa_core::{ArrayValue, ScalarValue};
@@ -57,7 +55,7 @@ impl Table {
 
     pub(super) fn open_with_sync_row_hint(
         options: TableOptions,
-        preloaded_sync_row_hint: Option<usize>,
+        preloaded_sync_row_hint: Option<u64>,
     ) -> Result<Self, TableError> {
         let profile_open = crate::storage::table_open_profile_enabled();
         let open_started_at = std::time::Instant::now();
@@ -80,15 +78,17 @@ impl Table {
             );
         }
         let storage = CompositeStorage;
-        let snapshot = storage.load_metadata_only(&options.path).map_err(|error| {
-            tracing::error!(
-                casa.priority = "SEVERE",
-                path = %options.path.display(),
-                error = %error,
-                "failed to open CASA table"
-            );
-            error
-        })?;
+        let snapshot = storage
+            .load_metadata_only_with_row_hint(&options.path, preloaded_sync_row_hint)
+            .map_err(|error| {
+                tracing::error!(
+                    casa.priority = "SEVERE",
+                    path = %options.path.display(),
+                    error = %error,
+                    "failed to open CASA table"
+                );
+                error
+            })?;
         if profile_open {
             tracing::debug!(target: crate::storage::TABLE_OPEN_PROFILE,
                 "table_open_profile path={} stage=load_metadata_only rows={} dm_count={} elapsed_s={:.3}",
@@ -98,19 +98,8 @@ impl Table {
                 open_started_at.elapsed().as_secs_f64(),
             );
         }
-        #[cfg(unix)]
-        let row_hint = match preloaded_sync_row_hint {
-            Some(hint) => hint,
-            None => read_sync_data_from_table_dir(&options.path)
-                .ok()
-                .flatten()
-                .map(|sync| sync.nrrow as usize)
-                .unwrap_or(0),
-        };
-        #[cfg(not(unix))]
-        let row_hint = preloaded_sync_row_hint.unwrap_or(0);
         if Self::memory_manager_snapshot(&snapshot) {
-            let rows = snapshot.row_count.max(row_hint);
+            let rows = snapshot.row_count;
             return Ok(Self::from_memory_manager_snapshot(
                 options.path.clone(),
                 snapshot,
@@ -121,7 +110,7 @@ impl Table {
         let info = snapshot.table_info;
         let mut table = Self {
             inner: TableImpl::with_lazy_rows_keywords_and_schema(
-                snapshot.row_count.max(row_hint),
+                snapshot.row_count,
                 snapshot.keywords,
                 snapshot.column_keywords,
                 snapshot.schema,
@@ -143,9 +132,8 @@ impl Table {
         table.inner.track_dirty_changes();
         if profile_open {
             tracing::debug!(target: crate::storage::TABLE_OPEN_PROFILE,
-                "table_open_profile path={} stage=done row_hint={} rows={} elapsed_s={:.3}",
+                "table_open_profile path={} stage=done rows={} elapsed_s={:.3}",
                 options.path.display(),
-                row_hint,
                 table.row_count(),
                 open_started_at.elapsed().as_secs_f64(),
             );
@@ -365,10 +353,7 @@ impl Table {
             return Ok(());
         }
         let snapshot = StorageSnapshot {
-            // The rows the sync data at the target publishes, which its
-            // `table.dat` can trail (#880). This save writes no rows, so this
-            // handle's own count, which includes unsaved ones, is not used.
-            row_count: persisted_rows::published_row_count(&options.path) as usize,
+            row_count: 0,
             rows: Vec::new(),
             undefined_cells: Vec::new(),
             keywords: self.inner.keywords().clone(),
