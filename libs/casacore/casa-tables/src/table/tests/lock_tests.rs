@@ -891,3 +891,38 @@ fn a_partial_manager_rewrite_publishes_only_selected_cells() {
         &ScalarValue::Int32(5)
     );
 }
+
+#[test]
+fn is_shared_in_process_and_exclusive_replacement_detect_unlocked_handles() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let opts = build_test_table_on_disk(tmp.path(), DataManagerKind::StManAipsIO);
+    let path = opts.path().to_path_buf();
+
+    // Unlocked UserLocking handle holds the lock file in this process without an access lock.
+    let mut unlocked =
+        Table::open_with_lock(opts.clone(), LockOptions::new(LockMode::UserLocking)).unwrap();
+    assert!(!unlocked.has_lock(LockType::Read));
+    assert!(!unlocked.has_lock(LockType::Write));
+
+    let write_lock = crate::TableWriteLock::acquire_to_reread(&path, 1).unwrap();
+    assert!(write_lock.is_shared_in_process());
+    drop(write_lock);
+
+    // Exclusive replacement check fails BEFORE taking a write lock on the held handle.
+    assert!(crate::publication::lock_table_tree_for_exclusive_replacement(&path).is_err());
+    assert!(unlocked.lock(LockType::Write, 1).unwrap());
+    unlocked.unlock().unwrap();
+    drop(unlocked);
+
+    // TableUseLock also registers an in-process handle on the lock file.
+    let use_lock = crate::TableUseLock::acquire(&path).unwrap();
+    let write_lock = crate::TableWriteLock::acquire_to_reread(&path, 1).unwrap();
+    assert!(write_lock.is_shared_in_process());
+    drop(write_lock);
+    assert!(crate::publication::lock_table_tree_for_exclusive_replacement(&path).is_err());
+    drop(use_lock);
+
+    let locks = crate::publication::lock_table_tree_for_exclusive_replacement(&path).unwrap();
+    assert_eq!(locks.len(), 1);
+    assert!(!locks[0].is_shared_in_process());
+}

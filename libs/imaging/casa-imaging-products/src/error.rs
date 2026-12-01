@@ -30,6 +30,17 @@ pub enum ProductsError {
         #[source]
         source: std::io::Error,
     },
+    /// An existing product image or one of its subtables is held open and
+    /// cannot be replaced.
+    #[error("cannot replace {} while {} is open ({reason})", path.display(), table.display())]
+    ImageInUse {
+        /// The product image target path.
+        path: PathBuf,
+        /// The image or subtable (`mask0`, `logtable`, ...) held open.
+        table: PathBuf,
+        /// Why replacement was refused.
+        reason: String,
+    },
     /// A product window exceeded its shape or admitted capacity.
     #[error("product window exceeds its admitted shape or capacity")]
     InvalidWindow,

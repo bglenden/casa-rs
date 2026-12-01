@@ -41,6 +41,7 @@ mod history;
 mod interfaces;
 mod masks;
 mod metadata;
+mod replacement;
 mod storage;
 
 pub use history::add_image_history;
@@ -52,6 +53,7 @@ pub use masks::make_paged_mask_record;
 pub(crate) use masks::slice_mask_array;
 pub(crate) use masks::validate_mask_slice_write;
 pub(crate) use masks::validate_new_mask_name;
+pub use replacement::{ImageReplacementError, ImageReplacementLock};
 pub use storage::image_pixel_type;
 use storage::*;
 

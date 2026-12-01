@@ -1231,3 +1231,96 @@ fn fifty_gib_spectral_cube_streams_selected_planes_with_bounded_storage() {
             <= DEFAULT_TILED_ARRAY_CACHE_BYTES + 4 * 1024 * 1024
     );
 }
+
+#[test]
+fn replacement_lock_handles_absent_plain_and_raced_targets() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let missing = directory.path().join("missing.image");
+    let guard = ImageReplacementLock::acquire(&missing).expect("absent target acquires");
+
+    // Non-replacing publish refuses to overwrite/swap if a directory races into place.
+    std::fs::create_dir(&missing).expect("raced target dir");
+    let staged_parent = tempfile::tempdir_in(directory.path()).expect("stage parent");
+    let staged = staged_parent.path().join("missing.image");
+    std::fs::create_dir(&staged).expect("staged dir");
+    assert!(guard.publish_directory(&staged, &missing).is_err());
+
+    let plain_dir = directory.path().join("plain-dir");
+    std::fs::create_dir(&plain_dir).expect("mkdir");
+    assert!(ImageReplacementLock::acquire(&plain_dir).is_ok());
+
+    #[cfg(unix)]
+    {
+        let link = directory.path().join("dangling.image");
+        std::os::unix::fs::symlink(directory.path().join("nowhere"), &link).expect("symlink");
+        let link_guard = ImageReplacementLock::acquire(&link).expect("acquire on symlink");
+        let staged_link = staged_parent.path().join("dangling.image");
+        std::fs::create_dir(&staged_link).expect("staged dir");
+        assert!(link_guard.publish_directory(&staged_link, &link).is_err());
+        assert!(link.symlink_metadata().expect("meta").is_symlink());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn replacement_lock_refuses_open_image_and_open_mask_subtable() {
+    use casa_tables::{LockMode, LockOptions};
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let image_path = directory.path().join("masked.image");
+    let mut image =
+        PagedImage::<f32>::create(vec![4, 4], make_coords(), &image_path).expect("create image");
+    let pixels = ArrayD::from_elem(IxDyn(&[4, 4]), 1.0f32);
+    image.put_slice(&pixels, &[0, 0]).expect("put pixels");
+    let mask = ArrayD::from_elem(IxDyn(&[4, 4]), true);
+    image
+        .put_mask_slice("mask0", &mask, &[0, 0])
+        .expect("put mask0");
+    image.set_default_mask("mask0").expect("set default mask");
+    image.save().expect("save image");
+    drop(image);
+
+    {
+        let _guard = ImageReplacementLock::acquire(&image_path).expect("closed image acquires");
+    }
+
+    let mut held_image =
+        AnyPagedImage::open_with_lock(&image_path, 1).expect("open_with_lock image");
+    let err = ImageReplacementLock::acquire(&image_path).expect_err("open image must be refused");
+    assert!(
+        matches!(
+            err,
+            ImageReplacementError::InUse { ref image, ref table, .. }
+                if image == &image_path && table == &image_path
+        ),
+        "unexpected error for open image: {err:?}"
+    );
+    // Refusing an in-process handle must not claim a transient write lock on it.
+    let AnyPagedImage::Float32(ref mut inner) = held_image else {
+        panic!("expected Float32 image");
+    };
+    assert!(inner.lock(casa_tables::LockType::Write, 1).unwrap());
+    drop(held_image);
+
+    for subtable in ["mask0", "logtable"] {
+        let sub_path = image_path.join(subtable);
+        let held_sub = Table::open_with_lock(
+            TableOptions::new(&sub_path),
+            LockOptions::new(LockMode::AutoLocking),
+        )
+        .expect("open_with_lock subtable");
+        let sub_err =
+            ImageReplacementLock::acquire(&image_path).expect_err("open subtable must be refused");
+        assert!(
+            matches!(
+                sub_err,
+                ImageReplacementError::InUse { ref image, ref table, .. }
+                    if image == &image_path && table == &sub_path
+            ),
+            "unexpected error for open {subtable}: {sub_err:?}"
+        );
+        drop(held_sub);
+    }
+
+    assert!(ImageReplacementLock::acquire(&image_path).is_ok());
+}

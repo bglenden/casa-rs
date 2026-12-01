@@ -1353,6 +1353,26 @@ pub(crate) fn cpp_held_image_reader_read(
     Ok((sum, values as u64, valid as u64))
 }
 
+/// Take a read lock on the held image, read only its pixels (without opening its
+/// default mask) and release the lock, keeping the image open.
+#[cfg(has_casacore_cpp)]
+pub(crate) fn cpp_held_image_reader_read_pixels_only(
+    reader: &mut CppHeldImageReaderHandle,
+) -> Result<(f64, u64), String> {
+    let mut sum = 0.0;
+    let mut values: i64 = 0;
+    let mut error: *mut std::ffi::c_char = std::ptr::null_mut();
+    let rc = unsafe {
+        cpp_image_held_reader_read_pixels_only(reader.0.as_ptr(), &mut sum, &mut values, &mut error)
+    };
+    if rc != 0 {
+        return Err(unsafe {
+            CasacoreOracleRuntime::cpp_error_message(error, cpp_table_free_error)
+        });
+    }
+    Ok((sum, values as u64))
+}
+
 /// Close the held image.
 #[cfg(has_casacore_cpp)]
 pub(crate) fn cpp_held_image_reader_close(reader: CppHeldImageReaderHandle) {

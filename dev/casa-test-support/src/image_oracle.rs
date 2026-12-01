@@ -638,6 +638,19 @@ impl HeldCppImageReader {
                 })
         })
     }
+    /// Take a read lock, read only pixels without opening the default mask, and
+    /// release the lock, keeping the image open.
+    pub fn read_pixels_only(&mut self) -> Result<(f64, u64), OracleError> {
+        image_operation!("image.held_reader_read_pixels_only", {
+            let handle = self.handle.as_mut().expect("an open reader");
+            cpp_held_image_reader_read_pixels_only(handle).map_err(|message| {
+                OracleError::CppFailure {
+                    operation: "image.held_reader_read_pixels_only",
+                    message,
+                }
+            })
+        })
+    }
 }
 
 impl Drop for HeldCppImageReader {
