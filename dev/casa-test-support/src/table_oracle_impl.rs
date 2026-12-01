@@ -253,9 +253,12 @@ pub enum CppTableFixture {
     IsmIndirectArraysBigEndian,
     /// ISM bucket starts: TIME (Double, `4e9 + row`) and NAME (String,
     /// `r<row>:` and 600 copies of the row's letter), 8 rows, stored with
-    /// `IncrementalStMan`. In casa-rs's buckets a value changes at every
-    /// bucket's first row. Full CC/CR/RC cross-matrix.
+    /// `IncrementalStMan`. Full CC/CR/RC cross-matrix.
     IsmBucketStarts,
+    /// ISM near bucket size: TIME and NAME (17,000-byte strings forcing a new
+    /// 32 KiB bucket each row, plus a 31,000-byte string near casacore's 32 KiB
+    /// limit), 5 rows, stored with `IncrementalStMan`. Full CC/CR/RC matrix.
+    IsmNearBucketSize,
 }
 
 /// A C++ fixture entry point: it writes or verifies the table at a path and
@@ -297,6 +300,10 @@ fn cell_fixture_entries(fixture: CppTableFixture) -> Result<CellFixtureEntries, 
         CppTableFixture::IsmBucketStarts => (
             cpp_table_write_ism_bucket_starts,
             cpp_table_verify_ism_bucket_starts,
+        ),
+        CppTableFixture::IsmNearBucketSize => (
+            cpp_table_write_ism_near_bucket_size,
+            cpp_table_verify_ism_near_bucket_size,
         ),
         other => return Err(format!("{other:?} has no C++ write and verify")),
     };

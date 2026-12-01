@@ -6,17 +6,24 @@ use std::path::Path;
 
 use super::super::stman_array_file::StManArrayFileWriter;
 use super::{
-    CasacoreDataType, ColumnDescContents, ColumnSources, EncodedCells, ISM_BUCKET_TARGET_ROWS,
-    ISM_HEADER_SIZE, SCALAR_BLOCK_CELLS, StorageError, encode_cell, is_ism_indirect_array,
-    ism_element_size, serialize_ism_dm_blob, serialize_ism_header, serialize_ism_index,
+    CasacoreDataType, ColumnDescContents, ColumnSources, EncodedCells, ISM_BUCKET_FALLBACK_ROWS,
+    ISM_BUCKET_MIN_ROWS, ISM_BUCKET_TARGET_ROWS, ISM_HEADER_SIZE, ISM_MAX_AUTO_BUCKET_SIZE,
+    ISM_MAX_BUCKET_SIZE, ISM_MIN_BUCKET_SIZE, ISM_UINT_SIZE, ISM_VAR_ELEMENT_ESTIMATE_BYTES,
+    SCALAR_BLOCK_CELLS, StorageError, encode_cell, is_ism_indirect_array, ism_element_size,
+    serialize_ism_dm_blob, serialize_ism_header, serialize_ism_index,
     write_ism_file_scalar_run_columns,
 };
 
-/// Each column's element type and element count, and the bucket size, of
-/// an IncrementalStMan file: room
-/// for [`ISM_BUCKET_TARGET_ROWS`] rows of every value and its index entry,
-/// a string counted as 12 bytes. Indirect arrays occupy one Int64 offset.
-fn ism_source_layout(
+/// Compute each column's `(data_type, element_count)` and the automatic bucket
+/// size using casacore 3.7.1 `ISMBase::init()` (`tables/DataMan/ISMBase.cc`)
+/// and `ISMColumn::init()` (`tables/DataMan/ISMColumn.cc`).
+///
+/// Targets 100 rows with a 32,768-byte floor and 327,680-byte soft ceiling,
+/// stepping down to 10 rows and then `max(2 rows, 327_680)`, and rejects sizes
+/// reaching the 28-bit offset limit (`1 << 28`). Variable-length string
+/// elements count `4 * (nrelem + 1)` fixed bytes plus 32 estimated variable
+/// bytes per element; indirect arrays occupy one 8-byte `Int64` offset.
+pub(super) fn ism_source_layout(
     col_descs: &[ColumnDescContents],
 ) -> Result<(Vec<(CasacoreDataType, usize)>, u32), StorageError> {
     if let Some(col_desc) = col_descs.iter().find(|col_desc| col_desc.is_record()) {
@@ -32,29 +39,92 @@ fn ism_source_layout(
                 return Ok((CasacoreDataType::TpInt64, 1));
             }
             let dt = CasacoreDataType::from_primitive_type(c.require_primitive_type()?, false);
-            let nrelem = c.shape.iter().map(|&dim| dim as usize).product::<usize>();
+            let nrelem = c.shape.iter().try_fold(1usize, |acc, &dim| {
+                let extent = usize::try_from(dim).map_err(|_| {
+                    StorageError::FormatMismatch(format!(
+                        "ISM column {} has negative shape extent {dim}",
+                        c.col_name
+                    ))
+                })?;
+                acc.checked_mul(extent).ok_or_else(|| {
+                    StorageError::FormatMismatch(format!(
+                        "ISM column {} shape product overflows usize",
+                        c.col_name
+                    ))
+                })
+            })?;
             Ok((dt, if c.is_array { nrelem } else { 1 }))
         })
         .collect::<Result<_, StorageError>>()?;
-    let fixed_bytes_per_row: usize = col_info
-        .iter()
-        .map(|&(dt, nrelem)| {
-            if dt == CasacoreDataType::TpBool {
-                nrelem.div_ceil(8)
-            } else {
-                let elem = ism_element_size(dt);
-                if elem > 0 { elem * nrelem } else { nrelem * 12 }
-            }
-        })
-        .sum();
-    let index_overhead_per_row = col_descs.len() * 8;
-    let bytes_per_row = fixed_bytes_per_row + index_overhead_per_row;
-    let bucket_size = if bytes_per_row == 0 {
-        128u32
-    } else {
-        let target = (bytes_per_row * ISM_BUCKET_TARGET_ROWS + 4) as u32;
-        target.clamp(128, 327680)
+    let header_size = ISM_UINT_SIZE * (col_descs.len() + 1);
+    let mut fixed_size = 0usize;
+    let mut var_size = 0usize;
+    for &(dt, nrelem) in &col_info {
+        fixed_size = fixed_size
+            .checked_add(2 * ISM_UINT_SIZE)
+            .ok_or_else(|| StorageError::FormatMismatch("ISM fixed size overflow".to_string()))?;
+        let fixed_len = if dt == CasacoreDataType::TpBool {
+            nrelem.div_ceil(8)
+        } else {
+            ism_element_size(dt).checked_mul(nrelem).ok_or_else(|| {
+                StorageError::FormatMismatch("ISM column element size overflow".to_string())
+            })?
+        };
+        if dt == CasacoreDataType::TpString || fixed_len == 0 {
+            let len_header = nrelem
+                .checked_add(1)
+                .and_then(|n| ISM_UINT_SIZE.checked_mul(n))
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("ISM string length header overflow".to_string())
+                })?;
+            let var_bytes = ISM_VAR_ELEMENT_ESTIMATE_BYTES
+                .checked_mul(nrelem)
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch("ISM variable size estimate overflow".to_string())
+                })?;
+            fixed_size = fixed_size.checked_add(len_header).ok_or_else(|| {
+                StorageError::FormatMismatch("ISM fixed size overflow".to_string())
+            })?;
+            var_size = var_size.checked_add(var_bytes).ok_or_else(|| {
+                StorageError::FormatMismatch("ISM variable size overflow".to_string())
+            })?;
+        } else {
+            fixed_size = fixed_size.checked_add(fixed_len).ok_or_else(|| {
+                StorageError::FormatMismatch("ISM fixed size overflow".to_string())
+            })?;
+        }
+    }
+    let row_size = fixed_size.checked_add(var_size).ok_or_else(|| {
+        StorageError::FormatMismatch("ISM row size estimate overflow".to_string())
+    })?;
+    let auto_bucket = |rows: usize| {
+        row_size
+            .checked_mul(rows)
+            .and_then(|bytes| header_size.checked_add(bytes))
     };
+    let mut bucket_size = auto_bucket(ISM_BUCKET_TARGET_ROWS).unwrap_or(usize::MAX);
+    if bucket_size < ISM_MIN_BUCKET_SIZE {
+        bucket_size = ISM_MIN_BUCKET_SIZE;
+    } else if bucket_size > ISM_MAX_AUTO_BUCKET_SIZE {
+        bucket_size = match auto_bucket(ISM_BUCKET_FALLBACK_ROWS) {
+            Some(size) if size <= ISM_MAX_AUTO_BUCKET_SIZE => size,
+            _ => auto_bucket(ISM_BUCKET_MIN_ROWS)
+                .ok_or_else(|| {
+                    StorageError::FormatMismatch(
+                        "IncrementalStMan bucket size exceeds 28 bits".to_string(),
+                    )
+                })?
+                .max(ISM_MAX_AUTO_BUCKET_SIZE),
+        };
+    }
+    if bucket_size >= ISM_MAX_BUCKET_SIZE {
+        return Err(StorageError::FormatMismatch(format!(
+            "IncrementalStMan bucket size {bucket_size} exceeds 28 bits (>= {ISM_MAX_BUCKET_SIZE})"
+        )));
+    }
+    let bucket_size = u32::try_from(bucket_size).map_err(|_| {
+        StorageError::FormatMismatch("IncrementalStMan bucket size exceeds u32".to_string())
+    })?;
     Ok((col_info, bucket_size))
 }
 
@@ -94,6 +164,11 @@ pub(super) fn write_ism_column_sources_with_layout(
     if (bucket_size as usize) < 4 + 12 * ncol {
         return Err(StorageError::FormatMismatch(format!(
             "IncrementalStMan bucket size {bucket_size} cannot hold an index for {ncol} columns"
+        )));
+    }
+    if (bucket_size as usize) >= ISM_MAX_BUCKET_SIZE {
+        return Err(StorageError::FormatMismatch(format!(
+            "IncrementalStMan bucket size {bucket_size} exceeds 28 bits (>= {ISM_MAX_BUCKET_SIZE})"
         )));
     }
 

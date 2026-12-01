@@ -730,10 +730,13 @@ fn ism_indirect_arrays_write_endian_cross_matrix() {
     ));
 }
 
-// --- Values that change at a bucket's first row ---
+// --- Values that change at a bucket's first row & near casacore's bucket limit ---
 
 /// Rows of the bucket-starts fixture.
 const BUCKET_START_ROWS: usize = 8;
+
+/// Rows of the near-bucket-size fixture.
+const NEAR_BUCKET_ROWS: usize = 5;
 
 /// The NAME of `row` in the bucket-starts fixture: `r<row>:` and 600 copies
 /// of the row's letter.
@@ -742,28 +745,33 @@ fn bucket_start_name(row: usize) -> String {
     format!("r{row}:{}", String::from(letter).repeat(600))
 }
 
-/// TIME and NAME change in every row, and casa-rs's buckets, sized for
-/// 12-byte strings, hold one NAME each, so a value changes at the first row
-/// of every bucket. The row writer once kept a copy of the previous row's
-/// values there too, overflowed the bucket and lost the tail of the data
-/// to the bucket index (#852, ISM bucket layouts).
-fn ism_bucket_starts_fixture() -> TableFixture {
+/// The NAME of `row` in the near-bucket-size fixture: rows 0..4 hold 17,000
+/// copies (forcing a new 32 KiB bucket on every row), and row 4 holds
+/// 31,000 copies (near casacore's 32,768-byte default minimum bucket limit).
+fn near_bucket_name(row: usize) -> String {
+    let letter = char::from(b'a' + (row % 26) as u8);
+    let count = if row == 4 { 31_000 } else { 17_000 };
+    format!("r{row}:{}", String::from(letter).repeat(count))
+}
+
+fn ism_string_table_fixture(
+    rows_len: usize,
+    name_fn: fn(usize) -> String,
+    cpp_fixture: CppTableFixture,
+) -> TableFixture {
     let schema = TableSchema::new(vec![
         ColumnSchema::scalar("TIME", PrimitiveType::Float64),
         ColumnSchema::scalar("NAME", PrimitiveType::String),
     ])
     .expect("schema");
-    let rows = (0..BUCKET_START_ROWS)
+    let rows = (0..rows_len)
         .map(|row| {
             RecordValue::new(vec![
                 RecordField::new(
                     "TIME",
                     Value::Scalar(ScalarValue::Float64(4.0e9 + row as f64)),
                 ),
-                RecordField::new(
-                    "NAME",
-                    Value::Scalar(ScalarValue::String(bucket_start_name(row))),
-                ),
+                RecordField::new("NAME", Value::Scalar(ScalarValue::String(name_fn(row)))),
             ])
         })
         .collect();
@@ -772,10 +780,28 @@ fn ism_bucket_starts_fixture() -> TableFixture {
         rows,
         table_keywords: RecordValue::default(),
         column_keywords: vec![],
-        cpp_fixture: Some(CppTableFixture::IsmBucketStarts),
+        cpp_fixture: Some(cpp_fixture),
         tile_shape: None,
         column_bindings: Vec::new(),
     }
+}
+
+/// 8 rows of TIME + 600-byte NAME strings (#852, now sized at 32 KiB per #868).
+fn ism_bucket_starts_fixture() -> TableFixture {
+    ism_string_table_fixture(
+        BUCKET_START_ROWS,
+        bucket_start_name,
+        CppTableFixture::IsmBucketStarts,
+    )
+}
+
+/// 5 rows of TIME + 17,000..31,000-byte NAME strings near casacore's 32 KiB bucket size (#868).
+fn ism_near_bucket_size_fixture() -> TableFixture {
+    ism_string_table_fixture(
+        NEAR_BUCKET_ROWS,
+        near_bucket_name,
+        CppTableFixture::IsmNearBucketSize,
+    )
 }
 
 #[test]
@@ -796,10 +822,30 @@ fn ism_bucket_starts_endian_cross_matrix() {
     ));
 }
 
-/// The table saved from generated columns, which the column-source writer
-/// writes, reads in casacore too.
 #[test]
-fn ism_bucket_starts_generated_save_reads_in_cpp() {
+fn ism_near_bucket_size_cross_matrix() {
+    let fixture = ism_near_bucket_size_fixture();
+    assert_matrix_results(&run_full_cross_matrix(
+        &fixture,
+        ManagerKind::IncrementalStMan,
+    ));
+}
+
+#[test]
+fn ism_near_bucket_size_endian_cross_matrix() {
+    let fixture = ism_near_bucket_size_fixture();
+    assert_matrix_results(&run_endian_cross_matrix(
+        &fixture,
+        ManagerKind::IncrementalStMan,
+    ));
+}
+
+fn assert_generated_string_save_reads_in_cpp(
+    rows_len: usize,
+    name_fn: fn(usize) -> String,
+    fixture_template: &TableFixture,
+    cpp_fixture: CppTableFixture,
+) {
     if !casa_test_support::casacore_oracle_available() {
         eprintln!("skipping: C++ backend unavailable");
         return;
@@ -807,20 +853,20 @@ fn ism_bucket_starts_generated_save_reads_in_cpp() {
     let dir = tempfile::tempdir().expect("tempdir");
     for endian in [EndianFormat::BigEndian, EndianFormat::LittleEndian] {
         let path = dir.path().join(format!("{endian:?}"));
-        let mut overrides = ColumnOverrides::for_row_count(BUCKET_START_ROWS);
+        let mut overrides = ColumnOverrides::for_row_count(rows_len);
         overrides.insert_generated_scalar(
             "TIME",
-            GeneratedScalarColumn::new(BUCKET_START_ROWS, |row| {
+            GeneratedScalarColumn::new(rows_len, |row| {
                 Some(ScalarValue::Float64(4.0e9 + row as f64))
             }),
         );
         overrides.insert_generated_scalar(
             "NAME",
-            GeneratedScalarColumn::new(BUCKET_START_ROWS, |row| {
-                Some(ScalarValue::String(bucket_start_name(row)))
+            GeneratedScalarColumn::new(rows_len, move |row| {
+                Some(ScalarValue::String(name_fn(row)))
             }),
         );
-        Table::with_schema(ism_bucket_starts_fixture().schema)
+        Table::with_schema(fixture_template.schema.clone())
             .prepare_write()
             .save_with_column_overrides(
                 TableOptions::new(&path)
@@ -830,8 +876,33 @@ fn ism_bucket_starts_generated_save_reads_in_cpp() {
                 &overrides,
             )
             .expect("save generated");
-        if let Err(error) = TableOracle::table_verify(CppTableFixture::IsmBucketStarts, &path) {
+        if let Err(error) = TableOracle::table_verify(cpp_fixture, &path) {
             panic!("{endian:?}: C++ verify failed: {error}");
         }
     }
+}
+
+/// The table saved from generated columns, which the column-source writer
+/// writes, reads in casacore too.
+#[test]
+fn ism_bucket_starts_generated_save_reads_in_cpp() {
+    let fixture = ism_bucket_starts_fixture();
+    assert_generated_string_save_reads_in_cpp(
+        BUCKET_START_ROWS,
+        bucket_start_name,
+        &fixture,
+        CppTableFixture::IsmBucketStarts,
+    );
+}
+
+/// Generated long-string saves near casacore's 32 KiB bucket limit read in casacore.
+#[test]
+fn ism_near_bucket_size_generated_save_reads_in_cpp() {
+    let fixture = ism_near_bucket_size_fixture();
+    assert_generated_string_save_reads_in_cpp(
+        NEAR_BUCKET_ROWS,
+        near_bucket_name,
+        &fixture,
+        CppTableFixture::IsmNearBucketSize,
+    );
 }

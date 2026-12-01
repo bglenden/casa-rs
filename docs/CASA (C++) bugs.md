@@ -85,7 +85,8 @@ CASA behaviours casa-rs does not follow:
 [`MSIter`'s receptor angles for a window without its own `FEED` row](#msiter-keeps-the-previous-windows-receptor-angles-for-a-window-without-its-own-feed-row),
 [a projection name with spaces](#tclean-refuses-a-projection-name-with-spaces-round-it),
 [NCP on the celestial equator](#ncp-on-the-celestial-equator-places-every-pixel-at-nan),
-[PCO coordinates on the central meridian](#pco-pixel-to-world-returns-nan-on-the-central-meridian).
+[PCO coordinates on the central meridian](#pco-pixel-to-world-returns-nan-on-the-central-meridian),
+[`IncrementalStMan` bucket sizing before `fixedLength_p` initialization](#incrementalstmancreate64-sizes-buckets-before-columns-initialize-fixedlength_p).
 Simulator behaviours casa-rs does not follow:
 [TIME as TAI](#the-simulator-stores-tai-as-utc),
 [shadowing the front antenna](#the-simulator-charges-shadowing-to-the-antenna-in-front),
@@ -12757,3 +12758,18 @@ unflagged correlation. It counts each affected row as `0.50390625`.
 Summing widths by magnitude yields `0.99609375` per affected row and
 `689.9921875` row equivalents in both the native fixture and its XRADIO
 conversion. Casa-rs uses physical bandwidth for this fraction.
+
+## `IncrementalStMan::create64()` sizes buckets before columns initialize `fixedLength_p`
+
+In casacore 3.7.1, `ISMBase::create64()` calls `ISMBase::init()` before
+`ISMBase::recreate()` calls `ISMColumn::doCreate()`, which runs
+`ISMColumn::init()`. Because `ISMColumn::ISMColumn` initializes
+`fixedLength_p = 0`, `ISMBase::init()` sees `getFixedLength() == 0` for every
+column during table creation and applies the variable-length string estimate
+(`4 * (nrelem + 1) + 32 * nrelem` bytes) even to fixed-width scalar and
+`Direct` fixed-shape numeric/boolean array columns. On scalar tables both the
+buggy and intended formulas hit the 32,768-byte minimum (`ISM_MIN_BUCKET_SIZE`),
+while on a `Direct Float64[100]` column casacore chooses a 36,128-byte bucket
+instead of `8 + 100 * (8 + 800) = 80_808` bytes. `casa-rs` follows casacore's
+intended `ISMColumn::init()` semantics; both bucket sizes remain mutually
+readable on disk.
