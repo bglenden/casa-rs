@@ -68,6 +68,7 @@
 //!
 //! **FK4**: J2000 ↔ B1950 follows casacore's rotation, E-terms and epoch
 //! term; the epoch is the frame's UT1 epoch, or J2000.0 without one.
+//! B1950_VLA uses its own fixed epoch for the catalogue conversion.
 //!
 //! **Epoch-dependent** (need epoch in frame):
 //! J2000 ↔ JMEAN (precession), JMEAN ↔ JTRUE (nutation),
@@ -75,22 +76,16 @@
 //! under either model), J2000 ↔ JNAT (solar deflection), JNAT ↔ APP
 //! (aberration plus precession/nutation)
 //!
+//! B1950 ↔ BMEAN and BMEAN ↔ BTRUE use FK4 precession and nutation.
+//! B1950 ↔ APP uses the direct FK4 apparent-place route with E-terms,
+//! FK4 precession, nutation and aberration. This hop also serves
+//! conversions between B1950 and TOPO, HADEC, the AZEL frames and ITRF.
+//!
 //! **Epoch + position** (need both):
 //! APP ↔ TOPO (unchanged for a sky direction), TOPO ↔ HADEC (diurnal
 //! aberration, polar motion and sidereal time), HADEC ↔ AZEL,
 //! HADEC ↔ AZELGEO, HADEC ↔ ITRF
 //!
-//! # Routes that differ from casacore's
-//!
-//! Every route between the frames here follows casacore's routing table
-//! (`MCDirection::ToRef_p`), except that casacore converts B1950 to and from
-//! APP directly, with its B1950 precession, nutation and aberration, and so
-//! B1950 to and from TOPO, HADEC, the AZEL frames and ITRF. casa-rs goes
-//! through J2000 for the ordinary infinite-distance rotation, which differs
-//! by 2.5–4.9″ (2026-10-22, #863). Evaluated ephemerides with a distance
-//! follow the weighted casacore routes, including the direct FK4 pair.
-//! BMEAN/BTRUE and B1950_VLA follow the corresponding FK4 routines.
-
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -595,9 +590,8 @@ impl MDirection {
 
     /// Converts this direction to a different reference frame.
     ///
-    /// Uses BFS on the routing graph to find the shortest conversion path,
-    /// then applies each hop sequentially. Epoch-derived values (TT, UT1,
-    /// GAST) are computed once and cached across all hops via `ConvCtx`.
+    /// Applies the cached route for the reference pair. Epoch-derived values
+    /// (TT, UT1, GAST) are computed once and shared across the hops.
     pub fn convert_to(
         &self,
         target: DirectionRef,
@@ -636,10 +630,8 @@ impl MDirection {
             converted.refer = target;
             return Ok(converted);
         }
-        let ordinary;
         let path = if distance_m == 0.0 {
-            ordinary = find_path(self.refer, target)?;
-            ordinary.as_slice()
+            find_path(self.refer, target)?
         } else {
             vector_rotation::route(self.refer, target)
         };

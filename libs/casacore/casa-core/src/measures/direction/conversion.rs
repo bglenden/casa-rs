@@ -60,31 +60,45 @@ pub(super) fn dir_ref_index(r: DirectionRef) -> usize {
     }
 }
 
-/// Pre-computed BFS paths for all reachable (source, target) pairs.
+/// Pre-computed paths for ordinary sky directions.
 pub(super) type DirPathMap = HashMap<(DirectionRef, DirectionRef), Option<Vec<DirectionRef>>>;
 
 pub(super) static DIR_PATH_CACHE: LazyLock<DirPathMap> = LazyLock::new(|| {
+    use DirectionRef::{APP, B1950};
+
     let mut cache = HashMap::new();
     for &src in &DirectionRef::ALL {
         for &tgt in &DirectionRef::ALL {
             if src != tgt {
-                cache.insert((src, tgt), bfs_find_dir_path(src, tgt));
+                // Use the weighted casacore route when it selects the FK4
+                // apparent-place hop. This preserves the established path
+                // for pairs that do not cross that boundary.
+                let weighted = vector_rotation::route(src, tgt);
+                let uses_fk4_apparent = std::iter::once(&src)
+                    .chain(weighted)
+                    .zip(weighted)
+                    .any(|(&from, &to)| matches!((from, to), (B1950, APP) | (APP, B1950)));
+                let path = if uses_fk4_apparent {
+                    Some(weighted.to_vec())
+                } else {
+                    bfs_find_dir_path(src, tgt)
+                };
+                cache.insert((src, tgt), path);
             }
         }
     }
     cache
 });
 
-/// Finds the shortest path from `source` to `target` in the routing graph.
-/// Results are cached in `DIR_PATH_CACHE`.
+/// Returns the cached route for an ordinary direction.
 pub(super) fn find_path(
     source: DirectionRef,
     target: DirectionRef,
-) -> Result<Vec<DirectionRef>, MeasureError> {
+) -> Result<&'static [DirectionRef], MeasureError> {
     DIR_PATH_CACHE
         .get(&(source, target))
         .expect("all pairs pre-computed")
-        .clone()
+        .as_deref()
         .ok_or_else(|| MeasureError::NotYetImplemented {
             route: format!("{source} → {target} (no route found)"),
         })
