@@ -4,9 +4,7 @@ use super::*;
 impl Table {
     /// Opens an existing table from disk with locking.
     ///
-    /// Behaves like [`open`](Table::open) but also creates or opens the
-    /// `table.lock` file and acquires a lock according to the given
-    /// [`LockOptions`].
+    /// Opens the `table.lock` file and applies the given [`LockOptions`].
     ///
     /// - [`LockMode::PermanentLocking`]: acquires a write lock immediately;
     ///   fails if unavailable.
@@ -18,7 +16,7 @@ impl Table {
     ///   lock.
     /// - [`LockMode::UserLocking`]: no lock is acquired until
     ///   [`lock()`](Table::lock) is called.
-    /// - [`LockMode::NoLocking`]: equivalent to [`open()`](Table::open).
+    /// - [`LockMode::NoLocking`]: opens without data locks or an in-use mark.
     ///
     /// A wait adds this process to the request list in `table.lock`, so a
     /// casacore holder using `AutoLocking` releases its lock at its next
@@ -32,7 +30,7 @@ impl Table {
         options: TableOptions,
         lock_opts: LockOptions,
     ) -> Result<Self, TableError> {
-        Self::open_with_lock_standard(options, lock_opts, None)
+        Self::open_with_lock_standard(options, lock_opts, None, None)
     }
 
     /// Opens a locked table with an explicit limit on its initial lock wait.
@@ -46,7 +44,33 @@ impl Table {
         lock_opts: LockOptions,
         attempts: u32,
     ) -> Result<Self, TableError> {
-        Self::open_with_lock_standard(options, lock_opts, Some(attempts))
+        Self::open_with_lock_standard(options, lock_opts, Some(attempts), None)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn open_automatic(
+        options: TableOptions,
+        reservations: Option<&[crate::lock::DelegatedTableWrite]>,
+    ) -> Result<Self, TableError> {
+        Self::open_automatic_part(options, reservations, &mut Default::default(), None)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn open_automatic_part(
+        options: TableOptions,
+        reservations: Option<&[crate::lock::DelegatedTableWrite]>,
+        ancestors: &mut std::collections::HashSet<PathBuf>,
+        initial_attempts: Option<u32>,
+    ) -> Result<Self, TableError> {
+        Self::open_with_lock_loading(
+            options,
+            LockOptions::default(),
+            true,
+            Self::open_without_lock,
+            initial_attempts,
+            reservations,
+            Some(ancestors),
+        )
     }
 
     #[cfg(unix)]
@@ -55,7 +79,7 @@ impl Table {
         lock_opts: LockOptions,
         load: impl FnOnce(TableOptions) -> Result<Self, TableError>,
     ) -> Result<Self, TableError> {
-        Self::open_with_lock_loading(options, lock_opts, false, load, None)
+        Self::open_with_lock_loading(options, lock_opts, false, load, None, None, None)
     }
 
     #[cfg(unix)]
@@ -63,8 +87,17 @@ impl Table {
         options: TableOptions,
         lock_opts: LockOptions,
         initial_attempts: Option<u32>,
+        reservations: Option<&[crate::lock::DelegatedTableWrite]>,
     ) -> Result<Self, TableError> {
-        Self::open_with_lock_loading(options, lock_opts, true, Self::open, initial_attempts)
+        Self::open_with_lock_loading(
+            options,
+            lock_opts,
+            true,
+            Self::open_without_lock,
+            initial_attempts,
+            reservations,
+            None,
+        )
     }
 
     #[cfg(unix)]
@@ -74,6 +107,8 @@ impl Table {
         standard_disk_open: bool,
         load: impl FnOnce(TableOptions) -> Result<Self, TableError>,
         initial_attempts: Option<u32>,
+        reservations: Option<&[crate::lock::DelegatedTableWrite]>,
+        ancestors: Option<&mut std::collections::HashSet<PathBuf>>,
     ) -> Result<Self, TableError> {
         if lock_opts.mode == LockMode::NoLocking {
             return load(options);
@@ -84,12 +119,41 @@ impl Table {
             LockMode::PermanentLocking | LockMode::PermanentLockingWait
         );
         let lock_path = super::reference_writes::reference_lock_path(&options.path)?;
-        let mut lock_file =
-            LockFile::create_or_open(&lock_path, false, lock_opts.inspection_interval, perm)
-                .map_err(|e| TableError::LockIo {
+        let mut lock_file = match LockFile::create_or_open(
+            &lock_path,
+            false,
+            lock_opts.inspection_interval,
+            perm,
+        ) {
+            Ok(file) => file,
+            Err(error)
+                if (!perm || lock_opts.read_only)
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::PermissionDenied
+                            | std::io::ErrorKind::ReadOnlyFilesystem
+                    )
+                    && crate::TableUseLock::readonly_without_lock_file(&lock_path) =>
+            {
+                // Casacore can read a table on a read-only filesystem that
+                // has no lock file and cannot create one.
+                let parts = Self::open_automatic_parts(
+                    &lock_path,
+                    ancestors,
+                    reservations,
+                    initial_attempts,
+                )?;
+                let mut table = load(options)?;
+                table.automatic_parts = parts;
+                return Ok(table);
+            }
+            Err(error) => {
+                return Err(TableError::LockIo {
                     path: options.path.display().to_string(),
-                    message: e.to_string(),
-                })?;
+                    message: error.to_string(),
+                });
+            }
+        };
 
         // Acquire the initial lock the mode asks for, with casacore's number
         // of attempts (`TableLockData::makeLock`, `PlainTable`).
@@ -111,13 +175,12 @@ impl Table {
         };
         if let Some((lock_type, nattempts)) = initial {
             let nattempts = initial_attempts.unwrap_or(nattempts);
-            let outcome =
-                lock_file
-                    .acquire(lock_type, nattempts)
-                    .map_err(|e| TableError::LockIo {
-                        path: options.path.display().to_string(),
-                        message: e.to_string(),
-                    })?;
+            let outcome = lock_file
+                .acquire_with_reservation(lock_type, nattempts, reservations)
+                .map_err(|e| TableError::LockIo {
+                    path: options.path.display().to_string(),
+                    message: e.to_string(),
+                })?;
             if !outcome.is_acquired() {
                 return Err(TableError::LockFailed {
                     path: options.path.display().to_string(),
@@ -145,6 +208,9 @@ impl Table {
             None
         };
 
+        let automatic = ancestors.is_some();
+        let parts =
+            Self::open_automatic_parts(&lock_path, ancestors, reservations, initial_attempts)?;
         // Metadata must be read only after the initial lock is acquired. A
         // writer may publish a new table generation while this opener waits;
         // opening first would retain the stale pre-publication descriptor.
@@ -180,8 +246,11 @@ impl Table {
         table.lock_state = Some(LockState {
             path: lock_path,
             lock_file,
-            observed_modify_counter: std::sync::atomic::AtomicU32::new(observed_modify_counter),
+            observed_modify_counter: Arc::new(std::sync::atomic::AtomicU32::new(
+                observed_modify_counter,
+            )),
             options: lock_opts,
+            flush_buffered_mutations: !automatic,
             data_manager: options.data_manager,
             endian_format: options.endian_format,
             flushed_generation: std::sync::atomic::AtomicU64::new(table.inner.generation()),
@@ -189,6 +258,7 @@ impl Table {
             table_dat_before_write: std::sync::OnceLock::new(),
         });
 
+        table.automatic_parts = parts;
         Ok(table)
     }
 
@@ -218,6 +288,19 @@ impl Table {
         if self.kind == TableKind::Memory && !self.is_named_memory_manager() {
             return Ok(true);
         }
+
+        if self.automatic_parts.is_empty() {
+            return self.lock_self(lock_type, nattempts);
+        }
+        if self.lock_state.is_some() && !self.lock_self(lock_type, nattempts)? {
+            return Ok(false);
+        }
+        self.lock_automatic_parts(lock_type, nattempts)
+    }
+
+    #[cfg(unix)]
+    fn lock_self(&mut self, lock_type: LockType, nattempts: u32) -> Result<bool, TableError> {
+        self.refresh_replaced_lock_file(nattempts)?;
 
         // Notify external sync hook before acquiring.
         if let Some(sync) = &self.external_sync {
@@ -258,6 +341,36 @@ impl Table {
         }
 
         Ok(acquired)
+    }
+
+    #[cfg(unix)]
+    fn refresh_replaced_lock_file(&mut self, attempts: u32) -> Result<(), TableError> {
+        let Some(state) = self
+            .lock_state
+            .as_ref()
+            .filter(|state| !state.flush_buffered_mutations)
+        else {
+            return Ok(());
+        };
+        if state.lock_file.matches_table_path(&state.path) {
+            return Ok(());
+        }
+        if state.lock_file.has_lock(LockType::Write) || state.has_unflushed_changes(&self.inner) {
+            return Err(TableError::LockFailed {
+                path: state.path.display().to_string(),
+                message: "table.lock was replaced since this handle opened".into(),
+            });
+        }
+        let path = self.source_path.as_deref().unwrap_or(&state.path);
+        let options = TableOptions::new(path)
+            .with_data_manager(state.data_manager)
+            .with_endian_format(state.endian_format);
+        let mut fresh =
+            Self::open_automatic_part(options, None, &mut Default::default(), Some(attempts))?;
+        self.lock_state = fresh.lock_state.take();
+        self.automatic_parts = std::mem::take(&mut fresh.automatic_parts);
+        self.replace_disk_snapshot(fresh);
+        Ok(())
     }
 
     /// Reloads the table when the lock file's sync data says a change was
@@ -545,6 +658,12 @@ impl Table {
         if self.kind == TableKind::Memory && !self.is_named_memory_manager() {
             return Ok(());
         }
+        for part in &mut self.automatic_parts {
+            part.unlock_with_metadata_only_flush(metadata_only)?;
+        }
+        if self.lock_state.is_none() && !self.automatic_parts.is_empty() {
+            return Ok(());
+        }
         // Extract the info we need before borrowing self for save/schema.
         let (flush, save_opts, mode) = {
             let state = self
@@ -650,16 +769,7 @@ impl Table {
             _ => {}
         }
 
-        let mut guard = crate::TableWriteLock::acquire(&root, attempts)?;
-        #[cfg(unix)]
-        if let Some(state) = &self.lock_state
-            && guard.modify_counter()?.unwrap_or(0) != state.observed_modify_counter()
-        {
-            return Err(TableError::LockFailed {
-                path: path.display().to_string(),
-                message: "table changed since this handle last synchronized; reacquire its write lock and retry".into(),
-            });
-        }
+        let mut guard = self.acquire_current_write_lock(&root, attempts)?;
         let result = self.flush_changes(path, true, Some(&mut guard));
         let sync = guard.sync_recorded_write();
         #[cfg(unix)]
@@ -670,6 +780,24 @@ impl Table {
             state.observe_modify_counter(counter.unwrap_or(0));
         }
         result.and(sync).and(guard.release())
+    }
+
+    pub(super) fn acquire_current_write_lock(
+        &self,
+        root: &Path,
+        attempts: u32,
+    ) -> Result<crate::TableWriteLock, TableError> {
+        let guard = crate::TableWriteLock::acquire(root, attempts)?;
+        #[cfg(unix)]
+        if let Some(state) = &self.lock_state
+            && guard.modify_counter()?.unwrap_or(0) != state.observed_modify_counter()
+        {
+            return Err(TableError::LockFailed {
+                path: root.display().to_string(),
+                message: "table changed since this handle last synchronized; reacquire its write lock and retry".into(),
+            });
+        }
+        Ok(guard)
     }
 
     fn flush_changes(
@@ -750,7 +878,7 @@ impl Table {
             self.persist_selected_rows(&columns, &rows, allow_rewrite)?;
         }
         if dirty.metadata {
-            self.save_metadata_only(TableOptions::new(path))?;
+            self.save_metadata_under_lock(TableOptions::new(path))?;
         }
         Ok(())
     }
@@ -763,7 +891,7 @@ impl Table {
         let peer_open = external.is_some_and(crate::TableWriteLock::is_multi_used);
         #[cfg(unix)]
         let peer_open = peer_open || self.is_multi_used();
-        let persisted = Self::open(TableOptions::new(path))?;
+        let persisted = Self::open_without_lock(TableOptions::new(path))?;
         // Flushing reuses the on-disk engine objects. A raw column keyword
         // edit can change their binding without updating an open engine.
         if self
@@ -818,7 +946,7 @@ impl Table {
             crate::storage::full_save::check_manager_write_access(root, &affected)?;
         }
         if !tiled.is_empty() {
-            let persisted = Self::open(TableOptions::new(path))?;
+            let persisted = Self::open_without_lock(TableOptions::new(path))?;
             for (column, rows) in tiled {
                 for &row in rows {
                     if dirty.appended_from.is_some_and(|first| row >= first) {
@@ -902,10 +1030,15 @@ impl Table {
         if self.kind == TableKind::Memory && !self.is_named_memory_manager() {
             return true;
         }
-        self.lock_state
+        let own = self
+            .lock_state
             .as_ref()
-            .map(|s| s.lock_file.has_lock(lock_type))
-            .unwrap_or(false)
+            .map(|state| state.lock_file.has_lock(lock_type));
+        own.unwrap_or(!self.automatic_parts.is_empty())
+            && self
+                .automatic_parts
+                .iter()
+                .all(|part| part.has_lock(lock_type))
     }
 
     /// Return the casacore-compatible modification counter observed by this lock.
@@ -927,6 +1060,34 @@ impl Table {
             });
         }
         Ok(state.observed_modify_counter())
+    }
+
+    /// Restore a default read lock yielded while acquiring a group of locks.
+    /// The save preflights its generation separately. Keep staged data intact.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub fn restore_automatic_read_lock(&mut self) -> Result<(), TableError> {
+        let state = self
+            .lock_state
+            .as_mut()
+            .ok_or_else(|| TableError::NotLocked {
+                operation: "restore_automatic_read_lock".into(),
+            })?;
+        state.validate_identity()?;
+        let result = state
+            .lock_file
+            .acquire(LockType::Read, 0)
+            .map_err(|error| TableError::LockIo {
+                path: state.path.display().to_string(),
+                message: error.to_string(),
+            })?;
+        if !result.is_acquired() {
+            return Err(TableError::LockFailed {
+                path: state.path.display().to_string(),
+                message: result.refusal(LockType::Read, 0),
+            });
+        }
+        Ok(())
     }
 
     /// Tests if the table is opened by another process.
@@ -1009,6 +1170,68 @@ impl Table {
     #[cfg(not(unix))]
     pub(super) fn note_persisted_write(&self, _path: &Path) {}
 
+    // Default handles coordinate disk writes when the caller persists a
+    // staged mutation. Explicit lock modes retain their flush semantics.
+    pub(super) fn begin_buffered_mutation(&mut self, operation: &str) -> Result<bool, TableError> {
+        #[cfg(unix)]
+        if self
+            .lock_state
+            .as_ref()
+            .is_some_and(|state| !state.flush_buffered_mutations)
+        {
+            return Ok(false);
+        }
+        self.begin_write_operation(operation)
+    }
+
+    pub(super) fn begin_plan_write(
+        &mut self,
+        operation: &str,
+        guard: Option<&crate::TableWriteLock>,
+    ) -> Result<bool, TableError> {
+        let Some(guard) = guard else {
+            return self.begin_write_operation(operation);
+        };
+        let path = self.path().ok_or(TableError::PreparedRowRequiresSchema)?;
+        let root = super::reference_writes::reference_lock_path(path)?;
+        if !guard.matches_table_path(&root) {
+            return Err(TableError::LockFailed {
+                path: root.display().to_string(),
+                message: format!("{operation} requires the write lock on this table"),
+            });
+        }
+        self.validate_write_snapshot(guard)?;
+        Ok(false)
+    }
+
+    /// Verify that an automatic handle still describes the guarded table.
+    #[doc(hidden)]
+    pub fn validate_write_snapshot(&self, guard: &crate::TableWriteLock) -> Result<(), TableError> {
+        #[cfg(unix)]
+        if let Some(state) = &self.lock_state
+            && !state.flush_buffered_mutations
+            && same_directory(&state.path, guard.path())
+        {
+            state.validate_snapshot(guard.modify_counter()?)?;
+        }
+        #[cfg(not(unix))]
+        let _ = guard;
+        Ok(())
+    }
+
+    pub(super) fn observe_guard_publication(&self, guard: Option<&crate::TableWriteLock>) {
+        #[cfg(unix)]
+        if let Some(guard) = guard
+            && let Some(state) = &self.lock_state
+            && !state.flush_buffered_mutations
+            && same_directory(&state.path, guard.path())
+        {
+            guard.observe_publication(&state.observed_modify_counter);
+        }
+        #[cfg(not(unix))]
+        let _ = guard;
+    }
+
     #[cfg(unix)]
     pub(super) fn begin_write_operation(&mut self, operation: &str) -> Result<bool, TableError> {
         if self.kind == TableKind::Memory && !self.is_named_memory_manager() {
@@ -1052,6 +1275,9 @@ impl Table {
                 }
             }
             LockMode::AutoLocking | LockMode::AutoNoReadLocking | LockMode::DefaultLocking => {
+                if !state.flush_buffered_mutations {
+                    state.validate_identity()?;
+                }
                 if state.lock_file.has_lock(LockType::Write) {
                     return Ok(false);
                 }
@@ -1063,6 +1289,22 @@ impl Table {
                     }
                 })?;
                 if outcome.is_acquired() {
+                    if !state.flush_buffered_mutations {
+                        let current = state
+                            .lock_file
+                            .read_sync_data()
+                            .map_err(|error| TableError::LockIo {
+                                path: state.path.display().to_string(),
+                                message: error.to_string(),
+                            })
+                            .and_then(|sync| {
+                                state.validate_snapshot(sync.map(|sync| sync.modify_counter))
+                            });
+                        if let Err(error) = current {
+                            let _ = state.lock_file.downgrade_to_read();
+                            return Err(error);
+                        }
+                    }
                     Ok(true)
                 } else {
                     Err(TableError::LockFailed {
@@ -1092,7 +1334,26 @@ impl Table {
             return result;
         }
 
-        let unlock_result = self.unlock();
+        let unlock_result = if self
+            .lock_state
+            .as_ref()
+            .is_some_and(|state| !state.flush_buffered_mutations)
+        {
+            // The caller persisted a selected scope. Never flush other
+            // buffered edits as a side effect of completing that save.
+            self.publish_pending_write().and_then(|_| {
+                let state = self.lock_state.as_mut().expect("automatic writer");
+                state
+                    .lock_file
+                    .downgrade_to_read()
+                    .map_err(|error| TableError::LockIo {
+                        path: state.path.display().to_string(),
+                        message: error.to_string(),
+                    })
+            })
+        } else {
+            self.unlock()
+        };
         match (result, unlock_result) {
             (Ok(value), Ok(())) => Ok(value),
             (Ok(_), Err(unlock_err)) => Err(unlock_err),
@@ -1108,6 +1369,30 @@ impl Table {
         result: Result<R, TableError>,
     ) -> Result<R, TableError> {
         result
+    }
+}
+
+#[cfg(unix)]
+impl LockState {
+    fn validate_identity(&self) -> Result<(), TableError> {
+        if !self.lock_file.matches_table_path(&self.path) {
+            return Err(TableError::LockFailed {
+                path: self.path.display().to_string(),
+                message: "table.lock was replaced since this handle opened".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_snapshot(&self, published: Option<u32>) -> Result<(), TableError> {
+        self.validate_identity()?;
+        if published.unwrap_or(0) != self.observed_modify_counter() {
+            return Err(TableError::LockFailed {
+                path: self.path.display().to_string(),
+                message: "table changed since this handle last synchronized; reacquire its write lock and retry".into(),
+            });
+        }
+        Ok(())
     }
 }
 

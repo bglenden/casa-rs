@@ -720,7 +720,7 @@ fn interrupted_selected_row_write_keeps_persisted_rows_and_reopens() {
 /// Start a one-row `FLAG_ROW` mutation on `measurement_set`.
 fn start_flag_row_mutation(
     measurement_set: &mut MeasurementSet,
-) -> Result<MeasurementSetWriteSession, casa_ms::MeasurementSetWriteError> {
+) -> Result<MeasurementSetWriteSession<'static>, casa_ms::MeasurementSetWriteError> {
     let plan = MeasurementSetWritePlan::selected_row_mutation(
         vec![0],
         vec![MeasurementSetWriteColumnPlan {
@@ -743,7 +743,7 @@ fn start_flag_row_mutation(
 
 /// Write the one planned `FLAG_ROW` row and complete the session.
 fn finish_flag_row_mutation(
-    mut session: MeasurementSetWriteSession,
+    mut session: MeasurementSetWriteSession<'_>,
     measurement_set: &mut MeasurementSet,
 ) {
     session
@@ -1021,6 +1021,7 @@ fn write_flag_row_0_in_place(ms_path: &std::path::Path) {
         .expect("set FLAG_ROW");
     lock.record_write();
     main.prepare_write()
+        .using_write_lock(Some(&lock))
         .save_selected_rows(&["FLAG_ROW"], &[0])
         .expect("persist FLAG_ROW");
     lock.release().expect("release MAIN");
@@ -1083,9 +1084,32 @@ fn selected_row_mutation_holds_the_table_write_lock_until_it_completes() {
     );
 
     finish_flag_row_mutation(session, &mut first);
+    assert!(!another_process_takes_the_write_lock(&ms_path));
+    first
+        .main_table_mut()
+        .unlock()
+        .expect("release first reader");
+    second
+        .main_table_mut()
+        .unlock()
+        .expect("release second reader");
     assert!(another_process_takes_the_write_lock(&ms_path));
+    assert!(matches!(
+        start_flag_row_mutation(&mut second),
+        Err(casa_ms::MeasurementSetWriteError::WriteLock {
+            source: casa_tables::TableError::LockFailed { .. },
+            ..
+        })
+    ));
+    assert!(
+        second
+            .main_table_mut()
+            .lock(casa_tables::LockType::Read, 1)
+            .unwrap(),
+        "reacquire MAIN against the published generation"
+    );
     let session = start_flag_row_mutation(&mut second)
-        .expect("a new session is admitted once the first completes");
+        .expect("a new session is admitted after synchronizing with the first");
     finish_flag_row_mutation(session, &mut second);
 }
 
@@ -1178,6 +1202,10 @@ fn selected_row_mutation_waits_for_another_process_holding_main() {
     let signal = dir.path().join("holder-locked.signal");
     let release = dir.path().join("holder-release.signal");
     let mut measurement_set = MeasurementSet::open(&ms_path).expect("open MeasurementSet");
+    measurement_set
+        .main_table_mut()
+        .unlock()
+        .expect("release MAIN's read lock");
     let mut holder = hold_the_write_lock_in_another_process(&ms_path, &signal, &release);
 
     let releaser = {
@@ -1212,6 +1240,11 @@ fn an_in_place_save_waits_for_a_held_subtable_without_holding_main() {
     let signal = dir.path().join("holder-locked.signal");
     let release = dir.path().join("holder-release.signal");
     let mut measurement_set = MeasurementSet::open(&ms_path).expect("open MeasurementSet");
+    measurement_set
+        .subtable_mut(casa_ms::SubtableId::Antenna)
+        .unwrap()
+        .unlock()
+        .expect("release ANTENNA's read lock");
     let mut holder = hold_the_write_lock_in_another_process(&antenna, &signal, &release);
 
     let releaser = {
@@ -1230,6 +1263,11 @@ fn an_in_place_save_waits_for_a_held_subtable_without_holding_main() {
     assert!(requested, "the save was not in ANTENNA's request list");
     assert!(main_free, "the save held MAIN while it waited for ANTENNA");
     saved.expect("the save completes once ANTENNA is released");
+    assert!(
+        measurement_set
+            .main_table()
+            .has_lock(casa_tables::LockType::Read)
+    );
 }
 
 /// A save that released MAIN to wait for ANTENNA is refused when another
@@ -1263,6 +1301,11 @@ fn an_in_place_save_refuses_main_written_while_it_waited_for_a_subtable() {
     let release = dir.path().join("holder-release.signal");
     let go = dir.path().join("write-main.signal");
     let done = dir.path().join("main-written.signal");
+    measurement_set
+        .subtable_mut(casa_ms::SubtableId::Antenna)
+        .unwrap()
+        .unlock()
+        .expect("release ANTENNA's read lock");
     let mut holder = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "write_lock_probe_from_another_process",
@@ -1314,10 +1357,14 @@ fn an_in_place_save_refuses_main_written_while_it_waited_for_a_subtable() {
     assert_published_as_persisted(&ms_path);
 }
 
-/// FLAG_ROW of row 0 in the table at `table`, read without locking.
+/// FLAG_ROW of row 0 in the table at `table`.
 fn flag_row_0(table: &std::path::Path) -> bool {
     let table = casa_tables::Table::open(casa_tables::TableOptions::new(table))
         .expect("open the flag version");
+    flag_row_0_cell(&table)
+}
+
+fn flag_row_0_cell(table: &casa_tables::Table) -> bool {
     match table
         .cell_accessor(0, "FLAG_ROW")
         .and_then(|cell| cell.scalar())
@@ -1361,7 +1408,14 @@ fn saving_into_an_existing_flag_version_waits_for_its_write_lock() {
         let version = version.clone();
         std::thread::spawn(move || {
             let requested = this_process_requests_the_lock(&version);
-            let unchanged = flag_row_0(&version) == saved_flag_row;
+            // The holder only takes a lock. Inspect the file as a test
+            // observer and keep the competing save waiting until this check.
+            let table = casa_tables::Table::open_with_lock(
+                casa_tables::TableOptions::new(&version),
+                casa_tables::LockOptions::new(casa_tables::LockMode::NoLocking),
+            )
+            .expect("inspect the unchanged flag version without taking its read lock");
+            let unchanged = flag_row_0_cell(&table) == saved_flag_row;
             std::fs::write(&release, "release").expect("release the holder");
             (requested, unchanged)
         })

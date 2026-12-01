@@ -104,7 +104,7 @@ fn start_snapshot(
     row_count: usize,
     shapes: Vec<MeasurementSetArrayShapePlan>,
     row_flags: bool,
-) -> Result<Option<(MeasurementSetWriteSession, usize)>, String> {
+) -> Result<Option<(MeasurementSetWriteSession<'static>, usize)>, String> {
     let options = TableOptions::new(output).with_data_manager(DataManagerKind::StandardStMan);
     let schema = flag_version_schema(row_flags).map_err(|source| source.to_string())?;
     Table::with_schema(schema)
@@ -182,7 +182,7 @@ fn write_snapshot_table(
 fn finish_snapshot(
     output: &Path,
     row_count: usize,
-    writer: MeasurementSetWriteSession,
+    writer: MeasurementSetWriteSession<'static>,
 ) -> Result<(), String> {
     let options = TableOptions::new(output).with_data_manager(DataManagerKind::StandardStMan);
     let mut table = Table::open_metadata_for_construction(options.clone(), row_count)

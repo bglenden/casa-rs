@@ -4,6 +4,21 @@ use super::*;
 use tempfile::TempDir;
 
 #[test]
+fn automatic_creation_keeps_sync_written_since_the_missing_path_check() {
+    let dir = TempDir::new().unwrap();
+    let lock = LockFile::create_or_open(dir.path(), false, 5.0, false).unwrap();
+    let mut expected = SyncData::new();
+    expected.record_write(3, 1, true, &[true]);
+    lock.write_sync_data(&expected).unwrap();
+    drop(lock);
+
+    let (fd, _) = open_lock_file(&dir.path().join(LOCK_FILE_NAME), true, false).unwrap();
+    let observed = read_sync_data_from_fd(fd);
+    unsafe { libc::close(fd) };
+    assert_eq!(observed.unwrap(), Some(expected));
+}
+
+#[test]
 fn create_lock_file_writes_zeroed_header() {
     let dir = TempDir::new().unwrap();
     let lf = LockFile::create_or_open(dir.path(), true, 5.0, false).unwrap();

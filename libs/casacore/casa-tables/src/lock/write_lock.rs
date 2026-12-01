@@ -9,7 +9,10 @@ use super::lock_file::path_key;
 use super::{DelegatedTableWrite, LockFile, LockOptions, LockOutcome, LockType, SyncData};
 use crate::TableError;
 #[cfg(unix)]
-use std::sync::Arc;
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicU32, Ordering},
+};
 
 /// Casacore's in-use marker for an open table that acquires access locks
 /// separately for its I/O.
@@ -221,12 +224,9 @@ impl TableUseLock {
 ///
 /// The guard works on the table directory, not on a [`Table`](crate::Table)
 /// handle, so it can be held across calls that each borrow the handle. It is
-/// meant for handles opened without locking
-/// ([`Table::open`](crate::Table::open)). A handle opened with
-/// [`Table::open_with_lock`](crate::Table::open_with_lock) in auto-locking
-/// mode cannot write while another
-/// handle holds this lock: its temporary write lock is refused rather than
-/// waited on, because the holder may be the same thread.
+/// used with [`open_table`](Self::open_table) and with write operations
+/// that take this guard explicitly. An independent automatic write is
+/// refused while this guard is held in the same process.
 ///
 /// On a file system without lock support (`fcntl` refused with `ENOLCK`, or
 /// `ENOTSUP` as on macOS SMB mounts) the lock counts as acquired, with one
@@ -249,10 +249,24 @@ pub struct TableWriteLock {
     /// Whether a write was recorded; releasing then publishes it.
     #[cfg_attr(not(unix), allow(dead_code))]
     written: bool,
-    /// `table.dat` as it was when the lock was taken, `None` when it could
-    /// not be read; the publication compares the file with it.
     #[cfg(unix)]
-    table_dat_at_acquire: Option<Vec<u8>>,
+    publication: Box<WritePublication>,
+}
+
+#[cfg(unix)]
+struct WritePublication {
+    /// A descriptor baseline for the current unpublished write period.
+    descriptor_before_write: Option<Vec<u8>>,
+    observer: Mutex<PublicationObserver>,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+enum PublicationObserver {
+    #[default]
+    None,
+    One(Weak<AtomicU32>),
+    Multiple,
 }
 
 pub(crate) struct WriteSyncCheckpoint {
@@ -524,7 +538,7 @@ impl TableWriteLock {
             if !matches_table_identity(&path, directory_key, &lock_file) {
                 return Err(lock_failed("table directory or lock was replaced".into()));
             }
-            let table_dat_at_acquire =
+            let descriptor_before_write =
                 std::fs::read(path.join(crate::storage::TABLE_CONTROL_FILE)).ok();
             Ok(Self {
                 path,
@@ -532,7 +546,10 @@ impl TableWriteLock {
                 lock_file: Some(lock_file),
                 reservations,
                 written: false,
-                table_dat_at_acquire,
+                publication: Box::new(WritePublication {
+                    descriptor_before_write,
+                    observer: Mutex::default(),
+                }),
             })
         }
         #[cfg(not(unix))]
@@ -565,6 +582,27 @@ impl TableWriteLock {
         {
             self.path == path
         }
+    }
+
+    /// Open a table while retaining this write guard. For the guarded table,
+    /// this opens a snapshot with buffered edits under the caller's existing
+    /// lock. Keep the guard alive while using that snapshot for disk I/O.
+    /// A related table opens with automatic locking under this task's
+    /// reservations, if any.
+    ///
+    /// # Errors
+    /// The guarded table was replaced, the requested table cannot be opened,
+    /// or a related table cannot obtain its data lock.
+    pub fn open_table(&self, options: crate::TableOptions) -> Result<crate::Table, TableError> {
+        #[cfg(unix)]
+        self.sync_file()?;
+        if self.matches_table_path(options.path()) {
+            return crate::Table::open_without_lock(options);
+        }
+        #[cfg(unix)]
+        return crate::Table::open_automatic(options, self.reservations.as_deref());
+        #[cfg(not(unix))]
+        crate::Table::open(options)
     }
 
     /// Follow a directory rename while retaining this table's write lock.
@@ -626,11 +664,44 @@ impl TableWriteLock {
         self.written = true;
     }
 
+    #[cfg(unix)]
+    pub(crate) fn observe_publication(&self, counter: &Arc<AtomicU32>) {
+        let new = Arc::downgrade(counter);
+        let mut observer = self
+            .publication
+            .observer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*observer {
+            PublicationObserver::None => *observer = PublicationObserver::One(new),
+            PublicationObserver::One(existing) if !existing.ptr_eq(&new) => {
+                // Independent snapshots can each lack the other's writes.
+                // Require both to synchronize before publishing again.
+                *observer = PublicationObserver::Multiple;
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(unix)]
+    fn update_observer(&self, counter: u32) {
+        let observer = self
+            .publication
+            .observer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let PublicationObserver::One(observer) = &*observer
+            && let Some(observed) = observer.upgrade()
+        {
+            observed.store(counter, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn checkpoint_sync(&self) -> Result<WriteSyncCheckpoint, TableError> {
         Ok(WriteSyncCheckpoint {
             written: self.written,
             #[cfg(unix)]
-            descriptor_before_write: self.table_dat_at_acquire.clone(),
+            descriptor_before_write: self.publication.descriptor_before_write.clone(),
             #[cfg(unix)]
             sync: self
                 .sync_file()?
@@ -646,9 +717,14 @@ impl TableWriteLock {
         #[cfg(unix)]
         {
             let lock = self.sync_file()?;
-            publish_persisted_write(lock, &self.path, self.table_dat_at_acquire.as_deref())
-                .map_err(|error| self.sync_error(error))?;
-            self.table_dat_at_acquire =
+            let sync = publish_persisted_write(
+                lock,
+                &self.path,
+                self.publication.descriptor_before_write.as_deref(),
+            )
+            .map_err(|error| self.sync_error(error))?;
+            self.update_observer(sync.modify_counter);
+            self.publication.descriptor_before_write =
                 std::fs::read(self.path.join(crate::storage::TABLE_CONTROL_FILE)).ok();
         }
         self.written = false;
@@ -664,13 +740,14 @@ impl TableWriteLock {
         {
             if attempted_sync {
                 let lock = self.sync_file()?;
-                match previous.sync {
-                    Some(sync) => lock.write_sync_data(&sync),
+                match &previous.sync {
+                    Some(sync) => lock.write_sync_data(sync),
                     None => lock.clear_sync_data(),
                 }
                 .map_err(|error| self.sync_error(error))?;
+                self.update_observer(previous.sync.as_ref().map_or(0, |sync| sync.modify_counter));
             }
-            self.table_dat_at_acquire = previous.descriptor_before_write;
+            self.publication.descriptor_before_write = previous.descriptor_before_write;
         }
         #[cfg(not(unix))]
         let _ = attempted_sync;
@@ -727,9 +804,9 @@ impl TableWriteLock {
                     publish_persisted_write(
                         &lock_file,
                         &self.path,
-                        self.table_dat_at_acquire.as_deref(),
+                        self.publication.descriptor_before_write.as_deref(),
                     )
-                    .map(|_| ())
+                    .map(|sync| self.update_observer(sync.modify_counter))
                 } else {
                     Err(std::io::Error::other(
                         "table directory or lock was replaced",

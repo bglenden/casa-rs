@@ -728,6 +728,16 @@ pub(crate) fn cpp_table_verify_unlocked(
     Ok(())
 }
 
+#[cfg(has_casacore_cpp)]
+pub(crate) fn cpp_delete_table(path: &std::path::Path) -> Result<(), OracleError> {
+    let path = CasacoreOracleRuntime::c_path("table path", path)?;
+    let mut error = std::ptr::null_mut();
+    let status = unsafe { cpp_table_delete(path.as_ptr(), &mut error) };
+    unsafe {
+        CasacoreOracleRuntime::cpp_status("table.delete", status, error, cpp_table_free_error)
+    }
+}
+
 /// Open the table at `path` in C++ casacore with `UserLocking`, take, release
 /// and retake an explicit read lock, and return `(rows, columns)` as the
 /// locked table reports them.

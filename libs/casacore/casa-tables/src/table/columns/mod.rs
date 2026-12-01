@@ -29,7 +29,7 @@ impl Table {
     /// not updated and the original is restored. Returns the first
     /// [`TableError`] encountered during validation.
     pub fn set_schema(&mut self, schema: TableSchema) -> Result<(), TableError> {
-        let auto_unlock = self.begin_write_operation("set_schema")?;
+        let auto_unlock = self.begin_buffered_mutation("set_schema")?;
         let result = (|| {
             let previous = self.inner.schema().cloned();
             self.inner.set_schema(Some(schema));
@@ -196,7 +196,7 @@ impl Table {
     /// left unchanged in that case.
     pub fn add_row(&mut self, row: RecordValue) -> Result<(), TableError> {
         self.require_mutable_row_registration()?;
-        let auto_unlock = self.begin_write_operation("add_row")?;
+        let auto_unlock = self.begin_buffered_mutation("add_row")?;
         let result = (|| {
             let mut undefined = None;
             if let Some(schema) = self.schema() {
@@ -225,7 +225,7 @@ impl Table {
     /// [`add_row`](Table::add_row).
     pub(crate) fn append_row_bound(&mut self, row: RecordValue) -> Result<(), TableError> {
         self.require_mutable_row_registration()?;
-        let auto_unlock = self.begin_write_operation("append_row_bound")?;
+        let auto_unlock = self.begin_buffered_mutation("append_row_bound")?;
         let result = (|| {
             let undefined = self
                 .schema()
@@ -488,7 +488,7 @@ impl Table {
     where
         I: IntoIterator<Item = Value>,
     {
-        let auto_unlock = self.begin_write_operation("put_column_range")?;
+        let auto_unlock = self.begin_buffered_mutation("put_column_range")?;
         let result = (|| {
             self.require_column(column)?;
             row_range.validate(self.row_count())?;
@@ -660,7 +660,7 @@ impl Table {
         column: &str,
         value: Value,
     ) -> Result<(), TableError> {
-        let auto_unlock = self.begin_write_operation("set_cell")?;
+        let auto_unlock = self.begin_buffered_mutation("set_cell")?;
         let result = self.set_cell_impl(row_index, column, value);
         self.finish_write_operation(auto_unlock, result)
     }

@@ -24,6 +24,8 @@ use crate::table_impl::TableImpl;
 mod asdm_reference;
 mod cache_paths;
 mod columns;
+#[cfg(unix)]
+mod concat_locking;
 mod description;
 mod dm_info;
 mod generated_array;
@@ -844,8 +846,9 @@ struct LockState {
     lock_file: LockFile,
     /// The published generation reflected in this handle, updated by
     /// explicit lock transitions and successful automatic full saves.
-    observed_modify_counter: std::sync::atomic::AtomicU32,
+    observed_modify_counter: Arc<std::sync::atomic::AtomicU32>,
     options: LockOptions,
+    flush_buffered_mutations: bool,
     data_manager: DataManagerKind,
     endian_format: EndianFormat,
     /// The table's change count when its state last matched the disk (open,
@@ -954,6 +957,8 @@ pub struct Table {
     marked_for_delete: bool,
     #[cfg(unix)]
     lock_state: Option<LockState>,
+    #[cfg(unix)]
+    automatic_parts: Vec<Table>,
 }
 
 impl std::fmt::Debug for Table {
@@ -1087,6 +1092,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         }
     }
 
@@ -1110,6 +1117,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         }
     }
 
@@ -1131,6 +1140,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         }
     }
 
@@ -1162,6 +1173,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         };
         table.validate()?;
         Ok(table)
@@ -1192,6 +1205,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         }
     }
 
@@ -1218,6 +1233,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         }
     }
 
@@ -1238,6 +1255,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         }
     }
 
@@ -1270,6 +1289,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         };
         table.validate()?;
         Ok(table)

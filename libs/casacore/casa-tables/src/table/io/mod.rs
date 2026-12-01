@@ -43,6 +43,14 @@ impl Table {
     /// the directory identified by `options.path()`. Row payloads are
     /// materialized lazily on first row access.
     ///
+    /// On Unix, the default automatically acquires a read lock and marks
+    /// the table in use until the handle closes. If another process has a
+    /// write lock, the open waits for it before loading the descriptor.
+    /// Use [`open_with_lock`](Self::open_with_lock) to select a different
+    /// lock policy.
+    /// Changes staged in memory are written by the corresponding save
+    /// operation, which takes the write lock it needs.
+    ///
     /// This keeps `open()` much closer to C++ casacore's lazy table-open
     /// behavior for large persistent tables such as MeasurementSets.
     ///
@@ -50,6 +58,13 @@ impl Table {
     /// parent table is opened automatically and the referenced rows are
     /// materialized into this table.
     pub fn open(options: TableOptions) -> Result<Self, TableError> {
+        #[cfg(unix)]
+        return Self::open_automatic(options, None);
+        #[cfg(not(unix))]
+        Self::open_without_lock(options)
+    }
+
+    pub(crate) fn open_without_lock(options: TableOptions) -> Result<Self, TableError> {
         Self::open_with_sync_row_hint(options, None)
     }
 
@@ -128,6 +143,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         };
         table.inner.track_dirty_changes();
         if profile_open {
@@ -182,6 +199,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         })
     }
 
@@ -216,6 +235,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         })
     }
 
@@ -349,6 +370,59 @@ impl Table {
     /// This is a Rust-specific optimization and currently supports only plain
     /// tables on disk.
     pub fn save_metadata_only(&self, options: TableOptions) -> Result<(), TableError> {
+        #[cfg(unix)]
+        if let Some(state) = &self.lock_state
+            && !state.flush_buffered_mutations
+        {
+            let root = super::reference_writes::reference_lock_path(&options.path)?;
+            let own_table = super::locking::same_directory(&state.path, &root);
+            if own_table {
+                state.admit_full_save(&root)?;
+                if state.lock_file.has_lock(LockType::Write) {
+                    return self.save_metadata_under_lock(options);
+                }
+            }
+            let mut guard = crate::TableWriteLock::acquire(&root, 0)?;
+            self.validate_write_snapshot(&guard)?;
+            guard.record_write();
+            let result = self.save_metadata_under_lock(options);
+            let sync = guard.sync_recorded_write();
+            if own_table
+                && sync.is_ok()
+                && let Ok(counter) = guard.modify_counter()
+            {
+                state.observe_modify_counter(counter.unwrap_or(0));
+            }
+            return result.and(sync).and(guard.release());
+        }
+        self.save_metadata_under_lock(options)
+    }
+
+    /// Save metadata while the caller holds the destination's write lock.
+    /// The caller records the write and publishes it when releasing the lock.
+    ///
+    /// # Errors
+    /// The guard does not cover the destination's data lock, or the
+    /// metadata cannot be saved.
+    pub fn save_metadata_with_write_lock(
+        &self,
+        options: TableOptions,
+        guard: &crate::TableWriteLock,
+    ) -> Result<(), TableError> {
+        let root = super::reference_writes::reference_lock_path(&options.path)?;
+        if !guard.matches_table_path(&root) {
+            return Err(TableError::LockFailed {
+                path: root.display().to_string(),
+                message: "metadata destination does not match the supplied write lock".into(),
+            });
+        }
+        self.validate_write_snapshot(guard)?;
+        self.save_metadata_under_lock(options)?;
+        self.observe_guard_publication(Some(guard));
+        Ok(())
+    }
+
+    pub(super) fn save_metadata_under_lock(&self, options: TableOptions) -> Result<(), TableError> {
         if self.try_save_reference_metadata(&options.path)? {
             return Ok(());
         }
@@ -895,7 +969,12 @@ impl Table {
     }
 
     pub(super) fn reload_disk_state_at(&mut self, path: &Path) -> Result<(), TableError> {
-        let mut reloaded = Table::open(TableOptions::new(path))?;
+        let reloaded = Self::open_without_lock(TableOptions::new(path))?;
+        self.replace_disk_snapshot(reloaded);
+        Ok(())
+    }
+
+    pub(super) fn replace_disk_snapshot(&mut self, mut reloaded: Table) {
         self.inner = std::mem::take(&mut reloaded.inner);
         self.inner.track_dirty_changes();
         self.virtual_columns = std::mem::take(&mut reloaded.virtual_columns);
@@ -905,7 +984,6 @@ impl Table {
         // Keep this handle's locks and unpublished writes. The reloaded
         // state is already backed by disk.
         self.mark_flushed();
-        Ok(())
     }
 
     /// The byte order of the files of this table as they are on disk, from

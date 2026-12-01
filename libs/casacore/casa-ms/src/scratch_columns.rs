@@ -398,7 +398,14 @@ pub(crate) fn change_in_place(
             Write::Full => {
                 table.save_with_write_lock(measurement_set_table_options(&path), lock)?
             }
-            Write::Metadata => table.save_metadata_only(TableOptions::new(&path))?,
+            Write::Metadata => {
+                let options = TableOptions::new(&path);
+                if let Some(guard) = lock {
+                    table.save_metadata_with_write_lock(options, guard)?;
+                } else {
+                    table.save_metadata_only(options)?;
+                }
+            }
         }
         Ok(())
     };

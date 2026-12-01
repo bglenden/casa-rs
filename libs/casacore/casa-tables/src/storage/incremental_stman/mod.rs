@@ -178,7 +178,6 @@ pub(crate) use read::read_ism_scalar_column;
 pub(crate) use read::read_ism_scalar_column_rows;
 use read::*;
 pub(crate) use write::refuse_ism_indirect_fixed_arrays;
-pub(crate) use write::save_ism_file_scalar_columns_rows_in_place;
 pub(crate) use write::save_ism_file_scalar_columns_sparse_rows_in_place;
 pub(crate) use write::write_ism_file_indexed;
 pub(crate) use write::write_ism_file_scalar_columns;

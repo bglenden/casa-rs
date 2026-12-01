@@ -154,12 +154,12 @@ fn with_history_write_lock<T>(
                     canonical.display()
                 )));
             }
-            let table = Table::open(TableOptions::new(&canonical))?;
+            let table = lock.open_table(TableOptions::new(&canonical))?;
             return write(table, lock);
         }
     }
     let mut lock = TableWriteLock::acquire_to_reread(path, 0)?;
-    let table = Table::open(TableOptions::new(path))?;
+    let table = lock.open_table(TableOptions::new(path))?;
     let result = write(table, &mut lock);
     let released = lock.release();
     let value = result?;

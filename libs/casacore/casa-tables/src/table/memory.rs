@@ -126,6 +126,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         }
     }
 }
