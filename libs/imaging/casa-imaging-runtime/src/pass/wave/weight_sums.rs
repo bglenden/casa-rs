@@ -703,6 +703,10 @@ mod tests {
             summed == each,
             "summed and per-sample f32 weight images differ"
         );
+        let f64_operator = mosaic_operator(GridPrecision::F64);
+        let reference = weight_image(&f64_operator, &samples, true);
+        let rel = relative(&summed, &reference);
+        assert!(rel <= 1.0e-6, "distinct-gradient f32 vs f64: {rel:e}");
     }
 
     /// f32's unit roundoff, 2^-24: the most rounding to f32 moves a value,

@@ -152,6 +152,17 @@ impl Kernels {
 /// An `f32` operator over `[XX, YY]` with the kernel set `kernels`, on the
 /// [`IMAGE`]² image, or the [`MOSAIC_IMAGE`]² one for the mosaic set.
 pub fn operator(kernels: Kernels, basis: Basis, rng: &mut Rng) -> MeasurementOperator {
+    operator_with_precision(kernels, basis, GridPrecision::F32, rng)
+}
+
+/// An operator with `precision` over `[XX, YY]` using `kernels`, on the
+/// [`IMAGE`]² image or the [`MOSAIC_IMAGE`]² one for [`Kernels::Mosaic`].
+pub fn operator_with_precision(
+    kernels: Kernels,
+    basis: Basis,
+    precision: GridPrecision,
+    rng: &mut Rng,
+) -> MeasurementOperator {
     let (cf, geometry): (Box<dyn ConvolutionFunctionSet>, _) = match kernels {
         Kernels::Spheroidal => (
             Box::new(Spheroidal::new(&geometry(), &routing())),
@@ -162,7 +173,7 @@ pub fn operator(kernels: Kernels, basis: Basis, rng: &mut Rng) -> MeasurementOpe
         Kernels::WideDense => (Box::new(Dense::new(11, 4, rng)), geometry()),
         Kernels::Mosaic => (Box::new(mosaic_set()), geometry_of(MOSAIC_IMAGE)),
     };
-    MeasurementOperator::new(geometry, basis, routing(), cf, GridPrecision::F32)
+    MeasurementOperator::new(geometry, basis, routing(), cf, precision)
 }
 
 /// The heterogeneous ALMA mosaic set on the [`MOSAIC_IMAGE`]² grid

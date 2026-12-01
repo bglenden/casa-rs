@@ -191,3 +191,166 @@ fn metal_cube_with_coarse_output_channels_in_waves_equals_the_cpu_cube() {
 /// plane fits from about 1 MiB above the rings and every plane from about
 /// 8 MiB (measured with six-slot rings of 18 MiB: 37 and 44 MiB).
 const COARSE_METAL_MEMORY_BYTES: u64 = 2 * casa_imaging_metal::ring_bytes(2) + (4 << 20);
+
+fn weight_error(actual: &[f32], reference: &[f32]) -> (f64, f64) {
+    assert_eq!(actual.len(), reference.len());
+    let mut err_sq = 0.0_f64;
+    let mut ref_sq = 0.0_f64;
+    let mut max_err = 0.0_f64;
+    let mut peak = 0.0_f64;
+    for (&a, &r) in actual.iter().zip(reference) {
+        let diff = (f64::from(a) - f64::from(r)).abs();
+        err_sq += diff * diff;
+        ref_sq += f64::from(r) * f64::from(r);
+        max_err = max_err.max(diff);
+        peak = peak.max(f64::from(r).abs());
+    }
+    assert!(peak > 0.0 && ref_sq > 0.0, "empty reference weight image");
+    ((err_sq / ref_sq).sqrt(), max_err / peak)
+}
+
+fn apply_time_varying_pointing(ms_path: &Path) {
+    use casa_tables::{Table, TableOptions};
+
+    let pointing_path = ms_path.join("POINTING");
+    let mut pointing = Table::open(TableOptions::new(&pointing_path)).expect("open POINTING");
+    let rows = pointing.row_count();
+    assert!(rows > 1, "expected multi-row POINTING table");
+    let arcsec_to_rad = (1.0_f64 / 3_600.0).to_radians();
+    for row in 0..rows {
+        let ArrayValue::Float64(mut dir) = pointing
+            .row_accessor()
+            .array_cell(row, "DIRECTION")
+            .expect("read DIRECTION")
+            .clone()
+        else {
+            panic!("expected Float64 DIRECTION array");
+        };
+        let d_ra = (1.0 + row as f64 * 0.05) * arcsec_to_rad;
+        let d_dec = (-0.5 + ((row % 37) as f64) * 0.1 - row as f64 * 0.02) * arcsec_to_rad;
+        let slice = dir.as_slice_mut().expect("contiguous DIRECTION");
+        slice[0] += d_ra;
+        slice[1] += d_dec;
+        pointing
+            .row_accessor_mut()
+            .set_cell(row, "DIRECTION", Value::Array(ArrayValue::Float64(dir)))
+            .expect("set DIRECTION");
+    }
+    pointing
+        .save(TableOptions::new(&pointing_path))
+        .expect("save POINTING");
+}
+
+/// #804: End-to-end mosaic Högbom clean on an ALMA MS with time-varying
+/// row-by-row `POINTING` (`usepointing = true`). Verifies `.weight` on both
+/// CPU `f32` and Metal agrees with CPU `f64` to <= 1e-6, and all clean
+/// products match CPU `f64` without clean divergence.
+#[test]
+fn metal_mosaic_clean_with_time_varying_pointing_matches_f64() {
+    let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
+    let root = tempfile::tempdir().expect("test root");
+    let ms = synthetic_observation::pointed_observation_as(root.path(), 4, "ALMA");
+    apply_time_varying_pointing(&ms);
+
+    let mosaic_req =
+        |name: &Path, backend: &str, precision: Option<&str>, usepointing: bool, niter: i64| {
+            let mut values = json!({
+                "vis": ms,
+                "imagename": name,
+                "imsize": 256,
+                "cell": format!("{}arcsec", synthetic_observation::CELL_ARCSEC),
+                "weighting": "natural",
+                "gridder": "mosaic",
+                "usepointing": usepointing,
+                "write_pb": true,
+                "niter": niter,
+                "cycleniter": 5,
+                "nmajor": 2,
+                "gain": 0.37,
+                "threshold": "1e-12Jy",
+                "backend": backend,
+            });
+            if let Some(p) = precision {
+                values
+                    .as_object_mut()
+                    .expect("request object")
+                    .insert("gridprecision".into(), json!(p));
+            }
+            imaging::request(values)
+        };
+
+    let cpu_f64 = root.path().join("mosaic-cpu-f64");
+    casa_imaging::execute(
+        &mosaic_req(&cpu_f64, "cpu", Some("f64"), true, 10),
+        context_with(ResourcePolicy::Balanced),
+    )
+    .expect("cpu f64 mosaic");
+
+    let unpointed = root.path().join("mosaic-unpointed");
+    casa_imaging::execute(
+        &mosaic_req(&unpointed, "cpu", Some("f64"), false, 0),
+        context_with(ResourcePolicy::Balanced),
+    )
+    .expect("unpointed control");
+    let (_, pointed_unpointed_diff) = weight_error(
+        &values(&unpointed, ".weight").1,
+        &values(&cpu_f64, ".weight").1,
+    );
+    assert!(
+        pointed_unpointed_diff > 1.0e-6,
+        "time-varying POINTING did not move .weight: max_peak={pointed_unpointed_diff:e}"
+    );
+
+    let cpu_f32 = root.path().join("mosaic-cpu-f32");
+    casa_imaging::execute(
+        &mosaic_req(&cpu_f32, "cpu", Some("f32"), true, 10),
+        context_with(ResourcePolicy::Balanced),
+    )
+    .expect("cpu f32 mosaic");
+    let (f32_l2, f32_max) = weight_error(
+        &values(&cpu_f32, ".weight").1,
+        &values(&cpu_f64, ".weight").1,
+    );
+    eprintln!(
+        "time-varying POINTING mosaic CPU f32 vs f64: rel_l2={f32_l2:e}, max_peak={f32_max:e}"
+    );
+    assert!(f32_l2 <= 1.0e-6, "CPU f32 .weight rel_l2={f32_l2:e}");
+    assert!(f32_max <= 1.0e-6, "CPU f32 .weight max_peak={f32_max:e}");
+    let all_suffixes = [
+        ".weight",
+        ".pb",
+        ".psf",
+        ".residual",
+        ".model",
+        ".image",
+        ".sumwt",
+    ];
+    assert_products_close(&cpu_f32, &cpu_f64, &all_suffixes, "mosaic-cpu-f32");
+
+    let metal_out = root.path().join("mosaic-metal");
+    match casa_imaging::execute(
+        &mosaic_req(&metal_out, "gpu", None, true, 10),
+        context_with(ResourcePolicy::Balanced),
+    ) {
+        Ok(_) => {
+            let (metal_l2, metal_max) = weight_error(
+                &values(&metal_out, ".weight").1,
+                &values(&cpu_f64, ".weight").1,
+            );
+            eprintln!(
+                "time-varying POINTING mosaic Metal vs f64: rel_l2={metal_l2:e}, max_peak={metal_max:e}"
+            );
+            assert!(metal_l2 <= 1.0e-6, "Metal .weight rel_l2={metal_l2:e}");
+            assert!(metal_max <= 1.0e-6, "Metal .weight max_peak={metal_max:e}");
+            assert_products_close(&metal_out, &cpu_f64, &all_suffixes, "mosaic-metal");
+        }
+        Err(ApplicationDispatchError::Unavailable(unavailable))
+            if unavailable
+                .unsupported()
+                .contains(&Unsupported::NoMetalDevice) =>
+        {
+            eprintln!("skipped: no Metal device");
+        }
+        Err(error) => panic!("mosaic on Metal: {error:?}"),
+    }
+}
