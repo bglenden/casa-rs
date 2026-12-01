@@ -1087,4 +1087,123 @@ fn copy_tile_cube_round_trip_2d() {
     }
 }
 
+#[test]
+fn save_tiled_cell_stman_direct_guards_unset_dim_and_zero_dim() {
+    use super::save_columns::{Hypercolumn, save_tiled_cell_stman};
+
+    fn array_col_desc(name: &str, nrdim: i32) -> ColumnDescContents {
+        ColumnDescContents {
+            class_name: "ArrayColumnDesc<Double>".to_string(),
+            col_name: name.to_string(),
+            comment: String::new(),
+            data_manager_type: "TiledCellStMan".to_string(),
+            data_manager_group: name.to_string(),
+            data_type: CasacoreDataType::TpDouble,
+            option: 0,
+            nrdim,
+            shape: Vec::new(),
+            max_length: 0,
+            keywords: RecordValue::default(),
+            is_array: true,
+            primitive_type: Some(PrimitiveType::Float64),
+        }
+    }
+
+    let dir = tempdir().expect("tempdir");
+    let hyper = Hypercolumn {
+        name: "VALUES",
+        private_keywords: &RecordValue::default(),
+    };
+    let one_d_row = RecordValue::new(vec![RecordField::new(
+        "VALUES",
+        Value::Array(ArrayValue::Float64(
+            ArrayD::from_shape_vec(ndarray::IxDyn(&[2]), vec![1.0, 2.0]).unwrap(),
+        )),
+    )]);
+
+    let unset_err = save_tiled_cell_stman(
+        dir.path(),
+        0,
+        &[array_col_desc("VALUES", -1)],
+        &[one_d_row],
+        false,
+        None,
+        hyper,
+    )
+    .expect_err("unset nrdim must fail");
+    let unset_msg = unset_err.to_string();
+    assert!(
+        unset_msg.contains("unknown dimensionality") && unset_msg.contains("VALUES"),
+        "{unset_err}"
+    );
+    assert!(
+        std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+        "failed unset nrdim save must leave directory empty"
+    );
+
+    let zero_row = RecordValue::new(vec![RecordField::new(
+        "VALUES",
+        Value::Array(ArrayValue::Float64(ArrayD::from_elem(
+            ndarray::IxDyn(&[]),
+            7.0,
+        ))),
+    )]);
+    let zero_err = save_tiled_cell_stman(
+        dir.path(),
+        0,
+        &[array_col_desc("VALUES", 1)],
+        &[zero_row],
+        false,
+        None,
+        hyper,
+    )
+    .expect_err("0-D primary cell must fail");
+    assert!(
+        zero_err
+            .to_string()
+            .contains("tile layout requires at least one logical cell axis"),
+        "{zero_err}"
+    );
+    assert!(
+        std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+        "failed 0-D primary save must leave directory empty"
+    );
+
+    let sec_zero_row = RecordValue::new(vec![RecordField::new(
+        "EXTRA",
+        Value::Array(ArrayValue::Float64(ArrayD::from_elem(
+            ndarray::IxDyn(&[]),
+            9.0,
+        ))),
+    )]);
+    let sec_err = save_tiled_cell_stman(
+        dir.path(),
+        0,
+        &[array_col_desc("VALUES", 1), array_col_desc("EXTRA", 1)],
+        &[sec_zero_row],
+        false,
+        None,
+        hyper,
+    )
+    .expect_err("0-D secondary cell must fail");
+    assert!(
+        sec_err
+            .to_string()
+            .contains("tile layout requires at least one logical cell axis"),
+        "{sec_err}"
+    );
+    assert!(
+        std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+        "failed 0-D secondary save must leave directory empty"
+    );
+
+    let empty_col_row = RecordValue::new(vec![]);
+    save_tiled_cell_stman(dir.path(), 0, &[], &[empty_col_row], false, None, hyper)
+        .expect("0-column TiledCellStMan save writes an empty header");
+    assert!(
+        dir.path().join("table.f0").is_file(),
+        "0-column header file table.f0 must exist"
+    );
+}
+
 mod selected_reads;
