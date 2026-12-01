@@ -99,6 +99,9 @@ impl<'a> TableWritePlan<'a> {
             .table
             .begin_plan_write("save selected columns", self.write_lock)?;
         let result = self.table.persist_selected_columns_in_place(columns);
+        if result.is_ok() {
+            self.table.observe_guard_publication(self.write_lock);
+        }
         self.table.finish_write_operation(auto_unlock, result)
     }
 
@@ -114,6 +117,9 @@ impl<'a> TableWritePlan<'a> {
             .table
             .begin_plan_write("save selected rows", self.write_lock)?;
         let result = self.table.persist_selected_rows_in_place(columns, rows);
+        if result.is_ok() {
+            self.table.observe_guard_publication(self.write_lock);
+        }
         self.table.finish_write_operation(auto_unlock, result)
     }
 
@@ -248,6 +254,61 @@ impl Table {
         changed_rows: &[usize],
     ) -> Result<(), TableError> {
         self.persist_selected_rows(changed_columns, changed_rows, true)
+    }
+
+    /// A full manager rewrite must still publish only the selected cells.
+    fn selected_group_rows(
+        &self,
+        source: &Path,
+        columns: &[crate::storage::table_control::ColumnDescContents],
+        selected_rows: Option<&[usize]>,
+        selected_columns: &std::collections::HashSet<&str>,
+    ) -> Result<Vec<RecordValue>, TableError> {
+        let row_count = self.row_count();
+        if selected_rows.is_none()
+            && columns
+                .iter()
+                .all(|col| selected_columns.contains(col.col_name.as_str()))
+        {
+            return build_group_rows_from_current_cells(self, row_count, columns);
+        }
+
+        let disk = Self::open_without_lock(TableOptions::new(source))?;
+        let mut rows = build_group_rows_from_current_cells(&disk, row_count, columns)?;
+        let all_rows;
+        let indices = match selected_rows {
+            Some(indices) => indices,
+            None => {
+                all_rows = (0..row_count).collect::<Vec<_>>();
+                &all_rows
+            }
+        };
+        for col in columns
+            .iter()
+            .filter(|col| selected_columns.contains(col.col_name.as_str()))
+        {
+            let name = &col.col_name;
+            let values = if col.is_array && !col.is_record() {
+                self.get_array_cells_owned_uncached(name, indices)?
+                    .into_iter()
+                    .map(|value| value.map(Value::Array))
+                    .collect()
+            } else {
+                indices
+                    .iter()
+                    .map(|&index| current_value_for_column(self, index, col))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            for (&index, value) in indices.iter().zip(values) {
+                match value {
+                    Some(value) => rows[index].upsert(name, value),
+                    None => {
+                        rows[index].remove(name);
+                    }
+                }
+            }
+        }
+        Ok(rows)
     }
 
     #[expect(
@@ -416,10 +477,11 @@ impl Table {
                         None => false,
                     };
                     if !sparse_saved {
-                        let rows = build_group_rows_from_current_cells(
-                            self,
-                            self.row_count(),
+                        let rows = self.selected_group_rows(
+                            source_path,
                             &group_col_descs,
+                            changed_rows.as_deref(),
+                            &changed_set,
                         )?;
                         let name = crate::storage::stman_aipsio::name_from_file(&data_path)
                             .unwrap_or_default();
@@ -503,10 +565,11 @@ impl Table {
                         false
                     };
                     if !sparse_saved {
-                        let rows = build_group_rows_from_current_cells(
-                            self,
-                            self.row_count(),
+                        let rows = self.selected_group_rows(
+                            source_path,
                             &group_col_descs,
+                            changed_rows.as_deref(),
+                            &changed_set,
                         )?;
                         let stored_name = table_dat
                             .column_set
@@ -563,16 +626,6 @@ impl Table {
                                 rows,
                                 table_dat.big_endian,
                             )?
-                        } else if let Some(scalar_group_columns) =
-                            borrow_scalar_group_columns_from_current_cells(self, &group_col_descs)?
-                        {
-                            crate::storage::incremental_stman::save_ism_file_scalar_columns_rows_in_place(
-                                &data_path,
-                                &group_col_descs,
-                                &scalar_group_columns,
-                                rows,
-                                table_dat.big_endian,
-                            )?
                         } else {
                             false
                         }
@@ -581,8 +634,10 @@ impl Table {
                     };
                     let dm_data = if sparse_saved {
                         None
-                    } else if let Some(scalar_group_columns) =
-                        borrow_scalar_group_columns_from_current_cells(self, &group_col_descs)?
+                    } else if changed_rows.is_none()
+                        && group_changed_columns.len() == group_col_descs.len()
+                        && let Some(scalar_group_columns) =
+                            borrow_scalar_group_columns_from_current_cells(self, &group_col_descs)?
                     {
                         Some(
                             crate::storage::incremental_stman::write_ism_file_scalar_columns(
@@ -593,10 +648,11 @@ impl Table {
                             )?,
                         )
                     } else {
-                        let rows = build_group_rows_from_current_cells(
-                            self,
-                            self.row_count(),
+                        let rows = self.selected_group_rows(
+                            source_path,
                             &group_col_descs,
+                            changed_rows.as_deref(),
+                            &changed_set,
                         )?;
                         Some(crate::storage::incremental_stman::write_ism_file(
                             &data_path,
@@ -679,12 +735,17 @@ impl Table {
                         false
                     };
                     if !sparse_saved {
-                        if group_col_descs.len() == 1 {
-                            let values = collect_column_values_from_current_cells(
-                                self,
-                                self.row_count(),
-                                &group_col_descs[0],
-                            )?;
+                        let mut rows = self.selected_group_rows(
+                            source_path,
+                            &group_col_descs,
+                            changed_rows.as_deref(),
+                            &changed_set,
+                        )?;
+                        if let [col_desc] = group_col_descs.as_slice() {
+                            let values: Vec<_> = rows
+                                .iter_mut()
+                                .map(|row| row.remove(&col_desc.col_name))
+                                .collect();
                             let value_refs: Vec<_> =
                                 values.iter().map(|value| value.as_ref()).collect();
                             crate::storage::tiled_stman::save_tiled_single_column_values(
@@ -700,11 +761,6 @@ impl Table {
                                 },
                             )?;
                         } else {
-                            let rows = build_group_rows_from_current_cells(
-                                self,
-                                self.row_count(),
-                                &group_col_descs,
-                            )?;
                             crate::storage::tiled_stman::save_tiled_columns(
                                 storage_path,
                                 group.seq_nr,
@@ -962,6 +1018,9 @@ impl Table {
             self.inner.note_added_column_saved(target_column);
             self.inner.refresh_read_metadata(table_dat)
         })();
+        if result.is_ok() {
+            self.observe_guard_publication(lock);
+        }
         self.finish_write_operation(auto_unlock, result)
     }
 
@@ -1156,6 +1215,9 @@ impl Table {
             self.inner.note_added_column_saved(column);
             self.inner.refresh_read_metadata(table_dat)
         })();
+        if result.is_ok() {
+            self.observe_guard_publication(lock);
+        }
         self.finish_write_operation(auto_unlock, result)
     }
 }

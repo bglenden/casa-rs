@@ -493,3 +493,55 @@ fn validation_fails_on_wrong_column_type() {
     assert_eq!(issues.len(), 1);
     assert!(matches!(issues[0], ValidationIssue::WrongColumnType { .. }));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_save_with_a_stale_subtable_cannot_publish_main() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("stale.ms");
+    MeasurementSet::create(&path, MeasurementSetBuilder::new()).unwrap();
+    let mut ms = MeasurementSet::open(&path).unwrap();
+    ms.main_table_mut()
+        .keywords_mut()
+        .upsert("pending", Value::Scalar(ScalarValue::Int32(1)));
+    let antenna = TableOptions::new(path.join("ANTENNA"));
+    let mut peer = Table::open(antenna.clone()).unwrap();
+    peer.keywords_mut()
+        .upsert("peer", Value::Scalar(ScalarValue::Int32(2)));
+    peer.save_metadata_only(antenna).unwrap();
+
+    assert!(matches!(
+        ms.save(),
+        Err(MsError::Table(TableError::LockFailed { .. }))
+    ));
+    let disk = MeasurementSet::open(&path).unwrap();
+    assert!(disk.main_table().keywords().get("pending").is_none());
+    assert_eq!(
+        ms.main_table().keywords().get("pending"),
+        Some(&Value::Scalar(ScalarValue::Int32(1)))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_measurement_set_save_restores_its_default_read_locks() {
+    use casa_tables::LockType;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("refused.ms");
+    MeasurementSet::create(&path, MeasurementSetBuilder::new()).unwrap();
+    let mut ms = MeasurementSet::open(&path).unwrap();
+    let guard = TableWriteLock::acquire(path.join("ANTENNA"), 1).unwrap();
+
+    assert!(matches!(
+        ms.save(),
+        Err(MsError::Table(TableError::LockFailed { .. }))
+    ));
+    assert!(ms.main_table().has_lock(LockType::Read));
+    assert!(
+        ms.subtable(SubtableId::Antenna)
+            .unwrap()
+            .has_lock(LockType::Read)
+    );
+    guard.release().unwrap();
+}

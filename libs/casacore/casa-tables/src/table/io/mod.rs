@@ -143,6 +143,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         };
         table.inner.track_dirty_changes();
         if profile_open {
@@ -197,6 +199,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         })
     }
 
@@ -231,6 +235,8 @@ impl Table {
             marked_for_delete: false,
             #[cfg(unix)]
             lock_state: None,
+            #[cfg(unix)]
+            automatic_parts: Vec::new(),
         })
     }
 
@@ -369,21 +375,25 @@ impl Table {
             && !state.flush_buffered_mutations
         {
             let root = super::reference_writes::reference_lock_path(&options.path)?;
-            if super::locking::same_directory(&state.path, &root)
-                && !state.lock_file.has_lock(LockType::Write)
-            {
+            let own_table = super::locking::same_directory(&state.path, &root);
+            if own_table {
                 state.admit_full_save(&root)?;
-                let mut guard = self.acquire_current_write_lock(&root, 0)?;
-                guard.record_write();
-                let result = self.save_metadata_under_lock(options);
-                let sync = guard.sync_recorded_write();
-                if sync.is_ok()
-                    && let Ok(counter) = guard.modify_counter()
-                {
-                    state.observe_modify_counter(counter.unwrap_or(0));
+                if state.lock_file.has_lock(LockType::Write) {
+                    return self.save_metadata_under_lock(options);
                 }
-                return result.and(sync).and(guard.release());
             }
+            let mut guard = crate::TableWriteLock::acquire(&root, 0)?;
+            self.validate_write_snapshot(&guard)?;
+            guard.record_write();
+            let result = self.save_metadata_under_lock(options);
+            let sync = guard.sync_recorded_write();
+            if own_table
+                && sync.is_ok()
+                && let Ok(counter) = guard.modify_counter()
+            {
+                state.observe_modify_counter(counter.unwrap_or(0));
+            }
+            return result.and(sync).and(guard.release());
         }
         self.save_metadata_under_lock(options)
     }
@@ -406,7 +416,10 @@ impl Table {
                 message: "metadata destination does not match the supplied write lock".into(),
             });
         }
-        self.save_metadata_under_lock(options)
+        self.validate_write_snapshot(guard)?;
+        self.save_metadata_under_lock(options)?;
+        self.observe_guard_publication(Some(guard));
+        Ok(())
     }
 
     pub(super) fn save_metadata_under_lock(&self, options: TableOptions) -> Result<(), TableError> {

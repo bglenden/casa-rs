@@ -171,3 +171,49 @@ fn rr_concat_table() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_default_concatenation_retains_member_locks_and_casacore_in_use_marks() {
+    use casa_tables::LockType;
+    use std::process::Command;
+
+    if !casacore_oracle_available() {
+        eprintln!("skipping concatenation delete test: C++ casacore not available");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    TableOracle::table_write(CppTableFixture::ConcatTable, dir.path()).unwrap();
+    let part = dir.path().join("part0.tbl");
+    let delete = || {
+        Command::new(env!("CARGO_BIN_EXE_casacore-held-table-reader"))
+            .arg("--delete")
+            .arg(&part)
+            .output()
+            .unwrap()
+    };
+    let assert_refused = || {
+        let output = delete();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("still open in another process"),
+            "{output:?}"
+        );
+    };
+
+    let mut reader = Table::open(TableOptions::new(dir.path().join("concat.tbl"))).unwrap();
+    assert!(reader.has_lock(LockType::Read));
+    assert_refused();
+    reader.unlock().unwrap();
+    assert!(!reader.has_lock(LockType::Read));
+    assert_refused();
+    assert!(reader.lock(LockType::Read, 1).unwrap());
+    assert_eq!(
+        reader.get_scalar_cell(0, "id").unwrap(),
+        &ScalarValue::Int32(1)
+    );
+    drop(reader);
+    let output = delete();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!part.exists());
+}

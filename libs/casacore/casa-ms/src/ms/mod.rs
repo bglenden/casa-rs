@@ -332,18 +332,21 @@ impl MeasurementSet {
         self.refresh_subtable_paths(&path);
         self.sync_main_metadata(&path);
         let locks = self.lock_tables_for_in_place_save(&path, true)?;
-        save_main(&mut self.main, &path, locks.for_table(None))?;
+        let result = (|| {
+            save_main(&mut self.main, &path, locks.for_table(None))?;
 
-        for id in self.subtables.keys().copied().collect::<Vec<_>>() {
-            let subtable_path = self.subtable_path(&path, id);
-            self.subtables
-                .get_mut(&id)
-                .expect("known subtable")
-                .prepare_write()
-                .using_write_lock(locks.for_table(Some(id)))
-                .save(measurement_set_table_options(&subtable_path))?;
-        }
-        locks.release(self)?;
+            for id in self.subtables.keys().copied().collect::<Vec<_>>() {
+                let subtable_path = self.subtable_path(&path, id);
+                self.subtables
+                    .get_mut(&id)
+                    .expect("known subtable")
+                    .prepare_write()
+                    .using_write_lock(locks.for_table(Some(id)))
+                    .save(measurement_set_table_options(&subtable_path))?;
+            }
+            Ok(())
+        })();
+        result.and(locks.release(self))?;
 
         tracing::info!(path = %path.display(), rows = self.row_count(), "saved MeasurementSet");
         Ok(())
@@ -397,56 +400,72 @@ impl MeasurementSet {
         let mut released_at: Vec<Option<u32>> = tables.iter().map(|_| None).collect();
         #[cfg(unix)]
         let mut yielded_reads = Vec::new();
-        'acquire: loop {
-            for (index, (_, table_path)) in tables.iter().enumerate() {
-                if held[index].is_some() {
-                    continue;
-                }
-                match TableWriteLock::acquire(table_path, 1) {
-                    Ok(lock) => held[index] = Some(lock),
-                    Err(TableError::LockFailed { .. }) => {
-                        // Release before waiting; a holder in this process is
-                        // refused again at once by the waiting request.
-                        #[cfg(unix)]
-                        self.yield_default_save_reads(
-                            &tables,
-                            &mut released_at,
-                            &mut yielded_reads,
-                        )?;
-                        for (lock, baseline) in held.iter_mut().zip(released_at.iter_mut()) {
-                            if let Some(lock) = lock.take()
-                                && baseline.is_none()
-                            {
-                                *baseline = Some(lock.modify_counter()?.unwrap_or(0));
-                            }
-                        }
-                        held[index] = Some(TableWriteLock::acquire(table_path, 0)?);
-                        continue 'acquire;
+        let acquired = (|| {
+            'acquire: loop {
+                for (index, (_, table_path)) in tables.iter().enumerate() {
+                    if held[index].is_some() {
+                        continue;
                     }
-                    Err(error) => return Err(error.into()),
+                    match TableWriteLock::acquire(table_path, 1) {
+                        Ok(lock) => held[index] = Some(lock),
+                        Err(TableError::LockFailed { .. }) => {
+                            // Release before waiting; a holder in this process is
+                            // refused again at once by the waiting request.
+                            #[cfg(unix)]
+                            self.yield_default_save_reads(
+                                &tables,
+                                &mut released_at,
+                                &mut yielded_reads,
+                            )?;
+                            for (lock, baseline) in held.iter_mut().zip(released_at.iter_mut()) {
+                                if let Some(lock) = lock.take()
+                                    && baseline.is_none()
+                                {
+                                    *baseline = Some(lock.modify_counter()?.unwrap_or(0));
+                                }
+                            }
+                            held[index] = Some(TableWriteLock::acquire(table_path, 0)?);
+                            continue 'acquire;
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                break;
+            }
+            // A table released while the save waited for another may have been
+            // written by another process meanwhile; the in-memory tables would
+            // then overwrite that write, so the save is refused before anything
+            // is written.
+            for (index, (_, table_path)) in tables.iter().enumerate() {
+                let Some(baseline) = released_at[index] else {
+                    continue;
+                };
+                let lock = held[index].as_ref().expect("every table is locked");
+                if lock.modify_counter()?.unwrap_or(0) != baseline {
+                    return Err(TableError::LockFailed {
+                        path: table_path.display().to_string(),
+                        message: "another process wrote this table while the save waited for \
+                                  another table of the MeasurementSet; reopen the MeasurementSet \
+                                  and retry"
+                            .to_string(),
+                    }
+                    .into());
                 }
             }
-            break;
-        }
-        // A table released while the save waited for another may have been
-        // written by another process meanwhile; the in-memory tables would
-        // then overwrite that write, so the save is refused before anything
-        // is written.
-        for (index, (_, table_path)) in tables.iter().enumerate() {
-            let Some(baseline) = released_at[index] else {
-                continue;
-            };
-            let lock = held[index].as_ref().expect("every table is locked");
-            if lock.modify_counter()?.unwrap_or(0) != baseline {
-                return Err(TableError::LockFailed {
-                    path: table_path.display().to_string(),
-                    message: "another process wrote this table while the save waited for \
-                              another table of the MeasurementSet; reopen the MeasurementSet \
-                              and retry"
-                        .to_string(),
-                }
-                .into());
+            for ((id, _), lock) in tables.iter().zip(&held) {
+                let table = match id {
+                    Some(id) => self.subtables.get(id).expect("known subtable"),
+                    None => &self.main,
+                };
+                table.validate_write_snapshot(lock.as_ref().expect("every table is locked"))?;
             }
+            Ok::<(), MsError>(())
+        })();
+        if let Err(error) = acquired {
+            drop(held);
+            #[cfg(unix)]
+            restore_table_reads(self, &yielded_reads)?;
+            return Err(error);
         }
         Ok(InPlaceSaveLocks {
             locks: tables
@@ -528,31 +547,34 @@ impl MeasurementSet {
         self.refresh_subtable_paths(&path);
         self.sync_main_metadata(&path);
         let locks = self.lock_tables_for_in_place_save(&path, true)?;
-        save_main_table_with_policy_and_column_overrides(
-            &mut self.main,
-            &path,
-            main,
-            locks.for_table(None),
-        )?;
+        let result = (|| {
+            save_main_table_with_policy_and_column_overrides(
+                &mut self.main,
+                &path,
+                main,
+                locks.for_table(None),
+            )?;
 
-        let subtable_paths = self
-            .subtables
-            .keys()
-            .map(|id| (*id, self.subtable_path(&path, *id)))
-            .collect::<HashMap<_, _>>();
-        for (id, table) in &mut self.subtables {
-            let options = measurement_set_table_options(&subtable_paths[id]);
-            let mut plan = table
-                .prepare_write()
-                .using_write_lock(locks.for_table(Some(*id)));
-            match subtables.get(*id) {
-                Some(overrides) => {
-                    plan.save_with_column_overrides(options, &HashMap::new(), overrides)?
+            let subtable_paths = self
+                .subtables
+                .keys()
+                .map(|id| (*id, self.subtable_path(&path, *id)))
+                .collect::<HashMap<_, _>>();
+            for (id, table) in &mut self.subtables {
+                let options = measurement_set_table_options(&subtable_paths[id]);
+                let mut plan = table
+                    .prepare_write()
+                    .using_write_lock(locks.for_table(Some(*id)));
+                match subtables.get(*id) {
+                    Some(overrides) => {
+                        plan.save_with_column_overrides(options, &HashMap::new(), overrides)?
+                    }
+                    None => plan.save(options)?,
                 }
-                None => plan.save(options)?,
             }
-        }
-        locks.release(self)?;
+            Ok(())
+        })();
+        result.and(locks.release(self))?;
 
         Ok(())
     }
@@ -577,9 +599,8 @@ impl MeasurementSet {
         self.refresh_subtable_paths(&path);
         self.sync_main_metadata(&path);
         let locks = self.lock_tables_for_in_place_save(&path, false)?;
-        save_main_table_with_policy(&mut self.main, &path, locks.for_table(None))?;
-        locks.release(self)?;
-        Ok(())
+        let result = save_main_table_with_policy(&mut self.main, &path, locks.for_table(None));
+        result.and(locks.release(self))
     }
 
     /// Save the MS to a new path.

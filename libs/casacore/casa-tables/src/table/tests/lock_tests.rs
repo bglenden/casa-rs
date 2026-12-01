@@ -753,3 +753,141 @@ fn permanent_lock_round_trip_both_dms() {
         assert_eq!(reopened.row_count(), 2);
     }
 }
+
+#[test]
+fn a_guarded_metadata_save_updates_its_writer_and_leaves_peers_stale() {
+    let tmp = tempfile::tempdir().unwrap();
+    let opts = build_test_table_on_disk(tmp.path(), DataManagerKind::StManAipsIO);
+    let mut stale = Table::open(opts.clone()).unwrap();
+    let mut writer = Table::open(opts.clone()).unwrap();
+    let mut guard = crate::TableWriteLock::acquire(opts.path(), 1).unwrap();
+    guard.record_write();
+    writer
+        .keywords_mut()
+        .upsert("peer", Value::Scalar(ScalarValue::Int32(42)));
+    writer
+        .save_metadata_with_write_lock(opts.clone(), &guard)
+        .unwrap();
+    guard.release().unwrap();
+
+    set_id(&mut stale, 2);
+    assert!(matches!(
+        stale.prepare_write().save_selected_rows(&["id"], &[0]),
+        Err(TableError::LockFailed { .. })
+    ));
+    assert!(stale.has_lock(LockType::Read));
+
+    set_id(&mut writer, 3);
+    writer
+        .prepare_write()
+        .save_selected_rows(&["id"], &[0])
+        .unwrap();
+    let disk = Table::open(opts).unwrap();
+    assert_eq!(
+        disk.get_scalar_cell(0, "id").unwrap(),
+        &ScalarValue::Int32(3)
+    );
+    assert_eq!(
+        disk.keywords().get("peer"),
+        Some(&Value::Scalar(ScalarValue::Int32(42)))
+    );
+}
+
+#[test]
+fn a_default_scoped_save_refuses_to_use_a_replaced_lock_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let opts = build_test_table_on_disk(tmp.path(), DataManagerKind::StManAipsIO);
+    let mut old = Table::open(opts.clone()).unwrap();
+    std::fs::rename(opts.path(), tmp.path().join("moved.tbl")).unwrap();
+    build_test_table_on_disk(tmp.path(), DataManagerKind::StManAipsIO);
+    let guard = crate::TableWriteLock::acquire(opts.path(), 1).unwrap();
+    set_id(&mut old, 7);
+
+    assert!(matches!(
+        old.prepare_write().save_selected_rows(&["id"], &[0]),
+        Err(TableError::LockFailed { .. })
+    ));
+    let disk = guard.open_table(opts).unwrap();
+    assert_eq!(
+        disk.get_scalar_cell(0, "id").unwrap(),
+        &ScalarValue::Int32(1)
+    );
+}
+
+#[test]
+fn a_metadata_save_to_another_table_respects_its_write_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tempfile::tempdir().unwrap();
+    let source = build_test_table_on_disk(first.path(), DataManagerKind::StManAipsIO);
+    let destination = build_test_table_on_disk(tmp.path(), DataManagerKind::StManAipsIO);
+    let mut reader = Table::open(source).unwrap();
+    reader
+        .keywords_mut()
+        .upsert("pending", Value::Scalar(ScalarValue::Int32(1)));
+    let guard = crate::TableWriteLock::acquire(destination.path(), 1).unwrap();
+
+    assert!(matches!(
+        reader.save_metadata_only(destination.clone()),
+        Err(TableError::LockFailed { .. })
+    ));
+    assert!(
+        guard
+            .open_table(destination)
+            .unwrap()
+            .keywords()
+            .get("pending")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_partial_manager_rewrite_publishes_only_selected_cells() {
+    let tmp = tempfile::tempdir().unwrap();
+    let opts = build_test_table_on_disk(tmp.path(), DataManagerKind::StManAipsIO);
+    let mut initial = Table::open(opts.clone()).unwrap();
+    initial
+        .add_row(RecordValue::new(vec![
+            RecordField::new("id", Value::Scalar(ScalarValue::Int32(2))),
+            RecordField::new("name", Value::Scalar(ScalarValue::String("bob".into()))),
+        ]))
+        .unwrap();
+    initial.save(opts.clone()).unwrap();
+    drop(initial);
+
+    let mut writer = Table::open(opts.clone()).unwrap();
+    writer
+        .row_accessor_mut()
+        .set_cell(0, "name", Value::Scalar(ScalarValue::String("a".into())))
+        .unwrap();
+    writer
+        .row_accessor_mut()
+        .set_cell(1, "name", Value::Scalar(ScalarValue::String("b".into())))
+        .unwrap();
+    set_id(&mut writer, 5);
+    writer
+        .prepare_write()
+        .save_selected_rows(&["name"], &[0])
+        .unwrap();
+
+    let disk = Table::open(opts).unwrap();
+    assert_eq!(
+        disk.get_scalar_cell(0, "name").unwrap(),
+        &ScalarValue::String("a".into())
+    );
+    assert_eq!(
+        disk.get_scalar_cell(1, "name").unwrap(),
+        &ScalarValue::String("bob".into())
+    );
+    assert_eq!(
+        disk.get_scalar_cell(0, "id").unwrap(),
+        &ScalarValue::Int32(1)
+    );
+    assert_eq!(
+        writer.get_scalar_cell(1, "name").unwrap(),
+        &ScalarValue::String("b".into())
+    );
+    assert_eq!(
+        writer.get_scalar_cell(0, "id").unwrap(),
+        &ScalarValue::Int32(5)
+    );
+}

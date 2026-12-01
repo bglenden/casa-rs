@@ -23,21 +23,7 @@ impl InPlaceSaveLocks {
     /// Release the locks after the saves have published their changes.
     pub(super) fn release(self, ms: &mut MeasurementSet) -> MsResult<()> {
         #[cfg(unix)]
-        for id in self.yielded_reads {
-            let table = match id {
-                Some(id) => ms.subtables.get_mut(&id).expect("known subtable"),
-                None => &mut ms.main,
-            };
-            // The save still owns the write lock for this physical table.
-            // Recover the handle's read lock before yielding to other processes.
-            if !table.lock(casa_tables::LockType::Read, 1)? {
-                return Err(TableError::LockFailed {
-                    path: table.path().expect("persisted table").display().to_string(),
-                    message: "cannot restore the automatic read lock after saving".into(),
-                }
-                .into());
-            }
-        }
+        restore_table_reads(ms, &self.yielded_reads)?;
         #[cfg(not(unix))]
         let _ = ms;
         for (_, lock) in self.locks.into_iter().rev() {
@@ -45,6 +31,22 @@ impl InPlaceSaveLocks {
         }
         Ok(())
     }
+}
+
+#[cfg(unix)]
+pub(super) fn restore_table_reads(
+    ms: &mut MeasurementSet,
+    yielded: &[Option<SubtableId>],
+) -> MsResult<()> {
+    let mut result = Ok(());
+    for id in yielded {
+        let table = match id {
+            Some(id) => ms.subtables.get_mut(id).expect("known subtable"),
+            None => &mut ms.main,
+        };
+        result = result.and(table.restore_automatic_read_lock().map_err(MsError::from));
+    }
+    result
 }
 
 /// Save MAIN with CASA's mixed storage managers
