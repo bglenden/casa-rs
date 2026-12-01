@@ -1094,8 +1094,22 @@ fn selected_row_mutation_holds_the_table_write_lock_until_it_completes() {
         .unlock()
         .expect("release second reader");
     assert!(another_process_takes_the_write_lock(&ms_path));
+    assert!(matches!(
+        start_flag_row_mutation(&mut second),
+        Err(casa_ms::MeasurementSetWriteError::WriteLock {
+            source: casa_tables::TableError::LockFailed { .. },
+            ..
+        })
+    ));
+    assert!(
+        second
+            .main_table_mut()
+            .lock(casa_tables::LockType::Read, 1)
+            .unwrap(),
+        "reacquire MAIN against the published generation"
+    );
     let session = start_flag_row_mutation(&mut second)
-        .expect("a new session is admitted once the first completes");
+        .expect("a new session is admitted after synchronizing with the first");
     finish_flag_row_mutation(session, &mut second);
 }
 

@@ -691,11 +691,11 @@ struct StreamedVisibilityColumns {
 
 enum MutationWriteLock<'lock> {
     Owned(TableWriteLock),
-    Borrowed(&'lock TableWriteLock),
+    Borrowed(&'lock mut TableWriteLock),
 }
 
 impl MutationWriteLock<'_> {
-    fn guard(&self) -> &TableWriteLock {
+    fn guard(&mut self) -> &mut TableWriteLock {
         match self {
             Self::Owned(guard) => guard,
             Self::Borrowed(guard) => guard,

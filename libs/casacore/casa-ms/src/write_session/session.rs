@@ -717,6 +717,13 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 path.display()
             )));
         }
+        measurement_set
+            .main_table()
+            .validate_write_snapshot(active_lock)
+            .map_err(|source| MeasurementSetWriteError::WriteLock {
+                path: target.display().to_string(),
+                source,
+            })?;
         for column in &plan.columns {
             if column.mode == MeasurementSetColumnWriteMode::Create {
                 let already_persisted = measurement_set
@@ -754,7 +761,6 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 }
             }
         }
-        active_lock.record_write();
         let write_lock = match borrowed {
             Some(guard) => MutationWriteLock::Borrowed(guard),
             None => MutationWriteLock::Owned(write_lock.expect("mutation owns MAIN")),
@@ -937,10 +943,12 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
             .flush()
             .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
         drop(writer);
+        let guard = write_lock.guard();
+        guard.record_write();
         measurement_set
             .main_table_mut()
             .prepare_write()
-            .using_write_lock(Some(write_lock.guard()))
+            .using_write_lock(Some(guard))
             .save_selected_rows(&column_names, &batch.row_indices)
             .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
         measurement_set
