@@ -67,9 +67,8 @@ pub struct DirectionCoordinate {
     longpole: f64,
     /// Native latitude of the celestial pole (theta_p, radians).
     latpole: f64,
-    /// Celestial coordinates of the native pole [alpha_p, delta_p] in radians.
-    /// Computed from crval, longpole, latpole, and theta_0.
-    native_pole: [f64; 2],
+    /// Resolved native pole and its colatitude trigonometry.
+    native_pole: NativePole,
     /// Native angles to search when only one sky coordinate is supplied.
     mix_ranges: [[f64; 2]; 2],
     /// The angle units the coordinate is stored and presented in, as
@@ -86,6 +85,22 @@ pub(crate) struct RemovedAxis {
     pub index: usize,
     pub pixel: f64,
     pub world_rad: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct NativePole {
+    /// Celestial coordinates [alpha_p, delta_p] in degrees.
+    celestial_degrees: [f64; 2],
+    sin_cos_colatitude: (f64, f64),
+}
+
+impl NativePole {
+    fn from_degrees(longitude: f64, latitude: f64) -> Self {
+        Self {
+            celestial_degrees: [longitude, latitude],
+            sin_cos_colatitude: DegreeTrig::Wcslib.sin_cos(90.0 - latitude),
+        }
+    }
 }
 
 /// Returns the native latitude of the fiducial point for a given projection type.
@@ -113,70 +128,67 @@ fn fiducial_latitude_degrees(proj: &Projection) -> f64 {
     }
 }
 
-fn theta_0_for_projection(proj: &Projection) -> f64 {
-    fiducial_latitude_degrees(proj).to_radians()
-}
-
 /// Computes the celestial coordinates of the native pole (alpha_p, delta_p)
-/// from the fiducial point (alpha_0, delta_0), phi_p (longpole), and theta_0.
+/// from the reference direction, longpole and LATPOLE in radians, and the
+/// native fiducial latitude in degrees.
 ///
-/// Follows Calabretta & Greisen (2002) Section 2.6.
+/// WCSLIB's `celset` solves the pole in degrees. Keeping those values avoids
+/// moving an exact seam or pole across a branch in the spherical rotation.
 fn compute_native_pole(
-    alpha_0: f64,
-    delta_0: f64,
-    phi_p: f64,
-    theta_p: f64,
+    reference: [f64; 2],
+    longpole: f64,
+    latpole: f64,
     theta_0: f64,
-) -> [f64; 2] {
+) -> NativePole {
+    let [alpha_0, delta_0] = reference.map(f64::to_degrees);
     // Special case: zenithal projections (theta_0 = pi/2)
     // The fiducial point IS the native pole.
-    if (theta_0 - FRAC_PI_2).abs() < 1e-12 {
-        return [alpha_0, delta_0];
+    if theta_0 == 90.0 {
+        return NativePole::from_degrees(alpha_0, delta_0);
     }
+
+    let phi_p = longpole.to_degrees();
+    let theta_p = latpole.to_degrees();
 
     // General case: Calabretta & Greisen (2002) eq. (8), as WCSLIB's
     // `celset` solves it (the fiducial native longitude phi_0 is 0):
     //   delta_p = u +/- v,  u = atan2(sin(theta_0), cos(theta_0) cos(phi_p)),
     //   v = acos(sin(delta_0) / sqrt(sin^2(theta_0) + cos^2(theta_0) cos^2(phi_p))).
     // Of two valid solutions, the one nearest theta_p (LATPOLE) is taken.
-    let (sin_t0, cos_t0) = theta_0.sin_cos();
-    // WCSLIB's `sind`/`cosd`: exact at multiples of 90°, so a native pole
-    // at 180° leaks no 1.2e-16 into alpha_p.
-    let (sin_pp, cos_pp) = wcslib_sin_cos_degrees(phi_p.to_degrees());
+    let trig = DegreeTrig::Wcslib;
+    let (sin_t0, cos_t0) = trig.sin_cos(theta_0);
+    let (sin_pp, cos_pp) = trig.sin_cos(phi_p);
+    let (sin_d0, cos_d0) = trig.sin_cos(delta_0);
     let x = cos_t0 * cos_pp;
-    let z = x.hypot(sin_t0);
+    let z = (x * x + sin_t0 * sin_t0).sqrt();
     let delta_p = if z == 0.0 {
         theta_p
     } else {
-        let u = sin_t0.atan2(x);
-        let v = (delta_0.sin() / z).clamp(-1.0, 1.0).acos();
-        let wrap = |angle: f64| {
-            if angle > PI {
-                angle - 2.0 * PI
-            } else if angle < -PI {
-                angle + 2.0 * PI
-            } else {
-                angle
-            }
+        let (u, v) = if phi_p == 0.0 {
+            (theta_0, 90.0 - delta_0)
+        } else {
+            (
+                trig.atan2(sin_t0, x),
+                trig.acos((sin_d0 / z).clamp(-1.0, 1.0)),
+            )
         };
-        let (first, second) = (wrap(u + v), wrap(u - v));
-        let valid = |angle: f64| angle.abs() < FRAC_PI_2 + 1.0e-10;
-        let delta_p = if (theta_p - first).abs() < (theta_p - second).abs() {
+        let first = native_longitude_degrees(u + v);
+        let second = native_longitude_degrees(u - v);
+        let valid = |angle: f64| angle.abs() < 90.0 + 1.0e-10;
+        if (theta_p - first).abs() < (theta_p - second).abs() {
             if valid(first) { first } else { second }
         } else if valid(second) {
             second
         } else {
             first
-        };
-        delta_p.clamp(-FRAC_PI_2, FRAC_PI_2)
-    };
-    let cos_d0 = delta_0.cos();
-    let sin_d0 = delta_0.sin();
+        }
+    }
+    .clamp(-90.0, 90.0);
 
     // alpha_p, as WCSLIB's `celset` forms it (Calabretta & Greisen eq. 10):
     // where the native pole is a celestial pole, from the fiducial point and
     // phi_p alone.
-    let (sin_dp, cos_dp) = delta_p.sin_cos();
+    let (sin_dp, cos_dp) = trig.sin_cos(delta_p);
     let z = cos_dp * cos_d0;
     let mut alpha_p = if z.abs() < 1.0e-10 {
         if cos_d0.abs() < 1.0e-10 {
@@ -184,7 +196,7 @@ fn compute_native_pole(
             alpha_0
         } else if delta_p > 0.0 {
             // The celestial north pole is the native pole.
-            alpha_0 + phi_p - PI
+            alpha_0 + phi_p - 180.0
         } else {
             // The celestial south pole is the native pole.
             alpha_0 - phi_p
@@ -192,20 +204,20 @@ fn compute_native_pole(
     } else {
         let x = (sin_t0 - sin_dp * sin_d0) / z;
         let y = sin_pp * cos_t0 / cos_d0;
-        alpha_0 - y.atan2(x)
+        alpha_0 - trig.atan2(y, x)
     };
 
     // WCSLIB's celset gives the native pole the same longitude convention
     // as the fiducial point. This determines the sign of off-centre RA in
     // cylindrical and all-sky projections.
-    let full_circle = 2.0 * PI;
+    let full_circle = 360.0;
     if (alpha_0 >= 0.0 && alpha_p < 0.0) || (alpha_0 < 0.0 && alpha_p < -full_circle) {
         alpha_p += full_circle;
     } else if (alpha_0 < 0.0 && alpha_p > 0.0) || (alpha_0 >= 0.0 && alpha_p > full_circle) {
         alpha_p -= full_circle;
     }
 
-    [alpha_p, delta_p]
+    NativePole::from_degrees(alpha_p, delta_p)
 }
 
 impl DirectionCoordinate {
@@ -228,8 +240,6 @@ impl DirectionCoordinate {
         crpix: [f64; 2],
     ) -> Self {
         let fiducial = fiducial_latitude_degrees(&projection);
-        let theta_0 = fiducial.to_radians();
-
         // WCSLIB compares the reference and fiducial latitudes in degrees
         // before picking the default native longitude of the celestial pole.
         let longpole = if crval[1].to_degrees() >= fiducial {
@@ -239,7 +249,7 @@ impl DirectionCoordinate {
         };
         let latpole = FRAC_PI_2;
 
-        let native_pole = compute_native_pole(crval[0], crval[1], longpole, latpole, theta_0);
+        let native_pole = compute_native_pole(crval, longpole, latpole, fiducial);
 
         Self {
             projection,
@@ -491,13 +501,11 @@ impl DirectionCoordinate {
     /// and recomputes the native pole. Returns `self` for chaining.
     pub fn with_longpole(mut self, longpole: f64) -> Self {
         self.longpole = longpole;
-        let theta_0 = theta_0_for_projection(&self.projection);
         self.native_pole = compute_native_pole(
-            self.crval[0],
-            self.crval[1],
+            self.crval,
             self.longpole,
             self.latpole,
-            theta_0,
+            fiducial_latitude_degrees(&self.projection),
         );
         self
     }
@@ -506,13 +514,11 @@ impl DirectionCoordinate {
     /// and recomputes the native pole. Returns `self` for chaining.
     pub fn with_latpole(mut self, latpole: f64) -> Self {
         self.latpole = latpole;
-        let theta_0 = theta_0_for_projection(&self.projection);
         self.native_pole = compute_native_pole(
-            self.crval[0],
-            self.crval[1],
+            self.crval,
             self.longpole,
             self.latpole,
-            theta_0,
+            fiducial_latitude_degrees(&self.projection),
         );
         self
     }
@@ -540,7 +546,7 @@ impl DirectionCoordinate {
             ));
         }
         self = self.with_latpole(latitude);
-        self.latpole = self.native_pole[1];
+        self.latpole = self.native_pole()[1];
         Ok(self)
     }
 
@@ -565,7 +571,7 @@ impl DirectionCoordinate {
         )
         .with_normalized_pc_matrix(self.pc.clone())?;
         rebuilt.validate_native_pole()?;
-        rebuilt.latpole = rebuilt.native_pole[1];
+        rebuilt.latpole = rebuilt.native_pole()[1];
         rebuilt.world_units = self.world_units.clone();
         rebuilt.removed_axis = self.removed_axis;
         Ok(rebuilt)
@@ -626,7 +632,11 @@ impl DirectionCoordinate {
     /// the resolved pole: different LATPOLE selectors may give the same rotation.
     /// Reading it does not change the stored coordinate or its serialized record.
     pub fn native_pole(&self) -> [f64; 2] {
-        self.native_pole
+        if fiducial_latitude_degrees(&self.projection) == 90.0 {
+            self.crval
+        } else {
+            self.native_pole.celestial_degrees.map(f64::to_radians)
+        }
     }
 
     pub(crate) fn validate_native_pole(&self) -> Result<(), CoordinateError> {
@@ -661,8 +671,8 @@ impl DirectionCoordinate {
                 return Err(invalid());
             }
             (
-                wcslib_atan2_degrees(y, x),
-                wcslib_acos_degrees(ratio.clamp(-1.0, 1.0)),
+                DegreeTrig::Grouped.atan2(y, x),
+                DegreeTrig::Grouped.acos(ratio.clamp(-1.0, 1.0)),
             )
         };
         let wrap = |angle: f64| {
@@ -926,18 +936,18 @@ impl DirectionCoordinate {
     ///
     /// Uses the pre-computed native pole (alpha_p, delta_p).
     fn native_to_celestial(&self, phi: f64, theta: f64) -> (f64, f64) {
-        let (alpha_p, delta_p) = (self.native_pole[0], self.native_pole[1]);
+        let [euler_0, delta_p] = self.native_pole.celestial_degrees;
         let radians_per_degree = PI / 180.0;
         let to_degrees = 1.0 / radians_per_degree;
         let phi_degrees = phi * to_degrees;
         let theta_degrees = theta * to_degrees;
-        let euler_0 = alpha_p * to_degrees;
-        let euler_1 = 90.0 - delta_p * to_degrees;
+        let euler_1 = 90.0 - delta_p;
         let euler_2 = self.longpole * to_degrees;
-        let (euler_4, euler_3) = wcslib_sin_cos_degrees(euler_1);
-        let (sin_theta, cos_theta) = wcslib_sin_cos_degrees(theta_degrees);
+        let trig = DegreeTrig::Grouped;
+        let (euler_4, euler_3) = trig.sin_cos(euler_1);
+        let (sin_theta, cos_theta) = trig.sin_cos(theta_degrees);
         let dphi = phi_degrees - euler_2;
-        let (sin_phi, cos_phi) = wcslib_sin_cos_degrees(dphi);
+        let (sin_phi, cos_phi) = trig.sin_cos(dphi);
 
         let cos_theta_3 = cos_theta * euler_3;
         let cos_theta_4 = cos_theta * euler_4;
@@ -946,11 +956,11 @@ impl DirectionCoordinate {
 
         let mut x = sin_theta_4 - cos_theta_3 * cos_phi;
         if x.abs() < 1.0e-5 {
-            x = -wcslib_cos_degrees(theta_degrees + euler_1) + cos_theta_3 * (1.0 - cos_phi);
+            x = -trig.sin_cos(theta_degrees + euler_1).1 + cos_theta_3 * (1.0 - cos_phi);
         }
         let y = -cos_theta * sin_phi;
         let delta_longitude = if x != 0.0 || y != 0.0 {
-            wcslib_atan2_degrees(y, x)
+            trig.atan2(y, x)
         } else if euler_1 < 90.0 {
             dphi + 180.0
         } else {
@@ -982,9 +992,9 @@ impl DirectionCoordinate {
         } else {
             let z = sin_theta_3 + cos_theta_4 * cos_phi;
             if z.abs() > 0.99 {
-                z.signum() * wcslib_acos_degrees((x * x + y * y).sqrt())
+                z.signum() * trig.acos((x * x + y * y).sqrt())
             } else {
-                wcslib_asin_degrees(z)
+                trig.asin(z)
             }
         };
 
@@ -1003,12 +1013,11 @@ impl DirectionCoordinate {
     /// at the native poles by shifting the origin and reduces the longitude
     /// to `[-π, π]`, keeping the sign of either exact seam endpoint.
     fn celestial_to_native(&self, lon: f64, lat: f64) -> (f64, f64) {
-        let (alpha_p, delta_p) = (self.native_pole[0], self.native_pole[1]);
+        let [euler_0, delta_p] = self.native_pole.celestial_degrees;
         let to_degrees = 1.0 / (PI / 180.0);
         let longitude_degrees = lon * to_degrees;
         let latitude_degrees = lat * to_degrees;
-        let euler_0 = alpha_p * to_degrees;
-        let euler_1 = 90.0 - delta_p * to_degrees;
+        let euler_1 = 90.0 - delta_p;
         let euler_2 = self.longpole * to_degrees;
         if euler_1 == 0.0 || euler_1 == 180.0 {
             // Coincident polar axes need only a longitude shift and an
@@ -1021,10 +1030,11 @@ impl DirectionCoordinate {
             };
             return (native_longitude_degrees(phi).to_radians(), theta);
         }
-        let (euler_4, euler_3) = wcslib_sin_cos_degrees(euler_1);
-        let (sin_lat, cos_lat) = wcslib_sin_cos_degrees(latitude_degrees);
+        let trig = DegreeTrig::Wcslib;
+        let (euler_4, euler_3) = self.native_pole.sin_cos_colatitude;
+        let (sin_lat, cos_lat) = trig.sin_cos(latitude_degrees);
         let dlng = longitude_degrees - euler_0;
-        let (sin_dlng, cos_dlng) = wcslib_sin_cos_degrees(dlng);
+        let (sin_dlng, cos_dlng) = trig.sin_cos(dlng);
 
         let cos_lat_3 = cos_lat * euler_3;
         let cos_lat_4 = cos_lat * euler_4;
@@ -1034,11 +1044,11 @@ impl DirectionCoordinate {
         // Native longitude.
         let mut x = sin_lat_4 - cos_lat_3 * cos_dlng;
         if x.abs() < 1.0e-5 {
-            x = -wcslib_cos_degrees(latitude_degrees + euler_1) + cos_lat_3 * (1.0 - cos_dlng);
+            x = -trig.sin_cos(latitude_degrees + euler_1).1 + cos_lat_3 * (1.0 - cos_dlng);
         }
         let y = -cos_lat * sin_dlng;
         let delta_phi = if x != 0.0 || y != 0.0 {
-            wcslib_atan2_degrees(y, x)
+            trig.atan2(y, x)
         } else if euler_1 < 90.0 {
             dlng - 180.0
         } else {
@@ -1059,9 +1069,9 @@ impl DirectionCoordinate {
         } else {
             let z = sin_lat_3 + cos_lat_4 * cos_dlng;
             if z.abs() > 0.99 {
-                z.signum() * wcslib_acos_degrees((x * x + y * y).sqrt())
+                z.signum() * trig.acos((x * x + y * y).sqrt())
             } else {
-                wcslib_asin_degrees(z)
+                trig.asin(z)
             }
         };
 
@@ -1084,55 +1094,77 @@ fn native_longitude_degrees(mut phi: f64) -> f64 {
 }
 
 pub(crate) fn wcslib_sin_cos_degrees(angle_degrees: f64) -> (f64, f64) {
-    if angle_degrees % 90.0 == 0.0 {
-        let quadrant = ((angle_degrees / 90.0 + 0.5).floor().abs() as i64) % 4;
-        return match quadrant {
-            0 => (0.0, 1.0),
-            1 => (if angle_degrees > 0.0 { 1.0 } else { -1.0 }, 0.0),
-            2 => (0.0, -1.0),
-            3 => (if angle_degrees > 0.0 { -1.0 } else { 1.0 }, 0.0),
-            _ => unreachable!(),
+    DegreeTrig::Grouped.sin_cos(angle_degrees)
+}
+
+#[derive(Clone, Copy)]
+enum DegreeTrig {
+    // The grouped factor preserves the CASA pixel-to-world replacements
+    // pinned by the serialized-coordinate tests.
+    Grouped,
+    // WCSLIB's D2R and R2D macros multiply and divide left to right.
+    // Rounding can select different longitudes at a pole or seam.
+    Wcslib,
+}
+
+impl DegreeTrig {
+    fn sin_cos(self, angle: f64) -> (f64, f64) {
+        if angle % 90.0 == 0.0 {
+            let quadrant = ((angle / 90.0 + 0.5).floor().abs() as i64) % 4;
+            return match quadrant {
+                0 => (0.0, 1.0),
+                1 => (if angle > 0.0 { 1.0 } else { -1.0 }, 0.0),
+                2 => (0.0, -1.0),
+                3 => (if angle > 0.0 { -1.0 } else { 1.0 }, 0.0),
+                _ => unreachable!(),
+            };
+        }
+        let radians = match self {
+            Self::Grouped => angle * (PI / 180.0),
+            Self::Wcslib => angle * PI / 180.0,
         };
+        (radians.sin(), radians.cos())
     }
-    let angle_radians = angle_degrees * (PI / 180.0);
-    (angle_radians.sin(), angle_radians.cos())
-}
 
-fn wcslib_cos_degrees(angle_degrees: f64) -> f64 {
-    wcslib_sin_cos_degrees(angle_degrees).1
-}
-
-fn wcslib_acos_degrees(value: f64) -> f64 {
-    if value >= 1.0 && value - 1.0 < 1.0e-10 {
-        0.0
-    } else if value == 0.0 {
-        90.0
-    } else if value <= -1.0 && value + 1.0 > -1.0e-10 {
-        180.0
-    } else {
-        value.acos() * (180.0 / PI)
+    fn degrees(self, radians: f64) -> f64 {
+        match self {
+            Self::Grouped => radians * (180.0 / PI),
+            Self::Wcslib => radians * 180.0 / PI,
+        }
     }
-}
 
-fn wcslib_asin_degrees(value: f64) -> f64 {
-    if value <= -1.0 && value + 1.0 > -1.0e-10 {
-        -90.0
-    } else if value == 0.0 {
-        0.0
-    } else if value >= 1.0 && value - 1.0 < 1.0e-10 {
-        90.0
-    } else {
-        value.asin() * (180.0 / PI)
+    fn acos(self, value: f64) -> f64 {
+        if value >= 1.0 && value - 1.0 < 1.0e-10 {
+            0.0
+        } else if value == 0.0 {
+            90.0
+        } else if value <= -1.0 && value + 1.0 > -1.0e-10 {
+            180.0
+        } else {
+            self.degrees(value.acos())
+        }
     }
-}
 
-fn wcslib_atan2_degrees(y: f64, x: f64) -> f64 {
-    if y == 0.0 {
-        if x >= 0.0 { 0.0 } else { 180.0 }
-    } else if x == 0.0 {
-        if y > 0.0 { 90.0 } else { -90.0 }
-    } else {
-        y.atan2(x) * (180.0 / PI)
+    fn asin(self, value: f64) -> f64 {
+        if value <= -1.0 && value + 1.0 > -1.0e-10 {
+            -90.0
+        } else if value == 0.0 {
+            0.0
+        } else if value >= 1.0 && value - 1.0 < 1.0e-10 {
+            90.0
+        } else {
+            self.degrees(value.asin())
+        }
+    }
+
+    fn atan2(self, y: f64, x: f64) -> f64 {
+        if y == 0.0 {
+            if x >= 0.0 { 0.0 } else { 180.0 }
+        } else if x == 0.0 {
+            if y > 0.0 { 90.0 } else { -90.0 }
+        } else {
+            self.degrees(y.atan2(x))
+        }
     }
 }
 

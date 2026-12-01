@@ -106,14 +106,15 @@ fn native_longitude_seam_agrees_with_casacore() {
     }
 
     for kind in PROJECTIONS {
-        let reference = [0.0, FRAC_PI_4];
-        let positive_reference = coordinate(kind, reference);
-        let antipode = [PI, -FRAC_PI_4];
-        assert_pixel(
-            positive_reference.world_to_pixel(antipode).unwrap(),
-            oracle_pixel(&positive_reference, reference, antipode),
-            (kind, reference, antipode),
-        );
+        for reference in [[0.0, FRAC_PI_4], [0.2, 1.0_f64.to_radians()]] {
+            let coordinate = coordinate(kind, reference);
+            let antipode = [reference[0] + PI, -reference[1]];
+            assert_pixel(
+                coordinate.world_to_pixel(antipode).unwrap(),
+                oracle_pixel(&coordinate, reference, antipode),
+                (kind, reference, antipode),
+            );
+        }
     }
 }
 
@@ -127,9 +128,14 @@ fn native_poles_agree_with_casacore() {
     // CAR and CEA have a defined x coordinate even at a native pole. Use
     // more than one turn of longitude to exercise the reduction modulo 360°.
     for kind in [ProjectionType::CAR, ProjectionType::CEA] {
-        let reference = [0.0, -FRAC_PI_4];
-        let coordinate = coordinate(kind, reference);
-        for world in [[0.0, FRAC_PI_4], [3.0 * TAU, FRAC_PI_4], [PI, -FRAC_PI_4]] {
+        for (declination, world) in [
+            (-FRAC_PI_4, [0.0, FRAC_PI_4]),
+            (-FRAC_PI_4, [3.0 * TAU, FRAC_PI_4]),
+            (-FRAC_PI_4, [PI, -FRAC_PI_4]),
+            ((-1.0_f64).to_radians(), [PI, (-89.0_f64).to_radians()]),
+        ] {
+            let reference = [0.0, declination];
+            let coordinate = coordinate(kind, reference);
             assert_pixel(
                 coordinate.world_to_pixel(world).unwrap(),
                 oracle_pixel(&coordinate, reference, world),

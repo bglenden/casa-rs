@@ -43,7 +43,7 @@ impl DirectionCoordinate {
                 )
             })?;
         }
-        coordinate.latpole = coordinate.native_pole[1];
+        coordinate.latpole = coordinate.native_pole()[1];
         Ok(coordinate)
     }
 
@@ -77,7 +77,7 @@ impl DirectionCoordinate {
         let world = old.pixel_to_world(old.crpix)?;
         let mut converted = Self::new(frame, self.projection.clone(), world, old.cdelt, old.crpix);
         // CASA saves the native pole selected by the WCS constructor.
-        converted.latpole = converted.native_pole[1];
+        converted.latpole = converted.native_pole()[1];
 
         // Measure the new frame's positive latitude direction on the old
         // projection. A one-degree offset toward the equator avoids crossing
