@@ -108,6 +108,40 @@ fn leave_stale_descriptor(root: &Path) {
 }
 
 #[test]
+fn zero_sync_rows_fall_back_to_the_outer_table_header() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let root = scratch.path().join("table.tab");
+    let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+        "DATA",
+        PrimitiveType::Complex32,
+        Some(2),
+    )])
+    .expect("schema");
+    let mut table = Table::with_schema(schema);
+    table.add_row(row(0.0)).expect("append first row");
+    table.add_row(row(1.0)).expect("append second row");
+    let options = TableOptions::new(&root).with_data_manager(DataManagerKind::TiledShapeStMan);
+    table.save(options.clone()).expect("save two rows");
+    let mut stale = table_dat(&root);
+    stale.column_set.nrrow = 4;
+    write_table_dat(&root.join(crate::storage::TABLE_CONTROL_FILE), &stale)
+        .expect("write a stale ColumnSet count");
+    let lock = LockFile::create_or_open(&root, false, 5.0, false).expect("table.lock");
+    let mut sync = SyncData::new();
+    sync.record_write(0, 1, true, &[true]);
+    lock.write_sync_data(&sync).expect("publish zero");
+    drop(lock);
+
+    assert_eq!(table_dat_rows(&root), (2, 4));
+    assert_eq!(published_rows(&root), 0);
+    let table = Table::open(options.clone()).expect("open from the Table header");
+    assert_eq!(table.row_count(), 2);
+    assert_eq!(table.rows().expect("materialize the rows").len(), 2);
+    table.save_metadata_only(options).expect("save metadata");
+    assert_eq!(table_dat_rows(&root), (2, 2));
+}
+
+#[test]
 fn reference_reads_rows_published_beyond_its_parent_descriptor() {
     let scratch = tempfile::tempdir().expect("scratch");
     let parent = scratch.path().join("parent.tab");

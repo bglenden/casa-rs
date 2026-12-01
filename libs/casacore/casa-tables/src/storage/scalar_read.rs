@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use super::metadata::row_hint_for_selected_rows;
 use super::*;
 
 impl CompositeStorage {
@@ -572,10 +571,7 @@ impl CompositeStorage {
                 ))
             })?;
         let data_path = table_path.join(format!("{}{}", TABLE_DATA_FILE_PREFIX, dm.seq_nr));
-        let nrrow = table_dat
-            .nrrow
-            .max(table_dat.column_set.nrrow)
-            .max(row_hint.unwrap_or(0)) as usize;
+        let nrrow = table_dat.effective_row_count(table_path, row_hint) as usize;
         let bound_cols: Vec<(usize, &_)> = table_dat
             .column_set
             .columns
@@ -634,7 +630,7 @@ impl CompositeStorage {
         let snapshot = self.load_plain_scalar_columns_filtered(
             table_path,
             table_dat,
-            row_hint,
+            Some(nrrow as u64),
             Some(&requested),
         )?;
         snapshot.columns.get(column).cloned().ok_or_else(|| {
@@ -649,10 +645,7 @@ impl CompositeStorage {
         row_hint: Option<u64>,
         requested_columns: Option<&HashSet<&str>>,
     ) -> Result<ScalarColumnSnapshot, StorageError> {
-        let nrrow = table_dat
-            .nrrow
-            .max(table_dat.column_set.nrrow)
-            .max(row_hint.unwrap_or(0)) as usize;
+        let nrrow = table_dat.effective_row_count(table_path, row_hint) as usize;
 
         if requested_columns.map_or_else(
             || {
@@ -786,10 +779,7 @@ impl CompositeStorage {
         row_hint: Option<u64>,
         requested_columns: &HashSet<&str>,
     ) -> Result<RequiredScalarColumnSnapshot, StorageError> {
-        let nrrow = table_dat
-            .nrrow
-            .max(table_dat.column_set.nrrow)
-            .max(row_hint.unwrap_or(0)) as usize;
+        let nrrow = table_dat.effective_row_count(table_path, row_hint) as usize;
 
         if requested_columns
             .iter()
@@ -998,8 +988,6 @@ impl CompositeStorage {
         }
 
         if column_is_virtual(table_dat, column) {
-            let row_hint =
-                row_hint_for_selected_rows(table_path, table_dat, selected_rows, row_hint);
             let snapshot = self.load_plain_table_filtered(table_path, table_dat, row_hint, None)?;
             let values = scalar_column_from_snapshot(&snapshot, column)?;
             return Ok(select_scalar_rows(&values, selected_rows));
@@ -1095,7 +1083,6 @@ impl CompositeStorage {
             _ => {}
         }
 
-        let row_hint = row_hint_for_selected_rows(table_path, table_dat, selected_rows, row_hint);
         let values = self.load_plain_scalar_column(table_path, table_dat, column, row_hint)?;
         Ok(select_scalar_rows(&values, selected_rows))
     }

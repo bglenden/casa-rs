@@ -270,6 +270,7 @@ unsafe extern "C" {
     ) -> i32;
     pub(crate) fn cpp_table_held_reader_open(
         path: *const std::ffi::c_char,
+        rows_to_keep: *const u64,
         out_reader: *mut *mut std::ffi::c_void,
         out_error: *mut *mut std::ffi::c_char,
     ) -> i32;

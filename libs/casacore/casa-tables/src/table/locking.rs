@@ -153,7 +153,7 @@ impl Table {
         let mut table = match &preloaded_sync {
             Some(sync) => Self::open_with_sync_row_hint(
                 options.clone(),
-                Some(sync.as_ref().map_or(0, |s| s.nrrow as usize)),
+                Some(sync.as_ref().map_or(0, |s| s.nrrow)),
             )?,
             None => load(options.clone())?,
         };
@@ -729,10 +729,7 @@ impl Table {
             {
                 return self.flush_full_layout(allow_rewrite, external.as_deref());
             }
-            self.persist_buffered_append(path, first)?;
-            if let Some(lock) = external.as_deref_mut() {
-                lock.record_write();
-            }
+            self.persist_buffered_append(path, first, external.as_deref_mut())?;
             dirty.cells.clear();
         }
         if (dirty.metadata || !dirty.cells.is_empty())

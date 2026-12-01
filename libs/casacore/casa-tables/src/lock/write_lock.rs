@@ -812,10 +812,8 @@ pub(crate) fn publish_persisted_write(
 /// once, as it does for every write. Nothing is done when no sync data has
 /// been published (the count then reads as 0, and the table's own is used).
 ///
-/// A full save that removed rows needs this: until the release, a
-/// metadata-only save, the admission of a partial save and a reload read
-/// that count back and take the larger of it and `table.dat`'s, which would
-/// raise the file to the rows the save removed.
+/// Subsequent I/O under the same write lock uses the new extent. This
+/// matters for a reload or partial save before the write lock is released.
 #[cfg(unix)]
 pub(crate) fn publish_persisted_rows(
     lock_file: &LockFile,

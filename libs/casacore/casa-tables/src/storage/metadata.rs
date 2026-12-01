@@ -159,6 +159,14 @@ impl CompositeStorage {
         &self,
         table_path: &Path,
     ) -> Result<StorageSnapshot, StorageError> {
+        self.load_metadata_only_with_row_hint(table_path, None)
+    }
+
+    pub(crate) fn load_metadata_only_with_row_hint(
+        &self,
+        table_path: &Path,
+        row_hint: Option<u64>,
+    ) -> Result<StorageSnapshot, StorageError> {
         let profile_open = table_open_profile_enabled();
         let load_started_at = std::time::Instant::now();
         if profile_open {
@@ -192,7 +200,7 @@ impl CompositeStorage {
         }
         match table_dat {
             TableDatResult::Plain(table_dat) => {
-                let snapshot = self.load_plain_table_metadata(table_path, table_dat)?;
+                let snapshot = self.load_plain_table_metadata(table_path, table_dat, row_hint)?;
                 if profile_open {
                     tracing::debug!(target: TABLE_OPEN_PROFILE,
                         "table_open_profile path={} stage=storage_load_metadata_only/plain_metadata rows={} dm_count={} elapsed_s={:.3}",
@@ -230,15 +238,7 @@ impl CompositeStorage {
         row_hint: Option<u64>,
         requested_columns: Option<&HashSet<&str>>,
     ) -> Result<LoadedPlainRows, StorageError> {
-        // Real-world casacore tables can carry a stale or zero row count in
-        // the outer "Table" envelope while the nested ColumnSet/storage-
-        // manager state still reflects the actual number of rows. Upstream
-        // C++ lets the ColumnSet/data-manager layer override the caller's
-        // row count during open, so use the larger of the two counts here.
-        let nrrow = table_dat
-            .nrrow
-            .max(table_dat.column_set.nrrow)
-            .max(row_hint.unwrap_or(0)) as usize;
+        let nrrow = table_dat.effective_row_count(table_path, row_hint) as usize;
 
         let mut rows: Vec<RecordValue> = (0..nrrow).map(|_| RecordValue::default()).collect();
         let mut undefined_cells: Vec<HashSet<String>> =
@@ -545,6 +545,7 @@ impl CompositeStorage {
         &self,
         table_path: &Path,
         table_dat: TableDatContents,
+        row_hint: Option<u64>,
     ) -> Result<StorageSnapshot, StorageError> {
         let schema = table_dat.to_table_schema()?;
         let keywords = table_dat.table_desc.table_keywords.clone();
@@ -568,7 +569,7 @@ impl CompositeStorage {
             }
         }
 
-        let row_count = table_dat.nrrow.max(table_dat.column_set.nrrow) as usize;
+        let row_count = table_dat.effective_row_count(table_path, row_hint) as usize;
         let dm_info = extract_dm_info(table_path, &table_dat);
         let retained_read_metadata = Some(RetainedTableReadMetadata::open(table_path, table_dat)?);
 
@@ -606,7 +607,7 @@ impl CompositeStorage {
         let mut parent = if metadata_only {
             self.load_metadata_only(&parent_path)?
         } else {
-            self.load_with_row_hint(&parent_path, published_row_count(&parent_path))?
+            self.load_with_row_hint(&parent_path, None)?
         };
         let names: Vec<_> = reference
             .column_names
@@ -621,15 +622,13 @@ impl CompositeStorage {
             })
             .collect();
         let parent_rows = parent.row_count as u64;
-        let check_selected_rows = reference.parent_nrrow > parent_rows;
-        // A parent descriptor can trail the casacore synchronization record.
-        // Use the same published row count as a direct Table::open.
-        let parent_rows = if metadata_only && check_selected_rows {
-            parent_rows.max(published_row_count(&parent_path).unwrap_or(0))
-        } else {
-            parent_rows
-        };
-        if check_selected_rows && reference.row_map.iter().any(|&row| row >= parent_rows) {
+        let descriptor_rows = parent
+            .retained_read_metadata
+            .as_ref()
+            .map_or(parent_rows, |metadata| metadata.table_dat.nrrow);
+        if reference.parent_nrrow > parent_rows.min(descriptor_rows)
+            && reference.row_map.iter().any(|&row| row >= parent_rows)
+        {
             return Err(StorageError::FormatMismatch(format!(
                 "RefTable references a row beyond its parent ({parent_rows} rows)"
             )));
@@ -849,36 +848,5 @@ impl CompositeStorage {
         let info_path = table_path.join(TABLE_INFO_FILE);
         fs::write(&info_path, table_info.to_string())?;
         Ok(())
-    }
-}
-
-/// A whole-column read needs the published extent when a selected row
-/// lies beyond both the descriptor and the caller's retained row hint.
-pub(super) fn row_hint_for_selected_rows(
-    table: &Path,
-    descriptor: &TableDatContents,
-    selected_rows: &[usize],
-    row_hint: Option<u64>,
-) -> Option<u64> {
-    let known_rows = descriptor
-        .nrrow
-        .max(descriptor.column_set.nrrow)
-        .max(row_hint.unwrap_or(0));
-    if selected_rows.iter().any(|&row| row as u64 >= known_rows) {
-        return row_hint.max(published_row_count(table));
-    }
-    row_hint
-}
-
-fn published_row_count(table: &Path) -> Option<u64> {
-    #[cfg(unix)]
-    return crate::lock::read_sync_data_from_table_dir(table)
-        .ok()
-        .flatten()
-        .map(|sync| sync.nrrow);
-    #[cfg(not(unix))]
-    {
-        let _ = table;
-        None
     }
 }

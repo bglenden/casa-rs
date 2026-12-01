@@ -13,7 +13,6 @@ use crate::table_path::stored_table_dat_keywords;
 
 pub(crate) fn save_keywords(
     table: &Path,
-    row_count: u64,
     keywords: &RecordValue,
     sync: fn(&File) -> io::Result<()>,
 ) -> Result<(), StorageError> {
@@ -30,7 +29,8 @@ pub(crate) fn save_keywords(
             "atomic keyword save is only supported for PlainTable storage".into(),
         ));
     };
-    contents.raise_row_count(row_count);
+    let rows = contents.effective_row_count(table, None);
+    contents.set_row_count(rows);
     contents.table_desc.table_keywords = keywords.clone();
     let bytes = serialize_table_dat(&stored_table_dat_keywords(&contents, table))?;
     let mut staged = tempfile::NamedTempFile::new_in(table)?;

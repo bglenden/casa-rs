@@ -317,7 +317,7 @@ impl Table {
                 }
             };
         let persisted_rows = self.require_persisted_rows(source_path, &table_dat)?;
-        table_dat.raise_row_count(persisted_rows);
+        table_dat.set_row_count(persisted_rows);
         let packed_edit = crate::storage::multifile::PackedManagerEdit::stage(
             source_path,
             &table_dat,
@@ -812,7 +812,7 @@ impl Table {
                 };
             table_dat.require_separate_storage_for_write()?;
             let persisted_rows = self.require_persisted_rows(&source_path, &table_dat)?;
-            table_dat.raise_row_count(persisted_rows);
+            table_dat.set_row_count(persisted_rows);
 
             if table_dat
                 .table_desc
@@ -1004,7 +1004,7 @@ impl Table {
                 };
             table_dat.require_separate_storage_for_write()?;
             let persisted_rows = self.require_persisted_rows(&source_path, &table_dat)?;
-            table_dat.raise_row_count(persisted_rows);
+            table_dat.set_row_count(persisted_rows);
 
             if table_dat
                 .table_desc

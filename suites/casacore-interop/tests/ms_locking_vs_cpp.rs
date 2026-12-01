@@ -47,6 +47,46 @@ fn cpp_relocks_a_measurement_set_saved_in_place() {
     }
 }
 
+#[test]
+fn history_appends_publish_each_extent_under_one_retained_write_lock() {
+    use casa_tables::{Table, TableOptions, TableWriteLock};
+    use std::collections::BTreeMap;
+
+    if !casacore_oracle_available() {
+        eprintln!("skipping: C++ casacore not available");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = common::create_msexplore_spectrum_fixture_ms(dir.path(), true, &[]);
+    let main = Table::open(TableOptions::new(&path)).unwrap();
+    let append = |main: &Table, text: &str, locks: &mut BTreeMap<_, _>| {
+        casa_ms::append_tool_history(main, true, &[text.into()], "", "test", "ms", locks).unwrap();
+    };
+    append(&main, "first", &mut BTreeMap::new());
+    let main = Table::open(TableOptions::new(&path)).unwrap();
+    let history = casa_ms::plain_history_path(&main)
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+    let lock = TableWriteLock::acquire_to_reread(&history, 1).unwrap();
+    let mut held = BTreeMap::from([(history.clone(), lock)]);
+
+    append(&main, "second", &mut held);
+    assert_eq!(Table::rows_on_disk(&history).unwrap(), 2);
+    append(&main, "third", &mut held);
+    assert_eq!(Table::rows_on_disk(&history).unwrap(), 3);
+    held.remove(&history).unwrap().release().unwrap();
+
+    assert_cpp_relocks(&history);
+    let cpp =
+        casa_test_support::taql_interop::TaqlOracle::query(&history, "SELECT MESSAGE FROM $1")
+            .unwrap();
+    assert_eq!(
+        cpp.grid.rows,
+        [vec!["first"], vec!["second"], vec!["third"]]
+    );
+}
+
 /// A save that fails while writing MAIN publishes nothing for a subtable it
 /// never reached: C++ still finds ANTENNA's persisted rows, not the row that
 /// was pending in memory.

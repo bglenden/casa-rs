@@ -186,12 +186,7 @@ impl Table {
         path: &Path,
         sync: fn(&std::fs::File) -> std::io::Result<()>,
     ) -> Result<(), TableError> {
-        crate::storage::table_keyword_write::save_keywords(
-            path,
-            persisted_rows::published_row_count(path),
-            self.inner.keywords(),
-            sync,
-        )?;
+        crate::storage::table_keyword_write::save_keywords(path, self.inner.keywords(), sync)?;
         self.note_persisted_write(path);
         if self
             .source_path
@@ -355,7 +350,7 @@ impl Table {
                 )));
             }
             let persisted_rows = self.require_persisted_rows(&path, &table_dat)?;
-            table_dat.raise_row_count(persisted_rows);
+            table_dat.set_row_count(persisted_rows);
             let control = crate::storage::table_control::StagedTableDat::for_existing_table(&path)?;
             let (removed_managers, staged) = edit(self, &mut table_dat, &path)?;
             if let Some((staged_edit, replaced_seqs)) = staged {
