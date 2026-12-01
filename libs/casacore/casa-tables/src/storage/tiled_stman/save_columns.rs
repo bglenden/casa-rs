@@ -1191,6 +1191,14 @@ pub(super) fn save_tiled_cell_stman(
     user_tile_shape: Option<&[usize]>,
     hypercolumn: Hypercolumn<'_>,
 ) -> Result<(), StorageError> {
+    for col_desc in col_descs {
+        if col_desc.nrdim <= 0 {
+            return Err(StorageError::FormatMismatch(format!(
+                "TiledCellStMan: unknown dimensionality for column {}",
+                col_desc.col_name
+            )));
+        }
+    }
     let nrrow = rows.len();
     let col_data_types: Vec<CasacoreDataType> = col_descs
         .iter()
@@ -1215,12 +1223,26 @@ pub(super) fn save_tiled_cell_stman(
         &col_data_types,
         hypercolumn.private_keywords,
     )?;
+    if col_descs.is_empty() {
+        let header = TiledStManHeader {
+            big_endian,
+            seq_nr: dm_seq_nr,
+            nrrow: nrrow as u64,
+            col_data_types,
+            hypercolumn_name: hypercolumn.name.to_string(),
+            max_cache_size: 0,
+            nrdim: 0,
+            files: vec![],
+            cubes: vec![],
+        };
+        let variant = TiledVariant::Cell {
+            default_tile_shape: vec![],
+        };
+        let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
+        return write_tiled_header(&header_path, &variant, &header);
+    }
 
-    let nrdim = if !col_descs.is_empty() && col_descs[0].nrdim > 0 {
-        col_descs[0].nrdim as u32
-    } else {
-        1
-    };
+    let nrdim = col_descs[0].nrdim as u32;
 
     let mut cubes = Vec::with_capacity(nrrow);
     let mut all_files: Vec<Option<TsmFileInfo>> = vec![Some(TsmFileInfo {
@@ -1230,6 +1252,13 @@ pub(super) fn save_tiled_cell_stman(
     let mut tsm_data = Vec::new(); // All non-extensible cubes share file 0.
 
     for row in rows.iter() {
+        for col_desc in col_descs {
+            if let Some(Value::Array(av)) = row.get(&col_desc.col_name)
+                && array_shape(av).is_empty()
+            {
+                planned_tile_shape(&[], None, bytes_per_cell_element, user_tile_shape)?;
+            }
+        }
         // Determine cell shape from the first column.
         let first_col = &col_descs[0].col_name;
         let cell_shape = if let Some(Value::Array(av)) = row.get(first_col) {
@@ -1245,18 +1274,6 @@ pub(super) fn save_tiled_cell_stman(
             });
             continue;
         };
-
-        if cell_shape.is_empty() {
-            cubes.push(TsmCubeInfo {
-                values: RecordValue::default(),
-                extensible: false,
-                cube_shape: vec![],
-                tile_shape: vec![],
-                file_seq_nr: -1,
-                file_offset: 0,
-            });
-            continue;
-        }
 
         let cube_shape = cell_shape.clone();
         let tile_shape =

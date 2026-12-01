@@ -255,7 +255,6 @@ impl CompositeStorage {
                     desc.data_manager_type = dm_type_name.clone();
                     desc.data_manager_group = dm_group_name.to_string();
                 }
-                control.publish(&table_dat)?;
                 let first_col_name = table_dat
                     .table_desc
                     .columns
@@ -273,6 +272,7 @@ impl CompositeStorage {
                     first_col_name,
                     &table_dat.table_desc.private_keywords,
                 )?;
+                control.publish(&table_dat)?;
             }
         }
 

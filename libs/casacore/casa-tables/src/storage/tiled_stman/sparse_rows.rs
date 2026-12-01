@@ -155,6 +155,14 @@ pub(super) fn save_tiled_cell_group_rows_sparse_in_place(
             continue;
         };
         if cube.file_seq_nr < 0 || cube.cube_shape.is_empty() {
+            // A tile patch cannot define a cell without an existing cube.
+            // The caller rebuilds the manager in that case.
+            if sparse_columns.iter().flatten().any(|rows| {
+                rows.binary_search_by_key(&row_idx, |(row, _)| *row)
+                    .is_ok_and(|index| rows[index].1.is_some())
+            }) {
+                return Ok(false);
+            }
             continue;
         }
         let cube_with_row_axis = cube_with_single_row_axis(cube);
@@ -653,6 +661,37 @@ pub(super) fn patch_single_column_tiled_cube_rows(
     Ok(())
 }
 
+/// Encode one sparse tiled array cell, rejecting 0-D cells and type or byte-length mismatches.
+fn encode_sparse_tiled_cell<'a>(
+    col_name: &str,
+    value: Option<&'a ArrayValue>,
+    big_endian: bool,
+    col_data_type: CasacoreDataType,
+    expected_row_bytes: usize,
+) -> Result<Cow<'a, [u8]>, StorageError> {
+    let Some(value) = value else {
+        return Ok(Cow::Owned(vec![0u8; expected_row_bytes]));
+    };
+    if array_shape(value).is_empty() {
+        return Err(StorageError::FormatMismatch(
+            "tile layout requires at least one logical cell axis".to_string(),
+        ));
+    }
+    let (encoded, dt) = sparse_write_bytes::encode_row(value, big_endian)?;
+    if dt != col_data_type {
+        return Err(StorageError::FormatMismatch(format!(
+            "tiled sparse save column {col_name} expected {col_data_type:?} but encoded {dt:?}"
+        )));
+    }
+    if encoded.len() != expected_row_bytes {
+        return Err(StorageError::FormatMismatch(format!(
+            "tiled sparse save column {col_name} expected {expected_row_bytes} row bytes but encoded {}",
+            encoded.len()
+        )));
+    }
+    Ok(encoded)
+}
+
 /// Patch the changed rows of one hypercube in place.
 ///
 /// `col_data_types` lists the tile columns in tile order. `tile_index` maps
@@ -744,26 +783,13 @@ pub(super) fn patch_tiled_cube_sparse_rows(
             if !cube_rows.contains(row_idx) {
                 continue;
             }
-            let encoded = match value {
-                Some(value) => {
-                    let (encoded, dt) = sparse_write_bytes::encode_row(value, big_endian)?;
-                    if dt != col_data_type {
-                        return Err(StorageError::FormatMismatch(format!(
-                            "tiled sparse save column {} expected {:?} but encoded {:?}",
-                            col_descs[col_idx].col_name, col_data_type, dt
-                        )));
-                    }
-                    if encoded.len() != expected_row_bytes {
-                        return Err(StorageError::FormatMismatch(format!(
-                            "tiled sparse save column {} expected {expected_row_bytes} row bytes but encoded {}",
-                            col_descs[col_idx].col_name,
-                            encoded.len()
-                        )));
-                    }
-                    encoded
-                }
-                None => Cow::Owned(vec![0u8; expected_row_bytes]),
-            };
+            let encoded = encode_sparse_tiled_cell(
+                &col_descs[col_idx].col_name,
+                *value,
+                big_endian,
+                col_data_type,
+                expected_row_bytes,
+            )?;
             encoded_rows.insert(*row_idx, encoded);
         }
         if encoded_rows.is_empty() {
