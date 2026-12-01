@@ -12,11 +12,15 @@ publish = false
 default = []
 ms = [
     "dep:casa-mstransform",
+    "casa-mstransform/msv4",
     "dep:casa-atmosphere",
     "dep:casa-ms",
+    "casa-ms/msv4",
+    "dep:casa-observation",
     "dep:casa-tables",
     "dep:casa-core",
     "dep:ndarray",
+    "dep:num-complex",
     "dep:serde_json",
     "dep:tracing",
 ]
@@ -50,6 +54,7 @@ casa-imaging-products = { workspace = true, optional = true }
 casa-imaging-runtime = { workspace = true, optional = true }
 casa-measures = { workspace = true, optional = true }
 casa-ms = { workspace = true, optional = true }
+casa-observation = { workspace = true, optional = true }
 casa-simulation = { workspace = true, optional = true }
 casa-tables = { workspace = true, optional = true }
 casa-core = { workspace = true, optional = true }
@@ -83,6 +88,11 @@ required-features = ["ms"]
 [[test]]
 name = "ms_plots"
 path = "tests/ms_plots.rs"
+required-features = ["ms"]
+
+[[test]]
+name = "ms_observation_plots"
+path = "tests/ms_observation_plots.rs"
 required-features = ["ms"]
 
 [[test]]

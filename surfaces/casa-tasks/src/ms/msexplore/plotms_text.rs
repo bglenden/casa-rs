@@ -52,9 +52,15 @@ pub(super) fn requests_text(
     }
 }
 
+pub(super) enum MetadataSource<'a> {
+    Native(&'a MeasurementSet),
+    #[cfg(unix)]
+    Observation(&'a [casa_plot_data::msexplore::ObservationPlotRowMeta]),
+}
+
 pub(super) fn write_export(
     task: &TaskInvocation<'_>,
-    ms: &MeasurementSet,
+    source: MetadataSource<'_>,
     payload: &MsPlotPayload,
     output: &Path,
     library: &[String],
@@ -65,7 +71,7 @@ pub(super) fn write_export(
         write_header(writer, task, &task.path("vis")?, library)?;
         let index = task.integer("plotindex")?;
         let verbose = task.flag("verbose")?;
-        let mut metadata = Metadata::new(ms).map_err(io)?;
+        let mut metadata = Metadata::new(source).map_err(io)?;
         metadata.averaged_baselines = task.flag("averagedata")? && task.flag("avgbaseline")?;
         match payload {
             MsPlotPayload::Scatter(plot) => {
@@ -603,14 +609,22 @@ fn coordinate(axis: MsAxis, value: f64) -> String {
     }
 }
 
+enum MetadataBackend<'a> {
+    Native {
+        ms: &'a MeasurementSet,
+        time: TimeColumn<'a>,
+        antennas: Vec<String>,
+        frequencies: HashMap<i32, Arc<[f64]>>,
+        correlations: HashMap<i32, Arc<[i32]>>,
+    },
+    #[cfg(unix)]
+    Observation(&'a [casa_plot_data::msexplore::ObservationPlotRowMeta]),
+}
+
 pub(super) struct Metadata<'a> {
-    ms: &'a MeasurementSet,
-    time: TimeColumn<'a>,
-    antennas: Vec<String>,
+    backend: MetadataBackend<'a>,
     averaged_baselines: bool,
     last_row: Option<(usize, Row)>,
-    frequencies: HashMap<i32, Arc<[f64]>>,
-    correlations: HashMap<i32, Arc<[i32]>>,
 }
 
 pub(super) struct Row {
@@ -628,20 +642,29 @@ pub(super) struct Row {
 }
 
 impl<'a> Metadata<'a> {
-    pub(super) fn new(ms: &'a MeasurementSet) -> std::io::Result<Self> {
-        let antenna = ms.antenna().map_err(std::io::Error::other)?;
-        let antennas = (0..antenna.row_count())
-            .map(|row| Ok(format!("{}@{}", antenna.name(row)?, antenna.station(row)?)))
-            .collect::<casa_ms::MsResult<Vec<_>>>()
-            .map_err(std::io::Error::other)?;
+    pub(super) fn new(source: MetadataSource<'a>) -> std::io::Result<Self> {
+        let backend = match source {
+            MetadataSource::Native(ms) => {
+                let antenna = ms.antenna().map_err(std::io::Error::other)?;
+                let antennas = (0..antenna.row_count())
+                    .map(|row| Ok(format!("{}@{}", antenna.name(row)?, antenna.station(row)?)))
+                    .collect::<casa_ms::MsResult<Vec<_>>>()
+                    .map_err(std::io::Error::other)?;
+                MetadataBackend::Native {
+                    ms,
+                    time: TimeColumn::new(ms.main_table()),
+                    antennas,
+                    frequencies: HashMap::new(),
+                    correlations: HashMap::new(),
+                }
+            }
+            #[cfg(unix)]
+            MetadataSource::Observation(rows) => MetadataBackend::Observation(rows),
+        };
         Ok(Self {
-            ms,
-            time: TimeColumn::new(ms.main_table()),
-            antennas,
+            backend,
             averaged_baselines: false,
             last_row: None,
-            frequencies: HashMap::new(),
-            correlations: HashMap::new(),
         })
     }
 
@@ -658,59 +681,100 @@ impl<'a> Metadata<'a> {
     }
 
     fn read_row(&mut self, row: usize) -> std::io::Result<Row> {
-        let ms = self.ms;
-        let table = ms.main_table();
-        let get =
-            |column: main_ids::ScalarIdColumn<'_>| column.get(row).map_err(std::io::Error::other);
-        let ddid = get(main_ids::data_desc_id(table))? as usize;
-        let dd = ms.data_description().map_err(std::io::Error::other)?;
-        let spw = dd.spectral_window_id(ddid).map_err(std::io::Error::other)?;
-        let pol = dd.polarization_id(ddid).map_err(std::io::Error::other)?;
-        let frequencies = match self.frequencies.entry(spw) {
-            Entry::Occupied(entry) => Arc::clone(entry.get()),
-            Entry::Vacant(entry) => Arc::clone(
-                entry.insert(
-                    ms.spectral_window()
-                        .and_then(|table| table.chan_freq(spw as usize))
-                        .map_err(std::io::Error::other)?
-                        .into(),
-                ),
-            ),
-        };
-        let correlations = match self.correlations.entry(pol) {
-            Entry::Occupied(entry) => Arc::clone(entry.get()),
-            Entry::Vacant(entry) => Arc::clone(
-                entry.insert(
-                    ms.polarization()
-                        .and_then(|table| table.corr_type(pol as usize))
-                        .map_err(std::io::Error::other)?
-                        .into(),
-                ),
-            ),
-        };
-        let name = |id: i32| {
-            self.antennas
-                .get(id as usize)
-                .cloned()
-                .unwrap_or_else(|| "*".into())
-        };
-        let ant1 = get(main_ids::antenna1(table))?;
-        let ant2 = get(main_ids::antenna2(table))?;
-        Ok(Row {
-            ant1,
-            ant2,
-            ant1name: name(ant1),
-            ant2name: name(ant2),
-            field: get(main_ids::field_id(table))?,
-            scan: get(main_ids::scan_number(table))?,
-            spw,
-            observation: get(main_ids::observation_id(table))?,
-            time: self
-                .time
-                .get_mjd_seconds(row)
-                .map_err(std::io::Error::other)?,
-            frequencies,
-            correlations,
-        })
+        match &mut self.backend {
+            #[cfg(unix)]
+            MetadataBackend::Observation(rows) => {
+                let meta = rows.get(row).ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("missing observation row metadata at index {row}"),
+                    )
+                })?;
+                let correlations = meta
+                    .corr_names
+                    .iter()
+                    .map(|name| {
+                        casa_core::Correlation::ALL
+                            .iter()
+                            .find(|c| c.label() == name)
+                            .map_or(0, |c| c.casacore_code())
+                    })
+                    .collect::<Vec<_>>()
+                    .into();
+                Ok(Row {
+                    ant1: meta.ant1,
+                    ant2: meta.ant2,
+                    ant1name: meta.ant1_name.clone(),
+                    ant2name: meta.ant2_name.clone(),
+                    field: meta.field_id,
+                    scan: meta.scan,
+                    spw: meta.spw_id,
+                    observation: meta.obs_id,
+                    time: meta.time_mjd_s,
+                    frequencies: Arc::clone(&meta.channel_frequencies_hz),
+                    correlations,
+                })
+            }
+            MetadataBackend::Native {
+                ms,
+                time,
+                antennas,
+                frequencies,
+                correlations,
+            } => {
+                let ms = *ms;
+                let table = ms.main_table();
+                let get = |column: main_ids::ScalarIdColumn<'_>| {
+                    column.get(row).map_err(std::io::Error::other)
+                };
+                let ddid = get(main_ids::data_desc_id(table))? as usize;
+                let dd = ms.data_description().map_err(std::io::Error::other)?;
+                let spw = dd.spectral_window_id(ddid).map_err(std::io::Error::other)?;
+                let pol = dd.polarization_id(ddid).map_err(std::io::Error::other)?;
+                let frequencies = match frequencies.entry(spw) {
+                    Entry::Occupied(entry) => Arc::clone(entry.get()),
+                    Entry::Vacant(entry) => Arc::clone(
+                        entry.insert(
+                            ms.spectral_window()
+                                .and_then(|table| table.chan_freq(spw as usize))
+                                .map_err(std::io::Error::other)?
+                                .into(),
+                        ),
+                    ),
+                };
+                let correlations = match correlations.entry(pol) {
+                    Entry::Occupied(entry) => Arc::clone(entry.get()),
+                    Entry::Vacant(entry) => Arc::clone(
+                        entry.insert(
+                            ms.polarization()
+                                .and_then(|table| table.corr_type(pol as usize))
+                                .map_err(std::io::Error::other)?
+                                .into(),
+                        ),
+                    ),
+                };
+                let name = |id: i32| {
+                    antennas
+                        .get(id as usize)
+                        .cloned()
+                        .unwrap_or_else(|| "*".into())
+                };
+                let ant1 = get(main_ids::antenna1(table))?;
+                let ant2 = get(main_ids::antenna2(table))?;
+                Ok(Row {
+                    ant1,
+                    ant2,
+                    ant1name: name(ant1),
+                    ant2name: name(ant2),
+                    field: get(main_ids::field_id(table))?,
+                    scan: get(main_ids::scan_number(table))?,
+                    spw,
+                    observation: get(main_ids::observation_id(table))?,
+                    time: time.get_mjd_seconds(row).map_err(std::io::Error::other)?,
+                    frequencies,
+                    correlations,
+                })
+            }
+        }
     }
 }

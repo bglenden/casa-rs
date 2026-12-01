@@ -9,6 +9,7 @@ use super::{msv4_error, runtime_error, unsupported_msv4};
 
 pub(super) struct StoredScan<'a> {
     pub(super) observation: u32,
+    pub(super) window: u32,
     pub(super) id: u32,
     pub(super) number: Option<i32>,
     pub(super) intents: &'a [String],
@@ -54,6 +55,7 @@ pub(super) fn stored_scans(
     Ok(partitions.flat_map(move |partition| {
         partition.scans.iter().map(move |scan| StoredScan {
             observation: partition.observation.0,
+            window: partition.window.0,
             id: scan.0,
             number: catalogue.scans[scan.0 as usize].number,
             intents: &partition.intents,

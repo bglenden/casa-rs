@@ -8,6 +8,7 @@ use numpy::{IntoPyArray, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMeth
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyTuple};
 
+use super::catalogue_scans::stored_scans;
 use super::names::selector_text;
 use super::scan_queries::{FieldSelector, int_array, matching_scan};
 use super::spectral::{spectral_window_index, spw_row};
@@ -298,31 +299,66 @@ impl PyMsMetadata {
         obsid: i64,
         arrayid: i64,
     ) -> PyResult<Py<PyAny>> {
-        self.with_scan_index(py, |ms, index| {
-            if scan < 0 {
-                return Err(MsError::InvalidInput("Scan must be nonnegative".into()));
-            }
-            let windows: BTreeSet<_> = matching_scan(index, ms, scan, obsid, arrayid)?
-                .flat_map(|scan| scan.samples.iter())
-                .map(|sample| sample.spw)
-                .collect();
-            Ok(int_array(windows))
-        })?
+        self.query_scan_catalogue(
+            py,
+            |ms, index| {
+                if scan < 0 {
+                    return Err(MsError::InvalidInput("Scan must be nonnegative".into()));
+                }
+                let windows: BTreeSet<_> = matching_scan(index, ms, scan, obsid, arrayid)?
+                    .flat_map(|scan| scan.samples.iter())
+                    .map(|sample| sample.spw)
+                    .collect();
+                Ok(int_array(windows))
+            },
+            |source| {
+                if scan < 0 {
+                    return Err(runtime_error("Scan must be nonnegative"));
+                }
+                let scans = stored_scans(source, obsid, arrayid)?;
+                let mut windows = BTreeSet::new();
+                let mut identities = BTreeMap::new();
+                for row in scans.filter(|row| row.number.map(i64::from) == Some(scan)) {
+                    row.check_number(&mut identities)?;
+                    windows.insert(row.window as i32);
+                }
+                if identities.is_empty() {
+                    return Err(runtime_error("No matching scans found"));
+                }
+                Ok(int_array(windows))
+            },
+        )?
         .into_python(py)
     }
 
     #[pyo3(signature = (obsid = 0, arrayid = 0), text_signature = "($self, obsid=0, arrayid=0)")]
     fn spwsforscans(&self, py: Python<'_>, obsid: i64, arrayid: i64) -> PyResult<Py<PyAny>> {
-        self.with_scan_index(py, |ms, index| {
-            index.check_scope(ms, obsid, arrayid, true)?;
-            Ok(CasaValue::record(index.matching(obsid, arrayid).map(
-                |(key, scan)| {
-                    let windows: BTreeSet<_> =
-                        scan.samples.iter().map(|sample| sample.spw).collect();
-                    (key.number.to_string(), int_array(windows))
-                },
-            )))
-        })?
+        self.query_scan_catalogue(
+            py,
+            |ms, index| {
+                index.check_scope(ms, obsid, arrayid, true)?;
+                Ok(CasaValue::record(index.matching(obsid, arrayid).map(
+                    |(key, scan)| {
+                        let windows: BTreeSet<_> =
+                            scan.samples.iter().map(|sample| sample.spw).collect();
+                        (key.number.to_string(), int_array(windows))
+                    },
+                )))
+            },
+            |source| {
+                let msv4_array = if arrayid <= 0 { -1 } else { arrayid };
+                let scans = stored_scans(source, obsid, msv4_array)?;
+                let mut groups = BTreeMap::<i32, BTreeSet<i32>>::new();
+                let mut identities = BTreeMap::new();
+                for row in scans {
+                    let number = row.check_number(&mut identities)?;
+                    groups.entry(number).or_default().insert(row.window as i32);
+                }
+                Ok(CasaValue::record(groups.into_iter().map(
+                    |(number, windows)| (number.to_string(), int_array(windows)),
+                )))
+            },
+        )?
         .into_python(py)
     }
 
@@ -334,40 +370,80 @@ impl PyMsMetadata {
         obsid: i64,
         arrayid: i64,
     ) -> PyResult<Py<PyAny>> {
-        self.with_scan_index(py, |ms, index| {
-            let spw = checked_spw(ms, spw)?;
-            index.check_scope(ms, obsid, arrayid, false)?;
-            let scans: BTreeSet<_> = index
-                .matching(obsid, arrayid)
-                .filter(|(_, scan)| scan.samples.iter().any(|sample| sample.spw == spw))
-                .map(|(key, _)| key.number)
-                .collect();
-            Ok(int_array(scans))
-        })?
+        self.query_scan_catalogue(
+            py,
+            |ms, index| {
+                let spw = checked_spw(ms, spw)?;
+                index.check_scope(ms, obsid, arrayid, false)?;
+                let scans: BTreeSet<_> = index
+                    .matching(obsid, arrayid)
+                    .filter(|(_, scan)| scan.samples.iter().any(|sample| sample.spw == spw))
+                    .map(|(key, _)| key.number)
+                    .collect();
+                Ok(int_array(scans))
+            },
+            |source| {
+                let count = source.catalogue().map_err(msv4_error)?.windows.len();
+                let spw_idx = spectral_window_index(count, spw).map_err(runtime_error)?;
+                let scans = stored_scans(source, obsid, arrayid)?;
+                let mut numbers = BTreeSet::new();
+                let mut identities = BTreeMap::new();
+                for row in scans {
+                    let number = row.check_number(&mut identities)?;
+                    if row.window as usize == spw_idx {
+                        numbers.insert(number);
+                    }
+                }
+                Ok(int_array(numbers))
+            },
+        )?
         .into_python(py)
     }
 
     #[pyo3(signature = (obsid = 0, arrayid = 0), text_signature = "($self, obsid=0, arrayid=0)")]
     fn scansforspws(&self, py: Python<'_>, obsid: i64, arrayid: i64) -> PyResult<Py<PyAny>> {
-        self.with_scan_index(py, |ms, index| {
-            index.check_scope(ms, obsid, arrayid, true)?;
-            let count = ms.spectral_window()?.row_count();
-            let mut scans = vec![BTreeSet::new(); count];
-            for (key, scan) in index.matching(obsid, arrayid) {
-                for sample in &scan.samples {
-                    let set = scans.get_mut(sample.spw as usize).ok_or_else(|| {
-                        MsError::InvalidInput(format!("Unknown spectral window ID {}", sample.spw))
-                    })?;
-                    set.insert(key.number);
+        self.query_scan_catalogue(
+            py,
+            |ms, index| {
+                index.check_scope(ms, obsid, arrayid, true)?;
+                let count = ms.spectral_window()?.row_count();
+                let mut scans = vec![BTreeSet::new(); count];
+                for (key, scan) in index.matching(obsid, arrayid) {
+                    for sample in &scan.samples {
+                        let set = scans.get_mut(sample.spw as usize).ok_or_else(|| {
+                            MsError::InvalidInput(format!(
+                                "Unknown spectral window ID {}",
+                                sample.spw
+                            ))
+                        })?;
+                        set.insert(key.number);
+                    }
                 }
-            }
-            Ok(CasaValue::record(
-                scans
-                    .into_iter()
-                    .enumerate()
-                    .map(|(spw, scans)| (spw.to_string(), int_array(scans))),
-            ))
-        })?
+                Ok(CasaValue::record(
+                    scans
+                        .into_iter()
+                        .enumerate()
+                        .map(|(spw, scans)| (spw.to_string(), int_array(scans))),
+                ))
+            },
+            |source| {
+                let count = source.catalogue().map_err(msv4_error)?.windows.len();
+                let msv4_array = if arrayid <= 0 { -1 } else { arrayid };
+                let rows = stored_scans(source, obsid, msv4_array)?;
+                let mut scans = vec![BTreeSet::new(); count];
+                let mut identities = BTreeMap::new();
+                for row in rows {
+                    let number = row.check_number(&mut identities)?;
+                    scans[row.window as usize].insert(number);
+                }
+                Ok(CasaValue::record(
+                    scans
+                        .into_iter()
+                        .enumerate()
+                        .map(|(spw, scans)| (spw.to_string(), int_array(scans))),
+                ))
+            },
+        )?
         .into_python(py)
     }
 }

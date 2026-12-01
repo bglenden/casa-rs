@@ -2,16 +2,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use casa_ms::observation_io::Msv4TimeSelection;
 use casa_ms::{MeasurementSet, MsError, MsResult};
 use numpy::{PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::{PySystemError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyComplex, PyComplexMethods, PyFloat, PyInt, PyList, PyString};
 
-use super::PyMsMetadata;
 use super::catalogue_scans::{numbered_scans, stored_scans};
 use super::names::selector_text;
 use super::scan_index::{Scan, ScanIndex, ScanKey};
+use super::{PyMsMetadata, msv4_error, runtime_error};
 use crate::convert::{nested_sequence_items, value::CasaValue};
 
 struct ScanList(Vec<i64>);
@@ -277,16 +278,38 @@ impl PyMsMetadata {
     #[pyo3(signature = (name = ""), text_signature = "($self, name='')")]
     fn fieldsforname(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         let ids = if name.is_empty() {
-            self.with_scan_index(py, |_, index| {
-                let fields = index
-                    .scans
-                    .values()
-                    .flat_map(|scan| scan.fields.iter().copied())
-                    .collect::<BTreeSet<_>>();
-                Ok(fields)
-            })?
+            self.query_scan_catalogue(
+                py,
+                |_, index| {
+                    let fields = index
+                        .scans
+                        .values()
+                        .flat_map(|scan| scan.fields.iter().copied())
+                        .collect::<BTreeSet<_>>();
+                    Ok(fields)
+                },
+                |source| {
+                    let pairs = source
+                        .field_window_membership(Msv4TimeSelection::All, false)
+                        .map_err(msv4_error)?;
+                    Ok(pairs.into_iter().map(|(field, _)| field).collect())
+                },
+            )?
         } else {
-            self.with_ms(py, |ms| field_ids(ms, name))?
+            self.query_catalogue(py, name, field_ids, |source, name| {
+                let fields = &source.catalogue().map_err(msv4_error)?.fields;
+                let ids: BTreeSet<_> = fields
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(row, field)| {
+                        field.name.eq_ignore_ascii_case(name).then_some(row as i32)
+                    })
+                    .collect();
+                if ids.is_empty() {
+                    return Err(runtime_error(format!("Unknown field name {name}")));
+                }
+                Ok(ids)
+            })?
         };
         int_array(ids).into_python(py)
     }
@@ -412,38 +435,84 @@ impl PyMsMetadata {
 
     #[pyo3(signature = (ac = false), text_signature = "($self, ac=False)")]
     fn nbaselines(&self, py: Python<'_>, ac: bool) -> PyResult<usize> {
-        self.with_scan_index(py, |_, index| {
-            Ok(index
-                .baselines
-                .iter()
-                .filter(|[first, second]| ac || first != second)
-                .count())
-        })
+        self.query_scan_catalogue(
+            py,
+            |_, index| {
+                Ok(index
+                    .baselines
+                    .iter()
+                    .filter(|[first, second]| ac || first != second)
+                    .count())
+            },
+            |source| {
+                let baselines: BTreeSet<[u32; 2]> = source
+                    .catalogue()
+                    .map_err(msv4_error)?
+                    .partitions
+                    .iter()
+                    .flat_map(|partition| partition.baselines.iter())
+                    .filter(|baseline| ac || !baseline.is_auto())
+                    .map(|baseline| {
+                        let (a, b) = (baseline.antenna1.0, baseline.antenna2.0);
+                        [a.min(b), a.max(b)]
+                    })
+                    .collect();
+                Ok(baselines.len())
+            },
+        )
     }
 
     #[pyo3(signature = (), text_signature = "($self)")]
     fn baselines(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.with_scan_index(py, |ms, index| {
-            let count = ms.antenna()?.row_count();
-            let len = count
-                .checked_mul(count)
-                .ok_or_else(|| MsError::InvalidInput("Baseline matrix is too large".into()))?;
-            let mut values = vec![false; len];
-            for &[first, second] in &index.baselines {
-                let (first, second) = (first as usize, second as usize);
-                if first >= count || second >= count {
-                    return Err(MsError::InvalidInput(
-                        "Baseline has an invalid antenna ID".into(),
-                    ));
+        self.query_scan_catalogue(
+            py,
+            |ms, index| {
+                let count = ms.antenna()?.row_count();
+                let len = count
+                    .checked_mul(count)
+                    .ok_or_else(|| MsError::InvalidInput("Baseline matrix is too large".into()))?;
+                let mut values = vec![false; len];
+                for &[first, second] in &index.baselines {
+                    let (first, second) = (first as usize, second as usize);
+                    if first >= count || second >= count {
+                        return Err(MsError::InvalidInput(
+                            "Baseline has an invalid antenna ID".into(),
+                        ));
+                    }
+                    values[first * count + second] = true;
+                    values[second * count + first] = true;
                 }
-                values[first * count + second] = true;
-                values[second * count + first] = true;
-            }
-            Ok(CasaValue::Bools {
-                shape: vec![count, count],
-                values,
-            })
-        })?
+                Ok(CasaValue::Bools {
+                    shape: vec![count, count],
+                    values,
+                })
+            },
+            |source| {
+                let catalogue = source.catalogue().map_err(msv4_error)?;
+                let count = catalogue.antennas.len();
+                let len = count
+                    .checked_mul(count)
+                    .ok_or_else(|| runtime_error("Baseline matrix is too large"))?;
+                let mut values = vec![false; len];
+                for baseline in catalogue
+                    .partitions
+                    .iter()
+                    .flat_map(|partition| partition.baselines.iter())
+                {
+                    let (first, second) =
+                        (baseline.antenna1.0 as usize, baseline.antenna2.0 as usize);
+                    if first >= count || second >= count {
+                        return Err(runtime_error("Baseline has an invalid antenna ID"));
+                    }
+                    values[first * count + second] = true;
+                    values[second * count + first] = true;
+                }
+                Ok(CasaValue::Bools {
+                    shape: vec![count, count],
+                    values,
+                })
+            },
+        )?
         .into_python(py)
     }
 }

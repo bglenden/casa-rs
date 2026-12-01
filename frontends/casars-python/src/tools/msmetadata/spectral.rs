@@ -62,7 +62,9 @@ fn msv4_wvr_name(name: &str) -> &str {
     name
 }
 
-fn msv4_water_vapor_windows(source: &Msv4CatalogueSource) -> PyResult<(usize, Vec<usize>)> {
+pub(super) fn msv4_water_vapor_windows(
+    source: &Msv4CatalogueSource,
+) -> PyResult<(usize, Vec<usize>)> {
     let windows = &source.catalogue().map_err(msv4_error)?.windows;
     let wvr =
         water_vapor_windows_by_name(windows.iter().map(|window| Ok(msv4_wvr_name(&window.name))))

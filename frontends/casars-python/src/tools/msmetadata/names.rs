@@ -163,13 +163,26 @@ impl PyMsMetadata {
             Indices::EmptyString => Indices::Empty,
             ids => ids,
         };
-        self.with_ms(py, |ms| {
-            let fields = ms.field()?;
-            ids.rows(fields.row_count(), "Field ID")?
-                .into_iter()
-                .map(|row| fields.name(row))
-                .collect()
-        })
+        self.query_catalogue(
+            py,
+            ids,
+            |ms, ids| {
+                let fields = ms.field()?;
+                ids.rows(fields.row_count(), "Field ID")?
+                    .into_iter()
+                    .map(|row| fields.name(row))
+                    .collect()
+            },
+            |source, ids| {
+                let fields = &source.catalogue().map_err(super::msv4_error)?.fields;
+                Ok(ids
+                    .rows(fields.len(), "Field ID")
+                    .map_err(super::runtime_error)?
+                    .into_iter()
+                    .map(|row| fields[row].name.clone())
+                    .collect())
+            },
+        )
     }
 
     #[pyo3(signature = (spwids = None), text_signature = "($self, spwids='')")]
@@ -211,31 +224,85 @@ impl PyMsMetadata {
             Indices::Scalar(id) if id < 0 => Indices::Empty,
             ids => ids,
         };
-        let bandwidth = self.with_ms(py, |ms| {
-            let windows = ms.spectral_window()?;
-            if let Indices::Scalar(id) = ids {
-                let row = checked_row(id, windows.row_count(), "Spectral window ID")?;
-                return Ok(CasaValue::Float(windows.total_bandwidth(row)?));
-            }
-            let values = ids
-                .rows(windows.row_count(), "Spectral window ID")?
-                .into_iter()
-                .map(|row| windows.total_bandwidth(row))
-                .collect::<MsResult<Vec<_>>>()?;
-            Ok(CasaValue::Floats {
-                shape: vec![values.len()],
-                values,
-            })
-        })?;
+        let bandwidth = self.query_catalogue(
+            py,
+            ids,
+            |ms, ids| {
+                let windows = ms.spectral_window()?;
+                if let Indices::Scalar(id) = ids {
+                    let row = checked_row(id, windows.row_count(), "Spectral window ID")?;
+                    return Ok(CasaValue::Float(windows.total_bandwidth(row)?));
+                }
+                let values = ids
+                    .rows(windows.row_count(), "Spectral window ID")?
+                    .into_iter()
+                    .map(|row| windows.total_bandwidth(row))
+                    .collect::<MsResult<Vec<_>>>()?;
+                Ok(CasaValue::Floats {
+                    shape: vec![values.len()],
+                    values,
+                })
+            },
+            |source, ids| {
+                let catalogue = source.catalogue().map_err(super::msv4_error)?;
+                let band_for = |row: usize| -> PyResult<f64> {
+                    catalogue.windows[row]
+                        .total_bandwidth_hz
+                        .or_else(|| {
+                            catalogue
+                                .partitions
+                                .iter()
+                                .find(|partition| partition.window.0 as usize == row)
+                                .map(|partition| {
+                                    partition
+                                        .channel_widths_hz
+                                        .iter()
+                                        .map(|width| width.abs())
+                                        .sum()
+                                })
+                        })
+                        .ok_or_else(|| {
+                            super::unsupported_msv4(
+                                "the total bandwidth of a window without a dataset",
+                            )
+                        })
+                };
+                if let Indices::Scalar(id) = ids {
+                    let row = checked_row(id, catalogue.windows.len(), "Spectral window ID")
+                        .map_err(super::runtime_error)?;
+                    return Ok(CasaValue::Float(band_for(row)?));
+                }
+                let values = ids
+                    .rows(catalogue.windows.len(), "Spectral window ID")
+                    .map_err(super::runtime_error)?
+                    .into_iter()
+                    .map(band_for)
+                    .collect::<PyResult<Vec<_>>>()?;
+                Ok(CasaValue::Floats {
+                    shape: vec![values.len()],
+                    values,
+                })
+            },
+        )?;
         bandwidth.into_python(py)
     }
 
     #[pyo3(signature = (field = -1), text_signature = "($self, field=-1)")]
     fn sourceidforfield(&self, py: Python<'_>, field: i64) -> PyResult<i32> {
-        self.with_ms(py, |ms| {
-            let fields = ms.field()?;
-            fields.source_id(checked_row(field, fields.row_count(), "Field ID")?)
-        })
+        self.query_catalogue(
+            py,
+            field,
+            |ms, field| {
+                let fields = ms.field()?;
+                fields.source_id(checked_row(field, fields.row_count(), "Field ID")?)
+            },
+            |source, field| {
+                let fields = &source.catalogue().map_err(super::msv4_error)?.fields;
+                let row =
+                    checked_row(field, fields.len(), "Field ID").map_err(super::runtime_error)?;
+                Ok(fields[row].source.map_or(-1, |id| id.0 as i32))
+            },
+        )
     }
 
     #[pyo3(signature = (), text_signature = "($self)")]
@@ -251,22 +318,40 @@ impl PyMsMetadata {
 
     #[pyo3(signature = (), text_signature = "($self)")]
     fn sourcenames(&self, py: Python<'_>) -> PyResult<Vec<String>> {
-        self.with_ms(py, |ms| {
-            let sources = ms.source()?;
-            (0..sources.row_count())
-                .map(|row| sources.string(row, "NAME"))
-                .collect()
-        })
+        self.query_catalogue(
+            py,
+            (),
+            |ms, ()| {
+                let sources = ms.source()?;
+                (0..sources.row_count())
+                    .map(|row| sources.string(row, "NAME"))
+                    .collect()
+            },
+            |source, ()| {
+                Ok(source
+                    .catalogue()
+                    .map_err(super::msv4_error)?
+                    .sources
+                    .iter()
+                    .map(|entry| entry.name.clone())
+                    .collect())
+            },
+        )
     }
 
     #[pyo3(signature = (), text_signature = "($self)")]
     fn nsources(&self, py: Python<'_>) -> PyResult<usize> {
-        self.with_ms(py, |ms| {
-            let sources = ms.source()?;
-            let ids = (0..sources.row_count())
-                .map(|row| sources.i32(row, "SOURCE_ID"))
-                .collect::<MsResult<BTreeSet<_>>>()?;
-            Ok(ids.len())
-        })
+        self.query_catalogue(
+            py,
+            (),
+            |ms, ()| {
+                let sources = ms.source()?;
+                let ids = (0..sources.row_count())
+                    .map(|row| sources.i32(row, "SOURCE_ID"))
+                    .collect::<MsResult<BTreeSet<_>>>()?;
+                Ok(ids.len())
+            },
+            |source, ()| Ok(source.catalogue().map_err(super::msv4_error)?.sources.len()),
+        )
     }
 }

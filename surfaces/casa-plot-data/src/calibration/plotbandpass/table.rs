@@ -82,6 +82,7 @@ impl Solutions {
         let (mut windows, antennas, fields) =
             layout.coordinates(&table, &owner, measurement_set.as_deref())?;
         if let Some(ms) = &measurement_set
+            && !casa_ms::observation_io::is_msv4_store(ms)
             && let Ok(metadata) = open(&ms.join("SPECTRAL_WINDOW"))
         {
             for window in &mut windows {
@@ -134,7 +135,47 @@ impl Solutions {
     }
 }
 
+fn corr_labels_from_codes(codes: impl IntoIterator<Item = i32>) -> Vec<&'static str> {
+    let names = [
+        "", "I", "Q", "U", "V", "RR", "RL", "LR", "LL", "XX", "XY", "YX", "YY",
+    ];
+    let collected = codes.into_iter().collect::<Vec<_>>();
+    if collected.len() == 4 {
+        match collected.first() {
+            Some(5..=8) => vec!["RR", "LL"],
+            Some(9..=12) => vec!["XX", "YY"],
+            _ => Vec::new(),
+        }
+    } else {
+        collected
+            .iter()
+            .filter_map(|&code| names.get(code as usize).copied())
+            .collect()
+    }
+}
+
 fn correlations(ms: &Path) -> BTreeMap<i32, Vec<&'static str>> {
+    if casa_ms::observation_io::is_msv4_store(ms) {
+        #[cfg(unix)]
+        if let Ok(obs) =
+            casa_ms::observation_io::open(ms, &casa_ms::observation_io::OpenOptions::default())
+        {
+            let mut windows = BTreeMap::new();
+            for partition in &obs.catalogue().partitions {
+                let labels = corr_labels_from_codes(
+                    partition
+                        .correlations
+                        .iter()
+                        .map(|corr| corr.casacore_code()),
+                );
+                if !labels.is_empty() {
+                    windows.entry(partition.window.0 as i32).or_insert(labels);
+                }
+            }
+            return windows;
+        }
+        return BTreeMap::new();
+    }
     let Ok(descriptions) = open(&ms.join("DATA_DESCRIPTION")) else {
         return BTreeMap::new();
     };
@@ -150,21 +191,7 @@ fn correlations(ms: &Path) -> BTreeMap<i32, Vec<&'static str>> {
             continue;
         };
         if let Ok(ArrayValue::Int32(codes)) = array(&polarizations, id as usize, "CORR_TYPE") {
-            let names = [
-                "", "I", "Q", "U", "V", "RR", "RL", "LR", "LL", "XX", "XY", "YX", "YY",
-            ];
-            let labels = if codes.len() == 4 {
-                match codes.iter().next() {
-                    Some(5..=8) => vec!["RR", "LL"],
-                    Some(9..=12) => vec!["XX", "YY"],
-                    _ => Vec::new(),
-                }
-            } else {
-                codes
-                    .iter()
-                    .filter_map(|&code| names.get(code as usize).copied())
-                    .collect::<Vec<_>>()
-            };
+            let labels = corr_labels_from_codes(codes.iter().copied());
             if !labels.is_empty() {
                 windows.entry(window).or_insert(labels);
             }
@@ -236,6 +263,12 @@ impl Layout {
                         Vec::new(),
                     ));
                 };
+                if casa_ms::observation_io::is_msv4_store(ms) {
+                    return Err(
+                        "plotbandpass legacy pre-CASAv4 caltable metadata lookup requires an MSv2 MeasurementSet (#1055)"
+                            .to_string(),
+                    );
+                }
                 let spectral_window = open(&ms.join("SPECTRAL_WINDOW"))?;
                 let windows = spectral_ids
                     .iter()

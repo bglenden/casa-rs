@@ -273,9 +273,10 @@ def test_msexplore_exports_whole_window_uv_coverage(tmp_path, suffix, label):
         excluded = tmp_path / "excluded.txt"
         with pytest.raises(tasks.TaskParameterError, match="parameter 'avgchannel'.*each used window"):
             uv_coverage(path, excluded, avgchannel=8)
-        with pytest.raises(tasks.TaskParameterError, match="parameter 'vis'.*unselected whole-window"):
-            uv_coverage(path, excluded, avgspw=True)
         assert not excluded.exists()
+        # General MSv4 plotting supports avgspw=True through the observation boundary.
+        uv_coverage(path, excluded, avgspw=True)
+        assert excluded.is_file() and excluded.stat().st_size > 0
         # The plot only needs geometry, flags and the weights marking
         # occupancy. Visibility values are not part of its read request.
         chunk = path / "mssel_test_small_0/VISIBILITY/c/0/0/0/0"

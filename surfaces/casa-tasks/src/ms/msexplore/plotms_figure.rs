@@ -198,6 +198,25 @@ pub(super) fn reporting_frame(
     unique.all(|frame| frame == Some(first)).then_some(first)
 }
 
+#[cfg(unix)]
+pub(super) fn reporting_frame_catalogue(
+    catalogue: &casa_observation::Catalogue,
+    spec: &MsPlotSpec,
+) -> Option<FrequencyRef> {
+    if !std::iter::once(spec.x_axis)
+        .chain(spec.y_axes.iter().copied())
+        .any(|axis| matches!(axis, MsAxis::Frequency | MsAxis::Velocity))
+    {
+        return None;
+    }
+    if let Some(frame) = spec.transforms.freqframe.as_deref() {
+        return frame.parse().ok();
+    }
+    let mut frames = catalogue.partitions.iter().map(|p| p.frequency_frame);
+    let first = frames.next()?;
+    frames.all(|frame| frame == first).then_some(first)
+}
+
 fn prepare_clock_axes(document: &mut PlotDocument, spec: &MsPlotSpec, reference: i64) {
     let time_axis = if spec.x_axis == MsAxis::Time {
         "x"

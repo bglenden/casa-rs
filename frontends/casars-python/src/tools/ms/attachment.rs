@@ -38,6 +38,7 @@ pub(super) enum AttachmentState {
     Msv4 {
         name: PathBuf,
         reader: Box<Msv4SummarySource>,
+        state: Box<super::msv4::Msv4SelectionState>,
     },
 }
 
@@ -90,7 +91,7 @@ fn native_only_error() -> PyErr {
 pub(super) fn msv4_error(error: ObservationError) -> PyErr {
     match error {
         ObservationError::Unsupported { what } => unsupported_msv4(what),
-        ObservationError::InvalidRequest { reason } => unsupported_msv4(&reason),
+        ObservationError::InvalidRequest { reason } => runtime_error(reason),
         error => runtime_error(error),
     }
 }

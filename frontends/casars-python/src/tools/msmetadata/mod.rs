@@ -252,7 +252,7 @@ fn unsupported_msv4(what: &str) -> PyErr {
 fn msv4_error(error: ObservationError) -> PyErr {
     match error {
         ObservationError::Unsupported { what } => unsupported_msv4(what),
-        ObservationError::InvalidRequest { reason } => unsupported_msv4(&reason),
+        ObservationError::InvalidRequest { reason } => runtime_error(reason),
         error => runtime_error(error),
     }
 }

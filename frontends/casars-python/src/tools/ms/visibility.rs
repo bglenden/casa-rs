@@ -483,24 +483,32 @@ impl PyMsTool {
             legacy_axes: None,
         };
         let reply = py.detach(|| -> PyResult<CasaValue> {
-            let mut attached = self.attached.lock()?;
-            let Some(ms) = attached.as_mut() else {
-                return Ok(CasaValue::empty_record());
-            };
-            let reply = ms.getdata_rows(&items, increment, options)?;
-            if ms.writable {
-                if ifraxis {
-                    ms.visibility.baseline_write = Some((ifraxisgap as i32, increment));
+            let mut attached = self.attached.lock_state()?;
+            match &mut *attached {
+                super::attachment::AttachmentState::Native(None) => Ok(CasaValue::empty_record()),
+                super::attachment::AttachmentState::Native(Some(ms)) => {
+                    let reply = ms.getdata_rows(&items, increment, options)?;
+                    if ms.writable {
+                        if ifraxis {
+                            ms.visibility.baseline_write = Some((ifraxisgap as i32, increment));
+                        }
+                        if let CasaValue::Record(fields) = &reply
+                            && fields.iter().any(|(name, _)| {
+                                tool_visibility::VisibilityWriteRecord::accepts_column(name)
+                            })
+                        {
+                            ms.visibility.recent_baseline_read = ifraxis;
+                        }
+                    }
+                    Ok(reply)
                 }
-                if let CasaValue::Record(fields) = &reply
-                    && fields.iter().any(|(name, _)| {
-                        tool_visibility::VisibilityWriteRecord::accepts_column(name)
-                    })
-                {
-                    ms.visibility.recent_baseline_read = ifraxis;
-                }
+                #[cfg(unix)]
+                super::attachment::AttachmentState::Msv4 {
+                    name,
+                    reader,
+                    state,
+                } => state.getdata(name, reader, &items, increment, ifraxis, average),
             }
-            Ok(reply)
         })?;
         reply.into_python(py)
     }
@@ -515,30 +523,39 @@ impl PyMsTool {
         #[pyo3(from_py_with = channel_increment)] inc: i64,
     ) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock()?;
-            let Some(ms) = attached.as_mut() else {
-                return Ok(false);
-            };
-            let link = ms.metadata_link();
-            if link.row_count().map_err(runtime_error)? == 0 {
-                return Err(runtime_error(
-                    "MSIter::construct - Input MeasurementSet.has zero selected rows",
-                ));
+            let mut attached = self.attached.lock_state()?;
+            match &mut *attached {
+                super::attachment::AttachmentState::Native(None) => Ok(false),
+                super::attachment::AttachmentState::Native(Some(ms)) => {
+                    let link = ms.metadata_link();
+                    if link.row_count().map_err(runtime_error)? == 0 {
+                        return Err(runtime_error(
+                            "MSIter::construct - Input MeasurementSet.has zero selected rows",
+                        ));
+                    }
+                    let Some(snapshot) = ms.initialize_visibility(&link)? else {
+                        return Ok(false);
+                    };
+                    if nchan < 1 || start < 0 || width < 1 || inc < 1 {
+                        return Ok(false);
+                    }
+                    let channels = tool_visibility::selected_channel_count(&snapshot.ms)
+                        .map_err(runtime_error)?;
+                    let Some(selection) =
+                        VisibilityChannels::new(nchan, start, width, inc, channels)
+                    else {
+                        return Ok(false);
+                    };
+                    ms.visibility.channels = Some(selection);
+                    Ok(true)
+                }
+                #[cfg(unix)]
+                super::attachment::AttachmentState::Msv4 {
+                    name,
+                    reader,
+                    state,
+                } => state.select_channel(name, reader, nchan, start, width, inc),
             }
-            let Some(snapshot) = ms.initialize_visibility(&link)? else {
-                return Ok(false);
-            };
-            if nchan < 1 || start < 0 || width < 1 || inc < 1 {
-                return Ok(false);
-            }
-            let channels =
-                tool_visibility::selected_channel_count(&snapshot.ms).map_err(runtime_error)?;
-            let Some(selection) = VisibilityChannels::new(nchan, start, width, inc, channels)
-            else {
-                return Ok(false);
-            };
-            ms.visibility.channels = Some(selection);
-            Ok(true)
         })
     }
 
@@ -550,10 +567,18 @@ impl PyMsTool {
     ) -> PyResult<bool> {
         let wanted = requested_strings(wantedpol, "wantedpol")?;
         py.detach(|| {
-            let mut attached = self.attached.lock()?;
-            match attached.as_mut() {
-                Some(ms) => ms.select_visibility_polarization(&wanted),
-                None => Ok(false),
+            let mut attached = self.attached.lock_state()?;
+            match &mut *attached {
+                super::attachment::AttachmentState::Native(None) => Ok(false),
+                super::attachment::AttachmentState::Native(Some(ms)) => {
+                    ms.select_visibility_polarization(&wanted)
+                }
+                #[cfg(unix)]
+                super::attachment::AttachmentState::Msv4 {
+                    name,
+                    reader,
+                    state,
+                } => state.select_polarization(name, reader, &wanted),
             }
         })
     }

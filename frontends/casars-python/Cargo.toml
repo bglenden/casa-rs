@@ -35,6 +35,7 @@ casa-coordinates.workspace = true
 casa-images.workspace = true
 casa-measures.workspace = true
 casa-ms.workspace = true
+casa-observation.workspace = true
 casa-contracts = { path = "../../surfaces/casa-contracts" }
 casa-plot-data = { path = "../../surfaces/casa-plot-data", features = ["ms", "simulation"] }
 casa-simulation.workspace = true

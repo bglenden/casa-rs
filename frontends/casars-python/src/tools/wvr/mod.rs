@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use casa_calibration::wvr::{
     WvrError, WvrRequest, WvrSelectors, execute_wvr_with_log, resolve_wvr_selectors,
 };
-use pyo3::exceptions::{PyRuntimeError, PyTypeError};
+use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
 
 use super::{LogLine, emit};
@@ -73,6 +73,11 @@ impl PyWvr {
                 "An input MeasurementSet and output table are required",
                 -1,
             );
+        }
+        if casa_ms::observation_io::is_msv4_store(Path::new(vis)) {
+            return Err(PyNotImplementedError::new_err(
+                "tools.wvr.gcal requires an MSv2 MeasurementSet with WVR data (#1055)",
+            ));
         }
         if !segsource
             && (!selectors.flagged_sources.is_empty() || !selectors.tied_sources.is_empty())

@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 
 use super::PyMsMetadata;
 use super::names::Indices;
-use super::spectral::{spw_row, water_vapor_windows};
+use super::spectral::{msv4_water_vapor_windows, spw_row, water_vapor_windows};
 use crate::convert::value::CasaValue;
 
 fn is_square_law_detector(name: &str) -> bool {
@@ -91,6 +91,69 @@ fn selected_windows(
                         }
                     }
                     matched = if is_fdm { fdm } else { tdm };
+                }
+            }
+        }
+        if matched != complement {
+            chosen.push(row as i64);
+        }
+    }
+    Ok(chosen)
+}
+
+fn selected_catalogue_windows(
+    source: &casa_ms::observation_io::Msv4CatalogueSource,
+    chavg: bool,
+    fdm: bool,
+    sqld: bool,
+    tdm: bool,
+    wvr: bool,
+    complement: bool,
+) -> PyResult<Vec<i64>> {
+    let catalogue = source.catalogue().map_err(super::msv4_error)?;
+    let wvr_ids = if wvr {
+        msv4_water_vapor_windows(source)?.1
+    } else {
+        Vec::new()
+    };
+    let mut chosen = Vec::new();
+    for (row, window) in catalogue.windows.iter().enumerate() {
+        let mut matched = wvr_ids.binary_search(&row).is_ok();
+        if !matched && (chavg || fdm || sqld || tdm) {
+            if sqld && is_square_law_detector(&window.name) {
+                matched = true;
+            } else if !window.name.contains("WVR") {
+                let partition = catalogue
+                    .partitions
+                    .iter()
+                    .find(|entry| entry.window.0 as usize == row);
+                if let Some(partition) = partition {
+                    let channels = partition.frequencies_hz.len();
+                    if channels == 1 && !window.name.contains("FULL_RES") {
+                        matched = chavg;
+                    } else if fdm || tdm {
+                        let bandwidth: f64 = partition
+                            .channel_widths_hz
+                            .iter()
+                            .map(|width| width.abs())
+                            .sum();
+                        let mut is_fdm = bandwidth < 2.0e9
+                            || channels >= 15
+                                && ![256, 128, 64, 32, 16, 248, 124, 62, 31].contains(&channels);
+                        if !is_fdm {
+                            let counts: BTreeSet<_> = catalogue
+                                .partitions
+                                .iter()
+                                .filter(|entry| entry.window.0 as usize == row)
+                                .map(|entry| entry.correlations.len())
+                                .collect();
+                            if counts.len() == 1 {
+                                let ncorrelations = *counts.first().expect("one count");
+                                is_fdm = channels * ncorrelations > 256;
+                            }
+                        }
+                        matched = if is_fdm { fdm } else { tdm };
+                    }
                 }
             }
         }
@@ -218,9 +281,12 @@ impl PyMsMetadata {
         wvr: bool,
         complement: bool,
     ) -> PyResult<Py<PyAny>> {
-        let selected = self.with_ms(py, |ms| {
-            selected_windows(ms, chavg, fdm, sqld, tdm, wvr, complement)
-        })?;
+        let selected = self.query_catalogue(
+            py,
+            (),
+            |ms, ()| selected_windows(ms, chavg, fdm, sqld, tdm, wvr, complement),
+            |source, ()| selected_catalogue_windows(source, chavg, fdm, sqld, tdm, wvr, complement),
+        )?;
         Ok(selected.into_pyarray(py).into_any().unbind())
     }
 
