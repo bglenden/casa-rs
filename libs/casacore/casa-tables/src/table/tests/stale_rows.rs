@@ -351,9 +351,11 @@ fn a_partial_save_keeps_the_rows_a_stale_table_dat_lacks() {
         let directory = tempfile::tempdir().expect("tempdir");
         let root = directory.path();
         stale_table(root);
-        let mut table = Table::open(TableOptions::new(root)).expect("open the stale table");
-        assert_eq!(table.row_count() as u64, ROWS, "the published rows");
         let mut write_lock = TableWriteLock::acquire(root, 1).expect("casacore's write lock");
+        let mut table = write_lock
+            .open_table(TableOptions::new(root))
+            .expect("open the stale table under its write lock");
+        assert_eq!(table.row_count() as u64, ROWS, "the published rows");
         write_lock.record_write();
         partial_save(&mut table, how).unwrap_or_else(|error| panic!("{how:?}: {error}"));
         write_lock.release().expect("publish the write");
@@ -383,9 +385,11 @@ fn a_partial_save_refuses_unsaved_row_changes() {
             let directory = tempfile::tempdir().expect("tempdir");
             let root = directory.path();
             stale_table(root);
-            let mut table = Table::open(TableOptions::new(root)).expect("open the stale table");
-            reshape(&mut table, change);
             let mut write_lock = TableWriteLock::acquire(root, 1).expect("casacore's write lock");
+            let mut table = write_lock
+                .open_table(TableOptions::new(root))
+                .expect("open the stale table under its write lock");
+            reshape(&mut table, change);
             write_lock.record_write();
             let refused = partial_save(&mut table, how)
                 .expect_err(&format!("{how:?} after {change:?} must be refused"));
@@ -445,7 +449,7 @@ fn a_metadata_only_save_repairs_the_rows_from_the_disk() {
         let mut write_lock = TableWriteLock::acquire(root, 1).expect("casacore's write lock");
         write_lock.record_write();
         table
-            .save_metadata_only(TableOptions::new(root))
+            .save_metadata_with_write_lock(TableOptions::new(root), &write_lock)
             .expect("save the keywords");
         write_lock.release().expect("publish the write");
 

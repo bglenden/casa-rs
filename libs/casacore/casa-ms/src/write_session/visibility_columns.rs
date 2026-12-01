@@ -92,7 +92,7 @@ impl VisibilityColumns {
     }
 }
 
-impl MeasurementSetWriteSession {
+impl MeasurementSetWriteSession<'_> {
     /// An empty batch for [`Self::send_visibility_columns`], with room for
     /// the plan's batch rows. It holds the buffers of a batch the writer has
     /// finished with, when there is one.

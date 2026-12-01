@@ -81,13 +81,12 @@ pub enum LockMode {
     /// [`AutoLocking`](Self::AutoLocking).
     ///
     /// C++ equivalent: `TableLock::DefaultLocking`.
+    #[default]
     DefaultLocking,
 
-    /// No locking is performed. This is the default for backward
-    /// compatibility with code that does not need multi-process access.
+    /// Opens without participating in table locking.
     ///
     /// C++ equivalent: `TableLock::NoLocking`.
-    #[default]
     NoLocking,
 }
 
@@ -160,7 +159,7 @@ pub struct LockOptions {
 impl Default for LockOptions {
     fn default() -> Self {
         Self {
-            mode: LockMode::NoLocking,
+            mode: LockMode::default(),
             inspection_interval: 5.0,
             read_only: false,
         }

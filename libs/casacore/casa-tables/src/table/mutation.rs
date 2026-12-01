@@ -160,7 +160,7 @@ impl Table {
         col: ColumnSchema,
         default: Option<Value>,
     ) -> Result<(), TableError> {
-        let auto_unlock = self.begin_write_operation("add_column")?;
+        let auto_unlock = self.begin_buffered_mutation("add_column")?;
         let result = (|| {
             let schema = self.inner.schema().ok_or_else(|| {
                 TableError::Schema("schema required for column operations".into())
@@ -190,7 +190,7 @@ impl Table {
     ///
     /// C++ equivalent: `Table::removeColumn`.
     pub fn remove_column(&mut self, name: &str) -> Result<(), TableError> {
-        let auto_unlock = self.begin_write_operation("remove_column")?;
+        let auto_unlock = self.begin_buffered_mutation("remove_column")?;
         let result = (|| {
             self.inner.schema().ok_or_else(|| {
                 TableError::Schema("schema required for column operations".into())
@@ -284,7 +284,7 @@ impl Table {
     ///
     /// C++ equivalent: `Table::renameColumn`.
     pub fn rename_column(&mut self, old: &str, new: &str) -> Result<(), TableError> {
-        let auto_unlock = self.begin_write_operation("rename_column")?;
+        let auto_unlock = self.begin_buffered_mutation("rename_column")?;
         let result = (|| {
             self.inner.schema().ok_or_else(|| {
                 TableError::Schema("schema required for column operations".into())
@@ -328,7 +328,7 @@ impl Table {
     /// C++ equivalent: `Table::removeRow`.
     pub fn remove_rows(&mut self, indices: &[usize]) -> Result<(), TableError> {
         self.require_mutable_row_registration()?;
-        let auto_unlock = self.begin_write_operation("remove_rows")?;
+        let auto_unlock = self.begin_buffered_mutation("remove_rows")?;
         let result = (|| {
             let row_count = self.row_count();
             // Validate sorted, unique, and in bounds.
@@ -365,7 +365,7 @@ impl Table {
     /// C++ equivalent: constructing rows and adding them to a `Table`.
     pub fn insert_row(&mut self, index: usize, row: RecordValue) -> Result<(), TableError> {
         self.require_mutable_row_registration()?;
-        let auto_unlock = self.begin_write_operation("insert_row")?;
+        let auto_unlock = self.begin_buffered_mutation("insert_row")?;
         let result = (|| {
             let row_count = self.row_count();
             if index > row_count {

@@ -232,6 +232,7 @@ fn cpp_relocks_a_stale_table_after_casa_rs_writes_it() {
     lock.record_write();
     handle
         .prepare_write()
+        .using_write_lock(Some(&lock))
         .save_selected_rows(&["DATA"], &[2])
         .expect("write row 2 in place");
     lock.release().expect("publish");
@@ -253,6 +254,7 @@ fn cpp_relocks_a_stale_table_after_casa_rs_writes_it() {
     assert!(
         handle
             .prepare_write()
+            .using_write_lock(Some(&lock))
             .save_selected_rows(&["DATA"], &[2])
             .is_err()
     );
@@ -267,7 +269,7 @@ fn cpp_relocks_a_stale_table_after_casa_rs_writes_it() {
     let mut lock = TableWriteLock::acquire(&table, 1).expect("write lock");
     lock.record_write();
     handle
-        .save_metadata_only(TableOptions::new(&table))
+        .save_metadata_with_write_lock(TableOptions::new(&table), &lock)
         .expect("save the keywords");
     lock.release().expect("publish");
     assert_cpp_relocks_four_rows(&table, "a keyword save");

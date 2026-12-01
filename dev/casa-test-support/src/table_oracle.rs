@@ -18,6 +18,11 @@ pub struct TableOracle;
 
 #[cfg_attr(not(has_casacore_cpp), allow(unused_variables))]
 impl TableOracle {
+    /// Attempt casacore's table-aware deletion, including the in-use check.
+    pub fn delete(path: &std::path::Path) -> Result<(), OracleError> {
+        table_operation!("table.delete", { cpp_delete_table(path) })
+    }
+
     /// Read the bound manager's actual name from casacore's column descriptor.
     pub fn column_manager_name(
         path: &std::path::Path,

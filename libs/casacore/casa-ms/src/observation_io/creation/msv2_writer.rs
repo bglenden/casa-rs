@@ -62,7 +62,7 @@ pub struct Msv2CreationRow<'a> {
 /// Writes MAIN's variable-shaped acquisition cells and scalar keys to a new
 /// MSv2. All columns and row shapes are planned before their first write.
 pub struct Msv2MainWriter {
-    pub(super) session: MeasurementSetWriteSession,
+    pub(super) session: MeasurementSetWriteSession<'static>,
     overrides: ColumnOverrides,
     recycled: Option<VisibilityColumns>,
     zeroed_visibility_columns: [Option<&'static str>; 2],

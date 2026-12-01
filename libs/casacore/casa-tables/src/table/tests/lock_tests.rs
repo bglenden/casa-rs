@@ -34,6 +34,13 @@ fn open_with_permanent_lock_acquires_immediately() {
 }
 
 #[test]
+fn default_open_leaves_a_non_table_directory_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(Table::open(TableOptions::new(root.path())).is_err());
+    assert!(!root.path().join("table.lock").exists());
+}
+
+#[test]
 fn flush_updates_the_descriptor_count_of_a_named_memory_append() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("memory");
@@ -322,7 +329,7 @@ fn published_writes_describe_the_persisted_layout() {
     // A layout change made under the lock adds a manager.
     let managers_before = persisted(&path).2;
     let mut lock = crate::TableWriteLock::acquire(&path, 1).unwrap();
-    let mut plain = Table::open(TableOptions::new(&path)).unwrap();
+    let mut plain = lock.open_table(TableOptions::new(&path)).unwrap();
     plain
         .add_column(
             ColumnSchema::array_variable("extra", PrimitiveType::Float32, Some(1)),

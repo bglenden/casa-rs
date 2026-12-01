@@ -3,7 +3,7 @@
 use super::*;
 
 impl<'a> TableWritePlan<'a> {
-    /// Use the caller's verified write guard for full saves through this plan.
+    /// Use the caller's verified write guard for saves through this plan.
     /// The guard must cover the destination.
     #[doc(hidden)]
     pub fn using_write_lock(mut self, lock: Option<&'a crate::TableWriteLock>) -> Self {
@@ -95,7 +95,9 @@ impl<'a> TableWritePlan<'a> {
     /// Persist the data-manager groups containing `columns`.
     pub fn save_selected_columns(&mut self, columns: &[&str]) -> Result<(), TableError> {
         self.validate_selection(columns, &[])?;
-        let auto_unlock = self.table.begin_write_operation("save selected columns")?;
+        let auto_unlock = self
+            .table
+            .begin_plan_write("save selected columns", self.write_lock)?;
         let result = self.table.persist_selected_columns_in_place(columns);
         self.table.finish_write_operation(auto_unlock, result)
     }
@@ -108,7 +110,9 @@ impl<'a> TableWritePlan<'a> {
         rows: &[usize],
     ) -> Result<(), TableError> {
         self.validate_selection(columns, rows)?;
-        let auto_unlock = self.table.begin_write_operation("save selected rows")?;
+        let auto_unlock = self
+            .table
+            .begin_plan_write("save selected rows", self.write_lock)?;
         let result = self.table.persist_selected_rows_in_place(columns, rows);
         self.table.finish_write_operation(auto_unlock, result)
     }
@@ -125,6 +129,7 @@ impl<'a> TableWritePlan<'a> {
             source_column,
             target_column,
             target_data_manager_name,
+            self.write_lock,
         )
     }
 
@@ -141,8 +146,13 @@ impl<'a> TableWritePlan<'a> {
                 "tiled shape must contain non-zero dimensions".to_string(),
             ));
         }
-        self.table
-            .persist_added_tiled_shape_column_in_place(column, changed_rows, tile_shape, None)
+        self.table.persist_added_tiled_shape_column_in_place(
+            column,
+            changed_rows,
+            tile_shape,
+            None,
+            self.write_lock,
+        )
     }
 
     /// Install a newly added variable-shape column from its completed stream.
@@ -156,8 +166,13 @@ impl<'a> TableWritePlan<'a> {
         streamed: crate::streamed_tiled::StreamedTiledShapeColumn,
     ) -> Result<(), TableError> {
         self.validate_selection(&[column], &[])?;
-        self.table
-            .persist_added_tiled_shape_column_in_place(column, &[], None, Some(streamed))
+        self.table.persist_added_tiled_shape_column_in_place(
+            column,
+            &[],
+            None,
+            Some(streamed),
+            self.write_lock,
+        )
     }
 
     fn validate_bindings(
@@ -768,6 +783,7 @@ impl Table {
         source_column: &str,
         target_column: &str,
         target_data_manager_name: &str,
+        lock: Option<&crate::TableWriteLock>,
     ) -> Result<(), TableError> {
         if self.kind != TableKind::Plain {
             return Err(TableError::Storage(
@@ -797,7 +813,7 @@ impl Table {
                 column: target_column.to_string(),
             })?;
 
-        let auto_unlock = self.begin_write_operation("save_added_tiled_column_clone")?;
+        let auto_unlock = self.begin_plan_write("save_added_tiled_column_clone", lock)?;
         let result = (|| {
             let control_path = source_path.join(crate::storage::TABLE_CONTROL_FILE);
             let mut table_dat =
@@ -964,6 +980,7 @@ impl Table {
         changed_rows: &[usize],
         tile_shape: Option<&[usize]>,
         streamed: Option<crate::streamed_tiled::StreamedTiledShapeColumn>,
+        lock: Option<&crate::TableWriteLock>,
     ) -> Result<(), TableError> {
         if self.kind != TableKind::Plain {
             return Err(TableError::Storage(
@@ -990,7 +1007,7 @@ impl Table {
                 column: column.to_string(),
             })?;
 
-        let auto_unlock = self.begin_write_operation("save_added_tiled_shape_column")?;
+        let auto_unlock = self.begin_plan_write("save_added_tiled_shape_column", lock)?;
         let result = (|| {
             let control_path = source_path.join(crate::storage::TABLE_CONTROL_FILE);
             let mut table_dat =

@@ -305,6 +305,7 @@ fn rc_published_writes_relock_in_cpp() {
     lock.record_write();
     plain
         .prepare_write()
+        .using_write_lock(Some(&lock))
         .add_tiled_shape_column("extra", &[], None)
         .expect("install the column");
     lock.release().expect("release");
@@ -429,7 +430,7 @@ fn cpp_shrink_sets_the_extent_for_rust_reads_and_in_place_writes() {
                 .expect("open using the sync data under a read lock");
         assert_eq!(locked.row_count(), 2);
         drop(locked);
-        let mut rust = Table::open(options).expect("open using sync data");
+        let rust = Table::open(options.clone()).expect("open using sync data");
         assert_eq!(rust.row_count(), 2);
         assert_eq!(rust.scalar_columns_owned(&["id"]).unwrap()["id"].len(), 2);
         assert_eq!(
@@ -437,11 +438,14 @@ fn cpp_shrink_sets_the_extent_for_rust_reads_and_in_place_writes() {
             2
         );
         assert_eq!(rust.rows().unwrap().len(), 2);
+        drop(rust);
+
+        let mut lock = TableWriteLock::acquire(&path, 1).expect("write lock");
+        let mut rust = lock.open_table(options).expect("open under the write lock");
         rust.row_accessor_mut()
             .set_cell(0, "id", Value::Scalar(ScalarValue::Int32(42)))
             .expect("update the surviving row");
 
-        let mut lock = TableWriteLock::acquire(&path, 1).expect("write lock");
         lock.record_write();
         rust.prepare_write()
             .save_selected_rows(&["id"], &[0])
@@ -1445,4 +1449,42 @@ fn a_table_casacore_holds_open_is_multi_used_until_it_closes() {
 
     drop(reader);
     assert_eq!(holder(), None, "the mark outlived the casacore reader");
+}
+
+#[test]
+fn cpp_refuses_to_delete_a_table_opened_by_a_default_rust_reader() {
+    if !casacore_oracle_available() {
+        eprintln!("skipping C++ delete test: C++ casacore not available");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let path = published_id_table(dir.path(), false);
+    let delete = || {
+        Command::new(env!("CARGO_BIN_EXE_casacore-held-table-reader"))
+            .arg("--delete")
+            .arg(&path)
+            .output()
+            .expect("run C++ deleter in a separate process")
+    };
+    let assert_refused = || {
+        let output = delete();
+        assert!(!output.status.success(), "casacore deleted an open table");
+        let message = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            message.contains("still open in another process"),
+            "{message}"
+        );
+        assert!(path.is_dir());
+    };
+
+    let mut reader = Table::open(TableOptions::new(&path)).expect("default Rust open");
+    assert_refused();
+    assert!(reader.has_lock(LockType::Read));
+    reader.unlock().expect("release the data lock");
+    assert_refused();
+    drop(reader);
+
+    let output = delete();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!path.exists());
 }

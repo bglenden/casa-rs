@@ -370,7 +370,7 @@ impl LockFile {
                 (Arc::clone(&entry.shared), key)
             }
             None => {
-                let (fd, writable) = open_lock_file(&path, create || existing.is_none())?;
+                let (fd, writable) = open_lock_file(&path, create || existing.is_none(), create)?;
                 let key = match fd_key(fd) {
                     Ok(key) => key,
                     Err(error) => {
@@ -461,7 +461,7 @@ impl LockFile {
         self.acquire_with_reservation(lock_type, nattempts, None)
     }
 
-    pub(super) fn acquire_with_reservation(
+    pub(crate) fn acquire_with_reservation(
         &mut self,
         lock_type: LockType,
         nattempts: u32,
@@ -736,6 +736,25 @@ impl LockFile {
         Ok(true)
     }
 
+    /// Downgrade this handle's write lock without leaving a gap in which
+    /// another process can acquire a write lock.
+    pub(crate) fn downgrade_to_read(&mut self) -> io::Result<()> {
+        let shared = &self.shared;
+        let mut state = shared.state();
+        debug_assert_eq!(self.held, Some(LockType::Write));
+        debug_assert_eq!(state.writer, Some(self.id));
+        if !shared.set_lock(libc::F_RDLCK as i32, 0, 1)? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "lost the table write lock before downgrading",
+            ));
+        }
+        state.writer = None;
+        state.readers += 1;
+        self.held = Some(LockType::Read);
+        Ok(())
+    }
+
     /// Read sync data from the lock file (after the request list header).
     ///
     /// Returns `None` if no sync data is present (infoLeng == 0).
@@ -863,26 +882,36 @@ impl LockFile {
 
 /// Open `path` read-write (creating and initializing it when `create`),
 /// falling back to read-only for an existing file.
-fn open_lock_file(path: &Path, create: bool) -> io::Result<(RawFd, bool)> {
+fn open_lock_file(path: &Path, create: bool, truncate: bool) -> io::Result<(RawFd, bool)> {
     let c_path = path_to_cstring(path)?;
     if create {
         // Create with world read/write access, matching C++.
+        let disposition = if truncate {
+            libc::O_TRUNC
+        } else {
+            libc::O_EXCL
+        };
         let fd = unsafe {
             libc::open(
                 c_path.as_ptr(),
-                libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC,
+                libc::O_RDWR | libc::O_CREAT | disposition,
                 0o666,
             )
         };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
+        if fd >= 0 {
+            // Initialize the request list header to zeros.
+            if let Err(error) = write_at(fd, &[0u8; SIZEREQID], 0) {
+                unsafe { libc::close(fd) };
+                return Err(error);
+            }
+            return Ok((fd, true));
         }
-        // Initialize the request list header to zeros.
-        if let Err(error) = write_at(fd, &[0u8; SIZEREQID], 0) {
-            unsafe { libc::close(fd) };
+        let error = io::Error::last_os_error();
+        if truncate || error.kind() != io::ErrorKind::AlreadyExists {
             return Err(error);
         }
-        return Ok((fd, true));
+        // A different process created the lock since we examined the path.
+        // Open its initialized or in-progress inode without truncating it.
     }
     // Open existing, try read-write first, fall back to read-only.
     let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDWR) };
@@ -944,8 +973,7 @@ pub(crate) fn read_sync_data_from_table_dir(table_dir: &Path) -> io::Result<Opti
 /// release.
 ///
 /// `None` means that no holder was detected, not that none exists. A
-/// handle opened without locking (casacore's `NoLocking`, and casa-rs's
-/// [`Table::open`](crate::Table::open)) leaves no mark, nor does a table
+/// handle opened with `NoLocking` leaves no mark, nor does a table
 /// casacore opened without a lock file, so neither is seen; casacore's own
 /// check does not see them either. And the answer is a snapshot: a process
 /// can open the table as soon as it is given.

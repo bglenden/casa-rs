@@ -149,7 +149,7 @@ impl ApplyMutation<'_, '_> {
         plan: MeasurementSetWritePlan,
         write_error: impl Fn(MeasurementSetWriteError) -> ApplyExecutionError,
         calculate: impl FnOnce(
-            &mut BatchOutput<'_>,
+            &mut BatchOutput<'_, '_>,
             &mut MeasurementSet,
         ) -> Result<T, ApplyExecutionError>,
     ) -> Result<T, ApplyExecutionError> {
@@ -206,9 +206,9 @@ impl ApplyMutation<'_, '_> {
     }
 }
 
-pub(super) enum BatchOutput<'a> {
+pub(super) enum BatchOutput<'a, 'lock> {
     Direct {
-        writer: &'a mut MeasurementSetWriteSession,
+        writer: &'a mut MeasurementSetWriteSession<'lock>,
         batch_rows: usize,
         write_error: &'a dyn Fn(MeasurementSetWriteError) -> ApplyExecutionError,
     },
@@ -221,7 +221,7 @@ pub(super) enum BatchOutput<'a> {
     },
 }
 
-impl BatchOutput<'_> {
+impl BatchOutput<'_, '_> {
     pub(super) fn batch_rows(&self) -> usize {
         match self {
             Self::Direct { batch_rows, .. } | Self::Staged { batch_rows, .. } => *batch_rows,

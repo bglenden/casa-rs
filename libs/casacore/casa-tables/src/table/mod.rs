@@ -846,6 +846,7 @@ struct LockState {
     /// explicit lock transitions and successful automatic full saves.
     observed_modify_counter: std::sync::atomic::AtomicU32,
     options: LockOptions,
+    flush_buffered_mutations: bool,
     data_manager: DataManagerKind,
     endian_format: EndianFormat,
     /// The table's change count when its state last matched the disk (open,

@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl MeasurementSetWriteSession {
+impl<'lock> MeasurementSetWriteSession<'lock> {
     /// Start the physical column writers described by `plan`.
     pub fn start(
         output: impl AsRef<Path>,
@@ -552,8 +552,8 @@ impl MeasurementSetWriteSession {
     /// logged. Another writer is excluded while the session lives: a casacore
     /// or casa-rs process waits, and another handle in this process and a
     /// [`MeasurementSet::save`] of any handle, this one included, are refused
-    /// at once; the session persists its own batches. `measurement_set` must
-    /// be opened without table locking ([`MeasurementSet::open`]).
+    /// at once. The session uses its guard when persisting each batch,
+    /// including when `measurement_set` was opened with default locking.
     ///
     /// # Errors
     ///
@@ -599,7 +599,7 @@ impl MeasurementSetWriteSession {
     pub fn mutate_selected_rows_with_lock(
         measurement_set: &mut MeasurementSet,
         plan: MeasurementSetWritePlan,
-        lock: &mut TableWriteLock,
+        lock: &'lock mut TableWriteLock,
         mutate: impl FnOnce(&mut Self, &mut MeasurementSet) -> Result<(), MeasurementSetWriteError>,
     ) -> Result<MeasurementSetWriteTelemetry, MeasurementSetWriteError> {
         Self::mutate_selected_rows(measurement_set, plan, Some(lock), |error| error, mutate)
@@ -612,7 +612,7 @@ impl MeasurementSetWriteSession {
     pub fn mutate_selected_rows<T, E>(
         measurement_set: &mut MeasurementSet,
         plan: MeasurementSetWritePlan,
-        lock: Option<&mut TableWriteLock>,
+        lock: Option<&'lock mut TableWriteLock>,
         write_error: impl Fn(MeasurementSetWriteError) -> E,
         mutate: impl FnOnce(&mut Self, &mut MeasurementSet) -> Result<T, E>,
     ) -> Result<(T, MeasurementSetWriteTelemetry), E> {
@@ -633,7 +633,7 @@ impl MeasurementSetWriteSession {
         measurement_set: &mut MeasurementSet,
         plan: MeasurementSetWritePlan,
         held: Option<TableWriteLock>,
-        borrowed: Option<&mut TableWriteLock>,
+        mut borrowed: Option<&'lock mut TableWriteLock>,
     ) -> Result<Self, MeasurementSetWriteError> {
         if plan.operation != MeasurementSetWriteOperation::SelectedRowMutation {
             return Err(MeasurementSetWriteError::InvalidPlan(
@@ -660,10 +660,14 @@ impl MeasurementSetWriteSession {
             ));
         };
         #[cfg(unix)]
-        if measurement_set.main_table().lock_options().is_some() {
+        if measurement_set
+            .main_table()
+            .lock_options()
+            .is_some_and(|options| options.mode != casa_tables::LockMode::DefaultLocking)
+        {
             return Err(MeasurementSetWriteError::InvalidPlan(
-                "selected-row mutation takes casacore's write lock itself and needs a \
-                 MeasurementSet opened without table locking"
+                "selected-row mutation needs a MeasurementSet opened with the default \
+                 locking policy or with its caller's write guard"
                     .to_string(),
             ));
         }
@@ -703,6 +707,7 @@ impl MeasurementSetWriteSession {
             })?);
         }
         let active_lock = borrowed
+            .as_deref_mut()
             .or(write_lock.as_mut())
             .expect("mutation holds MAIN");
         if canonical_measurement_set_path(active_lock.path())? != target {
@@ -729,6 +734,7 @@ impl MeasurementSetWriteSession {
                         measurement_set
                             .main_table_mut()
                             .prepare_write()
+                            .using_write_lock(Some(active_lock))
                             .add_tiled_column_clone(
                                 source,
                                 &column.name,
@@ -738,6 +744,7 @@ impl MeasurementSetWriteSession {
                         measurement_set
                             .main_table_mut()
                             .prepare_write()
+                            .using_write_lock(Some(active_lock))
                             .add_tiled_shape_column(&column.name, &[], column.tile_shape.as_deref())
                     }
                     .map_err(|error| MeasurementSetWriteError::Install {
@@ -748,6 +755,10 @@ impl MeasurementSetWriteSession {
             }
         }
         active_lock.record_write();
+        let write_lock = match borrowed {
+            Some(guard) => MutationWriteLock::Borrowed(guard),
+            None => MutationWriteLock::Owned(write_lock.expect("mutation owns MAIN")),
+        };
         Ok(Self {
             plan,
             state: MeasurementSetWriteSessionState::Mutation {
@@ -776,6 +787,7 @@ impl MeasurementSetWriteSession {
         batch: MeasurementSetMutationBatch,
     ) -> Result<(), MeasurementSetWriteError> {
         let MeasurementSetWriteSessionState::Mutation {
+            write_lock,
             target,
             next_selected_row,
             write_seconds,
@@ -928,6 +940,7 @@ impl MeasurementSetWriteSession {
         measurement_set
             .main_table_mut()
             .prepare_write()
+            .using_write_lock(Some(write_lock.guard()))
             .save_selected_rows(&column_names, &batch.row_indices)
             .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
         measurement_set
@@ -1047,6 +1060,10 @@ impl MeasurementSetWriteSession {
             0.0,
             0.0,
         );
-        Ok((telemetry, write_lock))
+        let owned = match write_lock {
+            MutationWriteLock::Owned(guard) => Some(guard),
+            MutationWriteLock::Borrowed(_) => None,
+        };
+        Ok((telemetry, owned))
     }
 }

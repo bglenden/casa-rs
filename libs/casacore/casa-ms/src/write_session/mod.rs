@@ -689,7 +689,21 @@ struct StreamedVisibilityColumns {
     sigma: StreamedTiledPrimitiveColumn,
 }
 
-enum MeasurementSetWriteSessionState {
+enum MutationWriteLock<'lock> {
+    Owned(TableWriteLock),
+    Borrowed(&'lock TableWriteLock),
+}
+
+impl MutationWriteLock<'_> {
+    fn guard(&self) -> &TableWriteLock {
+        match self {
+            Self::Owned(guard) => guard,
+            Self::Borrowed(guard) => guard,
+        }
+    }
+}
+
+enum MeasurementSetWriteSessionState<'lock> {
     Creation {
         output: PathBuf,
         sender: mpsc::SyncSender<MeasurementSetWriteBatch>,
@@ -710,7 +724,7 @@ enum MeasurementSetWriteSessionState {
     Mutation {
         /// casacore's MAIN write lock, held until the session finishes or is
         /// dropped.
-        write_lock: Option<TableWriteLock>,
+        write_lock: MutationWriteLock<'lock>,
         /// Canonical path of the locked MeasurementSet; every batch must
         /// write this one.
         target: PathBuf,
@@ -723,9 +737,9 @@ enum MeasurementSetWriteSessionState {
 }
 
 /// Stateful bounded columnar writer for creation or selected-row mutation.
-pub struct MeasurementSetWriteSession {
+pub struct MeasurementSetWriteSession<'lock> {
     plan: MeasurementSetWritePlan,
-    state: MeasurementSetWriteSessionState,
+    state: MeasurementSetWriteSessionState<'lock>,
 }
 
 struct ScalarColumnFinalization {

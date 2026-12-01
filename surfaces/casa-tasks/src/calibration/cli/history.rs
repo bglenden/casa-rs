@@ -70,8 +70,8 @@ fn append(
         })
         .transpose()?;
     #[cfg(unix)]
-    let mut table = if delegated.is_some() {
-        Table::open(TableOptions::new(&path))?
+    let mut table = if let Some(lock) = &delegated {
+        lock.open_table(TableOptions::new(&path))?
     } else {
         Table::open_with_lock(
             TableOptions::new(&path),

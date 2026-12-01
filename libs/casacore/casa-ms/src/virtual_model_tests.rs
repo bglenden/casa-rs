@@ -226,13 +226,15 @@ fn replacing_a_shared_source_model_keeps_a_grid_named_by_another_main() {
     put_virtual_model(&mut a, &old, false).unwrap();
     let record = virtual_model(&a, 0).unwrap().unwrap().record;
 
-    let b_lock = TableWriteLock::acquire_to_reread(&right, 1).unwrap();
+    let mut b_lock = TableWriteLock::acquire_to_reread(&right, 1).unwrap();
     let mut b = MeasurementSet::open(&right).unwrap();
     let main = b.main_table_mut();
     main.keywords_mut().upsert(pointer(0), text("model_0"));
     main.keywords_mut()
         .upsert("model_0", Value::Record(record.clone()));
-    main.save_metadata_only(TableOptions::new(&right)).unwrap();
+    b_lock.record_write();
+    main.save_metadata_with_write_lock(TableOptions::new(&right), &b_lock)
+        .unwrap();
     b_lock.release().unwrap();
 
     put_virtual_model(&mut a, &entry(&[[0, 0, 1, -1]], "new"), false).unwrap();

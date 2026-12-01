@@ -296,6 +296,47 @@ mod tests {
     }
 
     #[test]
+    fn default_open_waits_for_a_cross_process_writer() {
+        use crate::{ColumnSchema, Table, TableOptions, TableSchema};
+
+        let tmp = TempDir::new().unwrap();
+        let table_dir = tmp.path().join("table");
+        let options = TableOptions::new(&table_dir);
+        let schema = TableSchema::new(vec![ColumnSchema::scalar(
+            "ID",
+            casa_core::PrimitiveType::Int32,
+        )])
+        .unwrap();
+        Table::with_schema(schema).save(options.clone()).unwrap();
+        let ready = tmp.path().join("ready");
+        let release = tmp.path().join("release");
+        let mut child = spawn_write_lock_holder(&table_dir, &ready, &release);
+        let watcher = LockFile::create_or_open(&table_dir, false, 5.0, false).unwrap();
+
+        let (table, queued) = std::thread::scope(|scope| {
+            let observed = scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut queued = false;
+                while Instant::now() < deadline {
+                    if watcher.read_request_count().unwrap_or(0) > 0 {
+                        queued = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                std::fs::write(&release, b"go").unwrap();
+                queued
+            });
+            let table = Table::open(options).unwrap();
+            (table, observed.join().unwrap())
+        });
+        assert!(child.wait().unwrap().success());
+        assert!(queued, "the default open never registered as a waiter");
+        assert!(table.has_lock(LockType::Read));
+        assert_eq!(watcher.read_request_count().unwrap(), 0);
+    }
+
+    #[test]
     fn interruptible_write_lock_registers_request_id_and_removes_on_cancel() {
         let _guard = crate::tracing_test_lock();
         let tmp = TempDir::new().unwrap();

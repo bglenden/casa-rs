@@ -39,7 +39,7 @@ impl Spectra {
 
 #[doc(hidden)]
 pub struct ImportColumns {
-    pub(super) writer: MeasurementSetWriteSession,
+    pub(super) writer: MeasurementSetWriteSession<'static>,
     rows: usize,
     category_tile: [usize; 4],
     flag_category: Option<Vec<bool>>,

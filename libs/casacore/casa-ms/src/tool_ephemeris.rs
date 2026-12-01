@@ -302,7 +302,7 @@ fn assign_fields(
         return Ok(());
     }
     let mut lock = TableWriteLock::acquire_to_reread(field, 1)?;
-    let mut table = Table::open(TableOptions::new(field))?;
+    let mut table = lock.open_table(TableOptions::new(field))?;
     lock.record_write();
     if !present {
         table.add_columns_in_place(

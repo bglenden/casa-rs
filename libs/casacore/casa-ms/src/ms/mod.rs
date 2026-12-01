@@ -120,6 +120,25 @@ impl MeasurementSet {
         })
     }
 
+    /// Read MAIN under a retained write lock and join the task's reservations
+    /// when opening its subtables. The caller retains the guard while using
+    /// the returned MeasurementSet.
+    ///
+    /// # Errors
+    /// The guard does not cover MAIN, or MAIN or a linked subtable is unreadable.
+    pub fn open_under_write_lock(path: impl AsRef<Path>, lock: &TableWriteLock) -> MsResult<Self> {
+        let path = path.as_ref().to_path_buf();
+        if !lock.matches_table_path(&path) {
+            return Err(MsError::InvalidInput(format!(
+                "write lock does not cover MAIN at {}",
+                path.display()
+            )));
+        }
+        Self::open_tables(path, None, |table_path| {
+            lock.open_table(TableOptions::new(table_path))
+        })
+    }
+
     /// Open MAIN with an explicit set of resolved subtable paths. This is
     /// used by read-only views whose subtables are themselves concatenations.
     /// The supplied paths describe all the subtables held by the view.
@@ -324,7 +343,7 @@ impl MeasurementSet {
                 .using_write_lock(locks.for_table(Some(id)))
                 .save(measurement_set_table_options(&subtable_path))?;
         }
-        locks.release()?;
+        locks.release(self)?;
 
         tracing::info!(path = %path.display(), rows = self.row_count(), "saved MeasurementSet");
         Ok(())
@@ -357,7 +376,7 @@ impl MeasurementSet {
     /// table meanwhile, the save would overwrite that write with its stale
     /// in-memory table, so it is refused before anything is written.
     fn lock_tables_for_in_place_save(
-        &self,
+        &mut self,
         path: &Path,
         subtables: bool,
     ) -> MsResult<InPlaceSaveLocks> {
@@ -375,7 +394,9 @@ impl MeasurementSet {
         let mut held: Vec<Option<TableWriteLock>> = tables.iter().map(|_| None).collect();
         // The modify counter of each table whose lock was released to wait
         // for another, read while it was still held.
-        let mut released_at: Vec<Option<Option<u32>>> = tables.iter().map(|_| None).collect();
+        let mut released_at: Vec<Option<u32>> = tables.iter().map(|_| None).collect();
+        #[cfg(unix)]
+        let mut yielded_reads = Vec::new();
         'acquire: loop {
             for (index, (_, table_path)) in tables.iter().enumerate() {
                 if held[index].is_some() {
@@ -386,11 +407,17 @@ impl MeasurementSet {
                     Err(TableError::LockFailed { .. }) => {
                         // Release before waiting; a holder in this process is
                         // refused again at once by the waiting request.
+                        #[cfg(unix)]
+                        self.yield_default_save_reads(
+                            &tables,
+                            &mut released_at,
+                            &mut yielded_reads,
+                        )?;
                         for (lock, baseline) in held.iter_mut().zip(released_at.iter_mut()) {
                             if let Some(lock) = lock.take()
                                 && baseline.is_none()
                             {
-                                *baseline = Some(lock.modify_counter()?);
+                                *baseline = Some(lock.modify_counter()?.unwrap_or(0));
                             }
                         }
                         held[index] = Some(TableWriteLock::acquire(table_path, 0)?);
@@ -410,7 +437,7 @@ impl MeasurementSet {
                 continue;
             };
             let lock = held[index].as_ref().expect("every table is locked");
-            if lock.modify_counter()? != baseline {
+            if lock.modify_counter()?.unwrap_or(0) != baseline {
                 return Err(TableError::LockFailed {
                     path: table_path.display().to_string(),
                     message: "another process wrote this table while the save waited for \
@@ -427,7 +454,39 @@ impl MeasurementSet {
                 .zip(held)
                 .map(|((id, _), lock)| (id, lock.expect("every table is locked")))
                 .collect(),
+            #[cfg(unix)]
+            yielded_reads,
         })
+    }
+
+    #[cfg(unix)]
+    fn yield_default_save_reads(
+        &mut self,
+        tables: &[(Option<SubtableId>, PathBuf)],
+        released_at: &mut [Option<u32>],
+        yielded: &mut Vec<Option<SubtableId>>,
+    ) -> MsResult<()> {
+        use casa_tables::LockType;
+
+        for ((id, _), baseline) in tables.iter().zip(released_at) {
+            let table = match id {
+                Some(id) => self.subtables.get_mut(id).expect("known subtable"),
+                None => &mut self.main,
+            };
+            if table
+                .lock_options()
+                .is_some_and(|opts| opts.mode == LockMode::DefaultLocking)
+                && table.has_lock(LockType::Read)
+                && !table.has_lock(LockType::Write)
+            {
+                if baseline.is_none() {
+                    *baseline = Some(table.published_modify_counter()?);
+                }
+                table.unlock()?;
+                yielded.push(*id);
+            }
+        }
+        Ok(())
     }
 
     /// Save MAIN and every subtable as [`save`](Self::save) does, writing
@@ -493,7 +552,7 @@ impl MeasurementSet {
                 None => plan.save(options)?,
             }
         }
-        locks.release()?;
+        locks.release(self)?;
 
         Ok(())
     }
@@ -519,7 +578,7 @@ impl MeasurementSet {
         self.sync_main_metadata(&path);
         let locks = self.lock_tables_for_in_place_save(&path, false)?;
         save_main_table_with_policy(&mut self.main, &path, locks.for_table(None))?;
-        locks.release()?;
+        locks.release(self)?;
         Ok(())
     }
 

@@ -548,6 +548,27 @@ impl TableWriteLock {
         }
     }
 
+    /// Open a table while retaining this write guard. For the guarded table,
+    /// this opens a snapshot with buffered edits under the caller's existing
+    /// lock. Keep the guard alive while using that snapshot for disk I/O.
+    /// A related table opens with automatic locking under this task's
+    /// reservations, if any.
+    ///
+    /// # Errors
+    /// The guarded table was replaced, the requested table cannot be opened,
+    /// or a related table cannot obtain its data lock.
+    pub fn open_table(&self, options: crate::TableOptions) -> Result<crate::Table, TableError> {
+        #[cfg(unix)]
+        self.sync_file()?;
+        if self.matches_table_path(options.path()) {
+            return crate::Table::open_without_lock(options);
+        }
+        #[cfg(unix)]
+        return crate::Table::open_automatic(options, self.reservations.as_deref());
+        #[cfg(not(unix))]
+        crate::Table::open(options)
+    }
+
     /// Follow a directory rename while retaining this table's write lock.
     ///
     /// This updates the path used to publish synchronization data. The

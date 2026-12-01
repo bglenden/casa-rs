@@ -8,6 +8,8 @@ use super::*;
 /// A table being created has no preexisting lock.
 pub(super) struct InPlaceSaveLocks {
     pub(super) locks: Vec<(Option<SubtableId>, TableWriteLock)>,
+    #[cfg(unix)]
+    pub(super) yielded_reads: Vec<Option<SubtableId>>,
 }
 
 impl InPlaceSaveLocks {
@@ -19,7 +21,25 @@ impl InPlaceSaveLocks {
     }
 
     /// Release the locks after the saves have published their changes.
-    pub(super) fn release(self) -> MsResult<()> {
+    pub(super) fn release(self, ms: &mut MeasurementSet) -> MsResult<()> {
+        #[cfg(unix)]
+        for id in self.yielded_reads {
+            let table = match id {
+                Some(id) => ms.subtables.get_mut(&id).expect("known subtable"),
+                None => &mut ms.main,
+            };
+            // The save still owns the write lock for this physical table.
+            // Recover the handle's read lock before yielding to other processes.
+            if !table.lock(casa_tables::LockType::Read, 1)? {
+                return Err(TableError::LockFailed {
+                    path: table.path().expect("persisted table").display().to_string(),
+                    message: "cannot restore the automatic read lock after saving".into(),
+                }
+                .into());
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = ms;
         for (_, lock) in self.locks.into_iter().rev() {
             lock.release()?;
         }
