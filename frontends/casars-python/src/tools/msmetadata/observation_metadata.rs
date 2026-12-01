@@ -70,13 +70,33 @@ impl PyMsMetadata {
 
     #[pyo3(signature = (obsid = -1), text_signature = "($self, obsid=-1)")]
     fn timerangeforobs(&self, py: Python<'_>, obsid: i64) -> PyResult<Py<PyAny>> {
-        self.with_ms(py, |ms| {
-            let observation = ms.observation()?;
-            time_range(
-                &observation,
-                checked_row(obsid, observation.row_count(), "Observation ID")?,
-            )
-        })?
+        self.query_catalogue(
+            py,
+            obsid,
+            |ms, obsid| {
+                let observation = ms.observation()?;
+                time_range(
+                    &observation,
+                    checked_row(obsid, observation.row_count(), "Observation ID")?,
+                )
+            },
+            |source, obsid| {
+                let observations = &source.catalogue().map_err(super::msv4_error)?.observations;
+                let row = checked_row(obsid, observations.len(), "Observation ID")
+                    .map_err(super::runtime_error)?;
+                let [begin, end] = observations[row]
+                    .time_range
+                    .as_ref()
+                    .ok_or_else(|| super::unsupported_msv4("an observation without time_range"))?;
+                let measure = |epoch: &MEpoch| {
+                    Measure::from_casa(&CasaMeasure::Epoch(epoch.clone())).to_value()
+                };
+                Ok(CasaValue::record([
+                    ("begin", measure(begin)),
+                    ("end", measure(end)),
+                ]))
+            },
+        )?
         .into_python(py)
     }
 

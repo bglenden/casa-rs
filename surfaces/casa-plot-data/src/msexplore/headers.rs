@@ -14,6 +14,21 @@ pub(super) fn apply_page_header_lines(payload: &mut MsPlotPayload, header_lines:
     }
 }
 
+pub(super) fn resolve_page_header_lines_from_summary(
+    spec: &MsExploreSpec,
+    summary: &ListObsSummary,
+) -> Vec<String> {
+    if spec.header_items.is_empty() {
+        return Vec::new();
+    }
+    let segments = spec
+        .header_items
+        .iter()
+        .filter_map(|item| resolve_page_header_segment(*item, spec, summary))
+        .collect::<Vec<_>>();
+    wrap_header_segments(&segments)
+}
+
 pub(super) fn resolve_page_header_lines(
     ms: &MeasurementSet,
     spec: &MsExploreSpec,
@@ -23,12 +38,7 @@ pub(super) fn resolve_page_header_lines(
     }
     let summary = ListObsSummary::from_ms_with_options(ms, &spec.selection.to_summary_options())
         .map_err(|error| error.to_string())?;
-    let segments = spec
-        .header_items
-        .iter()
-        .filter_map(|item| resolve_page_header_segment(*item, spec, &summary))
-        .collect::<Vec<_>>();
-    Ok(wrap_header_segments(&segments))
+    Ok(resolve_page_header_lines_from_summary(spec, &summary))
 }
 
 pub(super) fn resolve_page_header_segment(

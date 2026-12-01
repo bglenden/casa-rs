@@ -152,6 +152,14 @@ impl MsExploreRunTaskRequest {
             {
                 return Ok(result);
             }
+            if self.flag_edit.is_some() {
+                return Err(MSV4_PROFILE.into());
+            }
+            #[cfg(unix)]
+            {
+                return execute_msv4_explore(self, &options);
+            }
+            #[cfg(not(unix))]
             return Err(MSV4_PROFILE.into());
         }
         let mut ms = MeasurementSet::open(&self.spec.ms_path)
@@ -231,7 +239,68 @@ impl MsExploreRunTaskRequest {
     }
 }
 
-pub(super) const MSV4_PROFILE: &str = "msexplore supports MSv4 plain summaries with only field, scan, timerange and spw selectors and optional JSON or text output, and unselected whole-window UV coverage text export with positive time averaging";
+pub(super) const MSV4_PROFILE: &str = "msexplore supports MSv4 plain summaries, whole-window UV coverage, and observation-backed visibility/metadata scatter plots (flag editing requires MSv2)";
+
+#[cfg(unix)]
+fn execute_msv4_explore(
+    request: &MsExploreRunTaskRequest,
+    options: &ListObsOptions,
+) -> Result<MsExploreRunTaskResult, String> {
+    use casa_ms::observation_io::{OpenOptions, open};
+    use casa_plot_data::msexplore::build_observation_msexplore_payload;
+
+    let header_only_summary = request.plot_export.is_some()
+        && request.summary_output_path.is_none()
+        && !shared_summary_selection(&request.spec.selection, options);
+    let effective_options;
+    let summary_arg = if header_only_summary {
+        effective_options = ListObsOptions {
+            verbose: options.verbose,
+            ..ListObsOptions::default()
+        };
+        &effective_options
+    } else {
+        options
+    };
+    let summary =
+        summarize_plain(&request.spec.ms_path, summary_arg).map_err(|error| match error {
+            PlainSummaryError::Open(error) => open_error_message(&request.spec.ms_path, error),
+            error => error.to_string(),
+        })?;
+    if let Some(path) = request.summary_output_path.as_deref() {
+        let rendered = summary
+            .render(request.spec.summary_format)
+            .map_err(|error| error.to_string())?;
+        write_output(path, request.overwrite_outputs, &rendered)?;
+    }
+    let plot_export = if let Some(plot_export) = &request.plot_export {
+        let obs = open(&request.spec.ms_path, &OpenOptions::default())
+            .map_err(|error| format!("open MSv4 {}: {error}", request.spec.ms_path.display()))?;
+        let payload = build_observation_msexplore_payload(
+            obs.as_ref(),
+            &request.spec,
+            true,
+            Some(&summary),
+            false,
+        )?;
+        match plot_export.format {
+            MsExportFormat::Txt => export_msexplore_plot(&payload, &plot_export.output_path)?,
+        }
+        Some(MsExplorePlotArtifact {
+            output_path: plot_export.output_path.clone(),
+            format: plot_export.format,
+        })
+    } else {
+        None
+    };
+    Ok(MsExploreRunTaskResult {
+        summary,
+        summary_output_path: request.summary_output_path.clone(),
+        flag_edit_preview: None,
+        flag_edit_output_path: None,
+        plot_export,
+    })
+}
 
 #[cfg(unix)]
 pub(super) fn export_whole_window_uv(
@@ -433,7 +502,7 @@ pub(crate) fn refuse_unwritable_outputs(
     }
 }
 
-fn write_output(path: &Path, overwrite: bool, text: &str) -> Result<(), String> {
+pub(super) fn write_output(path: &Path, overwrite: bool, text: &str) -> Result<(), String> {
     if path.exists() && !overwrite {
         return Err(format!(
             "refusing to overwrite existing output {}; pass overwrite_outputs=true to replace it",

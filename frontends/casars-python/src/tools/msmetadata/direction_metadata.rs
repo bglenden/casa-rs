@@ -74,14 +74,33 @@ impl PyMsMetadata {
     #[pyo3(signature = (fieldid = 0, epoch = RecordArg::empty()), text_signature = "($self, fieldid=0, epoch={})")]
     fn phasecenter(&self, py: Python<'_>, fieldid: i64, epoch: RecordArg) -> PyResult<Py<PyAny>> {
         let epoch = epoch_selection(&epoch)?;
-        self.with_ms(py, |ms| {
-            let row = checked_row(fieldid, ms.field()?.row_count(), "Field ID")?;
-            Ok(direction_record(ms.metadata_field_direction(
-                row,
-                false,
-                epoch.as_ref(),
-            )?))
-        })?
+        self.query_catalogue(
+            py,
+            (fieldid, epoch),
+            |ms, (fieldid, epoch)| {
+                let row = checked_row(fieldid, ms.field()?.row_count(), "Field ID")?;
+                Ok(direction_record(ms.metadata_field_direction(
+                    row,
+                    false,
+                    epoch.as_ref(),
+                )?))
+            },
+            |source, (fieldid, epoch)| {
+                let fields = &source.catalogue().map_err(super::msv4_error)?.fields;
+                let row =
+                    checked_row(fieldid, fields.len(), "Field ID").map_err(super::runtime_error)?;
+                let entry = &fields[row];
+                if epoch.is_some() || entry.ephemeris.is_some() {
+                    return Err(super::unsupported_msv4(
+                        "epoch or ephemeris conversions for field directions",
+                    ));
+                }
+                Ok(direction_record(MetadataDirection {
+                    direction: entry.phase_centre.clone(),
+                    offset: None,
+                }))
+            },
+        )?
         .into_python(py)
     }
 
@@ -93,25 +112,60 @@ impl PyMsMetadata {
         epoch: RecordArg,
     ) -> PyResult<Py<PyAny>> {
         let epoch = epoch_selection(&epoch)?;
-        self.with_ms(py, |ms| {
-            let row = match field {
-                FieldSelector::Id(id) => checked_row(id, ms.field()?.row_count(), "Field ID")?,
-                FieldSelector::Name(name) => {
-                    let fields = field_ids(ms, &name)?;
-                    *fields.first().expect("field_ids returns a nonempty match") as usize
-                }
-                FieldSelector::Unsupported => {
-                    return Err(MsError::InvalidInput(
-                        "Field must be an integer or name".into(),
+        self.query_catalogue(
+            py,
+            (field, epoch),
+            |ms, (field, epoch)| {
+                let row = match field {
+                    FieldSelector::Id(id) => checked_row(id, ms.field()?.row_count(), "Field ID")?,
+                    FieldSelector::Name(name) => {
+                        let fields = field_ids(ms, &name)?;
+                        *fields.first().expect("field_ids returns a nonempty match") as usize
+                    }
+                    FieldSelector::Unsupported => {
+                        return Err(MsError::InvalidInput(
+                            "Field must be an integer or name".into(),
+                        ));
+                    }
+                };
+                Ok(direction_record(ms.metadata_field_direction(
+                    row,
+                    true,
+                    epoch.as_ref(),
+                )?))
+            },
+            |source, (field, epoch)| {
+                let fields = &source.catalogue().map_err(super::msv4_error)?.fields;
+                let row = match field {
+                    FieldSelector::Id(id) => {
+                        checked_row(id, fields.len(), "Field ID").map_err(super::runtime_error)?
+                    }
+                    FieldSelector::Name(name) => fields
+                        .iter()
+                        .position(|entry| entry.name.eq_ignore_ascii_case(&name))
+                        .ok_or_else(|| {
+                            super::runtime_error(format!("Unknown field name {name}"))
+                        })?,
+                    FieldSelector::Unsupported => {
+                        return Err(super::runtime_error("Field must be an integer or name"));
+                    }
+                };
+                let entry = &fields[row];
+                if epoch.is_some() || entry.ephemeris.is_some() {
+                    return Err(super::unsupported_msv4(
+                        "epoch or ephemeris conversions for field directions",
                     ));
                 }
-            };
-            Ok(direction_record(ms.metadata_field_direction(
-                row,
-                true,
-                epoch.as_ref(),
-            )?))
-        })?
+                Ok(direction_record(MetadataDirection {
+                    direction: entry
+                        .reference_centre
+                        .as_ref()
+                        .unwrap_or(&entry.phase_centre)
+                        .clone(),
+                    offset: None,
+                }))
+            },
+        )?
         .into_python(py)
     }
 

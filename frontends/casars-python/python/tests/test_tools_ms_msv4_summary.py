@@ -73,10 +73,9 @@ def test_ms_summary_lifecycle_and_typed_msv4_refusals(tmp_path):
     for key in ("BeginTime", "EndTime"):
         assert record[key] == pytest.approx(native_record[key], abs=1e-11, rel=0)
     for operation in (
-        lambda: ms.getdata(["data"]),
-        lambda: ms.msselect({"scan": "1"}),
-        lambda: ms.nrow(),
-        lambda: ms.uvsub(),
+        lambda: ms.getdata(["data"], ifraxis=True),
+        lambda: ms.selecttaql("ANTENNA1 == 0"),
+        ms.uvsub,
     ):
         with pytest.raises(NotImplementedError, match=r"MSv4.*#1055"):
             operation()

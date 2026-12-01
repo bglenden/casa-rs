@@ -19,7 +19,7 @@ use super::names::{Indices, checked_row, selector_text};
 use super::observation_metadata::observatory_position;
 use super::scan_index::ScanIndex;
 use super::scan_queries::{FieldSelector, int_array};
-use crate::convert::holder::{Measure, MeasureValue};
+use crate::convert::holder::{CasaMeasure, Measure, MeasureValue};
 use crate::convert::value::CasaValue;
 use crate::convert::{Variant, nested_sequence_items, quantity};
 
@@ -146,6 +146,14 @@ impl AntennaNames {
             }
         }
         Ok(found)
+    }
+
+    fn from_names(ordered: Vec<String>) -> Self {
+        let mut ids = BTreeMap::<String, Vec<usize>>::new();
+        for (row, name) in ordered.iter().enumerate() {
+            ids.entry(name.clone()).or_default().push(row);
+        }
+        Self { ordered, ids }
     }
 
     fn append<'a>(
@@ -322,22 +330,50 @@ fn station_rows(
 impl PyMsMetadata {
     #[pyo3(signature = (antenna = FieldSelector::Id(-1)), text_signature = "($self, antenna=-1)")]
     fn antennadiameter(&self, py: Python<'_>, antenna: FieldSelector) -> PyResult<Py<PyAny>> {
-        self.with_ms(py, |ms| {
-            let table = ms.antenna()?;
-            let diameter = |row| {
-                table
-                    .dish_diameter(row)
-                    .map(|value| CasaValue::quantity(value, "m"))
-            };
-            if matches!(antenna, FieldSelector::Id(id) if id < 0) {
-                let values = (0..table.row_count())
-                    .map(|row| diameter(row).map(|value| (row.to_string(), value)))
-                    .collect::<MsResult<Vec<_>>>()?;
-                Ok(CasaValue::record(values))
-            } else {
-                diameter(scalar_row(&table, antenna, true)?)
-            }
-        })?
+        self.query_catalogue(
+            py,
+            antenna,
+            |ms, antenna| {
+                let table = ms.antenna()?;
+                let diameter = |row| {
+                    table
+                        .dish_diameter(row)
+                        .map(|value| CasaValue::quantity(value, "m"))
+                };
+                if matches!(antenna, FieldSelector::Id(id) if id < 0) {
+                    let values = (0..table.row_count())
+                        .map(|row| diameter(row).map(|value| (row.to_string(), value)))
+                        .collect::<MsResult<Vec<_>>>()?;
+                    Ok(CasaValue::record(values))
+                } else {
+                    diameter(scalar_row(&table, antenna, true)?)
+                }
+            },
+            |source, antenna| {
+                let antennas = &source.catalogue().map_err(super::msv4_error)?.antennas;
+                let diameter = |row: usize| {
+                    let qty = &antennas[row].dish_diameter;
+                    CasaValue::quantity(qty.unit().val().factor * qty.value(), "m")
+                };
+                if matches!(antenna, FieldSelector::Id(id) if id < 0) {
+                    return Ok(CasaValue::record(
+                        (0..antennas.len()).map(|row| (row.to_string(), diameter(row))),
+                    ));
+                }
+                let row = match antenna {
+                    FieldSelector::Id(id) => checked_row(id, antennas.len(), "Antenna ID")
+                        .map_err(super::runtime_error)?,
+                    FieldSelector::Name(name) => antennas
+                        .iter()
+                        .rposition(|entry| entry.name == name)
+                        .ok_or_else(|| super::runtime_error(format!("Unknown antenna {name}")))?,
+                    FieldSelector::Unsupported => {
+                        return Err(super::runtime_error("Antenna must be an integer or name"));
+                    }
+                };
+                Ok(diameter(row))
+            },
+        )?
         .into_python(py)
     }
 
@@ -353,7 +389,9 @@ impl PyMsMetadata {
         let selection = AntennaSelection::capture(name)?;
         let min = diameter_limit(mindiameter, "0m")?;
         let max = diameter_limit(maxdiameter, "1pc")?;
-        let select = |ms: &MeasurementSet, observed: Option<&BTreeSet<usize>>| {
+        let select = |ms: &MeasurementSet,
+                      selection: AntennaSelection,
+                      observed: Option<&BTreeSet<usize>>| {
             let antenna = ms.antenna()?;
             let rows = selected_antenna_ids(&antenna, selection, observed)?;
             let mut ids = Vec::new();
@@ -366,10 +404,49 @@ impl PyMsMetadata {
             Ok(int_array(ids))
         };
         let ids = if obsid < 0 {
-            self.with_ms(py, |ms| select(ms, None))
+            self.query_catalogue(
+                py,
+                selection,
+                |ms, selection| select(ms, selection, None),
+                |source, selection| {
+                    let antennas = &source.catalogue().map_err(super::msv4_error)?.antennas;
+                    let names = match selection {
+                        AntennaSelection::Name(name) if name.is_empty() => None,
+                        AntennaSelection::Name(name) => Some(vec![name]),
+                        AntennaSelection::Names(names) => Some(names),
+                        AntennaSelection::Indices(Indices::Empty | Indices::BooleanVector) => None,
+                        AntennaSelection::Indices(_) => {
+                            return Err(super::runtime_error(
+                                "Antenna names must be a string or string array",
+                            ));
+                        }
+                    };
+                    let rows = match names {
+                        Some(selectors) => {
+                            let index = AntennaNames::from_names(
+                                antennas.iter().map(|entry| entry.name.clone()).collect(),
+                            );
+                            index
+                                .select(selectors, None)
+                                .map_err(super::runtime_error)?
+                        }
+                        None => (0..antennas.len()).collect(),
+                    };
+                    let ids = rows
+                        .into_iter()
+                        .filter(|&row| {
+                            let qty = &antennas[row].dish_diameter;
+                            let diameter = qty.unit().val().factor * qty.value();
+                            diameter >= min && diameter <= max
+                        })
+                        .map(|row| row as i32)
+                        .collect::<Vec<_>>();
+                    Ok(int_array(ids))
+                },
+            )
         } else {
             self.with_scan_index(py, |ms, index| {
-                select(ms, Some(&observed_antennas(ms, index, obsid)?))
+                select(ms, selection, Some(&observed_antennas(ms, index, obsid)?))
             })
         }?;
         ids.into_python(py)
@@ -407,11 +484,33 @@ impl PyMsMetadata {
                 None => FieldSelector::Id(0),
             },
         };
-        self.with_ms(py, |ms| {
-            let antenna = ms.antenna()?;
-            let row = scalar_row(&antenna, which, true)?;
-            Ok(position_measure(&antenna, row)?.to_value())
-        })?
+        self.query_catalogue(
+            py,
+            which,
+            |ms, which| {
+                let antenna = ms.antenna()?;
+                let row = scalar_row(&antenna, which, true)?;
+                Ok(position_measure(&antenna, row)?.to_value())
+            },
+            |source, which| {
+                let antennas = &source.catalogue().map_err(super::msv4_error)?.antennas;
+                let row = match which {
+                    FieldSelector::Id(id) => checked_row(id, antennas.len(), "Antenna ID")
+                        .map_err(super::runtime_error)?,
+                    FieldSelector::Name(name) => antennas
+                        .iter()
+                        .rposition(|entry| entry.name == name)
+                        .ok_or_else(|| super::runtime_error(format!("Unknown antenna {name}")))?,
+                    FieldSelector::Unsupported => {
+                        return Err(super::runtime_error("Antenna must be an integer or name"));
+                    }
+                };
+                Ok(
+                    Measure::from_casa(&CasaMeasure::Position(antennas[row].position.clone()))
+                        .to_value(),
+                )
+            },
+        )?
         .into_python(py)
     }
 

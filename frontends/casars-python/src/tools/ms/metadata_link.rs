@@ -417,7 +417,7 @@ impl PyMsTool {
                     Ok(PyMsMetadata::from_ms(link, megabytes.into()))
                 }
                 #[cfg(unix)]
-                AttachmentState::Msv4 { name, reader } => reader
+                AttachmentState::Msv4 { name, reader, .. } => reader
                     .catalogue_attachment(name)
                     .map(PyMsMetadata::from_msv4)
                     .map_err(super::attachment::msv4_error),
@@ -429,11 +429,20 @@ impl PyMsTool {
     #[pyo3(signature = (), text_signature = "($self)")]
     fn reset(&self, py: Python<'_>) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock()?;
-            if let Some(ms) = attached.as_mut() {
-                ms.reset_visibility_selection()?;
+            let mut state = self.attached.lock_state()?;
+            match &mut *state {
+                AttachmentState::Native(attached) => {
+                    if let Some(ms) = attached.as_mut() {
+                        ms.reset_visibility_selection()?;
+                    }
+                    Ok(true)
+                }
+                #[cfg(unix)]
+                AttachmentState::Msv4 { state, .. } => {
+                    state.reset();
+                    Ok(true)
+                }
             }
-            Ok(true)
         })
     }
 }

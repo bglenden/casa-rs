@@ -172,6 +172,11 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         );
     }
     let parent_ms = task.text("parentms")?.filter(|name| !name.is_empty());
+    refuse_msv4_atmosphere(
+        vis.as_deref(),
+        parent_ms.as_deref(),
+        transmission || sky_temperature,
+    )?;
     let request = PlotRequest {
         caltable: &caltable,
         vis: vis.as_deref().map(Path::new),
@@ -230,6 +235,25 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         resample: unsigned(task, "resample")?,
     };
     run_request(task, &request, &display)
+}
+
+fn refuse_msv4_atmosphere(
+    vis: Option<&str>,
+    parent_ms: Option<&str>,
+    atmosphere: bool,
+) -> Result<(), TaskFailure> {
+    if !atmosphere {
+        return Ok(());
+    }
+    const MSG: &str =
+        "plotbandpass showatm/showtsky atmosphere overlay requires an MSv2 MeasurementSet (#1055)";
+    if vis.is_some_and(|p| casa_ms::observation_io::is_msv4_store(Path::new(p))) {
+        return Err(TaskFailure::validation(MSG).at("vis"));
+    }
+    if parent_ms.is_some_and(|p| casa_ms::observation_io::is_msv4_store(Path::new(p))) {
+        return Err(TaskFailure::validation(MSG).at("parentms"));
+    }
+    Ok(())
 }
 
 fn run_request(

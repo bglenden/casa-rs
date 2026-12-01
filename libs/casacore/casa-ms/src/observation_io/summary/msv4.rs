@@ -408,6 +408,26 @@ impl Msv4SummarySource {
         catalogue
     }
 
+    /// Open the full MSv4 observation at `name` only while its directory still
+    /// matches the generation opened by this summary source.
+    /// # Errors
+    /// The captured directory changed, or opening the observation cannot be
+    /// admitted or read.
+    pub fn open_matching_observation(
+        &self,
+        name: &Path,
+    ) -> Result<Msv4Observation, ObservationError> {
+        self.verify_generation()?;
+        let observation = Msv4Observation::open_granted_matching(
+            name,
+            &self.directory,
+            &crate::observation_io::OpenOptions::default(),
+            &mut |bytes| grant(bytes, self.budget),
+        )?;
+        self.verify_generation()?;
+        Ok(observation)
+    }
+
     /// Summarize the unselected base group in the CASA MS tool's grouping.
     /// Returns one direction measure for each displayed field.
     /// # Errors

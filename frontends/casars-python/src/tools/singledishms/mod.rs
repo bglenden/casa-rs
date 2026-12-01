@@ -12,7 +12,7 @@ use std::sync::{Mutex, PoisonError};
 
 use casa_ms::MsSelection;
 use casa_singledish::{SingleDishSession, SingleDishSmoothing};
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError};
 use pyo3::prelude::*;
 
 use crate::convert::Variant;
@@ -34,13 +34,18 @@ impl PySingleDishMs {
     }
 
     #[pyo3(signature = (ms_name = ""))]
-    fn open(&self, py: Python<'_>, ms_name: &str) -> bool {
-        py.detach(|| {
+    fn open(&self, py: Python<'_>, ms_name: &str) -> PyResult<bool> {
+        if !ms_name.is_empty() && casa_ms::observation_io::is_msv4_store(Path::new(ms_name)) {
+            return Err(PyNotImplementedError::new_err(
+                "tools.singledishms requires an MSv2 MeasurementSet (#1055)",
+            ));
+        }
+        Ok(py.detach(|| {
             self.session
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .open(ms_name)
-        })
+        }))
     }
 
     fn close(&self, py: Python<'_>) -> bool {

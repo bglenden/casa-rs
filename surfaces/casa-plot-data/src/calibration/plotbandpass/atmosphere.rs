@@ -81,6 +81,16 @@ impl<'a> AtmosphereContext<'a> {
         let Some(measurement_set) = source.measurement_set.as_deref() else {
             return Ok(None);
         };
+        if casa_ms::observation_io::is_msv4_store(measurement_set)
+            || options
+                .parent_ms
+                .is_some_and(casa_ms::observation_io::is_msv4_store)
+        {
+            return Err(
+                "plotbandpass showatm/showtsky atmosphere overlay requires an MSv2 MeasurementSet (#1055)"
+                    .to_string(),
+            );
+        }
         let observations = open(measurement_set, "OBSERVATION")?;
         let site_name = text_cell(&observations, 0, "TELESCOPE_NAME")
             .filter(|name| !name.is_empty())

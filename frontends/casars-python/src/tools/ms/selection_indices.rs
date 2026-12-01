@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use casa_ms::observation_io::is_msv4_store;
 use casa_ms::selection::{MsSelectionIndices, ParsedMsToolSelection};
 use casa_ms::{MeasurementSet, MsResult, MsSelection};
 use casa_tables::lexical_absolute;
@@ -14,6 +15,7 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyString};
 
+use super::attachment::AttachmentState;
 use super::metadata_link::MetadataSnapshot;
 use super::visibility::missing_selection_integer;
 use super::{AttachedMs, PyMsTool, runtime_error, strict_bool};
@@ -71,20 +73,28 @@ impl PyMsTool {
             Err(_) => return Ok(false),
         };
         py.detach(|| {
-            let mut attached = self.attached.lock()?;
-            let Some(attached) = attached.as_mut() else {
-                return Ok(false);
-            };
-            let request = request.unwrap_or_default();
-            let snapshot = attached.selection_snapshot()?;
-            let ms = &snapshot.ms;
-            let Ok(parsed) = attached.selection_state.parse(ms, &request) else {
-                return Ok(false);
-            };
-            if onlyparse {
-                Ok(parsed.has_row_expression())
-            } else {
-                attached.apply_parsed_selection(ms, &parsed)
+            let mut attached = self.attached.lock_state()?;
+            match &mut *attached {
+                AttachmentState::Native(None) => Ok(false),
+                AttachmentState::Native(Some(attached)) => {
+                    let request = request.unwrap_or_default();
+                    let snapshot = attached.selection_snapshot()?;
+                    let ms = &snapshot.ms;
+                    let Ok(parsed) = attached.selection_state.parse(ms, &request) else {
+                        return Ok(false);
+                    };
+                    if onlyparse {
+                        Ok(parsed.has_row_expression())
+                    } else {
+                        attached.apply_parsed_selection(ms, &parsed)
+                    }
+                }
+                #[cfg(unix)]
+                AttachmentState::Msv4 {
+                    name,
+                    reader,
+                    state,
+                } => state.msselect(name, reader, request, onlyparse),
             }
         })
     }
@@ -112,28 +122,45 @@ impl PyMsTool {
         #[pyo3(from_py_with = strict_bool)] reset: bool,
     ) -> PyResult<bool> {
         py.detach(|| {
-            let mut attached = self.attached.lock()?;
-            let Some(attached) = attached.as_mut() else {
-                return Ok(false);
-            };
-            if reset {
-                attached.reset_visibility_selection()?;
-                return Ok(true);
+            let mut attached = self.attached.lock_state()?;
+            match &mut *attached {
+                AttachmentState::Native(None) => Ok(false),
+                AttachmentState::Native(Some(attached)) => {
+                    if reset {
+                        attached.reset_visibility_selection()?;
+                        return Ok(true);
+                    }
+                    if (datadescid as i32) < 0 {
+                        return Err(runtime_error(
+                            "The data description id must be a list of positive integers",
+                        ));
+                    }
+                    attached.select_visibility_description(datadescid)
+                }
+                #[cfg(unix)]
+                AttachmentState::Msv4 {
+                    name,
+                    reader,
+                    state,
+                } => state.select_init(name, reader, datadescid, reset),
             }
-            if (datadescid as i32) < 0 {
-                return Err(runtime_error(
-                    "The data description id must be a list of positive integers",
-                ));
-            }
-            attached.select_visibility_description(datadescid)
         })
     }
 
     #[pyo3(signature = (), text_signature = "($self)")]
     fn msselectedindices(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.attachment_info(py, |attached| {
-            let attached = attached.ok_or_else(|| runtime_error("Table column TIME is unknown"))?;
-            attached.selection_state.record()
+        py.detach(|| {
+            let attached = self.attached.lock_state()?;
+            match &*attached {
+                AttachmentState::Native(attached) => {
+                    let attached = attached
+                        .as_ref()
+                        .ok_or_else(|| runtime_error("Table column TIME is unknown"))?;
+                    attached.selection_state.record()
+                }
+                #[cfg(unix)]
+                AttachmentState::Msv4 { state, .. } => state.selected_indices_record(),
+            }
         })?
         .into_python(py)
     }
@@ -172,6 +199,10 @@ impl PyMsTool {
                     .filter(|path| !path.as_os_str().is_empty())
                     .unwrap_or_else(|| Path::new(".")),
             );
+            #[cfg(unix)]
+            if is_msv4_store(&path) {
+                return super::msv4::msseltoindex_msv4(&path, &request);
+            }
             let view = MetadataSnapshot::open(&path).map_err(runtime_error)?;
             let ms = &view.ms;
             if ms.ms_version() != Some(2.0) {
@@ -331,7 +362,7 @@ pub(super) fn selection_text(value: &Bound<'_, PyAny>, parameter: &str) -> PyRes
     }
 }
 
-fn index_record(indices: &MsSelectionIndices, attached: bool) -> CasaValue {
+pub(super) fn index_record(indices: &MsSelectionIndices, attached: bool) -> CasaValue {
     let mut fields = vec![
         ("field", vector(&indices.field)),
         ("scan", vector(&indices.scan)),

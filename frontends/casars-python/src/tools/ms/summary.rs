@@ -42,7 +42,7 @@ impl PyMsTool {
                 AttachmentState::Native(None) => return Ok(None),
                 AttachmentState::Native(Some(attachment)) => attachment,
                 #[cfg(unix)]
-                AttachmentState::Msv4 { name, reader } => {
+                AttachmentState::Msv4 { name, reader, .. } => {
                     if verbose || listfile.is_some() || listunfl || cachesize != 50.0 || overwrite {
                         return Err(unsupported_msv4(
                             "ms.summary with nondefault report options",

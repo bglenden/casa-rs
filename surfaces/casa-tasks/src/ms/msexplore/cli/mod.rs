@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Schema-backed CLI support for `msexplore`.
 
+#[cfg(unix)]
+mod msv4;
 mod plotms_options;
 #[cfg(unix)]
 mod uv_coverage;
@@ -12,9 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 use casa_contracts::{CasaValue, ParameterValue};
 use casa_core::{ArrayValue, ScalarValue, Value};
-use casa_ms::observation_io::{
-    ObservationError, PlainSummaryError, is_msv4_store, summarize_plain,
-};
+use casa_ms::observation_io::is_msv4_store;
 use casa_ms::{
     MeasurementSet, MeasurementSetSummary, MeasurementSetSummaryOutputFormat, MsSelection,
 };
@@ -32,8 +32,7 @@ use serde::Deserialize;
 
 use super::plotms_columns;
 use super::task_contract::{
-    MSV4_PROFILE, MsExplorePlotArtifact, MsExploreRunTaskResult, msexplore_task_schema_bundle,
-    open_error_message,
+    MsExplorePlotArtifact, MsExploreRunTaskResult, msexplore_task_schema_bundle, open_error_message,
 };
 
 #[derive(Debug)]
@@ -403,6 +402,21 @@ fn run_visibility_plot(
         "set overwrite=True to replace it",
     )
     .map_err(TaskFailure::validation)?;
+    #[cfg(unix)]
+    if pointing.is_none() && is_msv4_store(&options.ms_path) {
+        return msv4::run_msv4_visibility_plot(
+            task,
+            options,
+            msv4::Msv4VisibilityPlotConfig {
+                array_payload,
+                static_grid,
+                is_text,
+                has_calibration: calibration.is_some(),
+                has_atmosphere: atmosphere.is_some(),
+                has_phasecenter: phasecenter.is_some(),
+            },
+        );
+    }
     let ms = match plotms_options::open_for_plot(task, &options, pointing.as_ref(), ordinary_text)?
     {
         std::ops::ControlFlow::Continue(ms) => ms,
@@ -541,7 +555,7 @@ fn run_visibility_plot(
         if let Some(path) = text_file {
             super::plotms_text::write_export(
                 task,
-                &ms,
+                super::plotms_text::MetadataSource::Native(&ms),
                 &payload,
                 path,
                 library,
@@ -594,7 +608,7 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
                 && options.y_axis.is_none()
                 && options.y_axis2.is_none();
         if plain {
-            return run_plain_summary(&options, &summary_options);
+            return msv4::run_plain_summary(&options, &summary_options);
         }
         if is_msv4_store(&options.ms_path) {
             #[cfg(unix)]
@@ -603,7 +617,7 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
             {
                 return Ok(outcome);
             }
-            return Err(TaskFailure::validation(MSV4_PROFILE).at("vis"));
+            return msv4::dispatch_explore(&options, &summary_options, flag_edit.is_some());
         }
     }
     let explore_spec = if options.plot_output.is_some() || flag_edit.is_some() {
@@ -611,6 +625,9 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
     } else {
         None
     };
+    if is_msv4_store(&options.ms_path) {
+        return msv4::dispatch_explore(&options, &summary_options, flag_edit.is_some());
+    }
     let mut ms = MeasurementSet::open(&options.ms_path)
         .map_err(|error| failed(open_error_message(&options.ms_path, error)))?;
 
@@ -672,40 +689,6 @@ fn run(options: CliOptions, plain_summary: bool) -> Result<RunOutcome, TaskFailu
         },
         text,
         note,
-    })
-}
-
-fn run_plain_summary(
-    options: &CliOptions,
-    summary_options: &casa_ms::ListObsOptions,
-) -> Result<RunOutcome, TaskFailure> {
-    let summary =
-        summarize_plain(&options.ms_path, summary_options).map_err(|error| match error {
-            PlainSummaryError::Open(error) => {
-                TaskFailure::execution(open_error_message(&options.ms_path, error))
-            }
-            PlainSummaryError::Observation(
-                ObservationError::Unsupported { .. } | ObservationError::InvalidRequest { .. },
-            ) => TaskFailure::validation(error.to_string()).at("vis"),
-            PlainSummaryError::Selector { parameter, reason } => {
-                TaskFailure::validation(reason).at(parameter)
-            }
-            error => TaskFailure::execution(error.to_string()),
-        })?;
-    let mut result = MsExploreRunTaskResult::plain(summary);
-    let mut text = result
-        .summary
-        .render(options.summary_format)
-        .map_err(|error| TaskFailure::execution(error.to_string()))?;
-    if let Some(path) = &options.summary_output {
-        write_output(path, options.overwrite, &text).map_err(TaskFailure::execution)?;
-        result.summary_output_path = Some(path.clone());
-        text.clear();
-    }
-    Ok(RunOutcome {
-        result,
-        text,
-        note: None,
     })
 }
 

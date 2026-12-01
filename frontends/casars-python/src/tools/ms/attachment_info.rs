@@ -185,8 +185,17 @@ impl PyMsTool {
         py: Python<'_>,
         #[pyo3(from_py_with = strict_bool)] selected: bool,
     ) -> PyResult<usize> {
-        self.attachment_info(py, |attached| {
-            attached.map_or(Ok(0), |ms| ms.nrows(selected))
+        py.detach(|| {
+            let attached = self.attached.lock_state()?;
+            match &*attached {
+                AttachmentState::Native(ms) => ms.as_ref().map_or(Ok(0), |ms| ms.nrows(selected)),
+                #[cfg(unix)]
+                AttachmentState::Msv4 {
+                    name,
+                    reader,
+                    state,
+                } => state.nrow(name, reader, selected),
+            }
         })
     }
 

@@ -11,6 +11,7 @@ use super::catalogue_scans::{numbered_scans, stored_scans};
 use super::names::selector_text;
 use super::scan_index::Sample;
 use super::scan_queries::{FieldSelector, fields_result, int_array, matching_scan};
+use super::spectral::spectral_window_index;
 use super::spw_membership::checked_spw;
 use super::time_state_queries::{acquired_times_array, times_array};
 use super::{PyMsMetadata, msv4_error, runtime_error};
@@ -205,11 +206,26 @@ impl PyMsMetadata {
 
     #[pyo3(signature = (spw = -1), text_signature = "($self, spw=-1)")]
     fn intentsforspw(&self, py: Python<'_>, spw: i64) -> PyResult<Vec<String>> {
-        self.with_scan_index(py, |ms, index| {
-            let spw = checked_spw(ms, spw)?;
-            let intents = StateIntents::read(ms)?;
-            Ok(intents.for_samples(index.samples().filter(|sample| sample.spw == spw)))
-        })
+        self.query_scan_catalogue(
+            py,
+            |ms, index| {
+                let spw = checked_spw(ms, spw)?;
+                let intents = StateIntents::read(ms)?;
+                Ok(intents.for_samples(index.samples().filter(|sample| sample.spw == spw)))
+            },
+            |source| {
+                let catalogue = source.catalogue().map_err(msv4_error)?;
+                let spw_idx =
+                    spectral_window_index(catalogue.windows.len(), spw).map_err(runtime_error)?;
+                let intents: BTreeSet<_> = catalogue
+                    .partitions
+                    .iter()
+                    .filter(|partition| partition.window.0 as usize == spw_idx)
+                    .flat_map(|partition| partition.intents.iter().cloned())
+                    .collect();
+                Ok(intents.into_iter().collect())
+            },
+        )
     }
 
     #[pyo3(signature = (intent = Intent::default(), asnames = false), text_signature = "($self, intent='', asnames=False)")]
@@ -294,15 +310,35 @@ impl PyMsMetadata {
     #[pyo3(signature = (intent = Intent::default()), text_signature = "($self, intent='')")]
     fn spwsforintent(&self, py: Python<'_>, intent: Intent) -> PyResult<Py<PyAny>> {
         let intent = intent.0.as_str();
-        self.with_scan_index(py, |ms, index| {
-            let states = StateIntents::read(ms)?.selected_states(intent, true)?;
-            let windows: BTreeSet<_> = index
-                .samples()
-                .filter(|sample| matches_state(&states, sample.state))
-                .map(|sample| sample.spw)
-                .collect();
-            Ok(int_array(windows))
-        })?
+        self.query_scan_catalogue(
+            py,
+            |ms, index| {
+                let states = StateIntents::read(ms)?.selected_states(intent, true)?;
+                let windows: BTreeSet<_> = index
+                    .samples()
+                    .filter(|sample| matches_state(&states, sample.state))
+                    .map(|sample| sample.spw)
+                    .collect();
+                Ok(int_array(windows))
+            },
+            |source| {
+                let pattern = wildcard_pattern(intent).map_err(runtime_error)?;
+                let windows: BTreeSet<_> = source
+                    .catalogue()
+                    .map_err(msv4_error)?
+                    .partitions
+                    .iter()
+                    .filter(|partition| {
+                        partition
+                            .intents
+                            .iter()
+                            .any(|label| matches_intent(label, intent, pattern.as_ref()))
+                    })
+                    .map(|partition| partition.window.0 as i32)
+                    .collect();
+                Ok(int_array(windows))
+            },
+        )?
         .into_python(py)
     }
 

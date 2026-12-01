@@ -46,6 +46,8 @@ mod axes;
 mod budget;
 mod flag_edit;
 mod headers;
+#[cfg(unix)]
+mod observation;
 mod payload;
 mod plot_requests;
 mod raw_scatter;
@@ -87,6 +89,11 @@ pub use flag_edit::clone_flag_matrix;
 pub use flag_edit::preview_msexplore_flag_edit;
 pub use flag_edit::preview_msexplore_flag_edit_for_request;
 pub use headers::wrap_header_segments;
+#[cfg(unix)]
+pub use observation::{
+    ObservationPlotOutput, ObservationPlotRowMeta, build_observation_msexplore_output,
+    build_observation_msexplore_payload,
+};
 pub use payload::MsPlotPayload;
 pub use payload::MsScatterGridPayload;
 pub use payload::MsScatterPageItemPayload;

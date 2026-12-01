@@ -19,7 +19,7 @@ use casa_calibration::{
 use casa_ms::MsSelection;
 use pyo3::{
     Borrowed,
-    exceptions::{PyRuntimeError, PySystemError, PyTypeError},
+    exceptions::{PyNotImplementedError, PyRuntimeError, PySystemError, PyTypeError},
     prelude::*,
     types::{PyFloat, PyInt, PyList, PyString},
 };
@@ -117,6 +117,11 @@ impl PyImager {
             } else {
                 PathBuf::from(thems)
             };
+            if casa_ms::observation_io::is_msv4_store(&path) {
+                return Err(PyNotImplementedError::new_err(
+                    "tools.imager requires an MSv2 MeasurementSet (#1055)",
+                ));
+            }
             let write_access = std::fs::OpenOptions::new()
                 .write(true)
                 .open(path.join("table.dat"))

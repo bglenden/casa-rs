@@ -18,7 +18,7 @@ use casa_flagging::{
 };
 use casa_ms::{MeasurementSet, MsSelection};
 use casa_tasks::ms::flagdata_named_summary_record;
-use pyo3::exceptions::{PyRuntimeError, PyTypeError};
+use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -96,6 +96,11 @@ impl PyAgentFlagger {
             return Ok(false);
         }
         let path = absolute_path(Path::new(msname))?;
+        if casa_ms::observation_io::is_msv4_store(&path) {
+            return Err(PyNotImplementedError::new_err(
+                "tools.agentflagger requires an MSv2 table or calibration table; use casars.tasks.flagdata for MSv4 flagging (#1055)",
+            ));
+        }
         self.with_session(py, |session| {
             let mut table = open_table(&path)?;
             if table.main_table().info().table_type != "Calibration" {

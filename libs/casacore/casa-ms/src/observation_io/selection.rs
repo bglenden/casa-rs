@@ -79,6 +79,15 @@ impl ObservationSelection {
                 "feed selection is unsupported on the observation boundary (#1055)",
             ));
         }
+        if selection
+            .msselect
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            return Err(ObservationError::Unsupported {
+                what: "TaQL msselect expressions on MSv4 observations (#1055)",
+            });
+        }
 
         let fields = resolve_fields(catalogue, selection.field.as_deref())?;
         let scan_ranges = resolve_scan_ranges(selection.scan.as_deref())?;

@@ -39,8 +39,8 @@ pub(super) fn build(
 ) -> Result<Vec<Vec<Curve>>, TaskFailure> {
     let context = Context::open_ms(ms, selection, options.image).map_err(TaskFailure::execution)?;
     let grids = grids(ms, selection, spec).map_err(TaskFailure::execution)?;
-    let mut metadata =
-        Metadata::new(ms).map_err(|error| TaskFailure::execution(error.to_string()))?;
+    let mut metadata = Metadata::new(super::plotms_text::MetadataSource::Native(ms))
+        .map_err(|error| TaskFailure::execution(error.to_string()))?;
     let (x_axis, panels) = match payload {
         MsPlotPayload::Scatter(plot) => (plot.x_axis, vec![plot.series.as_slice()]),
         MsPlotPayload::ScatterGrid(grid) => (

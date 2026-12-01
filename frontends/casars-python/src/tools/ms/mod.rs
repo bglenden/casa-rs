@@ -22,6 +22,8 @@ mod legacy_visibility;
 mod lister;
 mod listfits;
 pub(super) mod metadata_link;
+#[cfg(unix)]
+mod msv4;
 mod multims;
 mod owned_record;
 mod partition;
@@ -280,6 +282,7 @@ impl PyMsTool {
                         return Ok(AttachmentState::Msv4 {
                             name,
                             reader: Box::new(reader),
+                            state: Box::new(msv4::Msv4SelectionState::new(path)),
                         });
                     }
                     #[cfg(not(unix))]

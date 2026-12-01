@@ -25,7 +25,7 @@ use casa_ms::{MeasurementSet, MsError, MsSelection, SubtableId};
 use casa_tables::{Table, TableOptions};
 use numpy::{PyArray1, PyUntypedArray};
 use pyo3::{
-    exceptions::{PyRuntimeError, PySystemError, PyTypeError},
+    exceptions::{PyNotImplementedError, PyRuntimeError, PySystemError, PyTypeError},
     prelude::*,
     types::{PyBool, PyBytes, PyList, PyString},
 };
@@ -137,6 +137,11 @@ impl PyCalibrater {
         addcorr: bool,
         addmodel: bool,
     ) -> PyResult<bool> {
+        if casa_ms::observation_io::is_msv4_store(Path::new(filename)) {
+            return Err(PyNotImplementedError::new_err(
+                "tools.calibrater requires an MSv2 MeasurementSet; use task functions (gaincal, bandpass, applycal, fluxscale, polfromgain) for MSv4 calibration (#1055)",
+            ));
+        }
         self.with_state(py, |state| {
             state.table_paths = None;
             state

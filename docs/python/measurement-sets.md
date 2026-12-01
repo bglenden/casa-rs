@@ -39,11 +39,21 @@ in `.ps.zarr`.
 | `tasks.split(vis=…, outputvis=…, outformat=…)` | Select, average, and write a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings | [All four split pairings][transform-format-tests] |
 | `tasks.mstransform(vis=…, outputvis=…, outformat=…)` | Select, average, Hanning-smooth, subtract continuum, or regrid into a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings (`docallib` MSv2-only) | [All four mstransform pairings][transform-format-tests] |
 | `tasks.concat(vis=…, concatvis=…, outformat=…)` | Concatenate multiple MeasurementSets into a new or existing store | Default / MSv2 target | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings | [All four concat pairings][transform-format-tests] |
-| `tasks.msexplore(vis=…)` | Summarize a stored observation | Yes | [Summary with optional field, scan, time and spectral-window filters](#summarize-an-observation), `preset="none"` and optional JSON or text file | [Verify selection, file output and scan metadata][msexplore-tests] |
-| `tasks.msexplore(vis=…)` | Export UV coverage in metres | Yes | [Unselected whole-window and nonspanning time average](#export-uv-coverage) | [Verify UV coverage and flag handling][msexplore-tests] |
-| `tasks.plotms(vis=…)` | Export time versus antenna declination | Yes | [Nearest J2000 pointing for one named autocorrelation](#export-antenna-declination), TXT | [Verify pointing, flags and text columns][plotms-format-tests] |
-| `tools.ms.open(thems=…)` | Open an observation for the CASA tool's summary or metadata | Yes | [Read-only unselected summary](#summarize-an-observation) and [held metadata catalogue](#read-the-stored-catalogue) | [Verify the held summary, metadata, and reopen][ms-tool-summary-tests] |
-| `tools.msmetadata.open(msfile=…)` | Read stored antenna, field, observing-session, scan and spectral-window metadata | Yes | [Catalogue, channel-axis and acquired time queries](#read-the-stored-catalogue) | [Verify names, counts, frequencies, times and attachment lifecycle][msmetadata-format-tests] |
+| `tasks.msexplore(vis=…)` | Summarize, export UV coverage, or plot MS data/metadata | Yes | [Summary, UV coverage, and MSv4 scatter/averaged plotting](#summarize-an-observation) (`preset="none"`, averaging, `color_by`, `iteraxis`, JSON/TXT/image export) | [MSv4 summary & plotting checks][msexplore-tests] and [MS format matrix][format-matrix-tests] |
+| `tasks.plotms(vis=…)` | Plot MS visibilities/metadata or export antenna declination | Yes | [Scatter/averaged MSv4 plotting](#export-antenna-declination) and J2000 `ant-dec` pointing (TXT/PNG/SVG/PDF) | [Plotms MSv4 checks][plotms-format-tests] and [MS format matrix][format-matrix-tests] |
+| `tasks.plotbandpass(vis=…)` | Overlay bandpass calibration tables with MS spectral/field/correlation metadata | Yes | Yes (`showatm=True` / `showtsky=True` refuse MSv4 at `vis`) | [MS format matrix][format-matrix-tests] |
+| `tasks.tclean(vis=…)` | Interferometric visibility imaging | Yes | Yes (native observation boundary imaging across MSv4) | [MS format matrix][format-matrix-tests] |
+| `tasks.tsdimaging(infiles=…)` | Single-dish total-power imaging | Yes | Yes (native observation boundary imaging across MSv4) | [MS format matrix][format-matrix-tests] |
+| `tasks.calibrate(vis=…)` | Unified calibration workflow (`mode=…`) | Yes | Supported solve/apply modes (`blcal` refuses MSv4) | [MS format matrix][format-matrix-tests] |
+| `tasks.blcal(vis=…)`, `tasks.fringefit(vis=…)`, `tasks.pccor(vis=…)`, `tasks.appendantab(vis=…, outvis=…)`, `tasks.getjyperkalma(vis=…)`, `tasks.plotweather(vis=…)`, `tasks.wvrgcal(vis=…)`, `tasks.polcal(vis=…)` | Specialized MSv2 calibration and weather tasks | Yes | No (typed MSv4 parameter refusal at `vis`) | [MS format matrix][format-matrix-tests] |
+| `tasks.sdcal(infile=…)`, `tasks.sdgaincal(infile=…)`, `tasks.sdsmooth(infile=…)`, `tasks.sdbaseline(infile=…)`, `tasks.sdfit(infile=…)`, `tasks.sdatmcor(infile=…)` | Single-dish calibration and baseline tasks | Yes | No (typed MSv4 parameter refusal at `infile`) | [MS format matrix][format-matrix-tests] |
+| `tools.ms.open(thems=…)` | Read-only summary, metadata, selection, and `getdata` | Yes | [Read-only summary](#summarize-an-observation), [metadata catalogue](#read-the-stored-catalogue), and MSv4 `nrow`/`select*`/`msselect`/`getdata`/`reset`/`msseltoindex` (writes/`ifraxis`/`average`/`taql` raise `NotImplementedError`) | [MS tool summary checks][ms-tool-summary-tests] and [MS format matrix][format-matrix-tests] |
+| `tools.msmetadata.open(msfile=…)` | Read antenna, field, source, observation, scan, intent, and spectral-window metadata | Yes | [Catalogue, source, direction, baseline, scan/SPW/intent, and acquired-time queries](#read-the-stored-catalogue) (`STATE` / native subtable-row / `arrayid>=0` queries raise `NotImplementedError`) | [MS metadata format checks][msmetadata-format-tests] and [MS format matrix][format-matrix-tests] |
+| `tools.agentflagger.open(msname=…)` | Low-level flagging tool | Yes | No (`NotImplementedError`; use `tasks.flagdata`) | [MS format matrix][format-matrix-tests] |
+| `tools.calibrater.open(filename=…)` | Low-level calibration tool | Yes | No (`NotImplementedError`; use calibration tasks) | [MS format matrix][format-matrix-tests] |
+| `tools.imager.open(thems=…)` | Low-level imaging tool | Yes | No (`NotImplementedError`; use `tasks.tclean` / `tasks.tsdimaging`) | [MS format matrix][format-matrix-tests] |
+| `tools.singledishms.open(ms_name=…)` | Low-level single-dish tool | Yes | No (`NotImplementedError`) | [MS format matrix][format-matrix-tests] |
+| `tools.wvr.gcal(vis=…)` | Low-level WVR tool | Yes | No (`NotImplementedError`) | [MS format matrix][format-matrix-tests] |
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
 [simulator-tp-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_simulator.py
@@ -72,6 +82,7 @@ in `.ps.zarr`.
 [plotms-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_plotms_formats.py
 [ms-tool-summary-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_ms_msv4_summary.py
 [msmetadata-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_msmetadata_formats.py
+[format-matrix-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py
 
 ## Summarize flags
 
@@ -145,14 +156,21 @@ finally:
     ms.close()
 ```
 
-The MSv4 tool keeps the processing set it opened. Each summary rereads the
+The MSv4 `ms` tool keeps the processing set it opened. Each summary rereads the
 base metadata and uses that catalogue to interpret the stored weights.
 An exchanged directory requires a fresh open. Its scan records use
 `StateId=-1` and report
 occupied row counts and effective integration times. A scan number
 shared by distinct observing sessions is unavailable in the tool's
-scan-number-keyed record. For this attachment, the implemented operations
-are `open`, `summary`, `name`, `iswritable`, `close`, and `done`.
+scan-number-keyed record. For a read-only MSv4 attachment, `open`, `summary`,
+`metadata`, `name`, `iswritable`, `nrow(selected=...)`, `selectinit`, `select`,
+`msselect`, `selectchannel`, `selectpolarization`, `msselectedindices`,
+`getdata` (reading `"base"`, `"corrected"`, and `"model"` data groups when
+stored and returning empty arrays for absent optional groups like MSv2, without
+`ifraxis`/`average`), `reset`, `close`, and `done` are supported, along with
+standalone `msseltoindex(vis=...)`. Write operations, `selecttaql`, `split`,
+`writehistory`, `selectpolarization` Stokes conversions, `getdata(ifraxis=True)`,
+and `getdata(average=True)` raise `NotImplementedError`.
 
 ## Export antenna declination
 
@@ -195,8 +213,10 @@ acquisition with an unflagged channel–correlation pair contributes once.
 Native MSv2 also applies the stored row flag to the entire acquisition.
 The summary still counts fully flagged acquisitions. MSv4 padding with
 only nonfinite weights supplies neither an anchor nor a contribution.
-Use MSv2 for unaveraged plots, partial channel bins, explicit row
-selectors and other plot axes or averaging modes.
+General MSv4 scatter and averaged plotting (`preset="none"` in `msexplore`,
+or `xaxis`/`yaxis` in `plotms` with `color_by`/`coloraxis`, `iteraxis`,
+`avgchannel`, `avgtime`, `avgbaseline`, `avgscan`, `avgspw`, selection, and
+PNG/SVG/PDF/TXT export) also runs directly through the observation boundary.
 
 ## Read the stored catalogue
 
@@ -248,7 +268,11 @@ the store omits the reference frequency.
 returns unique numeric scan numbers, with optional selection by catalogue
 observation ID. The intent queries use the declarations in the selected
 sessions. Scan queries that return numbers require decimal scan names.
-MSv4 stores omit native array IDs, so use the default `arrayid=-1`.
+MSv4 stores omit native array IDs: `scannumbers()`, `spwsforscan()`,
+`scansforspw()`, `timesforscan()`, and `scansfortimes()` use the default
+`arrayid=-1`, while `spwsforscans()` and `scansforspws()` accept their
+`arrayid=0` CASA default as unselected (passing a positive array ID raises
+`NotImplementedError`).
 
 `timesforfield()`, `timesforscan()`, `timesforscans()`, and
 `timesforspws()` return unique acquired integration centres in seconds
@@ -262,10 +286,20 @@ and read the base-group weight chunks that cover the selected integrations.
 `time ± tol`. `scansfortimes()` uses the span from the first to last
 acquired centre in each session, including gaps inside that scan.
 
-`fieldsforspw()`, `spwsforfield()`, and `spwsforfields()` report
-field/window associations from acquired samples. Select fields by their
+`fieldsforspw()`, `spwsforfield()`, `spwsforfields()`, `spwsforscan()`,
+`spwsforscans()`, `scansforspw()`, `scansforspws()`, `spwsforintent()`,
+`intentsforspw()`, `fieldsforname()`, `nbaselines()`, `baselines()`,
+`antennadiameter()`, `antennaposition()`, `antennaids(obsid=-1)`,
+`namesforfields()`, `bandwidths()`, `sourceidforfield()`, `sourcenames()`,
+`nsources()`, `fieldsforsource()`, `fieldsforsources()`, `restfreqs()`,
+`transitions()`, `timerangeforobs()`, `phasecenter()`, `refdir()`, and
+`almaspws()`/`chanavgspws()`/`fdmspws()`/`tdmspws()` read from the attached
+MSv4 catalogue and acquired-sample membership without touching visibility chunks.
+Select fields by their
 catalogue ID or exact stored name. `spwsfornames()` looks up exact
 catalogue window names, including windows with no acquired samples.
+Queries that depend on MSv2 `STATE` rows, `SOURCE`/`POINTING` row numbers, or
+native `ARRAY_ID` values raise `NotImplementedError`.
 
 `nrows()` counts acquired rows. `nrows(autoc=False)` restricts the count
 to cross-correlations. With `flagged=False`, each row contributes its
@@ -728,4 +762,6 @@ Specialized MSv2-only or deferred calibration tasks (`wvrgcal`, `pccor`,
 `appendantab`, `polcal`, `blcal`, `fringefit`, `getjyperkalma`, `plotweather`,
 and single-dish calibration tasks `sdcal`, `sdgaincal`, `sdatmcor`, `sdbaseline`,
 `sdfit`, `sdsmooth`) raise a typed MSv4 parameter error without modifying the
-input store.
+input store. MSv2-only low-level Python tools (`tools.agentflagger`,
+`tools.calibrater`, `tools.imager`, `tools.singledishms`, and `tools.wvr`)
+raise `NotImplementedError` on MSv4 paths.

@@ -9,6 +9,7 @@ use numpy::{PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyComplex, PyDict, PyFloat, PyInt, PyList, PySlice, PyString, PyTuple};
 
+use super::attachment::AttachmentState;
 use super::selection_indices::selection_dictionary;
 use super::{AttachedMs, PyMsTool, runtime_error};
 use crate::tools::table::casa_record;
@@ -23,10 +24,16 @@ impl PyMsTool {
     ) -> PyResult<bool> {
         let record = selection_record(py, items.as_ref())?;
         py.detach(|| {
-            let mut attached = self.attached.lock()?;
-            match attached.as_mut() {
-                Some(ms) => ms.select_record(record),
-                None => Ok(true),
+            let mut attached = self.attached.lock_state()?;
+            match &mut *attached {
+                AttachmentState::Native(Some(ms)) => ms.select_record(record),
+                AttachmentState::Native(None) => Ok(true),
+                #[cfg(unix)]
+                AttachmentState::Msv4 {
+                    name,
+                    reader,
+                    state,
+                } => state.select_record(name, reader, record),
             }
         })
     }
