@@ -23,7 +23,7 @@ For direct `cBool`, `cFloat`, `cInt`, `cPath` and `cStr` schemas with the record
 | blcal | blcal | yes | 22 | 22 | 0 | 0 | 3 | 0 |
 | calstat | calstat | yes | 3 | 3 | 0 | 0 | 0 | 0 |
 | clearcal | clearcal | yes | 5 | 5 | 0 | 0 | 0 | 0 |
-| concat | concat | yes | 9 | 9 | 0 | 3 | 0 | 0 |
+| concat | concat | yes | 9 | 9 | 0 | 3 | 1 | 0 |
 | delmod | delmod | yes | 4 | 4 | 0 | 0 | 0 | 0 |
 | exportfits | exportfits | yes | 12 | 12 | 0 | 0 | 0 | 0 |
 | feather | feather | yes | 6 | 6 | 0 | 0 | 1 | 0 |
@@ -50,7 +50,7 @@ For direct `cBool`, `cFloat`, `cInt`, `cPath` and `cStr` schemas with the record
 | imsubimage | imsubimage | yes | 12 | 12 | 0 | 0 | 0 | 0 |
 | initweights | initweights | yes | 7 | 7 | 0 | 0 | 0 | 0 |
 | listcal | listcal | yes | 7 | 7 | 0 | 0 | 0 | 0 |
-| mstransform | mstransform | yes | 55 | 55 | 0 | 0 | 0 | 0 |
+| mstransform | mstransform | yes | 55 | 55 | 0 | 0 | 1 | 0 |
 | pccor | pccor | yes | 9 | 9 | 0 | 0 | 0 | 0 |
 | plotbandpass | plotbandpass | yes | 49 | 49 | 0 | 0 | 0 | 0 |
 | plotms | plotms | yes | 102 | 102 | 0 | 5 | 0 | 0 |
@@ -70,7 +70,7 @@ For direct `cBool`, `cFloat`, `cInt`, `cPath` and `cStr` schemas with the record
 | simanalyze | simanalyze | yes | 32 | 32 | 0 | 1 | 0 | 0 |
 | simobserve | simobserve | yes | 38 | 38 | 0 | 0 | 1 | 0 |
 | smoothcal | smoothcal | yes | 7 | 7 | 0 | 0 | 0 | 0 |
-| split | split | yes | 19 | 19 | 0 | 0 | 1 | 0 |
+| split | split | yes | 19 | 19 | 0 | 0 | 2 | 0 |
 | statwt | statwt | yes | 25 | 25 | 0 | 0 | 0 | 0 |
 | tclean | tclean | yes | 92 | 92 | 0 | 3 | 22 | 0 |
 | tsdimaging | tsdimaging | yes | 33 | 33 | 0 | 13 | 0 | 0 |
@@ -477,7 +477,7 @@ Evidence is scoped to its named revision, inputs and comparator. Historical repo
 - CASA's signature: yes
 - CASA parameters casa-rs lacks: none
 - Accepted only at CASA's default until #939: `respectname`, `timesort`, `forcesingleephemfield`
-- casa-rs parameters CASA lacks: none
+- casa-rs parameters CASA lacks: `outformat`
 - Shared parameters: 9, in CASA's order: yes
 - Defaults that differ: none
 
@@ -1636,7 +1636,7 @@ Evidence is scoped to its named revision, inputs and comparator. Historical repo
 - Called with its defaults in an empty directory, CASA raises `AssertionError`: the vis parameter must be a path that exists ('' does not exist)
 - CASA's signature: yes
 - CASA parameters casa-rs lacks: none
-- casa-rs parameters CASA lacks: none
+- casa-rs parameters CASA lacks: `outformat`
 - Shared parameters: 55, in CASA's order: yes
 - Defaults that differ: none
 
@@ -5186,7 +5186,7 @@ Evidence is scoped to its named revision, inputs and comparator. Historical repo
 - Called with its defaults in an empty directory, CASA raises `AssertionError`: the vis parameter must be a path that exists ('' does not exist)
 - CASA's signature: yes
 - CASA parameters casa-rs lacks: none
-- casa-rs parameters CASA lacks: `msselect`
+- casa-rs parameters CASA lacks: `msselect`, `outformat`
 - Shared parameters: 19, in CASA's order: yes
 - Defaults that differ: none
 

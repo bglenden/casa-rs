@@ -1311,3 +1311,43 @@ fn flag_row_is_folded_into_the_flags() {
     .expect("read back");
     assert_eq!(read, flagged_samples);
 }
+
+#[test]
+fn observation_selection_handles_casa_correlation_expressions_and_mjd_timeranges() {
+    use casa_ms::selection::MsSelection;
+
+    let root = tempfile::tempdir().expect("root");
+    let store = fixture(root.path(), "ms_trial.ms");
+    let obs = Msv2Observation::open(&store).expect("open");
+
+    let sel_all = MsSelection {
+        correlation: Some("ABS_ALL".to_string()),
+        ..MsSelection::default()
+    };
+    let resolved_all =
+        casa_ms::observation_io::selection::ObservationSelection::resolve(&obs, "", &sel_all)
+            .expect("ABS_ALL");
+    assert!(resolved_all.correlation_indices(PartitionId(0)).is_none());
+
+    let sel_sub = MsSelection {
+        correlation: Some("ABS_XX, REAL_YY".to_string()),
+        timerange: Some("4.8952e9~4.8953e9,4.8953e9~4.8954e9".to_string()),
+        ..MsSelection::default()
+    };
+    let resolved_sub =
+        casa_ms::observation_io::selection::ObservationSelection::resolve(&obs, "", &sel_sub)
+            .expect("ABS_XX, REAL_YY + comma MJD range");
+    assert_eq!(
+        resolved_sub.correlation_indices(PartitionId(0)),
+        Some(&[0usize, 3usize][..])
+    );
+
+    let sel_inv = MsSelection {
+        timerange: Some("4.8954e9~4.8952e9".to_string()),
+        ..MsSelection::default()
+    };
+    assert!(
+        casa_ms::observation_io::selection::ObservationSelection::resolve(&obs, "", &sel_inv)
+            .is_err()
+    );
+}

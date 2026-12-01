@@ -494,6 +494,8 @@ def mstransform(
     taql: str = '',
     monolithic_processing: bool = False,
     reindex: bool = True,
+    *,
+    outformat: Literal['msv2', 'msv4'] = 'msv2',
 ) -> Any:
     """Materialize a selected MeasurementSet into a new output MS.
 
@@ -523,6 +525,7 @@ def split(
     combine: str | list[str] | tuple[str, ...] = '',
     *,
     msselect: str = '',
+    outformat: Literal['msv2', 'msv4'] = 'msv2',
 ) -> Any:
     """Create a selected MeasurementSet subset, equivalent to CASA split.
 
@@ -1437,6 +1440,8 @@ def concat(
     copypointing: bool = True,
     visweightscale: float | list[float] | tuple[float, ...] = [],
     forcesingleephemfield: int | float | str | dict[str, object] = '',
+    *,
+    outformat: Literal['', 'msv2', 'msv4'] = '',
 ) -> Any:
     """Concatenate simulated interferometric MeasurementSets with per-input weights.
 

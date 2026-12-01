@@ -45,21 +45,21 @@ use casa_numerics::{solve_symmetric_ldlt_casacore_with_precision, solve_weighted
 
 mod antint;
 mod calibration;
-mod clip;
+pub(crate) mod clip;
 mod clip_average;
 mod clip_columns;
 mod clip_models;
 mod clip_time;
 mod command;
-mod correlation;
+pub(crate) mod correlation;
 mod elevation;
-mod extend;
+pub(crate) mod extend;
 mod geometry;
 mod initial_version;
 mod program;
-mod shadow;
+pub(crate) mod shadow;
 mod shared_average;
-mod summary;
+pub(crate) mod summary;
 #[cfg(feature = "flagdata-test-hooks")]
 pub mod test_hooks;
 
@@ -79,8 +79,6 @@ use shared_average::{SharedAgentSelection, SharedFlagView};
 mod version_backup;
 mod version_storage;
 pub use clip_models::{FlagDataModelFactory, FlagDataModelPredictor};
-#[cfg(all(unix, feature = "msv4"))]
-pub use summary::flagdata_msv4_summary;
 pub use summary::{FlagCounts, FlagSummaryBreakdown, FlagSummaryOptions};
 pub use version_backup::{
     save_next_casa_flag_backup, save_next_flag_backup, save_next_flag_backup_without_replacing,
@@ -101,10 +99,10 @@ fn is_calibration_table(ms: &MeasurementSet) -> bool {
 }
 
 mod clip_quack;
-mod rflag;
+pub(crate) mod rflag;
 mod samples;
 mod selection;
-mod tfcrop;
+pub(crate) mod tfcrop;
 mod versions;
 mod write_flags;
 
@@ -226,7 +224,7 @@ pub enum FlagDataAction {
 }
 
 impl FlagDataAction {
-    fn value(self) -> bool {
+    pub(crate) fn value(self) -> bool {
         matches!(self, Self::Flag)
     }
 }
@@ -588,6 +586,24 @@ pub enum FlaggingError {
         parameter: &'static str,
         /// CASA's explanation of the invalid name.
         message: String,
+    },
+    /// An observation-boundary flagging request exceeded its declared memory budget.
+    #[error("{what} needs {required} bytes, beyond the {budget} byte budget")]
+    ObservationOverBudget {
+        /// What exceeded memory.
+        what: &'static str,
+        /// Required working-set bytes.
+        required: usize,
+        /// Allowed memory budget in bytes.
+        budget: usize,
+    },
+    /// An observation-boundary argument or store feature is unsupported.
+    #[error("{reason}")]
+    ObservationUnsupported {
+        /// Offending parameter name.
+        parameter: &'static str,
+        /// Human-readable refusal reason.
+        reason: String,
     },
     /// A flag version cannot be deleted or renamed while its table is
     /// open, in this process or another, as casacore's `Table::deleteTable`

@@ -60,6 +60,7 @@ mod legacy_time;
 mod main_arrays;
 mod model_references;
 mod multi_ms;
+mod observation;
 mod output_layout;
 mod regrid;
 pub mod selection_metadata;
@@ -164,6 +165,17 @@ pub struct MsTransformRequest {
     pub keep_flags: bool,
 }
 
+/// Output store format requested for a MeasurementSet transform.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransformOutputFormat {
+    /// Classic casacore MeasurementSet v2 table directory.
+    #[default]
+    Msv2,
+    /// MSv4 Zarr processing set directory.
+    Msv4,
+}
+
 /// Additional options used by the CASA task surfaces.
 #[derive(Debug, Clone, Default)]
 pub struct MsTransformTaskOptions {
@@ -215,6 +227,8 @@ pub struct MsTransformTaskOptions {
     pub multi_ms: Option<MsTransformMultiMsOptions>,
     /// Computed arrays to read in place of stored input values.
     pub input_view: Option<Arc<dyn TransformInputView>>,
+    /// Requested output MeasurementSet format (`msv2` or `msv4`).
+    pub output_format: TransformOutputFormat,
 }
 
 impl MsTransformTaskOptions {
@@ -528,6 +542,15 @@ pub enum MsTransformError {
         source: MsError,
     },
 
+    /// An observation-boundary argument was rejected.
+    #[error("{reason}")]
+    ObservationParameter {
+        /// Name of the argument.
+        parameter: &'static str,
+        /// Reason for rejection.
+        reason: String,
+    },
+
     /// Bounded MAIN-column planning or execution failed.
     #[error("failed to write transformed MeasurementSet {path}: {reason}")]
     WriteMeasurementSet {
@@ -573,13 +596,20 @@ fn materialize_transform(
             path: request.output_ms.display().to_string(),
         });
     }
-    let flagversions = casa_ms::flagversions_dir(&request.output_ms);
-    if flagversions.exists() {
-        return Err(MsTransformError::OutputFlagVersionsExist {
-            path: flagversions.display().to_string(),
-        });
+    if options.output_format == TransformOutputFormat::Msv2 {
+        let flagversions = casa_ms::flagversions_dir(&request.output_ms);
+        if flagversions.exists() {
+            return Err(MsTransformError::OutputFlagVersionsExist {
+                path: flagversions.display().to_string(),
+            });
+        }
     }
     options.check_cancelled()?;
+    if casa_ms::observation_io::is_msv4_store(&request.input_ms)
+        || options.output_format == TransformOutputFormat::Msv4
+    {
+        return observation::run_observation_transform(request, options);
+    }
     let output = &request.output_ms;
     if let Some(parent) = output.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|error| output_error(output, error))?;

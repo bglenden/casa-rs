@@ -63,6 +63,9 @@ pub struct MsTransformTaskRequest {
     /// Preserve fully flagged rows.
     #[serde(default = "default_true")]
     pub keepflags: bool,
+    /// Output MeasurementSet format (`msv2` or `msv4`).
+    #[serde(default = "default_msv2")]
+    pub outformat: String,
 }
 
 fn default_observation() -> serde_json::Value {
@@ -318,6 +321,10 @@ const fn default_spectralmax() -> f64 {
 
 fn default_list() -> String {
     "list".to_string()
+}
+
+fn default_msv2() -> String {
+    "msv2".to_string()
 }
 
 #[cfg(test)]

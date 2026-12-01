@@ -28,6 +28,13 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         .iter_mut()
         .for_each(|path| *path = task.io_path(&*path));
     request.concatvis = task.io_path(&request.concatvis);
-    let report = concat(&request).map_err(|error| TaskFailure::execution(error.to_string()))?;
+    let report = concat(&request).map_err(|error| {
+        let message = error.to_string();
+        if message.contains("outformat") {
+            TaskFailure::validation(message).at("outformat")
+        } else {
+            TaskFailure::execution(message)
+        }
+    })?;
     ms_task_success(CasaValue::None, &report)
 }

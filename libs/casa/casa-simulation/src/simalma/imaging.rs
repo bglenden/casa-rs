@@ -225,6 +225,7 @@ fn concatenate(
             copypointing: true,
             visweightscale: weights,
             forcesingleephemfield: json!(""),
+            outformat: String::new(),
         },
         usize::try_from(memory).map_err(failure)?,
     )

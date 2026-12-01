@@ -36,10 +36,21 @@ pub(super) fn run(task: &TaskInvocation<'_>, action: &str) -> Result<TaskSuccess
     }
     let path = task.path("vis")?;
     let cancellation = task.cancellation();
-    let calibration = is_calibration_table(&path);
+    let is_msv4 = casa_ms::observation_io::is_msv4_store(&path);
+    let calibration = !is_msv4 && is_calibration_table(&path);
     let write_flags = action == "apply";
     let display_option = task.required_text("display")?;
     let column_argument = flagdata_column_argument(task)?;
+    if is_msv4 {
+        return run_msv4_list(
+            task,
+            &path,
+            action,
+            write_flags,
+            &display_option,
+            column_argument.is_some(),
+        );
+    }
     let table = MeasurementSet::open(&path)
         .map_err(|error| TaskFailure::execution(error.to_string()).at("flag-list-agent"))?;
     check_cancelled(task)?;
@@ -196,6 +207,222 @@ pub(super) fn run(task: &TaskInvocation<'_>, action: &str) -> Result<TaskSuccess
     ms_task_success(value, &reports.into_iter().flatten().collect::<Vec<_>>())
 }
 
+#[cfg(unix)]
+fn run_msv4_list(
+    task: &TaskInvocation<'_>,
+    path: &Path,
+    action: &str,
+    write_flags: bool,
+    display_option: &str,
+    scalar_column: bool,
+) -> Result<TaskSuccess, TaskFailure> {
+    check_cancelled(task)?;
+    if write_flags && task.flag("flagbackup")? {
+        return Err(TaskFailure::validation(
+            "flagbackup writes MSv2 .flagversions backup tables and requires flagbackup=False on MSv4 (#1055)",
+        )
+        .at("flagbackup"));
+    }
+    let top_time_chunk = time_chunk_argument(task)?;
+    let commands = input::read(task)?;
+    let save = task.flag("savepars")?;
+    if matches!(action, "" | "none") {
+        if save {
+            if task.required_file_text("outfile")?.is_empty() {
+                return Err(TaskFailure::validation(
+                    "savepars to MSv2 FLAG_CMD table requires an MSv2 MeasurementSet or explicit outfile on MSv4 (#1055)",
+                )
+                .at("savepars"));
+            }
+            save_commands(task, path, &commands, false, true, false)?;
+        } else {
+            tracing::warn!("Parameter action='' is only meaningful with savepars=True.");
+        }
+        return ms_task_success(flagdata_empty_record(), &Vec::<FlagDataReport>::new());
+    }
+    if !display_option.is_empty() && !scalar_column {
+        return Err(
+            TaskFailure::execution("'list' object has no attribute 'upper'").at("datacolumn"),
+        );
+    }
+    if matches!(display_option, "data" | "report" | "both") {
+        tracing::warn!(display = %display_option, "running flagdata with its headless provider");
+    }
+    if save && !display_option.is_empty() {
+        tracing::warn!("Disabling savepars for the display");
+    }
+    if save && display_option.is_empty() && task.required_file_text("outfile")?.is_empty() {
+        return Err(TaskFailure::validation(
+            "savepars to MSv2 FLAG_CMD table requires an MSv2 MeasurementSet or explicit outfile on MSv4 (#1055)",
+        )
+        .at("savepars"));
+    }
+    let (mut requests, mut agents) =
+        collect_msv4_requests(task, path, &commands, action, top_time_chunk)?;
+    let incremental_quack =
+        |request: &FlagDataRequest| request.mode == FlagDataMode::Quack && request.quackincrement;
+    if requests.iter().skip(1).any(incremental_quack) {
+        (requests, agents) = requests
+            .into_iter()
+            .zip(agents)
+            .enumerate()
+            .filter_map(|(index, (request, agent))| {
+                if index > 0 && incremental_quack(&request) {
+                    tracing::warn!(
+                        "Cannot have quackincrement=True in list mode. Agent quack will be ignored!"
+                    );
+                    None
+                } else {
+                    Some((request, agent))
+                }
+            })
+            .unzip();
+    }
+    check_cancelled(task)?;
+    let reports = casa_flagging::observation::run_observation_program(path, &requests, write_flags)
+        .map_err(|error| map_program_error(error, false))?;
+    if !write_flags {
+        check_cancelled(task)?;
+        for (report, &(index, values)) in reports.iter().zip(&agents) {
+            if let Some(thresholds) = report
+                .as_ref()
+                .and_then(|report| report.rflag_report.as_ref())
+            {
+                let freqdev = matches!(values.get("timedev"), Some(ParameterValue::Array(_)))
+                    .then(|| values.get("freqdev"))
+                    .flatten();
+                rflag::write_agent_files(
+                    task,
+                    thresholds,
+                    &format!("Rflag_{index}"),
+                    index,
+                    [None, freqdev],
+                )?;
+            }
+        }
+    }
+    if save && display_option.is_empty() {
+        save_commands(task, path, &commands, write_flags, false, false)?;
+    }
+    if reports.iter().all(Option::is_none) {
+        return Err(TaskFailure::execution("nreport").at("flag-list-no-report"));
+    }
+    let value = summary_value(&reports, &agents);
+    ms_task_success(value, &reports.into_iter().flatten().collect::<Vec<_>>())
+}
+
+#[cfg(not(unix))]
+fn run_msv4_list(
+    _task: &TaskInvocation<'_>,
+    _path: &Path,
+    _action: &str,
+    _write_flags: bool,
+    _display_option: &str,
+    _scalar_column: bool,
+) -> Result<TaskSuccess, TaskFailure> {
+    Err(
+        TaskFailure::validation("MSv4 observation backend is only available on Unix hosts")
+            .at("vis"),
+    )
+}
+
+#[cfg(unix)]
+type CollectedMsv4Requests<'a> = (Vec<FlagDataRequest>, Vec<(usize, &'a Assignments)>);
+
+#[cfg(unix)]
+fn collect_msv4_requests<'a>(
+    task: &TaskInvocation<'_>,
+    path: &Path,
+    commands: &'a [Assignments],
+    action: &str,
+    top_time_chunk: Option<f64>,
+) -> Result<CollectedMsv4Requests<'a>, TaskFailure> {
+    let obs = casa_ms::observation_io::open(path, &casa_ms::observation_io::OpenOptions::default())
+        .map_err(|error| TaskFailure::execution(error.to_string()).at("vis"))?;
+    let cancellation = task.cancellation();
+    let mut requests = Vec::new();
+    let mut agents = Vec::new();
+    let mut configured = Vec::new();
+    for (index, values) in commands.iter().enumerate() {
+        check_cancelled(task)?;
+        let mode = match values.get("mode") {
+            Some(ParameterValue::String(mode)) if !matches!(mode.as_str(), "" | "manualflag") => {
+                mode
+            }
+            _ => "manual",
+        };
+        let enabled = |name| matches!(values.get(name), Some(ParameterValue::Bool(true)));
+        let averaging = (mode, enabled("channelavg"), enabled("timeavg"));
+        if mode == "display" {
+            let column = match values.get("datacolumn") {
+                Some(ParameterValue::String(column)) => column,
+                None => "DATA",
+                _ => continue,
+            };
+            if let Ok(column) = data_column(column, FlagDataMode::Clip, false)
+                && data_column_available_obs(obs.as_ref(), column)
+            {
+                configured.push(averaging);
+            }
+            continue;
+        }
+        let local_selection = commands.len() > 1;
+        if let Some(mut request) = prepare(task, values, action, false, top_time_chunk)? {
+            request.cancellation = cancellation.cloned();
+            let available = !matches!(
+                request.mode,
+                FlagDataMode::Clip
+                    | FlagDataMode::Tfcrop
+                    | FlagDataMode::Rflag
+                    | FlagDataMode::Antint
+            ) || data_column_available_obs(obs.as_ref(), request.data_column);
+            if !available {
+                continue;
+            }
+            if local_selection {
+                let spw = request.spw.as_deref().unwrap_or("");
+                match casa_ms::observation_io::selection::ObservationSelection::resolve(
+                    obs.as_ref(),
+                    spw,
+                    &request.selection,
+                ) {
+                    Ok(sel) if sel.channels_by_partition.is_empty() => continue,
+                    Err(_) => continue,
+                    Ok(_) => {}
+                }
+            }
+            configured.push(averaging);
+            requests.push(request);
+            agents.push((index, values));
+        }
+    }
+    validate_ms_flag_averaging(configured.into_iter())
+        .map_err(|error| TaskFailure::execution(error.to_string()).at("flag-list-agent"))?;
+    Ok((requests, agents))
+}
+
+#[cfg(unix)]
+fn data_column_available_obs(
+    obs: &dyn casa_observation::Observation,
+    column: FlagDataColumn,
+) -> bool {
+    let cat = obs.catalogue();
+    let has_group = |name: &str| cat.partitions.iter().any(|p| p.data_group(name).is_some());
+    match column {
+        FlagDataColumn::Data => has_group("base"),
+        FlagDataColumn::CorrectedData => has_group("corrected"),
+        FlagDataColumn::ModelData => has_group("model"),
+        FlagDataColumn::Residual => has_group("corrected") && has_group("model"),
+        FlagDataColumn::ResidualData => has_group("base") && has_group("model"),
+        FlagDataColumn::Weight | FlagDataColumn::WeightSpectrum => true,
+        FlagDataColumn::FloatData
+        | FlagDataColumn::Cparam
+        | FlagDataColumn::Fparam
+        | FlagDataColumn::ParamErr
+        | FlagDataColumn::Snr => false,
+    }
+}
+
 fn agent_column_available(
     table: &MeasurementSet,
     request: &FlagDataRequest,
@@ -253,6 +480,20 @@ fn map_program_error(error: FlaggingError, calibration: bool) -> TaskFailure {
         }
         FlaggingError::InvalidClipChannelBins if !calibration => {
             TaskFailure::execution(error.to_string()).at("chanbin")
+        }
+        FlaggingError::ObservationUnsupported { parameter, reason } => {
+            TaskFailure::validation(reason).at(parameter)
+        }
+        FlaggingError::Msv4SummarySelector { parameter, reason } => {
+            TaskFailure::execution(reason).at(parameter)
+        }
+        FlaggingError::ObservationOverBudget { .. } => TaskFailure::execution(error.to_string()),
+        FlaggingError::MissingClipColumn
+        | FlaggingError::MissingTfcropColumn
+        | FlaggingError::MissingRflagColumn
+            if !calibration =>
+        {
+            TaskFailure::validation(error.to_string()).at("datacolumn")
         }
         error => TaskFailure::execution(error.to_string()).at("flag-list-agent"),
     }

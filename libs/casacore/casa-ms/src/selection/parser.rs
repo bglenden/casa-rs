@@ -784,34 +784,80 @@ fn timerange_defaults(
     })
 }
 
-fn build_timerange_clause(value: &str, defaults: TimeSelectionDefaults) -> MsResult<String> {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TimeBound {
+    Ge(f64),
+    Le(f64),
+    Gt(f64),
+    Lt(f64),
+    Range(f64, f64),
+    Near(f64, f64),
+}
+
+impl TimeBound {
+    pub(crate) fn contains(self, mjd_seconds: f64) -> bool {
+        match self {
+            Self::Ge(start) => mjd_seconds >= start,
+            Self::Le(end) => mjd_seconds <= end,
+            Self::Gt(start) => mjd_seconds > start,
+            Self::Lt(end) => mjd_seconds < end,
+            Self::Range(start, end) => mjd_seconds >= start && mjd_seconds <= end,
+            Self::Near(center, tol) => (mjd_seconds - center).abs() <= tol,
+        }
+    }
+}
+
+pub(crate) fn parse_time_bounds(
+    selector: &str,
+    first_mjd_seconds: f64,
+    exposure_seconds: f64,
+) -> MsResult<Vec<TimeBound>> {
+    let calendar = MvTime::from_mjd_seconds(first_mjd_seconds);
+    let time_of_day = first_mjd_seconds.rem_euclid(86_400.0);
+    let hour = (time_of_day / 3_600.0).floor() as u32;
+    let minute = ((time_of_day / 60.0).floor() as u32) % 60;
+    let second = time_of_day - f64::from(hour) * 3_600.0 - f64::from(minute) * 60.0;
+    let defaults = TimeSelectionDefaults {
+        year: calendar.year(),
+        month: calendar.month(),
+        day: calendar.month_day(),
+        hour,
+        minute,
+        second,
+        exposure_seconds,
+    };
+    let mut bounds = Vec::new();
+    for raw_clause in selector.split(',') {
+        let clause = raw_clause.trim();
+        if clause.is_empty() {
+            continue;
+        }
+        bounds.push(parse_time_bound(clause, defaults)?);
+    }
+    if bounds.is_empty() {
+        return Err(MsError::VersionError(
+            "timerange selector was empty".to_string(),
+        ));
+    }
+    Ok(bounds)
+}
+
+fn parse_time_bound(value: &str, defaults: TimeSelectionDefaults) -> MsResult<TimeBound> {
     if let Some(rest) = value.strip_prefix(">=") {
         let time = resolve_time_spec(parse_partial_time_spec(rest)?, defaults, None)?;
-        return Ok(format!(
-            "(TIME >= {})",
-            format_float_compact(time.as_mjd_seconds(), 6)
-        ));
+        return Ok(TimeBound::Ge(time.as_mjd_seconds()));
     }
     if let Some(rest) = value.strip_prefix("<=") {
         let time = resolve_time_spec(parse_partial_time_spec(rest)?, defaults, None)?;
-        return Ok(format!(
-            "(TIME <= {})",
-            format_float_compact(time.as_mjd_seconds(), 6)
-        ));
+        return Ok(TimeBound::Le(time.as_mjd_seconds()));
     }
     if let Some(rest) = value.strip_prefix('>') {
         let time = resolve_time_spec(parse_partial_time_spec(rest)?, defaults, None)?;
-        return Ok(format!(
-            "(TIME > {})",
-            format_float_compact(time.as_mjd_seconds(), 6)
-        ));
+        return Ok(TimeBound::Gt(time.as_mjd_seconds()));
     }
     if let Some(rest) = value.strip_prefix('<') {
         let time = resolve_time_spec(parse_partial_time_spec(rest)?, defaults, None)?;
-        return Ok(format!(
-            "(TIME < {})",
-            format_float_compact(time.as_mjd_seconds(), 6)
-        ));
+        return Ok(TimeBound::Lt(time.as_mjd_seconds()));
     }
     if let Some((left, right)) = value.split_once('~') {
         let start = resolve_time_spec(parse_partial_time_spec(left)?, defaults, None)?;
@@ -821,30 +867,43 @@ fn build_timerange_clause(value: &str, defaults: TimeSelectionDefaults) -> MsRes
                 "timerange selector {value:?} has an end before its start"
             )));
         }
-        return Ok(format!(
-            "(TIME >= {} AND TIME <= {})",
-            format_float_compact(start.as_mjd_seconds(), 6),
-            format_float_compact(end.as_mjd_seconds(), 6)
+        return Ok(TimeBound::Range(
+            start.as_mjd_seconds(),
+            end.as_mjd_seconds(),
         ));
     }
     if let Some((left, right)) = value.split_once('+') {
         let start = resolve_time_spec(parse_partial_time_spec(left)?, defaults, None)?;
         let duration_seconds = parse_duration_seconds(right)?;
-        let end = start.as_mjd_seconds() + duration_seconds;
-        return Ok(format!(
-            "(TIME >= {} AND TIME <= {})",
-            format_float_compact(start.as_mjd_seconds(), 6),
-            format_float_compact(end, 6)
+        return Ok(TimeBound::Range(
+            start.as_mjd_seconds(),
+            start.as_mjd_seconds() + duration_seconds,
         ));
     }
-
     let center = resolve_time_spec(parse_partial_time_spec(value)?, defaults, None)?;
-    let tolerance = defaults.exposure_seconds / 2.0;
-    Ok(format!(
-        "(ABS(TIME - {}) <= {})",
-        format_float_compact(center.as_mjd_seconds(), 6),
-        format_float_compact(tolerance, 6)
+    Ok(TimeBound::Near(
+        center.as_mjd_seconds(),
+        defaults.exposure_seconds / 2.0,
     ))
+}
+
+fn build_timerange_clause(value: &str, defaults: TimeSelectionDefaults) -> MsResult<String> {
+    match parse_time_bound(value, defaults)? {
+        TimeBound::Ge(v) => Ok(format!("(TIME >= {})", format_float_compact(v, 6))),
+        TimeBound::Le(v) => Ok(format!("(TIME <= {})", format_float_compact(v, 6))),
+        TimeBound::Gt(v) => Ok(format!("(TIME > {})", format_float_compact(v, 6))),
+        TimeBound::Lt(v) => Ok(format!("(TIME < {})", format_float_compact(v, 6))),
+        TimeBound::Range(a, b) => Ok(format!(
+            "(TIME >= {} AND TIME <= {})",
+            format_float_compact(a, 6),
+            format_float_compact(b, 6)
+        )),
+        TimeBound::Near(center, tol) => Ok(format!(
+            "(ABS(TIME - {}) <= {})",
+            format_float_compact(center, 6),
+            format_float_compact(tol, 6)
+        )),
+    }
 }
 
 fn parse_partial_time_spec(value: &str) -> MsResult<PartialTimeSpec> {

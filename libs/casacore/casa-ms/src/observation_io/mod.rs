@@ -26,6 +26,8 @@ mod msv4;
 mod namespace;
 #[cfg(unix)]
 pub mod pointing_plot;
+#[cfg(unix)]
+pub mod selection;
 pub(crate) mod summary;
 mod update;
 

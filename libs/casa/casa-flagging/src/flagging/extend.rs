@@ -84,7 +84,7 @@ pub(super) fn apply(
     Ok(changed)
 }
 
-pub(super) fn valid_request(request: &FlagDataRequest) -> bool {
+pub(crate) fn valid_request(request: &FlagDataRequest) -> bool {
     // The CASA constructor uses these comparisons directly. A NaN disables
     // its percentage test, so neighbor growth and polarization can still run.
     let invalid = if request.extension_enabled {

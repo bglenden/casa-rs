@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//! Regression tests for PR 2 `#1055` code-review findings in `casa-mstransform`.
+
+use std::path::Path;
+
+use casa_core::{ArrayValue, ScalarValue, Value};
+use casa_ms::MeasurementSet;
+use casa_ms::observation_io::{Msv4Observation, OpenOptions, open};
+use casa_ms::selection::MsSelection;
+use casa_mstransform::concat::{ConcatRequest, concat};
+use casa_mstransform::{
+    ContinuumFitOptions, MsTransformRequest, MsTransformTaskOptions, TimeAverageOptions,
+    TransformDataColumn, TransformOutputFormat, mstransform_task,
+};
+use casa_tables::{RowRange, Table, TableOptions};
+
+use super::fixture;
+
+fn base_transform_request(input: &Path, output: &Path) -> MsTransformRequest {
+    MsTransformRequest {
+        input_ms: input.to_path_buf(),
+        output_ms: output.to_path_buf(),
+        selection: MsSelection::default(),
+        spw: String::new(),
+        data_column: TransformDataColumn::Data,
+        keep_flags: true,
+        width: 1,
+    }
+}
+
+#[test]
+fn concat_msv4_distinguishes_same_scan_number_with_different_intents() {
+    let root = tempfile::tempdir().expect("root");
+    let first = fixture(root.path(), "ms_trial.ms");
+    let second_dir = root.path().join("second");
+    std::fs::create_dir_all(&second_dir).expect("mkdir");
+    let second = fixture(&second_dir, "ms_trial.ms");
+
+    {
+        let mut s1 = Table::open(TableOptions::new(first.join("STATE"))).expect("state 1");
+        s1.fill_column_range(
+            "OBS_MODE",
+            RowRange::new(0, 1),
+            Value::Scalar(ScalarValue::String("OBSERVE_TARGET".to_string())),
+        )
+        .expect("set intent 1");
+        s1.save(TableOptions::new(first.join("STATE")))
+            .expect("save 1");
+        let mut ms1 = MeasurementSet::open(&first).expect("ms1");
+        let n1 = ms1.main_table().row_count();
+        ms1.main_table_mut()
+            .fill_column_range(
+                "STATE_ID",
+                RowRange::new(0, n1),
+                Value::Scalar(ScalarValue::Int32(0)),
+            )
+            .expect("set state_id 1");
+        ms1.save().expect("save ms1");
+    }
+    {
+        let mut s2 = Table::open(TableOptions::new(second.join("STATE"))).expect("state 2");
+        s2.fill_column_range(
+            "OBS_MODE",
+            RowRange::new(0, 1),
+            Value::Scalar(ScalarValue::String("CALIBRATE_FLUX".to_string())),
+        )
+        .expect("set intent 2");
+        s2.save(TableOptions::new(second.join("STATE")))
+            .expect("save 2");
+
+        let mut ms2 = MeasurementSet::open(&second).expect("ms2");
+        let n = ms2.main_table().row_count();
+        ms2.main_table_mut()
+            .fill_column_range(
+                "STATE_ID",
+                RowRange::new(0, n),
+                Value::Scalar(ScalarValue::Int32(0)),
+            )
+            .expect("set state_id 2");
+        for r in 0..n {
+            let t = match ms2
+                .main_table()
+                .cell_accessor(r, "TIME")
+                .expect("t")
+                .scalar()
+                .expect("scalar")
+            {
+                ScalarValue::Float64(x) => x + 3600.0,
+                _ => panic!("TIME float64"),
+            };
+            let main = ms2.main_table_mut();
+            main.fill_column_range(
+                "TIME",
+                RowRange::new(r, r + 1),
+                Value::Scalar(ScalarValue::Float64(t)),
+            )
+            .expect("set t");
+            main.fill_column_range(
+                "TIME_CENTROID",
+                RowRange::new(r, r + 1),
+                Value::Scalar(ScalarValue::Float64(t)),
+            )
+            .expect("set tc");
+        }
+        ms2.save().expect("save second");
+    }
+
+    let out = root.path().join("concat_intents.ps.zarr");
+    let req = ConcatRequest {
+        vis: vec![first, second],
+        concatvis: out.clone(),
+        freqtol: serde_json::json!(""),
+        dirtol: serde_json::json!(""),
+        respectname: false,
+        timesort: false,
+        copypointing: false,
+        visweightscale: vec![],
+        forcesingleephemfield: serde_json::json!(""),
+        outformat: "msv4".to_string(),
+    };
+    let report = concat(&req).expect("concat distinct intents into msv4");
+    assert_eq!(report.rows, 240);
+    let obs = Msv4Observation::open(&out).expect("reopen concat msv4");
+    assert_eq!(obs.catalogue().partitions.len(), 2);
+    assert_eq!(
+        obs.catalogue().partitions[0].intents,
+        vec!["OBSERVE_TARGET".to_string()]
+    );
+    assert_eq!(
+        obs.catalogue().partitions[1].intents,
+        vec!["CALIBRATE_FLUX".to_string()]
+    );
+    assert!(
+        obs.catalogue().scans[0]
+            .intents
+            .contains(&"OBSERVE_TARGET".to_string())
+    );
+    assert!(
+        obs.catalogue().scans[0]
+            .intents
+            .contains(&"CALIBRATE_FLUX".to_string())
+    );
+}
+
+#[test]
+fn mstransform_observation_preserves_zero_weight_visibility_and_flagged_zero_weight() {
+    let root = tempfile::tempdir().expect("root");
+    let ms_path = fixture(root.path(), "ms_trial.ms");
+    {
+        let mut ms = MeasurementSet::open(&ms_path).expect("open");
+        let zeros_w = Value::Array(ArrayValue::Float32(ndarray::ArrayD::zeros(ndarray::IxDyn(
+            &[4],
+        ))));
+        let all_true = Value::Array(ArrayValue::Bool(ndarray::ArrayD::from_elem(
+            ndarray::IxDyn(&[4, 8]),
+            true,
+        )));
+        let main = ms.main_table_mut();
+        main.fill_column_range("WEIGHT", RowRange::new(0, 2), zeros_w)
+            .expect("w01");
+        main.fill_column_range("FLAG", RowRange::new(1, 2), all_true)
+            .expect("f1");
+        ms.save().expect("save");
+    }
+    let orig_data = {
+        let ms = MeasurementSet::open(&ms_path).expect("open");
+        let ArrayValue::Complex32(arr) = ms
+            .main_table()
+            .cell_accessor(0, "DATA")
+            .expect("cell")
+            .array()
+            .expect("arr")
+        else {
+            panic!("DATA");
+        };
+        arr[[0, 0]]
+    };
+    assert_ne!(orig_data.norm(), 0.0);
+
+    // Stage through MSv4 so the return to MSv2 runs through transform/observation.
+    let v4 = root.path().join("zero_w.ps.zarr");
+    let req_v4 = base_transform_request(&ms_path, &v4);
+    mstransform_task(
+        &req_v4,
+        &MsTransformTaskOptions {
+            output_format: TransformOutputFormat::Msv4,
+            ..MsTransformTaskOptions::default()
+        },
+    )
+    .expect("transform to msv4");
+
+    let out = root.path().join("zero_w_back.ms");
+    let req_back = base_transform_request(&v4, &out);
+    mstransform_task(
+        &req_back,
+        &MsTransformTaskOptions {
+            output_format: TransformOutputFormat::Msv2,
+            ..MsTransformTaskOptions::default()
+        },
+    )
+    .expect("transform back to msv2");
+
+    let out_ms = MeasurementSet::open(&out).expect("open out");
+    let ArrayValue::Complex32(d0) = out_ms
+        .main_table()
+        .cell_accessor(0, "DATA")
+        .expect("cell")
+        .array()
+        .expect("arr")
+    else {
+        panic!("DATA");
+    };
+    let ArrayValue::Float32(w1) = out_ms
+        .main_table()
+        .cell_accessor(1, "WEIGHT")
+        .expect("cell")
+        .array()
+        .expect("arr")
+    else {
+        panic!("WEIGHT");
+    };
+    assert!((d0[[0, 0]] - orig_data).norm() < 1e-6);
+    assert_eq!(w1[[0]], 0.0);
+}
+
+#[test]
+fn mstransform_observation_flushes_early_dropout_and_updates_window_metadata() {
+    let root = tempfile::tempdir().expect("root");
+    let ms_path = fixture(root.path(), "ms_trial.ms");
+    {
+        let mut ms = MeasurementSet::open(&ms_path).expect("open");
+        let rows = ms.main_table().row_count();
+        let all_true = Value::Array(ArrayValue::Bool(ndarray::ArrayD::from_elem(
+            ndarray::IxDyn(&[4, 8]),
+            true,
+        )));
+        for r in 10..rows {
+            let a1 = match ms
+                .main_table()
+                .cell_accessor(r, "ANTENNA1")
+                .expect("cell")
+                .scalar()
+                .expect("s")
+            {
+                ScalarValue::Int32(x) => *x,
+                _ => panic!("i32"),
+            };
+            let a2 = match ms
+                .main_table()
+                .cell_accessor(r, "ANTENNA2")
+                .expect("cell")
+                .scalar()
+                .expect("s")
+            {
+                ScalarValue::Int32(x) => *x,
+                _ => panic!("i32"),
+            };
+            if a1 == 0 && a2 == 1 {
+                ms.main_table_mut()
+                    .fill_column_range("FLAG", RowRange::new(r, r + 1), all_true.clone())
+                    .expect("flag");
+                ms.main_table_mut()
+                    .fill_column_range(
+                        "FLAG_ROW",
+                        RowRange::new(r, r + 1),
+                        Value::Scalar(ScalarValue::Bool(true)),
+                    )
+                    .expect("fr");
+            }
+        }
+        ms.save().expect("save");
+    }
+
+    let out = root.path().join("dropout.ps.zarr");
+    let mut req = base_transform_request(&ms_path, &out);
+    req.keep_flags = false;
+    req.spw = "0:2~5".to_string();
+    req.width = 2;
+    let opts = MsTransformTaskOptions {
+        output_format: TransformOutputFormat::Msv4,
+        time_averaging: Some(TimeAverageOptions {
+            interval_seconds: 20.0,
+            span_scans: false,
+            span_states: false,
+            span_fields: false,
+            max_uvw_distance: 0.0,
+        }),
+        ..MsTransformTaskOptions::default()
+    };
+    mstransform_task(&req, &opts).expect("transform with early dropout");
+
+    let obs = open(&out, &OpenOptions::default()).expect("open");
+    let cat = obs.catalogue();
+    assert_eq!(cat.windows.len(), 1);
+    let win = &cat.windows[0];
+    let entry = cat.partition(cat.partition_ids()[0]);
+    assert_eq!(entry.frequencies_hz.len(), 2);
+    let expected_bw: f64 = entry.channel_widths_hz.iter().map(|w| w.abs()).sum();
+    if let Some(total_bw) = win.total_bandwidth_hz {
+        assert!((total_bw - expected_bw).abs() < 1e-3);
+    }
+    if let Some(ebw) = &win.effective_bandwidths_hz {
+        assert_eq!(ebw.len(), 2);
+    }
+}
+
+#[test]
+fn mstransform_observation_fitspw_none_leaves_visibilities_untouched() {
+    let root = tempfile::tempdir().expect("root");
+    let ms_path = fixture(root.path(), "ms_trial.ms");
+    let orig_d0 = {
+        let ms = MeasurementSet::open(&ms_path).expect("open");
+        let ArrayValue::Complex32(arr) = ms
+            .main_table()
+            .cell_accessor(0, "DATA")
+            .expect("cell")
+            .array()
+            .expect("arr")
+        else {
+            panic!("DATA");
+        };
+        arr[[0, 3]]
+    };
+
+    let out = root.path().join("fitspw_none.ps.zarr");
+    let req = base_transform_request(&ms_path, &out);
+    let opts = MsTransformTaskOptions {
+        output_format: TransformOutputFormat::Msv4,
+        continuum: Some(ContinuumFitOptions {
+            fit_spw: "NONE".to_string(),
+            order: 1,
+            want_continuum: true,
+            reweight: false,
+            iterations: 1,
+            threads: 1,
+        }),
+        ..MsTransformTaskOptions::default()
+    };
+    mstransform_task(&req, &opts).expect("fitspw=NONE");
+
+    let out_ms = root.path().join("fitspw_none_back.ms");
+    let back_req = base_transform_request(&out, &out_ms);
+    mstransform_task(
+        &back_req,
+        &MsTransformTaskOptions {
+            output_format: TransformOutputFormat::Msv2,
+            ..MsTransformTaskOptions::default()
+        },
+    )
+    .expect("read back");
+    let ms_out = MeasurementSet::open(&out_ms).expect("open out");
+    let ArrayValue::Complex32(d0) = ms_out
+        .main_table()
+        .cell_accessor(0, "DATA")
+        .expect("cell")
+        .array()
+        .expect("arr")
+    else {
+        panic!("DATA");
+    };
+    assert!((d0[[0, 3]] - orig_d0).norm() < 1e-6);
+}

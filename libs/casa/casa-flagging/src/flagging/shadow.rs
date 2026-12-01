@@ -68,11 +68,11 @@ pub(super) fn apply(
     apply_geometric_flags(ms, &affected, channels, correlations, cancellation)
 }
 
-struct Baseline {
-    centroid: f64,
-    first: usize,
-    second: usize,
-    uvw_m: [f64; 3],
+pub(crate) struct Baseline {
+    pub(crate) centroid: f64,
+    pub(crate) first: usize,
+    pub(crate) second: usize,
+    pub(crate) uvw_m: [f64; 3],
 }
 
 fn shadowed_rows(
@@ -237,7 +237,7 @@ fn read_baselines(
         .collect()
 }
 
-fn shadowed_antennas<'a>(
+pub(crate) fn shadowed_antennas<'a>(
     antennas: &[ShadowAntenna],
     observed: impl IntoIterator<Item = &'a Baseline>,
     tolerance: f64,
@@ -273,7 +273,7 @@ fn shadowed_antennas<'a>(
     Ok(shadowed)
 }
 
-fn project_positions(
+pub(crate) fn project_positions(
     antennas: &[ShadowAntenna],
     center: &MDirection,
     centroid: f64,

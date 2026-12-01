@@ -377,14 +377,7 @@ fn partition(
         entry.frequencies_hz.len(),
         entry.correlations.len(),
     ];
-    let requested = chunk_shape(extents);
-    let chunks: [u64; 4] = std::array::from_fn(|axis| {
-        let extent = extents[axis].max(1) as u64;
-        match requested[axis] {
-            0 => extent,
-            chunk => chunk.min(extent),
-        }
-    });
+    let chunks = super::resolve_chunks(chunk_shape(extents), extents);
     let storage = Msv4StorageOptions {
         dataset_name: name.to_string(),
         creator: options.creator.clone(),

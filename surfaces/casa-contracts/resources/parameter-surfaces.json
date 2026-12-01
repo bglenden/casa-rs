@@ -13837,7 +13837,26 @@
             "python": {"name": "reindex"},
             "presentation": {"label": "Reindex", "group": "Output", "advanced": true}
           }
-        }      ]
+        },
+        {
+          "name": "outformat",
+          "concept": {"id": "ms.transform.outformat", "semantic_revision": 1},
+          "order": 55,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": "msv2"}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--outformat"], "metavar": "FORMAT"},
+            "provider": {"field": "outformat", "adapter": "identity"},
+            "python": {"name": "outformat", "keyword_only": true},
+            "presentation": {"label": "Output Format", "group": "Output"}
+          },
+          "reviewed_homonym": {
+            "review_id": "ADR-0006",
+            "reason": "mstransform and split select the output MeasurementSet format."
+          }
+        }
+      ]
     },
     {
       "kind": "task",
@@ -14158,7 +14177,22 @@
             "python": {"name": "msselect", "keyword_only": true},
             "presentation": {"label": "MS Select", "group": "Selection"}
           }
-        }      ]
+        },
+        {
+          "name": "outformat",
+          "concept": {"id": "ms.transform.outformat", "semantic_revision": 1},
+          "order": 20,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": "msv2"}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--outformat"], "metavar": "FORMAT"},
+            "provider": {"field": "outformat", "adapter": "identity"},
+            "python": {"name": "outformat", "keyword_only": true},
+            "presentation": {"label": "Output Format", "group": "Output"}
+          }
+        }
+      ]
     },
     {
       "kind": "task",
@@ -38311,6 +38345,59 @@
           "unimplemented": {
             "issue": 939,
             "equivalent": []
+          }
+        },
+        {
+          "name": "outformat",
+          "concept": {
+            "id": "ms.concat.outformat",
+            "semantic_revision": 1
+          },
+          "order": 9,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--outformat"
+              ],
+              "false_flags": [],
+              "metavar": "FORMAT"
+            },
+            "provider": {
+              "field": "outformat",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "outformat",
+              "type_hint": null,
+              "keyword_only": true
+            },
+            "presentation": {
+              "label": "Output Format",
+              "group": "Output",
+              "advanced": false,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": {
+            "review_id": "ADR-0006",
+            "reason": "concat selects or preserves the format written by the task."
           }
         }
       ]

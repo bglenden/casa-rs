@@ -13,8 +13,6 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-#[cfg(all(unix, feature = "msv4"))]
-use std::path::Path;
 
 use casa_core::ArrayValue;
 use casa_core::cancellation::Cancellation;
@@ -28,8 +26,6 @@ use super::{
     load_i32_cells,
 };
 use casa_ms::MeasurementSet;
-#[cfg(all(unix, feature = "msv4"))]
-use casa_ms::observation_io::Msv4FlagSelection;
 use casa_ms::stokes_name;
 
 /// Rows read at once; the summary holds a block's ids, never all of them.
@@ -45,7 +41,7 @@ pub struct FlagCounts {
 }
 
 impl FlagCounts {
-    fn add(&mut self, other: Self) {
+    pub(crate) fn add(&mut self, other: Self) {
         self.flagged += other.flagged;
         self.total += other.total;
     }
@@ -88,7 +84,7 @@ impl Default for FlagSummaryOptions {
 }
 
 impl FlagSummaryOptions {
-    fn includes(self, counts: FlagCounts) -> bool {
+    pub(crate) fn includes(self, counts: FlagCounts) -> bool {
         let fraction = counts.flagged as f64 / counts.total as f64;
         !((self.minabs > 0 && counts.flagged < self.minabs as u64)
             || (self.maxabs >= 0 && counts.flagged > self.maxabs as u64)
@@ -139,7 +135,7 @@ pub struct FlagSummaryBreakdown {
 }
 
 impl FlagSummaryBreakdown {
-    fn with_options(options: FlagSummaryOptions) -> Self {
+    pub(crate) fn with_options(options: FlagSummaryOptions) -> Self {
         Self {
             antenna_scan: options.basecnt.then(BTreeMap::new),
             baseline: options.basecnt.then(BTreeMap::new),
@@ -149,7 +145,7 @@ impl FlagSummaryBreakdown {
         }
     }
 
-    fn filter_entries(&mut self, options: FlagSummaryOptions) {
+    pub(crate) fn filter_entries(&mut self, options: FlagSummaryOptions) {
         if !options.has_bounds() {
             return;
         }
@@ -346,93 +342,6 @@ fn summary_report(summary: FlagSummaryBreakdown, selected_rows: usize) -> FlagDa
         rflag_report: None,
         summary: Some(summary),
     }
-}
-
-/// Summarize the stored flags of an MSv4 base observation, with optional
-/// field, scan and whole spectral-window selectors.
-/// The projection estimate receives the maximum number of entries and
-/// key bytes for a caller that encodes the report into another representation.
-///
-/// # Errors
-/// The source cannot be read or the operation is cancelled.
-#[cfg(all(unix, feature = "msv4"))]
-pub fn flagdata_msv4_summary(
-    path: &Path,
-    selectors: Msv4FlagSelection<'_>,
-    spwchan: bool,
-    spwcorr: bool,
-    cancellation: Option<&Cancellation>,
-    reserve_result: impl FnOnce(usize, usize) -> usize,
-) -> Result<FlagDataReport, FlaggingError> {
-    use casa_ms::observation_io::{PlainSummaryError, visit_msv4_flag_rows};
-
-    check_cancelled(cancellation)?;
-    let mut summary = FlagSummaryBreakdown::with_options(FlagSummaryOptions {
-        spwchan,
-        spwcorr,
-        ..FlagSummaryOptions::default()
-    });
-    let mut selected_rows = 0;
-    let result = visit_msv4_flag_rows(
-        path,
-        selectors,
-        spwchan,
-        spwcorr,
-        cancellation,
-        |entries, key_bytes| {
-            let axes = 7 + usize::from(spwchan) + usize::from(spwcorr);
-            // Separate maps can each need a partly occupied root node.
-            casa_core::memory::btree_node_bytes::<String, FlagCounts>(
-                entries.saturating_add(axes * 4),
-            )
-            .saturating_add(key_bytes)
-            .saturating_add(reserve_result(entries, key_bytes))
-        },
-        |row| {
-            let count = row.correlations.len();
-            let counts = tally_flags(
-                &mut summary,
-                row.window,
-                0..row.channels,
-                0..count,
-                |plane| Cow::Borrowed(row.correlations[plane]),
-                |plane, channel| row.flags[channel * count + plane] != 0,
-            );
-            summary.add_row_counts(
-                SummaryAxes {
-                    antennas: row.antennas,
-                    autocorrelation: row.autocorrelation,
-                    field: row.field,
-                    array: row.array,
-                    observation: i64::from(row.observation),
-                    scan: row.scan,
-                    spw: row.window,
-                },
-                counts,
-            );
-            selected_rows += 1;
-        },
-    );
-    check_cancelled(cancellation)?;
-    let outcome = result.map_err(|source| match source {
-        PlainSummaryError::Selector { parameter, reason } => {
-            FlaggingError::Msv4SummarySelector { parameter, reason }
-        }
-        source => FlaggingError::MutateFlags {
-            path: path.display().to_string(),
-            reason: source.to_string(),
-        },
-    })?;
-    if outcome.is_break() {
-        return Err(FlaggingError::Interrupted);
-    }
-    if selectors.is_selected() && selected_rows == 0 {
-        return Err(FlaggingError::MutateFlags {
-            path: path.display().to_string(),
-            reason: "MSSelectionNullSelection : The selected table has zero rows.".into(),
-        });
-    }
-    Ok(summary_report(summary, selected_rows))
 }
 
 /// CASA's summary of the flags of `rows`, counting the channels
