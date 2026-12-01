@@ -334,7 +334,11 @@ fn a_default_reader_can_save_main_after_its_selected_row_session() {
     assert_cpp_relocks(&path);
     let disk = MeasurementSet::open(&path).unwrap();
     assert_eq!(
-        disk.main_table().get_scalar_cell(0, "SCAN_NUMBER").unwrap(),
+        disk.main_table()
+            .cell_accessor(0, "SCAN_NUMBER")
+            .unwrap()
+            .scalar()
+            .unwrap(),
         &ScalarValue::Int32(12)
     );
     assert_eq!(

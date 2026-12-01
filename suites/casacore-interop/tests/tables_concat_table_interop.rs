@@ -209,7 +209,7 @@ fn a_default_concatenation_retains_member_locks_and_casacore_in_use_marks() {
     assert_refused();
     assert!(reader.lock(LockType::Read, 1).unwrap());
     assert_eq!(
-        reader.get_scalar_cell(0, "id").unwrap(),
+        reader.cell_accessor(0, "id").unwrap().scalar().unwrap(),
         &ScalarValue::Int32(1)
     );
     drop(reader);
