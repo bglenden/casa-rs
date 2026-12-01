@@ -14,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 const SECONDS_PER_DAY: f64 = 86_400.0;
 const MICROARCSEC_PER_RAD: f64 = 180.0 / std::f64::consts::PI * 3600.0 * 1.0e6;
 
-/// The bound for every direction law, a thousand times below 1 mas. The laws
+/// The bound for the celestial direction laws, a thousand times below 1 mas. The laws
 /// compare casacore's direction vector, which `MCDirection` leaves
 /// unnormalized after its 10-digit galactic and FK4 matrices. The latitude
 /// casacore reports, `asin(z)` of that vector, carries a further
@@ -180,6 +180,63 @@ fn b1950_matches_casacore_with_and_without_an_epoch() {
     ];
     let epochs = [None, Some(EPOCHS_MJD[0]), Some(EPOCHS_MJD[1])];
     assert_routes(&routes, &epochs, IauModel::Iau1976_1980);
+}
+
+/// B1950 reaches the apparent and terrestrial frames through FK4 apparent
+/// place. The J2000 route is several arcseconds away from casacore.
+#[test]
+fn b1950_apparent_and_terrestrial_routes_match_casacore() {
+    use DirectionRef::*;
+
+    let routes = [APP, TOPO, HADEC, AZEL, AZELSW, AZELGEO, AZELSWGEO, ITRF];
+    let samples = [(1.0, 0.5), (4.0, -0.9), (0.2, 1.3)];
+    let mut failures = Vec::new();
+    for epoch in [51_544.5, 60_000.25] {
+        let frame = frame(Some(epoch), IauModel::Iau1976_1980)
+            .with_position(MPosition::new_wgs84(VLA_LON, VLA_LAT, VLA_H));
+        for target in routes {
+            let tolerance = if matches!(target, APP | TOPO) {
+                MAX_DIRECTION_SEPARATION_MICROARCSEC
+            } else {
+                1_000.0
+            };
+            for (from, to) in [(B1950, target), (target, B1950)] {
+                let mut worst: f64 = 0.0;
+                for (lon, lat) in samples {
+                    let rust = MDirection::from_angles(lon, lat, from)
+                        .convert_to(to, &frame)
+                        .unwrap()
+                        .cosines();
+                    let (cpp_lon, cpp_lat) = MeasuresOracle::direction_convert(
+                        lon,
+                        lat,
+                        from.as_str(),
+                        to.as_str(),
+                        epoch,
+                        VLA_LON,
+                        VLA_LAT,
+                        VLA_H,
+                    )
+                    .unwrap();
+                    let cpp = MDirection::from_angles(cpp_lon, cpp_lat, to).cosines();
+                    let context = format_args!("{from}->{to} MJD {epoch} of ({lon}, {lat})");
+                    let separation = vector_separation(usable(rust, context), usable(cpp, context));
+                    worst = worst.max(separation * MICROARCSEC_PER_RAD);
+                }
+                eprintln!("{from}->{to} MJD {epoch}: max separation {worst:.4} uas");
+                if worst >= tolerance {
+                    failures.push(format!(
+                        "{from}->{to} MJD {epoch}: {worst:.4} uas exceeds {tolerance} uas"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "B1950 apparent routes exceed their casacore error bounds:\n{}",
+        failures.join("\n")
+    );
 }
 
 /// At epochs the IERS tables do not cover (1941 and 2058), casacore's dUT1
