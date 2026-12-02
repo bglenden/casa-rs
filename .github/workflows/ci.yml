@@ -9,7 +9,7 @@ on:
       scope:
         description: Hosted checks to run
         type: choice
-        options: [affected, static, full]
+        options: [affected, static, full, release]
         default: affected
       base_sha:
         description: Full merge-base commit SHA (required for affected checks)
@@ -54,8 +54,8 @@ jobs:
             case "$CI_SCOPE" in
               affected) args+=(--base "$CI_BASE_SHA") ;;
               static) args+=(--static) ;;
-              full) ;;
-              *) echo "Select affected, static or full checks" >&2; exit 1 ;;
+              full|release) ;;
+              *) echo "Select affected, static, full or release checks" >&2; exit 1 ;;
             esac
           fi
           python3 -B scripts/test-ci-scope.py
@@ -293,7 +293,7 @@ jobs:
         run: scripts/build-python-docs.sh site
 
   smoke:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.scope == 'release')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -301,6 +301,9 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Install FFTW development libraries
+        run: sudo apt-get update && sudo apt-get install -y libfftw3-dev pkg-config
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -340,7 +343,7 @@ jobs:
         run: scripts/test-install-suite.sh --hide-checkout
 
   coverage:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.scope == 'release')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -348,6 +351,9 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Install FFTW development libraries
+        run: sudo apt-get update && sudo apt-get install -y libfftw3-dev pkg-config
 
       - name: Install LLVM coverage tools
         run: rustup component add llvm-tools-preview

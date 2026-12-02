@@ -9,7 +9,7 @@ Usage: scripts/run-coverage.sh [--ci-like]
 Runs the workspace LLVM source-coverage gate.
 
 Options:
-  --ci-like  Rebuild with `PKG_CONFIG=/usr/bin/false` so coverage matches the
+  --ci-like  Rebuild with casacore C++ discovery disabled so coverage matches the
              GitHub Actions minimal environment where casacore C++ interop is
              unavailable.
 EOF
@@ -39,11 +39,11 @@ coverage_fail_under="${COVERAGE_FAIL_UNDER:-75}"
 coverage_target="${COVERAGE_TARGET:-78}"
 
 if [[ "$ci_like" == "true" ]]; then
-  echo "==> Running CI-like coverage (forcing pkg-config casacore lookup to fail)"
+  echo "==> Running CI-like coverage (disabling casacore C++ discovery)"
   # `has_casacore_cpp` is decided in build.rs, so clear existing artifacts before
   # switching to the CI-like no-casacore configuration.
   cargo llvm-cov clean --workspace
-  export PKG_CONFIG=/usr/bin/false
+  export CASACORE_NO_PKG_CONFIG=1
 fi
 
 export CARGO_INCREMENTAL=0
