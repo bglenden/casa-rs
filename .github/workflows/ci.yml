@@ -390,4 +390,4 @@ jobs:
       - name: Run coverage (line)
         env:
           PYTHON_BIN: python
-        run: scripts/run-coverage.sh --ci-like
+        run: scripts/run-coverage.sh --ci-like --casa-pairs

@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: scripts/run-coverage.sh [--ci-like]
+Usage: scripts/run-coverage.sh [--ci-like] [--casa-pairs]
 
 Runs the workspace LLVM source-coverage gate using Rust and Python tests.
 
@@ -12,6 +12,7 @@ Options:
   --ci-like  Rebuild with casacore C++ discovery disabled so coverage matches the
              GitHub Actions minimal environment where casacore C++ interop is
              unavailable.
+  --casa-pairs  Also run paired MeasurementSet and image tests with CASA 6.7.6.14 on Linux x86-64.
 EOF
 }
 
@@ -19,10 +20,14 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 ci_like="false"
+python_checks=(--plot --editable-only)
 for arg in "$@"; do
   case "$arg" in
     --ci-like)
       ci_like="true"
+      ;;
+    --casa-pairs)
+      python_checks+=(--casa-pairs)
       ;;
     -h|--help|help)
       usage
@@ -95,7 +100,7 @@ run_llvm_cov() (
 
   # The editable extension covers Rust tool paths only exposed to Python.
   MATURIN_PEP517_ARGS="${MATURIN_PEP517_ARGS:-} --profile dev" \
-    scripts/test-python-package.sh --plot --editable-only || return
+    scripts/test-python-package.sh "${python_checks[@]}" || return
 
   cargo llvm-cov report \
     --ignore-filename-regex "$ignored_files" \
