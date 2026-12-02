@@ -8,12 +8,14 @@ export CARGO_INCREMENTAL=0
 
 extras="test"
 editable_only=false
+casa_pairs=false
 for flag in "$@"; do
   case "$flag" in
     --plot) extras="test,plot" ;;
     --editable-only) editable_only=true ;;
+    --casa-pairs) casa_pairs=true ;;
     *)
-      echo "usage: $0 [--plot] [--editable-only]" >&2
+      echo "usage: $0 [--plot] [--editable-only] [--casa-pairs]" >&2
       exit 2
       ;;
   esac
@@ -37,6 +39,7 @@ if [[ -z "${CASA_RS_MEASURESPATH:-}" ]]; then
 fi
 
 editable_venv="$tmp_root/editable-venv"
+tests_dir="$repo_root/frontends/casars-python/python/tests"
 
 echo "==> Installing editable casars package and running Python tests"
 "$python_bin" -m venv "$editable_venv"
@@ -44,7 +47,41 @@ source "$editable_venv/bin/activate"
 # The interrupt tests use the opt-in checkpoints in the editable build.
 MATURIN_PEP517_ARGS="${MATURIN_PEP517_ARGS:-} --features transform-test-hooks,flagdata-test-hooks,imstat-test-hooks,immoments-test-hooks,imregrid-test-hooks,immath-test-hooks,selected-image-test-hooks,solve-test-hooks" \
   python -m pip install -e "frontends/casars-python[$extras]"
-pytest frontends/casars-python/python/tests -q
+pytest "$tests_dir" -q
+if [[ "$casa_pairs" == true ]]; then
+  echo "==> Running paired MeasurementSet and image tests with CASA 6.7.6.14"
+  casa_wheels="$tmp_root/casa-wheels"
+  # Use the glibc 2.28 build. The glibc 2.34 wheel can load an incompatible
+  # libcrypto through its bundled libssl on the release runner.
+  python -m pip download --no-deps --only-binary=:all: --platform manylinux_2_28_x86_64 \
+    --dest "$casa_wheels" "casatools==6.7.6.14"
+  python -m pip install "$casa_wheels"/casatools-*.whl "casatasks==6.7.6.14" six
+
+  site_config="$tmp_root/casasiteconfig.py"
+  cat > "$site_config" <<'PYCONFIG'
+import os
+
+measurespath = os.environ["CASA_RS_MEASURESPATH"]
+datapath = [measurespath]
+data_auto_update = False
+measures_auto_update = False
+PYCONFIG
+  (
+    cd "$tmp_root"
+    export CASASITECONFIG="$site_config"
+    python -c 'from casatasks import version_string; assert version_string() == "6.7.6.14"'
+    pytest -q \
+      "$tests_dir/test_tools_ms_continuum.py" \
+      "$tests_dir/test_tools_ms_concatenate.py" \
+      "$tests_dir/test_tools_ms_fits.py" \
+      "$tests_dir/test_tools_ms_legacy_selection.py" \
+      "$tests_dir/test_tools_ms_legacy_visibility.py" \
+      "$tests_dir/test_tools_ms_visibility_ifraxis.py" \
+      "$tests_dir/test_image_decompose.py" \
+      "$tests_dir/test_image_convertflux.py" \
+      "$tests_dir/test_image_sepconvolve.py"
+  )
+fi
 deactivate
 if [[ "$editable_only" == true ]]; then
   exit 0
@@ -53,7 +90,6 @@ fi
 # The built wheel and sdist are tested too: an editable checkout can import
 # files a packaged install lacks. Their tests run from outside the source tree
 # and first prove that `casars` and `casars._core` come from the install.
-tests_dir="$repo_root/frontends/casars-python/python/tests"
 test_installed() {
   local venv="$1"
   shift
