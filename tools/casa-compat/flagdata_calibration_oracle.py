@@ -17,7 +17,6 @@ import numpy as np
 
 from calibration_gencal_tsys_oracle import attach_syscal
 from calibration_smoothcal_oracle import opened
-from flagmanager_calibration_oracle import assert_flags, original_columns, preserved
 from record_casa_returns import make_cal_ms
 
 
@@ -97,6 +96,8 @@ def cases(column, first_time):
 
 
 def exercise(root, reference, native, fixture_path, column):
+    from flagmanager_calibration_oracle import assert_flags, original_columns, preserved
+
     total, written = 0, 0
     with opened(fixture_path) as table:
         time = datetime(1858, 11, 17) + timedelta(seconds=float(table.getcell("TIME", 0)))
@@ -138,6 +139,8 @@ def exercise(root, reference, native, fixture_path, column):
 
 
 def stride_safety(root, native, products):
+    from flagmanager_calibration_oracle import assert_flags
+
     for source, column in products:
         for label, engine, channels in (("casa", casa.flagdata, [1, 2, 3, 4, 5]),
                                         ("native", native, [1, 3, 5])):
@@ -150,6 +153,8 @@ def stride_safety(root, native, products):
 
 
 def wildcard_summary(root, native):
+    from flagmanager_calibration_oracle import assert_flags
+
     delay = root / "wildcard-delay.cal"
     casa.gencal(str(root / "source.ms"), str(delay), "sbd", parameter=[2.5])
     before = flags(delay)
