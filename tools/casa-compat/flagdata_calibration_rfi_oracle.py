@@ -12,7 +12,6 @@ import casatasks as casa
 import numpy as np
 
 from flagdata_calibration_oracle import fixture, flags, opened, outcome
-from flagmanager_calibration_oracle import assert_flags, original_columns, preserved
 
 
 def cases(column):
@@ -116,6 +115,8 @@ def compare_report(expected, actual):
 
 
 def main():
+    from flagmanager_calibration_oracle import assert_flags, original_columns, preserved
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--native-bin', type=Path, required=True)
