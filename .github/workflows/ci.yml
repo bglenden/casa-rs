@@ -374,6 +374,9 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
       - name: Install explicit measures runtime for coverage tests
         run: |
           python3 scripts/install-measures-snapshot.py "$RUNNER_TEMP/casa-measures"

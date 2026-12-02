@@ -6,7 +6,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/run-coverage.sh [--ci-like]
 
-Runs the workspace LLVM source-coverage gate.
+Runs the workspace LLVM source-coverage gate with cargo-nextest.
 
 Options:
   --ci-like  Rebuild with casacore C++ discovery disabled so coverage matches the
@@ -73,7 +73,9 @@ run_llvm_cov() {
     echo "coverage warning: slow parity datasets unavailable; coverage omits slow parity suites" >&2
   fi
 
-  cargo llvm-cov \
+  # Some tests require fresh process-wide resource state. Merge coverage
+  # online by binary so running each test in a process does not fill the disk.
+  LLVM_PROFILE_FILE_NAME='casa-rs-%m.profraw' cargo llvm-cov nextest \
     "${coverage_args[@]}" \
     --exclude casars-python \
     --exclude casa-test-support \
@@ -84,8 +86,8 @@ run_llvm_cov() {
     --ignore-filename-regex "$ignored_files" \
     --fail-under-lines "$coverage_fail_under" \
     --color never \
-    -- \
-    --test-threads=1
+    --tests \
+    --test-threads 1
 }
 
 coverage_log="$(mktemp -t casa-rs-llvm-cov.XXXXXX.log)"
