@@ -384,7 +384,10 @@ def _completion_snapshot(root: Path) -> dict[str, Any]:
         "split", workspace=root, vis=ms.name, outputvis="out.ms", datacolumn="data"
     )
     result = completion.result
-    assert result == result
+    equivalent = copy.deepcopy(result)
+    assert result == equivalent
+    equivalent.products[0].path = str(ms)
+    assert result != equivalent
     assert completion.products == tuple(result.products)
     return _normalize(_record(result), {str(root.resolve()): "<workspace>"})
 
