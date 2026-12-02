@@ -98,7 +98,7 @@ impl NativePole {
     fn from_degrees(longitude: f64, latitude: f64) -> Self {
         Self {
             celestial_degrees: [longitude, latitude],
-            sin_cos_colatitude: DegreeTrig::Wcslib.sin_cos(90.0 - latitude),
+            sin_cos_colatitude: DegreeTrig.sin_cos(90.0 - latitude),
         }
     }
 }
@@ -155,7 +155,7 @@ fn compute_native_pole(
     //   delta_p = u +/- v,  u = atan2(sin(theta_0), cos(theta_0) cos(phi_p)),
     //   v = acos(sin(delta_0) / sqrt(sin^2(theta_0) + cos^2(theta_0) cos^2(phi_p))).
     // Of two valid solutions, the one nearest theta_p (LATPOLE) is taken.
-    let trig = DegreeTrig::Wcslib;
+    let trig = DegreeTrig;
     let (sin_t0, cos_t0) = trig.sin_cos(theta_0);
     let (sin_pp, cos_pp) = trig.sin_cos(phi_p);
     let (sin_d0, cos_d0) = trig.sin_cos(delta_0);
@@ -671,8 +671,8 @@ impl DirectionCoordinate {
                 return Err(invalid());
             }
             (
-                DegreeTrig::Grouped.atan2(y, x),
-                DegreeTrig::Grouped.acos(ratio.clamp(-1.0, 1.0)),
+                DegreeTrig.atan2(y, x),
+                DegreeTrig.acos(ratio.clamp(-1.0, 1.0)),
             )
         };
         let wrap = |angle: f64| {
@@ -943,7 +943,7 @@ impl DirectionCoordinate {
         let theta_degrees = theta * to_degrees;
         let euler_1 = 90.0 - delta_p;
         let euler_2 = self.longpole * to_degrees;
-        let trig = DegreeTrig::Grouped;
+        let trig = DegreeTrig;
         let (euler_4, euler_3) = trig.sin_cos(euler_1);
         let (sin_theta, cos_theta) = trig.sin_cos(theta_degrees);
         let dphi = phi_degrees - euler_2;
@@ -1030,7 +1030,7 @@ impl DirectionCoordinate {
             };
             return (native_longitude_degrees(phi).to_radians(), theta);
         }
-        let trig = DegreeTrig::Wcslib;
+        let trig = DegreeTrig;
         let (euler_4, euler_3) = self.native_pole.sin_cos_colatitude;
         let (sin_lat, cos_lat) = trig.sin_cos(latitude_degrees);
         let dlng = longitude_degrees - euler_0;
@@ -1094,18 +1094,13 @@ fn native_longitude_degrees(mut phi: f64) -> f64 {
 }
 
 pub(crate) fn wcslib_sin_cos_degrees(angle_degrees: f64) -> (f64, f64) {
-    DegreeTrig::Grouped.sin_cos(angle_degrees)
+    DegreeTrig.sin_cos(angle_degrees)
 }
 
+// WCSLIB 8.9 groups the D2R and R2D factors. At a native pole the
+// different rounding in older WCSLIB versions can select another longitude.
 #[derive(Clone, Copy)]
-enum DegreeTrig {
-    // The grouped factor preserves the CASA pixel-to-world replacements
-    // pinned by the serialized-coordinate tests.
-    Grouped,
-    // WCSLIB's D2R and R2D macros multiply and divide left to right.
-    // Rounding can select different longitudes at a pole or seam.
-    Wcslib,
-}
+struct DegreeTrig;
 
 impl DegreeTrig {
     fn sin_cos(self, angle: f64) -> (f64, f64) {
@@ -1119,18 +1114,8 @@ impl DegreeTrig {
                 _ => unreachable!(),
             };
         }
-        let radians = match self {
-            Self::Grouped => angle * (PI / 180.0),
-            Self::Wcslib => angle * PI / 180.0,
-        };
+        let radians = angle.to_radians();
         (radians.sin(), radians.cos())
-    }
-
-    fn degrees(self, radians: f64) -> f64 {
-        match self {
-            Self::Grouped => radians * (180.0 / PI),
-            Self::Wcslib => radians * 180.0 / PI,
-        }
     }
 
     fn acos(self, value: f64) -> f64 {
@@ -1141,7 +1126,7 @@ impl DegreeTrig {
         } else if value <= -1.0 && value + 1.0 > -1.0e-10 {
             180.0
         } else {
-            self.degrees(value.acos())
+            value.acos().to_degrees()
         }
     }
 
@@ -1153,7 +1138,7 @@ impl DegreeTrig {
         } else if value >= 1.0 && value - 1.0 < 1.0e-10 {
             90.0
         } else {
-            self.degrees(value.asin())
+            value.asin().to_degrees()
         }
     }
 
@@ -1163,7 +1148,7 @@ impl DegreeTrig {
         } else if x == 0.0 {
             if y > 0.0 { 90.0 } else { -90.0 }
         } else {
-            self.degrees(y.atan2(x))
+            y.atan2(x).to_degrees()
         }
     }
 }

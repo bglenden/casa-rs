@@ -7372,6 +7372,21 @@ The projection and parameters remain CASA-readable and image products
 agree at the original tolerance. [WCSLIB 8.2.2 source](https://www.atnf.csiro.au/computing/software/wcs/wcslib-releases/wcslib-8.2.2.tar.bz2)
 
 
+## WCSLIB versions choose different longitudes at an exact native pole
+
+For CAR and CEA with celestial reference `[0°, -1°]`, the sky direction
+`[180°, -89°]` is the native south pole. WCSLIB 8.4 returns native
+longitude 0° for this input, and 8.9 returns 180°. The grouped
+degree-to-radian factor in 8.9 changes the sign of a roundoff residual
+in the longitude calculation. Both pixels represent the same pole on
+the sky. casa-rs uses the grouped factors and tests that the casacore
+pixel from either convention maps back to the same sky direction.
+Points on either side of the pole still match casacore in both pixel
+coordinates at the original tolerance.
+
+[WCSLIB 8.4 source](https://www.atnf.csiro.au/computing/software/wcs/wcslib-releases/wcslib-8.4.tar.bz2)
+and [WCSLIB 8.9 source](https://www.atnf.csiro.au/computing/software/wcs/wcslib-releases/wcslib-8.9.tar.bz2).
+
 ## Mosaic and W projection drop negative Taylor moments with empty cross-hands
 
 In CASA 6.7.6.14, `MosaicFT::getImage` and `WProjectFT::getImage` check
