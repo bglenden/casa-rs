@@ -1353,9 +1353,29 @@
 <a href=#1353 id=1353 data-nosnippet>1353</a>    <span class="prelude-val">Ok</span>((sum, values <span class="kw">as </span>u64, valid <span class="kw">as </span>u64))
 <a href=#1354 id=1354 data-nosnippet>1354</a>}
 <a href=#1355 id=1355 data-nosnippet>1355</a>
-<a href=#1356 id=1356 data-nosnippet>1356</a><span class="doccomment">/// Close the held image.
-<a href=#1357 id=1357 data-nosnippet>1357</a></span><span class="attr">#[cfg(has_casacore_cpp)]
-<a href=#1358 id=1358 data-nosnippet>1358</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>cpp_held_image_reader_close(reader: CppHeldImageReaderHandle) {
-<a href=#1359 id=1359 data-nosnippet>1359</a>    <span class="kw">unsafe </span>{ cpp_image_held_reader_close(reader.<span class="number">0</span>.as_ptr()) };
-<a href=#1360 id=1360 data-nosnippet>1360</a>}
+<a href=#1356 id=1356 data-nosnippet>1356</a><span class="doccomment">/// Take a read lock on the held image, read only its pixels (without opening its
+<a href=#1357 id=1357 data-nosnippet>1357</a>/// default mask) and release the lock, keeping the image open.
+<a href=#1358 id=1358 data-nosnippet>1358</a></span><span class="attr">#[cfg(has_casacore_cpp)]
+<a href=#1359 id=1359 data-nosnippet>1359</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>cpp_held_image_reader_read_pixels_only(
+<a href=#1360 id=1360 data-nosnippet>1360</a>    reader: <span class="kw-2">&amp;mut </span>CppHeldImageReaderHandle,
+<a href=#1361 id=1361 data-nosnippet>1361</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(f64, u64), String&gt; {
+<a href=#1362 id=1362 data-nosnippet>1362</a>    <span class="kw">let </span><span class="kw-2">mut </span>sum = <span class="number">0.0</span>;
+<a href=#1363 id=1363 data-nosnippet>1363</a>    <span class="kw">let </span><span class="kw-2">mut </span>values: i64 = <span class="number">0</span>;
+<a href=#1364 id=1364 data-nosnippet>1364</a>    <span class="kw">let </span><span class="kw-2">mut </span>error: <span class="kw-2">*mut </span>std::ffi::c_char = std::ptr::null_mut();
+<a href=#1365 id=1365 data-nosnippet>1365</a>    <span class="kw">let </span>rc = <span class="kw">unsafe </span>{
+<a href=#1366 id=1366 data-nosnippet>1366</a>        cpp_image_held_reader_read_pixels_only(reader.<span class="number">0</span>.as_ptr(), <span class="kw-2">&amp;mut </span>sum, <span class="kw-2">&amp;mut </span>values, <span class="kw-2">&amp;mut </span>error)
+<a href=#1367 id=1367 data-nosnippet>1367</a>    };
+<a href=#1368 id=1368 data-nosnippet>1368</a>    <span class="kw">if </span>rc != <span class="number">0 </span>{
+<a href=#1369 id=1369 data-nosnippet>1369</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">unsafe </span>{
+<a href=#1370 id=1370 data-nosnippet>1370</a>            CasacoreOracleRuntime::cpp_error_message(error, cpp_table_free_error)
+<a href=#1371 id=1371 data-nosnippet>1371</a>        });
+<a href=#1372 id=1372 data-nosnippet>1372</a>    }
+<a href=#1373 id=1373 data-nosnippet>1373</a>    <span class="prelude-val">Ok</span>((sum, values <span class="kw">as </span>u64))
+<a href=#1374 id=1374 data-nosnippet>1374</a>}
+<a href=#1375 id=1375 data-nosnippet>1375</a>
+<a href=#1376 id=1376 data-nosnippet>1376</a><span class="doccomment">/// Close the held image.
+<a href=#1377 id=1377 data-nosnippet>1377</a></span><span class="attr">#[cfg(has_casacore_cpp)]
+<a href=#1378 id=1378 data-nosnippet>1378</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>cpp_held_image_reader_close(reader: CppHeldImageReaderHandle) {
+<a href=#1379 id=1379 data-nosnippet>1379</a>    <span class="kw">unsafe </span>{ cpp_image_held_reader_close(reader.<span class="number">0</span>.as_ptr()) };
+<a href=#1380 id=1380 data-nosnippet>1380</a>}
 </code></pre></div></section></main></body></html>

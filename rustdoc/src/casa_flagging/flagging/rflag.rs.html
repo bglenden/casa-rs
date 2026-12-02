@@ -655,27 +655,27 @@
 <a href=#655 id=655 data-nosnippet>655</a>}
 <a href=#656 id=656 data-nosnippet>656</a>
 <a href=#657 id=657 data-nosnippet>657</a><span class="attr">#[derive(Debug, Clone)]
-<a href=#658 id=658 data-nosnippet>658</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">struct </span>ChannelHistogram {
-<a href=#659 id=659 data-nosnippet>659</a>    <span class="kw">pub</span>(<span class="kw">super</span>) sum: Vec&lt;f64&gt;,
-<a href=#660 id=660 data-nosnippet>660</a>    <span class="kw">pub</span>(<span class="kw">super</span>) counts: Vec&lt;f64&gt;,
+<a href=#658 id=658 data-nosnippet>658</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>ChannelHistogram {
+<a href=#659 id=659 data-nosnippet>659</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) sum: Vec&lt;f64&gt;,
+<a href=#660 id=660 data-nosnippet>660</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) counts: Vec&lt;f64&gt;,
 <a href=#661 id=661 data-nosnippet>661</a>}
 <a href=#662 id=662 data-nosnippet>662</a>
 <a href=#663 id=663 data-nosnippet>663</a><span class="kw">impl </span>ChannelHistogram {
-<a href=#664 id=664 data-nosnippet>664</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>new(nchan: usize) -&gt; <span class="self">Self </span>{
+<a href=#664 id=664 data-nosnippet>664</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>new(nchan: usize) -&gt; <span class="self">Self </span>{
 <a href=#665 id=665 data-nosnippet>665</a>        <span class="self">Self </span>{
 <a href=#666 id=666 data-nosnippet>666</a>            sum: <span class="macro">vec!</span>[<span class="number">0.0</span>; nchan],
 <a href=#667 id=667 data-nosnippet>667</a>            counts: <span class="macro">vec!</span>[<span class="number">0.0</span>; nchan],
 <a href=#668 id=668 data-nosnippet>668</a>        }
 <a href=#669 id=669 data-nosnippet>669</a>    }
 <a href=#670 id=670 data-nosnippet>670</a>
-<a href=#671 id=671 data-nosnippet>671</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>add(<span class="kw-2">&amp;mut </span><span class="self">self</span>, chan: usize, value: f64) {
+<a href=#671 id=671 data-nosnippet>671</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>add(<span class="kw-2">&amp;mut </span><span class="self">self</span>, chan: usize, value: f64) {
 <a href=#672 id=672 data-nosnippet>672</a>        <span class="kw">if let </span>(<span class="prelude-val">Some</span>(sum), <span class="prelude-val">Some</span>(count)) = (<span class="self">self</span>.sum.get_mut(chan), <span class="self">self</span>.counts.get_mut(chan)) {
 <a href=#673 id=673 data-nosnippet>673</a>            <span class="kw-2">*</span>sum += value;
 <a href=#674 id=674 data-nosnippet>674</a>            <span class="kw-2">*</span>count += <span class="number">1.0</span>;
 <a href=#675 id=675 data-nosnippet>675</a>        }
 <a href=#676 id=676 data-nosnippet>676</a>    }
 <a href=#677 id=677 data-nosnippet>677</a>
-<a href=#678 id=678 data-nosnippet>678</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>threshold(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; f64 {
+<a href=#678 id=678 data-nosnippet>678</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>threshold(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; f64 {
 <a href=#679 id=679 data-nosnippet>679</a>        <span class="kw">let </span>samples = <span class="self">self
 <a href=#680 id=680 data-nosnippet>680</a>            </span>.sum
 <a href=#681 id=681 data-nosnippet>681</a>            .iter()
@@ -988,7 +988,7 @@
 <a href=#988 id=988 data-nosnippet>988</a>    <span class="prelude-val">Ok</span>(())
 <a href=#989 id=989 data-nosnippet>989</a>}
 <a href=#990 id=990 data-nosnippet>990</a>
-<a href=#991 id=991 data-nosnippet>991</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>rflag_time_window_at(
+<a href=#991 id=991 data-nosnippet>991</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>rflag_time_window_at(
 <a href=#992 id=992 data-nosnippet>992</a>    len: usize,
 <a href=#993 id=993 data-nosnippet>993</a>    window_size: usize,
 <a href=#994 id=994 data-nosnippet>994</a>    center: usize,
@@ -1073,7 +1073,7 @@
 <a href=#1073 id=1073 data-nosnippet>1073</a>        .fold(<span class="number">0.0</span>, f32::max)
 <a href=#1074 id=1074 data-nosnippet>1074</a>}
 <a href=#1075 id=1075 data-nosnippet>1075</a>
-<a href=#1076 id=1076 data-nosnippet>1076</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>rflag_clamped_deviation(deviation: f64, roundoff_bound: f64) -&gt; f64 {
+<a href=#1076 id=1076 data-nosnippet>1076</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>rflag_clamped_deviation(deviation: f64, roundoff_bound: f64) -&gt; f64 {
 <a href=#1077 id=1077 data-nosnippet>1077</a>    <span class="kw">if </span>roundoff_bound &gt; <span class="number">0.0 </span>&amp;&amp; deviation &lt;= roundoff_bound {
 <a href=#1078 id=1078 data-nosnippet>1078</a>        <span class="number">0.0
 <a href=#1079 id=1079 data-nosnippet>1079</a>    </span>} <span class="kw">else </span>{

@@ -638,17 +638,30 @@
 <a href=#638 id=638 data-nosnippet>638</a>                })
 <a href=#639 id=639 data-nosnippet>639</a>        })
 <a href=#640 id=640 data-nosnippet>640</a>    }
-<a href=#641 id=641 data-nosnippet>641</a>}
-<a href=#642 id=642 data-nosnippet>642</a>
-<a href=#643 id=643 data-nosnippet>643</a><span class="kw">impl </span>Drop <span class="kw">for </span>HeldCppImageReader {
-<a href=#644 id=644 data-nosnippet>644</a>    <span class="kw">fn </span>drop(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#645 id=645 data-nosnippet>645</a>        <span class="attr">#[cfg(has_casacore_cpp)]
-<a href=#646 id=646 data-nosnippet>646</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(handle) = <span class="self">self</span>.handle.take() {
-<a href=#647 id=647 data-nosnippet>647</a>            <span class="kw">let </span>_guard = <span class="kw">crate</span>::oracle_runtime::CasacoreOracleRuntime::lock_operation(
-<a href=#648 id=648 data-nosnippet>648</a>                <span class="string">"image.held_reader_close"</span>,
-<a href=#649 id=649 data-nosnippet>649</a>            );
-<a href=#650 id=650 data-nosnippet>650</a>            cpp_held_image_reader_close(handle);
-<a href=#651 id=651 data-nosnippet>651</a>        }
-<a href=#652 id=652 data-nosnippet>652</a>    }
-<a href=#653 id=653 data-nosnippet>653</a>}
+<a href=#641 id=641 data-nosnippet>641</a>    <span class="doccomment">/// Take a read lock, read only pixels without opening the default mask, and
+<a href=#642 id=642 data-nosnippet>642</a>    /// release the lock, keeping the image open.
+<a href=#643 id=643 data-nosnippet>643</a>    </span><span class="kw">pub fn </span>read_pixels_only(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;(f64, u64), OracleError&gt; {
+<a href=#644 id=644 data-nosnippet>644</a>        <span class="macro">image_operation!</span>(<span class="string">"image.held_reader_read_pixels_only"</span>, {
+<a href=#645 id=645 data-nosnippet>645</a>            <span class="kw">let </span>handle = <span class="self">self</span>.handle.as_mut().expect(<span class="string">"an open reader"</span>);
+<a href=#646 id=646 data-nosnippet>646</a>            cpp_held_image_reader_read_pixels_only(handle).map_err(|message| {
+<a href=#647 id=647 data-nosnippet>647</a>                OracleError::CppFailure {
+<a href=#648 id=648 data-nosnippet>648</a>                    operation: <span class="string">"image.held_reader_read_pixels_only"</span>,
+<a href=#649 id=649 data-nosnippet>649</a>                    message,
+<a href=#650 id=650 data-nosnippet>650</a>                }
+<a href=#651 id=651 data-nosnippet>651</a>            })
+<a href=#652 id=652 data-nosnippet>652</a>        })
+<a href=#653 id=653 data-nosnippet>653</a>    }
+<a href=#654 id=654 data-nosnippet>654</a>}
+<a href=#655 id=655 data-nosnippet>655</a>
+<a href=#656 id=656 data-nosnippet>656</a><span class="kw">impl </span>Drop <span class="kw">for </span>HeldCppImageReader {
+<a href=#657 id=657 data-nosnippet>657</a>    <span class="kw">fn </span>drop(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#658 id=658 data-nosnippet>658</a>        <span class="attr">#[cfg(has_casacore_cpp)]
+<a href=#659 id=659 data-nosnippet>659</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(handle) = <span class="self">self</span>.handle.take() {
+<a href=#660 id=660 data-nosnippet>660</a>            <span class="kw">let </span>_guard = <span class="kw">crate</span>::oracle_runtime::CasacoreOracleRuntime::lock_operation(
+<a href=#661 id=661 data-nosnippet>661</a>                <span class="string">"image.held_reader_close"</span>,
+<a href=#662 id=662 data-nosnippet>662</a>            );
+<a href=#663 id=663 data-nosnippet>663</a>            cpp_held_image_reader_close(handle);
+<a href=#664 id=664 data-nosnippet>664</a>        }
+<a href=#665 id=665 data-nosnippet>665</a>    }
+<a href=#666 id=666 data-nosnippet>666</a>}
 </code></pre></div></section></main></body></html>

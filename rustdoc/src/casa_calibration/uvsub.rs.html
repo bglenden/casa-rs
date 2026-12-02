@@ -187,7 +187,7 @@
 <a href=#187 id=187 data-nosnippet>187</a>    reverse: bool,
 <a href=#188 id=188 data-nosnippet>188</a>    lock: <span class="kw-2">&amp;mut </span>TableWriteLock,
 <a href=#189 id=189 data-nosnippet>189</a>) -&gt; MsResult&lt;()&gt; {
-<a href=#190 id=190 data-nosnippet>190</a>    <span class="kw">let </span><span class="kw-2">mut </span>ms = MeasurementSet::open(path)<span class="question-mark">?</span>;
+<a href=#190 id=190 data-nosnippet>190</a>    <span class="kw">let </span><span class="kw-2">mut </span>ms = MeasurementSet::open_under_write_lock(path, lock)<span class="question-mark">?</span>;
 <a href=#191 id=191 data-nosnippet>191</a>    subtract_visibility_model_selected(<span class="kw-2">&amp;mut </span>ms, reverse, <span class="prelude-val">None</span>, lock)
 <a href=#192 id=192 data-nosnippet>192</a>}
 <a href=#193 id=193 data-nosnippet>193</a>

@@ -9187,6 +9187,56 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#incrementalstmancreate64-sizes-buckets-before-columns-initialize-fixedlength_p" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IncrementalStMan::create64() sizes buckets before columns initialize fixedLength_p
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#visibilityiteratorimpl2-freezes-a-moving-fields-geocentric-direction-for-frequency-conversion" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        VisibilityIteratorImpl2 freezes a moving field's geocentric direction for frequency conversion
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="VisibilityIteratorImpl2 freezes a moving field&#39;s geocentric direction for frequency conversion">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#summary_5" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Summary
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#scientific-scope-for-tracked-narrow-band-mt-mfs-nterms2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scientific scope for tracked narrow-band MT-MFS (nterms=2)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -9289,7 +9339,9 @@ CASA behaviours casa-rs does not follow:
 <a href="#msiter-keeps-the-previous-windows-receptor-angles-for-a-window-without-its-own-feed-row"><code>MSIter</code>'s receptor angles for a window without its own <code>FEED</code> row</a>,
 <a href="#tclean-refuses-a-projection-name-with-spaces-round-it">a projection name with spaces</a>,
 <a href="#ncp-on-the-celestial-equator-places-every-pixel-at-nan">NCP on the celestial equator</a>,
-<a href="#pco-pixel-to-world-returns-nan-on-the-central-meridian">PCO coordinates on the central meridian</a>.
+<a href="#pco-pixel-to-world-returns-nan-on-the-central-meridian">PCO coordinates on the central meridian</a>,
+<a href="#incrementalstmancreate64-sizes-buckets-before-columns-initialize-fixedlength_p"><code>IncrementalStMan</code> bucket sizing before <code>fixedLength_p</code> initialization</a>,
+<a href="#visibilityiteratorimpl2-freezes-a-moving-fields-geocentric-direction-for-frequency-conversion"><code>VisibilityIteratorImpl2</code> freezing a moving field's geocentric direction for frequency conversion</a>.
 Simulator behaviours casa-rs does not follow:
 <a href="#the-simulator-stores-tai-as-utc">TIME as TAI</a>,
 <a href="#the-simulator-charges-shadowing-to-the-antenna-in-front">shadowing the front antenna</a>,
@@ -20225,6 +20277,34 @@ unflagged correlation. It counts each affected row as <code>0.50390625</code>.
 Summing widths by magnitude yields <code>0.99609375</code> per affected row and
 <code>689.9921875</code> row equivalents in both the native fixture and its XRADIO
 conversion. Casa-rs uses physical bandwidth for this fraction.</p>
+<h2 id="incrementalstmancreate64-sizes-buckets-before-columns-initialize-fixedlength_p"><code>IncrementalStMan::create64()</code> sizes buckets before columns initialize <code>fixedLength_p</code><a class="headerlink" href="#incrementalstmancreate64-sizes-buckets-before-columns-initialize-fixedlength_p" title="Permanent link">&para;</a></h2>
+<p>In casacore 3.7.1, <code>ISMBase::create64()</code> calls <code>ISMBase::init()</code> before
+<code>ISMBase::recreate()</code> calls <code>ISMColumn::doCreate()</code>, which runs
+<code>ISMColumn::init()</code>. Because <code>ISMColumn::ISMColumn</code> initializes
+<code>fixedLength_p = 0</code>, <code>ISMBase::init()</code> sees <code>getFixedLength() == 0</code> for every
+column during table creation and applies the variable-length string estimate
+(<code>4 * (nrelem + 1) + 32 * nrelem</code> bytes) even to fixed-width scalar and
+<code>Direct</code> fixed-shape numeric/boolean array columns. On scalar tables both the
+buggy and intended formulas hit the 32,768-byte minimum (<code>ISM_MIN_BUCKET_SIZE</code>),
+while on a <code>Direct Float64[100]</code> column casacore chooses a 36,128-byte bucket
+instead of <code>8 + 100 * (8 + 800) = 80_808</code> bytes. <code>casa-rs</code> follows casacore's
+intended <code>ISMColumn::init()</code> semantics; both bucket sizes remain mutually
+readable on disk.</p>
+<h2 id="visibilityiteratorimpl2-freezes-a-moving-fields-geocentric-direction-for-frequency-conversion"><code>VisibilityIteratorImpl2</code> freezes a moving field's geocentric direction for frequency conversion<a class="headerlink" href="#visibilityiteratorimpl2-freezes-a-moving-fields-geocentric-direction-for-frequency-conversion" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Date noted: 2026-12-01</li>
+<li>Status: CASA quirk casa-rs does not follow (#1512)</li>
+<li>Affected code: <code>casatools/src/code/msvis/MSVis/VisibilityIteratorImpl2.cc</code> / <code>casacore::MSIter</code> (<code>phaseDirMeas</code> during <code>TOPO</code> → <code>LSRK</code> frequency setup)</li>
+</ul>
+<h3 id="summary_5">Summary<a class="headerlink" href="#summary_5" title="Permanent link">&para;</a></h3>
+<p>When imaging an ephemeris-tracked field with <code>TOPO</code> channels converted to <code>LSRK</code>, CASA 6.7.6.14's <code>VisibilityIteratorImpl2</code> / <code>MSIter</code> freezes the ephemeris field's <strong>geocentric</strong> <code>phaseDirMeas(field, first_time)</code> evaluated once at the chunk's first visibility timestamp (<code>t0</code>) for every buffer's frequency conversion, instead of evaluating each integration's instantaneous <strong>topocentric</strong> observing direction.</p>
+<p><code>casa-rs</code> converts each integration's channel frequencies to <code>LSRK</code> using the field's instantaneous topocentric J2000 observing direction (<code>batch_geometry::Frames::field_at</code>), keeping frequency conversions physically consistent with visibility phasing and invariant to MS chunking boundaries. Emulating CASA's chunk-frozen geocentric direction in a controlled probe (<code>probe_1512_direction_models</code>) reproduces CASA 6.7.6.14's <code>.sumwt.tt1</code> (<code>1.733966588974</code>) on <code>alma_ephemobj_icrs.ms</code> (<code>FIELD 1</code>, <code>SPW 0</code>, <code>TRACKFIELD</code>) to <code>-5.69e-6</code> (down from <code>+6.01e-3</code>) and on <code>venus_ephem_test.ms</code> (<code>FIELD 0</code>, <code>SPW 0</code>, <code>TRACKFIELD</code>) reproduces CASA's <code>.sumwt.tt1</code> (<code>0.003156576538</code>) to <code>-4.06e-11</code> and <code>.sumwt.tt2</code> (<code>7.58e-10</code>) to <code>-4.08e-13</code>.</p>
+<h3 id="scientific-scope-for-tracked-narrow-band-mt-mfs-nterms2">Scientific scope for tracked narrow-band MT-MFS (<code>nterms=2</code>)<a class="headerlink" href="#scientific-scope-for-tracked-narrow-band-mt-mfs-nterms2" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Narrow multi-channel moving mosaics with cancelling odd moments (<code>alma_ephemobj_icrs.ms</code>, <code>FIELD 1</code>, <code>SPW 0</code>, 1024 channels spanning 125 MHz around 230.45 GHz)</strong>: The <code>+2.13 Hz</code> (<code>+9.25e-12</code>) Doppler difference between instantaneous topocentric and chunk-frozen geocentric LSRK frequencies is amplified by ~60,000x in the nearly-cancelling first Taylor moment (<code>|sumwt.tt1| / sqrt(sumwt.tt0 * sumwt.tt2) = 1.70e-5</code>). With <code>casa-rs</code>'s physical topocentric direction, <code>.psf.tt0..2</code>, <code>.residual.tt0..1</code>, <code>.weight.tt0</code>, <code>.weight.tt2</code>, <code>.pb.tt0</code>, and <code>.sumwt.tt0/tt2</code> all match CASA in strict raw nRMS (<code>&lt;= 3.21e-5</code> on images, <code>&lt;= 6.0e-8</code> on <code>sumwt</code>); <code>.sumwt.tt1</code> agrees on the matrix scale (<code>|delta| / sqrt(s0 * s2) = 5.91e-8 &lt;= 1e-6</code>); and <code>.weight.tt1</code> satisfies the approved weak-Taylor matrix gate <code>tclean-weak-taylor-weight-v1</code> (<code>rho_l2 = 1.70e-5 &lt;= 1e-3</code>, <code>rho_pmax = 1.70e-5 &lt;= 1e-3</code>, <code>E2 = 5.92e-8 &lt;= 1e-6</code>, <code>Emax = 5.92e-8 &lt;= 1e-6</code>).</li>
+<li><strong>Wider-band control (<code>alma_ephemobj_icrs.ms</code>, <code>FIELD 1</code>, <code>SPW 0,1</code>)</strong>: Retains strict raw agreement (<code>&lt;= 6.12e-7</code> nRMS across products, <code>0.0</code> <code>sumwt</code> delta).</li>
+<li><strong>Single-native-channel MS (<code>venus_ephem_test.ms</code>, <code>FIELD 0</code>, <code>SPW 0</code>, <code>nchan = 1</code> at 245.25 GHz)</strong>: Has zero native spectral bandwidth; CASA's <code>sumwt.tt2 / sumwt.tt0 ≈ 2.1e-16</code> comes solely from orbital Doppler drift smaller than half a single-precision (<code>f32</code>) frequency ULP at 245 GHz (<code>16,384 Hz</code>), where two-term spectral-index estimation has no physical lever arm. Zeroth-moment products (<code>.psf.tt0</code>, <code>.residual.tt0</code>, <code>.weight.tt0</code>, <code>.pb.tt0</code>, <code>.sumwt.tt0</code>) agree with CASA to <code>&lt;= 6.5e-7</code> raw nRMS; higher Taylor moments and <code>.alpha</code> support on single-channel datasets are outside two-term spectral-index parity scope.</li>
+</ul>
 
 
 

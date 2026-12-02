@@ -62,7 +62,7 @@
 <a href=#62 id=62 data-nosnippet>62</a><span class="doccomment">/// Writes MAIN's variable-shaped acquisition cells and scalar keys to a new
 <a href=#63 id=63 data-nosnippet>63</a>/// MSv2. All columns and row shapes are planned before their first write.
 <a href=#64 id=64 data-nosnippet>64</a></span><span class="kw">pub struct </span>Msv2MainWriter {
-<a href=#65 id=65 data-nosnippet>65</a>    <span class="kw">pub</span>(<span class="kw">super</span>) session: MeasurementSetWriteSession,
+<a href=#65 id=65 data-nosnippet>65</a>    <span class="kw">pub</span>(<span class="kw">super</span>) session: MeasurementSetWriteSession&lt;<span class="lifetime">'static</span>&gt;,
 <a href=#66 id=66 data-nosnippet>66</a>    overrides: ColumnOverrides,
 <a href=#67 id=67 data-nosnippet>67</a>    recycled: <span class="prelude-ty">Option</span>&lt;VisibilityColumns&gt;,
 <a href=#68 id=68 data-nosnippet>68</a>    zeroed_visibility_columns: [<span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="lifetime">'static </span>str&gt;; <span class="number">2</span>],

@@ -64,7 +64,7 @@
 <a href=#64 id=64 data-nosnippet>64</a>            TaskFailure::execution(error.to_string()).at(<span class="string">"vis"</span>)
 <a href=#65 id=65 data-nosnippet>65</a>        }
 <a href=#66 id=66 data-nosnippet>66</a>    })<span class="question-mark">?</span>;
-<a href=#67 id=67 data-nosnippet>67</a>    <span class="kw">let </span><span class="kw-2">mut </span>ms = MeasurementSet::open(path)
+<a href=#67 id=67 data-nosnippet>67</a>    <span class="kw">let </span><span class="kw-2">mut </span>ms = MeasurementSet::open_under_write_lock(path, <span class="kw-2">&amp;</span>lock)
 <a href=#68 id=68 data-nosnippet>68</a>        .map_err(|error| TaskFailure::execution(error.to_string()).at(<span class="string">"vis"</span>))<span class="question-mark">?</span>;
 <a href=#69 id=69 data-nosnippet>69</a>    <span class="kw">if </span>!partition {
 <a href=#70 id=70 data-nosnippet>70</a>        check_native_flags(task)<span class="question-mark">?</span>;

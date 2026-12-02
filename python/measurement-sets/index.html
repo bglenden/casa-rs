@@ -869,6 +869,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#split-transform-and-concatenate-observations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Split, transform, and concatenate observations
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1308,6 +1319,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#split-transform-and-concatenate-observations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Split, transform, and concatenate observations
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1524,65 +1546,152 @@ in <code>.ps.zarr</code>.</p>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py">Calibration update format parity</a></td>
 </tr>
 <tr>
-<td><code>tasks.flagdata(vis=…, mode="summary")</code></td>
-<td>Count flagged samples</td>
+<td><code>tasks.flagdata(vis=…, mode=…, action=…)</code></td>
+<td>Summarize or apply flags (<code>summary</code>, <code>manual</code>, <code>clip</code>, <code>quack</code>, <code>shadow</code>, <code>elevation</code>, <code>tfcrop</code>, <code>rflag</code>, <code>extend</code>, <code>antint</code>, <code>list</code>)</td>
 <td>Yes</td>
-<td><a href="#summarize-flags">Read-only summary</a> with field, scan and whole-window selection, and optional channel and correlation counts</td>
-<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_flagdata_formats.py">Verify installed reports and preservation</a></td>
+<td><a href="#summarize-flags">Observation-boundary flagging</a> with <code>flagbackup=False</code> on <code>apply</code>, explicit <code>outfile</code> for <code>savepars</code>, and full MSv4 selection</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_flagdata_formats.py">Verify all modes, list mode, and preservation</a></td>
+</tr>
+<tr>
+<td><code>tasks.flagmanager(vis=…)</code></td>
+<td>Manage <code>.flagversions</code> backups</td>
+<td>Yes</td>
+<td>No (<code>vis</code> validation refusal; no MSv2 <code>.flagversions</code> backups)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_flagdata_formats.py">Verify flagmanager MSv4 refusal</a></td>
+</tr>
+<tr>
+<td><code>tasks.split(vis=…, outputvis=…, outformat=…)</code></td>
+<td>Select, average, and write a new MeasurementSet</td>
+<td>Default or <code>outformat="msv2"</code></td>
+<td><a href="#split-transform-and-concatenate-observations">Input and/or <code>outformat="msv4"</code></a> across all four format pairings</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_transform_formats.py">All four split pairings</a></td>
+</tr>
+<tr>
+<td><code>tasks.mstransform(vis=…, outputvis=…, outformat=…)</code></td>
+<td>Select, average, Hanning-smooth, or subtract continuum into a new MeasurementSet</td>
+<td>Default or <code>outformat="msv2"</code></td>
+<td><a href="#split-transform-and-concatenate-observations">Input and/or <code>outformat="msv4"</code></a> across all four format pairings (<code>regridms</code>, <code>reindex=False</code>, <code>ddistart&gt;0</code>, <code>tileshape</code>, <code>docallib</code> MSv2-only)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_transform_formats.py">All four mstransform pairings</a></td>
+</tr>
+<tr>
+<td><code>tasks.concat(vis=…, concatvis=…, outformat=…)</code></td>
+<td>Concatenate multiple MeasurementSets into a new or existing store</td>
+<td>Default / MSv2 target</td>
+<td><a href="#split-transform-and-concatenate-observations">Input and/or <code>outformat="msv4"</code></a> across all four format pairings</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_transform_formats.py">All four concat pairings</a></td>
 </tr>
 <tr>
 <td><code>tasks.msexplore(vis=…)</code></td>
-<td>Summarize a stored observation</td>
+<td>Summarize, export UV coverage, or plot MS data/metadata</td>
 <td>Yes</td>
-<td><a href="#summarize-an-observation">Summary with optional field, scan, time and spectral-window filters</a>, <code>preset="none"</code> and optional JSON or text file</td>
-<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py">Verify selection, file output and scan metadata</a></td>
-</tr>
-<tr>
-<td><code>tasks.msexplore(vis=…)</code></td>
-<td>Export UV coverage in metres</td>
-<td>Yes</td>
-<td><a href="#export-uv-coverage">Unselected whole-window and nonspanning time average</a></td>
-<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py">Verify UV coverage and flag handling</a></td>
+<td><a href="#summarize-an-observation">Summary, UV coverage, and MSv4 scatter/averaged plotting</a> (<code>preset="none"</code>, averaging, <code>color_by</code>, <code>iteraxis</code>, JSON/TXT/image export)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py">MSv4 summary &amp; plotting checks</a> and <a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
 </tr>
 <tr>
 <td><code>tasks.plotms(vis=…)</code></td>
-<td>Export time versus antenna declination</td>
+<td>Plot MS visibilities/metadata or export antenna declination</td>
 <td>Yes</td>
-<td><a href="#export-antenna-declination">Nearest J2000 pointing for one named autocorrelation</a>, TXT</td>
-<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_plotms_formats.py">Verify pointing, flags and text columns</a></td>
+<td><a href="#export-antenna-declination">Scatter/averaged MSv4 plotting</a> and J2000 <code>ant-dec</code> pointing (TXT/PNG/SVG/PDF)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_plotms_formats.py">Plotms MSv4 checks</a> and <a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tasks.plotbandpass(vis=…)</code></td>
+<td>Overlay bandpass calibration tables with MS spectral/field/correlation metadata</td>
+<td>Yes</td>
+<td>Yes (<code>showatm=True</code> / <code>showtsky=True</code> refuse MSv4 at <code>vis</code>)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tasks.tclean(vis=…)</code></td>
+<td>Interferometric visibility imaging</td>
+<td>Yes</td>
+<td>Yes (native observation boundary imaging across MSv4)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tasks.tsdimaging(infiles=…)</code></td>
+<td>Single-dish total-power imaging</td>
+<td>Yes</td>
+<td>Yes (native observation boundary imaging across MSv4)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tasks.calibrate(vis=…)</code></td>
+<td>Unified calibration workflow (<code>mode=…</code>)</td>
+<td>Yes</td>
+<td>Supported solve/apply modes (<code>export_corrected_data</code> refuses MSv4 at <code>vis</code>; use <code>tasks.split(datacolumn="corrected")</code>)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tasks.blcal(vis=…)</code>, <code>tasks.fringefit(vis=…)</code>, <code>tasks.pccor(vis=…)</code>, <code>tasks.appendantab(vis=…, outvis=…)</code>, <code>tasks.getjyperkalma(vis=…)</code>, <code>tasks.plotweather(vis=…)</code>, <code>tasks.wvrgcal(vis=…)</code>, <code>tasks.polcal(vis=…)</code></td>
+<td>Specialized MSv2 calibration and weather tasks</td>
+<td>Yes</td>
+<td>No (typed MSv4 parameter refusal at <code>vis</code>)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tasks.sdcal(infile=…)</code>, <code>tasks.sdgaincal(infile=…)</code>, <code>tasks.sdsmooth(infile=…)</code>, <code>tasks.sdbaseline(infile=…)</code>, <code>tasks.sdfit(infile=…)</code>, <code>tasks.sdatmcor(infile=…)</code></td>
+<td>Single-dish calibration and baseline tasks</td>
+<td>Yes</td>
+<td>No (typed MSv4 parameter refusal at <code>infile</code>)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
 </tr>
 <tr>
 <td><code>tools.ms.open(thems=…)</code></td>
-<td>Open an observation for the CASA tool's summary or metadata</td>
+<td>Read-only summary, metadata, selection, and <code>getdata</code></td>
 <td>Yes</td>
-<td><a href="#summarize-an-observation">Read-only unselected summary</a> and <a href="#read-the-stored-catalogue">held metadata catalogue</a></td>
-<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_ms_msv4_summary.py">Verify the held summary, metadata, and reopen</a></td>
+<td><a href="#summarize-an-observation">Read-only summary</a>, <a href="#read-the-stored-catalogue">metadata catalogue</a>, and MSv4 <code>nrow</code>/<code>select*</code>/<code>msselect</code>/<code>getdata</code>/<code>reset</code>/<code>msseltoindex</code> (writes/<code>ifraxis</code>/<code>average</code>/<code>taql</code> raise <code>NotImplementedError</code>)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_ms_msv4_summary.py">MS tool summary checks</a> and <a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
 </tr>
 <tr>
 <td><code>tools.msmetadata.open(msfile=…)</code></td>
-<td>Read stored antenna, field, observing-session, scan and spectral-window metadata</td>
+<td>Read antenna, field, source, observation, scan, intent, and spectral-window metadata</td>
 <td>Yes</td>
-<td><a href="#read-the-stored-catalogue">Catalogue, channel-axis and acquired time queries</a></td>
-<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_msmetadata_formats.py">Verify names, counts, frequencies, times and attachment lifecycle</a></td>
+<td><a href="#read-the-stored-catalogue">Catalogue, source, direction, baseline, scan/SPW/intent, and acquired-time queries</a> (<code>STATE</code> / native subtable-row / <code>arrayid&gt;=0</code> queries raise <code>NotImplementedError</code>)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_msmetadata_formats.py">MS metadata format checks</a> and <a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tools.agentflagger.open(msname=…)</code></td>
+<td>Low-level flagging tool</td>
+<td>Yes</td>
+<td>No (<code>NotImplementedError</code>; use <code>tasks.flagdata</code>)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tools.calibrater.open(filename=…)</code></td>
+<td>Low-level calibration tool</td>
+<td>Yes</td>
+<td>No (<code>NotImplementedError</code>; use calibration tasks)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tools.imager.open(thems=…)</code></td>
+<td>Low-level imaging tool</td>
+<td>Yes</td>
+<td>No (<code>NotImplementedError</code>; use <code>tasks.tclean</code> / <code>tasks.tsdimaging</code>)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tools.singledishms.open(ms_name=…)</code></td>
+<td>Low-level single-dish tool</td>
+<td>Yes</td>
+<td>No (<code>NotImplementedError</code>)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tools.wvr.gcal(vis=…)</code></td>
+<td>Low-level WVR tool</td>
+<td>Yes</td>
+<td>No (<code>NotImplementedError</code>)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
 </tr>
 </tbody>
 </table>
 <h2 id="summarize-flags">Summarize flags<a class="headerlink" href="#summarize-flags" title="Permanent link">&para;</a></h2>
 <p>Use <code>tasks.flagdata(vis="target.ps.zarr", mode="summary")</code> to count stored flags and acquired samples in an MSv4
-processing set. Use <code>spwchan=True</code> and <code>spwcorr=True</code> for per-window breakdowns.
-The report uses the stored antenna and field names, numeric scan names,
-and the same window IDs as a plain observation summary. The <code>array</code> entry
-is <code>-1</code> because the processing set omits the native array ID.</p>
-<p>Combine <code>field</code>, <code>scan</code> and <code>spw</code> to restrict the counts to their
-intersection. Use one stored field name, unambiguous XRADIO alias, or
-catalogue field ID. Scans accept numeric IDs, lists, ranges, and
-comparisons. For <code>spw</code>, use whole-window IDs from an unselected report,
-with optional lists or ranges. A selection with no acquired rows raises
-an error. Channel qualifiers such as <code>spw="0:8~15"</code> require MSv2.
-The channel breakdown follows the frequency order stored in the input.</p>
-<p>Every correlation and channel in an acquired row contributes to its
-total. A row with all nonfinite weights is padding and is omitted. The
-command leaves the observation and its flag backups unchanged.</p>
+processing set, or run mutating/calculating modes (<code>manual</code>, <code>clip</code>, <code>quack</code>, <code>shadow</code>, <code>elevation</code>, <code>tfcrop</code>, <code>rflag</code>, <code>extend</code>, <code>antint</code>, and <code>list</code>) directly against MSv4.
+When mutating an MSv4 store (<code>action="apply"</code>), set <code>flagbackup=False</code> because MSv4 stores do not maintain MSv2 <code>.flagversions</code> backup tables; <code>tasks.flagmanager</code> refuses MSv4 inputs at <code>vis</code>. <code>savepars=True</code> requires an explicit <code>outfile</code> path on MSv4 rather than writing an MSv2 <code>FLAG_CMD</code> subtable.</p>
+<p>Combine standard MS selection parameters (<code>field</code>, <code>scan</code>, <code>spw</code> including channel ranges such as <code>spw="0:8~15"</code>, <code>antenna</code>, <code>timerange</code>, <code>uvrange</code>, <code>observation</code>, <code>intent</code>, and <code>correlation</code>); <code>msselect</code>/TaQL expressions remain MSv2-only and fail at <code>msselect</code>. For <code>summary</code>, the report uses the stored antenna and field names, numeric scan names, and the processing set's window IDs, with <code>array="-1"</code> because MSv4 omits native <code>ARRAY_ID</code>. Channel breakdowns follow the frequency order stored in the input, and rows with all nonfinite weights are treated as grid padding and omitted.</p>
 <h2 id="summarize-an-observation">Summarize an observation<a class="headerlink" href="#summarize-an-observation" title="Permanent link">&para;</a></h2>
 <p>Use <code>tasks.msexplore(vis="target.ps.zarr", preset="none", format="json")</code>
 for a structured summary of an MSv4 processing set. The profile reads the
@@ -1639,14 +1748,21 @@ mode and use <code>summary()</code> with its default report controls.</p>
     <span class="n">ms</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
 </code></pre></div>
 
-<p>The MSv4 tool keeps the processing set it opened. Each summary rereads the
+<p>The MSv4 <code>ms</code> tool keeps the processing set it opened. Each summary rereads the
 base metadata and uses that catalogue to interpret the stored weights.
 An exchanged directory requires a fresh open. Its scan records use
 <code>StateId=-1</code> and report
 occupied row counts and effective integration times. A scan number
 shared by distinct observing sessions is unavailable in the tool's
-scan-number-keyed record. For this attachment, the implemented operations
-are <code>open</code>, <code>summary</code>, <code>name</code>, <code>iswritable</code>, <code>close</code>, and <code>done</code>.</p>
+scan-number-keyed record. For a read-only MSv4 attachment, <code>open</code>, <code>summary</code>,
+<code>metadata</code>, <code>name</code>, <code>iswritable</code>, <code>nrow(selected=...)</code>, <code>selectinit</code>, <code>select</code>,
+<code>msselect</code>, <code>selectchannel</code>, <code>selectpolarization</code>, <code>msselectedindices</code>,
+<code>getdata</code> (reading <code>"base"</code>, <code>"corrected"</code>, and <code>"model"</code> data groups when
+stored and returning empty arrays for absent optional groups like MSv2, without
+<code>ifraxis</code>/<code>average</code>), <code>reset</code>, <code>close</code>, and <code>done</code> are supported, along with
+standalone <code>msseltoindex(vis=...)</code>. Write operations, <code>selecttaql</code>, <code>split</code>,
+<code>writehistory</code>, <code>selectpolarization</code> Stokes conversions, <code>getdata(ifraxis=True)</code>,
+and <code>getdata(average=True)</code> raise <code>NotImplementedError</code>.</p>
 <h2 id="export-antenna-declination">Export antenna declination<a class="headerlink" href="#export-antenna-declination" title="Permanent link">&para;</a></h2>
 <div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars</span><span class="w"> </span><span class="kn">import</span> <span class="n">tasks</span>
 
@@ -1683,8 +1799,10 @@ acquisition with an unflagged channel–correlation pair contributes once.
 Native MSv2 also applies the stored row flag to the entire acquisition.
 The summary still counts fully flagged acquisitions. MSv4 padding with
 only nonfinite weights supplies neither an anchor nor a contribution.
-Use MSv2 for unaveraged plots, partial channel bins, explicit row
-selectors and other plot axes or averaging modes.</p>
+General MSv4 scatter and averaged plotting (<code>preset="none"</code> in <code>msexplore</code>,
+or <code>xaxis</code>/<code>yaxis</code> in <code>plotms</code> with <code>color_by</code>/<code>coloraxis</code>, <code>iteraxis</code>,
+<code>avgchannel</code>, <code>avgtime</code>, <code>avgbaseline</code>, <code>avgscan</code>, <code>avgspw</code>, selection, and
+PNG/SVG/PDF/TXT export) also runs directly through the observation boundary.</p>
 <h2 id="read-the-stored-catalogue">Read the stored catalogue<a class="headerlink" href="#read-the-stored-catalogue" title="Permanent link">&para;</a></h2>
 <div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars</span><span class="w"> </span><span class="kn">import</span> <span class="n">tools</span>
 
@@ -1729,7 +1847,11 @@ the store omits the reference frequency.</p>
 returns unique numeric scan numbers, with optional selection by catalogue
 observation ID. The intent queries use the declarations in the selected
 sessions. Scan queries that return numbers require decimal scan names.
-MSv4 stores omit native array IDs, so use the default <code>arrayid=-1</code>.</p>
+MSv4 stores omit native array IDs: <code>scannumbers()</code>, <code>spwsforscan()</code>,
+<code>scansforspw()</code>, <code>timesforscan()</code>, and <code>scansfortimes()</code> use the default
+<code>arrayid=-1</code>, while <code>spwsforscans()</code> and <code>scansforspws()</code> accept their
+<code>arrayid=0</code> CASA default as unselected (passing a positive array ID raises
+<code>NotImplementedError</code>).</p>
 <p><code>timesforfield()</code>, <code>timesforscan()</code>, <code>timesforscans()</code>, and
 <code>timesforspws()</code> return unique acquired integration centres in seconds
 from MJD zero. With <code>perspw=True</code>, <code>timesforscan()</code> groups the centres
@@ -1741,10 +1863,20 @@ and read the base-group weight chunks that cover the selected integrations.
 <code>fieldsfortimes()</code> returns fields with an acquired centre within
 <code>time ± tol</code>. <code>scansfortimes()</code> uses the span from the first to last
 acquired centre in each session, including gaps inside that scan.</p>
-<p><code>fieldsforspw()</code>, <code>spwsforfield()</code>, and <code>spwsforfields()</code> report
-field/window associations from acquired samples. Select fields by their
+<p><code>fieldsforspw()</code>, <code>spwsforfield()</code>, <code>spwsforfields()</code>, <code>spwsforscan()</code>,
+<code>spwsforscans()</code>, <code>scansforspw()</code>, <code>scansforspws()</code>, <code>spwsforintent()</code>,
+<code>intentsforspw()</code>, <code>fieldsforname()</code>, <code>nbaselines()</code>, <code>baselines()</code>,
+<code>antennadiameter()</code>, <code>antennaposition()</code>, <code>antennaids(obsid=-1)</code>,
+<code>namesforfields()</code>, <code>bandwidths()</code>, <code>sourceidforfield()</code>, <code>sourcenames()</code>,
+<code>nsources()</code>, <code>fieldsforsource()</code>, <code>fieldsforsources()</code>, <code>restfreqs()</code>,
+<code>transitions()</code>, <code>timerangeforobs()</code>, <code>phasecenter()</code>, <code>refdir()</code>, and
+<code>almaspws()</code>/<code>chanavgspws()</code>/<code>fdmspws()</code>/<code>tdmspws()</code> read from the attached
+MSv4 catalogue and acquired-sample membership without touching visibility chunks.
+Select fields by their
 catalogue ID or exact stored name. <code>spwsfornames()</code> looks up exact
-catalogue window names, including windows with no acquired samples.</p>
+catalogue window names, including windows with no acquired samples.
+Queries that depend on MSv2 <code>STATE</code> rows, <code>SOURCE</code>/<code>POINTING</code> row numbers, or
+native <code>ARRAY_ID</code> values raise <code>NotImplementedError</code>.</p>
 <p><code>nrows()</code> counts acquired rows. <code>nrows(autoc=False)</code> restricts the count
 to cross-correlations. With <code>flagged=False</code>, each row contributes its
 unflagged fraction by physical bandwidth. In MSv4, those fractions use
@@ -2124,11 +2256,31 @@ and whole-window <code>spw</code> selectors.</p>
 <li><code>tasks.accor</code>: solves time-interval <code>Accor Jones</code> autocorrelation amplitude
   tables using <code>field</code>, <code>scan</code>, and whole-window <code>spw</code> selectors.</li>
 </ul>
+<h2 id="split-transform-and-concatenate-observations">Split, transform, and concatenate observations<a class="headerlink" href="#split-transform-and-concatenate-observations" title="Permanent link">&para;</a></h2>
+<p><code>tasks.split</code>, <code>tasks.mstransform</code>, and <code>tasks.concat</code> support both MSv2 and MSv4
+inputs and can emit either format (<code>outformat="msv2"</code> or <code>"msv4"</code>, defaulting
+to <code>"msv2"</code> when omitted on <code>split</code>/<code>mstransform</code> or matching existing
+<code>concatvis</code> format on append).</p>
+<ul>
+<li><code>tasks.split</code> and <code>tasks.mstransform</code> stream through the observation boundary
+  with bounded batch memory for selection (<code>field</code>, <code>spw</code>, <code>scan</code>, <code>antenna</code>,
+  <code>correlation</code>, <code>timerange</code>, <code>uvrange</code>, <code>observation</code>, <code>intent</code>), <code>datacolumn</code>,
+  <code>keepflags</code>, <code>timeaverage</code>/<code>timebin</code>/<code>timespan</code>, <code>chanaverage</code>/<code>chanbin</code>/<code>width</code>,
+  <code>hanning</code>, and continuum subtraction (<code>fitspw</code>, <code>fitorder</code>, <code>want_cont</code>). <code>taql</code>, MMS creation
+  (<code>createmms</code>), <code>combinespws</code>, <code>regridms</code>, <code>reindex=False</code>, <code>ddistart &gt; 0</code>, <code>tileshape</code>, <code>usewtspectrum=True</code> into <code>outformat="msv2"</code>, and <code>docallib</code> on MSv4 raise typed parameter errors without
+  publishing an output.</li>
+<li><code>tasks.concat</code> supports all four input/output format pairings (including mixed
+  MSv2 and MSv4 inputs), preserves distinct fields and spectral windows within
+  <code>freqtol</code> / <code>dirtol</code>, enforces compatible target format on in-place MSv4 append,
+  and honors <code>visweightscale</code>.</li>
+</ul>
 <p>Specialized MSv2-only or deferred calibration tasks (<code>wvrgcal</code>, <code>pccor</code>,
 <code>appendantab</code>, <code>polcal</code>, <code>blcal</code>, <code>fringefit</code>, <code>getjyperkalma</code>, <code>plotweather</code>,
 and single-dish calibration tasks <code>sdcal</code>, <code>sdgaincal</code>, <code>sdatmcor</code>, <code>sdbaseline</code>,
 <code>sdfit</code>, <code>sdsmooth</code>) raise a typed MSv4 parameter error without modifying the
-input store.</p>
+input store. MSv2-only low-level Python tools (<code>tools.agentflagger</code>,
+<code>tools.calibrater</code>, <code>tools.imager</code>, <code>tools.singledishms</code>, and <code>tools.wvr</code>)
+raise <code>NotImplementedError</code> on MSv4 paths.</p>
 
 
 

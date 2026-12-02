@@ -71,7 +71,7 @@
 <a href=#71 id=71 data-nosnippet>71</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="bool-val">false</span>);
 <a href=#72 id=72 data-nosnippet>72</a>        }
 <a href=#73 id=73 data-nosnippet>73</a>        <span class="kw">let </span>persisted_rows = table.require_persisted_rows(path, <span class="kw-2">&amp;</span>table_dat)<span class="question-mark">?</span>;
-<a href=#74 id=74 data-nosnippet>74</a>        table_dat.raise_row_count(persisted_rows);
+<a href=#74 id=74 data-nosnippet>74</a>        table_dat.set_row_count(persisted_rows);
 <a href=#75 id=75 data-nosnippet>75</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(update) = CompositeStorage.prepare_packed_array_update(
 <a href=#76 id=76 data-nosnippet>76</a>            path,
 <a href=#77 id=77 data-nosnippet>77</a>            <span class="kw-2">&amp;</span>table_dat,
@@ -133,7 +133,7 @@
 <a href=#133 id=133 data-nosnippet>133</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="bool-val">false</span>);
 <a href=#134 id=134 data-nosnippet>134</a>        }
 <a href=#135 id=135 data-nosnippet>135</a>        <span class="kw">let </span>persisted_rows = table.require_persisted_rows(path, <span class="kw-2">&amp;</span>table_dat)<span class="question-mark">?</span>;
-<a href=#136 id=136 data-nosnippet>136</a>        table_dat.raise_row_count(persisted_rows);
+<a href=#136 id=136 data-nosnippet>136</a>        table_dat.set_row_count(persisted_rows);
 <a href=#137 id=137 data-nosnippet>137</a>        <span class="kw">let </span><span class="kw-2">mut </span>updates = Vec::with_capacity(columns.len());
 <a href=#138 id=138 data-nosnippet>138</a>        <span class="kw">let </span><span class="kw-2">mut </span>names = HashSet::with_capacity(columns.len());
 <a href=#139 id=139 data-nosnippet>139</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>(name, array) <span class="kw">in </span>columns {

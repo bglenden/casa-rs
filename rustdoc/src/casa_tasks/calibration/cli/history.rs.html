@@ -70,8 +70,8 @@
 <a href=#70 id=70 data-nosnippet>70</a>        })
 <a href=#71 id=71 data-nosnippet>71</a>        .transpose()<span class="question-mark">?</span>;
 <a href=#72 id=72 data-nosnippet>72</a>    <span class="attr">#[cfg(unix)]
-<a href=#73 id=73 data-nosnippet>73</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>table = <span class="kw">if </span>delegated.is_some() {
-<a href=#74 id=74 data-nosnippet>74</a>        Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path))<span class="question-mark">?
+<a href=#73 id=73 data-nosnippet>73</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>table = <span class="kw">if let </span><span class="prelude-val">Some</span>(lock) = <span class="kw-2">&amp;</span>delegated {
+<a href=#74 id=74 data-nosnippet>74</a>        lock.open_table(TableOptions::new(<span class="kw-2">&amp;</span>path))<span class="question-mark">?
 <a href=#75 id=75 data-nosnippet>75</a>    </span>} <span class="kw">else </span>{
 <a href=#76 id=76 data-nosnippet>76</a>        Table::open_with_lock(
 <a href=#77 id=77 data-nosnippet>77</a>            TableOptions::new(<span class="kw-2">&amp;</span>path),

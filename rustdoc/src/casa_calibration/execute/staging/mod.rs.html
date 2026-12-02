@@ -149,7 +149,7 @@
 <a href=#149 id=149 data-nosnippet>149</a>        plan: MeasurementSetWritePlan,
 <a href=#150 id=150 data-nosnippet>150</a>        write_error: <span class="kw">impl </span>Fn(MeasurementSetWriteError) -&gt; ApplyExecutionError,
 <a href=#151 id=151 data-nosnippet>151</a>        calculate: <span class="kw">impl </span>FnOnce(
-<a href=#152 id=152 data-nosnippet>152</a>            <span class="kw-2">&amp;mut </span>BatchOutput&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#152 id=152 data-nosnippet>152</a>            <span class="kw-2">&amp;mut </span>BatchOutput&lt;<span class="lifetime">'_</span>, <span class="lifetime">'_</span>&gt;,
 <a href=#153 id=153 data-nosnippet>153</a>            <span class="kw-2">&amp;mut </span>MeasurementSet,
 <a href=#154 id=154 data-nosnippet>154</a>        ) -&gt; <span class="prelude-ty">Result</span>&lt;T, ApplyExecutionError&gt;,
 <a href=#155 id=155 data-nosnippet>155</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;T, ApplyExecutionError&gt; {
@@ -206,9 +206,9 @@
 <a href=#206 id=206 data-nosnippet>206</a>    }
 <a href=#207 id=207 data-nosnippet>207</a>}
 <a href=#208 id=208 data-nosnippet>208</a>
-<a href=#209 id=209 data-nosnippet>209</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">enum </span>BatchOutput&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#209 id=209 data-nosnippet>209</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">enum </span>BatchOutput&lt;<span class="lifetime">'a</span>, <span class="lifetime">'lock</span>&gt; {
 <a href=#210 id=210 data-nosnippet>210</a>    Direct {
-<a href=#211 id=211 data-nosnippet>211</a>        writer: <span class="kw-2">&amp;</span><span class="lifetime">'a </span><span class="kw-2">mut </span>MeasurementSetWriteSession,
+<a href=#211 id=211 data-nosnippet>211</a>        writer: <span class="kw-2">&amp;</span><span class="lifetime">'a </span><span class="kw-2">mut </span>MeasurementSetWriteSession&lt;<span class="lifetime">'lock</span>&gt;,
 <a href=#212 id=212 data-nosnippet>212</a>        batch_rows: usize,
 <a href=#213 id=213 data-nosnippet>213</a>        write_error: <span class="kw-2">&amp;</span><span class="lifetime">'a </span><span class="kw">dyn </span>Fn(MeasurementSetWriteError) -&gt; ApplyExecutionError,
 <a href=#214 id=214 data-nosnippet>214</a>    },
@@ -221,7 +221,7 @@
 <a href=#221 id=221 data-nosnippet>221</a>    },
 <a href=#222 id=222 data-nosnippet>222</a>}
 <a href=#223 id=223 data-nosnippet>223</a>
-<a href=#224 id=224 data-nosnippet>224</a><span class="kw">impl </span>BatchOutput&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#224 id=224 data-nosnippet>224</a><span class="kw">impl </span>BatchOutput&lt;<span class="lifetime">'_</span>, <span class="lifetime">'_</span>&gt; {
 <a href=#225 id=225 data-nosnippet>225</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>batch_rows(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
 <a href=#226 id=226 data-nosnippet>226</a>        <span class="kw">match </span><span class="self">self </span>{
 <a href=#227 id=227 data-nosnippet>227</a>            <span class="self">Self</span>::Direct { batch_rows, .. } | <span class="self">Self</span>::Staged { batch_rows, .. } =&gt; <span class="kw-2">*</span>batch_rows,

@@ -172,330 +172,354 @@
 <a href=#172 id=172 data-nosnippet>172</a>        );
 <a href=#173 id=173 data-nosnippet>173</a>    }
 <a href=#174 id=174 data-nosnippet>174</a>    <span class="kw">let </span>parent_ms = task.text(<span class="string">"parentms"</span>)<span class="question-mark">?</span>.filter(|name| !name.is_empty());
-<a href=#175 id=175 data-nosnippet>175</a>    <span class="kw">let </span>request = PlotRequest {
-<a href=#176 id=176 data-nosnippet>176</a>        caltable: <span class="kw-2">&amp;</span>caltable,
-<a href=#177 id=177 data-nosnippet>177</a>        vis: vis.as_deref().map(Path::new),
-<a href=#178 id=178 data-nosnippet>178</a>        companion_tables: [
-<a href=#179 id=179 data-nosnippet>179</a>            caltable2.as_deref().map(Path::new),
-<a href=#180 id=180 data-nosnippet>180</a>            caltable3.as_deref().map(Path::new),
-<a href=#181 id=181 data-nosnippet>181</a>        ],
-<a href=#182 id=182 data-nosnippet>182</a>        selectors: Selectors {
-<a href=#183 id=183 data-nosnippet>183</a>            antenna: selector(task, <span class="string">"antenna"</span>)<span class="question-mark">?</span>,
-<a href=#184 id=184 data-nosnippet>184</a>            field: selector(task, <span class="string">"field"</span>)<span class="question-mark">?</span>,
-<a href=#185 id=185 data-nosnippet>185</a>            spw: selector(task, <span class="string">"spw"</span>)<span class="question-mark">?</span>,
-<a href=#186 id=186 data-nosnippet>186</a>            time: selector(task, <span class="string">"timeranges"</span>)<span class="question-mark">?</span>,
-<a href=#187 id=187 data-nosnippet>187</a>            scan: selector(task, <span class="string">"scans"</span>)<span class="question-mark">?</span>,
-<a href=#188 id=188 data-nosnippet>188</a>            baseband: selector(task, <span class="string">"basebands"</span>)<span class="question-mark">?</span>,
-<a href=#189 id=189 data-nosnippet>189</a>        },
-<a href=#190 id=190 data-nosnippet>190</a>        overlay,
-<a href=#191 id=191 data-nosnippet>191</a>        frequency_axis,
-<a href=#192 id=192 data-nosnippet>192</a>        y_axis: <span class="kw-2">&amp;</span>y_axis,
-<a href=#193 id=193 data-nosnippet>193</a>        polarizations: <span class="kw-2">&amp;</span>polarizations,
-<a href=#194 id=194 data-nosnippet>194</a>        threshold_seconds: task.number(<span class="string">"solutionTimeThresholdSeconds"</span>)<span class="question-mark">?</span>,
-<a href=#195 id=195 data-nosnippet>195</a>        show_flagged: task.flag(<span class="string">"showflagged"</span>)<span class="question-mark">?</span>,
-<a href=#196 id=196 data-nosnippet>196</a>        show_baseband_number: task.flag(<span class="string">"showBasebandNumber"</span>)<span class="question-mark">?</span>,
-<a href=#197 id=197 data-nosnippet>197</a>        derivative_sigma: numeric(task, <span class="string">"channeldiff"</span>)<span class="question-mark">?</span>,
-<a href=#198 id=198 data-nosnippet>198</a>        edge: edge <span class="kw">as </span>usize,
-<a href=#199 id=199 data-nosnippet>199</a>        resample: unsigned(task, <span class="string">"resample"</span>)<span class="question-mark">?</span>,
-<a href=#200 id=200 data-nosnippet>200</a>        platforming_threshold: task.number(<span class="string">"platformingThreshold"</span>)<span class="question-mark">?</span>,
-<a href=#201 id=201 data-nosnippet>201</a>        platforming_sigma: task.number(<span class="string">"platformingSigma"</span>)<span class="question-mark">?</span>,
-<a href=#202 id=202 data-nosnippet>202</a>        atmosphere: AtmosphericOptions {
-<a href=#203 id=203 data-nosnippet>203</a>            transmission,
-<a href=#204 id=204 data-nosnippet>204</a>            sky_temperature,
-<a href=#205 id=205 data-nosnippet>205</a>            water: <span class="kw-2">&amp;</span>water,
-<a href=#206 id=206 data-nosnippet>206</a>            reference_field: <span class="kw-2">&amp;</span>reference_field,
-<a href=#207 id=207 data-nosnippet>207</a>            image_sideband,
-<a href=#208 id=208 data-nosnippet>208</a>            lo_ghz: lo,
-<a href=#209 id=209 data-nosnippet>209</a>            parent_ms: parent_ms.as_deref().map(Path::new),
-<a href=#210 id=210 data-nosnippet>210</a>            show_points: task.flag(<span class="string">"showatmpoints"</span>)<span class="question-mark">?</span>,
-<a href=#211 id=211 data-nosnippet>211</a>            time_overlay: overlay.time,
-<a href=#212 id=212 data-nosnippet>212</a>        },
-<a href=#213 id=213 data-nosnippet>213</a>        show_fdm,
-<a href=#214 id=214 data-nosnippet>214</a>        zoom_intersect: task.text(<span class="string">"zoom"</span>)<span class="question-mark">?</span>.as_deref() == <span class="prelude-val">Some</span>(<span class="string">"intersect"</span>),
-<a href=#215 id=215 data-nosnippet>215</a>    };
-<a href=#216 id=216 data-nosnippet>216</a>    <span class="kw">let </span>figfile = task.text(<span class="string">"figfile"</span>)<span class="question-mark">?</span>.unwrap_or_default();
-<a href=#217 id=217 data-nosnippet>217</a>    <span class="kw">let </span>display = DisplayOptions {
-<a href=#218 id=218 data-nosnippet>218</a>        layout,
-<a href=#219 id=219 data-nosnippet>219</a>        figfile: <span class="kw-2">&amp;</span>figfile,
-<a href=#220 id=220 data-nosnippet>220</a>        sequential_names: task.flag(<span class="string">"figfileSequential"</span>)<span class="question-mark">?</span>,
-<a href=#221 id=221 data-nosnippet>221</a>        density: unsigned(task, <span class="string">"density"</span>)<span class="question-mark">?</span>,
-<a href=#222 id=222 data-nosnippet>222</a>        markersize: task.integer(<span class="string">"markersize"</span>)<span class="question-mark">? </span><span class="kw">as </span>f64,
-<a href=#223 id=223 data-nosnippet>223</a>        show_points: automatic_flag(task, <span class="string">"showpoints"</span>)<span class="question-mark">?</span>,
-<a href=#224 id=224 data-nosnippet>224</a>        show_lines: automatic_flag(task, <span class="string">"showlines"</span>)<span class="question-mark">?</span>,
-<a href=#225 id=225 data-nosnippet>225</a>        interactive: task.flag(<span class="string">"interactive"</span>)<span class="question-mark">?</span>,
-<a href=#226 id=226 data-nosnippet>226</a>        limits,
-<a href=#227 id=227 data-nosnippet>227</a>        phase_limits,
-<a href=#228 id=228 data-nosnippet>228</a>        channel_range,
-<a href=#229 id=229 data-nosnippet>229</a>        limit_channels: task.flag(<span class="string">"chanrangeSetXrange"</span>)<span class="question-mark">?</span>,
-<a href=#230 id=230 data-nosnippet>230</a>        resample: unsigned(task, <span class="string">"resample"</span>)<span class="question-mark">?</span>,
-<a href=#231 id=231 data-nosnippet>231</a>    };
-<a href=#232 id=232 data-nosnippet>232</a>    run_request(task, <span class="kw-2">&amp;</span>request, <span class="kw-2">&amp;</span>display)
-<a href=#233 id=233 data-nosnippet>233</a>}
-<a href=#234 id=234 data-nosnippet>234</a>
-<a href=#235 id=235 data-nosnippet>235</a><span class="kw">fn </span>run_request(
-<a href=#236 id=236 data-nosnippet>236</a>    task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#237 id=237 data-nosnippet>237</a>    request: <span class="kw-2">&amp;</span>PlotRequest&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#238 id=238 data-nosnippet>238</a>    display: <span class="kw-2">&amp;</span>DisplayOptions&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#239 id=239 data-nosnippet>239</a>) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
-<a href=#240 id=240 data-nosnippet>240</a>    <span class="kw">let </span>figfile = display.figfile;
-<a href=#241 id=241 data-nosnippet>241</a>    <span class="kw">let </span>build_pdf = task.flag(<span class="string">"buildpdf"</span>)<span class="question-mark">?</span>;
-<a href=#242 id=242 data-nosnippet>242</a>    <span class="kw">if </span>figfile.is_empty()
-<a href=#243 id=243 data-nosnippet>243</a>        &amp;&amp; (build_pdf || (!display.interactive &amp;&amp; request.derivative_sigma == <span class="number">0.0</span>))
-<a href=#244 id=244 data-nosnippet>244</a>    {
-<a href=#245 id=245 data-nosnippet>245</a>        <span class="kw">return </span>plain(
-<a href=#246 id=246 data-nosnippet>246</a>            CasaValue::None,
-<a href=#247 id=247 data-nosnippet>247</a>            <span class="bool-val">true</span>,
-<a href=#248 id=248 data-nosnippet>248</a>            <span class="string">"Specify a figfile when building a PDF or running without display or derivative statistics."</span>,
-<a href=#249 id=249 data-nosnippet>249</a>        );
-<a href=#250 id=250 data-nosnippet>250</a>    }
-<a href=#251 id=251 data-nosnippet>251</a>    <span class="kw">let </span>completed_pages = task.native_options().map_or_else(
-<a href=#252 id=252 data-nosnippet>252</a>        || {
-<a href=#253 id=253 data-nosnippet>253</a>            std::env::var(<span class="string">"CASARS_BANDPASS_COMPLETED_PAGES"</span>)
-<a href=#254 id=254 data-nosnippet>254</a>                .ok()
-<a href=#255 id=255 data-nosnippet>255</a>                .and_then(|text| text.parse::&lt;usize&gt;().ok())
-<a href=#256 id=256 data-nosnippet>256</a>        },
-<a href=#257 id=257 data-nosnippet>257</a>        |options| options.bandpass_completed_pages,
-<a href=#258 id=258 data-nosnippet>258</a>    );
-<a href=#259 id=259 data-nosnippet>259</a>    <span class="kw">let </span>panel_limit = completed_pages
-<a href=#260 id=260 data-nosnippet>260</a>        .map(|count| count.saturating_mul(display.layout[<span class="number">0</span>] <span class="kw">as </span>usize * display.layout[<span class="number">1</span>] <span class="kw">as </span>usize));
-<a href=#261 id=261 data-nosnippet>261</a>    <span class="kw">let </span>plan = prepare_bandpass(request, panel_limit).map_err(TaskFailure::execution)<span class="question-mark">?</span>;
-<a href=#262 id=262 data-nosnippet>262</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(ChannelRange::Indices([start, end])) = display.channel_range
-<a href=#263 id=263 data-nosnippet>263</a>        &amp;&amp; plan.panels.iter().any(|panel| {
-<a href=#264 id=264 data-nosnippet>264</a>            !panel.frequency_channels.is_empty()
-<a href=#265 id=265 data-nosnippet>265</a>                &amp;&amp; (end &gt; panel.frequency_channels.len()
-<a href=#266 id=266 data-nosnippet>266</a>                    || (display.limit_channels &amp;&amp; start.max(end) &gt;= panel.frequency_channels.len()))
-<a href=#267 id=267 data-nosnippet>267</a>        })
+<a href=#175 id=175 data-nosnippet>175</a>    refuse_msv4_atmosphere(
+<a href=#176 id=176 data-nosnippet>176</a>        vis.as_deref(),
+<a href=#177 id=177 data-nosnippet>177</a>        parent_ms.as_deref(),
+<a href=#178 id=178 data-nosnippet>178</a>        transmission || sky_temperature,
+<a href=#179 id=179 data-nosnippet>179</a>    )<span class="question-mark">?</span>;
+<a href=#180 id=180 data-nosnippet>180</a>    <span class="kw">let </span>request = PlotRequest {
+<a href=#181 id=181 data-nosnippet>181</a>        caltable: <span class="kw-2">&amp;</span>caltable,
+<a href=#182 id=182 data-nosnippet>182</a>        vis: vis.as_deref().map(Path::new),
+<a href=#183 id=183 data-nosnippet>183</a>        companion_tables: [
+<a href=#184 id=184 data-nosnippet>184</a>            caltable2.as_deref().map(Path::new),
+<a href=#185 id=185 data-nosnippet>185</a>            caltable3.as_deref().map(Path::new),
+<a href=#186 id=186 data-nosnippet>186</a>        ],
+<a href=#187 id=187 data-nosnippet>187</a>        selectors: Selectors {
+<a href=#188 id=188 data-nosnippet>188</a>            antenna: selector(task, <span class="string">"antenna"</span>)<span class="question-mark">?</span>,
+<a href=#189 id=189 data-nosnippet>189</a>            field: selector(task, <span class="string">"field"</span>)<span class="question-mark">?</span>,
+<a href=#190 id=190 data-nosnippet>190</a>            spw: selector(task, <span class="string">"spw"</span>)<span class="question-mark">?</span>,
+<a href=#191 id=191 data-nosnippet>191</a>            time: selector(task, <span class="string">"timeranges"</span>)<span class="question-mark">?</span>,
+<a href=#192 id=192 data-nosnippet>192</a>            scan: selector(task, <span class="string">"scans"</span>)<span class="question-mark">?</span>,
+<a href=#193 id=193 data-nosnippet>193</a>            baseband: selector(task, <span class="string">"basebands"</span>)<span class="question-mark">?</span>,
+<a href=#194 id=194 data-nosnippet>194</a>        },
+<a href=#195 id=195 data-nosnippet>195</a>        overlay,
+<a href=#196 id=196 data-nosnippet>196</a>        frequency_axis,
+<a href=#197 id=197 data-nosnippet>197</a>        y_axis: <span class="kw-2">&amp;</span>y_axis,
+<a href=#198 id=198 data-nosnippet>198</a>        polarizations: <span class="kw-2">&amp;</span>polarizations,
+<a href=#199 id=199 data-nosnippet>199</a>        threshold_seconds: task.number(<span class="string">"solutionTimeThresholdSeconds"</span>)<span class="question-mark">?</span>,
+<a href=#200 id=200 data-nosnippet>200</a>        show_flagged: task.flag(<span class="string">"showflagged"</span>)<span class="question-mark">?</span>,
+<a href=#201 id=201 data-nosnippet>201</a>        show_baseband_number: task.flag(<span class="string">"showBasebandNumber"</span>)<span class="question-mark">?</span>,
+<a href=#202 id=202 data-nosnippet>202</a>        derivative_sigma: numeric(task, <span class="string">"channeldiff"</span>)<span class="question-mark">?</span>,
+<a href=#203 id=203 data-nosnippet>203</a>        edge: edge <span class="kw">as </span>usize,
+<a href=#204 id=204 data-nosnippet>204</a>        resample: unsigned(task, <span class="string">"resample"</span>)<span class="question-mark">?</span>,
+<a href=#205 id=205 data-nosnippet>205</a>        platforming_threshold: task.number(<span class="string">"platformingThreshold"</span>)<span class="question-mark">?</span>,
+<a href=#206 id=206 data-nosnippet>206</a>        platforming_sigma: task.number(<span class="string">"platformingSigma"</span>)<span class="question-mark">?</span>,
+<a href=#207 id=207 data-nosnippet>207</a>        atmosphere: AtmosphericOptions {
+<a href=#208 id=208 data-nosnippet>208</a>            transmission,
+<a href=#209 id=209 data-nosnippet>209</a>            sky_temperature,
+<a href=#210 id=210 data-nosnippet>210</a>            water: <span class="kw-2">&amp;</span>water,
+<a href=#211 id=211 data-nosnippet>211</a>            reference_field: <span class="kw-2">&amp;</span>reference_field,
+<a href=#212 id=212 data-nosnippet>212</a>            image_sideband,
+<a href=#213 id=213 data-nosnippet>213</a>            lo_ghz: lo,
+<a href=#214 id=214 data-nosnippet>214</a>            parent_ms: parent_ms.as_deref().map(Path::new),
+<a href=#215 id=215 data-nosnippet>215</a>            show_points: task.flag(<span class="string">"showatmpoints"</span>)<span class="question-mark">?</span>,
+<a href=#216 id=216 data-nosnippet>216</a>            time_overlay: overlay.time,
+<a href=#217 id=217 data-nosnippet>217</a>        },
+<a href=#218 id=218 data-nosnippet>218</a>        show_fdm,
+<a href=#219 id=219 data-nosnippet>219</a>        zoom_intersect: task.text(<span class="string">"zoom"</span>)<span class="question-mark">?</span>.as_deref() == <span class="prelude-val">Some</span>(<span class="string">"intersect"</span>),
+<a href=#220 id=220 data-nosnippet>220</a>    };
+<a href=#221 id=221 data-nosnippet>221</a>    <span class="kw">let </span>figfile = task.text(<span class="string">"figfile"</span>)<span class="question-mark">?</span>.unwrap_or_default();
+<a href=#222 id=222 data-nosnippet>222</a>    <span class="kw">let </span>display = DisplayOptions {
+<a href=#223 id=223 data-nosnippet>223</a>        layout,
+<a href=#224 id=224 data-nosnippet>224</a>        figfile: <span class="kw-2">&amp;</span>figfile,
+<a href=#225 id=225 data-nosnippet>225</a>        sequential_names: task.flag(<span class="string">"figfileSequential"</span>)<span class="question-mark">?</span>,
+<a href=#226 id=226 data-nosnippet>226</a>        density: unsigned(task, <span class="string">"density"</span>)<span class="question-mark">?</span>,
+<a href=#227 id=227 data-nosnippet>227</a>        markersize: task.integer(<span class="string">"markersize"</span>)<span class="question-mark">? </span><span class="kw">as </span>f64,
+<a href=#228 id=228 data-nosnippet>228</a>        show_points: automatic_flag(task, <span class="string">"showpoints"</span>)<span class="question-mark">?</span>,
+<a href=#229 id=229 data-nosnippet>229</a>        show_lines: automatic_flag(task, <span class="string">"showlines"</span>)<span class="question-mark">?</span>,
+<a href=#230 id=230 data-nosnippet>230</a>        interactive: task.flag(<span class="string">"interactive"</span>)<span class="question-mark">?</span>,
+<a href=#231 id=231 data-nosnippet>231</a>        limits,
+<a href=#232 id=232 data-nosnippet>232</a>        phase_limits,
+<a href=#233 id=233 data-nosnippet>233</a>        channel_range,
+<a href=#234 id=234 data-nosnippet>234</a>        limit_channels: task.flag(<span class="string">"chanrangeSetXrange"</span>)<span class="question-mark">?</span>,
+<a href=#235 id=235 data-nosnippet>235</a>        resample: unsigned(task, <span class="string">"resample"</span>)<span class="question-mark">?</span>,
+<a href=#236 id=236 data-nosnippet>236</a>    };
+<a href=#237 id=237 data-nosnippet>237</a>    run_request(task, <span class="kw-2">&amp;</span>request, <span class="kw-2">&amp;</span>display)
+<a href=#238 id=238 data-nosnippet>238</a>}
+<a href=#239 id=239 data-nosnippet>239</a>
+<a href=#240 id=240 data-nosnippet>240</a><span class="kw">fn </span>refuse_msv4_atmosphere(
+<a href=#241 id=241 data-nosnippet>241</a>    vis: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#242 id=242 data-nosnippet>242</a>    parent_ms: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#243 id=243 data-nosnippet>243</a>    atmosphere: bool,
+<a href=#244 id=244 data-nosnippet>244</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), TaskFailure&gt; {
+<a href=#245 id=245 data-nosnippet>245</a>    <span class="kw">if </span>!atmosphere {
+<a href=#246 id=246 data-nosnippet>246</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#247 id=247 data-nosnippet>247</a>    }
+<a href=#248 id=248 data-nosnippet>248</a>    <span class="kw">const </span>MSG: <span class="kw-2">&amp;</span>str =
+<a href=#249 id=249 data-nosnippet>249</a>        <span class="string">"plotbandpass showatm/showtsky atmosphere overlay requires an MSv2 MeasurementSet (#1055)"</span>;
+<a href=#250 id=250 data-nosnippet>250</a>    <span class="kw">if </span>vis.is_some_and(|p| casa_ms::observation_io::is_msv4_store(Path::new(p))) {
+<a href=#251 id=251 data-nosnippet>251</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(TaskFailure::validation(MSG).at(<span class="string">"vis"</span>));
+<a href=#252 id=252 data-nosnippet>252</a>    }
+<a href=#253 id=253 data-nosnippet>253</a>    <span class="kw">if </span>parent_ms.is_some_and(|p| casa_ms::observation_io::is_msv4_store(Path::new(p))) {
+<a href=#254 id=254 data-nosnippet>254</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(TaskFailure::validation(MSG).at(<span class="string">"parentms"</span>));
+<a href=#255 id=255 data-nosnippet>255</a>    }
+<a href=#256 id=256 data-nosnippet>256</a>    <span class="prelude-val">Ok</span>(())
+<a href=#257 id=257 data-nosnippet>257</a>}
+<a href=#258 id=258 data-nosnippet>258</a>
+<a href=#259 id=259 data-nosnippet>259</a><span class="kw">fn </span>run_request(
+<a href=#260 id=260 data-nosnippet>260</a>    task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#261 id=261 data-nosnippet>261</a>    request: <span class="kw-2">&amp;</span>PlotRequest&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#262 id=262 data-nosnippet>262</a>    display: <span class="kw-2">&amp;</span>DisplayOptions&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#263 id=263 data-nosnippet>263</a>) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
+<a href=#264 id=264 data-nosnippet>264</a>    <span class="kw">let </span>figfile = display.figfile;
+<a href=#265 id=265 data-nosnippet>265</a>    <span class="kw">let </span>build_pdf = task.flag(<span class="string">"buildpdf"</span>)<span class="question-mark">?</span>;
+<a href=#266 id=266 data-nosnippet>266</a>    <span class="kw">if </span>figfile.is_empty()
+<a href=#267 id=267 data-nosnippet>267</a>        &amp;&amp; (build_pdf || (!display.interactive &amp;&amp; request.derivative_sigma == <span class="number">0.0</span>))
 <a href=#268 id=268 data-nosnippet>268</a>    {
 <a href=#269 id=269 data-nosnippet>269</a>        <span class="kw">return </span>plain(
 <a href=#270 id=270 data-nosnippet>270</a>            CasaValue::None,
 <a href=#271 id=271 data-nosnippet>271</a>            <span class="bool-val">true</span>,
-<a href=#272 id=272 data-nosnippet>272</a>            <span class="string">"Channel range falls outside the calibration spectral window."</span>,
+<a href=#272 id=272 data-nosnippet>272</a>            <span class="string">"Specify a figfile when building a PDF or running without display or derivative statistics."</span>,
 <a href=#273 id=273 data-nosnippet>273</a>        );
 <a href=#274 id=274 data-nosnippet>274</a>    }
-<a href=#275 id=275 data-nosnippet>275</a>    <span class="kw">let </span>value = derivative_record(<span class="kw-2">&amp;</span>plan).unwrap_or(CasaValue::None);
-<a href=#276 id=276 data-nosnippet>276</a>    <span class="kw">let </span>empty_tuple = !plan.returns_none;
-<a href=#277 id=277 data-nosnippet>277</a>    <span class="kw">let </span>pdf = <span class="kw">if </span>build_pdf {
-<a href=#278 id=278 data-nosnippet>278</a>        <span class="prelude-val">Some</span>(PdfOutput {
-<a href=#279 id=279 data-nosnippet>279</a>            output: <span class="macro">format!</span>(<span class="string">"{figfile}.pdf"</span>),
-<a href=#280 id=280 data-nosnippet>280</a>            sequential: display.sequential_names,
-<a href=#281 id=281 data-nosnippet>281</a>            density: display.density,
-<a href=#282 id=282 data-nosnippet>282</a>            convert: task.text(<span class="string">"convert"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
-<a href=#283 id=283 data-nosnippet>283</a>            pdftk: task.text(<span class="string">"pdftk"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
-<a href=#284 id=284 data-nosnippet>284</a>            ghostscript: task.text(<span class="string">"gs"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
-<a href=#285 id=285 data-nosnippet>285</a>        })
-<a href=#286 id=286 data-nosnippet>286</a>    } <span class="kw">else </span>{
-<a href=#287 id=287 data-nosnippet>287</a>        <span class="prelude-val">None
-<a href=#288 id=288 data-nosnippet>288</a>    </span>};
-<a href=#289 id=289 data-nosnippet>289</a>    <span class="kw">let </span>polynomial = plan.polynomial;
-<a href=#290 id=290 data-nosnippet>290</a>    <span class="kw">let </span><span class="kw-2">mut </span>diagnostics = <span class="kw">if </span>completed_pages.is_none() &amp;&amp; task.flag(<span class="string">"debug"</span>)<span class="question-mark">? </span>{
-<a href=#291 id=291 data-nosnippet>291</a>        <span class="macro">vec!</span>[
-<a href=#292 id=292 data-nosnippet>292</a>            <span class="macro">format!</span>(<span class="string">"caltable = {}"</span>, plan.caltable.display()),
-<a href=#293 id=293 data-nosnippet>293</a>            <span class="macro">format!</span>(
-<a href=#294 id=294 data-nosnippet>294</a>                <span class="string">"msName = {}."</span>,
-<a href=#295 id=295 data-nosnippet>295</a>                plan.measurement_set
-<a href=#296 id=296 data-nosnippet>296</a>                    .as_deref()
-<a href=#297 id=297 data-nosnippet>297</a>                    .map_or_else(String::new, |ms| ms.display().to_string())
-<a href=#298 id=298 data-nosnippet>298</a>            ),
-<a href=#299 id=299 data-nosnippet>299</a>            <span class="macro">format!</span>(
-<a href=#300 id=300 data-nosnippet>300</a>                <span class="string">"Preparing {} bandpass panels for {} versus {}, overlay={:?}"</span>,
-<a href=#301 id=301 data-nosnippet>301</a>                plan.panels.len(),
-<a href=#302 id=302 data-nosnippet>302</a>                request.y_axis,
-<a href=#303 id=303 data-nosnippet>303</a>                task.text(<span class="string">"xaxis"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
-<a href=#304 id=304 data-nosnippet>304</a>                task.text(<span class="string">"overlay"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
-<a href=#305 id=305 data-nosnippet>305</a>            ),
-<a href=#306 id=306 data-nosnippet>306</a>        ]
-<a href=#307 id=307 data-nosnippet>307</a>    } <span class="kw">else </span>{
-<a href=#308 id=308 data-nosnippet>308</a>        Vec::new()
-<a href=#309 id=309 data-nosnippet>309</a>    };
-<a href=#310 id=310 data-nosnippet>310</a>    diagnostics.extend(plan.selection_notice.iter().cloned());
-<a href=#311 id=311 data-nosnippet>311</a>    <span class="kw">let </span>reply = Reply {
-<a href=#312 id=312 data-nosnippet>312</a>        pages: <span class="kw">if </span>completed_pages.is_none() {
-<a href=#313 id=313 data-nosnippet>313</a>            pages(plan, display).map_err(TaskFailure::execution)<span class="question-mark">?
-<a href=#314 id=314 data-nosnippet>314</a>        </span>} <span class="kw">else </span>{
-<a href=#315 id=315 data-nosnippet>315</a>            Vec::new()
-<a href=#316 id=316 data-nosnippet>316</a>        },
-<a href=#317 id=317 data-nosnippet>317</a>        pdf,
-<a href=#318 id=318 data-nosnippet>318</a>        empty_tuple,
-<a href=#319 id=319 data-nosnippet>319</a>        sequential: display.sequential_names,
-<a href=#320 id=320 data-nosnippet>320</a>        polynomial,
-<a href=#321 id=321 data-nosnippet>321</a>        resample: display.resample,
-<a href=#322 id=322 data-nosnippet>322</a>        diagnostics,
-<a href=#323 id=323 data-nosnippet>323</a>    };
-<a href=#324 id=324 data-nosnippet>324</a>    TaskSuccess::new(value, <span class="kw-2">&amp;</span>reply)
-<a href=#325 id=325 data-nosnippet>325</a>        .map(|success| success.with_note(<span class="string">"Use casars.tasks.plotbandpass to render the figures."</span>))
-<a href=#326 id=326 data-nosnippet>326</a>}
-<a href=#327 id=327 data-nosnippet>327</a>
-<a href=#328 id=328 data-nosnippet>328</a><span class="kw">fn </span>plain(value: CasaValue, empty_tuple: bool, message: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
-<a href=#329 id=329 data-nosnippet>329</a>    TaskSuccess::new(
-<a href=#330 id=330 data-nosnippet>330</a>        value,
-<a href=#331 id=331 data-nosnippet>331</a>        <span class="kw-2">&amp;</span>Reply {
-<a href=#332 id=332 data-nosnippet>332</a>            pages: Vec::new(),
-<a href=#333 id=333 data-nosnippet>333</a>            pdf: <span class="prelude-val">None</span>,
-<a href=#334 id=334 data-nosnippet>334</a>            empty_tuple,
-<a href=#335 id=335 data-nosnippet>335</a>            sequential: <span class="bool-val">false</span>,
-<a href=#336 id=336 data-nosnippet>336</a>            polynomial: <span class="bool-val">false</span>,
-<a href=#337 id=337 data-nosnippet>337</a>            resample: <span class="number">1</span>,
-<a href=#338 id=338 data-nosnippet>338</a>            diagnostics: <span class="macro">vec!</span>[message.to_string()],
-<a href=#339 id=339 data-nosnippet>339</a>        },
-<a href=#340 id=340 data-nosnippet>340</a>    )
-<a href=#341 id=341 data-nosnippet>341</a>}
-<a href=#342 id=342 data-nosnippet>342</a>
-<a href=#343 id=343 data-nosnippet>343</a><span class="doccomment">/// A valid optional oscillator, or no result when CASA declines its spelling.
-<a href=#344 id=344 data-nosnippet>344</a></span><span class="kw">fn </span>local_oscillator(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;<span class="prelude-ty">Option</span>&lt;f64&gt;&gt;, TaskFailure&gt; {
-<a href=#345 id=345 data-nosnippet>345</a>    <span class="kw">match </span>task.value(<span class="string">"lo1"</span>) {
-<a href=#346 id=346 data-nosnippet>346</a>        <span class="prelude-val">Some</span>(ParameterValue::String(value)) <span class="kw">if </span>value.is_empty() =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(<span class="prelude-val">None</span>)),
-<a href=#347 id=347 data-nosnippet>347</a>        <span class="prelude-val">Some</span>(ParameterValue::String(value)) =&gt; {
-<a href=#348 id=348 data-nosnippet>348</a>            <span class="kw">let </span>decimal = value.split_once(<span class="string">'.'</span>).is_some_and(|(whole, part)| {
-<a href=#349 id=349 data-nosnippet>349</a>                !whole.is_empty()
-<a href=#350 id=350 data-nosnippet>350</a>                    &amp;&amp; !part.is_empty()
-<a href=#351 id=351 data-nosnippet>351</a>                    &amp;&amp; whole
-<a href=#352 id=352 data-nosnippet>352</a>                        .bytes()
-<a href=#353 id=353 data-nosnippet>353</a>                        .chain(part.bytes())
-<a href=#354 id=354 data-nosnippet>354</a>                        .all(|byte| byte.is_ascii_digit())
-<a href=#355 id=355 data-nosnippet>355</a>            });
-<a href=#356 id=356 data-nosnippet>356</a>            <span class="kw">let </span>value = decimal.then(|| value.parse::&lt;f64&gt;().ok()).flatten();
-<a href=#357 id=357 data-nosnippet>357</a>            <span class="prelude-val">Ok</span>(value.map(|hz| <span class="prelude-val">Some</span>(<span class="kw">if </span>hz &gt; <span class="number">1e6 </span>{ hz * <span class="number">1e-9 </span>} <span class="kw">else </span>{ hz })))
-<a href=#358 id=358 data-nosnippet>358</a>        }
-<a href=#359 id=359 data-nosnippet>359</a>        <span class="prelude-val">Some</span>(ParameterValue::Float(<span class="kw">_</span>)) | <span class="prelude-val">Some</span>(ParameterValue::Integer(<span class="kw">_</span>)) =&gt; <span class="prelude-val">Err</span>(
-<a href=#360 id=360 data-nosnippet>360</a>            TaskFailure::execution(<span class="string">"expected string or bytes-like object, got 'float'"</span>),
-<a href=#361 id=361 data-nosnippet>361</a>        ),
-<a href=#362 id=362 data-nosnippet>362</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(<span class="prelude-val">None</span>)),
-<a href=#363 id=363 data-nosnippet>363</a>    }
-<a href=#364 id=364 data-nosnippet>364</a>}
-<a href=#365 id=365 data-nosnippet>365</a>
-<a href=#366 id=366 data-nosnippet>366</a><span class="kw">fn </span>selector_with_names_in_vector(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="lifetime">'static </span>str&gt; {
-<a href=#367 id=367 data-nosnippet>367</a>    [<span class="string">"antenna"</span>, <span class="string">"field"</span>, <span class="string">"spw"</span>].into_iter().find(|parameter| {
-<a href=#368 id=368 data-nosnippet>368</a>        <span class="macro">matches!</span>(task.value(parameter), <span class="prelude-val">Some</span>(ParameterValue::Array(values))
-<a href=#369 id=369 data-nosnippet>369</a>        <span class="kw">if </span>values.iter().any(|value| {
-<a href=#370 id=370 data-nosnippet>370</a>            <span class="macro">matches!</span>(value, ParameterValue::String(text) <span class="kw">if </span>text.parse::&lt;i32&gt;().is_err())
-<a href=#371 id=371 data-nosnippet>371</a>        }))
-<a href=#372 id=372 data-nosnippet>372</a>    })
-<a href=#373 id=373 data-nosnippet>373</a>}
-<a href=#374 id=374 data-nosnippet>374</a>
-<a href=#375 id=375 data-nosnippet>375</a><span class="kw">fn </span>selector(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;String&gt;, TaskFailure&gt; {
-<a href=#376 id=376 data-nosnippet>376</a>    <span class="kw">let </span>convert = |value: <span class="kw-2">&amp;</span>ParameterValue| <span class="kw">match </span>value {
-<a href=#377 id=377 data-nosnippet>377</a>        ParameterValue::String(value) =&gt; <span class="prelude-val">Ok</span>(value.clone()),
-<a href=#378 id=378 data-nosnippet>378</a>        ParameterValue::Integer(value) =&gt; <span class="prelude-val">Ok</span>(value.to_string()),
-<a href=#379 id=379 data-nosnippet>379</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(TaskFailure::validation(<span class="string">"expected a name or an index"</span>).at(name)),
-<a href=#380 id=380 data-nosnippet>380</a>    };
-<a href=#381 id=381 data-nosnippet>381</a>    <span class="kw">match </span>task.value(name) {
-<a href=#382 id=382 data-nosnippet>382</a>        <span class="prelude-val">Some</span>(ParameterValue::Array(values)) =&gt; values.iter().map(convert).collect(),
-<a href=#383 id=383 data-nosnippet>383</a>        <span class="prelude-val">Some</span>(value) =&gt; <span class="prelude-val">Ok</span>(<span class="macro">vec!</span>[convert(value)<span class="question-mark">?</span>]),
-<a href=#384 id=384 data-nosnippet>384</a>        <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(Vec::new()),
-<a href=#385 id=385 data-nosnippet>385</a>    }
-<a href=#386 id=386 data-nosnippet>386</a>}
-<a href=#387 id=387 data-nosnippet>387</a>
-<a href=#388 id=388 data-nosnippet>388</a><span class="kw">fn </span>selector_numeric_text(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;String, TaskFailure&gt; {
-<a href=#389 id=389 data-nosnippet>389</a>    <span class="kw">match </span>task.value(name) {
-<a href=#390 id=390 data-nosnippet>390</a>        <span class="prelude-val">Some</span>(ParameterValue::Float(value)) =&gt; <span class="prelude-val">Ok</span>(value.to_string()),
-<a href=#391 id=391 data-nosnippet>391</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Ok</span>(selector(task, name)<span class="question-mark">?</span>.join(<span class="string">""</span>)),
-<a href=#392 id=392 data-nosnippet>392</a>    }
-<a href=#393 id=393 data-nosnippet>393</a>}
-<a href=#394 id=394 data-nosnippet>394</a>
-<a href=#395 id=395 data-nosnippet>395</a><span class="kw">fn </span>overlay(text: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;Overlay, TaskFailure&gt; {
-<a href=#396 id=396 data-nosnippet>396</a>    <span class="kw">let </span><span class="kw-2">mut </span>mode = Overlay::default();
-<a href=#397 id=397 data-nosnippet>397</a>    <span class="kw">for </span>word <span class="kw">in </span>text.split(<span class="string">','</span>).map(str::trim) {
-<a href=#398 id=398 data-nosnippet>398</a>        <span class="kw">match </span>word {
-<a href=#399 id=399 data-nosnippet>399</a>            <span class="string">"" </span>=&gt; (),
-<a href=#400 id=400 data-nosnippet>400</a>            <span class="string">"antenna" </span>=&gt; mode.antenna = <span class="bool-val">true</span>,
-<a href=#401 id=401 data-nosnippet>401</a>            <span class="string">"time" </span>=&gt; mode.time = <span class="bool-val">true</span>,
-<a href=#402 id=402 data-nosnippet>402</a>            <span class="string">"spw" </span>=&gt; mode.window = <span class="bool-val">true</span>,
-<a href=#403 id=403 data-nosnippet>403</a>            <span class="string">"baseband" </span>=&gt; mode.baseband = <span class="bool-val">true</span>,
-<a href=#404 id=404 data-nosnippet>404</a>            <span class="kw">_ </span>=&gt; <span class="kw">return </span><span class="prelude-val">Err</span>(TaskFailure::validation(<span class="string">"unknown bandpass overlay"</span>).at(<span class="string">"overlay"</span>)),
-<a href=#405 id=405 data-nosnippet>405</a>        }
-<a href=#406 id=406 data-nosnippet>406</a>    }
-<a href=#407 id=407 data-nosnippet>407</a>    <span class="prelude-val">Ok</span>(mode)
-<a href=#408 id=408 data-nosnippet>408</a>}
-<a href=#409 id=409 data-nosnippet>409</a>
-<a href=#410 id=410 data-nosnippet>410</a><span class="kw">fn </span>numeric(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;f64, TaskFailure&gt; {
-<a href=#411 id=411 data-nosnippet>411</a>    <span class="kw">match </span>task.value(name) {
-<a href=#412 id=412 data-nosnippet>412</a>        <span class="prelude-val">Some</span>(ParameterValue::Bool(value)) =&gt; <span class="prelude-val">Ok</span>(f64::from(u8::from(<span class="kw-2">*</span>value))),
-<a href=#413 id=413 data-nosnippet>413</a>        <span class="kw">_ </span>=&gt; task.number(name),
-<a href=#414 id=414 data-nosnippet>414</a>    }
-<a href=#415 id=415 data-nosnippet>415</a>}
-<a href=#416 id=416 data-nosnippet>416</a>
-<a href=#417 id=417 data-nosnippet>417</a><span class="kw">fn </span>unsigned(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;u32, TaskFailure&gt; {
-<a href=#418 id=418 data-nosnippet>418</a>    u32::try_from(task.integer(name)<span class="question-mark">?</span>)
-<a href=#419 id=419 data-nosnippet>419</a>        .map_err(|<span class="kw">_</span>| TaskFailure::validation(<span class="string">"expected a nonnegative integer"</span>).at(name))
-<a href=#420 id=420 data-nosnippet>420</a>}
-<a href=#421 id=421 data-nosnippet>421</a>
-<a href=#422 id=422 data-nosnippet>422</a><span class="kw">fn </span>automatic_flag(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;bool&gt;, TaskFailure&gt; {
-<a href=#423 id=423 data-nosnippet>423</a>    <span class="kw">match </span>task.value(name) {
-<a href=#424 id=424 data-nosnippet>424</a>        <span class="prelude-val">Some</span>(ParameterValue::Bool(value)) =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(<span class="kw-2">*</span>value)),
-<a href=#425 id=425 data-nosnippet>425</a>        <span class="prelude-val">Some</span>(ParameterValue::String(value)) <span class="kw">if </span>value == <span class="string">"auto" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
-<a href=#426 id=426 data-nosnippet>426</a>        <span class="prelude-val">Some</span>(ParameterValue::String(<span class="kw">_</span>)) =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(name == <span class="string">"showlines"</span>)),
-<a href=#427 id=427 data-nosnippet>427</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(TaskFailure::validation(<span class="string">"expected a Boolean or auto"</span>).at(name)),
-<a href=#428 id=428 data-nosnippet>428</a>    }
-<a href=#429 id=429 data-nosnippet>429</a>}
-<a href=#430 id=430 data-nosnippet>430</a>
-<a href=#431 id=431 data-nosnippet>431</a><span class="kw">fn </span>subplot(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;[u32; <span class="number">2</span>]&gt;, TaskFailure&gt; {
-<a href=#432 id=432 data-nosnippet>432</a>    <span class="kw">let </span>value = selector(task, <span class="string">"subplot"</span>)<span class="question-mark">?</span>.join(<span class="string">""</span>);
-<a href=#433 id=433 data-nosnippet>433</a>    <span class="kw">let </span><span class="kw-2">mut </span>size = value.trim().parse::&lt;i32&gt;().map_err(|<span class="kw">_</span>| {
-<a href=#434 id=434 data-nosnippet>434</a>        TaskFailure::execution(<span class="macro">format!</span>(<span class="string">"invalid literal for int() with base 10: '{value}'"</span>))
-<a href=#435 id=435 data-nosnippet>435</a>    })<span class="question-mark">?</span>;
-<a href=#436 id=436 data-nosnippet>436</a>    <span class="kw">if </span>size &gt; <span class="number">100 </span>{
-<a href=#437 id=437 data-nosnippet>437</a>        <span class="kw">if </span><span class="macro">matches!</span>(task.value(<span class="string">"subplot"</span>), <span class="prelude-val">Some</span>(ParameterValue::String(<span class="kw">_</span>))) {
-<a href=#438 id=438 data-nosnippet>438</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(TaskFailure::execution(
-<a href=#439 id=439 data-nosnippet>439</a>                <span class="string">"unsupported operand type(s) for //=: 'str' and 'int'"</span>,
-<a href=#440 id=440 data-nosnippet>440</a>            ));
-<a href=#441 id=441 data-nosnippet>441</a>        }
-<a href=#442 id=442 data-nosnippet>442</a>        size /= <span class="number">10</span>;
-<a href=#443 id=443 data-nosnippet>443</a>    }
-<a href=#444 id=444 data-nosnippet>444</a>    <span class="prelude-val">Ok</span>(<span class="kw">match </span>(size / <span class="number">10</span>, size % <span class="number">10</span>) {
-<a href=#445 id=445 data-nosnippet>445</a>        (rows @ <span class="number">1</span>..=<span class="number">8</span>, <span class="number">1</span>) =&gt; <span class="prelude-val">Some</span>([rows <span class="kw">as </span>u32, <span class="number">1</span>]),
-<a href=#446 id=446 data-nosnippet>446</a>        (rows @ <span class="number">2</span>..=<span class="number">4</span>, <span class="number">2</span>) =&gt; <span class="prelude-val">Some</span>([rows <span class="kw">as </span>u32, <span class="number">2</span>]),
-<a href=#447 id=447 data-nosnippet>447</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
-<a href=#448 id=448 data-nosnippet>448</a>    })
-<a href=#449 id=449 data-nosnippet>449</a>}
-<a href=#450 id=450 data-nosnippet>450</a>
-<a href=#451 id=451 data-nosnippet>451</a><span class="kw">fn </span>plot_limits(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;[f64; <span class="number">4</span>]&gt;, TaskFailure&gt; {
-<a href=#452 id=452 data-nosnippet>452</a>    <span class="kw">let </span>values = task.numbers(<span class="string">"plotrange"</span>)<span class="question-mark">?</span>;
-<a href=#453 id=453 data-nosnippet>453</a>    <span class="kw">if </span>values.is_empty() {
-<a href=#454 id=454 data-nosnippet>454</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>([<span class="number">0.0</span>; <span class="number">4</span>]));
-<a href=#455 id=455 data-nosnippet>455</a>    }
-<a href=#456 id=456 data-nosnippet>456</a>    <span class="prelude-val">Ok</span>(values.get(..<span class="number">4</span>).and_then(|limits| limits.try_into().ok()))
-<a href=#457 id=457 data-nosnippet>457</a>}
-<a href=#458 id=458 data-nosnippet>458</a>
-<a href=#459 id=459 data-nosnippet>459</a><span class="kw">fn </span>phase_limits(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;<span class="prelude-ty">Option</span>&lt;[f64; <span class="number">2</span>]&gt;&gt;, TaskFailure&gt; {
-<a href=#460 id=460 data-nosnippet>460</a>    <span class="kw">let </span>values = selector(task, <span class="string">"phase"</span>)<span class="question-mark">?</span>;
-<a href=#461 id=461 data-nosnippet>461</a>    <span class="prelude-val">Ok</span>(<span class="kw">match </span>values.as_slice() {
-<a href=#462 id=462 data-nosnippet>462</a>        [value] <span class="kw">if </span>value.is_empty() =&gt; <span class="prelude-val">Some</span>(<span class="prelude-val">None</span>),
-<a href=#463 id=463 data-nosnippet>463</a>        [lower, upper] =&gt; lower
-<a href=#464 id=464 data-nosnippet>464</a>            .parse()
-<a href=#465 id=465 data-nosnippet>465</a>            .ok()
-<a href=#466 id=466 data-nosnippet>466</a>            .zip(upper.parse().ok())
-<a href=#467 id=467 data-nosnippet>467</a>            .map(|(lo, hi)| (lo != <span class="number">0.0 </span>|| hi != <span class="number">0.0</span>).then_some([lo, hi])),
-<a href=#468 id=468 data-nosnippet>468</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
-<a href=#469 id=469 data-nosnippet>469</a>    })
-<a href=#470 id=470 data-nosnippet>470</a>}
-<a href=#471 id=471 data-nosnippet>471</a>
-<a href=#472 id=472 data-nosnippet>472</a><span class="kw">fn </span>channel_range(
-<a href=#473 id=473 data-nosnippet>473</a>    task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#474 id=474 data-nosnippet>474</a>    frequency_axis: bool,
-<a href=#475 id=475 data-nosnippet>475</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;ChannelRange&gt;, TaskFailure&gt; {
-<a href=#476 id=476 data-nosnippet>476</a>    <span class="kw">let </span>values = selector(task, <span class="string">"chanrange"</span>)<span class="question-mark">?</span>;
-<a href=#477 id=477 data-nosnippet>477</a>    <span class="kw">let </span>error = || {
-<a href=#478 id=478 data-nosnippet>478</a>        TaskFailure::validation(<span class="string">"chanrange must be a channel pair or a percentage"</span>).at(<span class="string">"chanrange"</span>)
-<a href=#479 id=479 data-nosnippet>479</a>    };
-<a href=#480 id=480 data-nosnippet>480</a>    <span class="kw">match </span>values.as_slice() {
-<a href=#481 id=481 data-nosnippet>481</a>        [value] <span class="kw">if </span>value.is_empty() =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
-<a href=#482 id=482 data-nosnippet>482</a>        [value] <span class="kw">if </span>frequency_axis =&gt; {
-<a href=#483 id=483 data-nosnippet>483</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(percent) = value.strip_suffix(<span class="string">'%'</span>) {
-<a href=#484 id=484 data-nosnippet>484</a>                <span class="kw">let </span>percent = percent.parse::&lt;f64&gt;().map_err(|<span class="kw">_</span>| error())<span class="question-mark">?</span>;
-<a href=#485 id=485 data-nosnippet>485</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>((<span class="number">0.0 </span>&lt; percent &amp;&amp; percent &lt; <span class="number">100.0</span>)
-<a href=#486 id=486 data-nosnippet>486</a>                    .then_some(ChannelRange::CentralPercent(percent)));
-<a href=#487 id=487 data-nosnippet>487</a>            }
-<a href=#488 id=488 data-nosnippet>488</a>            <span class="kw">let </span>(start, stop) = value.split_once(<span class="string">'~'</span>).ok_or_else(error)<span class="question-mark">?</span>;
-<a href=#489 id=489 data-nosnippet>489</a>            <span class="kw">let </span>start = start.trim().parse().map_err(|<span class="kw">_</span>| error())<span class="question-mark">?</span>;
-<a href=#490 id=490 data-nosnippet>490</a>            <span class="kw">let </span>stop = stop.trim().parse().map_err(|<span class="kw">_</span>| error())<span class="question-mark">?</span>;
-<a href=#491 id=491 data-nosnippet>491</a>            <span class="prelude-val">Ok</span>(([start, stop] != [<span class="number">0</span>, <span class="number">0</span>]).then_some(ChannelRange::Indices([start, stop])))
-<a href=#492 id=492 data-nosnippet>492</a>        }
-<a href=#493 id=493 data-nosnippet>493</a>        [start, stop] =&gt; {
-<a href=#494 id=494 data-nosnippet>494</a>            <span class="kw">let </span>start = start.parse().map_err(|<span class="kw">_</span>| error())<span class="question-mark">?</span>;
-<a href=#495 id=495 data-nosnippet>495</a>            <span class="kw">let </span>stop = stop.parse().map_err(|<span class="kw">_</span>| error())<span class="question-mark">?</span>;
-<a href=#496 id=496 data-nosnippet>496</a>            <span class="prelude-val">Ok</span>(([start, stop] != [<span class="number">0</span>, <span class="number">0</span>]).then_some(ChannelRange::Indices([start, stop])))
-<a href=#497 id=497 data-nosnippet>497</a>        }
-<a href=#498 id=498 data-nosnippet>498</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(error()),
-<a href=#499 id=499 data-nosnippet>499</a>    }
-<a href=#500 id=500 data-nosnippet>500</a>}
+<a href=#275 id=275 data-nosnippet>275</a>    <span class="kw">let </span>completed_pages = task.native_options().map_or_else(
+<a href=#276 id=276 data-nosnippet>276</a>        || {
+<a href=#277 id=277 data-nosnippet>277</a>            std::env::var(<span class="string">"CASARS_BANDPASS_COMPLETED_PAGES"</span>)
+<a href=#278 id=278 data-nosnippet>278</a>                .ok()
+<a href=#279 id=279 data-nosnippet>279</a>                .and_then(|text| text.parse::&lt;usize&gt;().ok())
+<a href=#280 id=280 data-nosnippet>280</a>        },
+<a href=#281 id=281 data-nosnippet>281</a>        |options| options.bandpass_completed_pages,
+<a href=#282 id=282 data-nosnippet>282</a>    );
+<a href=#283 id=283 data-nosnippet>283</a>    <span class="kw">let </span>panel_limit = completed_pages
+<a href=#284 id=284 data-nosnippet>284</a>        .map(|count| count.saturating_mul(display.layout[<span class="number">0</span>] <span class="kw">as </span>usize * display.layout[<span class="number">1</span>] <span class="kw">as </span>usize));
+<a href=#285 id=285 data-nosnippet>285</a>    <span class="kw">let </span>plan = prepare_bandpass(request, panel_limit).map_err(TaskFailure::execution)<span class="question-mark">?</span>;
+<a href=#286 id=286 data-nosnippet>286</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(ChannelRange::Indices([start, end])) = display.channel_range
+<a href=#287 id=287 data-nosnippet>287</a>        &amp;&amp; plan.panels.iter().any(|panel| {
+<a href=#288 id=288 data-nosnippet>288</a>            !panel.frequency_channels.is_empty()
+<a href=#289 id=289 data-nosnippet>289</a>                &amp;&amp; (end &gt; panel.frequency_channels.len()
+<a href=#290 id=290 data-nosnippet>290</a>                    || (display.limit_channels &amp;&amp; start.max(end) &gt;= panel.frequency_channels.len()))
+<a href=#291 id=291 data-nosnippet>291</a>        })
+<a href=#292 id=292 data-nosnippet>292</a>    {
+<a href=#293 id=293 data-nosnippet>293</a>        <span class="kw">return </span>plain(
+<a href=#294 id=294 data-nosnippet>294</a>            CasaValue::None,
+<a href=#295 id=295 data-nosnippet>295</a>            <span class="bool-val">true</span>,
+<a href=#296 id=296 data-nosnippet>296</a>            <span class="string">"Channel range falls outside the calibration spectral window."</span>,
+<a href=#297 id=297 data-nosnippet>297</a>        );
+<a href=#298 id=298 data-nosnippet>298</a>    }
+<a href=#299 id=299 data-nosnippet>299</a>    <span class="kw">let </span>value = derivative_record(<span class="kw-2">&amp;</span>plan).unwrap_or(CasaValue::None);
+<a href=#300 id=300 data-nosnippet>300</a>    <span class="kw">let </span>empty_tuple = !plan.returns_none;
+<a href=#301 id=301 data-nosnippet>301</a>    <span class="kw">let </span>pdf = <span class="kw">if </span>build_pdf {
+<a href=#302 id=302 data-nosnippet>302</a>        <span class="prelude-val">Some</span>(PdfOutput {
+<a href=#303 id=303 data-nosnippet>303</a>            output: <span class="macro">format!</span>(<span class="string">"{figfile}.pdf"</span>),
+<a href=#304 id=304 data-nosnippet>304</a>            sequential: display.sequential_names,
+<a href=#305 id=305 data-nosnippet>305</a>            density: display.density,
+<a href=#306 id=306 data-nosnippet>306</a>            convert: task.text(<span class="string">"convert"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
+<a href=#307 id=307 data-nosnippet>307</a>            pdftk: task.text(<span class="string">"pdftk"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
+<a href=#308 id=308 data-nosnippet>308</a>            ghostscript: task.text(<span class="string">"gs"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
+<a href=#309 id=309 data-nosnippet>309</a>        })
+<a href=#310 id=310 data-nosnippet>310</a>    } <span class="kw">else </span>{
+<a href=#311 id=311 data-nosnippet>311</a>        <span class="prelude-val">None
+<a href=#312 id=312 data-nosnippet>312</a>    </span>};
+<a href=#313 id=313 data-nosnippet>313</a>    <span class="kw">let </span>polynomial = plan.polynomial;
+<a href=#314 id=314 data-nosnippet>314</a>    <span class="kw">let </span><span class="kw-2">mut </span>diagnostics = <span class="kw">if </span>completed_pages.is_none() &amp;&amp; task.flag(<span class="string">"debug"</span>)<span class="question-mark">? </span>{
+<a href=#315 id=315 data-nosnippet>315</a>        <span class="macro">vec!</span>[
+<a href=#316 id=316 data-nosnippet>316</a>            <span class="macro">format!</span>(<span class="string">"caltable = {}"</span>, plan.caltable.display()),
+<a href=#317 id=317 data-nosnippet>317</a>            <span class="macro">format!</span>(
+<a href=#318 id=318 data-nosnippet>318</a>                <span class="string">"msName = {}."</span>,
+<a href=#319 id=319 data-nosnippet>319</a>                plan.measurement_set
+<a href=#320 id=320 data-nosnippet>320</a>                    .as_deref()
+<a href=#321 id=321 data-nosnippet>321</a>                    .map_or_else(String::new, |ms| ms.display().to_string())
+<a href=#322 id=322 data-nosnippet>322</a>            ),
+<a href=#323 id=323 data-nosnippet>323</a>            <span class="macro">format!</span>(
+<a href=#324 id=324 data-nosnippet>324</a>                <span class="string">"Preparing {} bandpass panels for {} versus {}, overlay={:?}"</span>,
+<a href=#325 id=325 data-nosnippet>325</a>                plan.panels.len(),
+<a href=#326 id=326 data-nosnippet>326</a>                request.y_axis,
+<a href=#327 id=327 data-nosnippet>327</a>                task.text(<span class="string">"xaxis"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
+<a href=#328 id=328 data-nosnippet>328</a>                task.text(<span class="string">"overlay"</span>)<span class="question-mark">?</span>.unwrap_or_default(),
+<a href=#329 id=329 data-nosnippet>329</a>            ),
+<a href=#330 id=330 data-nosnippet>330</a>        ]
+<a href=#331 id=331 data-nosnippet>331</a>    } <span class="kw">else </span>{
+<a href=#332 id=332 data-nosnippet>332</a>        Vec::new()
+<a href=#333 id=333 data-nosnippet>333</a>    };
+<a href=#334 id=334 data-nosnippet>334</a>    diagnostics.extend(plan.selection_notice.iter().cloned());
+<a href=#335 id=335 data-nosnippet>335</a>    <span class="kw">let </span>reply = Reply {
+<a href=#336 id=336 data-nosnippet>336</a>        pages: <span class="kw">if </span>completed_pages.is_none() {
+<a href=#337 id=337 data-nosnippet>337</a>            pages(plan, display).map_err(TaskFailure::execution)<span class="question-mark">?
+<a href=#338 id=338 data-nosnippet>338</a>        </span>} <span class="kw">else </span>{
+<a href=#339 id=339 data-nosnippet>339</a>            Vec::new()
+<a href=#340 id=340 data-nosnippet>340</a>        },
+<a href=#341 id=341 data-nosnippet>341</a>        pdf,
+<a href=#342 id=342 data-nosnippet>342</a>        empty_tuple,
+<a href=#343 id=343 data-nosnippet>343</a>        sequential: display.sequential_names,
+<a href=#344 id=344 data-nosnippet>344</a>        polynomial,
+<a href=#345 id=345 data-nosnippet>345</a>        resample: display.resample,
+<a href=#346 id=346 data-nosnippet>346</a>        diagnostics,
+<a href=#347 id=347 data-nosnippet>347</a>    };
+<a href=#348 id=348 data-nosnippet>348</a>    TaskSuccess::new(value, <span class="kw-2">&amp;</span>reply)
+<a href=#349 id=349 data-nosnippet>349</a>        .map(|success| success.with_note(<span class="string">"Use casars.tasks.plotbandpass to render the figures."</span>))
+<a href=#350 id=350 data-nosnippet>350</a>}
+<a href=#351 id=351 data-nosnippet>351</a>
+<a href=#352 id=352 data-nosnippet>352</a><span class="kw">fn </span>plain(value: CasaValue, empty_tuple: bool, message: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
+<a href=#353 id=353 data-nosnippet>353</a>    TaskSuccess::new(
+<a href=#354 id=354 data-nosnippet>354</a>        value,
+<a href=#355 id=355 data-nosnippet>355</a>        <span class="kw-2">&amp;</span>Reply {
+<a href=#356 id=356 data-nosnippet>356</a>            pages: Vec::new(),
+<a href=#357 id=357 data-nosnippet>357</a>            pdf: <span class="prelude-val">None</span>,
+<a href=#358 id=358 data-nosnippet>358</a>            empty_tuple,
+<a href=#359 id=359 data-nosnippet>359</a>            sequential: <span class="bool-val">false</span>,
+<a href=#360 id=360 data-nosnippet>360</a>            polynomial: <span class="bool-val">false</span>,
+<a href=#361 id=361 data-nosnippet>361</a>            resample: <span class="number">1</span>,
+<a href=#362 id=362 data-nosnippet>362</a>            diagnostics: <span class="macro">vec!</span>[message.to_string()],
+<a href=#363 id=363 data-nosnippet>363</a>        },
+<a href=#364 id=364 data-nosnippet>364</a>    )
+<a href=#365 id=365 data-nosnippet>365</a>}
+<a href=#366 id=366 data-nosnippet>366</a>
+<a href=#367 id=367 data-nosnippet>367</a><span class="doccomment">/// A valid optional oscillator, or no result when CASA declines its spelling.
+<a href=#368 id=368 data-nosnippet>368</a></span><span class="kw">fn </span>local_oscillator(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;<span class="prelude-ty">Option</span>&lt;f64&gt;&gt;, TaskFailure&gt; {
+<a href=#369 id=369 data-nosnippet>369</a>    <span class="kw">match </span>task.value(<span class="string">"lo1"</span>) {
+<a href=#370 id=370 data-nosnippet>370</a>        <span class="prelude-val">Some</span>(ParameterValue::String(value)) <span class="kw">if </span>value.is_empty() =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(<span class="prelude-val">None</span>)),
+<a href=#371 id=371 data-nosnippet>371</a>        <span class="prelude-val">Some</span>(ParameterValue::String(value)) =&gt; {
+<a href=#372 id=372 data-nosnippet>372</a>            <span class="kw">let </span>decimal = value.split_once(<span class="string">'.'</span>).is_some_and(|(whole, part)| {
+<a href=#373 id=373 data-nosnippet>373</a>                !whole.is_empty()
+<a href=#374 id=374 data-nosnippet>374</a>                    &amp;&amp; !part.is_empty()
+<a href=#375 id=375 data-nosnippet>375</a>                    &amp;&amp; whole
+<a href=#376 id=376 data-nosnippet>376</a>                        .bytes()
+<a href=#377 id=377 data-nosnippet>377</a>                        .chain(part.bytes())
+<a href=#378 id=378 data-nosnippet>378</a>                        .all(|byte| byte.is_ascii_digit())
+<a href=#379 id=379 data-nosnippet>379</a>            });
+<a href=#380 id=380 data-nosnippet>380</a>            <span class="kw">let </span>value = decimal.then(|| value.parse::&lt;f64&gt;().ok()).flatten();
+<a href=#381 id=381 data-nosnippet>381</a>            <span class="prelude-val">Ok</span>(value.map(|hz| <span class="prelude-val">Some</span>(<span class="kw">if </span>hz &gt; <span class="number">1e6 </span>{ hz * <span class="number">1e-9 </span>} <span class="kw">else </span>{ hz })))
+<a href=#382 id=382 data-nosnippet>382</a>        }
+<a href=#383 id=383 data-nosnippet>383</a>        <span class="prelude-val">Some</span>(ParameterValue::Float(<span class="kw">_</span>)) | <span class="prelude-val">Some</span>(ParameterValue::Integer(<span class="kw">_</span>)) =&gt; <span class="prelude-val">Err</span>(
+<a href=#384 id=384 data-nosnippet>384</a>            TaskFailure::execution(<span class="string">"expected string or bytes-like object, got 'float'"</span>),
+<a href=#385 id=385 data-nosnippet>385</a>        ),
+<a href=#386 id=386 data-nosnippet>386</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(<span class="prelude-val">None</span>)),
+<a href=#387 id=387 data-nosnippet>387</a>    }
+<a href=#388 id=388 data-nosnippet>388</a>}
+<a href=#389 id=389 data-nosnippet>389</a>
+<a href=#390 id=390 data-nosnippet>390</a><span class="kw">fn </span>selector_with_names_in_vector(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="lifetime">'static </span>str&gt; {
+<a href=#391 id=391 data-nosnippet>391</a>    [<span class="string">"antenna"</span>, <span class="string">"field"</span>, <span class="string">"spw"</span>].into_iter().find(|parameter| {
+<a href=#392 id=392 data-nosnippet>392</a>        <span class="macro">matches!</span>(task.value(parameter), <span class="prelude-val">Some</span>(ParameterValue::Array(values))
+<a href=#393 id=393 data-nosnippet>393</a>        <span class="kw">if </span>values.iter().any(|value| {
+<a href=#394 id=394 data-nosnippet>394</a>            <span class="macro">matches!</span>(value, ParameterValue::String(text) <span class="kw">if </span>text.parse::&lt;i32&gt;().is_err())
+<a href=#395 id=395 data-nosnippet>395</a>        }))
+<a href=#396 id=396 data-nosnippet>396</a>    })
+<a href=#397 id=397 data-nosnippet>397</a>}
+<a href=#398 id=398 data-nosnippet>398</a>
+<a href=#399 id=399 data-nosnippet>399</a><span class="kw">fn </span>selector(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;String&gt;, TaskFailure&gt; {
+<a href=#400 id=400 data-nosnippet>400</a>    <span class="kw">let </span>convert = |value: <span class="kw-2">&amp;</span>ParameterValue| <span class="kw">match </span>value {
+<a href=#401 id=401 data-nosnippet>401</a>        ParameterValue::String(value) =&gt; <span class="prelude-val">Ok</span>(value.clone()),
+<a href=#402 id=402 data-nosnippet>402</a>        ParameterValue::Integer(value) =&gt; <span class="prelude-val">Ok</span>(value.to_string()),
+<a href=#403 id=403 data-nosnippet>403</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(TaskFailure::validation(<span class="string">"expected a name or an index"</span>).at(name)),
+<a href=#404 id=404 data-nosnippet>404</a>    };
+<a href=#405 id=405 data-nosnippet>405</a>    <span class="kw">match </span>task.value(name) {
+<a href=#406 id=406 data-nosnippet>406</a>        <span class="prelude-val">Some</span>(ParameterValue::Array(values)) =&gt; values.iter().map(convert).collect(),
+<a href=#407 id=407 data-nosnippet>407</a>        <span class="prelude-val">Some</span>(value) =&gt; <span class="prelude-val">Ok</span>(<span class="macro">vec!</span>[convert(value)<span class="question-mark">?</span>]),
+<a href=#408 id=408 data-nosnippet>408</a>        <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(Vec::new()),
+<a href=#409 id=409 data-nosnippet>409</a>    }
+<a href=#410 id=410 data-nosnippet>410</a>}
+<a href=#411 id=411 data-nosnippet>411</a>
+<a href=#412 id=412 data-nosnippet>412</a><span class="kw">fn </span>selector_numeric_text(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;String, TaskFailure&gt; {
+<a href=#413 id=413 data-nosnippet>413</a>    <span class="kw">match </span>task.value(name) {
+<a href=#414 id=414 data-nosnippet>414</a>        <span class="prelude-val">Some</span>(ParameterValue::Float(value)) =&gt; <span class="prelude-val">Ok</span>(value.to_string()),
+<a href=#415 id=415 data-nosnippet>415</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Ok</span>(selector(task, name)<span class="question-mark">?</span>.join(<span class="string">""</span>)),
+<a href=#416 id=416 data-nosnippet>416</a>    }
+<a href=#417 id=417 data-nosnippet>417</a>}
+<a href=#418 id=418 data-nosnippet>418</a>
+<a href=#419 id=419 data-nosnippet>419</a><span class="kw">fn </span>overlay(text: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;Overlay, TaskFailure&gt; {
+<a href=#420 id=420 data-nosnippet>420</a>    <span class="kw">let </span><span class="kw-2">mut </span>mode = Overlay::default();
+<a href=#421 id=421 data-nosnippet>421</a>    <span class="kw">for </span>word <span class="kw">in </span>text.split(<span class="string">','</span>).map(str::trim) {
+<a href=#422 id=422 data-nosnippet>422</a>        <span class="kw">match </span>word {
+<a href=#423 id=423 data-nosnippet>423</a>            <span class="string">"" </span>=&gt; (),
+<a href=#424 id=424 data-nosnippet>424</a>            <span class="string">"antenna" </span>=&gt; mode.antenna = <span class="bool-val">true</span>,
+<a href=#425 id=425 data-nosnippet>425</a>            <span class="string">"time" </span>=&gt; mode.time = <span class="bool-val">true</span>,
+<a href=#426 id=426 data-nosnippet>426</a>            <span class="string">"spw" </span>=&gt; mode.window = <span class="bool-val">true</span>,
+<a href=#427 id=427 data-nosnippet>427</a>            <span class="string">"baseband" </span>=&gt; mode.baseband = <span class="bool-val">true</span>,
+<a href=#428 id=428 data-nosnippet>428</a>            <span class="kw">_ </span>=&gt; <span class="kw">return </span><span class="prelude-val">Err</span>(TaskFailure::validation(<span class="string">"unknown bandpass overlay"</span>).at(<span class="string">"overlay"</span>)),
+<a href=#429 id=429 data-nosnippet>429</a>        }
+<a href=#430 id=430 data-nosnippet>430</a>    }
+<a href=#431 id=431 data-nosnippet>431</a>    <span class="prelude-val">Ok</span>(mode)
+<a href=#432 id=432 data-nosnippet>432</a>}
+<a href=#433 id=433 data-nosnippet>433</a>
+<a href=#434 id=434 data-nosnippet>434</a><span class="kw">fn </span>numeric(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;f64, TaskFailure&gt; {
+<a href=#435 id=435 data-nosnippet>435</a>    <span class="kw">match </span>task.value(name) {
+<a href=#436 id=436 data-nosnippet>436</a>        <span class="prelude-val">Some</span>(ParameterValue::Bool(value)) =&gt; <span class="prelude-val">Ok</span>(f64::from(u8::from(<span class="kw-2">*</span>value))),
+<a href=#437 id=437 data-nosnippet>437</a>        <span class="kw">_ </span>=&gt; task.number(name),
+<a href=#438 id=438 data-nosnippet>438</a>    }
+<a href=#439 id=439 data-nosnippet>439</a>}
+<a href=#440 id=440 data-nosnippet>440</a>
+<a href=#441 id=441 data-nosnippet>441</a><span class="kw">fn </span>unsigned(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;u32, TaskFailure&gt; {
+<a href=#442 id=442 data-nosnippet>442</a>    u32::try_from(task.integer(name)<span class="question-mark">?</span>)
+<a href=#443 id=443 data-nosnippet>443</a>        .map_err(|<span class="kw">_</span>| TaskFailure::validation(<span class="string">"expected a nonnegative integer"</span>).at(name))
+<a href=#444 id=444 data-nosnippet>444</a>}
+<a href=#445 id=445 data-nosnippet>445</a>
+<a href=#446 id=446 data-nosnippet>446</a><span class="kw">fn </span>automatic_flag(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;bool&gt;, TaskFailure&gt; {
+<a href=#447 id=447 data-nosnippet>447</a>    <span class="kw">match </span>task.value(name) {
+<a href=#448 id=448 data-nosnippet>448</a>        <span class="prelude-val">Some</span>(ParameterValue::Bool(value)) =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(<span class="kw-2">*</span>value)),
+<a href=#449 id=449 data-nosnippet>449</a>        <span class="prelude-val">Some</span>(ParameterValue::String(value)) <span class="kw">if </span>value == <span class="string">"auto" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
+<a href=#450 id=450 data-nosnippet>450</a>        <span class="prelude-val">Some</span>(ParameterValue::String(<span class="kw">_</span>)) =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(name == <span class="string">"showlines"</span>)),
+<a href=#451 id=451 data-nosnippet>451</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(TaskFailure::validation(<span class="string">"expected a Boolean or auto"</span>).at(name)),
+<a href=#452 id=452 data-nosnippet>452</a>    }
+<a href=#453 id=453 data-nosnippet>453</a>}
+<a href=#454 id=454 data-nosnippet>454</a>
+<a href=#455 id=455 data-nosnippet>455</a><span class="kw">fn </span>subplot(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;[u32; <span class="number">2</span>]&gt;, TaskFailure&gt; {
+<a href=#456 id=456 data-nosnippet>456</a>    <span class="kw">let </span>value = selector(task, <span class="string">"subplot"</span>)<span class="question-mark">?</span>.join(<span class="string">""</span>);
+<a href=#457 id=457 data-nosnippet>457</a>    <span class="kw">let </span><span class="kw-2">mut </span>size = value.trim().parse::&lt;i32&gt;().map_err(|<span class="kw">_</span>| {
+<a href=#458 id=458 data-nosnippet>458</a>        TaskFailure::execution(<span class="macro">format!</span>(<span class="string">"invalid literal for int() with base 10: '{value}'"</span>))
+<a href=#459 id=459 data-nosnippet>459</a>    })<span class="question-mark">?</span>;
+<a href=#460 id=460 data-nosnippet>460</a>    <span class="kw">if </span>size &gt; <span class="number">100 </span>{
+<a href=#461 id=461 data-nosnippet>461</a>        <span class="kw">if </span><span class="macro">matches!</span>(task.value(<span class="string">"subplot"</span>), <span class="prelude-val">Some</span>(ParameterValue::String(<span class="kw">_</span>))) {
+<a href=#462 id=462 data-nosnippet>462</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(TaskFailure::execution(
+<a href=#463 id=463 data-nosnippet>463</a>                <span class="string">"unsupported operand type(s) for //=: 'str' and 'int'"</span>,
+<a href=#464 id=464 data-nosnippet>464</a>            ));
+<a href=#465 id=465 data-nosnippet>465</a>        }
+<a href=#466 id=466 data-nosnippet>466</a>        size /= <span class="number">10</span>;
+<a href=#467 id=467 data-nosnippet>467</a>    }
+<a href=#468 id=468 data-nosnippet>468</a>    <span class="prelude-val">Ok</span>(<span class="kw">match </span>(size / <span class="number">10</span>, size % <span class="number">10</span>) {
+<a href=#469 id=469 data-nosnippet>469</a>        (rows @ <span class="number">1</span>..=<span class="number">8</span>, <span class="number">1</span>) =&gt; <span class="prelude-val">Some</span>([rows <span class="kw">as </span>u32, <span class="number">1</span>]),
+<a href=#470 id=470 data-nosnippet>470</a>        (rows @ <span class="number">2</span>..=<span class="number">4</span>, <span class="number">2</span>) =&gt; <span class="prelude-val">Some</span>([rows <span class="kw">as </span>u32, <span class="number">2</span>]),
+<a href=#471 id=471 data-nosnippet>471</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#472 id=472 data-nosnippet>472</a>    })
+<a href=#473 id=473 data-nosnippet>473</a>}
+<a href=#474 id=474 data-nosnippet>474</a>
+<a href=#475 id=475 data-nosnippet>475</a><span class="kw">fn </span>plot_limits(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;[f64; <span class="number">4</span>]&gt;, TaskFailure&gt; {
+<a href=#476 id=476 data-nosnippet>476</a>    <span class="kw">let </span>values = task.numbers(<span class="string">"plotrange"</span>)<span class="question-mark">?</span>;
+<a href=#477 id=477 data-nosnippet>477</a>    <span class="kw">if </span>values.is_empty() {
+<a href=#478 id=478 data-nosnippet>478</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>([<span class="number">0.0</span>; <span class="number">4</span>]));
+<a href=#479 id=479 data-nosnippet>479</a>    }
+<a href=#480 id=480 data-nosnippet>480</a>    <span class="prelude-val">Ok</span>(values.get(..<span class="number">4</span>).and_then(|limits| limits.try_into().ok()))
+<a href=#481 id=481 data-nosnippet>481</a>}
+<a href=#482 id=482 data-nosnippet>482</a>
+<a href=#483 id=483 data-nosnippet>483</a><span class="kw">fn </span>phase_limits(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;<span class="prelude-ty">Option</span>&lt;[f64; <span class="number">2</span>]&gt;&gt;, TaskFailure&gt; {
+<a href=#484 id=484 data-nosnippet>484</a>    <span class="kw">let </span>values = selector(task, <span class="string">"phase"</span>)<span class="question-mark">?</span>;
+<a href=#485 id=485 data-nosnippet>485</a>    <span class="prelude-val">Ok</span>(<span class="kw">match </span>values.as_slice() {
+<a href=#486 id=486 data-nosnippet>486</a>        [value] <span class="kw">if </span>value.is_empty() =&gt; <span class="prelude-val">Some</span>(<span class="prelude-val">None</span>),
+<a href=#487 id=487 data-nosnippet>487</a>        [lower, upper] =&gt; lower
+<a href=#488 id=488 data-nosnippet>488</a>            .parse()
+<a href=#489 id=489 data-nosnippet>489</a>            .ok()
+<a href=#490 id=490 data-nosnippet>490</a>            .zip(upper.parse().ok())
+<a href=#491 id=491 data-nosnippet>491</a>            .map(|(lo, hi)| (lo != <span class="number">0.0 </span>|| hi != <span class="number">0.0</span>).then_some([lo, hi])),
+<a href=#492 id=492 data-nosnippet>492</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#493 id=493 data-nosnippet>493</a>    })
+<a href=#494 id=494 data-nosnippet>494</a>}
+<a href=#495 id=495 data-nosnippet>495</a>
+<a href=#496 id=496 data-nosnippet>496</a><span class="kw">fn </span>channel_range(
+<a href=#497 id=497 data-nosnippet>497</a>    task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#498 id=498 data-nosnippet>498</a>    frequency_axis: bool,
+<a href=#499 id=499 data-nosnippet>499</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;ChannelRange&gt;, TaskFailure&gt; {
+<a href=#500 id=500 data-nosnippet>500</a>    <span class="kw">let </span>values = selector(task, <span class="string">"chanrange"</span>)<span class="question-mark">?</span>;
+<a href=#501 id=501 data-nosnippet>501</a>    <span class="kw">let </span>error = || {
+<a href=#502 id=502 data-nosnippet>502</a>        TaskFailure::validation(<span class="string">"chanrange must be a channel pair or a percentage"</span>).at(<span class="string">"chanrange"</span>)
+<a href=#503 id=503 data-nosnippet>503</a>    };
+<a href=#504 id=504 data-nosnippet>504</a>    <span class="kw">match </span>values.as_slice() {
+<a href=#505 id=505 data-nosnippet>505</a>        [value] <span class="kw">if </span>value.is_empty() =&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
+<a href=#506 id=506 data-nosnippet>506</a>        [value] <span class="kw">if </span>frequency_axis =&gt; {
+<a href=#507 id=507 data-nosnippet>507</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(percent) = value.strip_suffix(<span class="string">'%'</span>) {
+<a href=#508 id=508 data-nosnippet>508</a>                <span class="kw">let </span>percent = percent.parse::&lt;f64&gt;().map_err(|<span class="kw">_</span>| error())<span class="question-mark">?</span>;
+<a href=#509 id=509 data-nosnippet>509</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>((<span class="number">0.0 </span>&lt; percent &amp;&amp; percent &lt; <span class="number">100.0</span>)
+<a href=#510 id=510 data-nosnippet>510</a>                    .then_some(ChannelRange::CentralPercent(percent)));
+<a href=#511 id=511 data-nosnippet>511</a>            }
+<a href=#512 id=512 data-nosnippet>512</a>            <span class="kw">let </span>(start, stop) = value.split_once(<span class="string">'~'</span>).ok_or_else(error)<span class="question-mark">?</span>;
+<a href=#513 id=513 data-nosnippet>513</a>            <span class="kw">let </span>start = start.trim().parse().map_err(|<span class="kw">_</span>| error())<span class="question-mark">?</span>;
+<a href=#514 id=514 data-nosnippet>514</a>            <span class="kw">let </span>stop = stop.trim().parse().map_err(|<span class="kw">_</span>| error())<span class="question-mark">?</span>;
+<a href=#515 id=515 data-nosnippet>515</a>            <span class="prelude-val">Ok</span>(([start, stop] != [<span class="number">0</span>, <span class="number">0</span>]).then_some(ChannelRange::Indices([start, stop])))
+<a href=#516 id=516 data-nosnippet>516</a>        }
+<a href=#517 id=517 data-nosnippet>517</a>        [start, stop] =&gt; {
+<a href=#518 id=518 data-nosnippet>518</a>            <span class="kw">let </span>start = start.parse().map_err(|<span class="kw">_</span>| error())<span class="question-mark">?</span>;
+<a href=#519 id=519 data-nosnippet>519</a>            <span class="kw">let </span>stop = stop.parse().map_err(|<span class="kw">_</span>| error())<span class="question-mark">?</span>;
+<a href=#520 id=520 data-nosnippet>520</a>            <span class="prelude-val">Ok</span>(([start, stop] != [<span class="number">0</span>, <span class="number">0</span>]).then_some(ChannelRange::Indices([start, stop])))
+<a href=#521 id=521 data-nosnippet>521</a>        }
+<a href=#522 id=522 data-nosnippet>522</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(error()),
+<a href=#523 id=523 data-nosnippet>523</a>    }
+<a href=#524 id=524 data-nosnippet>524</a>}
 </code></pre></div></section></main></body></html>

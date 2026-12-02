@@ -59,48 +59,66 @@
 <a href=#59 id=59 data-nosnippet>59</a>    chunks
 <a href=#60 id=60 data-nosnippet>60</a>}
 <a href=#61 id=61 data-nosnippet>61</a>
-<a href=#62 id=62 data-nosnippet>62</a><span class="attr">#[cfg(test)]
-<a href=#63 id=63 data-nosnippet>63</a></span><span class="kw">mod </span>tests {
-<a href=#64 id=64 data-nosnippet>64</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#65 id=65 data-nosnippet>65</a>
-<a href=#66 id=66 data-nosnippet>66</a>    <span class="attr">#[test]
-<a href=#67 id=67 data-nosnippet>67</a>    </span><span class="kw">fn </span>a_dataset_is_chunked_along_time_to_about_128_mib() {
-<a href=#68 id=68 data-nosnippet>68</a>        <span class="comment">// pilot.ms: 351 baselines, 64 channels, 4 correlations; one time of
-<a href=#69 id=69 data-nosnippet>69</a>        // VISIBILITY is 718,848 bytes, so 186 times make 128 MiB.
-<a href=#70 id=70 data-nosnippet>70</a>        </span><span class="macro">assert_eq!</span>(xradio_chunks([<span class="number">1000</span>, <span class="number">351</span>, <span class="number">64</span>, <span class="number">4</span>]), [<span class="number">186</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]);
-<a href=#71 id=71 data-nosnippet>71</a>        <span class="comment">// Never more times than the dataset holds.
-<a href=#72 id=72 data-nosnippet>72</a>        </span><span class="macro">assert_eq!</span>(xradio_chunks([<span class="number">12</span>, <span class="number">351</span>, <span class="number">64</span>, <span class="number">4</span>]), [<span class="number">12</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]);
-<a href=#73 id=73 data-nosnippet>73</a>        <span class="comment">// A time wider than 128 MiB still makes a chunk of one time.
-<a href=#74 id=74 data-nosnippet>74</a>        </span><span class="macro">assert_eq!</span>(xradio_chunks([<span class="number">100</span>, <span class="number">1225</span>, <span class="number">4096</span>, <span class="number">4</span>]), [<span class="number">1</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]);
-<a href=#75 id=75 data-nosnippet>75</a>        <span class="comment">// UVW is the widest variable of a single channel and correlation.
-<a href=#76 id=76 data-nosnippet>76</a>        </span><span class="macro">assert_eq!</span>(
-<a href=#77 id=77 data-nosnippet>77</a>            xradio_chunks([<span class="number">100_000</span>, <span class="number">1000</span>, <span class="number">1</span>, <span class="number">1</span>]),
-<a href=#78 id=78 data-nosnippet>78</a>            [DEFAULT_CHUNK_BYTES / <span class="number">24_000</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]
-<a href=#79 id=79 data-nosnippet>79</a>        );
-<a href=#80 id=80 data-nosnippet>80</a>    }
-<a href=#81 id=81 data-nosnippet>81</a>
-<a href=#82 id=82 data-nosnippet>82</a>    <span class="attr">#[test]
-<a href=#83 id=83 data-nosnippet>83</a>    </span><span class="kw">fn </span>each_dataset_is_sized_by_itself() {
-<a href=#84 id=84 data-nosnippet>84</a>        <span class="comment">// A one-channel average beside a 3,840-channel window, as raw ALMA
-<a href=#85 id=85 data-nosnippet>85</a>        // data holds them: each chunk is about 128 MiB (the average's of
-<a href=#86 id=86 data-nosnippet>86</a>        // UVW, its widest variable).
-<a href=#87 id=87 data-nosnippet>87</a>        </span><span class="kw">let </span>line = xradio_chunks([<span class="number">10_000</span>, <span class="number">990</span>, <span class="number">3840</span>, <span class="number">2</span>]);
-<a href=#88 id=88 data-nosnippet>88</a>        <span class="kw">let </span>average = xradio_chunks([<span class="number">10_000</span>, <span class="number">990</span>, <span class="number">1</span>, <span class="number">2</span>]);
-<a href=#89 id=89 data-nosnippet>89</a>        <span class="macro">assert_eq!</span>(line, [<span class="number">2</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]);
-<a href=#90 id=90 data-nosnippet>90</a>        <span class="macro">assert_eq!</span>(average, [<span class="number">5648</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]);
-<a href=#91 id=91 data-nosnippet>91</a>    }
-<a href=#92 id=92 data-nosnippet>92</a>
-<a href=#93 id=93 data-nosnippet>93</a>    <span class="attr">#[test]
-<a href=#94 id=94 data-nosnippet>94</a>    </span><span class="kw">fn </span>frequency_and_then_baselines_split_only_past_blosc_s_limit() {
-<a href=#95 id=95 data-nosnippet>95</a>        <span class="comment">// 2.4 GiB a time: one time, 3,423 channels a chunk.
-<a href=#96 id=96 data-nosnippet>96</a>        </span><span class="macro">assert_eq!</span>(xradio_chunks([<span class="number">10</span>, <span class="number">1225</span>, <span class="number">65_536</span>, <span class="number">4</span>]), [<span class="number">1</span>, <span class="number">0</span>, <span class="number">3423</span>, <span class="number">0</span>]);
-<a href=#97 id=97 data-nosnippet>97</a>        <span class="comment">// A time of one channel still past the limit splits baselines too.
-<a href=#98 id=98 data-nosnippet>98</a>        </span><span class="macro">assert_eq!</span>(xradio_chunks([<span class="number">10</span>, <span class="number">100_000_000</span>, <span class="number">2</span>, <span class="number">4</span>]), [<span class="number">1</span>, <span class="number">4_194_304</span>, <span class="number">1</span>, <span class="number">0</span>]);
-<a href=#99 id=99 data-nosnippet>99</a>    }
-<a href=#100 id=100 data-nosnippet>100</a>
-<a href=#101 id=101 data-nosnippet>101</a>    <span class="attr">#[test]
-<a href=#102 id=102 data-nosnippet>102</a>    </span><span class="kw">fn </span>an_empty_dataset_is_one_time_of_whole_axes() {
-<a href=#103 id=103 data-nosnippet>103</a>        <span class="macro">assert_eq!</span>(xradio_chunks([<span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]), [<span class="number">1</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]);
-<a href=#104 id=104 data-nosnippet>104</a>    }
-<a href=#105 id=105 data-nosnippet>105</a>}
+<a href=#62 id=62 data-nosnippet>62</a><span class="doccomment">/// Clamp `requested` XRADIO chunks (where 0 means the full axis) to valid nonzero Zarr chunk sizes.
+<a href=#63 id=63 data-nosnippet>63</a></span><span class="attr">#[must_use]
+<a href=#64 id=64 data-nosnippet>64</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>resolve_chunks(requested: [u64; <span class="number">4</span>], extents: [usize; <span class="number">4</span>]) -&gt; [u64; <span class="number">4</span>] {
+<a href=#65 id=65 data-nosnippet>65</a>    std::array::from_fn(|axis| {
+<a href=#66 id=66 data-nosnippet>66</a>        <span class="kw">let </span>extent = extents[axis].max(<span class="number">1</span>) <span class="kw">as </span>u64;
+<a href=#67 id=67 data-nosnippet>67</a>        <span class="kw">match </span>requested[axis] {
+<a href=#68 id=68 data-nosnippet>68</a>            <span class="number">0 </span>=&gt; extent,
+<a href=#69 id=69 data-nosnippet>69</a>            chunk =&gt; chunk.min(extent),
+<a href=#70 id=70 data-nosnippet>70</a>        }
+<a href=#71 id=71 data-nosnippet>71</a>    })
+<a href=#72 id=72 data-nosnippet>72</a>}
+<a href=#73 id=73 data-nosnippet>73</a>
+<a href=#74 id=74 data-nosnippet>74</a><span class="doccomment">/// Compute XRADIO's default chunks for `extents` with full axes resolved to nonzero Zarr sizes.
+<a href=#75 id=75 data-nosnippet>75</a></span><span class="attr">#[must_use]
+<a href=#76 id=76 data-nosnippet>76</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>resolved_xradio_chunks(extents: [usize; <span class="number">4</span>]) -&gt; [u64; <span class="number">4</span>] {
+<a href=#77 id=77 data-nosnippet>77</a>    resolve_chunks(xradio_chunks(extents), extents)
+<a href=#78 id=78 data-nosnippet>78</a>}
+<a href=#79 id=79 data-nosnippet>79</a>
+<a href=#80 id=80 data-nosnippet>80</a><span class="attr">#[cfg(test)]
+<a href=#81 id=81 data-nosnippet>81</a></span><span class="kw">mod </span>tests {
+<a href=#82 id=82 data-nosnippet>82</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#83 id=83 data-nosnippet>83</a>
+<a href=#84 id=84 data-nosnippet>84</a>    <span class="attr">#[test]
+<a href=#85 id=85 data-nosnippet>85</a>    </span><span class="kw">fn </span>a_dataset_is_chunked_along_time_to_about_128_mib() {
+<a href=#86 id=86 data-nosnippet>86</a>        <span class="comment">// pilot.ms: 351 baselines, 64 channels, 4 correlations; one time of
+<a href=#87 id=87 data-nosnippet>87</a>        // VISIBILITY is 718,848 bytes, so 186 times make 128 MiB.
+<a href=#88 id=88 data-nosnippet>88</a>        </span><span class="macro">assert_eq!</span>(xradio_chunks([<span class="number">1000</span>, <span class="number">351</span>, <span class="number">64</span>, <span class="number">4</span>]), [<span class="number">186</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]);
+<a href=#89 id=89 data-nosnippet>89</a>        <span class="comment">// Never more times than the dataset holds.
+<a href=#90 id=90 data-nosnippet>90</a>        </span><span class="macro">assert_eq!</span>(xradio_chunks([<span class="number">12</span>, <span class="number">351</span>, <span class="number">64</span>, <span class="number">4</span>]), [<span class="number">12</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]);
+<a href=#91 id=91 data-nosnippet>91</a>        <span class="comment">// A time wider than 128 MiB still makes a chunk of one time.
+<a href=#92 id=92 data-nosnippet>92</a>        </span><span class="macro">assert_eq!</span>(xradio_chunks([<span class="number">100</span>, <span class="number">1225</span>, <span class="number">4096</span>, <span class="number">4</span>]), [<span class="number">1</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]);
+<a href=#93 id=93 data-nosnippet>93</a>        <span class="comment">// UVW is the widest variable of a single channel and correlation.
+<a href=#94 id=94 data-nosnippet>94</a>        </span><span class="macro">assert_eq!</span>(
+<a href=#95 id=95 data-nosnippet>95</a>            xradio_chunks([<span class="number">100_000</span>, <span class="number">1000</span>, <span class="number">1</span>, <span class="number">1</span>]),
+<a href=#96 id=96 data-nosnippet>96</a>            [DEFAULT_CHUNK_BYTES / <span class="number">24_000</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]
+<a href=#97 id=97 data-nosnippet>97</a>        );
+<a href=#98 id=98 data-nosnippet>98</a>    }
+<a href=#99 id=99 data-nosnippet>99</a>
+<a href=#100 id=100 data-nosnippet>100</a>    <span class="attr">#[test]
+<a href=#101 id=101 data-nosnippet>101</a>    </span><span class="kw">fn </span>each_dataset_is_sized_by_itself() {
+<a href=#102 id=102 data-nosnippet>102</a>        <span class="comment">// A one-channel average beside a 3,840-channel window, as raw ALMA
+<a href=#103 id=103 data-nosnippet>103</a>        // data holds them: each chunk is about 128 MiB (the average's of
+<a href=#104 id=104 data-nosnippet>104</a>        // UVW, its widest variable).
+<a href=#105 id=105 data-nosnippet>105</a>        </span><span class="kw">let </span>line = xradio_chunks([<span class="number">10_000</span>, <span class="number">990</span>, <span class="number">3840</span>, <span class="number">2</span>]);
+<a href=#106 id=106 data-nosnippet>106</a>        <span class="kw">let </span>average = xradio_chunks([<span class="number">10_000</span>, <span class="number">990</span>, <span class="number">1</span>, <span class="number">2</span>]);
+<a href=#107 id=107 data-nosnippet>107</a>        <span class="macro">assert_eq!</span>(line, [<span class="number">2</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]);
+<a href=#108 id=108 data-nosnippet>108</a>        <span class="macro">assert_eq!</span>(average, [<span class="number">5648</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]);
+<a href=#109 id=109 data-nosnippet>109</a>    }
+<a href=#110 id=110 data-nosnippet>110</a>
+<a href=#111 id=111 data-nosnippet>111</a>    <span class="attr">#[test]
+<a href=#112 id=112 data-nosnippet>112</a>    </span><span class="kw">fn </span>frequency_and_then_baselines_split_only_past_blosc_s_limit() {
+<a href=#113 id=113 data-nosnippet>113</a>        <span class="comment">// 2.4 GiB a time: one time, 3,423 channels a chunk.
+<a href=#114 id=114 data-nosnippet>114</a>        </span><span class="macro">assert_eq!</span>(xradio_chunks([<span class="number">10</span>, <span class="number">1225</span>, <span class="number">65_536</span>, <span class="number">4</span>]), [<span class="number">1</span>, <span class="number">0</span>, <span class="number">3423</span>, <span class="number">0</span>]);
+<a href=#115 id=115 data-nosnippet>115</a>        <span class="comment">// A time of one channel still past the limit splits baselines too.
+<a href=#116 id=116 data-nosnippet>116</a>        </span><span class="macro">assert_eq!</span>(xradio_chunks([<span class="number">10</span>, <span class="number">100_000_000</span>, <span class="number">2</span>, <span class="number">4</span>]), [<span class="number">1</span>, <span class="number">4_194_304</span>, <span class="number">1</span>, <span class="number">0</span>]);
+<a href=#117 id=117 data-nosnippet>117</a>    }
+<a href=#118 id=118 data-nosnippet>118</a>
+<a href=#119 id=119 data-nosnippet>119</a>    <span class="attr">#[test]
+<a href=#120 id=120 data-nosnippet>120</a>    </span><span class="kw">fn </span>an_empty_dataset_is_one_time_of_whole_axes() {
+<a href=#121 id=121 data-nosnippet>121</a>        <span class="macro">assert_eq!</span>(xradio_chunks([<span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]), [<span class="number">1</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]);
+<a href=#122 id=122 data-nosnippet>122</a>    }
+<a href=#123 id=123 data-nosnippet>123</a>}
 </code></pre></div></section></main></body></html>

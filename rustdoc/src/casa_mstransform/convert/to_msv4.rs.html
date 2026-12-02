@@ -377,61 +377,54 @@
 <a href=#377 id=377 data-nosnippet>377</a>        entry.frequencies_hz.len(),
 <a href=#378 id=378 data-nosnippet>378</a>        entry.correlations.len(),
 <a href=#379 id=379 data-nosnippet>379</a>    ];
-<a href=#380 id=380 data-nosnippet>380</a>    <span class="kw">let </span>requested = chunk_shape(extents);
-<a href=#381 id=381 data-nosnippet>381</a>    <span class="kw">let </span>chunks: [u64; <span class="number">4</span>] = std::array::from_fn(|axis| {
-<a href=#382 id=382 data-nosnippet>382</a>        <span class="kw">let </span>extent = extents[axis].max(<span class="number">1</span>) <span class="kw">as </span>u64;
-<a href=#383 id=383 data-nosnippet>383</a>        <span class="kw">match </span>requested[axis] {
-<a href=#384 id=384 data-nosnippet>384</a>            <span class="number">0 </span>=&gt; extent,
-<a href=#385 id=385 data-nosnippet>385</a>            chunk =&gt; chunk.min(extent),
-<a href=#386 id=386 data-nosnippet>386</a>        }
-<a href=#387 id=387 data-nosnippet>387</a>    });
-<a href=#388 id=388 data-nosnippet>388</a>    <span class="kw">let </span>storage = Msv4StorageOptions {
-<a href=#389 id=389 data-nosnippet>389</a>        dataset_name: name.to_string(),
-<a href=#390 id=390 data-nosnippet>390</a>        creator: options.creator.clone(),
-<a href=#391 id=391 data-nosnippet>391</a>        creation_date: options.creation_date.clone(),
-<a href=#392 id=392 data-nosnippet>392</a>        chunks,
-<a href=#393 id=393 data-nosnippet>393</a>        codec: options.codec,
-<a href=#394 id=394 data-nosnippet>394</a>    };
-<a href=#395 id=395 data-nosnippet>395</a>    <span class="kw">let </span>names: Vec&lt;<span class="kw-2">&amp;</span>str&gt; = groups.iter().map(String::as_str).collect();
-<a href=#396 id=396 data-nosnippet>396</a>    <span class="kw">let </span><span class="kw-2">mut </span>writer = set.dataset(named, id, <span class="kw-2">&amp;</span>names, <span class="kw-2">&amp;</span>grid, <span class="kw-2">&amp;</span>storage)<span class="question-mark">?</span>;
-<a href=#397 id=397 data-nosnippet>397</a>    <span class="comment">// The pointing of the antennas the partition's baselines name, as
-<a href=#398 id=398 data-nosnippet>398</a>    // planned; dropped before the batches are read.
-<a href=#399 id=399 data-nosnippet>399</a>    </span><span class="kw">if let </span><span class="prelude-val">Some</span>(read) = pointing.read_for(id) {
-<a href=#400 id=400 data-nosnippet>400</a>        writer.write_pointing(named, <span class="kw-2">&amp;</span>observation.pointing(read)<span class="question-mark">?</span>)<span class="question-mark">?</span>;
-<a href=#401 id=401 data-nosnippet>401</a>    }
-<a href=#402 id=402 data-nosnippet>402</a>    <span class="kw">let </span>budget = (options.batch_bytes, <span class="prelude-val">Some</span>(writer.chunk_times()));
-<a href=#403 id=403 data-nosnippet>403</a>    <span class="kw">let </span>read = lockstep::read(observation, id, groups, Roles::ALL, budget, |batches| {
-<a href=#404 id=404 data-nosnippet>404</a>        writer.write_groups(batches)
-<a href=#405 id=405 data-nosnippet>405</a>    })<span class="question-mark">?</span>;
-<a href=#406 id=406 data-nosnippet>406</a>    <span class="prelude-val">Ok</span>(Converted {
-<a href=#407 id=407 data-nosnippet>407</a>        batches: read.batches,
-<a href=#408 id=408 data-nosnippet>408</a>        samples: read.samples,
-<a href=#409 id=409 data-nosnippet>409</a>        counters: writer.finish()<span class="question-mark">?</span>,
-<a href=#410 id=410 data-nosnippet>410</a>    })
-<a href=#411 id=411 data-nosnippet>411</a>}
-<a href=#412 id=412 data-nosnippet>412</a>
-<a href=#413 id=413 data-nosnippet>413</a><span class="attr">#[cfg(test)]
-<a href=#414 id=414 data-nosnippet>414</a></span><span class="kw">mod </span>tests {
-<a href=#415 id=415 data-nosnippet>415</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#416 id=416 data-nosnippet>416</a>
-<a href=#417 id=417 data-nosnippet>417</a>    <span class="attr">#[test]
-<a href=#418 id=418 data-nosnippet>418</a>    </span><span class="kw">fn </span>datasets_are_numbered_by_first_row_and_padded_to_the_largest() {
-<a href=#419 id=419 data-nosnippet>419</a>        <span class="kw">let </span>rows = [<span class="prelude-val">Some</span>(<span class="number">10</span>), <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">None</span>];
-<a href=#420 id=420 data-nosnippet>420</a>        <span class="macro">assert_eq!</span>(
-<a href=#421 id=421 data-nosnippet>421</a>            dataset_names(Path::new(<span class="string">"data/pilot.ms"</span>), <span class="kw-2">&amp;</span>rows),
-<a href=#422 id=422 data-nosnippet>422</a>            [<span class="string">"pilot_1"</span>, <span class="string">"pilot_0"</span>, <span class="string">"pilot_2"</span>]
-<a href=#423 id=423 data-nosnippet>423</a>        );
-<a href=#424 id=424 data-nosnippet>424</a>        <span class="kw">let </span>eleven: Vec&lt;<span class="prelude-ty">Option</span>&lt;u32&gt;&gt; = (<span class="number">0</span>..<span class="number">11</span>).rev().map(<span class="prelude-val">Some</span>).collect();
-<a href=#425 id=425 data-nosnippet>425</a>        <span class="kw">let </span>names = dataset_names(Path::new(<span class="string">"pilot.ms/"</span>), <span class="kw-2">&amp;</span>eleven);
-<a href=#426 id=426 data-nosnippet>426</a>        <span class="macro">assert_eq!</span>(names[<span class="number">10</span>], <span class="string">"pilot_00"</span>);
-<a href=#427 id=427 data-nosnippet>427</a>        <span class="macro">assert_eq!</span>(names[<span class="number">0</span>], <span class="string">"pilot_10"</span>);
-<a href=#428 id=428 data-nosnippet>428</a>        <span class="kw">for </span>path <span class="kw">in </span>[<span class="string">"."</span>, <span class="string">".."</span>] {
-<a href=#429 id=429 data-nosnippet>429</a>            <span class="kw">let </span>named = dataset_names(Path::new(path), <span class="kw-2">&amp;</span>[<span class="prelude-val">Some</span>(<span class="number">0</span>)]);
-<a href=#430 id=430 data-nosnippet>430</a>            <span class="macro">assert!</span>(
-<a href=#431 id=431 data-nosnippet>431</a>                !named[<span class="number">0</span>].starts_with(<span class="string">"dataset"</span>) &amp;&amp; !named[<span class="number">0</span>].starts_with(<span class="string">'_'</span>),
-<a href=#432 id=432 data-nosnippet>432</a>                <span class="string">"{path}: {named:?}"
-<a href=#433 id=433 data-nosnippet>433</a>            </span>);
-<a href=#434 id=434 data-nosnippet>434</a>        }
-<a href=#435 id=435 data-nosnippet>435</a>    }
-<a href=#436 id=436 data-nosnippet>436</a>}
+<a href=#380 id=380 data-nosnippet>380</a>    <span class="kw">let </span>chunks = <span class="kw">super</span>::resolve_chunks(chunk_shape(extents), extents);
+<a href=#381 id=381 data-nosnippet>381</a>    <span class="kw">let </span>storage = Msv4StorageOptions {
+<a href=#382 id=382 data-nosnippet>382</a>        dataset_name: name.to_string(),
+<a href=#383 id=383 data-nosnippet>383</a>        creator: options.creator.clone(),
+<a href=#384 id=384 data-nosnippet>384</a>        creation_date: options.creation_date.clone(),
+<a href=#385 id=385 data-nosnippet>385</a>        chunks,
+<a href=#386 id=386 data-nosnippet>386</a>        codec: options.codec,
+<a href=#387 id=387 data-nosnippet>387</a>    };
+<a href=#388 id=388 data-nosnippet>388</a>    <span class="kw">let </span>names: Vec&lt;<span class="kw-2">&amp;</span>str&gt; = groups.iter().map(String::as_str).collect();
+<a href=#389 id=389 data-nosnippet>389</a>    <span class="kw">let </span><span class="kw-2">mut </span>writer = set.dataset(named, id, <span class="kw-2">&amp;</span>names, <span class="kw-2">&amp;</span>grid, <span class="kw-2">&amp;</span>storage)<span class="question-mark">?</span>;
+<a href=#390 id=390 data-nosnippet>390</a>    <span class="comment">// The pointing of the antennas the partition's baselines name, as
+<a href=#391 id=391 data-nosnippet>391</a>    // planned; dropped before the batches are read.
+<a href=#392 id=392 data-nosnippet>392</a>    </span><span class="kw">if let </span><span class="prelude-val">Some</span>(read) = pointing.read_for(id) {
+<a href=#393 id=393 data-nosnippet>393</a>        writer.write_pointing(named, <span class="kw-2">&amp;</span>observation.pointing(read)<span class="question-mark">?</span>)<span class="question-mark">?</span>;
+<a href=#394 id=394 data-nosnippet>394</a>    }
+<a href=#395 id=395 data-nosnippet>395</a>    <span class="kw">let </span>budget = (options.batch_bytes, <span class="prelude-val">Some</span>(writer.chunk_times()));
+<a href=#396 id=396 data-nosnippet>396</a>    <span class="kw">let </span>read = lockstep::read(observation, id, groups, Roles::ALL, budget, |batches| {
+<a href=#397 id=397 data-nosnippet>397</a>        writer.write_groups(batches)
+<a href=#398 id=398 data-nosnippet>398</a>    })<span class="question-mark">?</span>;
+<a href=#399 id=399 data-nosnippet>399</a>    <span class="prelude-val">Ok</span>(Converted {
+<a href=#400 id=400 data-nosnippet>400</a>        batches: read.batches,
+<a href=#401 id=401 data-nosnippet>401</a>        samples: read.samples,
+<a href=#402 id=402 data-nosnippet>402</a>        counters: writer.finish()<span class="question-mark">?</span>,
+<a href=#403 id=403 data-nosnippet>403</a>    })
+<a href=#404 id=404 data-nosnippet>404</a>}
+<a href=#405 id=405 data-nosnippet>405</a>
+<a href=#406 id=406 data-nosnippet>406</a><span class="attr">#[cfg(test)]
+<a href=#407 id=407 data-nosnippet>407</a></span><span class="kw">mod </span>tests {
+<a href=#408 id=408 data-nosnippet>408</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#409 id=409 data-nosnippet>409</a>
+<a href=#410 id=410 data-nosnippet>410</a>    <span class="attr">#[test]
+<a href=#411 id=411 data-nosnippet>411</a>    </span><span class="kw">fn </span>datasets_are_numbered_by_first_row_and_padded_to_the_largest() {
+<a href=#412 id=412 data-nosnippet>412</a>        <span class="kw">let </span>rows = [<span class="prelude-val">Some</span>(<span class="number">10</span>), <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">None</span>];
+<a href=#413 id=413 data-nosnippet>413</a>        <span class="macro">assert_eq!</span>(
+<a href=#414 id=414 data-nosnippet>414</a>            dataset_names(Path::new(<span class="string">"data/pilot.ms"</span>), <span class="kw-2">&amp;</span>rows),
+<a href=#415 id=415 data-nosnippet>415</a>            [<span class="string">"pilot_1"</span>, <span class="string">"pilot_0"</span>, <span class="string">"pilot_2"</span>]
+<a href=#416 id=416 data-nosnippet>416</a>        );
+<a href=#417 id=417 data-nosnippet>417</a>        <span class="kw">let </span>eleven: Vec&lt;<span class="prelude-ty">Option</span>&lt;u32&gt;&gt; = (<span class="number">0</span>..<span class="number">11</span>).rev().map(<span class="prelude-val">Some</span>).collect();
+<a href=#418 id=418 data-nosnippet>418</a>        <span class="kw">let </span>names = dataset_names(Path::new(<span class="string">"pilot.ms/"</span>), <span class="kw-2">&amp;</span>eleven);
+<a href=#419 id=419 data-nosnippet>419</a>        <span class="macro">assert_eq!</span>(names[<span class="number">10</span>], <span class="string">"pilot_00"</span>);
+<a href=#420 id=420 data-nosnippet>420</a>        <span class="macro">assert_eq!</span>(names[<span class="number">0</span>], <span class="string">"pilot_10"</span>);
+<a href=#421 id=421 data-nosnippet>421</a>        <span class="kw">for </span>path <span class="kw">in </span>[<span class="string">"."</span>, <span class="string">".."</span>] {
+<a href=#422 id=422 data-nosnippet>422</a>            <span class="kw">let </span>named = dataset_names(Path::new(path), <span class="kw-2">&amp;</span>[<span class="prelude-val">Some</span>(<span class="number">0</span>)]);
+<a href=#423 id=423 data-nosnippet>423</a>            <span class="macro">assert!</span>(
+<a href=#424 id=424 data-nosnippet>424</a>                !named[<span class="number">0</span>].starts_with(<span class="string">"dataset"</span>) &amp;&amp; !named[<span class="number">0</span>].starts_with(<span class="string">'_'</span>),
+<a href=#425 id=425 data-nosnippet>425</a>                <span class="string">"{path}: {named:?}"
+<a href=#426 id=426 data-nosnippet>426</a>            </span>);
+<a href=#427 id=427 data-nosnippet>427</a>        }
+<a href=#428 id=428 data-nosnippet>428</a>    }
+<a href=#429 id=429 data-nosnippet>429</a>}
 </code></pre></div></section></main></body></html>

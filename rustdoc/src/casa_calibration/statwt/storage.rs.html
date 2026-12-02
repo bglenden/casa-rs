@@ -369,242 +369,245 @@
 <a href=#369 id=369 data-nosnippet>369</a>            writer.flush()<span class="question-mark">?</span>;
 <a href=#370 id=370 data-nosnippet>370</a>            drop(writer);
 <a href=#371 id=371 data-nosnippet>371</a>            lock.record_write();
-<a href=#372 id=372 data-nosnippet>372</a>            table.prepare_write().save_selected_rows(columns, <span class="kw-2">&amp;</span>rows)<span class="question-mark">?</span>;
-<a href=#373 id=373 data-nosnippet>373</a>            table.discard_persisted_cell_updates(columns, <span class="kw-2">&amp;</span>rows);
-<a href=#374 id=374 data-nosnippet>374</a>        }
-<a href=#375 id=375 data-nosnippet>375</a>        <span class="kw">if </span>remaining.next().is_some() {
-<a href=#376 id=376 data-nosnippet>376</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
-<a href=#377 id=377 data-nosnippet>377</a>                <span class="string">"oldstatwt physical row count changed before publication"</span>,
-<a href=#378 id=378 data-nosnippet>378</a>            ));
-<a href=#379 id=379 data-nosnippet>379</a>        }
-<a href=#380 id=380 data-nosnippet>380</a>        <span class="prelude-val">Ok</span>(())
-<a href=#381 id=381 data-nosnippet>381</a>    }
-<a href=#382 id=382 data-nosnippet>382</a>
-<a href=#383 id=383 data-nosnippet>383</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>models(
-<a href=#384 id=384 data-nosnippet>384</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#385 id=385 data-nosnippet>385</a>        rows: <span class="kw-2">&amp;</span>[ResolvedMsSelectionRow],
-<a href=#386 id=386 data-nosnippet>386</a>    ) -&gt; MsResult&lt;Vec&lt;VisibilityModels&gt;&gt; {
-<a href=#387 id=387 data-nosnippet>387</a>        <span class="kw">if </span><span class="self">self</span>.parts.len() == <span class="number">1 </span>{
-<a href=#388 id=388 data-nosnippet>388</a>            <span class="kw">return </span>VisibilityModels::new(<span class="kw-2">&amp;</span><span class="self">self</span>.parts[<span class="number">0</span>].ms, rows)
-<a href=#389 id=389 data-nosnippet>389</a>                .map(|models| <span class="macro">vec!</span>[models])
-<a href=#390 id=390 data-nosnippet>390</a>                .map_err(invalid);
-<a href=#391 id=391 data-nosnippet>391</a>        }
-<a href=#392 id=392 data-nosnippet>392</a>        <span class="self">self</span>.parts
-<a href=#393 id=393 data-nosnippet>393</a>            .iter()
-<a href=#394 id=394 data-nosnippet>394</a>            .map(|part| {
-<a href=#395 id=395 data-nosnippet>395</a>                <span class="kw">let </span>start = rows.partition_point(|row| row.row_index &lt; part.offset);
-<a href=#396 id=396 data-nosnippet>396</a>                <span class="kw">let </span>end = rows.partition_point(|row| {
-<a href=#397 id=397 data-nosnippet>397</a>                    row.row_index &lt; part.offset + part.ms.main_table().row_count()
-<a href=#398 id=398 data-nosnippet>398</a>                });
-<a href=#399 id=399 data-nosnippet>399</a>                <span class="kw">let </span>local = rows[start..end]
-<a href=#400 id=400 data-nosnippet>400</a>                    .iter()
-<a href=#401 id=401 data-nosnippet>401</a>                    .map(|row| {
-<a href=#402 id=402 data-nosnippet>402</a>                        <span class="kw">let </span><span class="kw-2">mut </span>row = row.clone();
-<a href=#403 id=403 data-nosnippet>403</a>                        row.row_index -= part.offset;
-<a href=#404 id=404 data-nosnippet>404</a>                        row
-<a href=#405 id=405 data-nosnippet>405</a>                    })
-<a href=#406 id=406 data-nosnippet>406</a>                    .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#407 id=407 data-nosnippet>407</a>                VisibilityModels::new(<span class="kw-2">&amp;</span>part.ms, <span class="kw-2">&amp;</span>local).map_err(invalid)
-<a href=#408 id=408 data-nosnippet>408</a>            })
-<a href=#409 id=409 data-nosnippet>409</a>            .collect()
-<a href=#410 id=410 data-nosnippet>410</a>    }
-<a href=#411 id=411 data-nosnippet>411</a>
-<a href=#412 id=412 data-nosnippet>412</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>output(
-<a href=#413 id=413 data-nosnippet>413</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#414 id=414 data-nosnippet>414</a>        rows: <span class="kw-2">&amp;</span>[ResolvedMsSelectionRow],
-<a href=#415 id=415 data-nosnippet>415</a>        options: <span class="kw-2">&amp;</span>StatWtOptions,
-<a href=#416 id=416 data-nosnippet>416</a>        <span class="kw-2">mut </span>locks: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;mut </span>BTreeMap&lt;PathBuf, TableWriteLock&gt;&gt;,
-<a href=#417 id=417 data-nosnippet>417</a>    ) -&gt; MsResult&lt;Output&gt; {
-<a href=#418 id=418 data-nosnippet>418</a>        <span class="kw">let </span>split = !<span class="macro">matches!</span>(options.channel_bin, StatWtChannelBin::Window);
-<a href=#419 id=419 data-nosnippet>419</a>        <span class="kw">let </span><span class="kw-2">mut </span>output = <span class="prelude-val">None</span>;
-<a href=#420 id=420 data-nosnippet>420</a>        <span class="kw">for </span>part <span class="kw">in </span><span class="kw-2">&amp;mut </span><span class="self">self</span>.parts {
-<a href=#421 id=421 data-nosnippet>421</a>            <span class="kw">let </span>start = rows.partition_point(|row| row.row_index &lt; part.offset);
-<a href=#422 id=422 data-nosnippet>422</a>            <span class="kw">let </span>end = rows.partition_point(|row| {
-<a href=#423 id=423 data-nosnippet>423</a>                row.row_index &lt; part.offset + part.ms.main_table().row_count()
-<a href=#424 id=424 data-nosnippet>424</a>            });
-<a href=#425 id=425 data-nosnippet>425</a>            <span class="kw">let </span>selected = rows[start..end]
-<a href=#426 id=426 data-nosnippet>426</a>                .iter()
-<a href=#427 id=427 data-nosnippet>427</a>                .map(|row| row.row_index - part.offset)
-<a href=#428 id=428 data-nosnippet>428</a>                .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#429 id=429 data-nosnippet>429</a>            <span class="kw">let </span>lock = locks
-<a href=#430 id=430 data-nosnippet>430</a>                .as_deref_mut()
-<a href=#431 id=431 data-nosnippet>431</a>                .map(|locks| {
-<a href=#432 id=432 data-nosnippet>432</a>                    locks
-<a href=#433 id=433 data-nosnippet>433</a>                        .get_mut(<span class="kw-2">&amp;</span>part.path)
-<a href=#434 id=434 data-nosnippet>434</a>                        .ok_or_else(|| invalid(<span class="string">"missing statwt write lock"</span>))
-<a href=#435 id=435 data-nosnippet>435</a>                })
-<a href=#436 id=436 data-nosnippet>436</a>                .transpose()<span class="question-mark">?</span>;
-<a href=#437 id=437 data-nosnippet>437</a>            <span class="kw">let </span>planned = Output::prepare(
-<a href=#438 id=438 data-nosnippet>438</a>                part.ms.main_table_mut(),
-<a href=#439 id=439 data-nosnippet>439</a>                options.data_column,
-<a href=#440 id=440 data-nosnippet>440</a>                split,
-<a href=#441 id=441 data-nosnippet>441</a>                <span class="kw-2">&amp;</span>selected,
-<a href=#442 id=442 data-nosnippet>442</a>                lock,
-<a href=#443 id=443 data-nosnippet>443</a>            )<span class="question-mark">?</span>;
-<a href=#444 id=444 data-nosnippet>444</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(previous) = <span class="kw-2">&amp;</span>output
-<a href=#445 id=445 data-nosnippet>445</a>                &amp;&amp; previous != <span class="kw-2">&amp;</span>planned
-<a href=#446 id=446 data-nosnippet>446</a>            {
-<a href=#447 id=447 data-nosnippet>447</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
-<a href=#448 id=448 data-nosnippet>448</a>                    <span class="string">"inconsistent spectrum initialization across Multi-MS partitions"</span>,
-<a href=#449 id=449 data-nosnippet>449</a>                ));
-<a href=#450 id=450 data-nosnippet>450</a>            }
-<a href=#451 id=451 data-nosnippet>451</a>            output = <span class="prelude-val">Some</span>(planned);
-<a href=#452 id=452 data-nosnippet>452</a>        }
-<a href=#453 id=453 data-nosnippet>453</a>        output.ok_or_else(|| invalid(<span class="string">"statwt requires a physical MAIN table"</span>))
-<a href=#454 id=454 data-nosnippet>454</a>    }
-<a href=#455 id=455 data-nosnippet>455</a>
-<a href=#456 id=456 data-nosnippet>456</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>persist(
-<a href=#457 id=457 data-nosnippet>457</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#458 id=458 data-nosnippet>458</a>        columns: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>str],
-<a href=#459 id=459 data-nosnippet>459</a>        updates: <span class="kw-2">&amp;mut </span>Vec&lt;RowUpdate&gt;,
-<a href=#460 id=460 data-nosnippet>460</a>        locks: <span class="kw-2">&amp;mut </span>BTreeMap&lt;PathBuf, TableWriteLock&gt;,
-<a href=#461 id=461 data-nosnippet>461</a>    ) -&gt; MsResult&lt;()&gt; {
-<a href=#462 id=462 data-nosnippet>462</a>        updates.sort_unstable_by_key(|update| update.row);
-<a href=#463 id=463 data-nosnippet>463</a>        <span class="kw">if </span><span class="self">self</span>.parts.len() == <span class="number">1 </span>{
-<a href=#464 id=464 data-nosnippet>464</a>            <span class="kw">let </span>part = <span class="kw-2">&amp;mut </span><span class="self">self</span>.parts[<span class="number">0</span>];
-<a href=#465 id=465 data-nosnippet>465</a>            <span class="kw">let </span>lock = locks
-<a href=#466 id=466 data-nosnippet>466</a>                .get_mut(<span class="kw-2">&amp;</span>part.path)
-<a href=#467 id=467 data-nosnippet>467</a>                .ok_or_else(|| invalid(<span class="string">"missing statwt write lock"</span>))<span class="question-mark">?</span>;
-<a href=#468 id=468 data-nosnippet>468</a>            <span class="kw">return </span>persist_updates(part.ms.main_table_mut(), columns, updates, lock);
-<a href=#469 id=469 data-nosnippet>469</a>        }
-<a href=#470 id=470 data-nosnippet>470</a>        <span class="kw">let </span><span class="kw-2">mut </span>remaining = updates.drain(..).peekable();
-<a href=#471 id=471 data-nosnippet>471</a>        <span class="kw">for </span>part <span class="kw">in </span><span class="kw-2">&amp;mut </span><span class="self">self</span>.parts {
-<a href=#472 id=472 data-nosnippet>472</a>            <span class="kw">let </span>limit = part.offset + part.ms.main_table().row_count();
-<a href=#473 id=473 data-nosnippet>473</a>            <span class="kw">let </span><span class="kw-2">mut </span>local = Vec::new();
-<a href=#474 id=474 data-nosnippet>474</a>            <span class="kw">while </span>remaining.peek().is_some_and(|update| update.row &lt; limit) {
-<a href=#475 id=475 data-nosnippet>475</a>                <span class="kw">let </span><span class="kw-2">mut </span>update = remaining.next().expect(<span class="string">"row inside partition"</span>);
-<a href=#476 id=476 data-nosnippet>476</a>                update.row -= part.offset;
-<a href=#477 id=477 data-nosnippet>477</a>                local.push(update);
-<a href=#478 id=478 data-nosnippet>478</a>            }
-<a href=#479 id=479 data-nosnippet>479</a>            <span class="kw">if </span>!local.is_empty() {
-<a href=#480 id=480 data-nosnippet>480</a>                <span class="kw">let </span>lock = locks
-<a href=#481 id=481 data-nosnippet>481</a>                    .get_mut(<span class="kw-2">&amp;</span>part.path)
-<a href=#482 id=482 data-nosnippet>482</a>                    .ok_or_else(|| invalid(<span class="string">"missing statwt write lock"</span>))<span class="question-mark">?</span>;
-<a href=#483 id=483 data-nosnippet>483</a>                persist_updates(part.ms.main_table_mut(), columns, <span class="kw-2">&amp;mut </span>local, lock)<span class="question-mark">?</span>;
-<a href=#484 id=484 data-nosnippet>484</a>            }
-<a href=#485 id=485 data-nosnippet>485</a>        }
-<a href=#486 id=486 data-nosnippet>486</a>        <span class="prelude-val">Ok</span>(())
-<a href=#487 id=487 data-nosnippet>487</a>    }
-<a href=#488 id=488 data-nosnippet>488</a>}
-<a href=#489 id=489 data-nosnippet>489</a>
-<a href=#490 id=490 data-nosnippet>490</a><span class="kw">fn </span>row_metadata(table: <span class="kw-2">&amp;</span>Table, rows: <span class="kw-2">&amp;</span>[usize]) -&gt; MsResult&lt;Vec&lt;RowMetadata&gt;&gt; {
-<a href=#491 id=491 data-nosnippet>491</a>    <span class="kw">let </span><span class="kw-2">mut </span>metadata = table.required_scalar_columns_owned_for_rows(
-<a href=#492 id=492 data-nosnippet>492</a>        <span class="kw-2">&amp;</span>[<span class="string">"ARRAY_ID"</span>, <span class="string">"SCAN_NUMBER"</span>, <span class="string">"STATE_ID"</span>, <span class="string">"EXPOSURE"</span>],
-<a href=#493 id=493 data-nosnippet>493</a>        rows,
-<a href=#494 id=494 data-nosnippet>494</a>    )<span class="question-mark">?</span>;
-<a href=#495 id=495 data-nosnippet>495</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(RequiredScalarColumnValues::Float64(exposures)) = metadata.remove(<span class="string">"EXPOSURE"</span>) <span class="kw">else </span>{
-<a href=#496 id=496 data-nosnippet>496</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"EXPOSURE must be float64"</span>));
-<a href=#497 id=497 data-nosnippet>497</a>    };
-<a href=#498 id=498 data-nosnippet>498</a>    <span class="kw">let </span><span class="kw-2">mut </span>ints = |name: <span class="kw-2">&amp;</span>str| <span class="kw">match </span>metadata.remove(name) {
-<a href=#499 id=499 data-nosnippet>499</a>        <span class="prelude-val">Some</span>(RequiredScalarColumnValues::Int32(values)) =&gt; <span class="prelude-val">Ok</span>(values),
-<a href=#500 id=500 data-nosnippet>500</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"{name} must be int32"</span>))),
-<a href=#501 id=501 data-nosnippet>501</a>    };
-<a href=#502 id=502 data-nosnippet>502</a>    <span class="kw">let </span>arrays = ints(<span class="string">"ARRAY_ID"</span>)<span class="question-mark">?</span>;
-<a href=#503 id=503 data-nosnippet>503</a>    <span class="kw">let </span>scans = ints(<span class="string">"SCAN_NUMBER"</span>)<span class="question-mark">?</span>;
-<a href=#504 id=504 data-nosnippet>504</a>    <span class="kw">let </span>states = ints(<span class="string">"STATE_ID"</span>)<span class="question-mark">?</span>;
-<a href=#505 id=505 data-nosnippet>505</a>    <span class="prelude-val">Ok</span>(arrays
-<a href=#506 id=506 data-nosnippet>506</a>        .into_iter()
-<a href=#507 id=507 data-nosnippet>507</a>        .zip(scans)
-<a href=#508 id=508 data-nosnippet>508</a>        .zip(states)
-<a href=#509 id=509 data-nosnippet>509</a>        .zip(exposures)
-<a href=#510 id=510 data-nosnippet>510</a>        .map(|(((array, scan), state), exposure)| RowMetadata {
-<a href=#511 id=511 data-nosnippet>511</a>            array,
-<a href=#512 id=512 data-nosnippet>512</a>            scan,
-<a href=#513 id=513 data-nosnippet>513</a>            state,
-<a href=#514 id=514 data-nosnippet>514</a>            exposure,
-<a href=#515 id=515 data-nosnippet>515</a>        })
-<a href=#516 id=516 data-nosnippet>516</a>        .collect())
-<a href=#517 id=517 data-nosnippet>517</a>}
-<a href=#518 id=518 data-nosnippet>518</a>
-<a href=#519 id=519 data-nosnippet>519</a><span class="kw">fn </span>invalid(error: <span class="kw">impl </span>std::fmt::Display) -&gt; MsError {
-<a href=#520 id=520 data-nosnippet>520</a>    MsError::InvalidInput(error.to_string())
-<a href=#521 id=521 data-nosnippet>521</a>}
-<a href=#522 id=522 data-nosnippet>522</a>
-<a href=#523 id=523 data-nosnippet>523</a><span class="attr">#[cfg(test)]
-<a href=#524 id=524 data-nosnippet>524</a></span><span class="kw">mod </span>legacy_tests {
-<a href=#525 id=525 data-nosnippet>525</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#526 id=526 data-nosnippet>526</a>
-<a href=#527 id=527 data-nosnippet>527</a>    <span class="kw">use </span>casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
-<a href=#528 id=528 data-nosnippet>528</a>    <span class="kw">use </span>casa_ms::ColumnKind;
-<a href=#529 id=529 data-nosnippet>529</a>    <span class="kw">use </span>casa_ms::MeasurementSetBuilder;
-<a href=#530 id=530 data-nosnippet>530</a>    <span class="kw">use </span>casa_ms::schema::main_table::REQUIRED_COLUMNS;
-<a href=#531 id=531 data-nosnippet>531</a>    <span class="kw">use </span>casa_tables::{TableInfo, TableOptions};
-<a href=#532 id=532 data-nosnippet>532</a>    <span class="kw">use </span>ndarray::{ArrayD, IxDyn};
-<a href=#533 id=533 data-nosnippet>533</a>
-<a href=#534 id=534 data-nosnippet>534</a>    <span class="attr">#[test]
-<a href=#535 id=535 data-nosnippet>535</a>    </span><span class="kw">fn </span>rejects_a_changed_concat_order_before_saving_reference_weights() {
-<a href=#536 id=536 data-nosnippet>536</a>        <span class="kw">let </span>scratch = tempfile::tempdir().unwrap();
-<a href=#537 id=537 data-nosnippet>537</a>        <span class="kw">let </span>paths = [<span class="string">"first.ms"</span>, <span class="string">"second.ms"</span>].map(|name| scratch.path().join(name));
-<a href=#538 id=538 data-nosnippet>538</a>        <span class="kw">let </span>cell = |value| ArrayValue::Float32(ArrayD::from_elem(IxDyn(<span class="kw-2">&amp;</span>[<span class="number">1</span>]), value));
-<a href=#539 id=539 data-nosnippet>539</a>        <span class="kw">for </span>(path, value) <span class="kw">in </span>paths.iter().zip([<span class="number">2.0</span>, <span class="number">3.0</span>]) {
-<a href=#540 id=540 data-nosnippet>540</a>            <span class="kw">let </span><span class="kw-2">mut </span>ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
-<a href=#541 id=541 data-nosnippet>541</a>            <span class="kw">let </span>row = REQUIRED_COLUMNS
-<a href=#542 id=542 data-nosnippet>542</a>                .iter()
-<a href=#543 id=543 data-nosnippet>543</a>                .map(|column| {
-<a href=#544 id=544 data-nosnippet>544</a>                    <span class="kw">let </span>value = <span class="kw">match </span>(column.data_type, column.column_kind) {
-<a href=#545 id=545 data-nosnippet>545</a>                        (PrimitiveType::Int32, ColumnKind::Scalar) =&gt; {
-<a href=#546 id=546 data-nosnippet>546</a>                            Value::Scalar(ScalarValue::Int32(<span class="number">0</span>))
-<a href=#547 id=547 data-nosnippet>547</a>                        }
-<a href=#548 id=548 data-nosnippet>548</a>                        (PrimitiveType::Float64, ColumnKind::Scalar) =&gt; {
-<a href=#549 id=549 data-nosnippet>549</a>                            Value::Scalar(ScalarValue::Float64(<span class="number">0.0</span>))
+<a href=#372 id=372 data-nosnippet>372</a>            table
+<a href=#373 id=373 data-nosnippet>373</a>                .prepare_write()
+<a href=#374 id=374 data-nosnippet>374</a>                .using_write_lock(<span class="prelude-val">Some</span>(lock))
+<a href=#375 id=375 data-nosnippet>375</a>                .save_selected_rows(columns, <span class="kw-2">&amp;</span>rows)<span class="question-mark">?</span>;
+<a href=#376 id=376 data-nosnippet>376</a>            table.discard_persisted_cell_updates(columns, <span class="kw-2">&amp;</span>rows);
+<a href=#377 id=377 data-nosnippet>377</a>        }
+<a href=#378 id=378 data-nosnippet>378</a>        <span class="kw">if </span>remaining.next().is_some() {
+<a href=#379 id=379 data-nosnippet>379</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
+<a href=#380 id=380 data-nosnippet>380</a>                <span class="string">"oldstatwt physical row count changed before publication"</span>,
+<a href=#381 id=381 data-nosnippet>381</a>            ));
+<a href=#382 id=382 data-nosnippet>382</a>        }
+<a href=#383 id=383 data-nosnippet>383</a>        <span class="prelude-val">Ok</span>(())
+<a href=#384 id=384 data-nosnippet>384</a>    }
+<a href=#385 id=385 data-nosnippet>385</a>
+<a href=#386 id=386 data-nosnippet>386</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>models(
+<a href=#387 id=387 data-nosnippet>387</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#388 id=388 data-nosnippet>388</a>        rows: <span class="kw-2">&amp;</span>[ResolvedMsSelectionRow],
+<a href=#389 id=389 data-nosnippet>389</a>    ) -&gt; MsResult&lt;Vec&lt;VisibilityModels&gt;&gt; {
+<a href=#390 id=390 data-nosnippet>390</a>        <span class="kw">if </span><span class="self">self</span>.parts.len() == <span class="number">1 </span>{
+<a href=#391 id=391 data-nosnippet>391</a>            <span class="kw">return </span>VisibilityModels::new(<span class="kw-2">&amp;</span><span class="self">self</span>.parts[<span class="number">0</span>].ms, rows)
+<a href=#392 id=392 data-nosnippet>392</a>                .map(|models| <span class="macro">vec!</span>[models])
+<a href=#393 id=393 data-nosnippet>393</a>                .map_err(invalid);
+<a href=#394 id=394 data-nosnippet>394</a>        }
+<a href=#395 id=395 data-nosnippet>395</a>        <span class="self">self</span>.parts
+<a href=#396 id=396 data-nosnippet>396</a>            .iter()
+<a href=#397 id=397 data-nosnippet>397</a>            .map(|part| {
+<a href=#398 id=398 data-nosnippet>398</a>                <span class="kw">let </span>start = rows.partition_point(|row| row.row_index &lt; part.offset);
+<a href=#399 id=399 data-nosnippet>399</a>                <span class="kw">let </span>end = rows.partition_point(|row| {
+<a href=#400 id=400 data-nosnippet>400</a>                    row.row_index &lt; part.offset + part.ms.main_table().row_count()
+<a href=#401 id=401 data-nosnippet>401</a>                });
+<a href=#402 id=402 data-nosnippet>402</a>                <span class="kw">let </span>local = rows[start..end]
+<a href=#403 id=403 data-nosnippet>403</a>                    .iter()
+<a href=#404 id=404 data-nosnippet>404</a>                    .map(|row| {
+<a href=#405 id=405 data-nosnippet>405</a>                        <span class="kw">let </span><span class="kw-2">mut </span>row = row.clone();
+<a href=#406 id=406 data-nosnippet>406</a>                        row.row_index -= part.offset;
+<a href=#407 id=407 data-nosnippet>407</a>                        row
+<a href=#408 id=408 data-nosnippet>408</a>                    })
+<a href=#409 id=409 data-nosnippet>409</a>                    .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#410 id=410 data-nosnippet>410</a>                VisibilityModels::new(<span class="kw-2">&amp;</span>part.ms, <span class="kw-2">&amp;</span>local).map_err(invalid)
+<a href=#411 id=411 data-nosnippet>411</a>            })
+<a href=#412 id=412 data-nosnippet>412</a>            .collect()
+<a href=#413 id=413 data-nosnippet>413</a>    }
+<a href=#414 id=414 data-nosnippet>414</a>
+<a href=#415 id=415 data-nosnippet>415</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>output(
+<a href=#416 id=416 data-nosnippet>416</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#417 id=417 data-nosnippet>417</a>        rows: <span class="kw-2">&amp;</span>[ResolvedMsSelectionRow],
+<a href=#418 id=418 data-nosnippet>418</a>        options: <span class="kw-2">&amp;</span>StatWtOptions,
+<a href=#419 id=419 data-nosnippet>419</a>        <span class="kw-2">mut </span>locks: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;mut </span>BTreeMap&lt;PathBuf, TableWriteLock&gt;&gt;,
+<a href=#420 id=420 data-nosnippet>420</a>    ) -&gt; MsResult&lt;Output&gt; {
+<a href=#421 id=421 data-nosnippet>421</a>        <span class="kw">let </span>split = !<span class="macro">matches!</span>(options.channel_bin, StatWtChannelBin::Window);
+<a href=#422 id=422 data-nosnippet>422</a>        <span class="kw">let </span><span class="kw-2">mut </span>output = <span class="prelude-val">None</span>;
+<a href=#423 id=423 data-nosnippet>423</a>        <span class="kw">for </span>part <span class="kw">in </span><span class="kw-2">&amp;mut </span><span class="self">self</span>.parts {
+<a href=#424 id=424 data-nosnippet>424</a>            <span class="kw">let </span>start = rows.partition_point(|row| row.row_index &lt; part.offset);
+<a href=#425 id=425 data-nosnippet>425</a>            <span class="kw">let </span>end = rows.partition_point(|row| {
+<a href=#426 id=426 data-nosnippet>426</a>                row.row_index &lt; part.offset + part.ms.main_table().row_count()
+<a href=#427 id=427 data-nosnippet>427</a>            });
+<a href=#428 id=428 data-nosnippet>428</a>            <span class="kw">let </span>selected = rows[start..end]
+<a href=#429 id=429 data-nosnippet>429</a>                .iter()
+<a href=#430 id=430 data-nosnippet>430</a>                .map(|row| row.row_index - part.offset)
+<a href=#431 id=431 data-nosnippet>431</a>                .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#432 id=432 data-nosnippet>432</a>            <span class="kw">let </span>lock = locks
+<a href=#433 id=433 data-nosnippet>433</a>                .as_deref_mut()
+<a href=#434 id=434 data-nosnippet>434</a>                .map(|locks| {
+<a href=#435 id=435 data-nosnippet>435</a>                    locks
+<a href=#436 id=436 data-nosnippet>436</a>                        .get_mut(<span class="kw-2">&amp;</span>part.path)
+<a href=#437 id=437 data-nosnippet>437</a>                        .ok_or_else(|| invalid(<span class="string">"missing statwt write lock"</span>))
+<a href=#438 id=438 data-nosnippet>438</a>                })
+<a href=#439 id=439 data-nosnippet>439</a>                .transpose()<span class="question-mark">?</span>;
+<a href=#440 id=440 data-nosnippet>440</a>            <span class="kw">let </span>planned = Output::prepare(
+<a href=#441 id=441 data-nosnippet>441</a>                part.ms.main_table_mut(),
+<a href=#442 id=442 data-nosnippet>442</a>                options.data_column,
+<a href=#443 id=443 data-nosnippet>443</a>                split,
+<a href=#444 id=444 data-nosnippet>444</a>                <span class="kw-2">&amp;</span>selected,
+<a href=#445 id=445 data-nosnippet>445</a>                lock,
+<a href=#446 id=446 data-nosnippet>446</a>            )<span class="question-mark">?</span>;
+<a href=#447 id=447 data-nosnippet>447</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(previous) = <span class="kw-2">&amp;</span>output
+<a href=#448 id=448 data-nosnippet>448</a>                &amp;&amp; previous != <span class="kw-2">&amp;</span>planned
+<a href=#449 id=449 data-nosnippet>449</a>            {
+<a href=#450 id=450 data-nosnippet>450</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
+<a href=#451 id=451 data-nosnippet>451</a>                    <span class="string">"inconsistent spectrum initialization across Multi-MS partitions"</span>,
+<a href=#452 id=452 data-nosnippet>452</a>                ));
+<a href=#453 id=453 data-nosnippet>453</a>            }
+<a href=#454 id=454 data-nosnippet>454</a>            output = <span class="prelude-val">Some</span>(planned);
+<a href=#455 id=455 data-nosnippet>455</a>        }
+<a href=#456 id=456 data-nosnippet>456</a>        output.ok_or_else(|| invalid(<span class="string">"statwt requires a physical MAIN table"</span>))
+<a href=#457 id=457 data-nosnippet>457</a>    }
+<a href=#458 id=458 data-nosnippet>458</a>
+<a href=#459 id=459 data-nosnippet>459</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>persist(
+<a href=#460 id=460 data-nosnippet>460</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#461 id=461 data-nosnippet>461</a>        columns: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>str],
+<a href=#462 id=462 data-nosnippet>462</a>        updates: <span class="kw-2">&amp;mut </span>Vec&lt;RowUpdate&gt;,
+<a href=#463 id=463 data-nosnippet>463</a>        locks: <span class="kw-2">&amp;mut </span>BTreeMap&lt;PathBuf, TableWriteLock&gt;,
+<a href=#464 id=464 data-nosnippet>464</a>    ) -&gt; MsResult&lt;()&gt; {
+<a href=#465 id=465 data-nosnippet>465</a>        updates.sort_unstable_by_key(|update| update.row);
+<a href=#466 id=466 data-nosnippet>466</a>        <span class="kw">if </span><span class="self">self</span>.parts.len() == <span class="number">1 </span>{
+<a href=#467 id=467 data-nosnippet>467</a>            <span class="kw">let </span>part = <span class="kw-2">&amp;mut </span><span class="self">self</span>.parts[<span class="number">0</span>];
+<a href=#468 id=468 data-nosnippet>468</a>            <span class="kw">let </span>lock = locks
+<a href=#469 id=469 data-nosnippet>469</a>                .get_mut(<span class="kw-2">&amp;</span>part.path)
+<a href=#470 id=470 data-nosnippet>470</a>                .ok_or_else(|| invalid(<span class="string">"missing statwt write lock"</span>))<span class="question-mark">?</span>;
+<a href=#471 id=471 data-nosnippet>471</a>            <span class="kw">return </span>persist_updates(part.ms.main_table_mut(), columns, updates, lock);
+<a href=#472 id=472 data-nosnippet>472</a>        }
+<a href=#473 id=473 data-nosnippet>473</a>        <span class="kw">let </span><span class="kw-2">mut </span>remaining = updates.drain(..).peekable();
+<a href=#474 id=474 data-nosnippet>474</a>        <span class="kw">for </span>part <span class="kw">in </span><span class="kw-2">&amp;mut </span><span class="self">self</span>.parts {
+<a href=#475 id=475 data-nosnippet>475</a>            <span class="kw">let </span>limit = part.offset + part.ms.main_table().row_count();
+<a href=#476 id=476 data-nosnippet>476</a>            <span class="kw">let </span><span class="kw-2">mut </span>local = Vec::new();
+<a href=#477 id=477 data-nosnippet>477</a>            <span class="kw">while </span>remaining.peek().is_some_and(|update| update.row &lt; limit) {
+<a href=#478 id=478 data-nosnippet>478</a>                <span class="kw">let </span><span class="kw-2">mut </span>update = remaining.next().expect(<span class="string">"row inside partition"</span>);
+<a href=#479 id=479 data-nosnippet>479</a>                update.row -= part.offset;
+<a href=#480 id=480 data-nosnippet>480</a>                local.push(update);
+<a href=#481 id=481 data-nosnippet>481</a>            }
+<a href=#482 id=482 data-nosnippet>482</a>            <span class="kw">if </span>!local.is_empty() {
+<a href=#483 id=483 data-nosnippet>483</a>                <span class="kw">let </span>lock = locks
+<a href=#484 id=484 data-nosnippet>484</a>                    .get_mut(<span class="kw-2">&amp;</span>part.path)
+<a href=#485 id=485 data-nosnippet>485</a>                    .ok_or_else(|| invalid(<span class="string">"missing statwt write lock"</span>))<span class="question-mark">?</span>;
+<a href=#486 id=486 data-nosnippet>486</a>                persist_updates(part.ms.main_table_mut(), columns, <span class="kw-2">&amp;mut </span>local, lock)<span class="question-mark">?</span>;
+<a href=#487 id=487 data-nosnippet>487</a>            }
+<a href=#488 id=488 data-nosnippet>488</a>        }
+<a href=#489 id=489 data-nosnippet>489</a>        <span class="prelude-val">Ok</span>(())
+<a href=#490 id=490 data-nosnippet>490</a>    }
+<a href=#491 id=491 data-nosnippet>491</a>}
+<a href=#492 id=492 data-nosnippet>492</a>
+<a href=#493 id=493 data-nosnippet>493</a><span class="kw">fn </span>row_metadata(table: <span class="kw-2">&amp;</span>Table, rows: <span class="kw-2">&amp;</span>[usize]) -&gt; MsResult&lt;Vec&lt;RowMetadata&gt;&gt; {
+<a href=#494 id=494 data-nosnippet>494</a>    <span class="kw">let </span><span class="kw-2">mut </span>metadata = table.required_scalar_columns_owned_for_rows(
+<a href=#495 id=495 data-nosnippet>495</a>        <span class="kw-2">&amp;</span>[<span class="string">"ARRAY_ID"</span>, <span class="string">"SCAN_NUMBER"</span>, <span class="string">"STATE_ID"</span>, <span class="string">"EXPOSURE"</span>],
+<a href=#496 id=496 data-nosnippet>496</a>        rows,
+<a href=#497 id=497 data-nosnippet>497</a>    )<span class="question-mark">?</span>;
+<a href=#498 id=498 data-nosnippet>498</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(RequiredScalarColumnValues::Float64(exposures)) = metadata.remove(<span class="string">"EXPOSURE"</span>) <span class="kw">else </span>{
+<a href=#499 id=499 data-nosnippet>499</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"EXPOSURE must be float64"</span>));
+<a href=#500 id=500 data-nosnippet>500</a>    };
+<a href=#501 id=501 data-nosnippet>501</a>    <span class="kw">let </span><span class="kw-2">mut </span>ints = |name: <span class="kw-2">&amp;</span>str| <span class="kw">match </span>metadata.remove(name) {
+<a href=#502 id=502 data-nosnippet>502</a>        <span class="prelude-val">Some</span>(RequiredScalarColumnValues::Int32(values)) =&gt; <span class="prelude-val">Ok</span>(values),
+<a href=#503 id=503 data-nosnippet>503</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"{name} must be int32"</span>))),
+<a href=#504 id=504 data-nosnippet>504</a>    };
+<a href=#505 id=505 data-nosnippet>505</a>    <span class="kw">let </span>arrays = ints(<span class="string">"ARRAY_ID"</span>)<span class="question-mark">?</span>;
+<a href=#506 id=506 data-nosnippet>506</a>    <span class="kw">let </span>scans = ints(<span class="string">"SCAN_NUMBER"</span>)<span class="question-mark">?</span>;
+<a href=#507 id=507 data-nosnippet>507</a>    <span class="kw">let </span>states = ints(<span class="string">"STATE_ID"</span>)<span class="question-mark">?</span>;
+<a href=#508 id=508 data-nosnippet>508</a>    <span class="prelude-val">Ok</span>(arrays
+<a href=#509 id=509 data-nosnippet>509</a>        .into_iter()
+<a href=#510 id=510 data-nosnippet>510</a>        .zip(scans)
+<a href=#511 id=511 data-nosnippet>511</a>        .zip(states)
+<a href=#512 id=512 data-nosnippet>512</a>        .zip(exposures)
+<a href=#513 id=513 data-nosnippet>513</a>        .map(|(((array, scan), state), exposure)| RowMetadata {
+<a href=#514 id=514 data-nosnippet>514</a>            array,
+<a href=#515 id=515 data-nosnippet>515</a>            scan,
+<a href=#516 id=516 data-nosnippet>516</a>            state,
+<a href=#517 id=517 data-nosnippet>517</a>            exposure,
+<a href=#518 id=518 data-nosnippet>518</a>        })
+<a href=#519 id=519 data-nosnippet>519</a>        .collect())
+<a href=#520 id=520 data-nosnippet>520</a>}
+<a href=#521 id=521 data-nosnippet>521</a>
+<a href=#522 id=522 data-nosnippet>522</a><span class="kw">fn </span>invalid(error: <span class="kw">impl </span>std::fmt::Display) -&gt; MsError {
+<a href=#523 id=523 data-nosnippet>523</a>    MsError::InvalidInput(error.to_string())
+<a href=#524 id=524 data-nosnippet>524</a>}
+<a href=#525 id=525 data-nosnippet>525</a>
+<a href=#526 id=526 data-nosnippet>526</a><span class="attr">#[cfg(test)]
+<a href=#527 id=527 data-nosnippet>527</a></span><span class="kw">mod </span>legacy_tests {
+<a href=#528 id=528 data-nosnippet>528</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#529 id=529 data-nosnippet>529</a>
+<a href=#530 id=530 data-nosnippet>530</a>    <span class="kw">use </span>casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+<a href=#531 id=531 data-nosnippet>531</a>    <span class="kw">use </span>casa_ms::ColumnKind;
+<a href=#532 id=532 data-nosnippet>532</a>    <span class="kw">use </span>casa_ms::MeasurementSetBuilder;
+<a href=#533 id=533 data-nosnippet>533</a>    <span class="kw">use </span>casa_ms::schema::main_table::REQUIRED_COLUMNS;
+<a href=#534 id=534 data-nosnippet>534</a>    <span class="kw">use </span>casa_tables::{TableInfo, TableOptions};
+<a href=#535 id=535 data-nosnippet>535</a>    <span class="kw">use </span>ndarray::{ArrayD, IxDyn};
+<a href=#536 id=536 data-nosnippet>536</a>
+<a href=#537 id=537 data-nosnippet>537</a>    <span class="attr">#[test]
+<a href=#538 id=538 data-nosnippet>538</a>    </span><span class="kw">fn </span>rejects_a_changed_concat_order_before_saving_reference_weights() {
+<a href=#539 id=539 data-nosnippet>539</a>        <span class="kw">let </span>scratch = tempfile::tempdir().unwrap();
+<a href=#540 id=540 data-nosnippet>540</a>        <span class="kw">let </span>paths = [<span class="string">"first.ms"</span>, <span class="string">"second.ms"</span>].map(|name| scratch.path().join(name));
+<a href=#541 id=541 data-nosnippet>541</a>        <span class="kw">let </span>cell = |value| ArrayValue::Float32(ArrayD::from_elem(IxDyn(<span class="kw-2">&amp;</span>[<span class="number">1</span>]), value));
+<a href=#542 id=542 data-nosnippet>542</a>        <span class="kw">for </span>(path, value) <span class="kw">in </span>paths.iter().zip([<span class="number">2.0</span>, <span class="number">3.0</span>]) {
+<a href=#543 id=543 data-nosnippet>543</a>            <span class="kw">let </span><span class="kw-2">mut </span>ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+<a href=#544 id=544 data-nosnippet>544</a>            <span class="kw">let </span>row = REQUIRED_COLUMNS
+<a href=#545 id=545 data-nosnippet>545</a>                .iter()
+<a href=#546 id=546 data-nosnippet>546</a>                .map(|column| {
+<a href=#547 id=547 data-nosnippet>547</a>                    <span class="kw">let </span>value = <span class="kw">match </span>(column.data_type, column.column_kind) {
+<a href=#548 id=548 data-nosnippet>548</a>                        (PrimitiveType::Int32, ColumnKind::Scalar) =&gt; {
+<a href=#549 id=549 data-nosnippet>549</a>                            Value::Scalar(ScalarValue::Int32(<span class="number">0</span>))
 <a href=#550 id=550 data-nosnippet>550</a>                        }
-<a href=#551 id=551 data-nosnippet>551</a>                        (PrimitiveType::Bool, ColumnKind::Scalar) =&gt; {
-<a href=#552 id=552 data-nosnippet>552</a>                            Value::Scalar(ScalarValue::Bool(<span class="bool-val">false</span>))
+<a href=#551 id=551 data-nosnippet>551</a>                        (PrimitiveType::Float64, ColumnKind::Scalar) =&gt; {
+<a href=#552 id=552 data-nosnippet>552</a>                            Value::Scalar(ScalarValue::Float64(<span class="number">0.0</span>))
 <a href=#553 id=553 data-nosnippet>553</a>                        }
-<a href=#554 id=554 data-nosnippet>554</a>                        (PrimitiveType::Bool, ColumnKind::VariableArray { ndim }) =&gt; Value::Array(
-<a href=#555 id=555 data-nosnippet>555</a>                            ArrayValue::Bool(ArrayD::from_elem(IxDyn(<span class="kw-2">&amp;</span><span class="macro">vec!</span>[<span class="number">1</span>; ndim]), <span class="bool-val">false</span>)),
-<a href=#556 id=556 data-nosnippet>556</a>                        ),
-<a href=#557 id=557 data-nosnippet>557</a>                        (PrimitiveType::Float64, ColumnKind::FixedArray { shape }) =&gt; {
-<a href=#558 id=558 data-nosnippet>558</a>                            Value::Array(ArrayValue::Float64(ArrayD::zeros(IxDyn(shape))))
-<a href=#559 id=559 data-nosnippet>559</a>                        }
-<a href=#560 id=560 data-nosnippet>560</a>                        (PrimitiveType::Float32, ColumnKind::VariableArray { ndim: <span class="number">1 </span>}) =&gt; {
-<a href=#561 id=561 data-nosnippet>561</a>                            Value::Array(cell(value))
+<a href=#554 id=554 data-nosnippet>554</a>                        (PrimitiveType::Bool, ColumnKind::Scalar) =&gt; {
+<a href=#555 id=555 data-nosnippet>555</a>                            Value::Scalar(ScalarValue::Bool(<span class="bool-val">false</span>))
+<a href=#556 id=556 data-nosnippet>556</a>                        }
+<a href=#557 id=557 data-nosnippet>557</a>                        (PrimitiveType::Bool, ColumnKind::VariableArray { ndim }) =&gt; Value::Array(
+<a href=#558 id=558 data-nosnippet>558</a>                            ArrayValue::Bool(ArrayD::from_elem(IxDyn(<span class="kw-2">&amp;</span><span class="macro">vec!</span>[<span class="number">1</span>; ndim]), <span class="bool-val">false</span>)),
+<a href=#559 id=559 data-nosnippet>559</a>                        ),
+<a href=#560 id=560 data-nosnippet>560</a>                        (PrimitiveType::Float64, ColumnKind::FixedArray { shape }) =&gt; {
+<a href=#561 id=561 data-nosnippet>561</a>                            Value::Array(ArrayValue::Float64(ArrayD::zeros(IxDyn(shape))))
 <a href=#562 id=562 data-nosnippet>562</a>                        }
-<a href=#563 id=563 data-nosnippet>563</a>                        <span class="kw">_ </span>=&gt; <span class="macro">unreachable!</span>(<span class="string">"unexpected MAIN column {}"</span>, column.name),
-<a href=#564 id=564 data-nosnippet>564</a>                    };
-<a href=#565 id=565 data-nosnippet>565</a>                    RecordField::new(column.name, value)
-<a href=#566 id=566 data-nosnippet>566</a>                })
-<a href=#567 id=567 data-nosnippet>567</a>                .collect();
-<a href=#568 id=568 data-nosnippet>568</a>            ms.main_table_mut().add_row(RecordValue::new(row)).unwrap();
-<a href=#569 id=569 data-nosnippet>569</a>            ms.save_as(path).unwrap();
-<a href=#570 id=570 data-nosnippet>570</a>        }
-<a href=#571 id=571 data-nosnippet>571</a>        <span class="kw">let </span>concat = |path: <span class="kw-2">&amp;</span>Path, order: [usize; <span class="number">2</span>]| {
-<a href=#572 id=572 data-nosnippet>572</a>            <span class="kw">let </span>members =
-<a href=#573 id=573 data-nosnippet>573</a>                order.map(|member| Table::open(TableOptions::new(<span class="kw-2">&amp;</span>paths[member])).unwrap());
-<a href=#574 id=574 data-nosnippet>574</a>            <span class="kw">let </span>info = TableInfo {
-<a href=#575 id=575 data-nosnippet>575</a>                table_type: <span class="string">"MeasurementSet"</span>.into(),
-<a href=#576 id=576 data-nosnippet>576</a>                sub_type: <span class="string">"CONCATENATED"</span>.into(),
-<a href=#577 id=577 data-nosnippet>577</a>                readme: Vec::new(),
-<a href=#578 id=578 data-nosnippet>578</a>            };
-<a href=#579 id=579 data-nosnippet>579</a>            Table::concat(Vec::from(members))
-<a href=#580 id=580 data-nosnippet>580</a>                .unwrap()
-<a href=#581 id=581 data-nosnippet>581</a>                .save_with_info(TableOptions::new(path), <span class="kw-2">&amp;</span>info)
-<a href=#582 id=582 data-nosnippet>582</a>                .unwrap();
-<a href=#583 id=583 data-nosnippet>583</a>        };
-<a href=#584 id=584 data-nosnippet>584</a>        <span class="kw">let </span>root = scratch.path().join(<span class="string">"members.mms"</span>);
-<a href=#585 id=585 data-nosnippet>585</a>        <span class="kw">let </span>reversed = scratch.path().join(<span class="string">"reversed.mms"</span>);
-<a href=#586 id=586 data-nosnippet>586</a>        <span class="kw">let </span>reference = scratch.path().join(<span class="string">"selection.ms"</span>);
-<a href=#587 id=587 data-nosnippet>587</a>        concat(<span class="kw-2">&amp;</span>root, [<span class="number">0</span>, <span class="number">1</span>]);
-<a href=#588 id=588 data-nosnippet>588</a>        concat(<span class="kw-2">&amp;</span>reversed, [<span class="number">1</span>, <span class="number">0</span>]);
-<a href=#589 id=589 data-nosnippet>589</a>        <span class="kw">let </span>source = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>root)).unwrap();
-<a href=#590 id=590 data-nosnippet>590</a>        source
-<a href=#591 id=591 data-nosnippet>591</a>            .select_rows(<span class="kw-2">&amp;</span>[<span class="number">0</span>])
-<a href=#592 id=592 data-nosnippet>592</a>            .unwrap()
-<a href=#593 id=593 data-nosnippet>593</a>            .save(TableOptions::new(<span class="kw-2">&amp;</span>reference))
-<a href=#594 id=594 data-nosnippet>594</a>            .unwrap();
-<a href=#595 id=595 data-nosnippet>595</a>        <span class="kw">let </span><span class="kw-2">mut </span>view = StatWtMs::open_legacy(<span class="kw-2">&amp;</span>reference).unwrap();
-<a href=#596 id=596 data-nosnippet>596</a>        <span class="kw">let </span><span class="kw-2">mut </span>locks = StatWtMs::write_locks(<span class="kw-2">&amp;</span>paths).unwrap();
-<a href=#597 id=597 data-nosnippet>597</a>        std::fs::copy(reversed.join(<span class="string">"table.dat"</span>), root.join(<span class="string">"table.dat"</span>)).unwrap();
-<a href=#598 id=598 data-nosnippet>598</a>        <span class="kw">let </span>failure = view
-<a href=#599 id=599 data-nosnippet>599</a>            .persist_legacy(<span class="macro">vec!</span>[(<span class="number">0</span>, [cell(<span class="number">20.0</span>), cell(<span class="number">30.0</span>)])], <span class="kw-2">&amp;mut </span>locks)
-<a href=#600 id=600 data-nosnippet>600</a>            .unwrap_err();
-<a href=#601 id=601 data-nosnippet>601</a>        <span class="macro">assert!</span>(failure.to_string().contains(<span class="string">"reference layout changed"</span>));
-<a href=#602 id=602 data-nosnippet>602</a>        <span class="kw">for </span>(path, value) <span class="kw">in </span>paths.iter().zip([<span class="number">2.0</span>, <span class="number">3.0</span>]) {
-<a href=#603 id=603 data-nosnippet>603</a>            <span class="kw">let </span>base = StatWtMs::open_legacy(path).unwrap();
-<a href=#604 id=604 data-nosnippet>604</a>            <span class="kw">for </span>column <span class="kw">in </span>LEGACY_COLUMNS {
-<a href=#605 id=605 data-nosnippet>605</a>                <span class="macro">assert_eq!</span>(base.array_cells(column, <span class="kw-2">&amp;</span>[<span class="number">0</span>]).unwrap(), [<span class="prelude-val">Some</span>(cell(value))]);
-<a href=#606 id=606 data-nosnippet>606</a>            }
-<a href=#607 id=607 data-nosnippet>607</a>        }
-<a href=#608 id=608 data-nosnippet>608</a>    }
-<a href=#609 id=609 data-nosnippet>609</a>}
+<a href=#563 id=563 data-nosnippet>563</a>                        (PrimitiveType::Float32, ColumnKind::VariableArray { ndim: <span class="number">1 </span>}) =&gt; {
+<a href=#564 id=564 data-nosnippet>564</a>                            Value::Array(cell(value))
+<a href=#565 id=565 data-nosnippet>565</a>                        }
+<a href=#566 id=566 data-nosnippet>566</a>                        <span class="kw">_ </span>=&gt; <span class="macro">unreachable!</span>(<span class="string">"unexpected MAIN column {}"</span>, column.name),
+<a href=#567 id=567 data-nosnippet>567</a>                    };
+<a href=#568 id=568 data-nosnippet>568</a>                    RecordField::new(column.name, value)
+<a href=#569 id=569 data-nosnippet>569</a>                })
+<a href=#570 id=570 data-nosnippet>570</a>                .collect();
+<a href=#571 id=571 data-nosnippet>571</a>            ms.main_table_mut().add_row(RecordValue::new(row)).unwrap();
+<a href=#572 id=572 data-nosnippet>572</a>            ms.save_as(path).unwrap();
+<a href=#573 id=573 data-nosnippet>573</a>        }
+<a href=#574 id=574 data-nosnippet>574</a>        <span class="kw">let </span>concat = |path: <span class="kw-2">&amp;</span>Path, order: [usize; <span class="number">2</span>]| {
+<a href=#575 id=575 data-nosnippet>575</a>            <span class="kw">let </span>members =
+<a href=#576 id=576 data-nosnippet>576</a>                order.map(|member| Table::open(TableOptions::new(<span class="kw-2">&amp;</span>paths[member])).unwrap());
+<a href=#577 id=577 data-nosnippet>577</a>            <span class="kw">let </span>info = TableInfo {
+<a href=#578 id=578 data-nosnippet>578</a>                table_type: <span class="string">"MeasurementSet"</span>.into(),
+<a href=#579 id=579 data-nosnippet>579</a>                sub_type: <span class="string">"CONCATENATED"</span>.into(),
+<a href=#580 id=580 data-nosnippet>580</a>                readme: Vec::new(),
+<a href=#581 id=581 data-nosnippet>581</a>            };
+<a href=#582 id=582 data-nosnippet>582</a>            Table::concat(Vec::from(members))
+<a href=#583 id=583 data-nosnippet>583</a>                .unwrap()
+<a href=#584 id=584 data-nosnippet>584</a>                .save_with_info(TableOptions::new(path), <span class="kw-2">&amp;</span>info)
+<a href=#585 id=585 data-nosnippet>585</a>                .unwrap();
+<a href=#586 id=586 data-nosnippet>586</a>        };
+<a href=#587 id=587 data-nosnippet>587</a>        <span class="kw">let </span>root = scratch.path().join(<span class="string">"members.mms"</span>);
+<a href=#588 id=588 data-nosnippet>588</a>        <span class="kw">let </span>reversed = scratch.path().join(<span class="string">"reversed.mms"</span>);
+<a href=#589 id=589 data-nosnippet>589</a>        <span class="kw">let </span>reference = scratch.path().join(<span class="string">"selection.ms"</span>);
+<a href=#590 id=590 data-nosnippet>590</a>        concat(<span class="kw-2">&amp;</span>root, [<span class="number">0</span>, <span class="number">1</span>]);
+<a href=#591 id=591 data-nosnippet>591</a>        concat(<span class="kw-2">&amp;</span>reversed, [<span class="number">1</span>, <span class="number">0</span>]);
+<a href=#592 id=592 data-nosnippet>592</a>        <span class="kw">let </span>source = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>root)).unwrap();
+<a href=#593 id=593 data-nosnippet>593</a>        source
+<a href=#594 id=594 data-nosnippet>594</a>            .select_rows(<span class="kw-2">&amp;</span>[<span class="number">0</span>])
+<a href=#595 id=595 data-nosnippet>595</a>            .unwrap()
+<a href=#596 id=596 data-nosnippet>596</a>            .save(TableOptions::new(<span class="kw-2">&amp;</span>reference))
+<a href=#597 id=597 data-nosnippet>597</a>            .unwrap();
+<a href=#598 id=598 data-nosnippet>598</a>        <span class="kw">let </span><span class="kw-2">mut </span>view = StatWtMs::open_legacy(<span class="kw-2">&amp;</span>reference).unwrap();
+<a href=#599 id=599 data-nosnippet>599</a>        <span class="kw">let </span><span class="kw-2">mut </span>locks = StatWtMs::write_locks(<span class="kw-2">&amp;</span>paths).unwrap();
+<a href=#600 id=600 data-nosnippet>600</a>        std::fs::copy(reversed.join(<span class="string">"table.dat"</span>), root.join(<span class="string">"table.dat"</span>)).unwrap();
+<a href=#601 id=601 data-nosnippet>601</a>        <span class="kw">let </span>failure = view
+<a href=#602 id=602 data-nosnippet>602</a>            .persist_legacy(<span class="macro">vec!</span>[(<span class="number">0</span>, [cell(<span class="number">20.0</span>), cell(<span class="number">30.0</span>)])], <span class="kw-2">&amp;mut </span>locks)
+<a href=#603 id=603 data-nosnippet>603</a>            .unwrap_err();
+<a href=#604 id=604 data-nosnippet>604</a>        <span class="macro">assert!</span>(failure.to_string().contains(<span class="string">"reference layout changed"</span>));
+<a href=#605 id=605 data-nosnippet>605</a>        <span class="kw">for </span>(path, value) <span class="kw">in </span>paths.iter().zip([<span class="number">2.0</span>, <span class="number">3.0</span>]) {
+<a href=#606 id=606 data-nosnippet>606</a>            <span class="kw">let </span>base = StatWtMs::open_legacy(path).unwrap();
+<a href=#607 id=607 data-nosnippet>607</a>            <span class="kw">for </span>column <span class="kw">in </span>LEGACY_COLUMNS {
+<a href=#608 id=608 data-nosnippet>608</a>                <span class="macro">assert_eq!</span>(base.array_cells(column, <span class="kw-2">&amp;</span>[<span class="number">0</span>]).unwrap(), [<span class="prelude-val">Some</span>(cell(value))]);
+<a href=#609 id=609 data-nosnippet>609</a>            }
+<a href=#610 id=610 data-nosnippet>610</a>        }
+<a href=#611 id=611 data-nosnippet>611</a>    }
+<a href=#612 id=612 data-nosnippet>612</a>}
 </code></pre></div></section></main></body></html>

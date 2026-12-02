@@ -185,48 +185,57 @@
 <a href=#185 id=185 data-nosnippet>185</a>        py: Python&lt;<span class="lifetime">'_</span>&gt;,
 <a href=#186 id=186 data-nosnippet>186</a>        <span class="attr">#[pyo3(from_py_with = strict_bool)] </span>selected: bool,
 <a href=#187 id=187 data-nosnippet>187</a>    ) -&gt; PyResult&lt;usize&gt; {
-<a href=#188 id=188 data-nosnippet>188</a>        <span class="self">self</span>.attachment_info(py, |attached| {
-<a href=#189 id=189 data-nosnippet>189</a>            attached.map_or(<span class="prelude-val">Ok</span>(<span class="number">0</span>), |ms| ms.nrows(selected))
-<a href=#190 id=190 data-nosnippet>190</a>        })
-<a href=#191 id=191 data-nosnippet>191</a>    }
-<a href=#192 id=192 data-nosnippet>192</a>
-<a href=#193 id=193 data-nosnippet>193</a>    <span class="attr">#[pyo3(signature = (), text_signature = <span class="string">"($self)"</span>)]
-<a href=#194 id=194 data-nosnippet>194</a>    </span><span class="kw">fn </span>iswritable(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;) -&gt; PyResult&lt;bool&gt; {
-<a href=#195 id=195 data-nosnippet>195</a>        py.detach(|| {
-<a href=#196 id=196 data-nosnippet>196</a>            <span class="kw">let </span>attached = <span class="self">self</span>.attached.lock_state()<span class="question-mark">?</span>;
-<a href=#197 id=197 data-nosnippet>197</a>            <span class="prelude-val">Ok</span>(<span class="kw">match </span><span class="kw-2">&amp;*</span>attached {
-<a href=#198 id=198 data-nosnippet>198</a>                AttachmentState::Native(ms) =&gt; ms.as_ref().is_some_and(|ms| ms.writable),
-<a href=#199 id=199 data-nosnippet>199</a>                <span class="attr">#[cfg(unix)]
-<a href=#200 id=200 data-nosnippet>200</a>                </span>AttachmentState::Msv4 { .. } =&gt; <span class="bool-val">false</span>,
-<a href=#201 id=201 data-nosnippet>201</a>            })
-<a href=#202 id=202 data-nosnippet>202</a>        })
-<a href=#203 id=203 data-nosnippet>203</a>    }
-<a href=#204 id=204 data-nosnippet>204</a>
-<a href=#205 id=205 data-nosnippet>205</a>    <span class="attr">#[pyo3(signature = (), text_signature = <span class="string">"($self)"</span>)]
-<a href=#206 id=206 data-nosnippet>206</a>    </span><span class="kw">fn </span>ismultims(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;) -&gt; PyResult&lt;bool&gt; {
-<a href=#207 id=207 data-nosnippet>207</a>        <span class="self">self</span>.attachment_info(py, |attached| <span class="prelude-val">Ok</span>(attached.is_some_and(|ms| ms.is_multi_ms)))
-<a href=#208 id=208 data-nosnippet>208</a>    }
-<a href=#209 id=209 data-nosnippet>209</a>
-<a href=#210 id=210 data-nosnippet>210</a>    <span class="attr">#[pyo3(signature = (), text_signature = <span class="string">"($self)"</span>)]
-<a href=#211 id=211 data-nosnippet>211</a>    </span><span class="kw">fn </span>getreferencedtables(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;) -&gt; PyResult&lt;Vec&lt;String&gt;&gt; {
-<a href=#212 id=212 data-nosnippet>212</a>        <span class="self">self</span>.attachment_info(py, |attached| {
-<a href=#213 id=213 data-nosnippet>213</a>            <span class="prelude-val">Ok</span>(attached.map_or_else(Vec::new, |ms| {
-<a href=#214 id=214 data-nosnippet>214</a>                <span class="kw">let </span>parts = <span class="kw">match </span><span class="kw-2">&amp;</span>ms.part_names {
-<a href=#215 id=215 data-nosnippet>215</a>                    TablePartNames::Plain(path) | TablePartNames::Reference(path) =&gt; {
-<a href=#216 id=216 data-nosnippet>216</a>                        std::slice::from_ref(path)
-<a href=#217 id=217 data-nosnippet>217</a>                    }
-<a href=#218 id=218 data-nosnippet>218</a>                    <span class="comment">// A selection is a reference over the entire concat table.
-<a href=#219 id=219 data-nosnippet>219</a>                    </span>TablePartNames::Concatenation { .. } <span class="kw">if </span>ms.selected_rows.is_some() =&gt; {
-<a href=#220 id=220 data-nosnippet>220</a>                        std::slice::from_ref(<span class="kw-2">&amp;</span>ms.name)
-<a href=#221 id=221 data-nosnippet>221</a>                    }
-<a href=#222 id=222 data-nosnippet>222</a>                    TablePartNames::Concatenation { parts, .. } =&gt; parts.as_slice(),
-<a href=#223 id=223 data-nosnippet>223</a>                };
-<a href=#224 id=224 data-nosnippet>224</a>                parts
-<a href=#225 id=225 data-nosnippet>225</a>                    .iter()
-<a href=#226 id=226 data-nosnippet>226</a>                    .map(|path| path.to_string_lossy().into_owned())
-<a href=#227 id=227 data-nosnippet>227</a>                    .collect()
-<a href=#228 id=228 data-nosnippet>228</a>            }))
-<a href=#229 id=229 data-nosnippet>229</a>        })
-<a href=#230 id=230 data-nosnippet>230</a>    }
-<a href=#231 id=231 data-nosnippet>231</a>}
+<a href=#188 id=188 data-nosnippet>188</a>        py.detach(|| {
+<a href=#189 id=189 data-nosnippet>189</a>            <span class="kw">let </span>attached = <span class="self">self</span>.attached.lock_state()<span class="question-mark">?</span>;
+<a href=#190 id=190 data-nosnippet>190</a>            <span class="kw">match </span><span class="kw-2">&amp;*</span>attached {
+<a href=#191 id=191 data-nosnippet>191</a>                AttachmentState::Native(ms) =&gt; ms.as_ref().map_or(<span class="prelude-val">Ok</span>(<span class="number">0</span>), |ms| ms.nrows(selected)),
+<a href=#192 id=192 data-nosnippet>192</a>                <span class="attr">#[cfg(unix)]
+<a href=#193 id=193 data-nosnippet>193</a>                </span>AttachmentState::Msv4 {
+<a href=#194 id=194 data-nosnippet>194</a>                    name,
+<a href=#195 id=195 data-nosnippet>195</a>                    reader,
+<a href=#196 id=196 data-nosnippet>196</a>                    state,
+<a href=#197 id=197 data-nosnippet>197</a>                } =&gt; state.nrow(name, reader, selected),
+<a href=#198 id=198 data-nosnippet>198</a>            }
+<a href=#199 id=199 data-nosnippet>199</a>        })
+<a href=#200 id=200 data-nosnippet>200</a>    }
+<a href=#201 id=201 data-nosnippet>201</a>
+<a href=#202 id=202 data-nosnippet>202</a>    <span class="attr">#[pyo3(signature = (), text_signature = <span class="string">"($self)"</span>)]
+<a href=#203 id=203 data-nosnippet>203</a>    </span><span class="kw">fn </span>iswritable(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;) -&gt; PyResult&lt;bool&gt; {
+<a href=#204 id=204 data-nosnippet>204</a>        py.detach(|| {
+<a href=#205 id=205 data-nosnippet>205</a>            <span class="kw">let </span>attached = <span class="self">self</span>.attached.lock_state()<span class="question-mark">?</span>;
+<a href=#206 id=206 data-nosnippet>206</a>            <span class="prelude-val">Ok</span>(<span class="kw">match </span><span class="kw-2">&amp;*</span>attached {
+<a href=#207 id=207 data-nosnippet>207</a>                AttachmentState::Native(ms) =&gt; ms.as_ref().is_some_and(|ms| ms.writable),
+<a href=#208 id=208 data-nosnippet>208</a>                <span class="attr">#[cfg(unix)]
+<a href=#209 id=209 data-nosnippet>209</a>                </span>AttachmentState::Msv4 { .. } =&gt; <span class="bool-val">false</span>,
+<a href=#210 id=210 data-nosnippet>210</a>            })
+<a href=#211 id=211 data-nosnippet>211</a>        })
+<a href=#212 id=212 data-nosnippet>212</a>    }
+<a href=#213 id=213 data-nosnippet>213</a>
+<a href=#214 id=214 data-nosnippet>214</a>    <span class="attr">#[pyo3(signature = (), text_signature = <span class="string">"($self)"</span>)]
+<a href=#215 id=215 data-nosnippet>215</a>    </span><span class="kw">fn </span>ismultims(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;) -&gt; PyResult&lt;bool&gt; {
+<a href=#216 id=216 data-nosnippet>216</a>        <span class="self">self</span>.attachment_info(py, |attached| <span class="prelude-val">Ok</span>(attached.is_some_and(|ms| ms.is_multi_ms)))
+<a href=#217 id=217 data-nosnippet>217</a>    }
+<a href=#218 id=218 data-nosnippet>218</a>
+<a href=#219 id=219 data-nosnippet>219</a>    <span class="attr">#[pyo3(signature = (), text_signature = <span class="string">"($self)"</span>)]
+<a href=#220 id=220 data-nosnippet>220</a>    </span><span class="kw">fn </span>getreferencedtables(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;) -&gt; PyResult&lt;Vec&lt;String&gt;&gt; {
+<a href=#221 id=221 data-nosnippet>221</a>        <span class="self">self</span>.attachment_info(py, |attached| {
+<a href=#222 id=222 data-nosnippet>222</a>            <span class="prelude-val">Ok</span>(attached.map_or_else(Vec::new, |ms| {
+<a href=#223 id=223 data-nosnippet>223</a>                <span class="kw">let </span>parts = <span class="kw">match </span><span class="kw-2">&amp;</span>ms.part_names {
+<a href=#224 id=224 data-nosnippet>224</a>                    TablePartNames::Plain(path) | TablePartNames::Reference(path) =&gt; {
+<a href=#225 id=225 data-nosnippet>225</a>                        std::slice::from_ref(path)
+<a href=#226 id=226 data-nosnippet>226</a>                    }
+<a href=#227 id=227 data-nosnippet>227</a>                    <span class="comment">// A selection is a reference over the entire concat table.
+<a href=#228 id=228 data-nosnippet>228</a>                    </span>TablePartNames::Concatenation { .. } <span class="kw">if </span>ms.selected_rows.is_some() =&gt; {
+<a href=#229 id=229 data-nosnippet>229</a>                        std::slice::from_ref(<span class="kw-2">&amp;</span>ms.name)
+<a href=#230 id=230 data-nosnippet>230</a>                    }
+<a href=#231 id=231 data-nosnippet>231</a>                    TablePartNames::Concatenation { parts, .. } =&gt; parts.as_slice(),
+<a href=#232 id=232 data-nosnippet>232</a>                };
+<a href=#233 id=233 data-nosnippet>233</a>                parts
+<a href=#234 id=234 data-nosnippet>234</a>                    .iter()
+<a href=#235 id=235 data-nosnippet>235</a>                    .map(|path| path.to_string_lossy().into_owned())
+<a href=#236 id=236 data-nosnippet>236</a>                    .collect()
+<a href=#237 id=237 data-nosnippet>237</a>            }))
+<a href=#238 id=238 data-nosnippet>238</a>        })
+<a href=#239 id=239 data-nosnippet>239</a>    }
+<a href=#240 id=240 data-nosnippet>240</a>}
 </code></pre></div></section></main></body></html>

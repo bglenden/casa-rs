@@ -8,7 +8,7 @@
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>casa_calibration::wvr::{
 <a href=#9 id=9 data-nosnippet>9</a>    WvrError, WvrRequest, WvrSelectors, execute_wvr_with_log, resolve_wvr_selectors,
 <a href=#10 id=10 data-nosnippet>10</a>};
-<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span>pyo3::exceptions::{PyRuntimeError, PyTypeError};
+<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span>pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyTypeError};
 <a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span>pyo3::prelude::<span class="kw-2">*</span>;
 <a href=#13 id=13 data-nosnippet>13</a>
 <a href=#14 id=14 data-nosnippet>14</a><span class="kw">use super</span>::{LogLine, emit};
@@ -74,102 +74,107 @@
 <a href=#74 id=74 data-nosnippet>74</a>                -<span class="number">1</span>,
 <a href=#75 id=75 data-nosnippet>75</a>            );
 <a href=#76 id=76 data-nosnippet>76</a>        }
-<a href=#77 id=77 data-nosnippet>77</a>        <span class="kw">if </span>!segsource
-<a href=#78 id=78 data-nosnippet>78</a>            &amp;&amp; (!selectors.flagged_sources.is_empty() || !selectors.tied_sources.is_empty())
-<a href=#79 id=79 data-nosnippet>79</a>        {
-<a href=#80 id=80 data-nosnippet>80</a>            <span class="kw">return </span>warn(py, <span class="string">"sourceflag and tie require segsource"</span>, -<span class="number">1</span>);
+<a href=#77 id=77 data-nosnippet>77</a>        <span class="kw">if </span>casa_ms::observation_io::is_msv4_store(Path::new(vis)) {
+<a href=#78 id=78 data-nosnippet>78</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(PyNotImplementedError::new_err(
+<a href=#79 id=79 data-nosnippet>79</a>                <span class="string">"tools.wvr.gcal requires an MSv2 MeasurementSet with WVR data (#1055)"</span>,
+<a href=#80 id=80 data-nosnippet>80</a>            ));
 <a href=#81 id=81 data-nosnippet>81</a>        }
-<a href=#82 id=82 data-nosnippet>82</a>        <span class="kw">let </span><span class="kw-2">mut </span>request = WvrRequest {
-<a href=#83 id=83 data-nosnippet>83</a>            measurement_set: PathBuf::from(vis),
-<a href=#84 id=84 data-nosnippet>84</a>            output_table: PathBuf::from(output),
-<a href=#85 id=85 data-nosnippet>85</a>            time_offset_seconds: toffset,
-<a href=#86 id=86 data-nosnippet>86</a>            temperature_offsets: (!offsets.is_empty()).then(|| PathBuf::from(offsets)),
-<a href=#87 id=87 data-nosnippet>87</a>            disperse,
-<a href=#88 id=88 data-nosnippet>88</a>            radiometer_windows: integer_vector(wvrspw, <span class="string">"wvrspw"</span>)<span class="question-mark">?</span>,
-<a href=#89 id=89 data-nosnippet>89</a>            output_windows: integer_vector(spw, <span class="string">"spw"</span>)<span class="question-mark">?</span>,
-<a href=#90 id=90 data-nosnippet>90</a>            reverse,
-<a href=#91 id=91 data-nosnippet>91</a>            reversed_windows: integer_vector(reversespw, <span class="string">"reversespw"</span>)<span class="question-mark">?</span>,
-<a href=#92 id=92 data-nosnippet>92</a>            segment_sources: segsource,
-<a href=#93 id=93 data-nosnippet>93</a>            solution_count: usize::try_from(nsol).unwrap_or(<span class="number">0</span>),
-<a href=#94 id=94 data-nosnippet>94</a>            tied_sources: Vec::new(),
-<a href=#95 id=95 data-nosnippet>95</a>            flagged_sources: Vec::new(),
-<a href=#96 id=96 data-nosnippet>96</a>            statistic_sources: Vec::new(),
-<a href=#97 id=97 data-nosnippet>97</a>            statistic_fields: Vec::new(),
-<a href=#98 id=98 data-nosnippet>98</a>            use_field_table: usefieldtab,
-<a href=#99 id=99 data-nosnippet>99</a>            continuum: cont,
-<a href=#100 id=100 data-nosnippet>100</a>            seed,
-<a href=#101 id=101 data-nosnippet>101</a>            smoothing_samples: usize::try_from(smooth).unwrap_or(<span class="number">0</span>),
-<a href=#102 id=102 data-nosnippet>102</a>            scale,
-<a href=#103 id=103 data-nosnippet>103</a>            flagged_antennas: Vec::new(),
-<a href=#104 id=104 data-nosnippet>104</a>            reference_antennas: Vec::new(),
-<a href=#105 id=105 data-nosnippet>105</a>            max_distance_meters: maxdistm,
-<a href=#106 id=106 data-nosnippet>106</a>            minimum_neighbors: usize::try_from(minnumants).unwrap_or(usize::MAX),
-<a href=#107 id=107 data-nosnippet>107</a>            minimum_good_fraction: mingoodfrac,
-<a href=#108 id=108 data-nosnippet>108</a>        };
-<a href=#109 id=109 data-nosnippet>109</a>        <span class="kw">let </span>logfile = <span class="kw">if </span>logfile.is_empty() {
-<a href=#110 id=110 data-nosnippet>110</a>            <span class="string">"wvrgcal.log"
-<a href=#111 id=111 data-nosnippet>111</a>        </span>} <span class="kw">else </span>{
-<a href=#112 id=112 data-nosnippet>112</a>            logfile
+<a href=#82 id=82 data-nosnippet>82</a>        <span class="kw">if </span>!segsource
+<a href=#83 id=83 data-nosnippet>83</a>            &amp;&amp; (!selectors.flagged_sources.is_empty() || !selectors.tied_sources.is_empty())
+<a href=#84 id=84 data-nosnippet>84</a>        {
+<a href=#85 id=85 data-nosnippet>85</a>            <span class="kw">return </span>warn(py, <span class="string">"sourceflag and tie require segsource"</span>, -<span class="number">1</span>);
+<a href=#86 id=86 data-nosnippet>86</a>        }
+<a href=#87 id=87 data-nosnippet>87</a>        <span class="kw">let </span><span class="kw-2">mut </span>request = WvrRequest {
+<a href=#88 id=88 data-nosnippet>88</a>            measurement_set: PathBuf::from(vis),
+<a href=#89 id=89 data-nosnippet>89</a>            output_table: PathBuf::from(output),
+<a href=#90 id=90 data-nosnippet>90</a>            time_offset_seconds: toffset,
+<a href=#91 id=91 data-nosnippet>91</a>            temperature_offsets: (!offsets.is_empty()).then(|| PathBuf::from(offsets)),
+<a href=#92 id=92 data-nosnippet>92</a>            disperse,
+<a href=#93 id=93 data-nosnippet>93</a>            radiometer_windows: integer_vector(wvrspw, <span class="string">"wvrspw"</span>)<span class="question-mark">?</span>,
+<a href=#94 id=94 data-nosnippet>94</a>            output_windows: integer_vector(spw, <span class="string">"spw"</span>)<span class="question-mark">?</span>,
+<a href=#95 id=95 data-nosnippet>95</a>            reverse,
+<a href=#96 id=96 data-nosnippet>96</a>            reversed_windows: integer_vector(reversespw, <span class="string">"reversespw"</span>)<span class="question-mark">?</span>,
+<a href=#97 id=97 data-nosnippet>97</a>            segment_sources: segsource,
+<a href=#98 id=98 data-nosnippet>98</a>            solution_count: usize::try_from(nsol).unwrap_or(<span class="number">0</span>),
+<a href=#99 id=99 data-nosnippet>99</a>            tied_sources: Vec::new(),
+<a href=#100 id=100 data-nosnippet>100</a>            flagged_sources: Vec::new(),
+<a href=#101 id=101 data-nosnippet>101</a>            statistic_sources: Vec::new(),
+<a href=#102 id=102 data-nosnippet>102</a>            statistic_fields: Vec::new(),
+<a href=#103 id=103 data-nosnippet>103</a>            use_field_table: usefieldtab,
+<a href=#104 id=104 data-nosnippet>104</a>            continuum: cont,
+<a href=#105 id=105 data-nosnippet>105</a>            seed,
+<a href=#106 id=106 data-nosnippet>106</a>            smoothing_samples: usize::try_from(smooth).unwrap_or(<span class="number">0</span>),
+<a href=#107 id=107 data-nosnippet>107</a>            scale,
+<a href=#108 id=108 data-nosnippet>108</a>            flagged_antennas: Vec::new(),
+<a href=#109 id=109 data-nosnippet>109</a>            reference_antennas: Vec::new(),
+<a href=#110 id=110 data-nosnippet>110</a>            max_distance_meters: maxdistm,
+<a href=#111 id=111 data-nosnippet>111</a>            minimum_neighbors: usize::try_from(minnumants).unwrap_or(usize::MAX),
+<a href=#112 id=112 data-nosnippet>112</a>            minimum_good_fraction: mingoodfrac,
 <a href=#113 id=113 data-nosnippet>113</a>        };
-<a href=#114 id=114 data-nosnippet>114</a>        <span class="kw">let </span>outcome = py.detach(<span class="kw">move </span>|| {
-<a href=#115 id=115 data-nosnippet>115</a>            resolve_wvr_selectors(<span class="kw-2">&amp;mut </span>request, <span class="kw-2">&amp;</span>selectors)<span class="question-mark">?</span>;
-<a href=#116 id=116 data-nosnippet>116</a>            <span class="kw">let </span>report = execute_wvr_with_log(<span class="kw-2">&amp;</span>request, Path::new(logfile))<span class="question-mark">?</span>;
-<a href=#117 id=117 data-nosnippet>117</a>            <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, WvrError&gt;(report.status)
-<a href=#118 id=118 data-nosnippet>118</a>        });
-<a href=#119 id=119 data-nosnippet>119</a>        <span class="kw">match </span>outcome {
-<a href=#120 id=120 data-nosnippet>120</a>            <span class="prelude-val">Ok</span>(status) =&gt; <span class="prelude-val">Ok</span>(status),
-<a href=#121 id=121 data-nosnippet>121</a>            <span class="prelude-val">Err</span>(WvrError::Invalid(message)) =&gt; warn(py, <span class="kw-2">&amp;</span>message, -<span class="number">1</span>),
-<a href=#122 id=122 data-nosnippet>122</a>            <span class="prelude-val">Err</span>(WvrError::Input(error)) =&gt; warn(py, <span class="kw-2">&amp;</span>error.to_string(), <span class="number">1</span>),
-<a href=#123 id=123 data-nosnippet>123</a>            <span class="prelude-val">Err</span>(
-<a href=#124 id=124 data-nosnippet>124</a>                error @ (WvrError::NoSolution(<span class="kw">_</span>)
-<a href=#125 id=125 data-nosnippet>125</a>                | WvrError::ZeroEvidence(<span class="kw">_</span>)
-<a href=#126 id=126 data-nosnippet>126</a>                | WvrError::ReverseWindow(<span class="kw">_</span>)),
-<a href=#127 id=127 data-nosnippet>127</a>            ) =&gt; warn(py, <span class="kw-2">&amp;</span>error.to_string(), <span class="number">1</span>),
-<a href=#128 id=128 data-nosnippet>128</a>            <span class="prelude-val">Err</span>(error @ WvrError::ReferenceUnavailable) =&gt; warn(py, <span class="kw-2">&amp;</span>error.to_string(), -<span class="number">1</span>),
-<a href=#129 id=129 data-nosnippet>129</a>            <span class="prelude-val">Err</span>(error @ WvrError::RadiometerWindow(<span class="kw">_</span>)) =&gt; warn(py, <span class="kw-2">&amp;</span>error.to_string(), -<span class="number">10</span>),
-<a href=#130 id=130 data-nosnippet>130</a>            <span class="prelude-val">Err</span>(error @ WvrError::OutputWindow(<span class="kw">_</span>)) =&gt; warn(py, <span class="kw-2">&amp;</span>error.to_string(), -<span class="number">11</span>),
-<a href=#131 id=131 data-nosnippet>131</a>            <span class="prelude-val">Err</span>(error) =&gt; <span class="prelude-val">Err</span>(PyRuntimeError::new_err(error.to_string())),
-<a href=#132 id=132 data-nosnippet>132</a>        }
-<a href=#133 id=133 data-nosnippet>133</a>    }
-<a href=#134 id=134 data-nosnippet>134</a>}
-<a href=#135 id=135 data-nosnippet>135</a>
-<a href=#136 id=136 data-nosnippet>136</a><span class="kw">fn </span>warn(py: Python&lt;<span class="lifetime">'_</span>&gt;, message: <span class="kw-2">&amp;</span>str, status: i32) -&gt; PyResult&lt;i32&gt; {
-<a href=#137 id=137 data-nosnippet>137</a>    emit(py, <span class="string">"casars.tools.wvr"</span>, <span class="kw-2">&amp;</span>[LogLine::warning(message)])<span class="question-mark">?</span>;
-<a href=#138 id=138 data-nosnippet>138</a>    <span class="prelude-val">Ok</span>(status)
+<a href=#114 id=114 data-nosnippet>114</a>        <span class="kw">let </span>logfile = <span class="kw">if </span>logfile.is_empty() {
+<a href=#115 id=115 data-nosnippet>115</a>            <span class="string">"wvrgcal.log"
+<a href=#116 id=116 data-nosnippet>116</a>        </span>} <span class="kw">else </span>{
+<a href=#117 id=117 data-nosnippet>117</a>            logfile
+<a href=#118 id=118 data-nosnippet>118</a>        };
+<a href=#119 id=119 data-nosnippet>119</a>        <span class="kw">let </span>outcome = py.detach(<span class="kw">move </span>|| {
+<a href=#120 id=120 data-nosnippet>120</a>            resolve_wvr_selectors(<span class="kw-2">&amp;mut </span>request, <span class="kw-2">&amp;</span>selectors)<span class="question-mark">?</span>;
+<a href=#121 id=121 data-nosnippet>121</a>            <span class="kw">let </span>report = execute_wvr_with_log(<span class="kw-2">&amp;</span>request, Path::new(logfile))<span class="question-mark">?</span>;
+<a href=#122 id=122 data-nosnippet>122</a>            <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, WvrError&gt;(report.status)
+<a href=#123 id=123 data-nosnippet>123</a>        });
+<a href=#124 id=124 data-nosnippet>124</a>        <span class="kw">match </span>outcome {
+<a href=#125 id=125 data-nosnippet>125</a>            <span class="prelude-val">Ok</span>(status) =&gt; <span class="prelude-val">Ok</span>(status),
+<a href=#126 id=126 data-nosnippet>126</a>            <span class="prelude-val">Err</span>(WvrError::Invalid(message)) =&gt; warn(py, <span class="kw-2">&amp;</span>message, -<span class="number">1</span>),
+<a href=#127 id=127 data-nosnippet>127</a>            <span class="prelude-val">Err</span>(WvrError::Input(error)) =&gt; warn(py, <span class="kw-2">&amp;</span>error.to_string(), <span class="number">1</span>),
+<a href=#128 id=128 data-nosnippet>128</a>            <span class="prelude-val">Err</span>(
+<a href=#129 id=129 data-nosnippet>129</a>                error @ (WvrError::NoSolution(<span class="kw">_</span>)
+<a href=#130 id=130 data-nosnippet>130</a>                | WvrError::ZeroEvidence(<span class="kw">_</span>)
+<a href=#131 id=131 data-nosnippet>131</a>                | WvrError::ReverseWindow(<span class="kw">_</span>)),
+<a href=#132 id=132 data-nosnippet>132</a>            ) =&gt; warn(py, <span class="kw-2">&amp;</span>error.to_string(), <span class="number">1</span>),
+<a href=#133 id=133 data-nosnippet>133</a>            <span class="prelude-val">Err</span>(error @ WvrError::ReferenceUnavailable) =&gt; warn(py, <span class="kw-2">&amp;</span>error.to_string(), -<span class="number">1</span>),
+<a href=#134 id=134 data-nosnippet>134</a>            <span class="prelude-val">Err</span>(error @ WvrError::RadiometerWindow(<span class="kw">_</span>)) =&gt; warn(py, <span class="kw-2">&amp;</span>error.to_string(), -<span class="number">10</span>),
+<a href=#135 id=135 data-nosnippet>135</a>            <span class="prelude-val">Err</span>(error @ WvrError::OutputWindow(<span class="kw">_</span>)) =&gt; warn(py, <span class="kw-2">&amp;</span>error.to_string(), -<span class="number">11</span>),
+<a href=#136 id=136 data-nosnippet>136</a>            <span class="prelude-val">Err</span>(error) =&gt; <span class="prelude-val">Err</span>(PyRuntimeError::new_err(error.to_string())),
+<a href=#137 id=137 data-nosnippet>137</a>        }
+<a href=#138 id=138 data-nosnippet>138</a>    }
 <a href=#139 id=139 data-nosnippet>139</a>}
 <a href=#140 id=140 data-nosnippet>140</a>
-<a href=#141 id=141 data-nosnippet>141</a><span class="kw">fn </span>string_vector(value: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Bound&lt;<span class="lifetime">'_</span>, PyAny&gt;&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; PyResult&lt;Vec&lt;String&gt;&gt; {
-<a href=#142 id=142 data-nosnippet>142</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(value) = value <span class="kw">else </span>{
-<a href=#143 id=143 data-nosnippet>143</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
-<a href=#144 id=144 data-nosnippet>144</a>    };
-<a href=#145 id=145 data-nosnippet>145</a>    <span class="kw">if let </span><span class="prelude-val">Ok</span>(text) = value.extract::&lt;String&gt;() {
-<a href=#146 id=146 data-nosnippet>146</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="macro">vec!</span>[text]);
-<a href=#147 id=147 data-nosnippet>147</a>    }
-<a href=#148 id=148 data-nosnippet>148</a>    <span class="kw">if </span>value.extract::&lt;i64&gt;().is_ok() {
-<a href=#149 id=149 data-nosnippet>149</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
-<a href=#150 id=150 data-nosnippet>150</a>    }
-<a href=#151 id=151 data-nosnippet>151</a>    value
-<a href=#152 id=152 data-nosnippet>152</a>        .extract::&lt;Vec&lt;String&gt;&gt;()
-<a href=#153 id=153 data-nosnippet>153</a>        .map_err(|<span class="kw">_</span>| PyTypeError::new_err(<span class="macro">format!</span>(<span class="string">"{name} must contain strings"</span>)))
-<a href=#154 id=154 data-nosnippet>154</a>}
-<a href=#155 id=155 data-nosnippet>155</a>
-<a href=#156 id=156 data-nosnippet>156</a><span class="kw">fn </span>integer_vector(value: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Bound&lt;<span class="lifetime">'_</span>, PyAny&gt;&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; PyResult&lt;Vec&lt;i32&gt;&gt; {
-<a href=#157 id=157 data-nosnippet>157</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(value) = value <span class="kw">else </span>{
-<a href=#158 id=158 data-nosnippet>158</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
-<a href=#159 id=159 data-nosnippet>159</a>    };
-<a href=#160 id=160 data-nosnippet>160</a>    <span class="kw">if let </span><span class="prelude-val">Ok</span>(integer) = value.extract::&lt;i32&gt;() {
-<a href=#161 id=161 data-nosnippet>161</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="macro">vec!</span>[integer]);
-<a href=#162 id=162 data-nosnippet>162</a>    }
-<a href=#163 id=163 data-nosnippet>163</a>    <span class="kw">let </span>error = || PyTypeError::new_err(<span class="macro">format!</span>(<span class="string">"{name} must contain integers"</span>));
-<a href=#164 id=164 data-nosnippet>164</a>    <span class="kw">let </span>items = value
-<a href=#165 id=165 data-nosnippet>165</a>        .extract::&lt;Vec&lt;Bound&lt;<span class="lifetime">'_</span>, PyAny&gt;&gt;&gt;()
-<a href=#166 id=166 data-nosnippet>166</a>        .map_err(|<span class="kw">_</span>| error())<span class="question-mark">?</span>;
-<a href=#167 id=167 data-nosnippet>167</a>    items
-<a href=#168 id=168 data-nosnippet>168</a>        .iter()
-<a href=#169 id=169 data-nosnippet>169</a>        .map(|item| {
-<a href=#170 id=170 data-nosnippet>170</a>            item.extract::&lt;i32&gt;()
-<a href=#171 id=171 data-nosnippet>171</a>                .or_else(|<span class="kw">_</span>| item.extract::&lt;String&gt;()<span class="question-mark">?</span>.parse().map_err(|<span class="kw">_</span>| error()))
-<a href=#172 id=172 data-nosnippet>172</a>        })
-<a href=#173 id=173 data-nosnippet>173</a>        .collect()
-<a href=#174 id=174 data-nosnippet>174</a>}
+<a href=#141 id=141 data-nosnippet>141</a><span class="kw">fn </span>warn(py: Python&lt;<span class="lifetime">'_</span>&gt;, message: <span class="kw-2">&amp;</span>str, status: i32) -&gt; PyResult&lt;i32&gt; {
+<a href=#142 id=142 data-nosnippet>142</a>    emit(py, <span class="string">"casars.tools.wvr"</span>, <span class="kw-2">&amp;</span>[LogLine::warning(message)])<span class="question-mark">?</span>;
+<a href=#143 id=143 data-nosnippet>143</a>    <span class="prelude-val">Ok</span>(status)
+<a href=#144 id=144 data-nosnippet>144</a>}
+<a href=#145 id=145 data-nosnippet>145</a>
+<a href=#146 id=146 data-nosnippet>146</a><span class="kw">fn </span>string_vector(value: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Bound&lt;<span class="lifetime">'_</span>, PyAny&gt;&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; PyResult&lt;Vec&lt;String&gt;&gt; {
+<a href=#147 id=147 data-nosnippet>147</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(value) = value <span class="kw">else </span>{
+<a href=#148 id=148 data-nosnippet>148</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
+<a href=#149 id=149 data-nosnippet>149</a>    };
+<a href=#150 id=150 data-nosnippet>150</a>    <span class="kw">if let </span><span class="prelude-val">Ok</span>(text) = value.extract::&lt;String&gt;() {
+<a href=#151 id=151 data-nosnippet>151</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="macro">vec!</span>[text]);
+<a href=#152 id=152 data-nosnippet>152</a>    }
+<a href=#153 id=153 data-nosnippet>153</a>    <span class="kw">if </span>value.extract::&lt;i64&gt;().is_ok() {
+<a href=#154 id=154 data-nosnippet>154</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
+<a href=#155 id=155 data-nosnippet>155</a>    }
+<a href=#156 id=156 data-nosnippet>156</a>    value
+<a href=#157 id=157 data-nosnippet>157</a>        .extract::&lt;Vec&lt;String&gt;&gt;()
+<a href=#158 id=158 data-nosnippet>158</a>        .map_err(|<span class="kw">_</span>| PyTypeError::new_err(<span class="macro">format!</span>(<span class="string">"{name} must contain strings"</span>)))
+<a href=#159 id=159 data-nosnippet>159</a>}
+<a href=#160 id=160 data-nosnippet>160</a>
+<a href=#161 id=161 data-nosnippet>161</a><span class="kw">fn </span>integer_vector(value: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Bound&lt;<span class="lifetime">'_</span>, PyAny&gt;&gt;, name: <span class="kw-2">&amp;</span>str) -&gt; PyResult&lt;Vec&lt;i32&gt;&gt; {
+<a href=#162 id=162 data-nosnippet>162</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(value) = value <span class="kw">else </span>{
+<a href=#163 id=163 data-nosnippet>163</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(Vec::new());
+<a href=#164 id=164 data-nosnippet>164</a>    };
+<a href=#165 id=165 data-nosnippet>165</a>    <span class="kw">if let </span><span class="prelude-val">Ok</span>(integer) = value.extract::&lt;i32&gt;() {
+<a href=#166 id=166 data-nosnippet>166</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="macro">vec!</span>[integer]);
+<a href=#167 id=167 data-nosnippet>167</a>    }
+<a href=#168 id=168 data-nosnippet>168</a>    <span class="kw">let </span>error = || PyTypeError::new_err(<span class="macro">format!</span>(<span class="string">"{name} must contain integers"</span>));
+<a href=#169 id=169 data-nosnippet>169</a>    <span class="kw">let </span>items = value
+<a href=#170 id=170 data-nosnippet>170</a>        .extract::&lt;Vec&lt;Bound&lt;<span class="lifetime">'_</span>, PyAny&gt;&gt;&gt;()
+<a href=#171 id=171 data-nosnippet>171</a>        .map_err(|<span class="kw">_</span>| error())<span class="question-mark">?</span>;
+<a href=#172 id=172 data-nosnippet>172</a>    items
+<a href=#173 id=173 data-nosnippet>173</a>        .iter()
+<a href=#174 id=174 data-nosnippet>174</a>        .map(|item| {
+<a href=#175 id=175 data-nosnippet>175</a>            item.extract::&lt;i32&gt;()
+<a href=#176 id=176 data-nosnippet>176</a>                .or_else(|<span class="kw">_</span>| item.extract::&lt;String&gt;()<span class="question-mark">?</span>.parse().map_err(|<span class="kw">_</span>| error()))
+<a href=#177 id=177 data-nosnippet>177</a>        })
+<a href=#178 id=178 data-nosnippet>178</a>        .collect()
+<a href=#179 id=179 data-nosnippet>179</a>}
 </code></pre></div></section></main></body></html>

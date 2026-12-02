@@ -104,7 +104,7 @@
 <a href=#104 id=104 data-nosnippet>104</a>    row_count: usize,
 <a href=#105 id=105 data-nosnippet>105</a>    shapes: Vec&lt;MeasurementSetArrayShapePlan&gt;,
 <a href=#106 id=106 data-nosnippet>106</a>    row_flags: bool,
-<a href=#107 id=107 data-nosnippet>107</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;(MeasurementSetWriteSession, usize)&gt;, String&gt; {
+<a href=#107 id=107 data-nosnippet>107</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;(MeasurementSetWriteSession&lt;<span class="lifetime">'static</span>&gt;, usize)&gt;, String&gt; {
 <a href=#108 id=108 data-nosnippet>108</a>    <span class="kw">let </span>options = TableOptions::new(output).with_data_manager(DataManagerKind::StandardStMan);
 <a href=#109 id=109 data-nosnippet>109</a>    <span class="kw">let </span>schema = flag_version_schema(row_flags).map_err(|source| source.to_string())<span class="question-mark">?</span>;
 <a href=#110 id=110 data-nosnippet>110</a>    Table::with_schema(schema)
@@ -182,7 +182,7 @@
 <a href=#182 id=182 data-nosnippet>182</a><span class="kw">fn </span>finish_snapshot(
 <a href=#183 id=183 data-nosnippet>183</a>    output: <span class="kw-2">&amp;</span>Path,
 <a href=#184 id=184 data-nosnippet>184</a>    row_count: usize,
-<a href=#185 id=185 data-nosnippet>185</a>    writer: MeasurementSetWriteSession,
+<a href=#185 id=185 data-nosnippet>185</a>    writer: MeasurementSetWriteSession&lt;<span class="lifetime">'static</span>&gt;,
 <a href=#186 id=186 data-nosnippet>186</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), String&gt; {
 <a href=#187 id=187 data-nosnippet>187</a>    <span class="kw">let </span>options = TableOptions::new(output).with_data_manager(DataManagerKind::StandardStMan);
 <a href=#188 id=188 data-nosnippet>188</a>    <span class="kw">let </span><span class="kw-2">mut </span>table = Table::open_metadata_for_construction(options.clone(), row_count)

@@ -148,9 +148,10 @@
 <a href=#148 id=148 data-nosnippet>148</a>            )<span class="question-mark">?</span>;
 <a href=#149 id=149 data-nosnippet>149</a>            lock.record_write();
 <a href=#150 id=150 data-nosnippet>150</a>            main.prepare_write()
-<a href=#151 id=151 data-nosnippet>151</a>                .add_streamed_tiled_shape_column(name, spectrum)<span class="question-mark">?</span>;
-<a href=#152 id=152 data-nosnippet>152</a>        }
-<a href=#153 id=153 data-nosnippet>153</a>        <span class="prelude-val">Ok</span>(())
-<a href=#154 id=154 data-nosnippet>154</a>    }
-<a href=#155 id=155 data-nosnippet>155</a>}
+<a href=#151 id=151 data-nosnippet>151</a>                .using_write_lock(<span class="prelude-val">Some</span>(lock))
+<a href=#152 id=152 data-nosnippet>152</a>                .add_streamed_tiled_shape_column(name, spectrum)<span class="question-mark">?</span>;
+<a href=#153 id=153 data-nosnippet>153</a>        }
+<a href=#154 id=154 data-nosnippet>154</a>        <span class="prelude-val">Ok</span>(())
+<a href=#155 id=155 data-nosnippet>155</a>    }
+<a href=#156 id=156 data-nosnippet>156</a>}
 </code></pre></div></section></main></body></html>

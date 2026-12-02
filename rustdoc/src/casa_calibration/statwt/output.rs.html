@@ -223,10 +223,11 @@
 <a href=#223 id=223 data-nosnippet>223</a>            lock.record_write();
 <a href=#224 id=224 data-nosnippet>224</a>            table
 <a href=#225 id=225 data-nosnippet>225</a>                .prepare_write()
-<a href=#226 id=226 data-nosnippet>226</a>                .save_selected_rows(<span class="kw-2">&amp;</span>[spectrum], selected)<span class="question-mark">?</span>;
-<a href=#227 id=227 data-nosnippet>227</a>            table.discard_persisted_cell_updates(<span class="kw-2">&amp;</span>[spectrum], selected);
-<a href=#228 id=228 data-nosnippet>228</a>        }
-<a href=#229 id=229 data-nosnippet>229</a>    }
-<a href=#230 id=230 data-nosnippet>230</a>    new_spectrum.publish(table, lock)
-<a href=#231 id=231 data-nosnippet>231</a>}
+<a href=#226 id=226 data-nosnippet>226</a>                .using_write_lock(<span class="prelude-val">Some</span>(lock))
+<a href=#227 id=227 data-nosnippet>227</a>                .save_selected_rows(<span class="kw-2">&amp;</span>[spectrum], selected)<span class="question-mark">?</span>;
+<a href=#228 id=228 data-nosnippet>228</a>            table.discard_persisted_cell_updates(<span class="kw-2">&amp;</span>[spectrum], selected);
+<a href=#229 id=229 data-nosnippet>229</a>        }
+<a href=#230 id=230 data-nosnippet>230</a>    }
+<a href=#231 id=231 data-nosnippet>231</a>    new_spectrum.publish(table, lock)
+<a href=#232 id=232 data-nosnippet>232</a>}
 </code></pre></div></section></main></body></html>

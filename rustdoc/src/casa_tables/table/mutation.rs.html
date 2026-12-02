@@ -160,7 +160,7 @@
 <a href=#160 id=160 data-nosnippet>160</a>        col: ColumnSchema,
 <a href=#161 id=161 data-nosnippet>161</a>        default: <span class="prelude-ty">Option</span>&lt;Value&gt;,
 <a href=#162 id=162 data-nosnippet>162</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), TableError&gt; {
-<a href=#163 id=163 data-nosnippet>163</a>        <span class="kw">let </span>auto_unlock = <span class="self">self</span>.begin_write_operation(<span class="string">"add_column"</span>)<span class="question-mark">?</span>;
+<a href=#163 id=163 data-nosnippet>163</a>        <span class="kw">let </span>auto_unlock = <span class="self">self</span>.begin_buffered_mutation(<span class="string">"add_column"</span>)<span class="question-mark">?</span>;
 <a href=#164 id=164 data-nosnippet>164</a>        <span class="kw">let </span>result = (|| {
 <a href=#165 id=165 data-nosnippet>165</a>            <span class="kw">let </span>schema = <span class="self">self</span>.inner.schema().ok_or_else(|| {
 <a href=#166 id=166 data-nosnippet>166</a>                TableError::Schema(<span class="string">"schema required for column operations"</span>.into())
@@ -190,7 +190,7 @@
 <a href=#190 id=190 data-nosnippet>190</a>    ///
 <a href=#191 id=191 data-nosnippet>191</a>    /// C++ equivalent: `Table::removeColumn`.
 <a href=#192 id=192 data-nosnippet>192</a>    </span><span class="kw">pub fn </span>remove_column(<span class="kw-2">&amp;mut </span><span class="self">self</span>, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;(), TableError&gt; {
-<a href=#193 id=193 data-nosnippet>193</a>        <span class="kw">let </span>auto_unlock = <span class="self">self</span>.begin_write_operation(<span class="string">"remove_column"</span>)<span class="question-mark">?</span>;
+<a href=#193 id=193 data-nosnippet>193</a>        <span class="kw">let </span>auto_unlock = <span class="self">self</span>.begin_buffered_mutation(<span class="string">"remove_column"</span>)<span class="question-mark">?</span>;
 <a href=#194 id=194 data-nosnippet>194</a>        <span class="kw">let </span>result = (|| {
 <a href=#195 id=195 data-nosnippet>195</a>            <span class="self">self</span>.inner.schema().ok_or_else(|| {
 <a href=#196 id=196 data-nosnippet>196</a>                TableError::Schema(<span class="string">"schema required for column operations"</span>.into())
@@ -284,7 +284,7 @@
 <a href=#284 id=284 data-nosnippet>284</a>    ///
 <a href=#285 id=285 data-nosnippet>285</a>    /// C++ equivalent: `Table::renameColumn`.
 <a href=#286 id=286 data-nosnippet>286</a>    </span><span class="kw">pub fn </span>rename_column(<span class="kw-2">&amp;mut </span><span class="self">self</span>, old: <span class="kw-2">&amp;</span>str, new: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;(), TableError&gt; {
-<a href=#287 id=287 data-nosnippet>287</a>        <span class="kw">let </span>auto_unlock = <span class="self">self</span>.begin_write_operation(<span class="string">"rename_column"</span>)<span class="question-mark">?</span>;
+<a href=#287 id=287 data-nosnippet>287</a>        <span class="kw">let </span>auto_unlock = <span class="self">self</span>.begin_buffered_mutation(<span class="string">"rename_column"</span>)<span class="question-mark">?</span>;
 <a href=#288 id=288 data-nosnippet>288</a>        <span class="kw">let </span>result = (|| {
 <a href=#289 id=289 data-nosnippet>289</a>            <span class="self">self</span>.inner.schema().ok_or_else(|| {
 <a href=#290 id=290 data-nosnippet>290</a>                TableError::Schema(<span class="string">"schema required for column operations"</span>.into())
@@ -328,7 +328,7 @@
 <a href=#328 id=328 data-nosnippet>328</a>    /// C++ equivalent: `Table::removeRow`.
 <a href=#329 id=329 data-nosnippet>329</a>    </span><span class="kw">pub fn </span>remove_rows(<span class="kw-2">&amp;mut </span><span class="self">self</span>, indices: <span class="kw-2">&amp;</span>[usize]) -&gt; <span class="prelude-ty">Result</span>&lt;(), TableError&gt; {
 <a href=#330 id=330 data-nosnippet>330</a>        <span class="self">self</span>.require_mutable_row_registration()<span class="question-mark">?</span>;
-<a href=#331 id=331 data-nosnippet>331</a>        <span class="kw">let </span>auto_unlock = <span class="self">self</span>.begin_write_operation(<span class="string">"remove_rows"</span>)<span class="question-mark">?</span>;
+<a href=#331 id=331 data-nosnippet>331</a>        <span class="kw">let </span>auto_unlock = <span class="self">self</span>.begin_buffered_mutation(<span class="string">"remove_rows"</span>)<span class="question-mark">?</span>;
 <a href=#332 id=332 data-nosnippet>332</a>        <span class="kw">let </span>result = (|| {
 <a href=#333 id=333 data-nosnippet>333</a>            <span class="kw">let </span>row_count = <span class="self">self</span>.row_count();
 <a href=#334 id=334 data-nosnippet>334</a>            <span class="comment">// Validate sorted, unique, and in bounds.
@@ -365,7 +365,7 @@
 <a href=#365 id=365 data-nosnippet>365</a>    /// C++ equivalent: constructing rows and adding them to a `Table`.
 <a href=#366 id=366 data-nosnippet>366</a>    </span><span class="kw">pub fn </span>insert_row(<span class="kw-2">&amp;mut </span><span class="self">self</span>, index: usize, row: RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;(), TableError&gt; {
 <a href=#367 id=367 data-nosnippet>367</a>        <span class="self">self</span>.require_mutable_row_registration()<span class="question-mark">?</span>;
-<a href=#368 id=368 data-nosnippet>368</a>        <span class="kw">let </span>auto_unlock = <span class="self">self</span>.begin_write_operation(<span class="string">"insert_row"</span>)<span class="question-mark">?</span>;
+<a href=#368 id=368 data-nosnippet>368</a>        <span class="kw">let </span>auto_unlock = <span class="self">self</span>.begin_buffered_mutation(<span class="string">"insert_row"</span>)<span class="question-mark">?</span>;
 <a href=#369 id=369 data-nosnippet>369</a>        <span class="kw">let </span>result = (|| {
 <a href=#370 id=370 data-nosnippet>370</a>            <span class="kw">let </span>row_count = <span class="self">self</span>.row_count();
 <a href=#371 id=371 data-nosnippet>371</a>            <span class="kw">if </span>index &gt; row_count {

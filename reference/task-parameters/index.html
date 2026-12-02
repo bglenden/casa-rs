@@ -2194,9 +2194,9 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <ul>
 <li>Parameter catalog schema version: <code>1</code></li>
 <li>Parameter surface schema version: <code>1</code></li>
-<li>Concepts: 977</li>
+<li>Concepts: 979</li>
 <li>Surfaces: 64 (64 task, 0 session)</li>
-<li>Surface bindings: 1446</li>
+<li>Surface bindings: 1449</li>
 </ul>
 <table>
 <thead>
@@ -2287,7 +2287,7 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td>task</td>
 <td style="text-align: right;">8</td>
 <td><code>mstransform</code></td>
-<td style="text-align: right;">55</td>
+<td style="text-align: right;">56</td>
 <td>Materialize a selected MeasurementSet into a new output MS.</td>
 </tr>
 <tr>
@@ -2295,7 +2295,7 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td>task</td>
 <td style="text-align: right;">8</td>
 <td><code>mstransform</code></td>
-<td style="text-align: right;">20</td>
+<td style="text-align: right;">21</td>
 <td>Create a selected MeasurementSet subset, equivalent to CASA split.</td>
 </tr>
 <tr>
@@ -2543,7 +2543,7 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td>task</td>
 <td style="text-align: right;">1</td>
 <td><code>concat</code></td>
-<td style="text-align: right;">9</td>
+<td style="text-align: right;">10</td>
 <td>Concatenate simulated interferometric MeasurementSets with per-input weights.</td>
 </tr>
 <tr>
@@ -6072,6 +6072,14 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td>Output</td>
 <td>Re-index the output's subtable ids from zero.</td>
 </tr>
+<tr>
+<td><code>outformat</code></td>
+<td><code>ms.transform.outformat@r1</code></td>
+<td><code>choice (2 values)</code></td>
+<td><code>"msv2"</code>; optional</td>
+<td>Output</td>
+<td>MeasurementSet format written by the transform.</td>
+</tr>
 </tbody>
 </table>
 <p><a id="surface-split"></a></p>
@@ -6254,6 +6262,14 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td><code>""</code>; optional</td>
 <td>Selection</td>
 <td>Raw TaQL WHERE expression to AND with the structured selectors<br><em>Surface:</em> casa-rs's own control: CASA's split has no msselect parameter.</td>
+</tr>
+<tr>
+<td><code>outformat</code></td>
+<td><code>ms.transform.outformat@r1</code></td>
+<td><code>choice (2 values)</code></td>
+<td><code>"msv2"</code>; optional</td>
+<td>Output</td>
+<td>MeasurementSet format written by the transform.</td>
 </tr>
 </tbody>
 </table>
@@ -12327,6 +12343,14 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td><code>""</code>; optional</td>
 <td>MeasurementSet</td>
 <td>Make sure that there is only one joint ephemeris for every field in this list</td>
+</tr>
+<tr>
+<td><code>outformat</code></td>
+<td><code>ms.concat.outformat@r1</code></td>
+<td><code>choice (3 values)</code></td>
+<td><code>""</code>; optional</td>
+<td>Output</td>
+<td>MeasurementSet format written by concat.</td>
 </tr>
 </tbody>
 </table>

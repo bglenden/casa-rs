@@ -39,8 +39,8 @@
 <a href=#39 id=39 data-nosnippet>39</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;Vec&lt;Curve&gt;&gt;, TaskFailure&gt; {
 <a href=#40 id=40 data-nosnippet>40</a>    <span class="kw">let </span>context = Context::open_ms(ms, selection, options.image).map_err(TaskFailure::execution)<span class="question-mark">?</span>;
 <a href=#41 id=41 data-nosnippet>41</a>    <span class="kw">let </span>grids = grids(ms, selection, spec).map_err(TaskFailure::execution)<span class="question-mark">?</span>;
-<a href=#42 id=42 data-nosnippet>42</a>    <span class="kw">let </span><span class="kw-2">mut </span>metadata =
-<a href=#43 id=43 data-nosnippet>43</a>        Metadata::new(ms).map_err(|error| TaskFailure::execution(error.to_string()))<span class="question-mark">?</span>;
+<a href=#42 id=42 data-nosnippet>42</a>    <span class="kw">let </span><span class="kw-2">mut </span>metadata = Metadata::new(<span class="kw">super</span>::plotms_text::MetadataSource::Native(ms))
+<a href=#43 id=43 data-nosnippet>43</a>        .map_err(|error| TaskFailure::execution(error.to_string()))<span class="question-mark">?</span>;
 <a href=#44 id=44 data-nosnippet>44</a>    <span class="kw">let </span>(x_axis, panels) = <span class="kw">match </span>payload {
 <a href=#45 id=45 data-nosnippet>45</a>        MsPlotPayload::Scatter(plot) =&gt; (plot.x_axis, <span class="macro">vec!</span>[plot.series.as_slice()]),
 <a href=#46 id=46 data-nosnippet>46</a>        MsPlotPayload::ScatterGrid(grid) =&gt; (

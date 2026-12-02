@@ -68,11 +68,11 @@
 <a href=#68 id=68 data-nosnippet>68</a>    apply_geometric_flags(ms, <span class="kw-2">&amp;</span>affected, channels, correlations, cancellation)
 <a href=#69 id=69 data-nosnippet>69</a>}
 <a href=#70 id=70 data-nosnippet>70</a>
-<a href=#71 id=71 data-nosnippet>71</a><span class="kw">struct </span>Baseline {
-<a href=#72 id=72 data-nosnippet>72</a>    centroid: f64,
-<a href=#73 id=73 data-nosnippet>73</a>    first: usize,
-<a href=#74 id=74 data-nosnippet>74</a>    second: usize,
-<a href=#75 id=75 data-nosnippet>75</a>    uvw_m: [f64; <span class="number">3</span>],
+<a href=#71 id=71 data-nosnippet>71</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>Baseline {
+<a href=#72 id=72 data-nosnippet>72</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) centroid: f64,
+<a href=#73 id=73 data-nosnippet>73</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) first: usize,
+<a href=#74 id=74 data-nosnippet>74</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) second: usize,
+<a href=#75 id=75 data-nosnippet>75</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) uvw_m: [f64; <span class="number">3</span>],
 <a href=#76 id=76 data-nosnippet>76</a>}
 <a href=#77 id=77 data-nosnippet>77</a>
 <a href=#78 id=78 data-nosnippet>78</a><span class="kw">fn </span>shadowed_rows(
@@ -237,7 +237,7 @@
 <a href=#237 id=237 data-nosnippet>237</a>        .collect()
 <a href=#238 id=238 data-nosnippet>238</a>}
 <a href=#239 id=239 data-nosnippet>239</a>
-<a href=#240 id=240 data-nosnippet>240</a><span class="kw">fn </span>shadowed_antennas&lt;<span class="lifetime">'a</span>&gt;(
+<a href=#240 id=240 data-nosnippet>240</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>shadowed_antennas&lt;<span class="lifetime">'a</span>&gt;(
 <a href=#241 id=241 data-nosnippet>241</a>    antennas: <span class="kw-2">&amp;</span>[ShadowAntenna],
 <a href=#242 id=242 data-nosnippet>242</a>    observed: <span class="kw">impl </span>IntoIterator&lt;Item = <span class="kw-2">&amp;</span><span class="lifetime">'a </span>Baseline&gt;,
 <a href=#243 id=243 data-nosnippet>243</a>    tolerance: f64,
@@ -273,7 +273,7 @@
 <a href=#273 id=273 data-nosnippet>273</a>    <span class="prelude-val">Ok</span>(shadowed)
 <a href=#274 id=274 data-nosnippet>274</a>}
 <a href=#275 id=275 data-nosnippet>275</a>
-<a href=#276 id=276 data-nosnippet>276</a><span class="kw">fn </span>project_positions(
+<a href=#276 id=276 data-nosnippet>276</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>project_positions(
 <a href=#277 id=277 data-nosnippet>277</a>    antennas: <span class="kw-2">&amp;</span>[ShadowAntenna],
 <a href=#278 id=278 data-nosnippet>278</a>    center: <span class="kw-2">&amp;</span>MDirection,
 <a href=#279 id=279 data-nosnippet>279</a>    centroid: f64,

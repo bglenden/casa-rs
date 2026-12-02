@@ -393,18 +393,18 @@
 <a href=#393 id=393 data-nosnippet>393</a>    <span class="kw">if </span>whole_table &amp;&amp; !has_corrected &amp;&amp; can_clone_tiled_observed(ms, observed) {
 <a href=#394 id=394 data-nosnippet>394</a>        add_scratch_schema(ms, CORRECTED, observed)<span class="question-mark">?</span>;
 <a href=#395 id=395 data-nosnippet>395</a>        lock.record_write();
-<a href=#396 id=396 data-nosnippet>396</a>        ms.main_table_mut().prepare_write().add_tiled_column_clone(
-<a href=#397 id=397 data-nosnippet>397</a>            observed,
-<a href=#398 id=398 data-nosnippet>398</a>            CORRECTED.name(),
-<a href=#399 id=399 data-nosnippet>399</a>            <span class="string">"TiledCORRECTED_DATA"</span>,
-<a href=#400 id=400 data-nosnippet>400</a>        )<span class="question-mark">?</span>;
-<a href=#401 id=401 data-nosnippet>401</a>        <span class="kw">if </span>!has_model {
-<a href=#402 id=402 data-nosnippet>402</a>            <span class="kw">let </span>staging = tempfile::tempdir_in(lock.path()).map_err(invalid)<span class="question-mark">?</span>;
-<a href=#403 id=403 data-nosnippet>403</a>            <span class="kw">let </span>model = stream_hanning_model(ms, rows, observed, <span class="kw-2">&amp;</span>staging.path().join(<span class="string">"MODEL"</span>))<span class="question-mark">?</span>;
-<a href=#404 id=404 data-nosnippet>404</a>            add_scratch_schema(ms, MODEL, observed)<span class="question-mark">?</span>;
-<a href=#405 id=405 data-nosnippet>405</a>            lock.record_write();
-<a href=#406 id=406 data-nosnippet>406</a>            ms.main_table_mut()
-<a href=#407 id=407 data-nosnippet>407</a>                .prepare_write()
+<a href=#396 id=396 data-nosnippet>396</a>        ms.main_table_mut()
+<a href=#397 id=397 data-nosnippet>397</a>            .prepare_write()
+<a href=#398 id=398 data-nosnippet>398</a>            .using_write_lock(<span class="prelude-val">Some</span>(lock))
+<a href=#399 id=399 data-nosnippet>399</a>            .add_tiled_column_clone(observed, CORRECTED.name(), <span class="string">"TiledCORRECTED_DATA"</span>)<span class="question-mark">?</span>;
+<a href=#400 id=400 data-nosnippet>400</a>        <span class="kw">if </span>!has_model {
+<a href=#401 id=401 data-nosnippet>401</a>            <span class="kw">let </span>staging = tempfile::tempdir_in(lock.path()).map_err(invalid)<span class="question-mark">?</span>;
+<a href=#402 id=402 data-nosnippet>402</a>            <span class="kw">let </span>model = stream_hanning_model(ms, rows, observed, <span class="kw-2">&amp;</span>staging.path().join(<span class="string">"MODEL"</span>))<span class="question-mark">?</span>;
+<a href=#403 id=403 data-nosnippet>403</a>            add_scratch_schema(ms, MODEL, observed)<span class="question-mark">?</span>;
+<a href=#404 id=404 data-nosnippet>404</a>            lock.record_write();
+<a href=#405 id=405 data-nosnippet>405</a>            ms.main_table_mut()
+<a href=#406 id=406 data-nosnippet>406</a>                .prepare_write()
+<a href=#407 id=407 data-nosnippet>407</a>                .using_write_lock(<span class="prelude-val">Some</span>(lock))
 <a href=#408 id=408 data-nosnippet>408</a>                .add_streamed_tiled_shape_column(MODEL.name(), model)<span class="question-mark">?</span>;
 <a href=#409 id=409 data-nosnippet>409</a>        }
 <a href=#410 id=410 data-nosnippet>410</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
