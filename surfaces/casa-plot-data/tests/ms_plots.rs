@@ -73,6 +73,10 @@ fn curated_visibility_plots_build_stable_payloads_from_real_fixture() {
         ..MeasurementSetSummaryOptions::default()
     };
 
+    // CASA 6.7.6.14 table reader, MAIN row 4770 in field 5 / SPW 5.
+    // The ordinate is abs/arg of the mean of the unflagged complex channels.
+    let time = 4_399_416_464.249_613;
+    let amplitude = 0.659_141_245_157;
     let cases = [
         (
             MeasurementSetPlotKind::AmplitudeVsTime,
@@ -81,6 +85,7 @@ fn curated_visibility_plots_build_stable_payloads_from_real_fixture() {
             None,
             "field-5",
             "NGC4826-F3",
+            (time, amplitude),
         ),
         (
             MeasurementSetPlotKind::PhaseVsTime,
@@ -89,6 +94,7 @@ fn curated_visibility_plots_build_stable_payloads_from_real_fixture() {
             Some((-180.0, 180.0)),
             "field-5",
             "NGC4826-F3",
+            (time, -26.756_903_568_173),
         ),
         (
             MeasurementSetPlotKind::AmplitudeVsUvDistance,
@@ -97,10 +103,11 @@ fn curated_visibility_plots_build_stable_payloads_from_real_fixture() {
             None,
             "spw-5",
             "",
+            (12.103_166_921_869, amplitude),
         ),
     ];
 
-    for (kind, x_label, y_label, fixed_y_bounds, color_group, expected_label) in cases {
+    for (kind, x_label, y_label, fixed_y_bounds, color_group, expected_label, (x, y)) in cases {
         let spec = kind.default_spec();
         let payload = build_measurement_set_visibility_plot_payload(&ms, &options, &spec)
             .expect("visibility plot payload");
@@ -115,7 +122,14 @@ fn curated_visibility_plots_build_stable_payloads_from_real_fixture() {
         assert_eq!(payload.series.len(), 1);
         assert_eq!(payload.series[0].color_group, color_group);
         assert_eq!(payload.series[0].label, expected_label);
-        assert!(payload.series[0].points.len() > 1);
+        let points = &payload.series[0].points;
+        assert!(points.len() > 1);
+        assert!(
+            points
+                .iter()
+                .any(|p| (p.0 - x).abs() < 1e-6 && (p.1 - y).abs() < 1e-8),
+            "{kind:?} is missing the point ({x}, {y}) from MAIN row 4770"
+        );
         assert!(payload.summary.contains("Rows="));
         assert!(payload.summary.contains("Points="));
         assert!(payload.summary.contains("Data column=data"));
