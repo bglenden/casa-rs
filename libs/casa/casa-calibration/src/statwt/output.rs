@@ -223,6 +223,7 @@ fn initialize_spectrum(
             lock.record_write();
             table
                 .prepare_write()
+                .using_write_lock(Some(lock))
                 .save_selected_rows(&[spectrum], selected)?;
             table.discard_persisted_cell_updates(&[spectrum], selected);
         }

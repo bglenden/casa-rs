@@ -387,6 +387,7 @@ fn write_values(
     if !rows_written.is_empty() {
         lock.record_write();
         main.prepare_write()
+            .using_write_lock(Some(lock))
             .save_selected_rows(&changed, &rows_written)?;
         main.discard_persisted_cell_updates(&changed, &rows_written);
     }

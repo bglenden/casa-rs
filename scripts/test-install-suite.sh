@@ -61,6 +61,10 @@ version="$(
   echo "test-install-suite.sh: failed to determine workspace version" >&2
   exit 1
 }
+channel="stable"
+if [[ "$version" == *-rc* ]]; then
+  channel="rc"
+fi
 
 echo "==> Packaging suite bundle"
 scripts/package-suite-bundle.sh \
@@ -122,7 +126,7 @@ for binary in "${suite_binaries[@]}"; do
   "$installed" --protocol-info >/dev/null
   case "$binary" in
     split|feather|immath|impv)
-      for link in "$bin_dir/$binary" "$bin_dir/$binary-stable"; do
+      for link in "$bin_dir/$binary" "$bin_dir/$binary-$channel"; do
         [[ ! -e "$link" && ! -L "$link" ]] || {
           echo "test-install-suite.sh: $link shadows a system command or generic word" >&2
           exit 1
@@ -134,11 +138,11 @@ for binary in "${suite_binaries[@]}"; do
         echo "test-install-suite.sh: the installer replaced a user's own imregrid" >&2
         exit 1
       }
-      "$bin_dir/$binary-stable" --protocol-info >/dev/null
+      "$bin_dir/$binary-$channel" --protocol-info >/dev/null
       ;;
     *)
       "$bin_dir/$binary" --protocol-info >/dev/null
-      "$bin_dir/$binary-stable" --protocol-info >/dev/null
+      "$bin_dir/$binary-$channel" --protocol-info >/dev/null
       ;;
   esac
 done

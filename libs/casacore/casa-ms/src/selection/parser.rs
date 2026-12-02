@@ -7,13 +7,15 @@ use std::{borrow::Cow, collections::BTreeMap};
 
 use casa_core::quanta::MvTime;
 
-use super::field_syntax::{field_list, field_name_byte, field_terms};
+use super::field_syntax::{
+    borrow_field_rows, field_list, field_name_byte, field_selector_rows, field_terms,
+};
 use super::intent::MatchMode;
 use crate::selection::antenna_expr::regex::FieldRegex;
 use crate::selection::syntax::{canonical_numeric_ranges, dedup_i32, parse_numeric_id_selector};
 use crate::selection::{CompiledMsSelection, UvBound, UvBoundOp, UvSelectionRange, UvUnit};
-use crate::subtables::{MsField, get_f64, has_column, optional_string};
-use crate::{MeasurementSet, MsError, MsResult, SubtableId};
+use crate::subtables::{get_f64, has_column};
+use crate::{MeasurementSet, MsError, MsResult};
 
 use crate::listobs::{ListObsOptions, format_float_compact};
 
@@ -178,33 +180,6 @@ impl MeasurementSet {
         let rows = field_selector_rows(self)?;
         resolve_field_selector_rows(&borrow_field_rows(&rows), value)
     }
-}
-
-/// The FIELD table's metadata in row order.
-fn field_selector_rows(ms: &MeasurementSet) -> MsResult<Vec<(String, Option<String>, bool)>> {
-    let table = ms
-        .subtable(SubtableId::Field)
-        .ok_or_else(|| MsError::MissingSubtable("FIELD".to_string()))?;
-    let field = MsField::new(table);
-    (0..field.row_count())
-        .map(|row| {
-            Ok((
-                field.name(row)?,
-                optional_string(table, row, "CODE")?,
-                field.flag_row(row)?,
-            ))
-        })
-        .collect()
-}
-
-fn borrow_field_rows(rows: &[(String, Option<String>, bool)]) -> Vec<FieldSelectorRow<'_>> {
-    rows.iter()
-        .map(|(name, code, flagged)| FieldSelectorRow {
-            name,
-            code: code.as_deref(),
-            flagged: *flagged,
-        })
-        .collect()
 }
 
 /// Preserve the difference between no predicate and an explicit empty match.
