@@ -103,6 +103,64 @@ def test_every_casa_projection_is_selectable(casa):
             assert coords.projection()["type"] == name
 
 
+# Off-reference world coordinates recorded with CASA 6.7.6.14.  These
+# projections previously had dispatch, parameter, or round-trip coverage but
+# no independent numerical result check in this module.  Keep the fixture
+# hermetic: it needs only the native package, not an installed CASA runtime.
+_UNEXERCISED_PROJECTION_POINTS = [
+    ("AZP", [2., 30.], [1.3591780822005500, 0.4239218763353429]),
+    ("SZP", [2., 30., 45.], [1.3556239726412884, 0.45555341615133155]),
+    ("TAN", [], [1.3592037006429125, 0.43650947781417554]),
+    ("STG", [], [1.3636216528069434, 0.43772117634542884]),
+    ("ARC", [], [1.3651546403972660, 0.4381395542586000]),
+    ("ZEA", [], [1.3659350702425754, 0.4383521369388777]),
+    ("AIR", [45.], [1.3758043893014524, 0.4410166119132834]),
+    ("CAR", [], [1.3643813008254570, 0.4391679160047397]),
+    ("MER", [], [1.3643647609949439, 0.43900234023212925]),
+    ("PCO", [], [1.3653709733973676, 0.43626688088335003]),
+    ("SFL", [], [1.3657005660720220, 0.4390596790747971]),
+    ("PAR", [], [1.3650029146985718, 0.4346076847583465]),
+    ("AIT", [], [1.3655147313293206, 0.4389348042348334]),
+    ("MOL", [], [1.3930867136612957, 0.4267206955233665]),
+    ("CSC", [], [1.3455654038204699, 0.43093807980123444]),
+    ("QSC", [], [1.3505929164194230, 0.4259933661668713]),
+    ("TSC", [], [1.4287737742208708, 0.4545624084947871]),
+]
+
+
+def _off_reference_projection(api, name, parameters):
+    coords = setup_direction(api)
+    assert coords.setreferencevalue([1.1, 0.35])
+    assert coords.setreferencepixel([4.25, 6.5])
+    assert coords.setincrement([-0.08, 0.05])
+    assert coords.setprojection(name, parameters)
+    return coords
+
+
+@pytest.mark.parametrize("name,parameters,expected", _UNEXERCISED_PROJECTION_POINTS)
+def test_supported_projections_match_pinned_casa_world_points(name, parameters, expected):
+    coords = _off_reference_projection(tools, name, parameters)
+    try:
+        actual = coords.toworld([1.25, 8.5])["numeric"]
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=3e-12)
+    finally:
+        coords.done()
+
+
+def test_pinned_mer_point_rejects_a_tan_projection_control():
+    # This candidate changes only the projection.  The captured MER point is
+    # far enough away to catch wiring the wrong projection into the transform.
+    expected = np.asarray(
+        next(world for name, _, world in _UNEXERCISED_PROJECTION_POINTS if name == "MER")
+    )
+    wrong = _off_reference_projection(tools, "TAN", [])
+    try:
+        candidate = wrong.toworld([1.25, 8.5])["numeric"]
+        assert np.max(np.abs(candidate - expected)) > 1e-3
+    finally:
+        wrong.done()
+
+
 @pytest.mark.parametrize("name", ["COP", "COD", "COE", "COO"])
 @pytest.mark.parametrize("sign", [1, -1])
 def test_conic_projections_match_pinned_casa_away_from_the_pole(casa, name, sign):
