@@ -377,10 +377,17 @@ jobs:
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
 
+      - name: Set up Python for coverage tests
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
       - name: Install explicit measures runtime for coverage tests
         run: |
           python3 scripts/install-measures-snapshot.py "$RUNNER_TEMP/casa-measures"
           echo "CASA_RS_MEASURESPATH=$RUNNER_TEMP/casa-measures" >> "$GITHUB_ENV"
 
       - name: Run coverage (line)
+        env:
+          PYTHON_BIN: python
         run: scripts/run-coverage.sh --ci-like
