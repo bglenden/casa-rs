@@ -315,7 +315,7 @@ def check_append(root, vis, solvers):
         compare_tables(outputs['casa'], outputs['native'])
 
 
-def check_dispersion(root, vis, law, solvers, appliers):
+def dispersion_fixture(root, vis, law):
     selected = root / 'dispersive.ms'
     shutil.copytree(vis, selected)
     dispersion = 5e6 * np.array([[0., 2., -.7, 1.2, -.4], [0., -.3, 1.4, .6, -.8]])
@@ -328,6 +328,11 @@ def check_dispersion(root, vis, law, solvers, appliers):
         rotation = np.exp(1j * kernel[None, :, None] * (dispersion[:, a] - dispersion[:, b])[:, None])
         for column in ('DATA', 'CORRECTED_DATA'):
             table.putcol(column, table.getcol(column) * rotation)
+    return selected, dispersion
+
+
+def check_dispersion(root, vis, law, solvers, appliers):
+    selected, dispersion = dispersion_fixture(root, vis, law)
     results = {key: solve(root, selected, run, f'dispersion-{key}', paramactive=[True, True, True])
                for key, run in solvers.items()}
     for result in results.values():
