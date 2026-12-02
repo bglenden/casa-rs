@@ -50,6 +50,16 @@ def record_case(root, archive, name, source, options, *, parameters=None):
     archive.add(report, arcname=report.name)
 
 
+def install_linear_polarization(root, fixtures):
+    # CASA split leaves an empty on-disk POLARIZATION row on this TP fixture.
+    # Install the equivalent linear autocorrelation receptors from a valid MS.
+    polarization_source = root / "linear-correlations.ms"
+    make_cal_ms(str(polarization_source), stokes="XX YY")
+    for fixture in fixtures:
+        rmtree(fixture / "POLARIZATION")
+        copytree(polarization_source / "POLARIZATION", fixture / "POLARIZATION")
+
+
 def record(root, archive):
     lines, _, _ = spectral_lines(root)
     spline, _, _, _ = spline_input(root, lines, 3)
@@ -61,13 +71,8 @@ def record(root, archive):
         root, "mixed", "0,0,5~39;45~90,1,3,false,,,,,poly,2,,",
         "0,1,3~80,0,,false,,,,,sinusoid,,,[7,0,3,3]",
     )
-    # CASA split leaves an empty on-disk POLARIZATION row on this TP fixture.
-    # Install the equivalent linear autocorrelation receptors from a valid MS.
-    polarization_source = root / "linear-correlations.ms"
-    make_cal_ms(str(polarization_source), stokes="XX YY")
+    install_linear_polarization(root, (lines, spline, ripple, mixed))
     for fixture in (lines, spline, ripple, mixed):
-        rmtree(fixture / "POLARIZATION")
-        copytree(polarization_source / "POLARIZATION", fixture / "POLARIZATION")
         archive.add(fixture, arcname=fixture.name, filter=omit_lock)
     archive.add(parameters, arcname=parameters.name)
 
