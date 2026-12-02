@@ -589,3 +589,249 @@ fn ism_source_layout_matches_casacore_ismbase_init() {
         write_columns::ism_source_layout(&[overflow_shape]).expect_err("shape product overflow");
     assert!(ovf_err.to_string().contains("overflows usize"), "{ovf_err}");
 }
+
+#[test]
+fn selected_scalar_rows_decode_sparse_rows_within_large_bucket() {
+    use casa_core::{PrimitiveType, RecordValue, ScalarValue};
+    use tempfile::TempDir;
+
+    let make_scalar_desc = |name: &str, option: i32| ColumnDescContents {
+        class_name: "ScalarColumnDesc<int>".to_string(),
+        col_name: name.to_string(),
+        comment: String::new(),
+        data_manager_type: "IncrementalStMan".to_string(),
+        data_manager_group: "ISMData".to_string(),
+        data_type: CasacoreDataType::TpInt,
+        option,
+        nrdim: 0,
+        shape: vec![],
+        max_length: 0,
+        keywords: RecordValue::default(),
+        is_array: false,
+        primitive_type: Some(PrimitiveType::Int32),
+    };
+
+    let row_count = 25_000usize;
+    let constant_desc = make_scalar_desc("CONST_COL", 0);
+    let step_desc = make_scalar_desc("STEP_COL", 0);
+    // Option flag 2 causes 0 defaults to return None unless preserve_defaults=true.
+    let default_zero_desc = make_scalar_desc("OPT_DEFAULT_COL", 2);
+
+    let const_col = vec![Some(ScalarValue::Int32(7)); row_count];
+    let step_col: Vec<Option<ScalarValue>> = (0..row_count)
+        .map(|row| Some(ScalarValue::Int32((row / 5_000) as i32 + 10)))
+        .collect();
+    let default_zero_col: Vec<Option<ScalarValue>> = (0..row_count)
+        .map(|row| {
+            let value = if row % 7_000 == 0 && row > 0 { 42 } else { 0 };
+            Some(ScalarValue::Int32(value))
+        })
+        .collect();
+
+    let dir = TempDir::new().expect("tempdir");
+    let file_path = dir.path().join("large-bucket.ism");
+    let col_descs = vec![
+        constant_desc.clone(),
+        step_desc.clone(),
+        default_zero_desc.clone(),
+    ];
+    let dm_blob = write_ism_file_scalar_columns(
+        &file_path,
+        &col_descs,
+        &[
+            const_col.as_slice(),
+            step_col.as_slice(),
+            default_zero_col.as_slice(),
+        ],
+        false,
+    )
+    .expect("write large single-bucket ISM file");
+    let header =
+        parse_ism_header(&mut DataFile::open(&file_path).expect("open ism")).expect("parse header");
+    assert_eq!(header.nr_buckets, 1);
+
+    let refs = [&constant_desc, &step_desc, &default_zero_desc];
+    let non_contiguous = [24_999usize, 0, 14_000, 5_000, 7_000, 4_999];
+    let step_vals =
+        read_ism_scalar_column_rows(&file_path, &dm_blob, &refs, 1, &non_contiguous, false)
+            .expect("read step col")
+            .expect("scalar result");
+    assert_eq!(
+        step_vals,
+        vec![
+            Some(ScalarValue::Int32(14)),
+            Some(ScalarValue::Int32(10)),
+            Some(ScalarValue::Int32(12)),
+            Some(ScalarValue::Int32(11)),
+            Some(ScalarValue::Int32(11)),
+            Some(ScalarValue::Int32(10)),
+        ]
+    );
+
+    let contiguous: Vec<usize> = (6_998..=7_002).collect();
+    let const_vals =
+        read_ism_scalar_column_rows(&file_path, &dm_blob, &refs, 0, &contiguous, false)
+            .expect("read const col")
+            .expect("scalar result");
+    assert_eq!(const_vals, vec![Some(ScalarValue::Int32(7)); 5]);
+
+    let masked =
+        read_ism_scalar_column_rows(&file_path, &dm_blob, &refs, 2, &non_contiguous, false)
+            .expect("read masked default col")
+            .expect("scalar result");
+    assert_eq!(
+        masked,
+        vec![
+            None,
+            None,
+            Some(ScalarValue::Int32(42)),
+            None,
+            Some(ScalarValue::Int32(42)),
+            None,
+        ]
+    );
+
+    let preserved =
+        read_ism_scalar_column_rows(&file_path, &dm_blob, &refs, 2, &non_contiguous, true)
+            .expect("read preserved default col")
+            .expect("scalar result");
+    assert_eq!(
+        preserved,
+        vec![
+            Some(ScalarValue::Int32(0)),
+            Some(ScalarValue::Int32(0)),
+            Some(ScalarValue::Int32(42)),
+            Some(ScalarValue::Int32(0)),
+            Some(ScalarValue::Int32(42)),
+            Some(ScalarValue::Int32(0)),
+        ]
+    );
+}
+
+#[test]
+fn selected_scalar_rows_handle_multi_bucket_missing_column_and_oob() {
+    use casa_core::{PrimitiveType, RecordValue, ScalarValue};
+    use tempfile::TempDir;
+
+    let make_scalar_desc = |name: &str, option: i32| ColumnDescContents {
+        class_name: "ScalarColumnDesc<int>".to_string(),
+        col_name: name.to_string(),
+        comment: String::new(),
+        data_manager_type: "IncrementalStMan".to_string(),
+        data_manager_group: "ISMData".to_string(),
+        data_type: CasacoreDataType::TpInt,
+        option,
+        nrdim: 0,
+        shape: vec![],
+        max_length: 0,
+        keywords: RecordValue::default(),
+        is_array: false,
+        primitive_type: Some(PrimitiveType::Int32),
+    };
+
+    let row_count = 64usize;
+    let val_desc = make_scalar_desc("VAL_COL", 0);
+    let values: Vec<Option<ScalarValue>> = (0..row_count)
+        .map(|row| Some(ScalarValue::Int32((row as i32) * 3 + 1)))
+        .collect();
+
+    let dir = TempDir::new().expect("tempdir");
+    let file_path = dir.path().join("multi-bucket.ism");
+    let dm_blob = write_ism_scalar_columns_with_layout(
+        &file_path,
+        std::slice::from_ref(&val_desc),
+        &[values.as_slice()],
+        (false, Some(128), 1),
+    )
+    .expect("write multi-bucket ISM file");
+    let header =
+        parse_ism_header(&mut DataFile::open(&file_path).expect("open ism")).expect("parse header");
+    assert!(
+        header.nr_buckets >= 3,
+        "expected >= 3 buckets, got {}",
+        header.nr_buckets
+    );
+
+    let refs = [&val_desc];
+    let across_buckets = [63usize, 1, 31, 0, 48, 17, 62, 16];
+    let got = read_ism_scalar_column_rows(&file_path, &dm_blob, &refs, 0, &across_buckets, false)
+        .expect("read across buckets")
+        .expect("scalar result");
+    let expected: Vec<_> = across_buckets
+        .iter()
+        .map(|&row| Some(ScalarValue::Int32((row as i32) * 3 + 1)))
+        .collect();
+    assert_eq!(got, expected);
+
+    let oob_err = read_ism_scalar_column_rows(&file_path, &dm_blob, &refs, 0, &[row_count], false)
+        .expect_err("out-of-range row must error");
+    assert!(
+        oob_err
+            .to_string()
+            .contains("ISM index has no bucket for row"),
+        "{oob_err}"
+    );
+
+    // Missing column index falls back to default_value and honors preserve_defaults.
+    let short_bucket = IsmBucket {
+        data: Vec::new(),
+        col_indices: Vec::new(),
+    };
+    let opt_default_desc = make_scalar_desc("MISSING_OPT", 2);
+    assert_eq!(
+        write::decode_ism_scalar_bucket_cell(
+            &short_bucket,
+            &opt_default_desc,
+            0,
+            0,
+            write::IsmScalarCellDecode {
+                dt: CasacoreDataType::TpInt,
+                big_endian: false,
+                preserve_defaults: false,
+            },
+        )
+        .expect("masked default"),
+        None
+    );
+    assert_eq!(
+        write::decode_ism_scalar_bucket_cell(
+            &short_bucket,
+            &opt_default_desc,
+            0,
+            0,
+            write::IsmScalarCellDecode {
+                dt: CasacoreDataType::TpInt,
+                big_endian: false,
+                preserve_defaults: true,
+            },
+        )
+        .expect("preserved default"),
+        Some(ScalarValue::Int32(0))
+    );
+
+    // Malformed empty column index returns FormatMismatch rather than panicking.
+    let malformed_bucket = IsmBucket {
+        data: Vec::new(),
+        col_indices: vec![IsmBucketColIndex {
+            n_values: 0,
+            row_nrs: Vec::new(),
+            offsets: Vec::new(),
+        }],
+    };
+    let malformed_err = write::decode_ism_scalar_bucket_cell(
+        &malformed_bucket,
+        &val_desc,
+        0,
+        0,
+        write::IsmScalarCellDecode {
+            dt: CasacoreDataType::TpInt,
+            big_endian: false,
+            preserve_defaults: false,
+        },
+    )
+    .expect_err("missing offset must error cleanly");
+    assert!(
+        malformed_err.to_string().contains("offset missing"),
+        "{malformed_err}"
+    );
+}
