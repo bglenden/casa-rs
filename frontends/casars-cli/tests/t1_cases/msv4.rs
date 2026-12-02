@@ -304,24 +304,104 @@ fn a_mosaic_images_the_msv4_conversion_as_the_measurement_set() {
     assert_store_products(&observation, &store, "mosaic", controls);
 }
 
-/// An MSv4 store cannot add a data group, so a run that saves the model
-/// into an MSv4 without a `model` group is refused when its update session
-/// opens, before it images; the MeasurementSet's run adds `MODEL_DATA`.
+/// An imaging run with `savemodel="modelcolumn"` creates and seeds the `model`
+/// data group (`VISIBILITY_MODEL`) on an MSv4 store that lacked one, and
+/// predicts the same model visibilities as `MODEL_DATA` on the MeasurementSet.
 #[test]
-fn saving_the_model_into_an_msv4_without_a_model_group_is_refused() {
+fn saving_the_model_into_an_msv4_creates_and_writes_the_model_group() {
+    use casa_core::ArrayValue;
+    use casa_ms::{MeasurementSet, VisibilityDataColumn};
+
     let observation = Observation::synthesise(&[("point", POINT)]);
     let store = converted(&observation, "no-model.ps.zarr");
-    let Err(refusal) = observation.try_image_store(
+    let before = casa_ms::observation_io::open(&store, &Default::default()).expect("open MSv4");
+    assert!(
+        before.catalogue().partitions[0]
+            .data_group("model")
+            .is_none(),
+        "converted MSv4 initially has no model data group"
+    );
+    drop(before);
+
+    assert_store_products(
+        &observation,
         &store,
         "msv4-model-column",
-        json!({ "weighting": "natural", "deconvolver": "hogbom", "niter": 100,
-                    "threshold": "0.005Jy", "savemodel": "modelcolumn" }),
-    ) else {
-        panic!("an MSv4 without a model group cannot take the model");
-    };
+        json!({
+            "weighting": "natural",
+            "deconvolver": "hogbom",
+            "niter": 100,
+            "threshold": "0.005Jy",
+            "savemodel": "modelcolumn",
+        }),
+    );
+
+    let after = casa_ms::observation_io::open(&store, &Default::default()).expect("reopen MSv4");
+    let (_, model_group) = after.catalogue().partitions[0]
+        .data_group("model")
+        .expect("savemodel created the model data group on the MSv4 store");
+    assert_eq!(
+        model_group.visibilities, "VISIBILITY_MODEL",
+        "created model group variable"
+    );
+    drop(after);
+
+    let roundtrip_ms = observation.scratch("with-model-roundtrip.ms");
+    casa_mstransform::convert::to_msv2(
+        &store,
+        &roundtrip_ms,
+        &ConversionOptions {
+            data_groups: None,
+            accept: vec![
+                LossKind::Sigma,
+                LossKind::RowFlags,
+                LossKind::FlagCategories,
+                LossKind::Tables,
+                LossKind::Columns,
+                LossKind::DataGroups,
+                LossKind::Defaulted,
+            ],
+            batch_bytes: 64 << 20,
+            workers: 1,
+            chunks: [0, 0, 0, 0],
+            codec: Msv4Codec::Zstd,
+            padding: PaddingRows::Flagged,
+            creator: "casars-imager t1".to_string(),
+            creation_date: "2026-10-29T00:00:00".to_string(),
+        },
+    )
+    .expect("round-trip updated MSv4 to MSv2");
+
+    let ms_v2 = MeasurementSet::open(observation.measurement_set()).expect("open MSv2");
+    let ms_v4 = MeasurementSet::open(&roundtrip_ms).expect("open round-tripped MSv2");
+    assert_eq!(ms_v2.row_count(), ms_v4.row_count(), "row count");
+    let col_v2 = ms_v2
+        .data_column(VisibilityDataColumn::ModelData)
+        .expect("MSv2 MODEL_DATA");
+    let col_v4 = ms_v4
+        .data_column(VisibilityDataColumn::ModelData)
+        .expect("round-tripped MODEL_DATA");
+    let (mut err_sq, mut ref_sq) = (0.0_f64, 0.0_f64);
+    for row in 0..ms_v2.row_count() {
+        let (ArrayValue::Complex32(a), ArrayValue::Complex32(b)) = (
+            col_v2.get(row).expect("v2 row"),
+            col_v4.get(row).expect("v4 row"),
+        ) else {
+            panic!("MODEL_DATA must be Complex32");
+        };
+        assert_eq!(a.shape(), b.shape(), "row {row}: MODEL_DATA shape mismatch");
+        for (va, vb) in a.iter().zip(b.iter()) {
+            let dr = f64::from(va.re) - f64::from(vb.re);
+            let di = f64::from(va.im) - f64::from(vb.im);
+            err_sq += dr * dr + di * di;
+            ref_sq += f64::from(va.re).powi(2) + f64::from(va.im).powi(2);
+        }
+    }
+    assert!(ref_sq > 0.0, "saved MODEL_DATA must be non-zero");
+    let nrms = (err_sq / ref_sq).sqrt();
     assert!(
-        refusal.contains("adding a data group to an MSv4 store"),
-        "{refusal}"
+        nrms <= 1.0e-5,
+        "MSv4 saved model departs by NRMS {nrms:.3e}"
     );
 }
 

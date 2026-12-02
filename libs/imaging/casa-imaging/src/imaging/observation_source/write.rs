@@ -143,10 +143,11 @@ impl WriteBack {
     }
 
     /// An update session over `observation`, one store of the run, writing
-    /// this write-back's columns. A MeasurementSet's `MODEL_DATA` MAIN lacks
-    /// is created with CASA's initial model; an MSv4 cannot add a data
-    /// group, so its `model` group must exist. `CORRECTED_DATA` is written
-    /// only where it exists.
+    /// this write-back's columns. A MeasurementSet's `MODEL_DATA` or an
+    /// MSv4's `model` data group (`VISIBILITY_MODEL` when created; an
+    /// existing `model` group keeps its own variable name) is created and
+    /// seeded from the initial model when missing; `CORRECTED_DATA` /
+    /// `corrected` is written only where it exists.
     ///
     /// # Errors
     ///
