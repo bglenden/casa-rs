@@ -2,7 +2,10 @@
 //! FIELD selector term syntax and the workspace needed to resolve it.
 
 use super::antenna_expr::regex::FieldRegex;
-use crate::{MsError, MsResult};
+use super::parser::{FieldSelectorRow, resolve_field_selector_rows};
+use crate::subtables::{MsField, optional_string};
+use crate::{MeasurementSet, MsError, MsResult, SubtableId};
+use casa_tables::Table;
 
 /// Scratch for resolving a nonempty FIELD selector. Numeric intervals,
 /// matched rows, and decimal aliases grow independently. A NAME/CODE or
@@ -75,4 +78,47 @@ pub(super) fn field_terms(list: &str) -> impl Iterator<Item = &str> {
 /// MSFieldGram reads the full IDENTIFIER before SIDENTIFIER on a tie.
 pub(super) fn field_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"_.{}+-=;@#%:! ".contains(&byte)
+}
+
+pub(crate) fn resolve_field_selector_from_table(table: &Table, value: &str) -> MsResult<Vec<i32>> {
+    if value.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = field_selector_rows_from_table(table)?;
+    resolve_field_selector_rows(&borrow_field_rows(&rows), value)
+}
+
+/// The FIELD table's metadata in row order.
+pub(super) fn field_selector_rows(
+    ms: &MeasurementSet,
+) -> MsResult<Vec<(String, Option<String>, bool)>> {
+    let table = ms
+        .subtable(SubtableId::Field)
+        .ok_or_else(|| MsError::MissingSubtable("FIELD".to_string()))?;
+    field_selector_rows_from_table(table)
+}
+
+fn field_selector_rows_from_table(table: &Table) -> MsResult<Vec<(String, Option<String>, bool)>> {
+    let field = MsField::new(table);
+    (0..field.row_count())
+        .map(|row| {
+            Ok((
+                field.name(row)?,
+                optional_string(table, row, "CODE")?,
+                field.flag_row(row)?,
+            ))
+        })
+        .collect()
+}
+
+pub(super) fn borrow_field_rows(
+    rows: &[(String, Option<String>, bool)],
+) -> Vec<FieldSelectorRow<'_>> {
+    rows.iter()
+        .map(|(name, code, flagged)| FieldSelectorRow {
+            name,
+            code: code.as_deref(),
+            flagged: *flagged,
+        })
+        .collect()
 }

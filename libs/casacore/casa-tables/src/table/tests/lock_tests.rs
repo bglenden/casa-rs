@@ -926,3 +926,34 @@ fn is_shared_in_process_and_exclusive_replacement_detect_unlocked_handles() {
     assert_eq!(locks.len(), 1);
     assert!(!locks[0].is_shared_in_process());
 }
+
+#[test]
+fn open_reports_missing_path_or_control_file() {
+    let root = tempfile::tempdir().unwrap();
+    let empty_dir = root.path().join("empty.ms");
+    std::fs::create_dir(&empty_dir).unwrap();
+    let control_err = Table::open(TableOptions::new(&empty_dir)).unwrap_err();
+    assert!(
+        matches!(control_err, TableError::Storage(_)),
+        "expected Storage error, got {control_err}"
+    );
+    assert!(
+        control_err
+            .to_string()
+            .starts_with("storage error: table control file is missing:"),
+        "unexpected error: {control_err}"
+    );
+
+    let missing_dir = root.path().join("does-not-exist.ms");
+    let path_err = Table::open(TableOptions::new(&missing_dir)).unwrap_err();
+    assert!(
+        matches!(path_err, TableError::Storage(_)),
+        "expected Storage error, got {path_err}"
+    );
+    assert!(
+        path_err
+            .to_string()
+            .starts_with("storage error: table path does not exist:"),
+        "unexpected error: {path_err}"
+    );
+}

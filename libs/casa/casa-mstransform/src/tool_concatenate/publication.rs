@@ -754,9 +754,9 @@ impl StagedTable {
             staged: None,
             published: false,
         };
+        staged.write(change, field)?;
         let mut lock = TableWriteLock::acquire_to_reread(&staged.private, 1)?;
         lock.record_write();
-        staged.write(change, field)?;
         lock.release()?;
         staged.lock_staged()?;
         Ok(staged)

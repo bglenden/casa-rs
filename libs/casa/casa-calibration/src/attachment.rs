@@ -29,7 +29,7 @@ impl OpenedMs {
     }
 
     fn read_holding(path: PathBuf, lock: TableWriteLock) -> MsResult<Self> {
-        let measurement_set = MeasurementSet::open(&path)?;
+        let measurement_set = MeasurementSet::open_under_write_lock(&path, &lock)?;
         Ok(Self {
             path,
             measurement_set,

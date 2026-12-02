@@ -187,7 +187,7 @@ pub fn subtract_visibility_model_holding(
     reverse: bool,
     lock: &mut TableWriteLock,
 ) -> MsResult<()> {
-    let mut ms = MeasurementSet::open(path)?;
+    let mut ms = MeasurementSet::open_under_write_lock(path, lock)?;
     subtract_visibility_model_selected(&mut ms, reverse, None, lock)
 }
 

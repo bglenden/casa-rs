@@ -319,16 +319,21 @@ impl PyMsTool {
             };
             if let Some(selected) = &ms.selected_rows {
                 let mut offset = 0;
+                let single = ms.sources.len() == 1;
                 for path in &ms.sources {
-                    let mut part = MeasurementSet::open(path).map_err(runtime_error)?;
-                    let end = offset + part.row_count();
-                    let first = selected.partition_point(|&row| row < offset);
-                    let last = selected.partition_point(|&row| row < end);
-                    let rows = selected[first..last]
-                        .iter()
-                        .map(|row| row - offset)
-                        .collect::<Vec<_>>();
-                    offset = end;
+                    let rows = if single {
+                        selected.to_vec()
+                    } else {
+                        let end = offset + Table::rows_on_disk(path).map_err(runtime_error)?;
+                        let first = selected.partition_point(|&row| row < offset);
+                        let last = selected.partition_point(|&row| row < end);
+                        let rows = selected[first..last]
+                            .iter()
+                            .map(|row| row - offset)
+                            .collect::<Vec<_>>();
+                        offset = end;
+                        rows
+                    };
                     if rows.is_empty() {
                         continue;
                     }
@@ -340,6 +345,8 @@ impl PyMsTool {
                             TableWriteLock::acquire_to_reread(path, 0).map_err(runtime_error)?,
                         )
                     };
+                    let mut part =
+                        MeasurementSet::open_under_write_lock(path, lock).map_err(runtime_error)?;
                     casa_calibration::uvsub::subtract_visibility_model_selected(
                         &mut part,
                         reverse,

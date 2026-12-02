@@ -179,3 +179,23 @@ def test_ms_reads_ordered_casa_multi_ms_parts(native_dataset, tmp_path):
         assert ms.getreferencedtables() == [str(public_name)]
         assert ms.ismultims() is True
         assert ms.done()
+
+
+def test_ms_selected_uvsub_with_held_lock(native_dataset):
+    table = tools.table()
+    assert table.open(str(native_dataset))
+    data = table.getcol("DATA")
+    assert table.done()
+
+    ms = tools.ms()
+    assert ms.open(str(native_dataset), nomodify=False, lock=True)
+    assert ms.msselect({"baseline": "A1&A2"})
+    selected = ms.nrow(selected=True)
+    assert 0 < selected < ms.nrow()
+    assert ms.uvsub() is True
+    assert ms.done()
+
+    assert table.open(str(native_dataset))
+    corrected = table.getcol("CORRECTED_DATA")
+    assert table.done()
+    assert not np.allclose(corrected, data)

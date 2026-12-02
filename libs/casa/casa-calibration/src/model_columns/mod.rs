@@ -393,11 +393,10 @@ pub fn initialize_hanning_scratch_holding(
     if whole_table && !has_corrected && can_clone_tiled_observed(ms, observed) {
         add_scratch_schema(ms, CORRECTED, observed)?;
         lock.record_write();
-        ms.main_table_mut().prepare_write().add_tiled_column_clone(
-            observed,
-            CORRECTED.name(),
-            "TiledCORRECTED_DATA",
-        )?;
+        ms.main_table_mut()
+            .prepare_write()
+            .using_write_lock(Some(lock))
+            .add_tiled_column_clone(observed, CORRECTED.name(), "TiledCORRECTED_DATA")?;
         if !has_model {
             let staging = tempfile::tempdir_in(lock.path()).map_err(invalid)?;
             let model = stream_hanning_model(ms, rows, observed, &staging.path().join("MODEL"))?;
@@ -405,6 +404,7 @@ pub fn initialize_hanning_scratch_holding(
             lock.record_write();
             ms.main_table_mut()
                 .prepare_write()
+                .using_write_lock(Some(lock))
                 .add_streamed_tiled_shape_column(MODEL.name(), model)?;
         }
         return Ok(());

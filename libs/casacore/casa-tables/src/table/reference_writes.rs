@@ -31,6 +31,15 @@ fn reference_chain(
     let mut chain = Vec::new();
     loop {
         let control = path.join(TABLE_CONTROL_FILE);
+        if !control.is_file() {
+            if root == ReferenceRoot::LockPath && path.join("table.lock").is_file() {
+                return Ok((path, chain));
+            }
+            if !path.exists() {
+                return Err(crate::storage::StorageError::MissingPath(path).into());
+            }
+            return Err(crate::storage::StorageError::MissingControlFile(control).into());
+        }
         match crate::storage::table_control::is_reference_descriptor(&control) {
             // The descriptor of a plain base may be absent or incomplete
             // while its writer holds the lock. Wait at that directory and

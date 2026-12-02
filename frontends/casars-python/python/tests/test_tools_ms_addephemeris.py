@@ -379,3 +379,37 @@ def test_addephemeris_checks_the_source_before_readonly_permission(
         with pytest.raises(RuntimeError, match="requires an ephemeris table name"):
             tool.addephemeris()
     assert tool.done()
+
+
+def test_addephemeris_follows_relinked_history_on_unlocked_attachment(ephemeris_dataset, tmp_path):
+    dataset, _ = ephemeris_dataset
+    source = tmp_path / "source.tab"
+    copytree(dataset / "FIELD" / "EPHEM0_TEST.tab", source)
+
+    tool = tools.ms()
+    assert tool.open(str(dataset), nomodify=False)
+
+    relinked = dataset / "HISTORY_ALT"
+    copytree(dataset / "HISTORY", relinked)
+    main = tools.table()
+    assert main.open(str(dataset), nomodify=False)
+    assert main.putkeyword("HISTORY", f"Table: {relinked}")
+    assert main.done()
+
+    assert main.open(str(dataset / "HISTORY"))
+    before_old = main.nrows()
+    assert main.done()
+    assert main.open(str(relinked))
+    before_new = main.nrows()
+    assert main.done()
+
+    assert tool.addephemeris(0, str(source), "relinked", [0])
+    assert tool.done()
+
+    assert main.open(str(dataset / "HISTORY"))
+    assert main.nrows() == before_old
+    assert main.done()
+    assert main.open(str(relinked))
+    assert main.nrows() == before_new + 1
+    assert main.getcell("MESSAGE", before_new) == "Added ephemeris to FIELD table."
+    assert main.done()

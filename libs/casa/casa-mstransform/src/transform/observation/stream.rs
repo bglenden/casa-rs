@@ -548,8 +548,8 @@ fn commit_bin(
         }
     }
     if hanning && n_chan >= 3 {
-        for dg in 0..n_groups {
-            apply_hanning_values(&mut bin.values_by_group[dg]);
+        for values in bin.values_by_group.iter_mut().take(n_groups) {
+            apply_hanning_values(values);
         }
         apply_hanning_flags_weights(&mut bin.flags, &mut bin.sum_weights);
     }

@@ -66,20 +66,24 @@ pub fn add_tool_ephemeris(
         .span_mjd()
         .map(|day| day * SECONDS_PER_DAY);
     let guards = publication::lock_table_tree_for_replacement_with_held(&field, held)?;
-    let ms = MeasurementSet::open(path)?;
-    if subtable_path(ms.main_table(), SubtableId::Field)?
+    let current_main = open_maybe_held(path, held)?;
+    if subtable_path(&current_main, SubtableId::Field)?
         .canonicalize()
         .map_err(io)?
         != field
     {
         return Err(invalid("the MeasurementSet FIELD link changed"));
     }
-    let selected: BTreeSet<usize> = ms
-        .resolve_field_selector(request.field)?
-        .into_iter()
-        .map(|id| id as usize)
-        .collect();
-    let table = Table::open(TableOptions::new(&field))?;
+    let field_lock = held
+        .get(&field)
+        .or_else(|| guards.iter().find(|lock| lock.path() == field))
+        .ok_or_else(|| invalid("FIELD has no write lock"))?;
+    let table = field_lock.open_table(TableOptions::new(&field))?;
+    let selected: BTreeSet<usize> =
+        crate::selection::resolve_field_selector_from_table(&table, request.field)?
+            .into_iter()
+            .map(|id| id as usize)
+            .collect();
     let has_id = table
         .schema()
         .is_some_and(|schema| schema.contains_column(ID_COLUMN));
@@ -97,7 +101,7 @@ pub fn add_tool_ephemeris(
             "the ephemeris comment must be part of a table name",
         ));
     }
-    let observed = observed_span(main)?;
+    let observed = observed_span(&current_main, held)?;
     let temporary = tempfile::Builder::new()
         .prefix(".ephemeris-")
         .tempdir_in(
@@ -136,7 +140,7 @@ pub fn add_tool_ephemeris(
             request.field, request.id, request.source_name, request.comment
         );
         append_tool_history(
-            main,
+            &current_main,
             false,
             &[message],
             &command,
@@ -273,9 +277,17 @@ fn install_table(field: &Path, source: &Path, id: i32, comment: &str) -> MsResul
     Ok(())
 }
 
-fn observed_span(main: &Table) -> MsResult<[f64; 2]> {
+fn open_maybe_held(path: &Path, held: &BTreeMap<PathBuf, TableWriteLock>) -> MsResult<Table> {
+    let canonical = path.canonicalize().map_err(io)?;
+    if let Some(lock) = held.get(&canonical) {
+        return Ok(lock.open_table(TableOptions::new(&canonical))?);
+    }
+    Ok(Table::open(TableOptions::new(&canonical))?)
+}
+
+fn observed_span(main: &Table, held: &BTreeMap<PathBuf, TableWriteLock>) -> MsResult<[f64; 2]> {
     let observation = subtable_path(main, SubtableId::Observation)?;
-    let table = Table::open(TableOptions::new(observation))?;
+    let table = open_maybe_held(&observation, held)?;
     let mut bounds = [f64::INFINITY, f64::NEG_INFINITY];
     for row in 0..table.row_count() {
         let cell = table.cell_accessor(row, "TIME_RANGE")?;
