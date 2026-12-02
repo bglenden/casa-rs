@@ -236,6 +236,7 @@ pub(crate) fn batch_route(
     let stores = routes
         .into_iter()
         .map(|(opened, selection, plan, pointing_budget)| {
+            let compiled_catalogue = Arc::clone(opened.catalogue());
             let store = match &write_back {
                 Some(write_back) => imaging::RouteStore::Write(Box::new(
                     write_back
@@ -243,6 +244,24 @@ pub(crate) fn batch_route(
                         .map_err(|error| other(Box::new(error)))?,
                 )),
                 None => imaging::RouteStore::Read(opened.into_observation()),
+            };
+            let current_catalogue = match &store {
+                imaging::RouteStore::Read(observation) => observation.catalogue(),
+                imaging::RouteStore::Write(session) => session.observation().catalogue(),
+            };
+            let plan = if Arc::ptr_eq(&compiled_catalogue, current_catalogue) {
+                plan
+            } else {
+                // Creating a missing data group reloads the MSv4 observation
+                // with a fresh Catalogue instance; recompiling GeometryPlan
+                // keeps its batch-ownership check aligned with delivered batches.
+                GeometryPlan::compile(
+                    problem,
+                    current_catalogue,
+                    Arc::clone(&measures),
+                    phase_table.clone(),
+                )
+                .map_err(|error| other(Box::new(error)))?
             };
             Ok(imaging::StoreRoute {
                 store,

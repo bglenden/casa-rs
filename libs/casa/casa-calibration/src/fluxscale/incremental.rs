@@ -38,7 +38,7 @@ pub(super) fn copy_metadata(source: &Path, stage: &Path) -> Result<(), FluxScale
     collapse_spectral_windows(stage)
 }
 
-/// Copy incremental subtables from an observation-boundary [`MeasurementSet`]
+/// Copy incremental subtables from an observation-boundary [`casa_ms::MeasurementSet`]
 /// (such as an MSv4's persisted subtables) and collapse its spectral windows.
 pub(super) fn copy_metadata_from_ms(
     ms: &casa_ms::MeasurementSet,
