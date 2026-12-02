@@ -12,7 +12,7 @@ Options:
   --ci-like  Rebuild with casacore C++ discovery disabled so coverage matches the
              GitHub Actions minimal environment where casacore C++ interop is
              unavailable.
-  --casa-pairs  Also run paired MeasurementSet and image tests with CASA 6.7.6.14 on Linux x86-64.
+  --casa-pairs  Run paired data and image tests with CASA 6.7.6.14 on Linux x86-64.
 EOF
 }
 

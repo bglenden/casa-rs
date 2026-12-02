@@ -49,7 +49,7 @@ MATURIN_PEP517_ARGS="${MATURIN_PEP517_ARGS:-} --features transform-test-hooks,fl
   python -m pip install -e "frontends/casars-python[$extras]"
 pytest "$tests_dir" -q
 if [[ "$casa_pairs" == true ]]; then
-  echo "==> Running paired MeasurementSet and image tests with CASA 6.7.6.14"
+  echo "==> Running paired MeasurementSet, table, and image tests with CASA 6.7.6.14"
   casa_wheels="$tmp_root/casa-wheels"
   # Use the glibc 2.28 build. The glibc 2.34 wheel can load an incompatible
   # libcrypto through its bundled libssl on the release runner.
@@ -79,7 +79,23 @@ PYCONFIG
       "$tests_dir/test_tools_ms_visibility_ifraxis.py" \
       "$tests_dir/test_image_decompose.py" \
       "$tests_dir/test_image_convertflux.py" \
-      "$tests_dir/test_image_sepconvolve.py"
+      "$tests_dir/test_image_sepconvolve.py" \
+      "$tests_dir/test_tools_table_fits_io.py" \
+      "$tests_dir/test_tools_table_taql.py" \
+      "$tests_dir/test_tools_table_text_io.py" \
+      "$tests_dir/test_tools_ms_hanningsmooth.py" \
+      "$tests_dir/test_tools_ms_history.py" \
+      "$tests_dir/test_tools_ms_history_list.py" \
+      "$tests_dir/test_tools_ms_legacy_putdata.py" \
+      "$tests_dir/test_tools_ms_metadata_link.py" \
+      "$tests_dir/test_image_fits_export.py" \
+      "$tests_dir/test_image_fits_header.py" \
+      "$tests_dir/test_image_fits.py" \
+      "$tests_dir/test_image_getprofile.py" \
+      "$tests_dir/test_image_fitcomponents.py" \
+      "$tests_dir/test_image_pv.py"
+    # CASA console logging is process-wide. Use a fresh interpreter for log capture.
+    pytest -q "$tests_dir/test_tools_ms_listfits.py"
   )
 fi
 deactivate
