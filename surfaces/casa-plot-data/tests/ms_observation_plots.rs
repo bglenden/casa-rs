@@ -191,16 +191,19 @@ fn msv4_observation_matches_msv2_across_scatter_averaging_and_pages() {
     let MsPlotPayload::ScatterGrid(grid) = iter_payload else {
         panic!("expected a scatter grid");
     };
-    // Channel 1 of the same flagged scan-1 visibility has nonzero phase.
+    // Channel 1 of MAIN row 345 is unflagged and has a negative phase.
+    let panel = grid
+        .panels
+        .iter()
+        .find(|panel| panel.key == "scan-3")
+        .expect("scan 3 panel");
     assert!(
-        grid.panels
+        panel
+            .series
             .iter()
-            .any(|panel| panel.series.iter().any(|series| {
-                series
-                    .points
-                    .iter()
-                    .any(|&(x, y)| x == 1.0 && (y - 168.754_516_863_092).abs() < 1e-8)
-            }))
+            .flat_map(|series| &series.points)
+            .any(|&(x, y)| x == 1.0 && (y - (-0.474_816_038_748)).abs() < 1e-8),
+        "scan 3 is missing the channel 1 phase from MAIN row 345"
     );
 
     let stacked_payload = build_observation_msexplore_payload(
@@ -218,8 +221,15 @@ fn msv4_observation_matches_msv2_across_scatter_averaging_and_pages() {
         panic!("expected a scatter page");
     };
     assert_eq!(page.items.len(), 2);
-    assert_plotted_point(&page.items[0].plot, time, amplitude);
-    assert_plotted_point(&page.items[1].plot, time, 178.594_704_304_144);
+    // First channel of the same scan-3 row, as real and imaginary components.
+    let real: f64 = 0.049_229_919_910_431;
+    let imaginary: f64 = -0.000_421_724_835_178;
+    assert_plotted_point(&page.items[0].plot, 4_917_926_256.0, real.hypot(imaginary));
+    assert_plotted_point(
+        &page.items[1].plot,
+        4_917_926_256.0,
+        imaginary.atan2(real).to_degrees(),
+    );
 
     let trial_archive = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
