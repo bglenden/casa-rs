@@ -71,7 +71,8 @@ def assert_planted_selection(case, before, actual):
     "clip-imaginary", "quack", "extend-polarization", "extend-frequency", "tfcrop", "backup",
     "rflag-narrow", "rflag-wide", "rflag-other-plane", "rflag-diagnostics",
 ])
-def test_calibration_flags_match_casa(tmp_path, flagging_reference, family, case):
+def test_calibration_flags_match_casa(tmp_path, flagging_reference, monkeypatch, family, case):
+    monkeypatch.chdir(tmp_path)
     path = tmp_path / "input.cal"
     with np.load(flagging_reference / f"{family}-{case}.npz") as reference:
         metadata = json.loads(str(reference["metadata"]))
