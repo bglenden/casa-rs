@@ -301,6 +301,57 @@ def fits_hdu_cards(raw, offset):
     raise ValueError("missing FITS END card")
 
 
+def test_uvfits_selected_samples_match_signed_weights_on_wire(tmp_path):
+    from test_msexplore_formats import FIXTURES, trial_store
+
+    source = trial_store(tmp_path, "mssel_test_small.ms", fixtures=FIXTURES)
+    # MAIN row 345 is the 0–9 baseline at this timestamp in field 1, SPW 1.
+    with closing(tools.table()) as table:
+        assert table.open(str(source), nomodify=False)
+        data = table.getcell("DATA", 345)
+        flags = table.getcell("FLAG", 345)
+        weights = np.full(data.shape, 2., dtype=np.float32)
+        data[0, 1:3] = [3 - 4j, -5 + 12j]
+        flags[0, 1:3] = [False, True]
+        weights[0, 1:3] = [4., 9.]
+        for name, value in [("DATA", data), ("FLAG", flags), ("WEIGHT_SPECTRUM", weights)]:
+            assert table.putcell(name, 345, value)
+
+    exported = tmp_path / "export.uvfits"
+    with closing(tools.ms()) as writer:
+        assert writer.open(str(source))
+        assert writer.tofits(str(exported), column="data", spw="1:1~2", field="1",
+                             taql="TIME == 4917926256 && ANTENNA1 == 0 && ANTENNA2 == 9")
+
+    raw = bytearray(exported.read_bytes())
+    cards, group = fits_hdu_cards(raw, 0)
+    for key, expected in {"GROUPS": "T", "GCOUNT": "1", "BITPIX": "-32", "NAXIS2": "3",
+                          "NAXIS3": "4", "NAXIS4": "2", "CTYPE2": "COMPLEX"}.items():
+        assert cards[key][0] == expected
+    # UVFITS random groups store real, imaginary and signed weight, with
+    # correlations varying fastest. Inspect the first correlation of each channel.
+    samples = group + 4 * int(cards["PCOUNT"][0])
+    second = samples + 4 * struct.calcsize(">3f")
+    assert struct.unpack_from(">3f", raw, samples) == (3., -4., 4.)
+    assert struct.unpack_from(">3f", raw, second) == (-5., 12., -9.)
+
+    # Give the reader distinct bytes and reverse which channel is flagged.
+    struct.pack_into(">3f", raw, samples, 8., -15., -25.)
+    struct.pack_into(">3f", raw, second, -7., -24., 36.)
+    imported = tmp_path / "input.uvfits"
+    imported.write_bytes(raw)
+    destination = tmp_path / "imported.ms"
+    with closing(tools.ms()) as reader:
+        assert reader.fromfits(str(destination), str(imported))
+        assert reader.nrow() == 1
+    payload = read(tools, destination, ("DATA", "FLAG", "WEIGHT_SPECTRUM", "ANTENNA1", "ANTENNA2"))
+    np.testing.assert_array_equal(payload["DATA"][0, :, 0], [8 - 15j, -7 - 24j])
+    np.testing.assert_array_equal(payload["FLAG"][0, :, 0], [True, False])
+    np.testing.assert_array_equal(payload["WEIGHT_SPECTRUM"][0, :, 0], [25., 36.])
+    np.testing.assert_array_equal(payload["ANTENNA1"], [0])
+    np.testing.assert_array_equal(payload["ANTENNA2"], [9])
+
+
 def fits_extension(raw, name):
     for offset in range(2880, len(raw), 2880):
         if raw[offset:offset + 8] == b"XTENSION":
