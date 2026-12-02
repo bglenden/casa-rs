@@ -261,6 +261,58 @@ fn rest_frequencies_take_the_bodys_radial_velocity() {
     );
 }
 
+/// Under `TRACKFIELD`, `TOPO` channel frequencies convert into `LSRK`
+/// towards each integration's own topocentric field direction rather
+/// than freezing an earlier timestamp's direction (#1512).
+#[test]
+fn lsrk_frequencies_follow_the_moving_fields_per_time_topocentric_direction() {
+    let comet = body("comet", 0.5);
+    let catalogue = following(
+        &catalogue_in(j2000(0.9, -0.45), 1, FrequencyRef::TOPO),
+        &comet,
+    );
+    let lsrk = problem_framed(
+        PhaseCentreLaw::Ephemeris("TRACKFIELD".to_string()),
+        FrequencyFrame::Topocentric,
+        FrequencyFrame::Lsrk,
+    );
+    let geometry = apply(&lsrk, &catalogue, None, 2).expect("batch geometry");
+    let direction_t0 = offset_true_angle(&body_direction(&catalogue, &comet, 0), OFFSET_RAD)
+        .expect("t0 offset direction");
+    for time in 0..2 {
+        let direction = offset_true_angle(&body_direction(&catalogue, &comet, time), OFFSET_RAD)
+            .expect("the offset direction");
+        let frame = frame_at(&catalogue, time).with_direction(direction);
+        let expected = PreparedFrequencyConversion::new(
+            FrequencyRef::TOPO,
+            FrequencyRef::LSRK,
+            Some(&frame),
+            Some(&frame),
+        )
+        .expect("an LSRK conversion")
+        .convert_hz(1.4e9);
+        assert!(
+            (geometry.frequencies_hz(time)[0] - expected).abs() <= 1.0e-6,
+            "time {time}: actual {} expected {expected}",
+            geometry.frequencies_hz(time)[0],
+        );
+    }
+    let frozen_frame = frame_at(&catalogue, 1).with_direction(direction_t0);
+    let frozen = PreparedFrequencyConversion::new(
+        FrequencyRef::TOPO,
+        FrequencyRef::LSRK,
+        Some(&frozen_frame),
+        Some(&frozen_frame),
+    )
+    .expect("frozen-direction conversion")
+    .convert_hz(1.4e9);
+    assert!(
+        (geometry.frequencies_hz(1)[0] - frozen).abs() > 1.0,
+        "time 1 frequency must reflect body motion beyond t0 ({} vs {frozen})",
+        geometry.frequencies_hz(1)[0],
+    );
+}
+
 /// Under the mosaic law, `TRACKFIELD` places each row's pointing (its
 /// field's direction, the body offset by the field's phase centre) on an
 /// ICRS image less the body's motion since the image's epoch, as `MosaicFT`

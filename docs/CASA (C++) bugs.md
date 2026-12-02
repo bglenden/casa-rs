@@ -86,7 +86,8 @@ CASA behaviours casa-rs does not follow:
 [a projection name with spaces](#tclean-refuses-a-projection-name-with-spaces-round-it),
 [NCP on the celestial equator](#ncp-on-the-celestial-equator-places-every-pixel-at-nan),
 [PCO coordinates on the central meridian](#pco-pixel-to-world-returns-nan-on-the-central-meridian),
-[`IncrementalStMan` bucket sizing before `fixedLength_p` initialization](#incrementalstmancreate64-sizes-buckets-before-columns-initialize-fixedlength_p).
+[`IncrementalStMan` bucket sizing before `fixedLength_p` initialization](#incrementalstmancreate64-sizes-buckets-before-columns-initialize-fixedlength_p),
+[`VisibilityIteratorImpl2` freezing a moving field's geocentric direction for frequency conversion](#visibilityiteratorimpl2-freezes-a-moving-fields-geocentric-direction-for-frequency-conversion).
 Simulator behaviours casa-rs does not follow:
 [TIME as TAI](#the-simulator-stores-tai-as-utc),
 [shadowing the front antenna](#the-simulator-charges-shadowing-to-the-antenna-in-front),
@@ -12773,3 +12774,22 @@ while on a `Direct Float64[100]` column casacore chooses a 36,128-byte bucket
 instead of `8 + 100 * (8 + 800) = 80_808` bytes. `casa-rs` follows casacore's
 intended `ISMColumn::init()` semantics; both bucket sizes remain mutually
 readable on disk.
+
+## `VisibilityIteratorImpl2` freezes a moving field's geocentric direction for frequency conversion
+
+- Date noted: 2026-12-01
+- Status: CASA quirk casa-rs does not follow (#1512)
+- Affected code: `casatools/src/code/msvis/MSVis/VisibilityIteratorImpl2.cc` / `casacore::MSIter` (`phaseDirMeas` during `TOPO` → `LSRK` frequency setup)
+
+### Summary
+
+When imaging an ephemeris-tracked field with `TOPO` channels converted to `LSRK`, CASA 6.7.6.14's `VisibilityIteratorImpl2` / `MSIter` freezes the ephemeris field's **geocentric** `phaseDirMeas(field, first_time)` evaluated once at the chunk's first visibility timestamp (`t0`) for every buffer's frequency conversion, instead of evaluating each integration's instantaneous **topocentric** observing direction.
+
+`casa-rs` converts each integration's channel frequencies to `LSRK` using the field's instantaneous topocentric J2000 observing direction (`batch_geometry::Frames::field_at`), keeping frequency conversions physically consistent with visibility phasing and invariant to MS chunking boundaries. Emulating CASA's chunk-frozen geocentric direction in a controlled probe (`probe_1512_direction_models`) reproduces CASA 6.7.6.14's `.sumwt.tt1` (`1.733966588974`) on `alma_ephemobj_icrs.ms` (`FIELD 1`, `SPW 0`, `TRACKFIELD`) to `-5.69e-6` (down from `+6.01e-3`) and on `venus_ephem_test.ms` (`FIELD 0`, `SPW 0`, `TRACKFIELD`) reproduces CASA's `.sumwt.tt1` (`0.003156576538`) to `-4.06e-11` and `.sumwt.tt2` (`7.58e-10`) to `-4.08e-13`.
+
+### Scientific scope for tracked narrow-band MT-MFS (`nterms=2`)
+
+- **Narrow multi-channel moving mosaics with cancelling odd moments (`alma_ephemobj_icrs.ms`, `FIELD 1`, `SPW 0`, 1024 channels spanning 125 MHz around 230.45 GHz)**: The `+2.13 Hz` (`+9.25e-12`) Doppler difference between instantaneous topocentric and chunk-frozen geocentric LSRK frequencies is amplified by ~60,000x in the nearly-cancelling first Taylor moment (`|sumwt.tt1| / sqrt(sumwt.tt0 * sumwt.tt2) = 1.70e-5`). With `casa-rs`'s physical topocentric direction, `.psf.tt0..2`, `.residual.tt0..1`, `.weight.tt0`, `.weight.tt2`, `.pb.tt0`, and `.sumwt.tt0/tt2` all match CASA in strict raw nRMS (`<= 3.21e-5` on images, `<= 6.0e-8` on `sumwt`); `.sumwt.tt1` agrees on the matrix scale (`|delta| / sqrt(s0 * s2) = 5.91e-8 <= 1e-6`); and `.weight.tt1` satisfies the approved weak-Taylor matrix gate `tclean-weak-taylor-weight-v1` (`rho_l2 = 1.70e-5 <= 1e-3`, `rho_pmax = 1.70e-5 <= 1e-3`, `E2 = 5.92e-8 <= 1e-6`, `Emax = 5.92e-8 <= 1e-6`).
+- **Wider-band control (`alma_ephemobj_icrs.ms`, `FIELD 1`, `SPW 0,1`)**: Retains strict raw agreement (`<= 6.12e-7` nRMS across products, `0.0` `sumwt` delta).
+- **Single-native-channel MS (`venus_ephem_test.ms`, `FIELD 0`, `SPW 0`, `nchan = 1` at 245.25 GHz)**: Has zero native spectral bandwidth; CASA's `sumwt.tt2 / sumwt.tt0 ≈ 2.1e-16` comes solely from orbital Doppler drift smaller than half a single-precision (`f32`) frequency ULP at 245 GHz (`16,384 Hz`), where two-term spectral-index estimation has no physical lever arm. Zeroth-moment products (`.psf.tt0`, `.residual.tt0`, `.weight.tt0`, `.pb.tt0`, `.sumwt.tt0`) agree with CASA to `<= 6.5e-7` raw nRMS; higher Taylor moments and `.alpha` support on single-channel datasets are outside two-term spectral-index parity scope.
+
