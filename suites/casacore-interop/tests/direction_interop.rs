@@ -127,12 +127,15 @@ fn native_poles_agree_with_casacore() {
 
     // CAR and CEA have a defined x coordinate even at a native pole. Use
     // more than one turn of longitude to exercise the reduction modulo 360°.
+    let south_reference = (-1.0_f64).to_radians();
+    let south_pole = (-89.0_f64).to_radians();
     for kind in [ProjectionType::CAR, ProjectionType::CEA] {
         for (declination, world) in [
             (-FRAC_PI_4, [0.0, FRAC_PI_4]),
             (-FRAC_PI_4, [3.0 * TAU, FRAC_PI_4]),
             (-FRAC_PI_4, [PI, -FRAC_PI_4]),
-            ((-1.0_f64).to_radians(), [PI, (-89.0_f64).to_radians()]),
+            (south_reference, [PI, south_pole - 1e-6]),
+            (south_reference, [PI, south_pole + 1e-6]),
         ] {
             let reference = [0.0, declination];
             let coordinate = coordinate(kind, reference);
@@ -140,6 +143,34 @@ fn native_poles_agree_with_casacore() {
                 coordinate.world_to_pixel(world).unwrap(),
                 oracle_pixel(&coordinate, reference, world),
                 (kind, reference, world),
+            );
+        }
+    }
+}
+
+#[test]
+fn exact_south_pole_has_the_same_sky_direction_across_wcslib_versions() {
+    let reference = [0.0, (-1.0_f64).to_radians()];
+    let world = [PI, (-89.0_f64).to_radians()];
+    for kind in [ProjectionType::CAR, ProjectionType::CEA] {
+        let coordinate = coordinate(kind, reference);
+        let pixel = coordinate.world_to_pixel(world).unwrap();
+        // WCSLIB 8.9 selects positive 180 degrees here. WCSLIB 8.4's
+        // ungrouped angle conversion selects zero at the same native pole.
+        let expected_x = REFERENCE_PIXEL[0] + PI / INCREMENT[0];
+        assert!(
+            (pixel[0] - expected_x).abs() <= PIXEL_TOLERANCE,
+            "{kind:?}: pixel longitude coordinate {} != {expected_x}",
+            pixel[0],
+        );
+        if casacore_oracle_available() {
+            let expected = oracle_pixel(&coordinate, reference, world);
+            assert!((pixel[1] - expected[1]).abs() <= PIXEL_TOLERANCE);
+            let back = coordinate.pixel_to_world(expected).unwrap();
+            assert!(
+                (back[0] - world[0]).abs() <= WORLD_TOLERANCE
+                    && (back[1] - world[1]).abs() <= WORLD_TOLERANCE,
+                "{kind:?}: casacore's exact native south pole maps back to {back:?}"
             );
         }
     }
