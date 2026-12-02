@@ -71,9 +71,11 @@ def assert_science_phases(vis, caltable, reference):
     "two-fits", "time-offset", "source-flag", "tied-sources", "smooth-scale",
     "dispersed-window", "good-fraction", "antenna-distance",
 ])
-def test_wvrgcal_solution_matches_casa(tmp_path, wvr_reference, case):
+def test_wvrgcal_solution_matches_casa(tmp_path, wvr_reference, monkeypatch, case):
     with np.load(wvr_reference / f"{case}.npz") as reference:
         metadata = json.loads(str(reference["metadata"]))
+        if metadata["options"].get("disperse"):
+            monkeypatch.setenv("WVRGCAL_DISPDIR", str(wvr_reference))
         vis = tmp_path / "input.ms"
         copytree(wvr_reference / metadata["vis"], vis)
         caltable = tmp_path / "wvr.cal"
