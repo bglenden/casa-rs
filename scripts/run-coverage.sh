@@ -6,7 +6,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/run-coverage.sh [--ci-like]
 
-Runs the workspace LLVM source-coverage gate with cargo-nextest.
+Runs the workspace LLVM source-coverage gate using Rust and Python tests.
 
 Options:
   --ci-like  Rebuild with casacore C++ discovery disabled so coverage matches the
@@ -38,17 +38,25 @@ done
 coverage_fail_under="${COVERAGE_FAIL_UNDER:-75}"
 coverage_target="${COVERAGE_TARGET:-78}"
 
-if [[ "$ci_like" == "true" ]]; then
-  echo "==> Running CI-like coverage (disabling casacore C++ discovery)"
-  # `has_casacore_cpp` is decided in build.rs, so clear existing artifacts before
-  # switching to the CI-like no-casacore configuration.
-  cargo llvm-cov clean --workspace
-  export CASACORE_NO_PKG_CONFIG=1
-fi
-
 export CARGO_INCREMENTAL=0
 
-run_llvm_cov() {
+run_llvm_cov() (
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-"$repo_root/target"}/llvm-cov-target"
+  # Both suites write to one coverage target. Merge profiles by binary so
+  # nextest's per-test processes do not create thousands of raw profiles.
+  export LLVM_PROFILE_FILE_NAME='casa-rs-%m.profraw'
+  local instrumentation
+  instrumentation="$(cargo llvm-cov show-env --sh)" || return
+  eval "$instrumentation" || return
+  if [[ "$ci_like" == "true" ]]; then
+    echo "==> Running CI-like coverage (disabling casacore C++ discovery)"
+    # Rebuild before switching the casacore configuration in build.rs.
+    cargo llvm-cov clean --workspace || return
+    export CASACORE_NO_PKG_CONFIG=1
+  else
+    cargo llvm-cov clean --profraw-only || return
+  fi
+
   # Keep the coverage gate focused on shipped code plus functional tests.
   # Large perf/profile harnesses are useful for benchmarking, but they make
   # line-coverage drift when benchmarks are added, renamed, or explicitly ignored.
@@ -73,9 +81,8 @@ run_llvm_cov() {
     echo "coverage warning: slow parity datasets unavailable; coverage omits slow parity suites" >&2
   fi
 
-  # Some tests require fresh process-wide resource state. Merge coverage
-  # online by binary so running each test in a process does not fill the disk.
-  LLVM_PROFILE_FILE_NAME='casa-rs-%m.profraw' cargo llvm-cov nextest \
+  # Some tests require fresh process-wide resource state.
+  cargo nextest run --profile ci \
     "${coverage_args[@]}" \
     --exclude casars-python \
     --exclude casa-test-support \
@@ -83,12 +90,18 @@ run_llvm_cov() {
     --exclude casacore-interop \
     --exclude casa-parity \
     --exclude casa-perf-suite \
+    --color never \
+    --tests || return
+
+  # The editable extension covers Rust tool paths only exposed to Python.
+  MATURIN_PEP517_ARGS="${MATURIN_PEP517_ARGS:-} --profile dev" \
+    scripts/test-python-package.sh --plot --editable-only || return
+
+  cargo llvm-cov report \
     --ignore-filename-regex "$ignored_files" \
     --fail-under-lines "$coverage_fail_under" \
-    --color never \
-    --tests \
-    --test-threads 1
-}
+    --color never
+)
 
 coverage_log="$(mktemp -t casa-rs-llvm-cov.XXXXXX.log)"
 cleanup() {
