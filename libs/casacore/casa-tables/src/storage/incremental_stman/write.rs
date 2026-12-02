@@ -586,6 +586,57 @@ pub(super) fn load_scalar_bucket_values(
     Ok(values)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct IsmScalarCellDecode {
+    pub(super) dt: CasacoreDataType,
+    pub(super) big_endian: bool,
+    pub(super) preserve_defaults: bool,
+}
+
+pub(super) fn decode_ism_scalar_bucket_cell(
+    bucket: &IsmBucket,
+    col_desc: &ColumnDescContents,
+    col_idx: usize,
+    rel_row: u32,
+    decode: IsmScalarCellDecode,
+) -> Result<Option<ScalarValue>, StorageError> {
+    let value = if col_idx >= bucket.col_indices.len() {
+        default_value(decode.dt, false, col_desc)
+    } else {
+        let col_index = &bucket.col_indices[col_idx];
+        let interval = get_interval(col_index, rel_row);
+        let data_offset = *col_index.offsets.get(interval).ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "ISM sparse bucket value offset missing for column '{}'",
+                col_desc.col_name
+            ))
+        })? as usize;
+        read_scalar_at(&bucket.data, data_offset, decode.dt, decode.big_endian)?
+    };
+    let casa_core::Value::Scalar(scalar) = value else {
+        let kind = if col_idx >= bucket.col_indices.len() {
+            "default"
+        } else {
+            "sparse bucket"
+        };
+        return Err(StorageError::FormatMismatch(format!(
+            "ISM {kind} value for column '{}' is not scalar: {value:?}",
+            col_desc.col_name
+        )));
+    };
+    if !decode.preserve_defaults
+        && (col_desc.option & 2) != 0
+        && scalar_value_is_default(
+            &casa_core::Value::Scalar(scalar.clone()),
+            col_desc.require_primitive_type()?,
+        )
+    {
+        Ok(None)
+    } else {
+        Ok(Some(scalar))
+    }
+}
+
 pub(super) fn load_scalar_bucket_column_values(
     bucket: &IsmBucket,
     col_desc: &ColumnDescContents,
@@ -595,56 +646,25 @@ pub(super) fn load_scalar_bucket_column_values(
     big_endian: bool,
     preserve_defaults: bool,
 ) -> Result<Vec<Option<ScalarValue>>, StorageError> {
+    let decode = IsmScalarCellDecode {
+        dt,
+        big_endian,
+        preserve_defaults,
+    };
     if col_idx >= bucket.col_indices.len() {
-        let value = default_value(dt, false, col_desc);
-        let scalar = match value {
-            casa_core::Value::Scalar(scalar) => scalar,
-            other => {
-                return Err(StorageError::FormatMismatch(format!(
-                    "ISM default value for column '{}' is not scalar: {other:?}",
-                    col_desc.col_name
-                )));
-            }
-        };
-        let value = if !preserve_defaults
-            && (col_desc.option & 2) != 0
-            && scalar_value_is_default(
-                &casa_core::Value::Scalar(scalar.clone()),
-                col_desc.require_primitive_type()?,
-            ) {
-            None
-        } else {
-            Some(scalar)
-        };
+        let value = decode_ism_scalar_bucket_cell(bucket, col_desc, col_idx, 0, decode)?;
         return Ok(vec![value; rows_in_bucket]);
     }
 
-    let col_index = &bucket.col_indices[col_idx];
     let mut values = Vec::with_capacity(rows_in_bucket);
     for rel_row in 0..rows_in_bucket {
-        let interval = get_interval(col_index, rel_row as u32);
-        let data_offset = col_index.offsets[interval] as usize;
-        let value = read_scalar_at(&bucket.data, data_offset, dt, big_endian)?;
-        let scalar = match value {
-            casa_core::Value::Scalar(scalar) => scalar,
-            other => {
-                return Err(StorageError::FormatMismatch(format!(
-                    "ISM sparse bucket value for column '{}' is not scalar: {other:?}",
-                    col_desc.col_name
-                )));
-            }
-        };
-        if !preserve_defaults
-            && (col_desc.option & 2) != 0
-            && scalar_value_is_default(
-                &casa_core::Value::Scalar(scalar.clone()),
-                col_desc.require_primitive_type()?,
-            )
-        {
-            values.push(None);
-        } else {
-            values.push(Some(scalar));
-        }
+        values.push(decode_ism_scalar_bucket_cell(
+            bucket,
+            col_desc,
+            col_idx,
+            rel_row as u32,
+            decode,
+        )?);
     }
     Ok(values)
 }

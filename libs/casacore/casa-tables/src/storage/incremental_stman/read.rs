@@ -653,9 +653,7 @@ pub(super) fn read_ism_scalar_columns_rows_uncached(
     let index = parse_ism_index(&mut file, &header)?;
     let big_endian = header.big_endian;
 
-    let owned_col_descs: Vec<ColumnDescContents> =
-        col_descs.iter().map(|col| (*col).clone()).collect();
-    let col_info: Vec<Option<CasacoreDataType>> = owned_col_descs
+    let col_info: Vec<Option<CasacoreDataType>> = col_descs
         .iter()
         .map(|col_desc| {
             if col_desc.is_array || col_desc.is_record() {
@@ -678,7 +676,8 @@ pub(super) fn read_ism_scalar_columns_rows_uncached(
 
     let mut cached_interval = None;
     let mut cached_bucket_start = 0usize;
-    let mut cached_bucket_values: Vec<Vec<Option<ScalarValue>>> = Vec::new();
+    let mut cached_bucket_end = 0usize;
+    let mut cached_bucket: Option<IsmBucket> = None;
     let mut values_by_column = (0..col_descs.len())
         .map(|_| vec![None; selected_rows.len()])
         .collect::<Vec<_>>();
@@ -702,37 +701,40 @@ pub(super) fn read_ism_scalar_columns_rows_uncached(
         if cached_interval != Some(interval_idx) {
             cached_interval = Some(interval_idx);
             cached_bucket_start = index.rows[interval_idx] as usize;
-            let bucket_end = index.rows[interval_idx + 1] as usize;
+            cached_bucket_end = index.rows[interval_idx + 1] as usize;
             let raw_bucket = read_ism_bucket(&mut file, &header, index.bucket_nrs[interval_idx])?;
-            let bucket = parse_ism_bucket(&raw_bucket, owned_col_descs.len(), big_endian)?;
-            let rows_in_bucket = bucket_end.saturating_sub(cached_bucket_start);
-            cached_bucket_values = owned_col_descs
-                .iter()
-                .zip(col_info.iter())
-                .enumerate()
-                .map(|(col_idx, (col_desc, scalar_dt))| match scalar_dt {
-                    Some(scalar_dt) => load_scalar_bucket_column_values(
-                        &bucket,
-                        col_desc,
-                        col_idx,
-                        *scalar_dt,
-                        rows_in_bucket,
-                        big_endian,
-                        preserve_defaults,
-                    ),
-                    None => Ok(vec![None; rows_in_bucket]),
-                })
-                .collect::<Result<Vec<_>, StorageError>>()?;
+            cached_bucket = Some(parse_ism_bucket(&raw_bucket, col_descs.len(), big_endian)?);
         }
 
-        let bucket_row = row_index.saturating_sub(cached_bucket_start);
-        for (column_values, bucket_column_values) in
-            values_by_column.iter_mut().zip(cached_bucket_values.iter())
-        {
-            column_values[out_idx] = bucket_column_values
-                .get(bucket_row)
-                .cloned()
-                .unwrap_or(None);
+        if row_index < cached_bucket_end {
+            let bucket = cached_bucket
+                .as_ref()
+                .expect("ISM bucket loaded before decoding selected scalar cells");
+            let rel_row = u32::try_from(row_index - cached_bucket_start).map_err(|_| {
+                StorageError::FormatMismatch(format!(
+                    "ISM bucket relative row overflow for row {row_index}"
+                ))
+            })?;
+            for (col_idx, ((col_desc, scalar_dt), column_values)) in col_descs
+                .iter()
+                .zip(col_info.iter())
+                .zip(values_by_column.iter_mut())
+                .enumerate()
+            {
+                if let Some(dt) = *scalar_dt {
+                    column_values[out_idx] = decode_ism_scalar_bucket_cell(
+                        bucket,
+                        col_desc,
+                        col_idx,
+                        rel_row,
+                        IsmScalarCellDecode {
+                            dt,
+                            big_endian,
+                            preserve_defaults,
+                        },
+                    )?;
+                }
+            }
         }
     }
 

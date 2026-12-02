@@ -137,6 +137,7 @@ fn cli_flag_preview_is_non_mutating_and_cli_apply_persists_changes() {
     assert_eq!(preview_json["affected_samples"], 1);
     let ms_after_preview = MeasurementSet::open(&ms_path).expect("reopen after preview");
     assert!(!row_flag_matrix(&ms_after_preview, 0)[(0, 0)]);
+    drop(ms_after_preview);
 
     let apply_output = Command::new(env!("CARGO_BIN_EXE_msexplore"))
         .args([
