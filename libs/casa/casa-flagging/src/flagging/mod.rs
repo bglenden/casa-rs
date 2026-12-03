@@ -27,6 +27,7 @@ use serde_json::json;
 use thiserror::Error;
 
 use casa_ms::MeasurementSet;
+pub use casa_ms::observation_io::{FlagMerge, FlagVersionEntry};
 use casa_ms::schema::main_table::{OptionalMainColumn, VisibilityDataColumn};
 use casa_ms::selection::syntax::{ChannelSelection, parse_spw_selector};
 use casa_ms::selection::{
@@ -451,28 +452,6 @@ pub struct FlagDataReport {
     /// CASA's summary of the selection's flags, in summary mode (#931).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<FlagSummaryBreakdown>,
-}
-
-/// Flag-version merge behavior.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum FlagMerge {
-    /// Replace destination flags.
-    #[default]
-    Replace,
-    /// Logical OR source and destination flags.
-    Or,
-    /// Logical AND source and destination flags.
-    And,
-}
-
-/// One `flagmanager` list entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct FlagVersionEntry {
-    /// Version name.
-    pub name: String,
-    /// Version comment.
-    pub comment: String,
 }
 
 /// Native flagging errors.

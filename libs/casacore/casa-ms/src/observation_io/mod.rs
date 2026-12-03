@@ -16,6 +16,7 @@
 #[cfg(unix)]
 pub mod creation;
 mod field_namespace;
+mod flag_versions;
 #[cfg(unix)]
 mod geometry;
 mod grouping;
@@ -36,6 +37,9 @@ use std::path::Path;
 use casa_observation::Observation;
 
 pub use casa_observation::ObservationError;
+pub use flag_versions::{FlagMerge, FlagVersionEntry};
+#[cfg(all(unix, feature = "msv4"))]
+pub use msv4::flag_versions::Msv4FlagVersions;
 
 #[cfg(unix)]
 pub use creation::default_memory_bytes;

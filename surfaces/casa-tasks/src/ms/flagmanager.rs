@@ -51,10 +51,10 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
 
 fn execute(request: FlagManagerTaskRequest) -> Result<FlagManagerTaskResult, TaskFailure> {
     if casa_ms::observation_io::is_msv4_store(&request.vis) {
-        return Err(TaskFailure::validation(
-            "flagmanager manages MSv2 .flagversions backup tables and requires an MSv2 MeasurementSet (#1055)",
-        )
-        .at("vis"));
+        #[cfg(unix)]
+        return execute_msv4(request);
+        #[cfg(not(unix))]
+        return Err(TaskFailure::validation("MSv4 flag versions require a Unix host").at("vis"));
     }
     let failed = |error: casa_flagging::FlaggingError| TaskFailure::execution(error.to_string());
     let require_version = |message| {
@@ -70,13 +70,6 @@ fn execute(request: FlagManagerTaskRequest) -> Result<FlagManagerTaskResult, Tas
     };
     let mut ms =
         MeasurementSet::open(vis).map_err(|error| TaskFailure::execution(error.to_string()))?;
-    let mutation = |mode: &str, versionname, oldname| {
-        Ok(FlagManagerTaskResult::Mutation(FlagManagerMutationResult {
-            mode: mode.to_string(),
-            versionname,
-            oldname,
-        }))
-    };
     match request.mode.as_str() {
         "list" => {
             initialize_flag_versions(&ms).map_err(failed)?;
@@ -143,6 +136,73 @@ fn execute(request: FlagManagerTaskRequest) -> Result<FlagManagerTaskResult, Tas
     }
 }
 
+#[cfg(unix)]
+fn execute_msv4(request: FlagManagerTaskRequest) -> Result<FlagManagerTaskResult, TaskFailure> {
+    let failed = |error: casa_ms::observation_io::ObservationError| {
+        TaskFailure::execution(error.to_string())
+    };
+    let mut store = casa_ms::observation_io::Msv4FlagVersions::open(&request.vis)
+        .map_err(|error| failed(error).at("vis"))?;
+    if request.mode == "list" {
+        return store
+            .list()
+            .map(FlagManagerTaskResult::Versions)
+            .map_err(failed);
+    }
+    if !matches!(
+        request.mode.as_str(),
+        "save" | "restore" | "delete" | "rename"
+    ) {
+        return Err(TaskFailure::validation(format!(
+            "unsupported flagmanager mode {:?}; expected list, save, restore, delete or rename",
+            request.mode
+        ))
+        .at("mode"));
+    }
+    let name = request
+        .versionname
+        .ok_or_else(|| TaskFailure::validation("Illegal versionname: ''").at("versionname"))?;
+    let comment = request.comment.as_deref().unwrap_or("");
+    match request.mode.as_str() {
+        "save" => {
+            store
+                .save(&name, comment)
+                .map_err(|error| failed(error).at("versionname"))?;
+        }
+        "restore" => store
+            .restore(&name, request.merge)
+            .map_err(|error| failed(error).at("versionname"))?,
+        "delete" => store
+            .delete(&name)
+            .map_err(|error| failed(error).at("versionname"))?,
+        "rename" => {
+            let old = request
+                .oldname
+                .as_deref()
+                .ok_or_else(|| TaskFailure::validation("Illegal oldname: ''").at("oldname"))?;
+            store.rename(old, &name, comment).map_err(failed)?;
+        }
+        _ => unreachable!("validated flag version mode"),
+    }
+    mutation(
+        &request.mode,
+        Some(name),
+        request.oldname.filter(|_| request.mode == "rename"),
+    )
+}
+
+fn mutation(
+    mode: &str,
+    versionname: Option<String>,
+    oldname: Option<String>,
+) -> Result<FlagManagerTaskResult, TaskFailure> {
+    Ok(FlagManagerTaskResult::Mutation(FlagManagerMutationResult {
+        mode: mode.to_owned(),
+        versionname,
+        oldname,
+    }))
+}
+
 /// CASA's task keeps a version that a save would replace: it is renamed
 /// `<name>.old.<seconds since 1970>` first, so the save adds a new version
 /// and the old flags stay restorable (`task_flagmanager.py`). CASA writes
@@ -159,10 +219,7 @@ fn keep_existing_version(ms: &MeasurementSet, name: &str) -> Result<(), TaskFail
     else {
         return Ok(());
     };
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    let kept = format!("{name}.old.{seconds}");
+    let kept = existing.retirement_name();
     tracing::warn!("Version name '{name}' already exist. Will rename it to {kept}");
     rename_flag_version(ms, name, &kept, &existing.comment).map_err(failed)
 }
