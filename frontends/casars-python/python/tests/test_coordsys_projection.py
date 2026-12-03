@@ -141,8 +141,14 @@ def _off_reference_projection(api, name, parameters):
 def test_supported_projections_match_pinned_casa_world_points(name, parameters, expected):
     coords = _off_reference_projection(tools, name, parameters)
     try:
-        actual = coords.toworld([1.25, 8.5])["numeric"]
+        pixel = [1.25, 8.5]
+        actual = coords.toworld(pixel)["numeric"]
         np.testing.assert_allclose(actual, expected, rtol=0, atol=3e-12)
+        # The CSC approximation does not exactly invert the forward projection.
+        # Use the pinned CASA inverse for this same reference sky point.
+        if name == "CSC":
+            pixel = [1.24826911443138, 8.497459919023242]
+        np.testing.assert_allclose(coords.topixel(expected)["numeric"], pixel, rtol=0, atol=1e-10)
     finally:
         coords.done()
 
