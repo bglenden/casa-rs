@@ -5,10 +5,12 @@
 import argparse
 from contextlib import chdir
 import json
+import os
 from pathlib import Path
 import platform
 import tarfile
 import tempfile
+from unittest.mock import patch
 
 import casatasks as casa
 from casatools import wvr
@@ -80,8 +82,14 @@ def record(root, archive):
         "antenna-distance": {"wvrflag": ["0", "DA02"], "refant": ["DA02", "2"],
                              "maxdistm": 80., "minnumants": 2, "mingoodfrac": .5},
     }
-    for name, arguments in cases.items():
-        record_case(root, archive, segmented, name, arguments)
+    # Deliberately use a small, sloped test table that brackets the science band.
+    # The packaged test needs only the branch-local fixture.
+    dispersion = root / "libair-ddefault.csv"
+    dispersion.write_text("9.0e10, 0.012\n1.0e11, 0.028\n1.9e11, 0.05\n")
+    archive.add(dispersion, arcname=dispersion.name)
+    with patch.dict(os.environ, {"WVRGCAL_DISPDIR": str(root)}):
+        for name, arguments in cases.items():
+            record_case(root, archive, segmented, name, arguments)
 
 
 def main():
