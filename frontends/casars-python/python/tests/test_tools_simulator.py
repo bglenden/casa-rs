@@ -2195,6 +2195,16 @@ def test_tsys_atm_noise_rises_up_the_water_line(tmp_path: Path) -> None:
     # Each channel nearer the line sees a hotter, more opaque sky.
     assert np.all(np.diff(variance) > 0), variance
     assert variance[-1] > 3 * variance[0], variance
+    # Jy² per real/imaginary draw. CASA 6.7.6.14 measures and ATM on the true
+    # 180–183 GHz grid, with the radiometer equation in
+    # tools/simulation/compare_sm_ms.py::tsys_atm_sigma(mapping="channel").
+    # Unlike CASA's simulator, this reference evaluates at each CHAN_FREQ.
+    expected = np.array([5.702156e-4, 2.261890e-3, 2.697023e-2, 9.275296e-1])
+    cross = data[~auto].astype(np.complex128)
+    measured = np.mean(np.abs(cross) ** 2, axis=(0, 1)) / 2.
+    # 720 independent quadrature draws per channel: five standard errors
+    # in a Gaussian second moment are ~26%, with a margin for ATM differences.
+    np.testing.assert_allclose(measured, expected, rtol=.28, atol=0.)
     # The site's values decide the noise; a ground pressure without units is
     # in pascals, at most 100 mbar, which CASA takes as unset.
     default = tsys_atm_data(tmp_path / "default.ms")
