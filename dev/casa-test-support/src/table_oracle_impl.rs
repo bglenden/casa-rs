@@ -276,8 +276,8 @@ struct CellFixtureEntries {
     verify: CppFixtureEntry,
 }
 
-/// The entry points of the storage-manager cell fixtures (every element
-/// type, indirect arrays, bucket boundaries), which the fixture matches of
+/// The entry points of cell-specific fixtures (every element type,
+/// indirect arrays, bucket boundaries, virtual arrays), which the matches of
 /// [`cpp_table_write_unlocked`] and [`cpp_table_verify_unlocked`] leave to
 /// this table.
 #[cfg(has_casacore_cpp)]
@@ -306,6 +306,10 @@ fn cell_fixture_entries(fixture: CppTableFixture) -> Result<CellFixtureEntries, 
         CppTableFixture::IsmNearBucketSize => (
             cpp_table_write_ism_near_bucket_size,
             cpp_table_verify_ism_near_bucket_size,
+        ),
+        CppTableFixture::VirtualTaqlArray => (
+            cpp_table_write_virtual_taql_array,
+            cpp_table_verify_virtual_taql_array,
         ),
         other => return Err(format!("{other:?} has no C++ write and verify")),
     };
@@ -412,9 +416,6 @@ pub(crate) fn cpp_table_write_unlocked(
             }
             CppTableFixture::ScaledArray => {
                 cpp_table_write_scaled_array_fixture(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::VirtualTaqlArray => {
-                cpp_table_virtual_taql_array(c_path.as_ptr(), true, &mut error)
             }
             CppTableFixture::AipsIOVariableArray => {
                 cpp_table_write_aipsio_variable_array(c_path.as_ptr(), &mut error)
@@ -630,9 +631,6 @@ pub(crate) fn cpp_table_verify_unlocked(
             }
             CppTableFixture::ScaledArray => {
                 cpp_table_verify_scaled_array_fixture(c_path.as_ptr(), &mut error)
-            }
-            CppTableFixture::VirtualTaqlArray => {
-                cpp_table_virtual_taql_array(c_path.as_ptr(), false, &mut error)
             }
             CppTableFixture::AipsIOVariableArray => {
                 cpp_table_verify_aipsio_variable_array(c_path.as_ptr(), &mut error)

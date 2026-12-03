@@ -200,14 +200,12 @@ void verify_virtual_taql_array_fixture(const std::string& path) {
 
 } // anonymous namespace
 
-extern "C" {
+namespace {
 
-int32_t cpp_table_virtual_taql_array(const char* path, bool write, char** out_error) {
+int32_t run_virtual_taql_array(
+    const char* path, void (*operation)(const std::string&), char** out_error) {
     try {
-        if (write)
-            write_virtual_taql_array_fixture(path);
-        else
-            verify_virtual_taql_array_fixture(path);
+        operation(path);
         return 0;
     } catch (const std::exception& e) {
         *out_error = make_error(e.what());
@@ -216,6 +214,18 @@ int32_t cpp_table_virtual_taql_array(const char* path, bool write, char** out_er
         *out_error = make_error("unknown exception in virtual TaQL array fixture");
         return -1;
     }
+}
+
+} // anonymous namespace
+
+extern "C" {
+
+int32_t cpp_table_write_virtual_taql_array(const char* path, char** out_error) {
+    return run_virtual_taql_array(path, write_virtual_taql_array_fixture, out_error);
+}
+
+int32_t cpp_table_verify_virtual_taql_array(const char* path, char** out_error) {
+    return run_virtual_taql_array(path, verify_virtual_taql_array_fixture, out_error);
 }
 
 int32_t cpp_table_write_forward_column_fixture(const char* path, char** out_error) {
