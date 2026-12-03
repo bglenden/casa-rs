@@ -265,7 +265,9 @@ cp "$manifest_path" "$install_dir/"
 wheel_path="$(select_wheel "$install_dir/wheels" "$python_bin")"
 "$python_bin" -m venv "$install_dir/python"
 "$install_dir/python/bin/python" -m pip install --upgrade pip
-"$install_dir/python/bin/python" -m pip install "$wheel_path"
+# An older runtime can use a compatible NumPy wheel even when the newest
+# release would require a source build and a newer toolchain.
+"$install_dir/python/bin/python" -m pip install --prefer-binary "$wheel_path"
 
 ln -sfn "$install_dir" "$install_root/$channel"
 

@@ -150,7 +150,7 @@ jobs:
             --wheel-dir dist \
             --out-dir dist
 
-      - name: Smoke-test packaged suite and standalone executables
+      - name: Smoke-test release archives and Linux suite installation
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.release_version.outputs.version }}
@@ -160,11 +160,20 @@ jobs:
           suite="casa-rs-suite-$RELEASE_VERSION-$PLATFORM.tar.gz"
           standalone="casa-rs-binaries-$RELEASE_VERSION-$PLATFORM.tar.gz"
           if [[ "$PLATFORM" == linux-x86_64 ]]; then
-            docker run --rm \
+            docker run --rm --user "$(id -u):$(id -g)" --env PIP_NO_CACHE_DIR=1 \
               --mount "type=bind,source=$PWD/dist,target=/dist,readonly" \
               --mount "type=bind,source=$PWD/scripts/test-release-suite-binaries.py,target=/smoke.py,readonly" \
-              quay.io/pypa/manylinux2014_x86_64:latest \
-              /opt/python/cp312-cp312/bin/python /smoke.py "$RELEASE_VERSION" "/dist/$suite" "/dist/$standalone"
+              --mount "type=bind,source=$PWD/scripts/install-suite.sh,target=/install.sh,readonly" \
+              quay.io/pypa/manylinux2014_x86_64:latest bash -euc '
+                runtime_scratch=$(mktemp -d)
+                export HOME="$runtime_scratch"
+                python=/opt/python/cp312-cp312/bin/python
+                "$python" /smoke.py "$1" "$2" "$3"
+                bash /install.sh --version "$1" --bundle "$2" --python "$python" \
+                  --install-root "$runtime_scratch/suite" --bin-dir "$runtime_scratch/bin"
+                "$runtime_scratch/suite/$1/python/bin/python" -c "from casars import tools; assert callable(tools.image)"
+                "$runtime_scratch/suite/$1/bin/msexplore" --protocol-info
+              ' bash "$RELEASE_VERSION" "/dist/$suite" "/dist/$standalone"
           else
             python scripts/test-release-suite-binaries.py "$RELEASE_VERSION" "dist/$suite" "dist/$standalone"
           fi
