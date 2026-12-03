@@ -784,6 +784,13 @@ matching the existing `concatvis` format on append.
   selected data have no corrected visibilities. MSv2 output preserves input
   selection IDs on the MSv2 route. `keepmms` applies to MSv2-to-MSv2 transforms
   of multi-MSs. MSv4 output uses MSv4 processing-set partitions.
+  With MSv4 input or output, specific `feed` and `array` selections and the
+  `FLOAT_DATA` and `LAG_DATA` columns are unsupported. Several visibility
+  data groups must share flags, weights, UVW, and field grids. With
+  `datacolumn="all"`, every selected partition must contain each requested
+  group present in the selection. DATA-only smoothing derives weights from
+  sigma on MSv2 input and uses stored weights on MSv4. MODEL-only smoothing
+  uses unit input weights.
 
 - `tasks.split` and `tasks.mstransform` stream through the observation boundary
   with bounded batch memory for selection (`field`, `spw`, `scan`, `antenna`,

@@ -212,6 +212,104 @@ def test_hanningsmooth_rejects_reversed_window_range_before_writing(tmp_path):
     assert not output.exists()
 
 
+@pytest.mark.parametrize(("column", "input_format", "expected"), [
+    ("data", "msv2", 8. / 3.),
+    ("data", "msv4", 24.),
+    ("model", "msv2", 8. / 3.),
+    ("model", "msv4", 8. / 3.),
+])
+def test_hanningsmooth_obeys_visibility_column_noise_rules(tmp_path, column, input_format, expected):
+    v2 = _planted_input(tmp_path / "hanning_noise_input")
+    if column == "model":
+        tasks.clearcal(vis=v2, addmodel=True)
+    with closing(table()) as writer:
+        assert writer.open(str(v2), nomodify=False)
+        assert writer.putcell("WEIGHT", 0, np.full(4, 9.))
+        assert writer.putcell("SIGMA", 0, np.ones(4))
+    source = v2 if input_format == "msv2" else _to_msv4(v2)
+    output = tmp_path / "hanning_noise_output.ps.zarr"
+    tasks.hanningsmooth(
+        vis=source, outputvis=output, spw="0:0~2", datacolumn=column, outformat="msv4",
+    )
+    baseline = _baseline(output)
+    # The only unflagged output is the center of the three selected channels.
+    # Its inverse variance is the source weight divided by 1/16 + 1/4 + 1/16.
+    np.testing.assert_array_equal(baseline["flag"][0, :, 0], [True, False, True])
+    assert baseline["weight"][0, 0] == pytest.approx(expected)
+
+
+def test_hanningsmooth_zero_weight_does_not_flag_a_finite_visibility(tmp_path):
+    v2 = _planted_input(tmp_path / "hanning_zero_weight_input")
+    tasks.clearcal(vis=v2)
+    with closing(table()) as writer:
+        assert writer.open(str(v2), nomodify=False)
+        assert writer.addcols({
+            "WEIGHT_SPECTRUM": {"valueType": "float", "ndim": 2, "shape": np.array([4, 8], dtype=np.int32)},
+        })
+        weights = np.ones((4, 8, writer.nrows()), dtype=np.float32)
+        weights[0, 1, 0] = 0.
+        assert writer.putcol("WEIGHT_SPECTRUM", weights)
+    output = tmp_path / "hanning_zero_weight_output.ps.zarr"
+    tasks.hanningsmooth(
+        vis=v2, outputvis=output, spw="0:0~2", datacolumn="corrected", outformat="msv4",
+    )
+    baseline = _baseline(output)
+    # Plain smoothing uses the flagged mask independently of the noise weights.
+    # The zero-weight center retains its half contribution to the visibility.
+    np.testing.assert_array_equal(baseline["data"][0, :, 0], [4j, 4.5 - 0.5j, 10 - 10j])
+    np.testing.assert_array_equal(baseline["flag"][0, :, 0], [True, False, True])
+    # Only the two nonzero weights enter the squared-kernel variance sum.
+    assert baseline["weight"][0, 0] == pytest.approx(8.)
+
+
+def test_hanningsmooth_all_preserves_distinct_visibilities_with_shared_roles(tmp_path):
+    source = _planted_input(tmp_path / "hanning_shared_groups_input")
+    tasks.clearcal(vis=source)
+    with closing(table()) as writer:
+        assert writer.open(str(source), nomodify=False)
+        corrected = writer.getcell("CORRECTED_DATA", 0)
+        corrected[0, :3] = [0j, 4 + 4j, 20 + 8j]
+        assert writer.putcell("CORRECTED_DATA", 0, corrected)
+    output = tmp_path / "hanning_shared_groups_output.ps.zarr"
+    tasks.hanningsmooth(vis=source, outputvis=output, spw="0:0~2", outformat="msv4")
+
+    corrected = tmp_path / "hanning_readback_corrected.ps.zarr"
+    tasks.split(vis=output, outputvis=corrected, datacolumn="corrected", outformat="msv4")
+    for dataset, values in (
+        (output, [4j, 4.5 - 0.5j, 10 - 10j]),
+        (corrected, [0j, 7 + 4j, 20 + 8j]),
+    ):
+        baseline = _baseline(dataset)
+        np.testing.assert_array_equal(baseline["data"][0, :, 0], values)
+        np.testing.assert_array_equal(baseline["flag"][0, :, 0], [True, False, True])
+
+
+def test_hanningsmooth_refuses_a_group_missing_from_one_window(tmp_path):
+    v2 = _planted_input(tmp_path / "hanning_partial_group_input")
+    tasks.clearcal(vis=v2)
+    v4 = _to_msv4(v2)
+    source = next(v4.glob("*/frequency/zarr.json")).parents[1]
+    other = v4 / "window_without_corrected"
+    copytree(source, other)
+    axis = other / "frequency" / "zarr.json"
+    metadata = json.loads(axis.read_text())
+    metadata["attributes"]["spectral_window_name"] = "other_window"
+    axis.write_text(json.dumps(metadata))
+    group_meta = other / "zarr.json"
+    metadata = json.loads(group_meta.read_text())
+    del metadata["attributes"]["data_groups"]["corrected"]
+    group_meta.write_text(json.dumps(metadata))
+
+    with closing(msmetadata()) as reader:
+        assert reader.open(str(v4))
+        assert reader.nspw() == 2
+    refused = tmp_path / "hanning_partial_group_output.ps.zarr"
+    with pytest.raises(tasks.TaskParameterError) as error:
+        tasks.hanningsmooth(vis=v4, outputvis=refused, datacolumn="all", outformat="msv4")
+    assert error.value.completion.parameter == "datacolumn"
+    assert not refused.exists()
+
+
 @pytest.mark.parametrize("informat", ("msv2", "msv4"))
 @pytest.mark.parametrize("outformat", ("msv2", "msv4"))
 @pytest.mark.parametrize("axis", ("frequency", "radio_velocity"))
@@ -359,7 +457,10 @@ def test_regridding_preaverages_data_with_inverse_sigma_spectrum(tmp_path, has_w
     np.testing.assert_allclose(baseline["weight"][0, 0], 5., rtol=2e-7)
 
 
-def test_regridding_preserves_selected_group_flags_and_refuses_distinct_groups(tmp_path):
+@pytest.mark.parametrize("operation", ("regrid", "hanning"))
+def test_spectral_transform_preserves_selected_group_flags_and_refuses_distinct_groups(
+    tmp_path, operation,
+):
     v2 = _planted_input(tmp_path / "groups_input")
     tasks.clearcal(vis=v2)
     v4 = _to_msv4(v2)
@@ -374,16 +475,16 @@ def test_regridding_preserves_selected_group_flags_and_refuses_distinct_groups(t
     metadata["attributes"]["data_groups"]["corrected"]["flag"] = "FLAG_CORRECTED"
     group_meta.write_text(json.dumps(metadata))
 
+    if operation == "hanning":
+        task, options = tasks.hanningsmooth, {}
+    else:
+        task, options = tasks.mstransform, {"regridms": True, "nchan": 4}
     selected = tmp_path / "corrected.ps.zarr"
-    tasks.mstransform(
-        vis=v4, outputvis=selected, datacolumn="corrected", regridms=True, nchan=4, outformat="msv4",
-    )
+    task(vis=v4, outputvis=selected, datacolumn="corrected", outformat="msv4", **options)
     np.testing.assert_array_equal(_baseline(selected)["flag"], True)
     refused = tmp_path / "all.ps.zarr"
     with pytest.raises(tasks.TaskParameterError) as error:
-        tasks.mstransform(
-            vis=v4, outputvis=refused, datacolumn="all", regridms=True, nchan=4, outformat="msv4",
-        )
+        task(vis=v4, outputvis=refused, datacolumn="all", outformat="msv4", **options)
     assert error.value.completion.parameter == "datacolumn"
     assert not refused.exists()
 

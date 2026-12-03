@@ -109,6 +109,34 @@ def compare(expected, actual):
         np.testing.assert_array_equal(actual[key][1], flags, err_msg=str(key))
 
 
+def check_noise_rules(root, source):
+    with closing(table()) as writer:
+        assert writer.open(str(source), nomodify=False)
+        writer.putcol("WEIGHT", np.full_like(writer.getcol("WEIGHT"), 9.))
+        writer.putcol("SIGMA", np.ones_like(writer.getcol("SIGMA")))
+
+    for column in ("data", "model"):
+        projection = dict(field="PHASE", antenna="0&1", spw="0:0~2", datacolumn=column)
+        reference = root / f"noise-{column}.ms"
+        native = root / f"noise-{column}.ps.zarr"
+        casatasks.hanningsmooth(vis=str(source), outputvis=str(reference), **projection)
+        with closing(table()) as reader:
+            assert reader.open(str(reference))
+            expected = reader.getcol("WEIGHT")
+        # The observed-data weights come from SIGMA=1. The model starts with
+        # unit weight, too. Only the center of each selected spectrum is valid.
+        np.testing.assert_allclose(expected, 8. / 3., rtol=1e-7)
+        tasks.hanningsmooth(vis=source, outputvis=native, outformat="msv4", **projection)
+        with closing(tools.ms()) as reader:
+            assert reader.open(str(native))
+            actual = reader.getdata(["weight", "flag"])
+        assert actual["weight"].shape == expected.shape
+        np.testing.assert_allclose(actual["weight"], expected, rtol=1e-7)
+        np.testing.assert_array_equal(actual["flag"][:, [0, 2], :], True)
+        np.testing.assert_array_equal(actual["flag"][:, 1, :], False)
+        print(f"CASA comparison passed for the {column.upper()} input weight rule", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("transform", type=Path)
@@ -164,6 +192,7 @@ def main():
         assert tasks.hanningsmooth(vis=source, outputvis=result, **projection) is None
         compare(expected, records(result))
         print("CASA comparison passed for the native Python task", flush=True)
+        check_noise_rules(root, source)
 
 
 if __name__ == "__main__":

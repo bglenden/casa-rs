@@ -868,16 +868,15 @@ fn apply_hanning_flags_weights(flags: &mut Array2<bool>, wts: &mut Array2<f32>) 
             let cur_wt = wts[[p, c]];
             let next_fl = flags[[p, c + 1]];
             let next_wt = wts[[p, c + 1]];
-            let mut flagged = prev_fl || cur_fl || next_fl;
+            // Keep the visibility mask independent of the noise spectrum.
+            // CASA's plainSmoothSpectrum omits nonpositive weight terms.
             let mut variance = 0.0f32;
             for (w, coeff) in [prev_wt, cur_wt, next_wt].into_iter().zip(COEFFS) {
-                if w <= f32::MIN_POSITIVE {
-                    flagged = true;
-                } else {
+                if w > f32::MIN_POSITIVE {
                     variance += coeff * coeff / w;
                 }
             }
-            flags[[p, c]] = flagged;
+            flags[[p, c]] = prev_fl || cur_fl || next_fl;
             wts[[p, c]] = if variance > f32::MIN_POSITIVE {
                 variance.recip()
             } else {
