@@ -26,7 +26,11 @@ use casa_core::measures::frequency_conversion::PreparedFrequencyConversion;
 use casa_core::measures::radial_velocity::RadialVelocityRef;
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_tables::{RequiredScalarColumnValues, Table, TableError, TableOptions};
+#[cfg(all(unix, feature = "msv4"))]
+use ndarray::Array2;
 use ndarray::{Array1, Ix2, Ix3};
+#[cfg(all(unix, feature = "msv4"))]
+use num_complex::Complex32;
 
 use casa_ms::CasaChannelFrequencies;
 use casa_ms::MeasurementSet;
@@ -345,13 +349,7 @@ impl Plan {
         } else {
             (&window.interpolation, None)
         };
-        Ok(Projection {
-            interpolation,
-            shift,
-            channel_map: window.channel_map.as_deref(),
-            output_len: window.axis.centres_hz.len(),
-            noise_scale: window.noise_scale,
-        })
+        Ok(window.projection(interpolation, shift))
     }
 
     pub(super) fn write_metadata(
@@ -422,13 +420,13 @@ fn earliest_integration(main: &Table, rows: &[usize]) -> Result<usize, MsTransfo
         .ok_or_else(|| invalid("No integration for cvel frame conversion.".into()))
 }
 
-struct GridBudget {
+pub(super) struct GridBudget {
     remaining: usize,
     bytes_per_channel: usize,
 }
 
 impl GridBudget {
-    fn new(bytes: usize, dynamic: bool) -> Self {
+    pub(super) fn new(bytes: usize, dynamic: bool) -> Self {
         // Allow for retained centre/width arrays, interpolation records and
         // temporary grid construction. A dynamic frame also retains a
         // second interpolation plan for the most recent visibility buffer.
@@ -466,6 +464,36 @@ impl GridBudget {
 }
 
 impl Window {
+    fn projection<'a>(
+        &'a self,
+        interpolation: &'a Interpolation,
+        shift: Option<Shift>,
+    ) -> Projection<'a> {
+        Projection {
+            interpolation,
+            shift,
+            channel_map: self.channel_map.as_deref(),
+            output_len: self.axis.centres_hz.len(),
+            noise_scale: self.noise_scale,
+        }
+    }
+
+    fn signed_widths(&self, range: std::ops::Range<usize>, legacy: bool) -> Vec<f64> {
+        let widths = &self.axis.steps_hz[range];
+        if legacy || self.axis.centres_hz.first() < self.axis.centres_hz.last() {
+            widths.to_vec()
+        } else {
+            widths.iter().map(|width| -width).collect()
+        }
+    }
+
+    fn bandwidth(&self, range: std::ops::Range<usize>) -> f64 {
+        let centres = &self.axis.centres_hz[range.clone()];
+        let widths = &self.axis.steps_hz[range];
+        (centres[centres.len() - 1] - centres[0]).abs()
+            + (widths[0] + widths[widths.len() - 1]) / 2.
+    }
+
     fn new(
         (options, legacy): (&MsRegridOptions, Option<LegacySpectralGrid>),
         method: Method,
@@ -599,13 +627,8 @@ impl Window {
         legacy: bool,
     ) -> [(&'static str, Value); 8] {
         let centres = &self.axis.centres_hz[range.clone()];
-        let widths = &self.axis.steps_hz[range];
-        let signed_widths = if legacy || self.axis.centres_hz.first() < self.axis.centres_hz.last()
-        {
-            widths.to_vec()
-        } else {
-            widths.iter().map(|width| -width).collect()
-        };
+        let signed_widths = self.signed_widths(range.clone(), legacy);
+        let bandwidth = self.bandwidth(range);
         let array = |values: &[f64]| {
             Value::Array(ArrayValue::Float64(
                 Array1::from_vec(values.to_vec()).into_dyn(),
@@ -615,8 +638,6 @@ impl Window {
             .conversion
             .as_ref()
             .map_or(self.frame, |frame| frame.metadata_reference);
-        let bandwidth = (centres[centres.len() - 1] - centres[0]).abs()
-            + (widths[0] + widths[widths.len() - 1]) / 2.;
         [
             ("CHAN_FREQ", array(centres)),
             ("CHAN_WIDTH", array(&signed_widths)),
@@ -639,6 +660,110 @@ impl Window {
                 Value::Scalar(ScalarValue::Int32(reference.casacore_code())),
             ),
         ]
+    }
+}
+
+/// One output spectral grid in the input frame. The observation route
+/// supplies the stored axis and the selected channels, while the same
+/// window plan and projection serve the casacore task route.
+#[cfg(all(unix, feature = "msv4"))]
+pub(super) struct SameFrameWindow(Window);
+
+#[cfg(all(unix, feature = "msv4"))]
+pub(super) type RegriddedSpectrum = (Array2<Complex32>, Array2<bool>, Array2<f32>);
+
+#[cfg(all(unix, feature = "msv4"))]
+impl SameFrameWindow {
+    pub(super) fn plan(
+        options: &MsRegridOptions,
+        entry: &casa_observation::PartitionEntry,
+        bins: &mut Vec<Vec<usize>>,
+        budget: &mut GridBudget,
+    ) -> Result<Self, MsTransformError> {
+        if !options.outframe.trim().is_empty()
+            && options.outframe.trim().parse::<FrequencyRef>().ok() != Some(entry.frequency_frame)
+        {
+            return Err(MsTransformError::ObservationParameter {
+                parameter: "outframe",
+                reason: "MSv4 regridding currently requires the stored frequency frame".into(),
+            });
+        }
+        let method = Method::parse(&options.interpolation)
+            .ok_or_else(|| invalid_choice("interpolation", &options.interpolation))?;
+        let mut window = Window::new(
+            (options, None),
+            method,
+            (
+                &entry.frequencies_hz,
+                &entry.channel_widths_hz,
+                entry.frequency_frame,
+            ),
+            bins,
+            None,
+            budget,
+        )?;
+        // Radio velocity is linear in frequency, but CASA computes some
+        // widths as differences of rounded channel edges. XRADIO's scalar
+        // width can carry that grid to the precision of those edges.
+        let axis = &mut window.axis;
+        let width = axis.steps_hz[0];
+        let largest_hz = axis.centres_hz[0]
+            .abs()
+            .max(axis.centres_hz[axis.centres_hz.len() - 1].abs())
+            + width.abs();
+        let rounding = 4.0 * (largest_hz.next_up() - largest_hz);
+        if axis
+            .steps_hz
+            .iter()
+            .any(|&other| (other - width).abs() > rounding)
+        {
+            return Err(MsTransformError::ObservationParameter {
+                parameter: "width",
+                reason: "the supported MSv4 profile requires one channel width per window".into(),
+            });
+        }
+        axis.steps_hz.fill(width);
+        Ok(Self(window))
+    }
+
+    pub(super) fn frequencies(&self) -> &[f64] {
+        &self.0.axis.centres_hz
+    }
+
+    pub(super) fn signed_widths(&self) -> Vec<f64> {
+        self.0.signed_widths(0..self.frequencies().len(), false)
+    }
+
+    pub(super) fn bandwidth(&self) -> f64 {
+        self.0.bandwidth(0..self.frequencies().len())
+    }
+
+    pub(super) fn spectrum(
+        &self,
+        values: Array2<Complex32>,
+        flags: Array2<bool>,
+        weights: Array2<f32>,
+    ) -> Result<RegriddedSpectrum, MsTransformError> {
+        let projection = self.0.projection(&self.0.interpolation, None);
+        let values = projection
+            .apply(ArrayValue::Complex32(values.into_dyn()), None)
+            .map_err(ms_error)?;
+        let flags = projection
+            .apply(ArrayValue::Bool(flags.into_dyn()), None)
+            .map_err(ms_error)?;
+        let weights = projection
+            .apply(ArrayValue::Float32(weights.into_dyn()), None)
+            .map_err(ms_error)?;
+        let (ArrayValue::Complex32(values), ArrayValue::Bool(flags), ArrayValue::Float32(weights)) =
+            (values, flags, weights)
+        else {
+            unreachable!("projection preserves each array's element type");
+        };
+        Ok((
+            values.into_dimensionality::<Ix2>().map_err(ms_error)?,
+            flags.into_dimensionality::<Ix2>().map_err(ms_error)?,
+            weights.into_dimensionality::<Ix2>().map_err(ms_error)?,
+        ))
     }
 }
 

@@ -37,7 +37,7 @@ pub(super) fn write_partition(
     collapse_scalar_weights: bool,
     creator: &str,
     creation_date: &str,
-    batch_bytes: usize,
+    (batch_bytes, memory_bytes): (usize, usize),
 ) -> Result<usize, MsTransformError> {
     let entry = out_cat.partition(plan.out_pid);
     let extents = [
@@ -46,11 +46,37 @@ pub(super) fn write_partition(
         entry.frequencies_hz.len(),
         entry.correlations.len(),
     ];
+    let mut chunks = resolved_xradio_chunks(extents);
+    let mut read_batch_bytes = batch_bytes;
+    if plan.regrid.is_some() {
+        // Regridding can make the output much wider than the input. Bound
+        // both the streamed batch and the writer's pending chunk in that
+        // case. Count multiple copies for packing and chunk encoding.
+        let output_time_bytes = extents[1]
+            .saturating_mul(extents[2])
+            .saturating_mul(extents[3])
+            .saturating_mul(plan.out_groups.len() * size_of::<Complex32>() + 5)
+            .saturating_mul(4);
+        if output_time_bytes > memory_bytes / 8 {
+            return Err(map_obs_err(
+                casa_observation::ObservationError::OverBudget {
+                    what: "one regridded integration",
+                    required: output_time_bytes,
+                    budget: memory_bytes / 8,
+                },
+            ));
+        }
+        let input_channels = in_cat.partition(plan.input_pid).frequencies_hz.len();
+        let expansion = extents[2].div_ceil(input_channels).max(1);
+        read_batch_bytes = (batch_bytes / expansion).max(1);
+        let chunk_times = (memory_bytes / 8 / output_time_bytes.max(1)).max(1);
+        chunks[0] = chunks[0].min(chunk_times as u64);
+    }
     let storage = Msv4StorageOptions {
         dataset_name: plan.dataset_name.clone(),
         creator: creator.to_string(),
         creation_date: creation_date.to_string(),
-        chunks: resolved_xradio_chunks(extents),
+        chunks,
         codec: Msv4Codec::BloscLz4,
     };
     let group_refs: Vec<&str> = plan.out_groups.iter().map(String::as_str).collect();
@@ -119,7 +145,7 @@ pub(super) fn write_partition(
             hanning,
             collapse_scalar_weights,
             kept_times,
-            batch_bytes,
+            read_batch_bytes,
             chunk_times,
         )?,
         TimeSchedule::Averaged {
@@ -166,17 +192,17 @@ fn stream_direct_batches(
 ) -> Result<usize, MsTransformError> {
     let n_groups = plan.read_groups.len();
     let n_bl = plan.kept_baselines.len();
-    let n_chan = plan.chan_bins.len();
+    let n_chan = plan.output_channels();
     let n_corr = plan.corr_indices.len();
     let out_corrs = &out_cat.partition(plan.out_pid).correlations;
     let mut in_time_cursor = 0usize;
     let mut written_samples = 0usize;
 
-    lockstep::read(
+    lockstep::read_with_weights(
         obs,
         plan.input_pid,
         &plan.read_groups,
-        Roles::ALL,
+        (Roles::ALL, plan.weights),
         (batch_bytes, Some(chunk_times)),
         |batches| {
             let b0 = &batches[0];
@@ -240,7 +266,7 @@ fn stream_direct_batches(
 
                     for dg in 0..n_groups {
                         let in_vals = batches[dg].group.values.expect("requested values");
-                        let mut ctx = SpectrumCtx {
+                        let ctx = SpectrumCtx {
                             in_vals,
                             in_flags,
                             in_weights,
@@ -250,8 +276,19 @@ fn stream_direct_batches(
                             corr_indices: &plan.corr_indices,
                             continuum: plan.continuum.as_ref(),
                             hanning,
+                            model_unit_weights: plan.model_unit_weights,
+                            regridding: plan.regrid.is_some(),
                         };
                         let (vals_row, flags_row, wts_row) = process_sample_spectrum(&ctx);
+                        let (vals_row, flags_row, wts_row) =
+                            match &plan.regrid {
+                                Some(grid) => grid.spectrum(vals_row, flags_row, wts_row).map_err(
+                                    |error| casa_observation::ObservationError::InvalidRequest {
+                                        reason: error.to_string(),
+                                    },
+                                )?,
+                                None => (vals_row, flags_row, wts_row),
+                            };
                         for p in 0..n_corr {
                             for c in 0..n_chan {
                                 values_by_group[dg][[os, c, p]] = vals_row[[p, c]];
@@ -261,7 +298,6 @@ fn stream_direct_batches(
                                 }
                             }
                         }
-                        let _ = &mut ctx;
                     }
                 }
             }
@@ -696,6 +732,8 @@ struct SpectrumCtx<'a> {
     corr_indices: &'a [usize],
     continuum: Option<&'a ContinuumPartitionSpec>,
     hanning: bool,
+    model_unit_weights: bool,
+    regridding: bool,
 }
 
 fn process_sample_spectrum(
@@ -715,7 +753,13 @@ fn process_sample_spectrum(
             sel_flags[[p, ci]] = ctx.in_flags[[ctx.sample, ch, corr]]
                 || !sel_vals[[p, ci]].is_finite()
                 || !w.is_finite();
-            sel_wts[[p, ci]] = if w.is_finite() && w > 0.0 { w } else { 0.0 };
+            sel_wts[[p, ci]] = if !w.is_finite() {
+                0.0
+            } else if ctx.model_unit_weights {
+                1.0
+            } else {
+                w.max(0.0)
+            };
         }
     }
 
@@ -732,9 +776,9 @@ fn process_sample_spectrum(
         let mut out_flags = Array2::from_elem((n_corr, n_out), false);
         let mut out_wts = Array2::zeros((n_corr, n_out));
         for p in 0..n_corr {
-            for b in 0..n_out {
-                let start = b * width;
-                let stop = start + width;
+            let mut start = 0;
+            for (b, bin) in ctx.chan_bins.iter().enumerate() {
+                let stop = start + bin.len();
                 let any_unflagged = (start..stop).any(|ci| !sel_flags[[p, ci]]);
                 let mut sum = Complex32::new(0.0, 0.0);
                 let mut sum_w = 0.0f32;
@@ -753,15 +797,16 @@ fn process_sample_spectrum(
                         sum_w += w;
                     }
                 }
-                out_flags[[p, b]] = !any_unflagged;
+                out_flags[[p, b]] = !any_unflagged || (ctx.regridding && sum_w == 0.0);
                 out_vals[[p, b]] = if sum_w > 0.0 {
                     sum / sum_w
-                } else if unweighted_n > 0 {
+                } else if unweighted_n > 0 && !ctx.regridding {
                     unweighted_sum / (unweighted_n as f32)
                 } else {
                     Complex32::new(0.0, 0.0)
                 };
                 out_wts[[p, b]] = sum_w;
+                start = stop;
             }
         }
         (out_vals, out_flags, out_wts)
@@ -933,6 +978,8 @@ fn accumulate_bin_sample(
             corr_indices: &plan.corr_indices,
             continuum: plan.continuum.as_ref(),
             hanning: false,
+            model_unit_weights: false,
+            regridding: false,
         };
         let (vals_row, flags_row, wts_row) = process_sample_spectrum(&ctx);
         for p in 0..n_corr {

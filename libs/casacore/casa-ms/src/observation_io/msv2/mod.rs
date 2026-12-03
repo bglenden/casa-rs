@@ -892,11 +892,21 @@ impl Msv2Observation {
             &partition.grid.field_per_time,
         )?;
         let roles = request.roles;
+        let spectral_sigmas =
+            if roles.weights && matches!(request.weights, WeightRequest::Observed { .. }) {
+                has_content(
+                    self.measurement_set().main_table(),
+                    "SIGMA_SPECTRUM",
+                    partition.grid.first_time_row(),
+                )?
+            } else {
+                self.spectral_sigmas
+            };
         let weights = weight_source(
             request.weights,
             &entry.data_groups[resolved.data_group],
             partition.spectral_weights,
-            self.spectral_sigmas,
+            spectral_sigmas,
         );
         let per_channel = weights.per_channel;
         let channels = request.channels.len();
@@ -1258,8 +1268,9 @@ fn weight_source(
             variable: group.weights.clone(),
             per_channel: spectral_weights,
         },
-        WeightRequest::InverseSigmaSquared { .. } => {
-            let per_channel = spectral_weights && spectral_sigmas;
+        WeightRequest::InverseSigmaSquared { .. } | WeightRequest::Observed { .. } => {
+            let per_channel = spectral_sigmas
+                && (spectral_weights || matches!(request, WeightRequest::Observed { .. }));
             WeightSource {
                 rule: WeightRule::InverseSigmaSquared,
                 variable: if per_channel {

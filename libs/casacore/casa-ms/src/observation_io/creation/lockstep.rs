@@ -68,6 +68,16 @@ impl Sizing {
         groups: &[String],
         first: Roles,
     ) -> Result<Self, ObservationError> {
+        Self::with_weights(observation, id, groups, first, WeightRequest::Stored)
+    }
+
+    fn with_weights(
+        observation: &dyn Observation,
+        id: PartitionId,
+        groups: &[String],
+        first: Roles,
+        weights: WeightRequest,
+    ) -> Result<Self, ObservationError> {
         let entry = observation.catalogue().partition(id);
         let channels = entry.frequencies_hz.len();
         let requests: Vec<AccessRequest> = groups
@@ -80,7 +90,7 @@ impl Sizing {
                 channels: 0..channels,
                 times: TimeSelection::All,
                 fields: casa_observation::FieldSelection::All,
-                weights: WeightRequest::Stored,
+                weights,
                 correlations: CorrelationRequest::ALL,
                 grouping: Grouping::None,
                 batch_bytes: usize::MAX,
@@ -127,10 +137,32 @@ pub fn read(
     id: PartitionId,
     groups: &[String],
     first: Roles,
+    batching: (usize, Option<usize>),
+    each: impl FnMut(&[VisibilityBatch<'_>]) -> Result<(), ObservationError>,
+) -> Result<Read, ObservationError> {
+    read_with_weights(
+        observation,
+        id,
+        groups,
+        (first, WeightRequest::Stored),
+        batching,
+        each,
+    )
+}
+
+/// Read in lockstep with an explicit rule for the first data group's weights.
+///
+/// # Errors
+/// As [`read`], including an unavailable requested weight source.
+pub fn read_with_weights(
+    observation: &dyn Observation,
+    id: PartitionId,
+    groups: &[String],
+    (first, weights): (Roles, WeightRequest),
     (budget, chunk): (usize, Option<usize>),
     mut each: impl FnMut(&[VisibilityBatch<'_>]) -> Result<(), ObservationError>,
 ) -> Result<Read, ObservationError> {
-    let mut sizing = Sizing::of(observation, id, groups, first)?;
+    let mut sizing = Sizing::with_weights(observation, id, groups, first, weights)?;
     let times = sizing.times_per_batch(budget, chunk);
     let mut requests = std::mem::take(&mut sizing.requests);
     for (request, bytes) in requests.iter_mut().zip(&sizing.per_time) {
