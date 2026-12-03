@@ -33130,6 +33130,186 @@
     },
     {
       "kind": "task",
+      "id": "imtrans",
+      "contract_version": 1,
+      "display_name": "Transpose Image",
+      "category": "Images",
+      "summary": "Permute and reverse CASA image axes",
+      "provider_family": "image_analysis",
+      "casa_task": "imtrans",
+      "execution": {
+        "invocation_name": "imtrans",
+        "fixed_args": [],
+        "managed_output": null,
+        "products": {
+          "kind": "declared",
+          "products": [
+            {
+              "id": "outfile",
+              "role": "primary",
+              "resource_kind": "casa_image",
+              "source": {
+                "kind": "parameter",
+                "parameter": "outfile"
+              },
+              "cardinality": "one",
+              "optional": false,
+              "probe_supported": true
+            }
+          ]
+        }
+      },
+      "bindings": [
+        {
+          "name": "imagename",
+          "concept": {
+            "id": "image.input.imagename",
+            "semantic_revision": 1
+          },
+          "order": 0,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "always"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": "input_dataset",
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": 0,
+              "flags": [],
+              "false_flags": [],
+              "metavar": "imagename"
+            },
+            "provider": {
+              "field": "imagename",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "imagename",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Image",
+              "group": "Input",
+              "advanced": false,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "outfile",
+          "concept": {
+            "id": "parameter.outfile",
+            "semantic_revision": 1
+          },
+          "order": 1,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": 1,
+              "flags": [],
+              "false_flags": [],
+              "metavar": "outfile"
+            },
+            "provider": {
+              "field": "outfile",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "outfile",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Output",
+              "group": "Output",
+              "advanced": false,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "order",
+          "concept": {
+            "id": "transposition.order",
+            "semantic_revision": 1
+          },
+          "order": 2,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": "Permute the input axes by zero-based index or by unique CASA axis-name prefix. A leading minus reverses that axis.",
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--order"
+              ],
+              "false_flags": [],
+              "metavar": "ORDER"
+            },
+            "provider": {
+              "field": "order",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "order",
+              "type_hint": "str | int | list[str]"
+            },
+            "presentation": {
+              "label": "Axis Order",
+              "group": "Operation",
+              "advanced": false,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": {
+            "review_id": "ADR-0006",
+            "reason": "An image axis permutation uses order for a different concept than polynomial baseline degree."
+          }
+        }
+      ]
+    },
+    {
+      "kind": "task",
       "id": "immath",
       "contract_version": 5,
       "display_name": "Image Math",

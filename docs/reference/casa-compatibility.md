@@ -49,6 +49,7 @@ For direct `cBool`, `cFloat`, `cInt`, `cPath` and `cStr` schemas with the record
 | imregrid | imregrid | yes | 10 | 10 | 0 | 0 | 0 | 0 |
 | imstat | imstat | yes | 20 | 20 | 0 | 0 | 0 | 0 |
 | imsubimage | imsubimage | yes | 12 | 12 | 0 | 0 | 0 | 0 |
+| imtrans | imtrans | yes | 3 | 3 | 0 | 0 | 0 | 0 |
 | initweights | initweights | yes | 7 | 7 | 0 | 0 | 0 | 0 |
 | listcal | listcal | yes | 7 | 7 | 0 | 0 | 0 | 0 |
 | listobs | listobs | yes | 18 | 18 | 0 | 0 | 0 | 0 |
@@ -1479,6 +1480,17 @@ Evidence is scoped to its named revision, inputs and comparator. Historical repo
 - CASA parameters casa-rs lacks: none
 - casa-rs parameters CASA lacks: none
 - Shared parameters: 12, in CASA's order: yes
+- Defaults that differ: none
+
+### imtrans
+
+- CASA source: `casatasks/imtrans.py`, 3 parameters
+- Implementation: `casatasks/private/task_imtrans.py`, `imtrans` (line 69): 0 return statements, 2 raise statements
+- Called with its defaults in an empty directory, CASA raises `AssertionError`: the imagename parameter must be a path that exists ('' does not exist)
+- CASA's signature: yes
+- CASA parameters casa-rs lacks: none
+- casa-rs parameters CASA lacks: none
+- Shared parameters: 3, in CASA's order: yes
 - Defaults that differ: none
 
 ### initweights
