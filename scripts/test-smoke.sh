@@ -40,8 +40,9 @@ import casars
 from casars import tasks
 from casars.parameters import TaskParameters
 
-assert hasattr(casars, "Image")
+assert not hasattr(casars, "Image")
 assert not hasattr(casars, "Table")
+assert callable(casars.tools.image)
 assert callable(casars.tools.table)
 assert casars.__version__
 

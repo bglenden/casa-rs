@@ -73,12 +73,14 @@ jobs:
             artifact_name: release-assets-linux-x86_64
             platform: linux-x86_64
             target: x86_64-unknown-linux-gnu
-            manylinux: auto
+            manylinux: "2014"
+            bin_dir: target/x86_64-unknown-linux-gnu/release
           - os: macos-15
             artifact_name: release-assets-macos-arm64
             platform: macos-arm64
             target: aarch64-apple-darwin
             manylinux: off
+            bin_dir: target/release
 
     steps:
       - name: Checkout
@@ -90,20 +92,16 @@ jobs:
           python-version: "3.12"
 
       - name: Build SIMD FFTW from pinned source
+        if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${{ runner.os }}" == "macOS" ]]; then
-            brew install pkg-config
-          else
-            sudo apt-get update
-            sudo apt-get install -y build-essential curl pkg-config
-          fi
-          prefix="$GITHUB_WORKSPACE/.native/fftw-host"
+          brew install pkg-config
+          prefix="$GITHUB_WORKSPACE/.native/fftw-release"
           bash scripts/build-fftw.sh "$prefix"
           echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig" >> "$GITHUB_ENV"
 
-      - name: Build wheels
+      - name: Build wheels and Linux suite binaries
         uses: PyO3/maturin-action@v1
         with:
           command: build
@@ -111,17 +109,18 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
           before-script-linux: |
-            bash scripts/build-fftw.sh "$(pwd)/.native/fftw-manylinux"
-            export PKG_CONFIG_PATH="$(pwd)/.native/fftw-manylinux/lib/pkgconfig"
+            # Build the executables in the same glibc 2.17 environment as the wheels.
+            test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"
+            prefix="$(pwd)/.native/fftw-release"
+            bash scripts/build-fftw.sh "$prefix"
+            export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+            bash scripts/build-release-suite-binaries.sh --target x86_64-unknown-linux-gnu
           args: --release --manifest-path frontends/casars-python/Cargo.toml --interpreter 3.10 3.11 3.12 --out dist
 
-      - name: Build suite binaries
+      - name: Build macOS suite binaries
+        if: runner.os == 'macOS'
         shell: bash
-        run: |
-          set -euo pipefail
-          while read -r package binary; do
-            cargo build -q --release -p "$package" --bin "$binary"
-          done < <(scripts/list-suite-binaries.py --package-binary)
+        run: bash scripts/build-release-suite-binaries.sh
 
       - name: Smoke-test built wheel
         shell: bash
@@ -147,14 +146,43 @@ jobs:
           scripts/package-suite-bundle.sh \
             --version "$RELEASE_VERSION" \
             --platform "${{ matrix.platform }}" \
-            --bin-dir target/release \
+            --bin-dir "${{ matrix.bin_dir }}" \
             --wheel-dir dist \
             --out-dir dist
+
+      - name: Smoke-test release archives and Linux suite installation
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.release_version.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          suite="casa-rs-suite-$RELEASE_VERSION-$PLATFORM.tar.gz"
+          standalone="casa-rs-binaries-$RELEASE_VERSION-$PLATFORM.tar.gz"
+          if [[ "$PLATFORM" == linux-x86_64 ]]; then
+            docker run --rm --user "$(id -u):$(id -g)" --env PIP_NO_CACHE_DIR=1 \
+              --mount "type=bind,source=$PWD/dist,target=/dist,readonly" \
+              --mount "type=bind,source=$PWD/scripts/test-release-suite-binaries.py,target=/smoke.py,readonly" \
+              --mount "type=bind,source=$PWD/scripts/install-suite.sh,target=/install.sh,readonly" \
+              quay.io/pypa/manylinux2014_x86_64:latest bash -euc '
+                runtime_scratch=$(mktemp -d)
+                export HOME="$runtime_scratch"
+                python=/opt/python/cp312-cp312/bin/python
+                export PATH="${python%/*}:$PATH"
+                "$python" /smoke.py "$1" "$2" "$3"
+                bash -s -- --version "$1" --bundle "$2" \
+                  --install-root "$runtime_scratch/suite" --bin-dir "$runtime_scratch/bin" < /install.sh
+                "$runtime_scratch/suite/$1/python/bin/python" -c "from casars import tools; assert callable(tools.image)"
+                "$runtime_scratch/suite/$1/bin/msexplore" --protocol-info
+              ' bash "$RELEASE_VERSION" "/dist/$suite" "/dist/$standalone"
+          else
+            python scripts/test-release-suite-binaries.py "$RELEASE_VERSION" "dist/$suite" "dist/$standalone"
+          fi
 
       - name: Include corresponding FFTW source and build recipe
         shell: bash
         run: |
-          cp .native/fftw-host/source/fftw-3.3.11.tar.gz dist/
+          cp .native/fftw-release/source/fftw-3.3.11.tar.gz dist/
           cp scripts/build-fftw.sh dist/build-fftw.sh
 
       - name: Upload release assets

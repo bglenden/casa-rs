@@ -76,7 +76,15 @@ fn field_directions_resolve_variable_frames_and_carry_reference_epochs() {
             .map(|row| field.time(row).expect("TIME"))
             .collect()
     };
-    for (field, time_s) in stored.iter().zip(&times) {
+    for ((field, time_s), expected_latitude) in stored.iter().zip(&times).zip([-0.45, -0.44, -0.43])
+    {
+        // Compare to the three input phase centers supplied to the mosaic simulator.
+        let (longitude, latitude) = field.phase_centre.as_angles();
+        assert!((longitude - 1.23).abs() < 1e-14, "longitude: {longitude}");
+        assert!(
+            (latitude - expected_latitude).abs() < 1e-14,
+            "latitude: {latitude}"
+        );
         let epoch = field.reference_epoch.as_ref().expect("FIELD.TIME");
         // As the imaging engine states it (`MEpoch::from_mjd(TIME / 86400)`).
         assert_eq!(epoch.value().as_mjd(), time_s / 86_400.0);
@@ -86,7 +94,9 @@ fn field_directions_resolve_variable_frames_and_carry_reference_epochs() {
     let (path, _) = variant("variable");
     variable_phase_references(&path, |_| DirectionRef::J2000);
     let opened = open(&path, &OpenOptions::default()).expect("variable");
-    for (read, field) in opened.catalogue().fields.iter().zip(&stored) {
+    let variable_fields = &opened.catalogue().fields;
+    assert_eq!(variable_fields.len(), stored.len());
+    for (read, field) in variable_fields.iter().zip(&stored) {
         assert_eq!(read.phase_centre.refer(), DirectionRef::J2000);
         assert_eq!(
             read.phase_centre.as_angles(),

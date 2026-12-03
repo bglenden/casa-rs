@@ -63,7 +63,8 @@ and release preparation.
    Release workflow there before pushing the tag. Verify the wheel and source
    distribution smoke checks, suite and binary bundles on both supported
    platforms, and packaging versions. Verify that the rehearsal skips
-   publication.
+   publication. Dispatch CI with `scope=release` on the same commit to
+   rehearse full hosted checks, including smoke and coverage, before tagging.
 2. Push the RC tag after the rehearsal passes. Verify the tag's release
    checks and GitHub prerelease assets. Use the
    [release gates](https://github.com/bglenden/casa-rs/blob/main/TESTING.md#releases-and-waivers)

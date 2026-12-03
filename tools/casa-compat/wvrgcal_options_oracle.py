@@ -25,10 +25,8 @@ from calibration_smoothcal_oracle import opened
 from wvrgcal_oracle import fixture
 
 
-def extra_inputs(ms, offset_table):
+def segment_observation(ms):
     """Add a second source, a valid POINTING series, and impaired antenna DA05."""
-    from casacore.tables import makearrcoldesc, makescacoldesc, maketabdesc, table
-
     for subtable, name in (('FIELD', 'SCIENCE'), ('SOURCE', 'SCIENCE')):
         with opened(ms / subtable, True) as tab:
             values = {col: tab.getcell(col, 0) for col in tab.colnames()
@@ -56,12 +54,19 @@ def extra_inputs(ms, offset_table):
                                (antenna == tab.getcol('ANTENNA2')))
         for row in autos[(antenna[autos] == 4) & (times[autos] < first_time + 8)]:
             tab.putcell('FLAG', int(row), np.ones((1, 4), bool))
+    return times[autos], antenna[autos]
+
+
+def extra_inputs(ms, offset_table):
+    from casacore.tables import makearrcoldesc, makescacoldesc, maketabdesc, table
+
+    times, antennas = segment_observation(ms)
     description = maketabdesc([makescacoldesc('TIME', 0.), makescacoldesc('ANTENNA', 0),
                                makearrcoldesc('OFFSETS', 0., ndim=1, shape=[4])])
-    with table(str(offset_table), description, nrow=len(autos), ack=False) as offsets:
-        offsets.putcol('TIME', times[autos])
-        offsets.putcol('ANTENNA', antenna[autos])
-        offsets.putcol('OFFSETS', np.tile([.02, .01, -.02, .01], (len(autos), 1)))
+    with table(str(offset_table), description, nrow=len(times), ack=False) as offsets:
+        offsets.putcol('TIME', times)
+        offsets.putcol('ANTENNA', antennas)
+        offsets.putcol('OFFSETS', np.tile([.02, .01, -.02, .01], (len(times), 1)))
 
 
 def compare_tables(reference, candidate):

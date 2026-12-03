@@ -110,6 +110,19 @@ print(f"cp{major}{minor}")
 PY
 }
 
+find_suite_python() {
+  local candidate
+  for candidate in python3.12 python3.11 python3.10 python3 python; do
+    case "$(python_tag "$candidate" 2>/dev/null)" in
+      cp312|cp311|cp310)
+        printf '%s\n' "$candidate"
+        return
+        ;;
+    esac
+  done
+  die "no bundled CPython version (3.10–3.12) found on PATH. Use --python with a supported interpreter."
+}
+
 select_wheel() {
   local wheels_dir="$1"
   local python_bin="$2"
@@ -207,8 +220,7 @@ if [[ -z "$version" && -z "$bundle_source" ]]; then
 fi
 
 if [[ -z "$python_bin" ]]; then
-  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  python_bin="$("$script_dir/resolve-python.sh" 3.10)"
+  python_bin="$(find_suite_python)"
 else
   command -v "$python_bin" >/dev/null 2>&1 || die "python interpreter not found: $python_bin"
 fi
@@ -265,7 +277,9 @@ cp "$manifest_path" "$install_dir/"
 wheel_path="$(select_wheel "$install_dir/wheels" "$python_bin")"
 "$python_bin" -m venv "$install_dir/python"
 "$install_dir/python/bin/python" -m pip install --upgrade pip
-"$install_dir/python/bin/python" -m pip install "$wheel_path"
+# An older runtime can use a compatible NumPy wheel even when the newest
+# release would require a source build and a newer toolchain.
+"$install_dir/python/bin/python" -m pip install --prefer-binary "$wheel_path"
 
 ln -sfn "$install_dir" "$install_root/$channel"
 

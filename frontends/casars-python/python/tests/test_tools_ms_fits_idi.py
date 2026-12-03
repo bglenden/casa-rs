@@ -226,7 +226,11 @@ def test_fromfitsidi_rejects_inconsistent_metadata(problem, tmp_path):
 
 
 def two_channel_idi(no_interval):
-    raw = bytearray(idi_fixture(FIXTURES[0][0]).read_bytes())
+    return narrow_idi(idi_fixture(FIXTURES[0][0]).read_bytes(), no_interval)
+
+
+def narrow_idi(stock, no_interval):
+    raw = bytearray(stock)
     fq, _ = fits_extension(raw, "FREQUENCY")
     replace_card(raw, fq["NO_CHAN"][1], "NO_CHAN", 2)
     uv, start = fits_extension(raw, "UV_DATA")

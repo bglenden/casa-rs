@@ -599,6 +599,11 @@ scientific failure.
 ## Coverage
 
 - Version-tag CI enforces 75% line coverage (`scripts/run-coverage.sh --ci-like`).
+- The gate combines Rust tests with the existing Python integration suite
+  to count Rust lines exercised through the native extension. Hosted release
+  coverage adds `--casa-pairs` for selected MeasurementSet, table, and image
+  comparisons with
+  CASA 6.7.6.14 on Linux x86-64, with automatic measures updates disabled.
 - Local goal is at least 78% to preserve a safety margin.
 - Explain coverage regressions rather than hiding them.
 - Do not trade meaningful behavioral tests for raw numeric coverage.

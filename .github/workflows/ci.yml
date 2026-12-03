@@ -9,7 +9,7 @@ on:
       scope:
         description: Hosted checks to run
         type: choice
-        options: [affected, static, full]
+        options: [affected, static, full, release]
         default: affected
       base_sha:
         description: Full merge-base commit SHA (required for affected checks)
@@ -54,8 +54,8 @@ jobs:
             case "$CI_SCOPE" in
               affected) args+=(--base "$CI_BASE_SHA") ;;
               static) args+=(--static) ;;
-              full) ;;
-              *) echo "Select affected, static or full checks" >&2; exit 1 ;;
+              full|release) ;;
+              *) echo "Select affected, static, full or release checks" >&2; exit 1 ;;
             esac
           fi
           python3 -B scripts/test-ci-scope.py
@@ -293,7 +293,7 @@ jobs:
         run: scripts/build-python-docs.sh site
 
   smoke:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.scope == 'release')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -301,6 +301,9 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Install FFTW development libraries
+        run: sudo apt-get update && sudo apt-get install -y libfftw3-dev pkg-config
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -340,14 +343,30 @@ jobs:
         run: scripts/test-install-suite.sh --hide-checkout
 
   coverage:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.scope == 'release')
     runs-on: ubuntu-latest
+    env:
+      # Coverage carries its own source mapping. Avoid duplicating it with
+      # debug info in each of the instrumented test binaries.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      # Match the stack available to the workspace's regular CI tests.
+      RUST_MIN_STACK: "33554432"
     steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+
       - name: Checkout
         uses: actions/checkout@v5
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Install FFTW development libraries
+        run: sudo apt-get update && sudo apt-get install -y libfftw3-dev pkg-config
 
       - name: Install LLVM coverage tools
         run: rustup component add llvm-tools-preview
@@ -355,10 +374,20 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Set up Python for coverage tests
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
       - name: Install explicit measures runtime for coverage tests
         run: |
           python3 scripts/install-measures-snapshot.py "$RUNNER_TEMP/casa-measures"
           echo "CASA_RS_MEASURESPATH=$RUNNER_TEMP/casa-measures" >> "$GITHUB_ENV"
 
       - name: Run coverage (line)
-        run: scripts/run-coverage.sh --ci-like
+        env:
+          PYTHON_BIN: python
+        run: scripts/run-coverage.sh --ci-like --casa-pairs

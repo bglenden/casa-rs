@@ -121,8 +121,9 @@ validate_requested_version() {
     die "workspace version is already $requested"
   fi
 
-  version_core_compare requested current
-  case $? in
+  local order=0
+  version_core_compare requested current || order=$?
+  case "$order" in
     1)
       return 0
       ;;
