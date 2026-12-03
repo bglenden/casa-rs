@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Virtual column engine interop tests between Rust and C++ casacore.
 //!
-//! Tests cover ForwardColumnEngine and ScaledArrayEngine in the standard
-//! 2×2 matrix (CC, CR, RC, RR). These tests are skipped when `pkg-config
+//! Tests exercise virtual engines in the standard 2×2 matrix (CC, CR, RC, RR).
+//! C++ checks are skipped when `pkg-config
 //! casacore` is not available.
 
 #![cfg(feature = "cpp-interop-tests")]
@@ -21,6 +21,70 @@ fn table_cell<'a>(
     column: &str,
 ) -> Result<Option<&'a Value>, casa_tables::TableError> {
     table.cell_accessor(row_index, column)?.value()
+}
+
+const TAQL_ARRAY_SHAPES: [[usize; 2]; 2] = [[2, 3], [3, 2]];
+
+fn verify_taql_array_in_rust(path: &std::path::Path) {
+    let table = Table::open(TableOptions::new(path)).expect("reopen table");
+    assert_eq!(table.row_count(), 2);
+    assert!(table.is_virtual_column("calibrated"));
+    for (row, shape) in TAQL_ARRAY_SHAPES.into_iter().enumerate() {
+        let Some(Value::Array(ArrayValue::Float32(cell))) =
+            table_cell(&table, row, "calibrated").expect("computed cell")
+        else {
+            panic!("row {row}: expected a Float32 array");
+        };
+        assert_eq!(cell.shape(), shape, "row {row}");
+        for (index, value) in cell.indexed_iter() {
+            let input = (12 * row + 3 * index[1]) as f32 - index[0] as f32 - 2.0;
+            assert_eq!(*value, input * 2.5 + 0.75, "row {row}, index {index:?}");
+        }
+    }
+}
+
+#[test]
+fn cc_and_cr_virtual_taql_array() {
+    if !casacore_oracle_available() {
+        eprintln!("skipping CC/CR virtual TaQL array: C++ casacore not available");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("taql.tbl");
+    TableOracle::table_write(CppTableFixture::VirtualTaqlArray, &path).expect("C++ writes");
+    TableOracle::table_verify(CppTableFixture::VirtualTaqlArray, &path).expect("C++ reopens");
+    verify_taql_array_in_rust(&path);
+}
+
+#[test]
+fn rr_and_rc_virtual_taql_array() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("taql.tbl");
+    let schema = TableSchema::new(vec![
+        ColumnSchema::array_variable("samples", PrimitiveType::Float32, Some(2)),
+        ColumnSchema::array_variable("calibrated", PrimitiveType::Float32, Some(2)),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    for (row, shape) in TAQL_ARRAY_SHAPES.into_iter().enumerate() {
+        let cell = ArrayD::from_shape_fn(IxDyn(&shape).f(), |index| {
+            (12 * row + 3 * index[1]) as f32 - index[0] as f32 - 2.0
+        });
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "samples",
+                Value::Array(ArrayValue::Float32(cell)),
+            )]))
+            .unwrap();
+    }
+    table
+        .bind_taql_column("calibrated", "samples * 2.5 + 0.75")
+        .unwrap();
+    table.save(TableOptions::new(&path)).expect("Rust writes");
+    if casacore_oracle_available() {
+        TableOracle::table_verify(CppTableFixture::VirtualTaqlArray, &path).expect("C++ reopens");
+    }
+    verify_taql_array_in_rust(&path);
 }
 
 // ===================== ForwardColumnEngine =====================

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Virtual column engine fixtures: ForwardColumnEngine, ScaledArrayEngine.
+// Virtual column engine fixtures.
 #include "casacore_cpp_common.h"
 #include <casacore/tables/DataMan/ForwardCol.h>
 #include <casacore/tables/DataMan/ScaledArrayEngine.h>
 #include <casacore/tables/DataMan/StManAipsIO.h>
+#include <casacore/tables/DataMan/StandardStMan.h>
+#include <casacore/tables/DataMan/VirtualTaQLColumn.h>
 
 using casacore_shim::make_error;
 
@@ -144,6 +146,53 @@ void verify_scaled_array_fixture_impl(const std::string& path) {
     }
 }
 
+casacore::IPosition taql_array_shape(casacore::rownr_t row) {
+    return row == 0 ? casacore::IPosition(2, 2, 3) : casacore::IPosition(2, 3, 2);
+}
+
+void write_virtual_taql_array_fixture(const std::string& path) {
+    casacore::TableDesc td("", casacore::TableDesc::Scratch);
+    td.addColumn(casacore::ArrayColumnDesc<casacore::Float>("samples", 2));
+    td.addColumn(casacore::ArrayColumnDesc<casacore::Float>("calibrated", 2));
+    casacore::SetupNewTable setup(path, td, casacore::Table::New);
+    casacore::StandardStMan stored_manager;
+    casacore::VirtualTaQLColumn derived_manager("samples * 2.5 + 0.75");
+    setup.bindColumn("samples", stored_manager);
+    setup.bindColumn("calibrated", derived_manager);
+    casacore::Table table(setup, 2);
+    casacore::ArrayColumn<casacore::Float> samples(table, "samples");
+    for (casacore::rownr_t row = 0; row < 2; ++row) {
+        const auto shape = taql_array_shape(row);
+        casacore::Array<casacore::Float> values(shape);
+        for (int y = 0; y < shape[1]; ++y) {
+            for (int x = 0; x < shape[0]; ++x)
+                values(casacore::IPosition(2, x, y)) = 12.0 * row + 3 * y - x - 2;
+        }
+        samples.put(row, values);
+    }
+}
+
+void verify_virtual_taql_array_fixture(const std::string& path) {
+    casacore::VirtualTaQLColumn::registerClass();
+    casacore::Table table(path);
+    casacore::ArrayColumn<casacore::Float> derived(table, "calibrated");
+    if (table.nrow() != 2 || derived.isWritable())
+        throw std::runtime_error("expected two rows and a read-only derived column");
+    for (casacore::rownr_t row = 0; row < 2; ++row) {
+        const auto shape = taql_array_shape(row);
+        const auto values = derived(row);
+        if (values.shape() != shape)
+            throw std::runtime_error("wrong derived array shape in row " + std::to_string(row));
+        for (int y = 0; y < shape[1]; ++y) {
+            for (int x = 0; x < shape[0]; ++x) {
+                const auto expected = (12.0 * row + 3 * y - x - 2) * 2.5 + 0.75;
+                if (values(casacore::IPosition(2, x, y)) != expected)
+                    throw std::runtime_error("wrong derived array value in row " + std::to_string(row));
+            }
+        }
+    }
+}
+
 // NOTE: ScaledArrayEngine<Complex,Short> C++ fixture omitted because casacore
 // 3.7.1's ScaledArrayEngine.tcc has a template bug: `if (offset == 0)` compares
 // std::complex<float> with int, which Apple Clang rejects. The Rust RR test
@@ -151,7 +200,33 @@ void verify_scaled_array_fixture_impl(const std::string& path) {
 
 } // anonymous namespace
 
+namespace {
+
+int32_t run_virtual_taql_array(
+    const char* path, void (*operation)(const std::string&), char** out_error) {
+    try {
+        operation(path);
+        return 0;
+    } catch (const std::exception& e) {
+        *out_error = make_error(e.what());
+        return -1;
+    } catch (...) {
+        *out_error = make_error("unknown exception in virtual TaQL array fixture");
+        return -1;
+    }
+}
+
+} // anonymous namespace
+
 extern "C" {
+
+int32_t cpp_table_write_virtual_taql_array(const char* path, char** out_error) {
+    return run_virtual_taql_array(path, write_virtual_taql_array_fixture, out_error);
+}
+
+int32_t cpp_table_verify_virtual_taql_array(const char* path, char** out_error) {
+    return run_virtual_taql_array(path, verify_virtual_taql_array_fixture, out_error);
+}
 
 int32_t cpp_table_write_forward_column_fixture(const char* path, char** out_error) {
     try {

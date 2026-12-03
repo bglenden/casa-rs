@@ -136,6 +136,8 @@ pub enum CppTableFixture {
     /// ScaledArrayEngine interop: stored_col (Int array \[2\], 3 rows) and
     /// virtual_col (Double array, via ScaledArrayEngine with scale=2.5, offset=10.0).
     ScaledArray,
+    /// VirtualTaQLColumn with a computed float array and variable cell shapes.
+    VirtualTaqlArray,
     /// AipsIO variable-shape array: Float32 column "data" with ndim=2,
     /// 4 rows with shapes \[2,3\], \[3,2\], \[3,2\], \[2,3\], values 1.0..24.0.
     AipsIOVariableArray,
@@ -274,8 +276,8 @@ struct CellFixtureEntries {
     verify: CppFixtureEntry,
 }
 
-/// The entry points of the storage-manager cell fixtures (every element
-/// type, indirect arrays, bucket boundaries), which the fixture matches of
+/// The entry points of cell-specific fixtures (every element type,
+/// indirect arrays, bucket boundaries, virtual arrays), which the matches of
 /// [`cpp_table_write_unlocked`] and [`cpp_table_verify_unlocked`] leave to
 /// this table.
 #[cfg(has_casacore_cpp)]
@@ -304,6 +306,10 @@ fn cell_fixture_entries(fixture: CppTableFixture) -> Result<CellFixtureEntries, 
         CppTableFixture::IsmNearBucketSize => (
             cpp_table_write_ism_near_bucket_size,
             cpp_table_verify_ism_near_bucket_size,
+        ),
+        CppTableFixture::VirtualTaqlArray => (
+            cpp_table_write_virtual_taql_array,
+            cpp_table_verify_virtual_taql_array,
         ),
         other => return Err(format!("{other:?} has no C++ write and verify")),
     };

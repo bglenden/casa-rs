@@ -9,23 +9,27 @@
 //! `VirtualTaQLColumn` in `casacore/tables/DataMan/VirtualTaQLColumn.h`.
 //!
 //! The C++ implementation stores the expression string as a column keyword
-//! named `_VirtualTaQLColumn_CalcExpr`.
+//! named `_VirtualTaQLEngine_CalcExpr`.
 
-use casa_core::{RecordValue, ScalarValue, Value};
+use casa_core::{PrimitiveType, RecordValue, ScalarValue, Value};
 
 use super::StorageError;
+use super::table_control::ColumnDescContents;
 use super::virtual_engine::{VirtualColumnEngine, VirtualContext};
 use crate::taql;
 use crate::taql::eval::{EvalContext, ExprValue, eval_expr};
+use crate::taql::exec::expr_array_to_typed_value;
 
 /// The column keyword name that stores the TaQL expression.
 ///
-/// C++ reference: `VirtualTaQLColumn::theirKeyName`.
-const EXPR_KEYWORD: &str = "_VirtualTaQLColumn_CalcExpr";
+/// C++ reference: `VirtualTaQLColumn::create64`.
+pub(super) const EXPR_KEYWORD: &str = "_VirtualTaQLEngine_CalcExpr";
+const STYLE_KEYWORD: &str = "_VirtualTaQLEngine_Style";
+const LEGACY_EXPR_KEYWORD: &str = "_VirtualTaQLColumn_CalcExpr";
 
 /// Virtual engine that evaluates a TaQL expression per row.
 ///
-/// The expression is read from the column keyword `_VirtualTaQLColumn_CalcExpr`
+/// The expression is read from the column keyword `_VirtualTaQLEngine_CalcExpr`
 /// during materialization. Example: an expression `"flux * 2.0"` would produce
 /// a virtual column whose value is twice the `flux` stored column.
 ///
@@ -51,52 +55,27 @@ impl VirtualColumnEngine for VirtualTaQLColumnEngine {
             let col_name = &desc.col_name;
 
             // Read the expression from column keywords.
-            let expr_str = desc
-                .keywords
-                .fields()
-                .iter()
-                .find(|f| f.name == EXPR_KEYWORD)
-                .and_then(|f| match &f.value {
-                    Value::Scalar(ScalarValue::String(s)) => Some(s.clone()),
-                    _ => None,
-                })
-                .ok_or_else(|| {
-                    StorageError::FormatMismatch(format!(
-                        "VirtualTaQLColumn: column '{col_name}' missing keyword '{EXPR_KEYWORD}'"
-                    ))
-                })?;
-
-            // Parse the expression.
-            let stmt = taql::parse(&format!("CALC {expr_str}")).map_err(|e| {
-                StorageError::FormatMismatch(format!(
-                    "VirtualTaQLColumn: failed to parse expression '{expr_str}': {e}"
-                ))
-            })?;
-
-            let expr = match stmt {
-                taql::ast::Statement::Calc(c) => c.expr,
-                _ => {
-                    return Err(StorageError::FormatMismatch(
-                        "VirtualTaQLColumn: expression did not parse as CALC".to_string(),
-                    ));
-                }
-            };
+            let calc = parse_expression(desc)?;
 
             // Evaluate for each row.
             for (i, row) in rows.iter_mut().enumerate() {
                 let eval_ctx = EvalContext {
                     row,
                     row_index: i,
-                    style: taql::ast::IndexStyle::default(),
+                    style: calc.style,
                     measures: None,
                 };
-                let val = eval_expr(&expr, &eval_ctx).map_err(|e| {
+                let val = eval_expr(&calc.expr, &eval_ctx).map_err(|e| {
                     StorageError::FormatMismatch(format!(
-                        "VirtualTaQLColumn: evaluation error at row {i}: {e}"
+                        "VirtualTaQLColumn: column '{col_name}' evaluation error at row {i}: {e}"
                     ))
                 })?;
 
-                let table_val = expr_value_to_value(&val);
+                let table_val = expr_value_to_value(&val, desc).map_err(|why| {
+                    StorageError::FormatMismatch(format!(
+                        "VirtualTaQLColumn: column '{col_name}', row {i}: {why}"
+                    ))
+                })?;
                 row.upsert(col_name, table_val);
             }
         }
@@ -104,22 +83,110 @@ impl VirtualColumnEngine for VirtualTaQLColumnEngine {
     }
 }
 
-/// Convert an ExprValue to a casacore Value.
-fn expr_value_to_value(val: &ExprValue) -> Value {
-    match val {
-        ExprValue::Bool(b) => Value::Scalar(ScalarValue::Bool(*b)),
-        ExprValue::Int(n) => Value::Scalar(ScalarValue::Int64(*n)),
-        ExprValue::Float(v) => Value::Scalar(ScalarValue::Float64(*v)),
-        ExprValue::Quantity(q) => Value::Scalar(ScalarValue::Float64(q.value())),
-        ExprValue::Complex(c) => Value::Scalar(ScalarValue::Complex64(*c)),
-        ExprValue::String(s) => Value::Scalar(ScalarValue::String(s.clone())),
-        ExprValue::DateTime(v) => Value::Scalar(ScalarValue::Float64(*v)),
-        ExprValue::Array(_) | ExprValue::MaskedArray(..) => {
-            Value::Scalar(ScalarValue::Bool(false)) // Deferred: GitHub issue #9.
+fn parse_expression(desc: &ColumnDescContents) -> Result<taql::ast::CalcStatement, StorageError> {
+    let name = &desc.col_name;
+    let expr = desc
+        .keywords
+        .get(EXPR_KEYWORD)
+        .or_else(|| desc.keywords.get(LEGACY_EXPR_KEYWORD));
+    let Some(Value::Scalar(ScalarValue::String(expr))) = expr else {
+        return Err(StorageError::FormatMismatch(format!(
+            "VirtualTaQLColumn: column '{name}' needs a string keyword '{EXPR_KEYWORD}'"
+        )));
+    };
+    let style = match desc.keywords.get(STYLE_KEYWORD) {
+        Some(Value::Scalar(ScalarValue::String(style))) if !style.trim().is_empty() => {
+            format!("USING STYLE {style} ")
         }
-        ExprValue::Regex { pattern, .. } => Value::Scalar(ScalarValue::String(pattern.clone())),
-        ExprValue::Null => Value::Scalar(ScalarValue::Bool(false)),
+        Some(Value::Scalar(ScalarValue::String(_))) | None => String::new(),
+        Some(_) => {
+            return Err(StorageError::FormatMismatch(format!(
+                "VirtualTaQLColumn: column '{name}' needs a string keyword '{STYLE_KEYWORD}'"
+            )));
+        }
+    };
+    match taql::parse(&format!("{style}CALC {expr}")) {
+        Ok(taql::ast::Statement::Calc(calc)) if calc.from.is_none() => Ok(calc),
+        Ok(_) => Err(StorageError::FormatMismatch(format!(
+            "VirtualTaQLColumn: column '{name}' needs a table-local CALC expression"
+        ))),
+        Err(error) => Err(StorageError::FormatMismatch(format!(
+            "VirtualTaQLColumn: column '{name}' could not parse '{expr}': {error}"
+        ))),
     }
+}
+
+fn expr_value_to_value(val: &ExprValue, desc: &ColumnDescContents) -> Result<Value, String> {
+    match val {
+        ExprValue::Array(array) if desc.is_array => materialize_array(array, desc),
+        ExprValue::MaskedArray(..) if desc.is_array => {
+            Err("masked result cannot be stored in a table array cell".to_string())
+        }
+        ExprValue::Array(_) | ExprValue::MaskedArray(..) => {
+            Err("array result for a scalar column".to_string())
+        }
+        _ if desc.is_array => Err("scalar result for an array column".to_string()),
+        ExprValue::Bool(b) => Ok(Value::Scalar(ScalarValue::Bool(*b))),
+        ExprValue::Int(n) => Ok(Value::Scalar(ScalarValue::Int64(*n))),
+        ExprValue::Float(v) => Ok(Value::Scalar(ScalarValue::Float64(*v))),
+        ExprValue::Quantity(q) => Ok(Value::Scalar(ScalarValue::Float64(q.value()))),
+        ExprValue::Complex(c) => Ok(Value::Scalar(ScalarValue::Complex64(*c))),
+        ExprValue::String(s) => Ok(Value::Scalar(ScalarValue::String(s.clone()))),
+        ExprValue::DateTime(v) => Ok(Value::Scalar(ScalarValue::Float64(*v))),
+        ExprValue::Regex { pattern, .. } => Ok(Value::Scalar(ScalarValue::String(pattern.clone()))),
+        ExprValue::Null => Ok(Value::Scalar(ScalarValue::Bool(false))),
+    }
+}
+
+fn materialize_array(
+    array: &taql::eval::ArrayValue,
+    desc: &ColumnDescContents,
+) -> Result<Value, String> {
+    let ptype = desc
+        .require_primitive_type()
+        .map_err(|error| error.to_string())?;
+    if (desc.nrdim > 0 && array.shape.len() != desc.nrdim as usize)
+        || (!desc.shape.is_empty()
+            && !array.shape.iter().copied().map(i32::try_from).eq(desc
+                .shape
+                .iter()
+                .copied()
+                .map(Ok)))
+    {
+        return Err(format!(
+            "result shape {:?} does not match declared shape {:?} and rank {}",
+            array.shape, desc.shape, desc.nrdim
+        ));
+    }
+    let accepts: fn(&ExprValue) -> bool = match ptype {
+        PrimitiveType::Bool => |value| matches!(value, ExprValue::Bool(_)),
+        PrimitiveType::UInt8
+        | PrimitiveType::UInt16
+        | PrimitiveType::UInt32
+        | PrimitiveType::Int16
+        | PrimitiveType::Int32
+        | PrimitiveType::Int64 => |value| matches!(value, ExprValue::Int(_)),
+        PrimitiveType::Float32 | PrimitiveType::Float64 => {
+            |value| matches!(value, ExprValue::Float(_) | ExprValue::Quantity(_))
+        }
+        PrimitiveType::Complex32 | PrimitiveType::Complex64 => {
+            |value| matches!(value, ExprValue::Complex(_))
+        }
+        PrimitiveType::String => |value| matches!(value, ExprValue::String(_)),
+    };
+    if array.data.iter().any(|value| !accepts(value)) {
+        return Err(format!(
+            "expression result has an incompatible element type for {ptype:?}"
+        ));
+    }
+    let result = expr_array_to_typed_value(array, ptype);
+    if !matches!(&result, Value::Array(value) if value.shape() == array.shape) {
+        return Err(format!(
+            "expression has an invalid array shape {:?}",
+            array.shape
+        ));
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -312,24 +379,81 @@ mod tests {
 
     #[test]
     fn expr_value_conversion_handles_quantity_and_fallback_cases() {
-        let quantity = expr_value_to_value(&ExprValue::Quantity(
-            casa_core::quanta::Quantity::new(2.5, "rad").unwrap(),
-        ));
+        let desc = make_col_desc("value", "0");
+        let quantity = expr_value_to_value(
+            &ExprValue::Quantity(casa_core::quanta::Quantity::new(2.5, "rad").unwrap()),
+            &desc,
+        )
+        .unwrap();
         assert_eq!(quantity, Value::Scalar(ScalarValue::Float64(2.5)));
 
-        let regex = expr_value_to_value(&ExprValue::Regex {
-            pattern: "a.*".to_string(),
-            flags: "i".to_string(),
-        });
+        let regex = expr_value_to_value(
+            &ExprValue::Regex {
+                pattern: "a.*".to_string(),
+                flags: "i".to_string(),
+            },
+            &desc,
+        )
+        .unwrap();
         assert_eq!(regex, Value::Scalar(ScalarValue::String("a.*".to_string())));
 
-        let array = expr_value_to_value(&ExprValue::Array(crate::taql::eval::ArrayValue {
-            shape: vec![2],
-            data: vec![ExprValue::Float(1.0), ExprValue::Float(2.0)],
-        }));
-        assert_eq!(array, Value::Scalar(ScalarValue::Bool(false)));
-
-        let null = expr_value_to_value(&ExprValue::Null);
+        let null = expr_value_to_value(&ExprValue::Null, &desc).unwrap();
         assert_eq!(null, Value::Scalar(ScalarValue::Bool(false)));
+    }
+
+    #[test]
+    fn legacy_metadata_and_persisted_index_style_are_read() {
+        let mut desc = make_col_desc("value", "flux[0]");
+        let expression = desc.keywords.remove(EXPR_KEYWORD).unwrap();
+        desc.keywords.upsert(LEGACY_EXPR_KEYWORD, expression);
+        desc.keywords.upsert(
+            STYLE_KEYWORD,
+            Value::Scalar(ScalarValue::String("python".into())),
+        );
+        let entry = make_plain_col_entry(0);
+        let mut rows = vec![RecordValue::new(vec![RecordField::new(
+            "flux",
+            Value::Array(casa_core::ArrayValue::from_f64_vec(vec![4.0, 8.0])),
+        )])];
+        let ctx = VirtualContext {
+            col_descs: &[desc],
+            rows: &rows.clone(),
+            table_path: Path::new("/tmp/test"),
+            nrrow: 1,
+        };
+        VirtualTaQLColumnEngine
+            .materialize(&ctx, &[(0, &entry)], &mut rows)
+            .unwrap();
+        assert_eq!(
+            rows[0].get("value"),
+            Some(&Value::Scalar(ScalarValue::Float64(4.0)))
+        );
+    }
+
+    #[test]
+    fn array_declarations_reject_incompatible_shapes_and_types() {
+        let values = taql::eval::ArrayValue {
+            shape: vec![2, 1],
+            data: vec![ExprValue::Float(1.0), ExprValue::Float(2.0)],
+        };
+        let mut desc = make_col_desc("value", "0");
+        let err = expr_value_to_value(&ExprValue::Array(values.clone()), &desc).unwrap_err();
+        assert!(err.contains("array result for a scalar column"), "{err}");
+        desc.is_array = true;
+        desc.nrdim = 2;
+        desc.shape = vec![1, 2];
+        let err = expr_value_to_value(&ExprValue::Array(values.clone()), &desc).unwrap_err();
+        assert!(err.contains("does not match declared shape"), "{err}");
+        desc.shape = vec![2, 1];
+        desc.primitive_type = Some(PrimitiveType::Int32);
+        let err = expr_value_to_value(&ExprValue::Array(values.clone()), &desc).unwrap_err();
+        assert!(err.contains("incompatible element type"), "{err}");
+        desc.primitive_type = Some(PrimitiveType::Float64);
+        let err = expr_value_to_value(
+            &ExprValue::MaskedArray(Box::new(values), vec![true, false]),
+            &desc,
+        )
+        .unwrap_err();
+        assert!(err.contains("masked result"), "{err}");
     }
 }
