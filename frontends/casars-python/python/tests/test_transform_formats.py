@@ -151,6 +151,90 @@ def test_mstransform_all_four_format_pairings(tmp_path, informat, outformat):
     np.testing.assert_allclose(baseline["weight"][0, 0], 16. / np.sum(kernel ** 2), rtol=2e-7)
 
 
+@pytest.mark.parametrize("informat", ("msv2", "msv4"))
+@pytest.mark.parametrize("outformat", ("msv2", "msv4"))
+@pytest.mark.parametrize("axis", ("frequency", "radio_velocity"))
+def test_mstransform_regrids_fractional_channels(tmp_path, informat, outformat, axis):
+    src = _planted_input(tmp_path / "regrid_input")
+    if informat == "msv4":
+        src = _to_msv4(src)
+    suffix = ".ms" if outformat == "msv2" else ".ps.zarr"
+    out = tmp_path / f"regridded{suffix}"
+    if axis == "radio_velocity":
+        # With a 44 GHz rest frequency, these velocity increments map
+        # to a half-channel offset and 128 MHz steps in the radio convention.
+        speed_of_light = 299_792_458.
+        grid = dict(
+            mode="velocity",
+            veltype="radio",
+            restfreq="44GHz",
+            start=f"{-speed_of_light * 64e6 / 44e9}m/s",
+            width=f"{-speed_of_light * 128e6 / 44e9}m/s",
+        )
+    else:
+        grid = dict(mode="frequency", start="44.064GHz", width="128MHz")
+    tasks.mstransform(
+        vis=src,
+        outputvis=out,
+        datacolumn="data",
+        regridms=True,
+        nchan=4,
+        interpolation="linear",
+        outformat=outformat,
+        **grid,
+    )
+
+    # The new channel centres straddle pairs of input channels on the
+    # 44 GHz, 128 MHz input grid. The complex numbers below are averages
+    # of the two planted neighbours and agree with CASA 6.7.6.14.
+    with closing(msmetadata()) as metadata:
+        assert metadata.open(str(out))
+        np.testing.assert_allclose(
+            metadata.chanfreqs(0), [44.064e9, 44.192e9, 44.320e9, 44.448e9],
+            rtol=0, atol=1e-4,
+        )
+        np.testing.assert_allclose(
+            metadata.chanwidths(0), [128e6] * 4, rtol=0, atol=1e-4,
+        )
+        reference = metadata.reffreq(0)
+        assert reference["refer"] == "LSRK"
+        assert reference["m0"]["value"] == pytest.approx(44.064e9, abs=1e-4, rel=0)
+    baseline = _baseline(out)
+    np.testing.assert_array_equal(
+        baseline["data"][0, :, :2],
+        [[2 + 3j, 10 + 4j], [7 - 4j, 23 + 4j], [12 - 4j, 20 - 4j], [6 + 5j, 13 - 2j]],
+    )
+    np.testing.assert_array_equal(baseline["flag"][0, :, :2], False)
+    np.testing.assert_array_equal(baseline["flag"][1, 1:, 0], True)
+    np.testing.assert_allclose(baseline["weight"][0, :2], [2., 6.], rtol=2e-7)
+
+
+def test_msv4_regridding_preaverages_the_partial_last_bin(tmp_path):
+    v4 = _to_msv4(_planted_input(tmp_path / "preaverage_input"))
+    out = tmp_path / "preaveraged.ps.zarr"
+    tasks.mstransform(
+        vis=v4,
+        outputvis=out,
+        datacolumn="data",
+        spw="0:0~6",
+        regridms=True,
+        preaverage=True,
+        mode="frequency",
+        start="44.256GHz",
+        width="384MHz",
+        nchan=2,
+        outformat="msv4",
+    )
+    # The seven selected channels preaverage into bins of sizes 3, 3, 1.
+    # The second output is halfway between the last two bin centres.
+    baseline = _baseline(out)
+    np.testing.assert_allclose(
+        baseline["data"][0, :, 0], [52. / 9. + 2j, 24. + (10. / 3.) * 1j], rtol=2e-7,
+    )
+    np.testing.assert_array_equal(baseline["flag"][0, :, 0], [False, False])
+    np.testing.assert_allclose(baseline["weight"][0, 0], 5., rtol=2e-7)
+
+
 def _check_concatenated_samples(path: Path, appended_weight: float):
     baseline = _baseline(path)
     # This baseline has 12 integrations per input; compare the first of each.
@@ -256,7 +340,15 @@ def test_transform_msv4_c6_refusals(tmp_path):
         ("createmms", dict(createmms=True, outputvis=str(tmp_path / "no_mms.ps.zarr"))),
         ("taql", dict(taql="ANTENNA1 == 0", outputvis=str(tmp_path / "no_taql.ps.zarr"))),
         ("usewtspectrum", dict(usewtspectrum=True, outformat="msv2", outputvis=str(tmp_path / "no_wtspec.ms"))),
+        ("outframe", dict(regridms=True, outframe="TOPO", outputvis=str(tmp_path / "no_frame.ms"))),
+        ("nspw", dict(regridms=True, nspw=2, outputvis=str(tmp_path / "no_nspw.ms"))),
+        ("spw", dict(regridms=True, spw="0:0~7^2", outputvis=str(tmp_path / "no_stride.ms"))),
+        ("width", dict(
+            regridms=True, mode="velocity", veltype="optical", restfreq="44GHz",
+            start="-430000m/s", width="-850000m/s", nchan=3, outputvis=str(tmp_path / "no_width.ms"),
+        )),
     ):
         with pytest.raises(tasks.TaskParameterError) as refusal:
-            tasks.run("mstransform", vis=str(v4), **extra)
+            tasks.run("mstransform", vis=str(v4), datacolumn="data", **extra)
         assert refusal.value.completion.parameter == name
+        assert not Path(extra["outputvis"]).exists()

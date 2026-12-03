@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use casa_core::measures::MjdHighPrec;
+use casa_core::measures::frequency::MFrequency;
 use casa_observation::{
     Catalogue, Correlation, DataGroupEntry, FieldId, Observation, OrderedBaseline, PartitionEntry,
     PartitionId, Roles, ScanId, TimeBaselineGrid, VisibilityBatch, WindowEntry, WindowId,
@@ -20,6 +21,7 @@ use casa_ms::observation_io::{
 };
 use casa_ms::selection::MsSelection;
 
+use super::super::regrid::{GridBudget, SameFrameWindow};
 use super::super::{
     ContinuumFitOptions, MsTransformError, MsTransformReport, MsTransformRequest,
     MsTransformTaskOptions, TimeAverageOptions, TransformDataColumn, TransformOutputFormat,
@@ -64,11 +66,20 @@ pub(super) struct PartitionPlan {
     pub(super) out_groups: Vec<String>,
     pub(super) sel_channels: Vec<usize>,
     pub(super) chan_bins: Vec<Vec<usize>>,
+    pub(super) regrid: Option<SameFrameWindow>,
     pub(super) kept_baselines: Vec<usize>,
     pub(super) corr_indices: Vec<usize>,
     pub(super) continuum: Option<ContinuumPartitionSpec>,
     pub(super) out_grid: TimeBaselineGrid,
     pub(super) schedule: TimeSchedule,
+}
+
+impl PartitionPlan {
+    pub(super) fn output_channels(&self) -> usize {
+        self.regrid
+            .as_ref()
+            .map_or(self.chan_bins.len(), |grid| grid.frequencies().len())
+    }
 }
 
 struct StageGuard(Option<PathBuf>);
@@ -118,6 +129,7 @@ pub(super) fn execute(
     let mut plans = Vec::new();
     let mut spw_set = BTreeSet::new();
     let mut output_channels_by_spw = BTreeMap::new();
+    let mut regrid_budget = GridBudget::new(memory_bytes / 4, false);
     for (&input_pid, sel_channels) in &selection.channels_by_partition {
         options.check_cancelled()?;
         let width = widths_by_pid[&input_pid];
@@ -132,14 +144,14 @@ pub(super) fn execute(
             width,
             &read_groups,
             &out_groups,
-            &mut out_catalogue,
+            &mut regrid_budget,
             batch_bytes,
         )?;
         let Some(mut plan) = plan.take() else {
             continue;
         };
         let spw_id = plan.spw_id;
-        let out_chans = plan.chan_bins.len();
+        let out_chans = plan.output_channels();
         spw_set.insert(spw_id);
         output_channels_by_spw.entry(spw_id).or_insert(out_chans);
         plan.out_pid = PartitionId(out_catalogue.partitions.len() as u32);
@@ -151,25 +163,9 @@ pub(super) fn execute(
         );
         let src_win =
             &source.catalogue.windows[source.catalogue.partition(input_pid).window.0 as usize];
-        out_catalogue.windows.push(WindowEntry {
-            name: entry.spectral_window.clone(),
-            total_bandwidth_hz: src_win
-                .total_bandwidth_hz
-                .map(|_| entry.channel_widths_hz.iter().map(|w| w.abs()).sum()),
-            effective_bandwidths_hz: src_win.effective_bandwidths_hz.as_ref().map(|ebw| {
-                plan.chan_bins
-                    .iter()
-                    .map(|bin| bin.iter().map(|&c| ebw[c]).sum())
-                    .collect()
-            }),
-            resolutions_hz: src_win.resolutions_hz.as_ref().map(|res| {
-                plan.chan_bins
-                    .iter()
-                    .map(|bin| bin.iter().map(|&c| res[c]).sum())
-                    .collect()
-            }),
-            ..src_win.clone()
-        });
+        out_catalogue
+            .windows
+            .push(output_window(src_win, &entry, &plan));
         out_catalogue.partitions.push(entry);
         plans.push(plan);
     }
@@ -202,7 +198,7 @@ pub(super) fn execute(
             collapse_scalar_weights,
             &creator,
             &creation_date,
-            batch_bytes,
+            (batch_bytes, memory_bytes),
         )?;
     }
     set.finish().map_err(map_obs_err)?;
@@ -473,17 +469,28 @@ fn build_partition_plan(
     width: usize,
     read_groups: &[String],
     out_groups: &[String],
-    _out_cat: &mut Catalogue,
+    regrid_budget: &mut GridBudget,
     batch_bytes: usize,
 ) -> Result<Option<PartitionPlan>, MsTransformError> {
     let entry = source.catalogue.partition(pid);
-    let chan_bins: Vec<Vec<usize>> = sel_channels
+    let mut chan_bins: Vec<Vec<usize>> = sel_channels
         .chunks_exact(width)
         .map(|chunk| chunk.to_vec())
         .collect();
     if chan_bins.is_empty() {
         return Err(MsTransformError::NoCompleteChannelBins);
     }
+    if options.regrid.is_some() && sel_channels.windows(2).any(|pair| pair[1] != pair[0] + 1) {
+        return Err(c6_refusal(
+            "spw",
+            "MSv4 regridding currently requires contiguous input channels in each spectral window",
+        ));
+    }
+    let regrid = options
+        .regrid
+        .as_ref()
+        .map(|options| SameFrameWindow::plan(options, entry, &mut chan_bins, regrid_budget))
+        .transpose()?;
     let kept_baselines = selection.baseline_indices(pid).to_vec();
     let corr_indices = selection
         .correlation_indices(pid)
@@ -586,6 +593,7 @@ fn build_partition_plan(
         out_groups: out_groups.to_vec(),
         sel_channels: sel_channels.to_vec(),
         chan_bins,
+        regrid,
         kept_baselines,
         corr_indices,
         continuum,
@@ -971,16 +979,19 @@ fn build_out_partition_entry(
     plan: &PartitionPlan,
 ) -> PartitionEntry {
     let src = in_cat.partition(in_pid);
-    let out_freqs: Vec<f64> = plan
-        .chan_bins
-        .iter()
-        .map(|bin| bin.iter().map(|&c| src.frequencies_hz[c]).sum::<f64>() / bin.len() as f64)
-        .collect();
-    let out_widths: Vec<f64> = plan
-        .chan_bins
-        .iter()
-        .map(|bin| bin.iter().map(|&c| src.channel_widths_hz[c]).sum::<f64>())
-        .collect();
+    let (out_freqs, out_widths) = if let Some(grid) = &plan.regrid {
+        (grid.frequencies().to_vec(), grid.signed_widths())
+    } else {
+        let centres = plan
+            .chan_bins
+            .iter()
+            .map(|bin| bin.iter().map(|&c| src.frequencies_hz[c]).sum::<f64>() / bin.len() as f64);
+        let widths = plan
+            .chan_bins
+            .iter()
+            .map(|bin| bin.iter().map(|&c| src.channel_widths_hz[c]).sum::<f64>());
+        (centres.collect(), widths.collect())
+    };
     let out_corrs: Vec<Correlation> = plan
         .corr_indices
         .iter()
@@ -1044,6 +1055,41 @@ fn build_out_partition_entry(
         receptors,
         states: src.states.clone(),
         processor: src.processor,
+    }
+}
+
+fn output_window(
+    source: &WindowEntry,
+    entry: &PartitionEntry,
+    plan: &PartitionPlan,
+) -> WindowEntry {
+    if let Some(grid) = &plan.regrid {
+        return WindowEntry {
+            name: entry.spectral_window.clone(),
+            reference_frequency: Some(MFrequency::new(
+                entry.frequencies_hz[0],
+                entry.frequency_frame,
+            )),
+            total_bandwidth_hz: Some(grid.bandwidth()),
+            effective_bandwidths_hz: Some(entry.channel_widths_hz.clone()),
+            resolutions_hz: Some(entry.channel_widths_hz.clone()),
+            ..source.clone()
+        };
+    }
+    let rebin = |values: &Vec<f64>| {
+        plan.chan_bins
+            .iter()
+            .map(|bin| bin.iter().map(|&c| values[c]).sum())
+            .collect()
+    };
+    WindowEntry {
+        name: entry.spectral_window.clone(),
+        total_bandwidth_hz: source
+            .total_bandwidth_hz
+            .map(|_| entry.channel_widths_hz.iter().map(|w| w.abs()).sum()),
+        effective_bandwidths_hz: source.effective_bandwidths_hz.as_ref().map(rebin),
+        resolutions_hz: source.resolutions_hz.as_ref().map(rebin),
+        ..source.clone()
     }
 }
 
