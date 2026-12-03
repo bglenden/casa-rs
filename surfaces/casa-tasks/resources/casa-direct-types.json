@@ -456,6 +456,9 @@
     "stretch": "cBool",
     "keepaxes": "cIntVec"
   },
+  "imtrans": {
+    "outfile": "cStr"
+  },
   "initweights": {
     "wtmode": "cStr",
     "tsystable": "cPath",

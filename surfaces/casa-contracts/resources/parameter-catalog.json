@@ -59,6 +59,29 @@
       "persistence_class": "profile"
     },
     {
+      "id": "transposition.order",
+      "semantic_revision": 1,
+      "casa_name": "order",
+      "value_domain": {
+        "kind": "variant"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Input axes in output order. String forms can reverse axes with a minus prefix.",
+        "examples": [
+          "1-20",
+          "120",
+          "['decl', '-freq', 'right']"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
       "id": "ephemeris.as_is",
       "semantic_revision": 1,
       "casa_name": "asis",

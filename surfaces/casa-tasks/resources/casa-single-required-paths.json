@@ -24,6 +24,7 @@
   "imregrid": "imagename",
   "imstat": "imagename",
   "imsubimage": "imagename",
+  "imtrans": "imagename",
   "initweights": "vis",
   "listobs": "vis",
   "mstransform": "vis",

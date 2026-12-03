@@ -162,6 +162,8 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
         "imregrid" => crate::images::imregrid::run(task),
         #[cfg(feature = "images")]
         "imsubimage" => crate::images::imsubimage::run(task),
+        #[cfg(feature = "images")]
+        "imtrans" => crate::images::imtrans::run(task),
         #[cfg(feature = "ms")]
         "concat" => crate::ms::concat::run(task),
         #[cfg(feature = "ms")]

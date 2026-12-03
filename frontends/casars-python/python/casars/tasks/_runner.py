@@ -225,6 +225,14 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
         for parameter in ("highres", "lowres"):
             if not arguments[parameter]:
                 raise AssertionError(f"{parameter} must be specified")
+    if name == "imtrans":
+        _validate_required_path(values, "imagename", arguments["imagename"], search_data=True)
+        if arguments["outfile"] is None:
+            raise AssertionError("{'outfile': ['null value not allowed']}")
+        if arguments["order"] is None:
+            raise AssertionError("{'order': ['null value not allowed']}")
+        if arguments["outfile"] == "":
+            raise ValueError("outfile parameter must be specified.")
     if name == "importfits":
         try:
             return run(name, **values).value
