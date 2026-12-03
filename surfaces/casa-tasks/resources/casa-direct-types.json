@@ -466,6 +466,14 @@
     "listfile": "cStr",
     "pagerows": "cInt"
   },
+  "listobs": {
+    "selectdata": "cBool",
+    "verbose": "cBool",
+    "listfile": "cStr",
+    "listunfl": "cBool",
+    "cachesize": "cFloat",
+    "overwrite": "cBool"
+  },
   "mstransform": {
     "outputvis": "cStr",
     "createmms": "cBool",

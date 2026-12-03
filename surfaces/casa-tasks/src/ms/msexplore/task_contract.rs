@@ -450,7 +450,7 @@ pub fn msexplore_task_schema_bundle() -> TaskProviderContract {
             }),
             python: None,
         },
-        parameter_surfaces: ["msexplore", "plotms"]
+        parameter_surfaces: ["msexplore", "plotms", "listobs"]
             .into_iter()
             .map(|surface| {
                 builtin_surface_bundle(surface).unwrap_or_else(|error| {
@@ -557,7 +557,7 @@ mod tests {
                 .iter()
                 .map(|surface| surface.surface.id())
                 .collect::<Vec<_>>(),
-            ["msexplore", "plotms"]
+            ["msexplore", "plotms", "listobs"]
         );
         assert!(
             bundle

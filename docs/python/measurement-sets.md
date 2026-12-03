@@ -39,6 +39,7 @@ in `.ps.zarr`.
 | `tasks.split(vis=…, outputvis=…, outformat=…)` | Select, average, and write a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings | [All four split pairings][transform-format-tests] |
 | `tasks.mstransform(vis=…, outputvis=…, outformat=…)` | Select, average, Hanning-smooth, regrid spectra, or subtract continuum into a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings, including same-frame spectral regridding | [All four mstransform pairings][transform-format-tests] |
 | `tasks.concat(vis=…, concatvis=…, outformat=…)` | Concatenate multiple MeasurementSets into a new or existing store | Default / MSv2 target | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings | [All four concat pairings][transform-format-tests] |
+| `tasks.listobs(vis=…)` | Return a CASA summary record and optionally write a text listing | Yes | [Selected metadata and listing](#summarize-an-observation) with field, scan, time and window selection | [CASA pairing and XRADIO check][listobs-tests] |
 | `tasks.msexplore(vis=…)` | Summarize, export UV coverage, or plot MS data/metadata | Yes | [Summary, UV coverage, and MSv4 scatter/averaged plotting](#summarize-an-observation) (`preset="none"`, averaging, `color_by`, `iteraxis`, JSON/TXT/image export) | [MSv4 summary & plotting checks][msexplore-tests] and [MS format matrix][format-matrix-tests] |
 | `tasks.plotms(vis=…)` | Plot MS visibilities/metadata or export antenna declination | Yes | [Scatter/averaged MSv4 plotting](#export-antenna-declination) and J2000 `ant-dec` pointing (TXT/PNG/SVG/PDF) | [Plotms MSv4 checks][plotms-format-tests] and [MS format matrix][format-matrix-tests] |
 | `tasks.plotbandpass(vis=…)` | Overlay bandpass calibration tables with MS spectral/field/correlation metadata | Yes | Yes (`showatm=True` / `showtsky=True` refuse MSv4 at `vis`) | [MS format matrix][format-matrix-tests] |
@@ -78,6 +79,7 @@ in `.ps.zarr`.
 [cal-update-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py
 [flagdata-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_flagdata_formats.py
 [transform-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_transform_formats.py
+[listobs-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_listobs.py
 [msexplore-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py
 [plotms-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_plotms_formats.py
 [ms-tool-summary-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_ms_msv4_summary.py
@@ -93,6 +95,33 @@ When mutating an MSv4 store (`action="apply"`), set `flagbackup=False` because M
 Combine standard MS selection parameters (`field`, `scan`, `spw` including channel ranges such as `spw="0:8~15"`, `antenna`, `timerange`, `uvrange`, `observation`, `intent`, and `correlation`); `msselect`/TaQL expressions remain MSv2-only and fail at `msselect`. For `summary`, the report uses the stored antenna and field names, numeric scan names, and the processing set's window IDs, with `array="-1"` because MSv4 omits native `ARRAY_ID`. Channel breakdowns follow the frequency order stored in the input, and rows with all nonfinite weights are treated as grid padding and omitted.
 
 ## Summarize an observation
+
+Use `tasks.listobs` for the CASA summary record and its text listing.
+
+```python
+from casars import tasks
+
+summary = tasks.listobs(
+    "target.ms", field="J1617-7717", scan="1", spw="1", listfile="target.txt"
+)
+print(summary["numrecords"])
+```
+
+An empty `listfile` sends the listing to the task log. With `verbose=False`
+the text omits the per-scan table and the record still contains scan metadata.
+With `listunfl=True` the MSv2 listing includes effective unflagged row counts.
+`overwrite=True` permits replacing an existing listing. Set `selectdata=False`
+to include the entire observation. Combine selection terms in scalar CASA
+expressions such as `scan="1,3"`. An active nonempty `feed` selector or a
+nonempty selector list raises an error. The native reader controls its memory
+budget independently of the accepted CASA `cachesize` argument.
+
+On MSv4, `listobs` uses the field, scan, time and window selection described
+below. The scan record reports `StateId=-1` and the listing uses
+`ArrayID=-1` because MSv4 lacks those MSv2 identifiers. Use the `SpwIds`
+from the same store's summary when constructing a window selection.
+MSv4 unflagged row counts and CASA's other selectors are currently
+unavailable in `listobs`.
 
 Use `tasks.msexplore(vis="target.ps.zarr", preset="none", format="json")`
 for a structured summary of an MSv4 processing set. The profile reads the

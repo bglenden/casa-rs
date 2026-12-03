@@ -2,6 +2,44 @@
   "schema_version": 1,
   "concepts": [
     {
+      "id": "measurementset.summary.listunfl",
+      "semantic_revision": 1,
+      "casa_name": "listunfl",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "presentation",
+      "documentation": {
+        "summary": "Calculate and display fractions of unflagged data as effective row counts.",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "measurementset.summary.cachesize",
+      "semantic_revision": 1,
+      "casa_name": "cachesize",
+      "value_domain": {
+        "kind": "float"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "CASA metadata cache size in MiB. The native reader controls its own budget.",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
       "id": "ephemeris.object_name",
       "semantic_revision": 1,
       "casa_name": "objectname",
@@ -14481,7 +14519,7 @@
       "unit_dimension": null,
       "semantic_role": "output_data",
       "documentation": {
-        "summary": "Write the solution listing to a new text file. Empty writes to the terminal.",
+        "summary": "Write the task's listing to a new text file. Empty writes to the terminal.",
         "details": null,
         "examples": [
           "solutions.txt"

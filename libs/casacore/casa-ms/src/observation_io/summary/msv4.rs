@@ -436,11 +436,28 @@ impl Msv4SummarySource {
     pub fn tool_summary(
         &self,
     ) -> Result<(ListObsSummary, Vec<MetadataDirection>), PlainSummaryError> {
-        let options = ListObsOptions {
+        self.casa_summary(&ListObsOptions {
             verbose: false,
             ..ListObsOptions::default()
-        };
-        let result = self.summarize(&options, true)?;
+        })
+    }
+
+    /// Summarize this observation for a CASA MS tool or task record.
+    ///
+    /// # Errors
+    /// A requested selector or unflagged-count report is unavailable, the
+    /// source changed, or distinct sessions use the same occupied scan number.
+    pub fn casa_summary(
+        &self,
+        options: &ListObsOptions,
+    ) -> Result<(ListObsSummary, Vec<MetadataDirection>), PlainSummaryError> {
+        if !options.supports_plain_summary_selection() || options.listunfl {
+            return Err(unsupported(
+                "MSv4 listobs selectors other than field, scan, timerange and spw, or unflagged counts",
+            )
+            .into());
+        }
+        let result = self.summarize(options, true)?;
         // The CASA tool record addresses a scan by number alone, so it
         // cannot carry the same number from two different sessions.
         let mut sessions = BTreeMap::new();

@@ -178,7 +178,7 @@ const fn one() -> usize {
 }
 
 /// The front end of the `msexplore` binary, which hosts `msexplore` (the
-/// default) and `plotms`.
+/// default), `plotms` and `listobs`.
 pub fn task_front_end()
 -> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
     task_front_end_with_plot_payload(None)
@@ -213,10 +213,10 @@ pub fn task_front_end_with_plot_sources(
     TaskFrontEnd::new_with_deferred_schema(
         "msexplore",
         msexplore_task_schema_bundle(),
-        &["msexplore", "plotms"],
+        &["msexplore", "plotms", "listobs"],
         move |task| run_task(task, payload.as_deref(), load_calibration, load_models),
     )
-    .expect("the msexplore contract carries msexplore and plotms")
+    .expect("the msexplore contract carries msexplore, plotms and listobs")
 }
 
 /// Run one resolved `msexplore` or `plotms` request. `msexplore` returns its
@@ -227,6 +227,9 @@ pub(crate) fn run_task(
     load_calibration: Option<PlotMsCalibrationLoader>,
     load_models: Option<PlotMsModelLoader>,
 ) -> Result<TaskSuccess, TaskFailure> {
+    if task.surface() == "listobs" {
+        return crate::ms::listobs::run(task);
+    }
     if task.surface() == "plotms"
         && let Some(path) = super::calibration::input(task)?
     {
