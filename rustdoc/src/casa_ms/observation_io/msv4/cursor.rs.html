@@ -385,501 +385,504 @@
 <a href=#385 id=385 data-nosnippet>385</a>    </span><span class="kw">let </span>weights = <span class="kw">match </span>request.weights {
 <a href=#386 id=386 data-nosnippet>386</a>        WeightRequest::InverseSigmaSquared {
 <a href=#387 id=387 data-nosnippet>387</a>            fallback: SigmaFallback::Refuse,
-<a href=#388 id=388 data-nosnippet>388</a>        } <span class="kw">if </span>roles.weights =&gt; {
-<a href=#389 id=389 data-nosnippet>389</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::InvalidRequest {
-<a href=#390 id=390 data-nosnippet>390</a>                reason: <span class="string">"an MSv4 dataset holds no sigmas for 1/sigma^2 weights, and the request \
-<a href=#391 id=391 data-nosnippet>391</a>                         names no fallback"
-<a href=#392 id=392 data-nosnippet>392</a>                    </span>.to_string(),
-<a href=#393 id=393 data-nosnippet>393</a>            });
-<a href=#394 id=394 data-nosnippet>394</a>        }
-<a href=#395 id=395 data-nosnippet>395</a>        <span class="kw">_ </span>=&gt; WeightSource {
-<a href=#396 id=396 data-nosnippet>396</a>            rule: WeightRule::Stored,
-<a href=#397 id=397 data-nosnippet>397</a>            variable: entry.data_groups[resolved.data_group].weights.clone(),
-<a href=#398 id=398 data-nosnippet>398</a>            per_channel: <span class="bool-val">true</span>,
-<a href=#399 id=399 data-nosnippet>399</a>        },
-<a href=#400 id=400 data-nosnippet>400</a>    };
-<a href=#401 id=401 data-nosnippet>401</a>    <span class="kw">let </span>(times, baselines) = (resolved.times.len(), entry.baselines.len());
-<a href=#402 id=402 data-nosnippet>402</a>    <span class="kw">let </span>channels = request.channels.len();
-<a href=#403 id=403 data-nosnippet>403</a>    <span class="kw">let </span>scalars = [roles.time_centroid, roles.exposure]
-<a href=#404 id=404 data-nosnippet>404</a>        .into_iter()
-<a href=#405 id=405 data-nosnippet>405</a>        .filter(|wanted| <span class="kw-2">*</span>wanted)
-<a href=#406 id=406 data-nosnippet>406</a>        .count();
-<a href=#407 id=407 data-nosnippet>407</a>    <span class="kw">let </span>delivered = resolved.correlations.products(entry).len();
-<a href=#408 id=408 data-nosnippet>408</a>    <span class="kw">let </span>bytes_per_sample = roles.sample_bytes(channels, delivered, <span class="bool-val">true</span>, scalars);
-<a href=#409 id=409 data-nosnippet>409</a>    <span class="comment">// The cursor's scratch: the flag bytes before their conversion; the
-<a href=#410 id=410 data-nosnippet>410</a>    // values of every stored product when a subset is delivered; and the
-<a href=#411 id=411 data-nosnippet>411</a>    // stored weights, unless they are decoded straight into the batch (the
-<a href=#412 id=412 data-nosnippet>412</a>    // flags read them too).
-<a href=#413 id=413 data-nosnippet>413</a>    </span><span class="kw">let </span>stored = channels * entry.correlations.len();
-<a href=#414 id=414 data-nosnippet>414</a>    <span class="kw">let </span>gathered = resolved.correlations.indices().is_some();
-<a href=#415 id=415 data-nosnippet>415</a>    <span class="kw">let </span>weights_in_scratch = (roles.flags &amp;&amp; !roles.weights) || (roles.weights &amp;&amp; gathered);
-<a href=#416 id=416 data-nosnippet>416</a>    <span class="kw">let </span>scratch_bytes_per_sample = stored
-<a href=#417 id=417 data-nosnippet>417</a>        * (usize::from(roles.flags)
-<a href=#418 id=418 data-nosnippet>418</a>            + usize::from(roles.values &amp;&amp; gathered) * <span class="number">8
-<a href=#419 id=419 data-nosnippet>419</a>            </span>+ usize::from(weights_in_scratch) * <span class="number">4</span>);
-<a href=#420 id=420 data-nosnippet>420</a>    <span class="comment">// `time.integration_time` is one constant: no interval array.
-<a href=#421 id=421 data-nosnippet>421</a>    </span><span class="kw">let </span>bytes_per_time = roles.time_bytes(<span class="number">0</span>);
-<a href=#422 id=422 data-nosnippet>422</a>    <span class="kw">let </span>times_per_batch = times_per_batch(
-<a href=#423 id=423 data-nosnippet>423</a>        request.batch_bytes,
-<a href=#424 id=424 data-nosnippet>424</a>        baselines * (bytes_per_sample + scratch_bytes_per_sample) + bytes_per_time,
-<a href=#425 id=425 data-nosnippet>425</a>        times,
-<a href=#426 id=426 data-nosnippet>426</a>    )<span class="question-mark">?</span>;
-<a href=#427 id=427 data-nosnippet>427</a>    <span class="kw">let </span>(<span class="kw-2">mut </span>batches, <span class="kw-2">mut </span>decode_units, <span class="kw-2">mut </span>decoded, <span class="kw-2">mut </span>selected) = (<span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>);
-<a href=#428 id=428 data-nosnippet>428</a>    <span class="kw">let </span>variables = requested(dataset, arrays, roles);
-<a href=#429 id=429 data-nosnippet>429</a>    <span class="kw">for </span>rows <span class="kw">in </span>resolved.times.blocks(times_per_batch) {
-<a href=#430 id=430 data-nosnippet>430</a>        batches += <span class="number">1</span>;
-<a href=#431 id=431 data-nosnippet>431</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>(array, extent, delivered) <span class="kw">in </span><span class="kw-2">&amp;</span>variables {
-<a href=#432 id=432 data-nosnippet>432</a>            <span class="kw">let </span>subset = subset(array, rows.clone(), <span class="kw-2">&amp;</span>request.channels, extent);
-<a href=#433 id=433 data-nosnippet>433</a>            <span class="kw">let </span>(units, elements) = chunk_cost(array, <span class="kw-2">&amp;</span>subset)<span class="question-mark">?</span>;
-<a href=#434 id=434 data-nosnippet>434</a>            decode_units += units;
-<a href=#435 id=435 data-nosnippet>435</a>            decoded += elements;
-<a href=#436 id=436 data-nosnippet>436</a>            selected += <span class="kw">match </span>(delivered, extent, resolved.correlations.indices()) {
-<a href=#437 id=437 data-nosnippet>437</a>                (<span class="bool-val">false</span>, ..) =&gt; <span class="number">0</span>,
-<a href=#438 id=438 data-nosnippet>438</a>                (<span class="bool-val">true</span>, Extent::Cube, <span class="prelude-val">Some</span>(indices)) =&gt; {
-<a href=#439 id=439 data-nosnippet>439</a>                    subset.num_elements_usize() / entry.correlations.len() * indices.len()
-<a href=#440 id=440 data-nosnippet>440</a>                }
-<a href=#441 id=441 data-nosnippet>441</a>                (<span class="bool-val">true</span>, ..) =&gt; subset.num_elements_usize(),
-<a href=#442 id=442 data-nosnippet>442</a>            };
-<a href=#443 id=443 data-nosnippet>443</a>        }
-<a href=#444 id=444 data-nosnippet>444</a>    }
-<a href=#445 id=445 data-nosnippet>445</a>    <span class="kw">let </span>chunk = arrays.values.chunk_shape(<span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]).map_err(storage)<span class="question-mark">?</span>;
-<a href=#446 id=446 data-nosnippet>446</a>    <span class="kw">let </span>estimate = PartitionEstimate {
-<a href=#447 id=447 data-nosnippet>447</a>        partition: id,
-<a href=#448 id=448 data-nosnippet>448</a>        times,
-<a href=#449 id=449 data-nosnippet>449</a>        time_runs: resolved.times.clone(),
-<a href=#450 id=450 data-nosnippet>450</a>        weights: roles.weights.then_some(weights),
-<a href=#451 id=451 data-nosnippet>451</a>        baselines,
-<a href=#452 id=452 data-nosnippet>452</a>        bytes_per_sample,
-<a href=#453 id=453 data-nosnippet>453</a>        bytes_per_time,
-<a href=#454 id=454 data-nosnippet>454</a>        scratch_bytes_per_sample,
-<a href=#455 id=455 data-nosnippet>455</a>        times_per_batch,
-<a href=#456 id=456 data-nosnippet>456</a>        batches,
-<a href=#457 id=457 data-nosnippet>457</a>        decode_units,
-<a href=#458 id=458 data-nosnippet>458</a>        decoded_elements: decoded,
-<a href=#459 id=459 data-nosnippet>459</a>        selected_elements: selected,
-<a href=#460 id=460 data-nosnippet>460</a>        natural_blocks: NaturalBlocks {
-<a href=#461 id=461 data-nosnippet>461</a>            times: chunk[<span class="number">0</span>].get() <span class="kw">as </span>usize,
-<a href=#462 id=462 data-nosnippet>462</a>            channels: chunk[<span class="number">2</span>].get() <span class="kw">as </span>usize,
-<a href=#463 id=463 data-nosnippet>463</a>        },
-<a href=#464 id=464 data-nosnippet>464</a>        padded_fraction: <span class="number">0.0</span>,
-<a href=#465 id=465 data-nosnippet>465</a>    };
-<a href=#466 id=466 data-nosnippet>466</a>    <span class="prelude-val">Ok</span>((estimate, resolved))
-<a href=#467 id=467 data-nosnippet>467</a>}
-<a href=#468 id=468 data-nosnippet>468</a>
-<a href=#469 id=469 data-nosnippet>469</a><span class="doccomment">/// The array subset of times `rows` and, for a cube, channels `channels`.
-<a href=#470 id=470 data-nosnippet>470</a></span><span class="kw">fn </span>subset(
-<a href=#471 id=471 data-nosnippet>471</a>    array: <span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;,
-<a href=#472 id=472 data-nosnippet>472</a>    rows: Range&lt;usize&gt;,
-<a href=#473 id=473 data-nosnippet>473</a>    channels: <span class="kw-2">&amp;</span>Range&lt;usize&gt;,
-<a href=#474 id=474 data-nosnippet>474</a>    extent: Extent,
-<a href=#475 id=475 data-nosnippet>475</a>) -&gt; ArraySubset {
-<a href=#476 id=476 data-nosnippet>476</a>    <span class="kw">let </span>shape = array.shape();
-<a href=#477 id=477 data-nosnippet>477</a>    <span class="kw">let </span>rows = rows.start <span class="kw">as </span>u64..rows.end <span class="kw">as </span>u64;
-<a href=#478 id=478 data-nosnippet>478</a>    <span class="kw">match </span>extent {
-<a href=#479 id=479 data-nosnippet>479</a>        Extent::Cube =&gt; ArraySubset::new_with_ranges(<span class="kw-2">&amp;</span>[
-<a href=#480 id=480 data-nosnippet>480</a>            rows,
-<a href=#481 id=481 data-nosnippet>481</a>            <span class="number">0</span>..shape[<span class="number">1</span>],
-<a href=#482 id=482 data-nosnippet>482</a>            channels.start <span class="kw">as </span>u64..channels.end <span class="kw">as </span>u64,
-<a href=#483 id=483 data-nosnippet>483</a>            <span class="number">0</span>..shape[<span class="number">3</span>],
-<a href=#484 id=484 data-nosnippet>484</a>        ]),
-<a href=#485 id=485 data-nosnippet>485</a>        Extent::Uvw =&gt; ArraySubset::new_with_ranges(<span class="kw-2">&amp;</span>[rows, <span class="number">0</span>..shape[<span class="number">1</span>], <span class="number">0</span>..<span class="number">3</span>]),
-<a href=#486 id=486 data-nosnippet>486</a>        Extent::TimeBaseline =&gt; ArraySubset::new_with_ranges(<span class="kw-2">&amp;</span>[rows, <span class="number">0</span>..shape[<span class="number">1</span>]]),
-<a href=#487 id=487 data-nosnippet>487</a>    }
-<a href=#488 id=488 data-nosnippet>488</a>}
-<a href=#489 id=489 data-nosnippet>489</a>
-<a href=#490 id=490 data-nosnippet>490</a><span class="doccomment">/// The chunks `subset` touches and the elements those chunks hold.
-<a href=#491 id=491 data-nosnippet>491</a></span><span class="kw">fn </span>chunk_cost(
-<a href=#492 id=492 data-nosnippet>492</a>    array: <span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;,
-<a href=#493 id=493 data-nosnippet>493</a>    subset: <span class="kw-2">&amp;</span>ArraySubset,
-<a href=#494 id=494 data-nosnippet>494</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(usize, usize), ObservationError&gt; {
-<a href=#495 id=495 data-nosnippet>495</a>    <span class="kw">let </span>chunks = array
-<a href=#496 id=496 data-nosnippet>496</a>        .chunks_in_array_subset(subset)
-<a href=#497 id=497 data-nosnippet>497</a>        .map_err(storage)<span class="question-mark">?
-<a href=#498 id=498 data-nosnippet>498</a>        </span>.ok_or_else(|| invalid(<span class="string">"the chunk grid cannot be indexed"</span>))<span class="question-mark">?</span>;
-<a href=#499 id=499 data-nosnippet>499</a>    <span class="kw">let </span><span class="kw-2">mut </span>units = <span class="number">0</span>;
-<a href=#500 id=500 data-nosnippet>500</a>    <span class="kw">let </span><span class="kw-2">mut </span>elements = <span class="number">0</span>;
-<a href=#501 id=501 data-nosnippet>501</a>    <span class="kw">for </span>indices <span class="kw">in </span><span class="kw-2">&amp;</span>chunks.indices() {
-<a href=#502 id=502 data-nosnippet>502</a>        <span class="kw">let </span>shape = array.chunk_shape(<span class="kw-2">&amp;</span>indices).map_err(storage)<span class="question-mark">?</span>;
-<a href=#503 id=503 data-nosnippet>503</a>        units += <span class="number">1</span>;
-<a href=#504 id=504 data-nosnippet>504</a>        elements += shape.iter().map(|n| n.get() <span class="kw">as </span>usize).product::&lt;usize&gt;();
-<a href=#505 id=505 data-nosnippet>505</a>    }
-<a href=#506 id=506 data-nosnippet>506</a>    <span class="prelude-val">Ok</span>((units, elements))
-<a href=#507 id=507 data-nosnippet>507</a>}
-<a href=#508 id=508 data-nosnippet>508</a>
-<a href=#509 id=509 data-nosnippet>509</a><span class="doccomment">/// Decode `subset` of `array`, whose Zarr data type must be `data_type`,
-<a href=#510 id=510 data-nosnippet>510</a>/// straight into `destination`, whose length is the subset's element
-<a href=#511 id=511 data-nosnippet>511</a>/// count: zarrs writes each chunk's selected elements into place, with no
-<a href=#512 id=512 data-nosnippet>512</a>/// intermediate whole-subset copy. The decode copies bytes, so the type
-<a href=#513 id=513 data-nosnippet>513</a>/// check here (and the layout check at opening) is what makes the bytes
-<a href=#514 id=514 data-nosnippet>514</a>/// `T`s.
-<a href=#515 id=515 data-nosnippet>515</a></span><span class="kw">fn </span>decode_into&lt;T: bytemuck::Pod, S: ReadableStorageTraits + <span class="question-mark">?</span>Sized + <span class="lifetime">'static</span>&gt;(
-<a href=#516 id=516 data-nosnippet>516</a>    array: <span class="kw-2">&amp;</span>Array&lt;S&gt;,
-<a href=#517 id=517 data-nosnippet>517</a>    data_type: <span class="kw-2">&amp;</span>str,
-<a href=#518 id=518 data-nosnippet>518</a>    subset: <span class="kw-2">&amp;</span>ArraySubset,
-<a href=#519 id=519 data-nosnippet>519</a>    destination: <span class="kw-2">&amp;mut </span>[T],
-<a href=#520 id=520 data-nosnippet>520</a>    options: <span class="kw-2">&amp;</span>CodecOptions,
-<a href=#521 id=521 data-nosnippet>521</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
-<a href=#522 id=522 data-nosnippet>522</a>    <span class="kw">let </span>ArrayMetadata::V3(metadata) = array.metadata() <span class="kw">else </span>{
-<a href=#523 id=523 data-nosnippet>523</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"not a Zarr v3 array"</span>));
-<a href=#524 id=524 data-nosnippet>524</a>    };
-<a href=#525 id=525 data-nosnippet>525</a>    <span class="kw">if </span>metadata.data_type.name() != data_type
-<a href=#526 id=526 data-nosnippet>526</a>        || array.data_type().fixed_size() != <span class="prelude-val">Some</span>(size_of::&lt;T&gt;())
-<a href=#527 id=527 data-nosnippet>527</a>        || destination.len() != subset.num_elements_usize()
-<a href=#528 id=528 data-nosnippet>528</a>    {
-<a href=#529 id=529 data-nosnippet>529</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(
-<a href=#530 id=530 data-nosnippet>530</a>            <span class="string">"decode of {} into {data_type} elements"</span>,
-<a href=#531 id=531 data-nosnippet>531</a>            metadata.data_type.name()
-<a href=#532 id=532 data-nosnippet>532</a>        )));
-<a href=#533 id=533 data-nosnippet>533</a>    }
-<a href=#534 id=534 data-nosnippet>534</a>    <span class="kw">let </span>shape: Vec&lt;u64&gt; = subset.shape().to_vec();
-<a href=#535 id=535 data-nosnippet>535</a>    <span class="kw">let </span>bytes = bytemuck::cast_slice_mut::&lt;T, u8&gt;(destination);
-<a href=#536 id=536 data-nosnippet>536</a>    <span class="kw">let </span>cells = unsafe_cell_slice::UnsafeCellSlice::new(bytes);
-<a href=#537 id=537 data-nosnippet>537</a>    <span class="comment">// SAFETY: the view covers the whole destination, which this function
-<a href=#538 id=538 data-nosnippet>538</a>    // borrows exclusively, so no other view of these bytes exists; the
-<a href=#539 id=539 data-nosnippet>539</a>    // element size is the array's, checked above.
-<a href=#540 id=540 data-nosnippet>540</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>view = <span class="kw">unsafe </span>{
-<a href=#541 id=541 data-nosnippet>541</a>        ArrayBytesFixedDisjointView::new(
-<a href=#542 id=542 data-nosnippet>542</a>            cells,
-<a href=#543 id=543 data-nosnippet>543</a>            size_of::&lt;T&gt;(),
-<a href=#544 id=544 data-nosnippet>544</a>            <span class="kw-2">&amp;</span>shape,
-<a href=#545 id=545 data-nosnippet>545</a>            ArraySubset::new_with_shape(shape.clone()),
-<a href=#546 id=546 data-nosnippet>546</a>        )
-<a href=#547 id=547 data-nosnippet>547</a>    }
-<a href=#548 id=548 data-nosnippet>548</a>    .map_err(storage)<span class="question-mark">?</span>;
-<a href=#549 id=549 data-nosnippet>549</a>    array
-<a href=#550 id=550 data-nosnippet>550</a>        .retrieve_array_subset_into_opt(
-<a href=#551 id=551 data-nosnippet>551</a>            subset,
-<a href=#552 id=552 data-nosnippet>552</a>            ArrayBytesDecodeIntoTarget::Fixed(<span class="kw-2">&amp;mut </span>view),
-<a href=#553 id=553 data-nosnippet>553</a>            options,
-<a href=#554 id=554 data-nosnippet>554</a>        )
-<a href=#555 id=555 data-nosnippet>555</a>        .map_err(storage)
-<a href=#556 id=556 data-nosnippet>556</a>}
-<a href=#557 id=557 data-nosnippet>557</a>
-<a href=#558 id=558 data-nosnippet>558</a><span class="doccomment">/// Keep products `keep` of every `[channel][stored]` cell of `source`.
-<a href=#559 id=559 data-nosnippet>559</a></span><span class="kw">fn </span>gather&lt;T: Copy&gt;(source: <span class="kw-2">&amp;</span>[T], stored: usize, keep: <span class="kw-2">&amp;</span>[usize], target: <span class="kw-2">&amp;mut </span>Vec&lt;T&gt;) {
-<a href=#560 id=560 data-nosnippet>560</a>    target.clear();
-<a href=#561 id=561 data-nosnippet>561</a>    target.reserve(source.len() / stored * keep.len());
-<a href=#562 id=562 data-nosnippet>562</a>    <span class="kw">for </span>cell <span class="kw">in </span>source.chunks_exact(stored) {
-<a href=#563 id=563 data-nosnippet>563</a>        target.extend(keep.iter().map(|<span class="kw-2">&amp;</span>product| cell[product]));
-<a href=#564 id=564 data-nosnippet>564</a>    }
-<a href=#565 id=565 data-nosnippet>565</a>}
-<a href=#566 id=566 data-nosnippet>566</a>
-<a href=#567 id=567 data-nosnippet>567</a><span class="doccomment">/// Fold stored flags and non-finite weights into the delivered flags.
-<a href=#568 id=568 data-nosnippet>568</a>/// Validate the external boolean bytes before the straight-line fill.
-<a href=#569 id=569 data-nosnippet>569</a></span><span class="kw">fn </span>fold_full_flags(
-<a href=#570 id=570 data-nosnippet>570</a>    bytes: <span class="kw-2">&amp;</span>[u8],
-<a href=#571 id=571 data-nosnippet>571</a>    weights: <span class="kw-2">&amp;</span>[f32],
-<a href=#572 id=572 data-nosnippet>572</a>    target: <span class="kw-2">&amp;mut </span>Vec&lt;bool&gt;,
-<a href=#573 id=573 data-nosnippet>573</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
-<a href=#574 id=574 data-nosnippet>574</a>    <span class="kw">if </span>bytes.len() != weights.len() {
-<a href=#575 id=575 data-nosnippet>575</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"FLAG and WEIGHT lengths differ"</span>));
-<a href=#576 id=576 data-nosnippet>576</a>    }
-<a href=#577 id=577 data-nosnippet>577</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>byte) = bytes.iter().find(|&amp;&amp;byte| byte &gt; <span class="number">1</span>) {
-<a href=#578 id=578 data-nosnippet>578</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"FLAG byte {byte} is not a boolean"</span>)));
+<a href=#388 id=388 data-nosnippet>388</a>        }
+<a href=#389 id=389 data-nosnippet>389</a>        | WeightRequest::Observed {
+<a href=#390 id=390 data-nosnippet>390</a>            fallback: SigmaFallback::Refuse,
+<a href=#391 id=391 data-nosnippet>391</a>        } <span class="kw">if </span>roles.weights =&gt; {
+<a href=#392 id=392 data-nosnippet>392</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::InvalidRequest {
+<a href=#393 id=393 data-nosnippet>393</a>                reason: <span class="string">"an MSv4 dataset holds no sigmas for 1/sigma^2 weights, and the request \
+<a href=#394 id=394 data-nosnippet>394</a>                         names no fallback"
+<a href=#395 id=395 data-nosnippet>395</a>                    </span>.to_string(),
+<a href=#396 id=396 data-nosnippet>396</a>            });
+<a href=#397 id=397 data-nosnippet>397</a>        }
+<a href=#398 id=398 data-nosnippet>398</a>        <span class="kw">_ </span>=&gt; WeightSource {
+<a href=#399 id=399 data-nosnippet>399</a>            rule: WeightRule::Stored,
+<a href=#400 id=400 data-nosnippet>400</a>            variable: entry.data_groups[resolved.data_group].weights.clone(),
+<a href=#401 id=401 data-nosnippet>401</a>            per_channel: <span class="bool-val">true</span>,
+<a href=#402 id=402 data-nosnippet>402</a>        },
+<a href=#403 id=403 data-nosnippet>403</a>    };
+<a href=#404 id=404 data-nosnippet>404</a>    <span class="kw">let </span>(times, baselines) = (resolved.times.len(), entry.baselines.len());
+<a href=#405 id=405 data-nosnippet>405</a>    <span class="kw">let </span>channels = request.channels.len();
+<a href=#406 id=406 data-nosnippet>406</a>    <span class="kw">let </span>scalars = [roles.time_centroid, roles.exposure]
+<a href=#407 id=407 data-nosnippet>407</a>        .into_iter()
+<a href=#408 id=408 data-nosnippet>408</a>        .filter(|wanted| <span class="kw-2">*</span>wanted)
+<a href=#409 id=409 data-nosnippet>409</a>        .count();
+<a href=#410 id=410 data-nosnippet>410</a>    <span class="kw">let </span>delivered = resolved.correlations.products(entry).len();
+<a href=#411 id=411 data-nosnippet>411</a>    <span class="kw">let </span>bytes_per_sample = roles.sample_bytes(channels, delivered, <span class="bool-val">true</span>, scalars);
+<a href=#412 id=412 data-nosnippet>412</a>    <span class="comment">// The cursor's scratch: the flag bytes before their conversion; the
+<a href=#413 id=413 data-nosnippet>413</a>    // values of every stored product when a subset is delivered; and the
+<a href=#414 id=414 data-nosnippet>414</a>    // stored weights, unless they are decoded straight into the batch (the
+<a href=#415 id=415 data-nosnippet>415</a>    // flags read them too).
+<a href=#416 id=416 data-nosnippet>416</a>    </span><span class="kw">let </span>stored = channels * entry.correlations.len();
+<a href=#417 id=417 data-nosnippet>417</a>    <span class="kw">let </span>gathered = resolved.correlations.indices().is_some();
+<a href=#418 id=418 data-nosnippet>418</a>    <span class="kw">let </span>weights_in_scratch = (roles.flags &amp;&amp; !roles.weights) || (roles.weights &amp;&amp; gathered);
+<a href=#419 id=419 data-nosnippet>419</a>    <span class="kw">let </span>scratch_bytes_per_sample = stored
+<a href=#420 id=420 data-nosnippet>420</a>        * (usize::from(roles.flags)
+<a href=#421 id=421 data-nosnippet>421</a>            + usize::from(roles.values &amp;&amp; gathered) * <span class="number">8
+<a href=#422 id=422 data-nosnippet>422</a>            </span>+ usize::from(weights_in_scratch) * <span class="number">4</span>);
+<a href=#423 id=423 data-nosnippet>423</a>    <span class="comment">// `time.integration_time` is one constant: no interval array.
+<a href=#424 id=424 data-nosnippet>424</a>    </span><span class="kw">let </span>bytes_per_time = roles.time_bytes(<span class="number">0</span>);
+<a href=#425 id=425 data-nosnippet>425</a>    <span class="kw">let </span>times_per_batch = times_per_batch(
+<a href=#426 id=426 data-nosnippet>426</a>        request.batch_bytes,
+<a href=#427 id=427 data-nosnippet>427</a>        baselines * (bytes_per_sample + scratch_bytes_per_sample) + bytes_per_time,
+<a href=#428 id=428 data-nosnippet>428</a>        times,
+<a href=#429 id=429 data-nosnippet>429</a>    )<span class="question-mark">?</span>;
+<a href=#430 id=430 data-nosnippet>430</a>    <span class="kw">let </span>(<span class="kw-2">mut </span>batches, <span class="kw-2">mut </span>decode_units, <span class="kw-2">mut </span>decoded, <span class="kw-2">mut </span>selected) = (<span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>);
+<a href=#431 id=431 data-nosnippet>431</a>    <span class="kw">let </span>variables = requested(dataset, arrays, roles);
+<a href=#432 id=432 data-nosnippet>432</a>    <span class="kw">for </span>rows <span class="kw">in </span>resolved.times.blocks(times_per_batch) {
+<a href=#433 id=433 data-nosnippet>433</a>        batches += <span class="number">1</span>;
+<a href=#434 id=434 data-nosnippet>434</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>(array, extent, delivered) <span class="kw">in </span><span class="kw-2">&amp;</span>variables {
+<a href=#435 id=435 data-nosnippet>435</a>            <span class="kw">let </span>subset = subset(array, rows.clone(), <span class="kw-2">&amp;</span>request.channels, extent);
+<a href=#436 id=436 data-nosnippet>436</a>            <span class="kw">let </span>(units, elements) = chunk_cost(array, <span class="kw-2">&amp;</span>subset)<span class="question-mark">?</span>;
+<a href=#437 id=437 data-nosnippet>437</a>            decode_units += units;
+<a href=#438 id=438 data-nosnippet>438</a>            decoded += elements;
+<a href=#439 id=439 data-nosnippet>439</a>            selected += <span class="kw">match </span>(delivered, extent, resolved.correlations.indices()) {
+<a href=#440 id=440 data-nosnippet>440</a>                (<span class="bool-val">false</span>, ..) =&gt; <span class="number">0</span>,
+<a href=#441 id=441 data-nosnippet>441</a>                (<span class="bool-val">true</span>, Extent::Cube, <span class="prelude-val">Some</span>(indices)) =&gt; {
+<a href=#442 id=442 data-nosnippet>442</a>                    subset.num_elements_usize() / entry.correlations.len() * indices.len()
+<a href=#443 id=443 data-nosnippet>443</a>                }
+<a href=#444 id=444 data-nosnippet>444</a>                (<span class="bool-val">true</span>, ..) =&gt; subset.num_elements_usize(),
+<a href=#445 id=445 data-nosnippet>445</a>            };
+<a href=#446 id=446 data-nosnippet>446</a>        }
+<a href=#447 id=447 data-nosnippet>447</a>    }
+<a href=#448 id=448 data-nosnippet>448</a>    <span class="kw">let </span>chunk = arrays.values.chunk_shape(<span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">0</span>]).map_err(storage)<span class="question-mark">?</span>;
+<a href=#449 id=449 data-nosnippet>449</a>    <span class="kw">let </span>estimate = PartitionEstimate {
+<a href=#450 id=450 data-nosnippet>450</a>        partition: id,
+<a href=#451 id=451 data-nosnippet>451</a>        times,
+<a href=#452 id=452 data-nosnippet>452</a>        time_runs: resolved.times.clone(),
+<a href=#453 id=453 data-nosnippet>453</a>        weights: roles.weights.then_some(weights),
+<a href=#454 id=454 data-nosnippet>454</a>        baselines,
+<a href=#455 id=455 data-nosnippet>455</a>        bytes_per_sample,
+<a href=#456 id=456 data-nosnippet>456</a>        bytes_per_time,
+<a href=#457 id=457 data-nosnippet>457</a>        scratch_bytes_per_sample,
+<a href=#458 id=458 data-nosnippet>458</a>        times_per_batch,
+<a href=#459 id=459 data-nosnippet>459</a>        batches,
+<a href=#460 id=460 data-nosnippet>460</a>        decode_units,
+<a href=#461 id=461 data-nosnippet>461</a>        decoded_elements: decoded,
+<a href=#462 id=462 data-nosnippet>462</a>        selected_elements: selected,
+<a href=#463 id=463 data-nosnippet>463</a>        natural_blocks: NaturalBlocks {
+<a href=#464 id=464 data-nosnippet>464</a>            times: chunk[<span class="number">0</span>].get() <span class="kw">as </span>usize,
+<a href=#465 id=465 data-nosnippet>465</a>            channels: chunk[<span class="number">2</span>].get() <span class="kw">as </span>usize,
+<a href=#466 id=466 data-nosnippet>466</a>        },
+<a href=#467 id=467 data-nosnippet>467</a>        padded_fraction: <span class="number">0.0</span>,
+<a href=#468 id=468 data-nosnippet>468</a>    };
+<a href=#469 id=469 data-nosnippet>469</a>    <span class="prelude-val">Ok</span>((estimate, resolved))
+<a href=#470 id=470 data-nosnippet>470</a>}
+<a href=#471 id=471 data-nosnippet>471</a>
+<a href=#472 id=472 data-nosnippet>472</a><span class="doccomment">/// The array subset of times `rows` and, for a cube, channels `channels`.
+<a href=#473 id=473 data-nosnippet>473</a></span><span class="kw">fn </span>subset(
+<a href=#474 id=474 data-nosnippet>474</a>    array: <span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;,
+<a href=#475 id=475 data-nosnippet>475</a>    rows: Range&lt;usize&gt;,
+<a href=#476 id=476 data-nosnippet>476</a>    channels: <span class="kw-2">&amp;</span>Range&lt;usize&gt;,
+<a href=#477 id=477 data-nosnippet>477</a>    extent: Extent,
+<a href=#478 id=478 data-nosnippet>478</a>) -&gt; ArraySubset {
+<a href=#479 id=479 data-nosnippet>479</a>    <span class="kw">let </span>shape = array.shape();
+<a href=#480 id=480 data-nosnippet>480</a>    <span class="kw">let </span>rows = rows.start <span class="kw">as </span>u64..rows.end <span class="kw">as </span>u64;
+<a href=#481 id=481 data-nosnippet>481</a>    <span class="kw">match </span>extent {
+<a href=#482 id=482 data-nosnippet>482</a>        Extent::Cube =&gt; ArraySubset::new_with_ranges(<span class="kw-2">&amp;</span>[
+<a href=#483 id=483 data-nosnippet>483</a>            rows,
+<a href=#484 id=484 data-nosnippet>484</a>            <span class="number">0</span>..shape[<span class="number">1</span>],
+<a href=#485 id=485 data-nosnippet>485</a>            channels.start <span class="kw">as </span>u64..channels.end <span class="kw">as </span>u64,
+<a href=#486 id=486 data-nosnippet>486</a>            <span class="number">0</span>..shape[<span class="number">3</span>],
+<a href=#487 id=487 data-nosnippet>487</a>        ]),
+<a href=#488 id=488 data-nosnippet>488</a>        Extent::Uvw =&gt; ArraySubset::new_with_ranges(<span class="kw-2">&amp;</span>[rows, <span class="number">0</span>..shape[<span class="number">1</span>], <span class="number">0</span>..<span class="number">3</span>]),
+<a href=#489 id=489 data-nosnippet>489</a>        Extent::TimeBaseline =&gt; ArraySubset::new_with_ranges(<span class="kw-2">&amp;</span>[rows, <span class="number">0</span>..shape[<span class="number">1</span>]]),
+<a href=#490 id=490 data-nosnippet>490</a>    }
+<a href=#491 id=491 data-nosnippet>491</a>}
+<a href=#492 id=492 data-nosnippet>492</a>
+<a href=#493 id=493 data-nosnippet>493</a><span class="doccomment">/// The chunks `subset` touches and the elements those chunks hold.
+<a href=#494 id=494 data-nosnippet>494</a></span><span class="kw">fn </span>chunk_cost(
+<a href=#495 id=495 data-nosnippet>495</a>    array: <span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;,
+<a href=#496 id=496 data-nosnippet>496</a>    subset: <span class="kw-2">&amp;</span>ArraySubset,
+<a href=#497 id=497 data-nosnippet>497</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(usize, usize), ObservationError&gt; {
+<a href=#498 id=498 data-nosnippet>498</a>    <span class="kw">let </span>chunks = array
+<a href=#499 id=499 data-nosnippet>499</a>        .chunks_in_array_subset(subset)
+<a href=#500 id=500 data-nosnippet>500</a>        .map_err(storage)<span class="question-mark">?
+<a href=#501 id=501 data-nosnippet>501</a>        </span>.ok_or_else(|| invalid(<span class="string">"the chunk grid cannot be indexed"</span>))<span class="question-mark">?</span>;
+<a href=#502 id=502 data-nosnippet>502</a>    <span class="kw">let </span><span class="kw-2">mut </span>units = <span class="number">0</span>;
+<a href=#503 id=503 data-nosnippet>503</a>    <span class="kw">let </span><span class="kw-2">mut </span>elements = <span class="number">0</span>;
+<a href=#504 id=504 data-nosnippet>504</a>    <span class="kw">for </span>indices <span class="kw">in </span><span class="kw-2">&amp;</span>chunks.indices() {
+<a href=#505 id=505 data-nosnippet>505</a>        <span class="kw">let </span>shape = array.chunk_shape(<span class="kw-2">&amp;</span>indices).map_err(storage)<span class="question-mark">?</span>;
+<a href=#506 id=506 data-nosnippet>506</a>        units += <span class="number">1</span>;
+<a href=#507 id=507 data-nosnippet>507</a>        elements += shape.iter().map(|n| n.get() <span class="kw">as </span>usize).product::&lt;usize&gt;();
+<a href=#508 id=508 data-nosnippet>508</a>    }
+<a href=#509 id=509 data-nosnippet>509</a>    <span class="prelude-val">Ok</span>((units, elements))
+<a href=#510 id=510 data-nosnippet>510</a>}
+<a href=#511 id=511 data-nosnippet>511</a>
+<a href=#512 id=512 data-nosnippet>512</a><span class="doccomment">/// Decode `subset` of `array`, whose Zarr data type must be `data_type`,
+<a href=#513 id=513 data-nosnippet>513</a>/// straight into `destination`, whose length is the subset's element
+<a href=#514 id=514 data-nosnippet>514</a>/// count: zarrs writes each chunk's selected elements into place, with no
+<a href=#515 id=515 data-nosnippet>515</a>/// intermediate whole-subset copy. The decode copies bytes, so the type
+<a href=#516 id=516 data-nosnippet>516</a>/// check here (and the layout check at opening) is what makes the bytes
+<a href=#517 id=517 data-nosnippet>517</a>/// `T`s.
+<a href=#518 id=518 data-nosnippet>518</a></span><span class="kw">fn </span>decode_into&lt;T: bytemuck::Pod, S: ReadableStorageTraits + <span class="question-mark">?</span>Sized + <span class="lifetime">'static</span>&gt;(
+<a href=#519 id=519 data-nosnippet>519</a>    array: <span class="kw-2">&amp;</span>Array&lt;S&gt;,
+<a href=#520 id=520 data-nosnippet>520</a>    data_type: <span class="kw-2">&amp;</span>str,
+<a href=#521 id=521 data-nosnippet>521</a>    subset: <span class="kw-2">&amp;</span>ArraySubset,
+<a href=#522 id=522 data-nosnippet>522</a>    destination: <span class="kw-2">&amp;mut </span>[T],
+<a href=#523 id=523 data-nosnippet>523</a>    options: <span class="kw-2">&amp;</span>CodecOptions,
+<a href=#524 id=524 data-nosnippet>524</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
+<a href=#525 id=525 data-nosnippet>525</a>    <span class="kw">let </span>ArrayMetadata::V3(metadata) = array.metadata() <span class="kw">else </span>{
+<a href=#526 id=526 data-nosnippet>526</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"not a Zarr v3 array"</span>));
+<a href=#527 id=527 data-nosnippet>527</a>    };
+<a href=#528 id=528 data-nosnippet>528</a>    <span class="kw">if </span>metadata.data_type.name() != data_type
+<a href=#529 id=529 data-nosnippet>529</a>        || array.data_type().fixed_size() != <span class="prelude-val">Some</span>(size_of::&lt;T&gt;())
+<a href=#530 id=530 data-nosnippet>530</a>        || destination.len() != subset.num_elements_usize()
+<a href=#531 id=531 data-nosnippet>531</a>    {
+<a href=#532 id=532 data-nosnippet>532</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(
+<a href=#533 id=533 data-nosnippet>533</a>            <span class="string">"decode of {} into {data_type} elements"</span>,
+<a href=#534 id=534 data-nosnippet>534</a>            metadata.data_type.name()
+<a href=#535 id=535 data-nosnippet>535</a>        )));
+<a href=#536 id=536 data-nosnippet>536</a>    }
+<a href=#537 id=537 data-nosnippet>537</a>    <span class="kw">let </span>shape: Vec&lt;u64&gt; = subset.shape().to_vec();
+<a href=#538 id=538 data-nosnippet>538</a>    <span class="kw">let </span>bytes = bytemuck::cast_slice_mut::&lt;T, u8&gt;(destination);
+<a href=#539 id=539 data-nosnippet>539</a>    <span class="kw">let </span>cells = unsafe_cell_slice::UnsafeCellSlice::new(bytes);
+<a href=#540 id=540 data-nosnippet>540</a>    <span class="comment">// SAFETY: the view covers the whole destination, which this function
+<a href=#541 id=541 data-nosnippet>541</a>    // borrows exclusively, so no other view of these bytes exists; the
+<a href=#542 id=542 data-nosnippet>542</a>    // element size is the array's, checked above.
+<a href=#543 id=543 data-nosnippet>543</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>view = <span class="kw">unsafe </span>{
+<a href=#544 id=544 data-nosnippet>544</a>        ArrayBytesFixedDisjointView::new(
+<a href=#545 id=545 data-nosnippet>545</a>            cells,
+<a href=#546 id=546 data-nosnippet>546</a>            size_of::&lt;T&gt;(),
+<a href=#547 id=547 data-nosnippet>547</a>            <span class="kw-2">&amp;</span>shape,
+<a href=#548 id=548 data-nosnippet>548</a>            ArraySubset::new_with_shape(shape.clone()),
+<a href=#549 id=549 data-nosnippet>549</a>        )
+<a href=#550 id=550 data-nosnippet>550</a>    }
+<a href=#551 id=551 data-nosnippet>551</a>    .map_err(storage)<span class="question-mark">?</span>;
+<a href=#552 id=552 data-nosnippet>552</a>    array
+<a href=#553 id=553 data-nosnippet>553</a>        .retrieve_array_subset_into_opt(
+<a href=#554 id=554 data-nosnippet>554</a>            subset,
+<a href=#555 id=555 data-nosnippet>555</a>            ArrayBytesDecodeIntoTarget::Fixed(<span class="kw-2">&amp;mut </span>view),
+<a href=#556 id=556 data-nosnippet>556</a>            options,
+<a href=#557 id=557 data-nosnippet>557</a>        )
+<a href=#558 id=558 data-nosnippet>558</a>        .map_err(storage)
+<a href=#559 id=559 data-nosnippet>559</a>}
+<a href=#560 id=560 data-nosnippet>560</a>
+<a href=#561 id=561 data-nosnippet>561</a><span class="doccomment">/// Keep products `keep` of every `[channel][stored]` cell of `source`.
+<a href=#562 id=562 data-nosnippet>562</a></span><span class="kw">fn </span>gather&lt;T: Copy&gt;(source: <span class="kw-2">&amp;</span>[T], stored: usize, keep: <span class="kw-2">&amp;</span>[usize], target: <span class="kw-2">&amp;mut </span>Vec&lt;T&gt;) {
+<a href=#563 id=563 data-nosnippet>563</a>    target.clear();
+<a href=#564 id=564 data-nosnippet>564</a>    target.reserve(source.len() / stored * keep.len());
+<a href=#565 id=565 data-nosnippet>565</a>    <span class="kw">for </span>cell <span class="kw">in </span>source.chunks_exact(stored) {
+<a href=#566 id=566 data-nosnippet>566</a>        target.extend(keep.iter().map(|<span class="kw-2">&amp;</span>product| cell[product]));
+<a href=#567 id=567 data-nosnippet>567</a>    }
+<a href=#568 id=568 data-nosnippet>568</a>}
+<a href=#569 id=569 data-nosnippet>569</a>
+<a href=#570 id=570 data-nosnippet>570</a><span class="doccomment">/// Fold stored flags and non-finite weights into the delivered flags.
+<a href=#571 id=571 data-nosnippet>571</a>/// Validate the external boolean bytes before the straight-line fill.
+<a href=#572 id=572 data-nosnippet>572</a></span><span class="kw">fn </span>fold_full_flags(
+<a href=#573 id=573 data-nosnippet>573</a>    bytes: <span class="kw-2">&amp;</span>[u8],
+<a href=#574 id=574 data-nosnippet>574</a>    weights: <span class="kw-2">&amp;</span>[f32],
+<a href=#575 id=575 data-nosnippet>575</a>    target: <span class="kw-2">&amp;mut </span>Vec&lt;bool&gt;,
+<a href=#576 id=576 data-nosnippet>576</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
+<a href=#577 id=577 data-nosnippet>577</a>    <span class="kw">if </span>bytes.len() != weights.len() {
+<a href=#578 id=578 data-nosnippet>578</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"FLAG and WEIGHT lengths differ"</span>));
 <a href=#579 id=579 data-nosnippet>579</a>    }
-<a href=#580 id=580 data-nosnippet>580</a>    target.extend(
-<a href=#581 id=581 data-nosnippet>581</a>        bytes
-<a href=#582 id=582 data-nosnippet>582</a>            .iter()
-<a href=#583 id=583 data-nosnippet>583</a>            .zip(weights)
-<a href=#584 id=584 data-nosnippet>584</a>            .map(|(<span class="kw-2">&amp;</span>byte, <span class="kw-2">&amp;</span>weight)| byte != <span class="number">0 </span>|| !weight.is_finite()),
-<a href=#585 id=585 data-nosnippet>585</a>    );
-<a href=#586 id=586 data-nosnippet>586</a>    <span class="prelude-val">Ok</span>(())
-<a href=#587 id=587 data-nosnippet>587</a>}
-<a href=#588 id=588 data-nosnippet>588</a>
-<a href=#589 id=589 data-nosnippet>589</a><span class="kw">impl </span>Msv4Cursor&lt;<span class="lifetime">'_</span>&gt; {
-<a href=#590 id=590 data-nosnippet>590</a>    <span class="kw">fn </span>header(<span class="kw-2">&amp;</span><span class="self">self</span>, times: usize) -&gt; BatchHeader {
-<a href=#591 id=591 data-nosnippet>591</a>        BatchHeader {
-<a href=#592 id=592 data-nosnippet>592</a>            partition: <span class="self">self</span>.partition,
-<a href=#593 id=593 data-nosnippet>593</a>            data_group: <span class="self">self</span>.resolved.data_group,
-<a href=#594 id=594 data-nosnippet>594</a>            times,
-<a href=#595 id=595 data-nosnippet>595</a>            first_channel: <span class="self">self</span>.channels.start,
-<a href=#596 id=596 data-nosnippet>596</a>            channels: <span class="self">self</span>.channels.len(),
-<a href=#597 id=597 data-nosnippet>597</a>            correlations: <span class="self">self</span>.resolved.correlations.clone(),
-<a href=#598 id=598 data-nosnippet>598</a>            roles: <span class="self">self</span>.roles,
-<a href=#599 id=599 data-nosnippet>599</a>            weights_per_channel: <span class="bool-val">true</span>,
-<a href=#600 id=600 data-nosnippet>600</a>            <span class="comment">// An MSv4 holds no sigmas: its weights are always the stored ones.
-<a href=#601 id=601 data-nosnippet>601</a>            </span>weight_rule: WeightRule::Stored,
-<a href=#602 id=602 data-nosnippet>602</a>            interval: Sharing::Constant(<span class="self">self</span>.dataset.interval_s.unwrap_or(f64::NAN)),
-<a href=#603 id=603 data-nosnippet>603</a>            exposure: Sharing::PerSample,
-<a href=#604 id=604 data-nosnippet>604</a>        }
-<a href=#605 id=605 data-nosnippet>605</a>    }
-<a href=#606 id=606 data-nosnippet>606</a>
-<a href=#607 id=607 data-nosnippet>607</a>    <span class="kw">fn </span>fill_batch(
-<a href=#608 id=608 data-nosnippet>608</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#609 id=609 data-nosnippet>609</a>        buffers: <span class="kw-2">&amp;mut </span>BatchBuffers,
-<a href=#610 id=610 data-nosnippet>610</a>        rows: Range&lt;usize&gt;,
-<a href=#611 id=611 data-nosnippet>611</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
-<a href=#612 id=612 data-nosnippet>612</a>        <span class="kw">let </span>dataset = <span class="self">self</span>.dataset;
-<a href=#613 id=613 data-nosnippet>613</a>        <span class="kw">let </span>arrays = <span class="self">self</span>.arrays;
-<a href=#614 id=614 data-nosnippet>614</a>        <span class="kw">let </span>catalogue = <span class="kw-2">&amp;</span><span class="self">self</span>.observation.catalogue;
-<a href=#615 id=615 data-nosnippet>615</a>        <span class="kw">let </span>capacity = buffers.capacity_bytes();
-<a href=#616 id=616 data-nosnippet>616</a>        <span class="kw">let </span>header = <span class="self">self</span>.header(rows.len());
-<a href=#617 id=617 data-nosnippet>617</a>        <span class="kw">let </span><span class="kw-2">mut </span>fill = buffers.begin(header, catalogue)<span class="question-mark">?</span>;
-<a href=#618 id=618 data-nosnippet>618</a>        <span class="kw">let </span>batch = fill.arrays();
-<a href=#619 id=619 data-nosnippet>619</a>        batch
-<a href=#620 id=620 data-nosnippet>620</a>            .time_offsets_s
-<a href=#621 id=621 data-nosnippet>621</a>            .extend_from_slice(<span class="kw-2">&amp;</span>dataset.times[rows.clone()]);
-<a href=#622 id=622 data-nosnippet>622</a>        batch.field.extend_from_slice(<span class="kw-2">&amp;</span>arrays.fields[rows.clone()]);
-<a href=#623 id=623 data-nosnippet>623</a>        <span class="kw">if </span><span class="self">self</span>.roles.scan {
-<a href=#624 id=624 data-nosnippet>624</a>            <span class="kw">let </span>scans = dataset.scans.as_ref().expect(<span class="string">"checked at binding"</span>);
-<a href=#625 id=625 data-nosnippet>625</a>            batch.scan.extend_from_slice(<span class="kw-2">&amp;</span>scans[rows.clone()]);
-<a href=#626 id=626 data-nosnippet>626</a>        }
-<a href=#627 id=627 data-nosnippet>627</a>        <span class="self">self</span>.decode_batch(batch, <span class="kw-2">&amp;</span>rows)<span class="question-mark">?</span>;
-<a href=#628 id=628 data-nosnippet>628</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(groups) = <span class="self">self</span>.groups.as_mut() {
-<a href=#629 id=629 data-nosnippet>629</a>            groups.fragments(
-<a href=#630 id=630 data-nosnippet>630</a>                rows,
-<a href=#631 id=631 data-nosnippet>631</a>                catalogue.partition(<span class="self">self</span>.partition).baselines.len(),
-<a href=#632 id=632 data-nosnippet>632</a>                <span class="kw-2">&amp;mut </span>batch.fragments,
-<a href=#633 id=633 data-nosnippet>633</a>            );
-<a href=#634 id=634 data-nosnippet>634</a>        }
-<a href=#635 id=635 data-nosnippet>635</a>        <span class="self">self</span>.counters.delivered_bytes += batch.values.len() * size_of::&lt;Complex32&gt;()
-<a href=#636 id=636 data-nosnippet>636</a>            + batch.flags.len()
-<a href=#637 id=637 data-nosnippet>637</a>            + batch.weights.len() * size_of::&lt;f32&gt;()
-<a href=#638 id=638 data-nosnippet>638</a>            + (batch.uvw.len() + batch.centroid_offsets_s.len() + batch.exposure_s.len())
-<a href=#639 id=639 data-nosnippet>639</a>                * size_of::&lt;f64&gt;();
-<a href=#640 id=640 data-nosnippet>640</a>        fill.finish()<span class="question-mark">?</span>;
-<a href=#641 id=641 data-nosnippet>641</a>        <span class="kw">if </span>buffers.capacity_bytes() &gt; capacity {
-<a href=#642 id=642 data-nosnippet>642</a>            <span class="self">self</span>.counters.buffer_growths += <span class="number">1</span>;
-<a href=#643 id=643 data-nosnippet>643</a>        }
-<a href=#644 id=644 data-nosnippet>644</a>        <span class="prelude-val">Ok</span>(())
-<a href=#645 id=645 data-nosnippet>645</a>    }
-<a href=#646 id=646 data-nosnippet>646</a>
-<a href=#647 id=647 data-nosnippet>647</a>    <span class="doccomment">/// Decode each requested variable's subset of times `rows` into
-<a href=#648 id=648 data-nosnippet>648</a>    /// `batch`: in place when every product is delivered, else the whole
-<a href=#649 id=649 data-nosnippet>649</a>    /// correlation axis into scratch and the delivered products gathered.
-<a href=#650 id=650 data-nosnippet>650</a>    </span><span class="kw">fn </span>decode_batch(
-<a href=#651 id=651 data-nosnippet>651</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#652 id=652 data-nosnippet>652</a>        batch: <span class="kw-2">&amp;mut </span>BatchArrays,
-<a href=#653 id=653 data-nosnippet>653</a>        rows: <span class="kw-2">&amp;</span>Range&lt;usize&gt;,
-<a href=#654 id=654 data-nosnippet>654</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
-<a href=#655 id=655 data-nosnippet>655</a>        <span class="kw">let </span>(dataset, arrays) = (<span class="self">self</span>.dataset, <span class="self">self</span>.arrays);
-<a href=#656 id=656 data-nosnippet>656</a>        <span class="kw">let </span>options = <span class="kw-2">&amp;</span><span class="self">self</span>.observation.options;
-<a href=#657 id=657 data-nosnippet>657</a>        <span class="kw">let </span>roles = <span class="self">self</span>.roles;
-<a href=#658 id=658 data-nosnippet>658</a>        <span class="kw">let </span>channels = <span class="kw-2">&amp;</span><span class="self">self</span>.channels;
-<a href=#659 id=659 data-nosnippet>659</a>        <span class="kw">let </span>stored = arrays.values.shape()[<span class="number">3</span>] <span class="kw">as </span>usize;
-<a href=#660 id=660 data-nosnippet>660</a>        <span class="kw">let </span>keep = <span class="self">self</span>.resolved.correlations.indices();
-<a href=#661 id=661 data-nosnippet>661</a>        <span class="kw">let </span>counters = <span class="kw-2">&amp;mut </span><span class="self">self</span>.counters;
-<a href=#662 id=662 data-nosnippet>662</a>        <span class="kw">let </span>scratch = <span class="kw-2">&amp;mut </span><span class="self">self</span>.scratch;
-<a href=#663 id=663 data-nosnippet>663</a>        <span class="kw">let </span><span class="kw-2">mut </span>prepare = |wanted: bool,
-<a href=#664 id=664 data-nosnippet>664</a>                           array: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;&gt;,
-<a href=#665 id=665 data-nosnippet>665</a>                           extent: Extent|
-<a href=#666 id=666 data-nosnippet>666</a>         -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;ArraySubset&gt;, ObservationError&gt; {
-<a href=#667 id=667 data-nosnippet>667</a>            <span class="kw">let </span>(<span class="bool-val">true</span>, <span class="prelude-val">Some</span>(array)) = (wanted, array) <span class="kw">else </span>{
-<a href=#668 id=668 data-nosnippet>668</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#669 id=669 data-nosnippet>669</a>            };
-<a href=#670 id=670 data-nosnippet>670</a>            <span class="kw">let </span>subset = subset(array, rows.clone(), channels, extent);
-<a href=#671 id=671 data-nosnippet>671</a>            counters.read_calls += <span class="number">1</span>;
-<a href=#672 id=672 data-nosnippet>672</a>            counters.decode_units += chunk_cost(array, <span class="kw-2">&amp;</span>subset)<span class="question-mark">?</span>.<span class="number">0</span>;
-<a href=#673 id=673 data-nosnippet>673</a>            <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(subset))
-<a href=#674 id=674 data-nosnippet>674</a>        };
-<a href=#675 id=675 data-nosnippet>675</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(subset) = prepare(roles.values, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>arrays.values), Extent::Cube)<span class="question-mark">? </span>{
-<a href=#676 id=676 data-nosnippet>676</a>            <span class="kw">let </span>target = <span class="kw">match </span>keep {
-<a href=#677 id=677 data-nosnippet>677</a>                <span class="prelude-val">None </span>=&gt; <span class="kw-2">&amp;mut </span>batch.values,
-<a href=#678 id=678 data-nosnippet>678</a>                <span class="prelude-val">Some</span>(<span class="kw">_</span>) =&gt; <span class="kw-2">&amp;mut </span>scratch.values,
-<a href=#679 id=679 data-nosnippet>679</a>            };
-<a href=#680 id=680 data-nosnippet>680</a>            target.resize(subset.num_elements_usize(), Complex32::default());
-<a href=#681 id=681 data-nosnippet>681</a>            decode_into(<span class="kw-2">&amp;</span>arrays.values, <span class="string">"complex64"</span>, <span class="kw-2">&amp;</span>subset, target, options)<span class="question-mark">?</span>;
-<a href=#682 id=682 data-nosnippet>682</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(keep) = keep {
-<a href=#683 id=683 data-nosnippet>683</a>                gather(<span class="kw-2">&amp;</span>scratch.values, stored, keep, <span class="kw-2">&amp;mut </span>batch.values);
-<a href=#684 id=684 data-nosnippet>684</a>                counters.copied_elements += batch.values.len();
-<a href=#685 id=685 data-nosnippet>685</a>            }
-<a href=#686 id=686 data-nosnippet>686</a>        }
-<a href=#687 id=687 data-nosnippet>687</a>        <span class="comment">// The stored weights come first whenever flags are read: XRADIO pads
-<a href=#688 id=688 data-nosnippet>688</a>        // a cell no row filled with NaN and leaves its FLAG false, so a
-<a href=#689 id=689 data-nosnippet>689</a>        // non-finite stored weight marks an absent acquisition, and every
-<a href=#690 id=690 data-nosnippet>690</a>        // delivered flag carries it.
-<a href=#691 id=691 data-nosnippet>691</a>        </span><span class="kw">let </span>weights_in_place = roles.weights &amp;&amp; keep.is_none();
-<a href=#692 id=692 data-nosnippet>692</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(subset) = prepare(
-<a href=#693 id=693 data-nosnippet>693</a>            roles.weights || roles.flags,
-<a href=#694 id=694 data-nosnippet>694</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>arrays.weights),
-<a href=#695 id=695 data-nosnippet>695</a>            Extent::Cube,
-<a href=#696 id=696 data-nosnippet>696</a>        )<span class="question-mark">? </span>{
-<a href=#697 id=697 data-nosnippet>697</a>            <span class="kw">let </span>target = <span class="kw">if </span>weights_in_place {
-<a href=#698 id=698 data-nosnippet>698</a>                <span class="kw-2">&amp;mut </span>batch.weights
-<a href=#699 id=699 data-nosnippet>699</a>            } <span class="kw">else </span>{
-<a href=#700 id=700 data-nosnippet>700</a>                <span class="kw-2">&amp;mut </span>scratch.weights
-<a href=#701 id=701 data-nosnippet>701</a>            };
-<a href=#702 id=702 data-nosnippet>702</a>            target.resize(subset.num_elements_usize(), <span class="number">0.0</span>);
-<a href=#703 id=703 data-nosnippet>703</a>            <span class="attr">#[cfg(unix)]
-<a href=#704 id=704 data-nosnippet>704</a>            </span><span class="kw">let </span>held = <span class="self">self</span>.held_summary.as_ref().map(|held| <span class="kw-2">&amp;</span>held.weights);
-<a href=#705 id=705 data-nosnippet>705</a>            <span class="attr">#[cfg(not(unix))]
-<a href=#706 id=706 data-nosnippet>706</a>            </span><span class="kw">let </span>held = <span class="prelude-val">None</span>::&lt;<span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;&gt;;
-<a href=#707 id=707 data-nosnippet>707</a>            <span class="kw">match </span>held {
-<a href=#708 id=708 data-nosnippet>708</a>                <span class="prelude-val">Some</span>(array) =&gt; decode_into(array, <span class="string">"float32"</span>, <span class="kw-2">&amp;</span>subset, target, options)<span class="question-mark">?</span>,
-<a href=#709 id=709 data-nosnippet>709</a>                <span class="prelude-val">None </span>=&gt; decode_into(<span class="kw-2">&amp;</span>arrays.weights, <span class="string">"float32"</span>, <span class="kw-2">&amp;</span>subset, target, options)<span class="question-mark">?</span>,
-<a href=#710 id=710 data-nosnippet>710</a>            }
-<a href=#711 id=711 data-nosnippet>711</a>        }
-<a href=#712 id=712 data-nosnippet>712</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(subset) = prepare(roles.flags, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>arrays.flags), Extent::Cube)<span class="question-mark">? </span>{
-<a href=#713 id=713 data-nosnippet>713</a>            scratch.flag_bytes.resize(subset.num_elements_usize(), <span class="number">0</span>);
-<a href=#714 id=714 data-nosnippet>714</a>            <span class="attr">#[cfg(unix)]
-<a href=#715 id=715 data-nosnippet>715</a>            </span><span class="kw">let </span>held = <span class="self">self
-<a href=#716 id=716 data-nosnippet>716</a>                </span>.held_summary
-<a href=#717 id=717 data-nosnippet>717</a>                .as_ref()
-<a href=#718 id=718 data-nosnippet>718</a>                .and_then(|held| held.flags.as_ref());
-<a href=#719 id=719 data-nosnippet>719</a>            <span class="attr">#[cfg(not(unix))]
-<a href=#720 id=720 data-nosnippet>720</a>            </span><span class="kw">let </span>held = <span class="prelude-val">None</span>::&lt;<span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;&gt;;
-<a href=#721 id=721 data-nosnippet>721</a>            <span class="kw">match </span>held {
-<a href=#722 id=722 data-nosnippet>722</a>                <span class="prelude-val">Some</span>(array) =&gt; {
-<a href=#723 id=723 data-nosnippet>723</a>                    decode_into(array, <span class="string">"bool"</span>, <span class="kw-2">&amp;</span>subset, <span class="kw-2">&amp;mut </span>scratch.flag_bytes, options)<span class="question-mark">?
-<a href=#724 id=724 data-nosnippet>724</a>                </span>}
-<a href=#725 id=725 data-nosnippet>725</a>                <span class="prelude-val">None </span>=&gt; decode_into(
-<a href=#726 id=726 data-nosnippet>726</a>                    <span class="kw-2">&amp;</span>arrays.flags,
-<a href=#727 id=727 data-nosnippet>727</a>                    <span class="string">"bool"</span>,
-<a href=#728 id=728 data-nosnippet>728</a>                    <span class="kw-2">&amp;</span>subset,
-<a href=#729 id=729 data-nosnippet>729</a>                    <span class="kw-2">&amp;mut </span>scratch.flag_bytes,
-<a href=#730 id=730 data-nosnippet>730</a>                    options,
-<a href=#731 id=731 data-nosnippet>731</a>                )<span class="question-mark">?</span>,
-<a href=#732 id=732 data-nosnippet>732</a>            }
-<a href=#733 id=733 data-nosnippet>733</a>            <span class="kw">let </span>weights: <span class="kw-2">&amp;</span>[f32] = <span class="kw">if </span>weights_in_place {
-<a href=#734 id=734 data-nosnippet>734</a>                <span class="kw-2">&amp;</span>batch.weights
-<a href=#735 id=735 data-nosnippet>735</a>            } <span class="kw">else </span>{
-<a href=#736 id=736 data-nosnippet>736</a>                <span class="kw-2">&amp;</span>scratch.weights
-<a href=#737 id=737 data-nosnippet>737</a>            };
-<a href=#738 id=738 data-nosnippet>738</a>            <span class="kw">let </span>flag = |byte: u8, weight: f32| <span class="kw">match </span>byte {
-<a href=#739 id=739 data-nosnippet>739</a>                <span class="number">0 </span>=&gt; <span class="prelude-val">Ok</span>(!weight.is_finite()),
-<a href=#740 id=740 data-nosnippet>740</a>                <span class="number">1 </span>=&gt; <span class="prelude-val">Ok</span>(<span class="bool-val">true</span>),
-<a href=#741 id=741 data-nosnippet>741</a>                <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"FLAG byte {byte} is not a boolean"</span>))),
-<a href=#742 id=742 data-nosnippet>742</a>            };
-<a href=#743 id=743 data-nosnippet>743</a>            <span class="kw">let </span>cells = scratch
-<a href=#744 id=744 data-nosnippet>744</a>                .flag_bytes
-<a href=#745 id=745 data-nosnippet>745</a>                .chunks_exact(stored)
-<a href=#746 id=746 data-nosnippet>746</a>                .zip(weights.chunks_exact(stored));
-<a href=#747 id=747 data-nosnippet>747</a>            <span class="kw">match </span>keep {
-<a href=#748 id=748 data-nosnippet>748</a>                <span class="prelude-val">None </span>=&gt; fold_full_flags(<span class="kw-2">&amp;</span>scratch.flag_bytes, weights, <span class="kw-2">&amp;mut </span>batch.flags)<span class="question-mark">?</span>,
-<a href=#749 id=749 data-nosnippet>749</a>                <span class="prelude-val">Some</span>(keep) <span class="kw">if </span><span class="self">self</span>.resolved.flags_from_all =&gt; {
-<a href=#750 id=750 data-nosnippet>750</a>                    <span class="kw">for </span>(bytes, weights) <span class="kw">in </span>cells {
-<a href=#751 id=751 data-nosnippet>751</a>                        <span class="kw">let </span><span class="kw-2">mut </span>any = <span class="bool-val">false</span>;
-<a href=#752 id=752 data-nosnippet>752</a>                        <span class="kw">for </span>(<span class="kw-2">&amp;</span>byte, <span class="kw-2">&amp;</span>weight) <span class="kw">in </span>bytes.iter().zip(weights) {
-<a href=#753 id=753 data-nosnippet>753</a>                            any |= flag(byte, weight)<span class="question-mark">?</span>;
-<a href=#754 id=754 data-nosnippet>754</a>                        }
-<a href=#755 id=755 data-nosnippet>755</a>                        batch.flags.extend(std::iter::repeat_n(any, keep.len()));
-<a href=#756 id=756 data-nosnippet>756</a>                    }
-<a href=#757 id=757 data-nosnippet>757</a>                }
-<a href=#758 id=758 data-nosnippet>758</a>                <span class="prelude-val">Some</span>(keep) =&gt; {
-<a href=#759 id=759 data-nosnippet>759</a>                    <span class="kw">for </span>(bytes, weights) <span class="kw">in </span>cells {
-<a href=#760 id=760 data-nosnippet>760</a>                        <span class="kw">for </span><span class="kw-2">&amp;</span>product <span class="kw">in </span>keep {
-<a href=#761 id=761 data-nosnippet>761</a>                            batch.flags.push(flag(bytes[product], weights[product])<span class="question-mark">?</span>);
-<a href=#762 id=762 data-nosnippet>762</a>                        }
-<a href=#763 id=763 data-nosnippet>763</a>                    }
-<a href=#764 id=764 data-nosnippet>764</a>                }
-<a href=#765 id=765 data-nosnippet>765</a>            }
-<a href=#766 id=766 data-nosnippet>766</a>            counters.copied_elements += scratch.flag_bytes.len();
-<a href=#767 id=767 data-nosnippet>767</a>        }
-<a href=#768 id=768 data-nosnippet>768</a>        <span class="kw">if let </span>(<span class="bool-val">true</span>, <span class="prelude-val">Some</span>(keep)) = (roles.weights, keep) {
-<a href=#769 id=769 data-nosnippet>769</a>            gather(<span class="kw-2">&amp;</span>scratch.weights, stored, keep, <span class="kw-2">&amp;mut </span>batch.weights);
-<a href=#770 id=770 data-nosnippet>770</a>            counters.copied_elements += batch.weights.len();
-<a href=#771 id=771 data-nosnippet>771</a>        }
-<a href=#772 id=772 data-nosnippet>772</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(subset) = prepare(roles.uvw, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>arrays.uvw), Extent::Uvw)<span class="question-mark">? </span>{
-<a href=#773 id=773 data-nosnippet>773</a>            batch.uvw.resize(subset.num_elements_usize(), <span class="number">0.0</span>);
-<a href=#774 id=774 data-nosnippet>774</a>            <span class="attr">#[cfg(unix)]
-<a href=#775 id=775 data-nosnippet>775</a>            </span><span class="kw">let </span>held = <span class="self">self</span>.held_uvw.as_deref();
-<a href=#776 id=776 data-nosnippet>776</a>            <span class="attr">#[cfg(not(unix))]
-<a href=#777 id=777 data-nosnippet>777</a>            </span><span class="kw">let </span>held = <span class="prelude-val">None</span>::&lt;<span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;&gt;;
-<a href=#778 id=778 data-nosnippet>778</a>            <span class="kw">match </span>held {
-<a href=#779 id=779 data-nosnippet>779</a>                <span class="prelude-val">Some</span>(array) =&gt; decode_into(array, <span class="string">"float64"</span>, <span class="kw-2">&amp;</span>subset, <span class="kw-2">&amp;mut </span>batch.uvw, options)<span class="question-mark">?</span>,
-<a href=#780 id=780 data-nosnippet>780</a>                <span class="prelude-val">None </span>=&gt; decode_into(<span class="kw-2">&amp;</span>arrays.uvw, <span class="string">"float64"</span>, <span class="kw-2">&amp;</span>subset, <span class="kw-2">&amp;mut </span>batch.uvw, options)<span class="question-mark">?</span>,
-<a href=#781 id=781 data-nosnippet>781</a>            }
-<a href=#782 id=782 data-nosnippet>782</a>        }
-<a href=#783 id=783 data-nosnippet>783</a>        <span class="attr">#[cfg(unix)]
-<a href=#784 id=784 data-nosnippet>784</a>        </span><span class="kw">let </span>held_exposure = <span class="self">self
-<a href=#785 id=785 data-nosnippet>785</a>            </span>.held_summary
-<a href=#786 id=786 data-nosnippet>786</a>            .as_ref()
-<a href=#787 id=787 data-nosnippet>787</a>            .and_then(|held| held.exposure.as_ref());
-<a href=#788 id=788 data-nosnippet>788</a>        <span class="attr">#[cfg(not(unix))]
-<a href=#789 id=789 data-nosnippet>789</a>        </span><span class="kw">let </span>held_exposure = <span class="prelude-val">None</span>::&lt;<span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;&gt;;
-<a href=#790 id=790 data-nosnippet>790</a>        <span class="kw">for </span>(wanted, array, held, extent, target) <span class="kw">in </span>[
-<a href=#791 id=791 data-nosnippet>791</a>            (
-<a href=#792 id=792 data-nosnippet>792</a>                roles.time_centroid,
-<a href=#793 id=793 data-nosnippet>793</a>                dataset.centroid.as_ref(),
-<a href=#794 id=794 data-nosnippet>794</a>                <span class="prelude-val">None</span>,
-<a href=#795 id=795 data-nosnippet>795</a>                Extent::TimeBaseline,
-<a href=#796 id=796 data-nosnippet>796</a>                <span class="kw-2">&amp;mut </span>batch.centroid_offsets_s,
-<a href=#797 id=797 data-nosnippet>797</a>            ),
-<a href=#798 id=798 data-nosnippet>798</a>            (
-<a href=#799 id=799 data-nosnippet>799</a>                roles.exposure,
-<a href=#800 id=800 data-nosnippet>800</a>                dataset.exposure.as_ref(),
-<a href=#801 id=801 data-nosnippet>801</a>                held_exposure,
-<a href=#802 id=802 data-nosnippet>802</a>                Extent::TimeBaseline,
-<a href=#803 id=803 data-nosnippet>803</a>                <span class="kw-2">&amp;mut </span>batch.exposure_s,
-<a href=#804 id=804 data-nosnippet>804</a>            ),
-<a href=#805 id=805 data-nosnippet>805</a>        ] {
-<a href=#806 id=806 data-nosnippet>806</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(subset) = prepare(wanted, array, extent)<span class="question-mark">? </span>{
-<a href=#807 id=807 data-nosnippet>807</a>                target.resize(subset.num_elements_usize(), <span class="number">0.0</span>);
-<a href=#808 id=808 data-nosnippet>808</a>                <span class="kw">match </span>held {
-<a href=#809 id=809 data-nosnippet>809</a>                    <span class="prelude-val">Some</span>(array) =&gt; decode_into(array, <span class="string">"float64"</span>, <span class="kw-2">&amp;</span>subset, target, options)<span class="question-mark">?</span>,
-<a href=#810 id=810 data-nosnippet>810</a>                    <span class="prelude-val">None </span>=&gt; decode_into(
-<a href=#811 id=811 data-nosnippet>811</a>                        array.expect(<span class="string">"prepared"</span>),
-<a href=#812 id=812 data-nosnippet>812</a>                        <span class="string">"float64"</span>,
-<a href=#813 id=813 data-nosnippet>813</a>                        <span class="kw-2">&amp;</span>subset,
-<a href=#814 id=814 data-nosnippet>814</a>                        target,
-<a href=#815 id=815 data-nosnippet>815</a>                        options,
-<a href=#816 id=816 data-nosnippet>816</a>                    )<span class="question-mark">?</span>,
-<a href=#817 id=817 data-nosnippet>817</a>                }
-<a href=#818 id=818 data-nosnippet>818</a>            }
-<a href=#819 id=819 data-nosnippet>819</a>        }
-<a href=#820 id=820 data-nosnippet>820</a>        <span class="prelude-val">Ok</span>(())
-<a href=#821 id=821 data-nosnippet>821</a>    }
-<a href=#822 id=822 data-nosnippet>822</a>}
-<a href=#823 id=823 data-nosnippet>823</a>
-<a href=#824 id=824 data-nosnippet>824</a><span class="kw">impl </span>VisibilityCursor <span class="kw">for </span>Msv4Cursor&lt;<span class="lifetime">'_</span>&gt; {
-<a href=#825 id=825 data-nosnippet>825</a>    <span class="kw">fn </span>catalogue(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>Arc&lt;Catalogue&gt; {
-<a href=#826 id=826 data-nosnippet>826</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.observation.catalogue
-<a href=#827 id=827 data-nosnippet>827</a>    }
-<a href=#828 id=828 data-nosnippet>828</a>
-<a href=#829 id=829 data-nosnippet>829</a>    <span class="kw">fn </span>estimate(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>PartitionEstimate {
-<a href=#830 id=830 data-nosnippet>830</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.estimate
-<a href=#831 id=831 data-nosnippet>831</a>    }
-<a href=#832 id=832 data-nosnippet>832</a>
-<a href=#833 id=833 data-nosnippet>833</a>    <span class="kw">fn </span>step(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; Step {
-<a href=#834 id=834 data-nosnippet>834</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(key) = <span class="self">self</span>.groups.as_mut().and_then(GroupIndex::pop_end) {
-<a href=#835 id=835 data-nosnippet>835</a>            <span class="kw">return </span>Step::GroupEnd(key);
-<a href=#836 id=836 data-nosnippet>836</a>        }
-<a href=#837 id=837 data-nosnippet>837</a>        <span class="kw">if </span><span class="self">self</span>.resolved.times.next_from(<span class="self">self</span>.next_time).is_none() {
-<a href=#838 id=838 data-nosnippet>838</a>            Step::End
-<a href=#839 id=839 data-nosnippet>839</a>        } <span class="kw">else </span>{
-<a href=#840 id=840 data-nosnippet>840</a>            Step::Batch
-<a href=#841 id=841 data-nosnippet>841</a>        }
-<a href=#842 id=842 data-nosnippet>842</a>    }
-<a href=#843 id=843 data-nosnippet>843</a>
-<a href=#844 id=844 data-nosnippet>844</a>    <span class="kw">fn </span>fill(<span class="kw-2">&amp;mut </span><span class="self">self</span>, buffers: <span class="kw-2">&amp;mut </span>BatchBuffers) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
-<a href=#845 id=845 data-nosnippet>845</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(rows) = <span class="self">self
-<a href=#846 id=846 data-nosnippet>846</a>            </span>.resolved
-<a href=#847 id=847 data-nosnippet>847</a>            .times
-<a href=#848 id=848 data-nosnippet>848</a>            .block_at(<span class="self">self</span>.next_time, <span class="self">self</span>.estimate.times_per_batch)
-<a href=#849 id=849 data-nosnippet>849</a>        <span class="kw">else </span>{
-<a href=#850 id=850 data-nosnippet>850</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::InvalidRequest {
-<a href=#851 id=851 data-nosnippet>851</a>                reason: <span class="string">"fill after the end of the traversal"</span>.to_string(),
-<a href=#852 id=852 data-nosnippet>852</a>            });
-<a href=#853 id=853 data-nosnippet>853</a>        };
-<a href=#854 id=854 data-nosnippet>854</a>        <span class="self">self</span>.fill_batch(buffers, rows.clone())<span class="question-mark">?</span>;
-<a href=#855 id=855 data-nosnippet>855</a>        <span class="self">self</span>.next_time = rows.end;
-<a href=#856 id=856 data-nosnippet>856</a>        <span class="self">self</span>.counters.batches += <span class="number">1</span>;
-<a href=#857 id=857 data-nosnippet>857</a>        <span class="prelude-val">Ok</span>(())
-<a href=#858 id=858 data-nosnippet>858</a>    }
-<a href=#859 id=859 data-nosnippet>859</a>
-<a href=#860 id=860 data-nosnippet>860</a>    <span class="kw">fn </span>counters(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; IoCounters {
-<a href=#861 id=861 data-nosnippet>861</a>        <span class="self">self</span>.counters
-<a href=#862 id=862 data-nosnippet>862</a>    }
-<a href=#863 id=863 data-nosnippet>863</a>}
-<a href=#864 id=864 data-nosnippet>864</a>
-<a href=#865 id=865 data-nosnippet>865</a><span class="attr">#[cfg(test)]
-<a href=#866 id=866 data-nosnippet>866</a></span><span class="kw">mod </span>tests {
-<a href=#867 id=867 data-nosnippet>867</a>    <span class="kw">use </span><span class="kw">super</span>::fold_full_flags;
-<a href=#868 id=868 data-nosnippet>868</a>
-<a href=#869 id=869 data-nosnippet>869</a>    <span class="attr">#[test]
-<a href=#870 id=870 data-nosnippet>870</a>    </span><span class="kw">fn </span>full_flags_validate_bytes_and_include_nonfinite_weights() {
-<a href=#871 id=871 data-nosnippet>871</a>        <span class="kw">let </span><span class="kw-2">mut </span>flags = Vec::new();
-<a href=#872 id=872 data-nosnippet>872</a>        fold_full_flags(
-<a href=#873 id=873 data-nosnippet>873</a>            <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">1</span>, <span class="number">0</span>],
-<a href=#874 id=874 data-nosnippet>874</a>            <span class="kw-2">&amp;</span>[<span class="number">1.0</span>, <span class="number">1.0</span>, f32::NAN, f32::INFINITY, f32::NAN, -<span class="number">1.0</span>],
-<a href=#875 id=875 data-nosnippet>875</a>            <span class="kw-2">&amp;mut </span>flags,
-<a href=#876 id=876 data-nosnippet>876</a>        )
-<a href=#877 id=877 data-nosnippet>877</a>        .expect(<span class="string">"valid flags"</span>);
-<a href=#878 id=878 data-nosnippet>878</a>        <span class="macro">assert_eq!</span>(flags, [<span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>]);
-<a href=#879 id=879 data-nosnippet>879</a>
-<a href=#880 id=880 data-nosnippet>880</a>        <span class="kw">let </span>error = fold_full_flags(<span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">2</span>], <span class="kw-2">&amp;</span>[<span class="number">1.0</span>, <span class="number">1.0</span>], <span class="kw-2">&amp;mut </span>Vec::new())
-<a href=#881 id=881 data-nosnippet>881</a>            .expect_err(<span class="string">"invalid boolean byte"</span>);
-<a href=#882 id=882 data-nosnippet>882</a>        <span class="macro">assert!</span>(error.to_string().contains(<span class="string">"FLAG byte 2 is not a boolean"</span>));
-<a href=#883 id=883 data-nosnippet>883</a>    }
-<a href=#884 id=884 data-nosnippet>884</a>}
+<a href=#580 id=580 data-nosnippet>580</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>byte) = bytes.iter().find(|&amp;&amp;byte| byte &gt; <span class="number">1</span>) {
+<a href=#581 id=581 data-nosnippet>581</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"FLAG byte {byte} is not a boolean"</span>)));
+<a href=#582 id=582 data-nosnippet>582</a>    }
+<a href=#583 id=583 data-nosnippet>583</a>    target.extend(
+<a href=#584 id=584 data-nosnippet>584</a>        bytes
+<a href=#585 id=585 data-nosnippet>585</a>            .iter()
+<a href=#586 id=586 data-nosnippet>586</a>            .zip(weights)
+<a href=#587 id=587 data-nosnippet>587</a>            .map(|(<span class="kw-2">&amp;</span>byte, <span class="kw-2">&amp;</span>weight)| byte != <span class="number">0 </span>|| !weight.is_finite()),
+<a href=#588 id=588 data-nosnippet>588</a>    );
+<a href=#589 id=589 data-nosnippet>589</a>    <span class="prelude-val">Ok</span>(())
+<a href=#590 id=590 data-nosnippet>590</a>}
+<a href=#591 id=591 data-nosnippet>591</a>
+<a href=#592 id=592 data-nosnippet>592</a><span class="kw">impl </span>Msv4Cursor&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#593 id=593 data-nosnippet>593</a>    <span class="kw">fn </span>header(<span class="kw-2">&amp;</span><span class="self">self</span>, times: usize) -&gt; BatchHeader {
+<a href=#594 id=594 data-nosnippet>594</a>        BatchHeader {
+<a href=#595 id=595 data-nosnippet>595</a>            partition: <span class="self">self</span>.partition,
+<a href=#596 id=596 data-nosnippet>596</a>            data_group: <span class="self">self</span>.resolved.data_group,
+<a href=#597 id=597 data-nosnippet>597</a>            times,
+<a href=#598 id=598 data-nosnippet>598</a>            first_channel: <span class="self">self</span>.channels.start,
+<a href=#599 id=599 data-nosnippet>599</a>            channels: <span class="self">self</span>.channels.len(),
+<a href=#600 id=600 data-nosnippet>600</a>            correlations: <span class="self">self</span>.resolved.correlations.clone(),
+<a href=#601 id=601 data-nosnippet>601</a>            roles: <span class="self">self</span>.roles,
+<a href=#602 id=602 data-nosnippet>602</a>            weights_per_channel: <span class="bool-val">true</span>,
+<a href=#603 id=603 data-nosnippet>603</a>            <span class="comment">// An MSv4 holds no sigmas: its weights are always the stored ones.
+<a href=#604 id=604 data-nosnippet>604</a>            </span>weight_rule: WeightRule::Stored,
+<a href=#605 id=605 data-nosnippet>605</a>            interval: Sharing::Constant(<span class="self">self</span>.dataset.interval_s.unwrap_or(f64::NAN)),
+<a href=#606 id=606 data-nosnippet>606</a>            exposure: Sharing::PerSample,
+<a href=#607 id=607 data-nosnippet>607</a>        }
+<a href=#608 id=608 data-nosnippet>608</a>    }
+<a href=#609 id=609 data-nosnippet>609</a>
+<a href=#610 id=610 data-nosnippet>610</a>    <span class="kw">fn </span>fill_batch(
+<a href=#611 id=611 data-nosnippet>611</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#612 id=612 data-nosnippet>612</a>        buffers: <span class="kw-2">&amp;mut </span>BatchBuffers,
+<a href=#613 id=613 data-nosnippet>613</a>        rows: Range&lt;usize&gt;,
+<a href=#614 id=614 data-nosnippet>614</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
+<a href=#615 id=615 data-nosnippet>615</a>        <span class="kw">let </span>dataset = <span class="self">self</span>.dataset;
+<a href=#616 id=616 data-nosnippet>616</a>        <span class="kw">let </span>arrays = <span class="self">self</span>.arrays;
+<a href=#617 id=617 data-nosnippet>617</a>        <span class="kw">let </span>catalogue = <span class="kw-2">&amp;</span><span class="self">self</span>.observation.catalogue;
+<a href=#618 id=618 data-nosnippet>618</a>        <span class="kw">let </span>capacity = buffers.capacity_bytes();
+<a href=#619 id=619 data-nosnippet>619</a>        <span class="kw">let </span>header = <span class="self">self</span>.header(rows.len());
+<a href=#620 id=620 data-nosnippet>620</a>        <span class="kw">let </span><span class="kw-2">mut </span>fill = buffers.begin(header, catalogue)<span class="question-mark">?</span>;
+<a href=#621 id=621 data-nosnippet>621</a>        <span class="kw">let </span>batch = fill.arrays();
+<a href=#622 id=622 data-nosnippet>622</a>        batch
+<a href=#623 id=623 data-nosnippet>623</a>            .time_offsets_s
+<a href=#624 id=624 data-nosnippet>624</a>            .extend_from_slice(<span class="kw-2">&amp;</span>dataset.times[rows.clone()]);
+<a href=#625 id=625 data-nosnippet>625</a>        batch.field.extend_from_slice(<span class="kw-2">&amp;</span>arrays.fields[rows.clone()]);
+<a href=#626 id=626 data-nosnippet>626</a>        <span class="kw">if </span><span class="self">self</span>.roles.scan {
+<a href=#627 id=627 data-nosnippet>627</a>            <span class="kw">let </span>scans = dataset.scans.as_ref().expect(<span class="string">"checked at binding"</span>);
+<a href=#628 id=628 data-nosnippet>628</a>            batch.scan.extend_from_slice(<span class="kw-2">&amp;</span>scans[rows.clone()]);
+<a href=#629 id=629 data-nosnippet>629</a>        }
+<a href=#630 id=630 data-nosnippet>630</a>        <span class="self">self</span>.decode_batch(batch, <span class="kw-2">&amp;</span>rows)<span class="question-mark">?</span>;
+<a href=#631 id=631 data-nosnippet>631</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(groups) = <span class="self">self</span>.groups.as_mut() {
+<a href=#632 id=632 data-nosnippet>632</a>            groups.fragments(
+<a href=#633 id=633 data-nosnippet>633</a>                rows,
+<a href=#634 id=634 data-nosnippet>634</a>                catalogue.partition(<span class="self">self</span>.partition).baselines.len(),
+<a href=#635 id=635 data-nosnippet>635</a>                <span class="kw-2">&amp;mut </span>batch.fragments,
+<a href=#636 id=636 data-nosnippet>636</a>            );
+<a href=#637 id=637 data-nosnippet>637</a>        }
+<a href=#638 id=638 data-nosnippet>638</a>        <span class="self">self</span>.counters.delivered_bytes += batch.values.len() * size_of::&lt;Complex32&gt;()
+<a href=#639 id=639 data-nosnippet>639</a>            + batch.flags.len()
+<a href=#640 id=640 data-nosnippet>640</a>            + batch.weights.len() * size_of::&lt;f32&gt;()
+<a href=#641 id=641 data-nosnippet>641</a>            + (batch.uvw.len() + batch.centroid_offsets_s.len() + batch.exposure_s.len())
+<a href=#642 id=642 data-nosnippet>642</a>                * size_of::&lt;f64&gt;();
+<a href=#643 id=643 data-nosnippet>643</a>        fill.finish()<span class="question-mark">?</span>;
+<a href=#644 id=644 data-nosnippet>644</a>        <span class="kw">if </span>buffers.capacity_bytes() &gt; capacity {
+<a href=#645 id=645 data-nosnippet>645</a>            <span class="self">self</span>.counters.buffer_growths += <span class="number">1</span>;
+<a href=#646 id=646 data-nosnippet>646</a>        }
+<a href=#647 id=647 data-nosnippet>647</a>        <span class="prelude-val">Ok</span>(())
+<a href=#648 id=648 data-nosnippet>648</a>    }
+<a href=#649 id=649 data-nosnippet>649</a>
+<a href=#650 id=650 data-nosnippet>650</a>    <span class="doccomment">/// Decode each requested variable's subset of times `rows` into
+<a href=#651 id=651 data-nosnippet>651</a>    /// `batch`: in place when every product is delivered, else the whole
+<a href=#652 id=652 data-nosnippet>652</a>    /// correlation axis into scratch and the delivered products gathered.
+<a href=#653 id=653 data-nosnippet>653</a>    </span><span class="kw">fn </span>decode_batch(
+<a href=#654 id=654 data-nosnippet>654</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#655 id=655 data-nosnippet>655</a>        batch: <span class="kw-2">&amp;mut </span>BatchArrays,
+<a href=#656 id=656 data-nosnippet>656</a>        rows: <span class="kw-2">&amp;</span>Range&lt;usize&gt;,
+<a href=#657 id=657 data-nosnippet>657</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
+<a href=#658 id=658 data-nosnippet>658</a>        <span class="kw">let </span>(dataset, arrays) = (<span class="self">self</span>.dataset, <span class="self">self</span>.arrays);
+<a href=#659 id=659 data-nosnippet>659</a>        <span class="kw">let </span>options = <span class="kw-2">&amp;</span><span class="self">self</span>.observation.options;
+<a href=#660 id=660 data-nosnippet>660</a>        <span class="kw">let </span>roles = <span class="self">self</span>.roles;
+<a href=#661 id=661 data-nosnippet>661</a>        <span class="kw">let </span>channels = <span class="kw-2">&amp;</span><span class="self">self</span>.channels;
+<a href=#662 id=662 data-nosnippet>662</a>        <span class="kw">let </span>stored = arrays.values.shape()[<span class="number">3</span>] <span class="kw">as </span>usize;
+<a href=#663 id=663 data-nosnippet>663</a>        <span class="kw">let </span>keep = <span class="self">self</span>.resolved.correlations.indices();
+<a href=#664 id=664 data-nosnippet>664</a>        <span class="kw">let </span>counters = <span class="kw-2">&amp;mut </span><span class="self">self</span>.counters;
+<a href=#665 id=665 data-nosnippet>665</a>        <span class="kw">let </span>scratch = <span class="kw-2">&amp;mut </span><span class="self">self</span>.scratch;
+<a href=#666 id=666 data-nosnippet>666</a>        <span class="kw">let </span><span class="kw-2">mut </span>prepare = |wanted: bool,
+<a href=#667 id=667 data-nosnippet>667</a>                           array: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;&gt;,
+<a href=#668 id=668 data-nosnippet>668</a>                           extent: Extent|
+<a href=#669 id=669 data-nosnippet>669</a>         -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;ArraySubset&gt;, ObservationError&gt; {
+<a href=#670 id=670 data-nosnippet>670</a>            <span class="kw">let </span>(<span class="bool-val">true</span>, <span class="prelude-val">Some</span>(array)) = (wanted, array) <span class="kw">else </span>{
+<a href=#671 id=671 data-nosnippet>671</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#672 id=672 data-nosnippet>672</a>            };
+<a href=#673 id=673 data-nosnippet>673</a>            <span class="kw">let </span>subset = subset(array, rows.clone(), channels, extent);
+<a href=#674 id=674 data-nosnippet>674</a>            counters.read_calls += <span class="number">1</span>;
+<a href=#675 id=675 data-nosnippet>675</a>            counters.decode_units += chunk_cost(array, <span class="kw-2">&amp;</span>subset)<span class="question-mark">?</span>.<span class="number">0</span>;
+<a href=#676 id=676 data-nosnippet>676</a>            <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(subset))
+<a href=#677 id=677 data-nosnippet>677</a>        };
+<a href=#678 id=678 data-nosnippet>678</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(subset) = prepare(roles.values, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>arrays.values), Extent::Cube)<span class="question-mark">? </span>{
+<a href=#679 id=679 data-nosnippet>679</a>            <span class="kw">let </span>target = <span class="kw">match </span>keep {
+<a href=#680 id=680 data-nosnippet>680</a>                <span class="prelude-val">None </span>=&gt; <span class="kw-2">&amp;mut </span>batch.values,
+<a href=#681 id=681 data-nosnippet>681</a>                <span class="prelude-val">Some</span>(<span class="kw">_</span>) =&gt; <span class="kw-2">&amp;mut </span>scratch.values,
+<a href=#682 id=682 data-nosnippet>682</a>            };
+<a href=#683 id=683 data-nosnippet>683</a>            target.resize(subset.num_elements_usize(), Complex32::default());
+<a href=#684 id=684 data-nosnippet>684</a>            decode_into(<span class="kw-2">&amp;</span>arrays.values, <span class="string">"complex64"</span>, <span class="kw-2">&amp;</span>subset, target, options)<span class="question-mark">?</span>;
+<a href=#685 id=685 data-nosnippet>685</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(keep) = keep {
+<a href=#686 id=686 data-nosnippet>686</a>                gather(<span class="kw-2">&amp;</span>scratch.values, stored, keep, <span class="kw-2">&amp;mut </span>batch.values);
+<a href=#687 id=687 data-nosnippet>687</a>                counters.copied_elements += batch.values.len();
+<a href=#688 id=688 data-nosnippet>688</a>            }
+<a href=#689 id=689 data-nosnippet>689</a>        }
+<a href=#690 id=690 data-nosnippet>690</a>        <span class="comment">// The stored weights come first whenever flags are read: XRADIO pads
+<a href=#691 id=691 data-nosnippet>691</a>        // a cell no row filled with NaN and leaves its FLAG false, so a
+<a href=#692 id=692 data-nosnippet>692</a>        // non-finite stored weight marks an absent acquisition, and every
+<a href=#693 id=693 data-nosnippet>693</a>        // delivered flag carries it.
+<a href=#694 id=694 data-nosnippet>694</a>        </span><span class="kw">let </span>weights_in_place = roles.weights &amp;&amp; keep.is_none();
+<a href=#695 id=695 data-nosnippet>695</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(subset) = prepare(
+<a href=#696 id=696 data-nosnippet>696</a>            roles.weights || roles.flags,
+<a href=#697 id=697 data-nosnippet>697</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>arrays.weights),
+<a href=#698 id=698 data-nosnippet>698</a>            Extent::Cube,
+<a href=#699 id=699 data-nosnippet>699</a>        )<span class="question-mark">? </span>{
+<a href=#700 id=700 data-nosnippet>700</a>            <span class="kw">let </span>target = <span class="kw">if </span>weights_in_place {
+<a href=#701 id=701 data-nosnippet>701</a>                <span class="kw-2">&amp;mut </span>batch.weights
+<a href=#702 id=702 data-nosnippet>702</a>            } <span class="kw">else </span>{
+<a href=#703 id=703 data-nosnippet>703</a>                <span class="kw-2">&amp;mut </span>scratch.weights
+<a href=#704 id=704 data-nosnippet>704</a>            };
+<a href=#705 id=705 data-nosnippet>705</a>            target.resize(subset.num_elements_usize(), <span class="number">0.0</span>);
+<a href=#706 id=706 data-nosnippet>706</a>            <span class="attr">#[cfg(unix)]
+<a href=#707 id=707 data-nosnippet>707</a>            </span><span class="kw">let </span>held = <span class="self">self</span>.held_summary.as_ref().map(|held| <span class="kw-2">&amp;</span>held.weights);
+<a href=#708 id=708 data-nosnippet>708</a>            <span class="attr">#[cfg(not(unix))]
+<a href=#709 id=709 data-nosnippet>709</a>            </span><span class="kw">let </span>held = <span class="prelude-val">None</span>::&lt;<span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;&gt;;
+<a href=#710 id=710 data-nosnippet>710</a>            <span class="kw">match </span>held {
+<a href=#711 id=711 data-nosnippet>711</a>                <span class="prelude-val">Some</span>(array) =&gt; decode_into(array, <span class="string">"float32"</span>, <span class="kw-2">&amp;</span>subset, target, options)<span class="question-mark">?</span>,
+<a href=#712 id=712 data-nosnippet>712</a>                <span class="prelude-val">None </span>=&gt; decode_into(<span class="kw-2">&amp;</span>arrays.weights, <span class="string">"float32"</span>, <span class="kw-2">&amp;</span>subset, target, options)<span class="question-mark">?</span>,
+<a href=#713 id=713 data-nosnippet>713</a>            }
+<a href=#714 id=714 data-nosnippet>714</a>        }
+<a href=#715 id=715 data-nosnippet>715</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(subset) = prepare(roles.flags, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>arrays.flags), Extent::Cube)<span class="question-mark">? </span>{
+<a href=#716 id=716 data-nosnippet>716</a>            scratch.flag_bytes.resize(subset.num_elements_usize(), <span class="number">0</span>);
+<a href=#717 id=717 data-nosnippet>717</a>            <span class="attr">#[cfg(unix)]
+<a href=#718 id=718 data-nosnippet>718</a>            </span><span class="kw">let </span>held = <span class="self">self
+<a href=#719 id=719 data-nosnippet>719</a>                </span>.held_summary
+<a href=#720 id=720 data-nosnippet>720</a>                .as_ref()
+<a href=#721 id=721 data-nosnippet>721</a>                .and_then(|held| held.flags.as_ref());
+<a href=#722 id=722 data-nosnippet>722</a>            <span class="attr">#[cfg(not(unix))]
+<a href=#723 id=723 data-nosnippet>723</a>            </span><span class="kw">let </span>held = <span class="prelude-val">None</span>::&lt;<span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;&gt;;
+<a href=#724 id=724 data-nosnippet>724</a>            <span class="kw">match </span>held {
+<a href=#725 id=725 data-nosnippet>725</a>                <span class="prelude-val">Some</span>(array) =&gt; {
+<a href=#726 id=726 data-nosnippet>726</a>                    decode_into(array, <span class="string">"bool"</span>, <span class="kw-2">&amp;</span>subset, <span class="kw-2">&amp;mut </span>scratch.flag_bytes, options)<span class="question-mark">?
+<a href=#727 id=727 data-nosnippet>727</a>                </span>}
+<a href=#728 id=728 data-nosnippet>728</a>                <span class="prelude-val">None </span>=&gt; decode_into(
+<a href=#729 id=729 data-nosnippet>729</a>                    <span class="kw-2">&amp;</span>arrays.flags,
+<a href=#730 id=730 data-nosnippet>730</a>                    <span class="string">"bool"</span>,
+<a href=#731 id=731 data-nosnippet>731</a>                    <span class="kw-2">&amp;</span>subset,
+<a href=#732 id=732 data-nosnippet>732</a>                    <span class="kw-2">&amp;mut </span>scratch.flag_bytes,
+<a href=#733 id=733 data-nosnippet>733</a>                    options,
+<a href=#734 id=734 data-nosnippet>734</a>                )<span class="question-mark">?</span>,
+<a href=#735 id=735 data-nosnippet>735</a>            }
+<a href=#736 id=736 data-nosnippet>736</a>            <span class="kw">let </span>weights: <span class="kw-2">&amp;</span>[f32] = <span class="kw">if </span>weights_in_place {
+<a href=#737 id=737 data-nosnippet>737</a>                <span class="kw-2">&amp;</span>batch.weights
+<a href=#738 id=738 data-nosnippet>738</a>            } <span class="kw">else </span>{
+<a href=#739 id=739 data-nosnippet>739</a>                <span class="kw-2">&amp;</span>scratch.weights
+<a href=#740 id=740 data-nosnippet>740</a>            };
+<a href=#741 id=741 data-nosnippet>741</a>            <span class="kw">let </span>flag = |byte: u8, weight: f32| <span class="kw">match </span>byte {
+<a href=#742 id=742 data-nosnippet>742</a>                <span class="number">0 </span>=&gt; <span class="prelude-val">Ok</span>(!weight.is_finite()),
+<a href=#743 id=743 data-nosnippet>743</a>                <span class="number">1 </span>=&gt; <span class="prelude-val">Ok</span>(<span class="bool-val">true</span>),
+<a href=#744 id=744 data-nosnippet>744</a>                <span class="kw">_ </span>=&gt; <span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(<span class="string">"FLAG byte {byte} is not a boolean"</span>))),
+<a href=#745 id=745 data-nosnippet>745</a>            };
+<a href=#746 id=746 data-nosnippet>746</a>            <span class="kw">let </span>cells = scratch
+<a href=#747 id=747 data-nosnippet>747</a>                .flag_bytes
+<a href=#748 id=748 data-nosnippet>748</a>                .chunks_exact(stored)
+<a href=#749 id=749 data-nosnippet>749</a>                .zip(weights.chunks_exact(stored));
+<a href=#750 id=750 data-nosnippet>750</a>            <span class="kw">match </span>keep {
+<a href=#751 id=751 data-nosnippet>751</a>                <span class="prelude-val">None </span>=&gt; fold_full_flags(<span class="kw-2">&amp;</span>scratch.flag_bytes, weights, <span class="kw-2">&amp;mut </span>batch.flags)<span class="question-mark">?</span>,
+<a href=#752 id=752 data-nosnippet>752</a>                <span class="prelude-val">Some</span>(keep) <span class="kw">if </span><span class="self">self</span>.resolved.flags_from_all =&gt; {
+<a href=#753 id=753 data-nosnippet>753</a>                    <span class="kw">for </span>(bytes, weights) <span class="kw">in </span>cells {
+<a href=#754 id=754 data-nosnippet>754</a>                        <span class="kw">let </span><span class="kw-2">mut </span>any = <span class="bool-val">false</span>;
+<a href=#755 id=755 data-nosnippet>755</a>                        <span class="kw">for </span>(<span class="kw-2">&amp;</span>byte, <span class="kw-2">&amp;</span>weight) <span class="kw">in </span>bytes.iter().zip(weights) {
+<a href=#756 id=756 data-nosnippet>756</a>                            any |= flag(byte, weight)<span class="question-mark">?</span>;
+<a href=#757 id=757 data-nosnippet>757</a>                        }
+<a href=#758 id=758 data-nosnippet>758</a>                        batch.flags.extend(std::iter::repeat_n(any, keep.len()));
+<a href=#759 id=759 data-nosnippet>759</a>                    }
+<a href=#760 id=760 data-nosnippet>760</a>                }
+<a href=#761 id=761 data-nosnippet>761</a>                <span class="prelude-val">Some</span>(keep) =&gt; {
+<a href=#762 id=762 data-nosnippet>762</a>                    <span class="kw">for </span>(bytes, weights) <span class="kw">in </span>cells {
+<a href=#763 id=763 data-nosnippet>763</a>                        <span class="kw">for </span><span class="kw-2">&amp;</span>product <span class="kw">in </span>keep {
+<a href=#764 id=764 data-nosnippet>764</a>                            batch.flags.push(flag(bytes[product], weights[product])<span class="question-mark">?</span>);
+<a href=#765 id=765 data-nosnippet>765</a>                        }
+<a href=#766 id=766 data-nosnippet>766</a>                    }
+<a href=#767 id=767 data-nosnippet>767</a>                }
+<a href=#768 id=768 data-nosnippet>768</a>            }
+<a href=#769 id=769 data-nosnippet>769</a>            counters.copied_elements += scratch.flag_bytes.len();
+<a href=#770 id=770 data-nosnippet>770</a>        }
+<a href=#771 id=771 data-nosnippet>771</a>        <span class="kw">if let </span>(<span class="bool-val">true</span>, <span class="prelude-val">Some</span>(keep)) = (roles.weights, keep) {
+<a href=#772 id=772 data-nosnippet>772</a>            gather(<span class="kw-2">&amp;</span>scratch.weights, stored, keep, <span class="kw-2">&amp;mut </span>batch.weights);
+<a href=#773 id=773 data-nosnippet>773</a>            counters.copied_elements += batch.weights.len();
+<a href=#774 id=774 data-nosnippet>774</a>        }
+<a href=#775 id=775 data-nosnippet>775</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(subset) = prepare(roles.uvw, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>arrays.uvw), Extent::Uvw)<span class="question-mark">? </span>{
+<a href=#776 id=776 data-nosnippet>776</a>            batch.uvw.resize(subset.num_elements_usize(), <span class="number">0.0</span>);
+<a href=#777 id=777 data-nosnippet>777</a>            <span class="attr">#[cfg(unix)]
+<a href=#778 id=778 data-nosnippet>778</a>            </span><span class="kw">let </span>held = <span class="self">self</span>.held_uvw.as_deref();
+<a href=#779 id=779 data-nosnippet>779</a>            <span class="attr">#[cfg(not(unix))]
+<a href=#780 id=780 data-nosnippet>780</a>            </span><span class="kw">let </span>held = <span class="prelude-val">None</span>::&lt;<span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;&gt;;
+<a href=#781 id=781 data-nosnippet>781</a>            <span class="kw">match </span>held {
+<a href=#782 id=782 data-nosnippet>782</a>                <span class="prelude-val">Some</span>(array) =&gt; decode_into(array, <span class="string">"float64"</span>, <span class="kw-2">&amp;</span>subset, <span class="kw-2">&amp;mut </span>batch.uvw, options)<span class="question-mark">?</span>,
+<a href=#783 id=783 data-nosnippet>783</a>                <span class="prelude-val">None </span>=&gt; decode_into(<span class="kw-2">&amp;</span>arrays.uvw, <span class="string">"float64"</span>, <span class="kw-2">&amp;</span>subset, <span class="kw-2">&amp;mut </span>batch.uvw, options)<span class="question-mark">?</span>,
+<a href=#784 id=784 data-nosnippet>784</a>            }
+<a href=#785 id=785 data-nosnippet>785</a>        }
+<a href=#786 id=786 data-nosnippet>786</a>        <span class="attr">#[cfg(unix)]
+<a href=#787 id=787 data-nosnippet>787</a>        </span><span class="kw">let </span>held_exposure = <span class="self">self
+<a href=#788 id=788 data-nosnippet>788</a>            </span>.held_summary
+<a href=#789 id=789 data-nosnippet>789</a>            .as_ref()
+<a href=#790 id=790 data-nosnippet>790</a>            .and_then(|held| held.exposure.as_ref());
+<a href=#791 id=791 data-nosnippet>791</a>        <span class="attr">#[cfg(not(unix))]
+<a href=#792 id=792 data-nosnippet>792</a>        </span><span class="kw">let </span>held_exposure = <span class="prelude-val">None</span>::&lt;<span class="kw-2">&amp;</span>Array&lt;ReadStore&gt;&gt;;
+<a href=#793 id=793 data-nosnippet>793</a>        <span class="kw">for </span>(wanted, array, held, extent, target) <span class="kw">in </span>[
+<a href=#794 id=794 data-nosnippet>794</a>            (
+<a href=#795 id=795 data-nosnippet>795</a>                roles.time_centroid,
+<a href=#796 id=796 data-nosnippet>796</a>                dataset.centroid.as_ref(),
+<a href=#797 id=797 data-nosnippet>797</a>                <span class="prelude-val">None</span>,
+<a href=#798 id=798 data-nosnippet>798</a>                Extent::TimeBaseline,
+<a href=#799 id=799 data-nosnippet>799</a>                <span class="kw-2">&amp;mut </span>batch.centroid_offsets_s,
+<a href=#800 id=800 data-nosnippet>800</a>            ),
+<a href=#801 id=801 data-nosnippet>801</a>            (
+<a href=#802 id=802 data-nosnippet>802</a>                roles.exposure,
+<a href=#803 id=803 data-nosnippet>803</a>                dataset.exposure.as_ref(),
+<a href=#804 id=804 data-nosnippet>804</a>                held_exposure,
+<a href=#805 id=805 data-nosnippet>805</a>                Extent::TimeBaseline,
+<a href=#806 id=806 data-nosnippet>806</a>                <span class="kw-2">&amp;mut </span>batch.exposure_s,
+<a href=#807 id=807 data-nosnippet>807</a>            ),
+<a href=#808 id=808 data-nosnippet>808</a>        ] {
+<a href=#809 id=809 data-nosnippet>809</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(subset) = prepare(wanted, array, extent)<span class="question-mark">? </span>{
+<a href=#810 id=810 data-nosnippet>810</a>                target.resize(subset.num_elements_usize(), <span class="number">0.0</span>);
+<a href=#811 id=811 data-nosnippet>811</a>                <span class="kw">match </span>held {
+<a href=#812 id=812 data-nosnippet>812</a>                    <span class="prelude-val">Some</span>(array) =&gt; decode_into(array, <span class="string">"float64"</span>, <span class="kw-2">&amp;</span>subset, target, options)<span class="question-mark">?</span>,
+<a href=#813 id=813 data-nosnippet>813</a>                    <span class="prelude-val">None </span>=&gt; decode_into(
+<a href=#814 id=814 data-nosnippet>814</a>                        array.expect(<span class="string">"prepared"</span>),
+<a href=#815 id=815 data-nosnippet>815</a>                        <span class="string">"float64"</span>,
+<a href=#816 id=816 data-nosnippet>816</a>                        <span class="kw-2">&amp;</span>subset,
+<a href=#817 id=817 data-nosnippet>817</a>                        target,
+<a href=#818 id=818 data-nosnippet>818</a>                        options,
+<a href=#819 id=819 data-nosnippet>819</a>                    )<span class="question-mark">?</span>,
+<a href=#820 id=820 data-nosnippet>820</a>                }
+<a href=#821 id=821 data-nosnippet>821</a>            }
+<a href=#822 id=822 data-nosnippet>822</a>        }
+<a href=#823 id=823 data-nosnippet>823</a>        <span class="prelude-val">Ok</span>(())
+<a href=#824 id=824 data-nosnippet>824</a>    }
+<a href=#825 id=825 data-nosnippet>825</a>}
+<a href=#826 id=826 data-nosnippet>826</a>
+<a href=#827 id=827 data-nosnippet>827</a><span class="kw">impl </span>VisibilityCursor <span class="kw">for </span>Msv4Cursor&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#828 id=828 data-nosnippet>828</a>    <span class="kw">fn </span>catalogue(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>Arc&lt;Catalogue&gt; {
+<a href=#829 id=829 data-nosnippet>829</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.observation.catalogue
+<a href=#830 id=830 data-nosnippet>830</a>    }
+<a href=#831 id=831 data-nosnippet>831</a>
+<a href=#832 id=832 data-nosnippet>832</a>    <span class="kw">fn </span>estimate(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>PartitionEstimate {
+<a href=#833 id=833 data-nosnippet>833</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.estimate
+<a href=#834 id=834 data-nosnippet>834</a>    }
+<a href=#835 id=835 data-nosnippet>835</a>
+<a href=#836 id=836 data-nosnippet>836</a>    <span class="kw">fn </span>step(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; Step {
+<a href=#837 id=837 data-nosnippet>837</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(key) = <span class="self">self</span>.groups.as_mut().and_then(GroupIndex::pop_end) {
+<a href=#838 id=838 data-nosnippet>838</a>            <span class="kw">return </span>Step::GroupEnd(key);
+<a href=#839 id=839 data-nosnippet>839</a>        }
+<a href=#840 id=840 data-nosnippet>840</a>        <span class="kw">if </span><span class="self">self</span>.resolved.times.next_from(<span class="self">self</span>.next_time).is_none() {
+<a href=#841 id=841 data-nosnippet>841</a>            Step::End
+<a href=#842 id=842 data-nosnippet>842</a>        } <span class="kw">else </span>{
+<a href=#843 id=843 data-nosnippet>843</a>            Step::Batch
+<a href=#844 id=844 data-nosnippet>844</a>        }
+<a href=#845 id=845 data-nosnippet>845</a>    }
+<a href=#846 id=846 data-nosnippet>846</a>
+<a href=#847 id=847 data-nosnippet>847</a>    <span class="kw">fn </span>fill(<span class="kw-2">&amp;mut </span><span class="self">self</span>, buffers: <span class="kw-2">&amp;mut </span>BatchBuffers) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
+<a href=#848 id=848 data-nosnippet>848</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(rows) = <span class="self">self
+<a href=#849 id=849 data-nosnippet>849</a>            </span>.resolved
+<a href=#850 id=850 data-nosnippet>850</a>            .times
+<a href=#851 id=851 data-nosnippet>851</a>            .block_at(<span class="self">self</span>.next_time, <span class="self">self</span>.estimate.times_per_batch)
+<a href=#852 id=852 data-nosnippet>852</a>        <span class="kw">else </span>{
+<a href=#853 id=853 data-nosnippet>853</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::InvalidRequest {
+<a href=#854 id=854 data-nosnippet>854</a>                reason: <span class="string">"fill after the end of the traversal"</span>.to_string(),
+<a href=#855 id=855 data-nosnippet>855</a>            });
+<a href=#856 id=856 data-nosnippet>856</a>        };
+<a href=#857 id=857 data-nosnippet>857</a>        <span class="self">self</span>.fill_batch(buffers, rows.clone())<span class="question-mark">?</span>;
+<a href=#858 id=858 data-nosnippet>858</a>        <span class="self">self</span>.next_time = rows.end;
+<a href=#859 id=859 data-nosnippet>859</a>        <span class="self">self</span>.counters.batches += <span class="number">1</span>;
+<a href=#860 id=860 data-nosnippet>860</a>        <span class="prelude-val">Ok</span>(())
+<a href=#861 id=861 data-nosnippet>861</a>    }
+<a href=#862 id=862 data-nosnippet>862</a>
+<a href=#863 id=863 data-nosnippet>863</a>    <span class="kw">fn </span>counters(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; IoCounters {
+<a href=#864 id=864 data-nosnippet>864</a>        <span class="self">self</span>.counters
+<a href=#865 id=865 data-nosnippet>865</a>    }
+<a href=#866 id=866 data-nosnippet>866</a>}
+<a href=#867 id=867 data-nosnippet>867</a>
+<a href=#868 id=868 data-nosnippet>868</a><span class="attr">#[cfg(test)]
+<a href=#869 id=869 data-nosnippet>869</a></span><span class="kw">mod </span>tests {
+<a href=#870 id=870 data-nosnippet>870</a>    <span class="kw">use </span><span class="kw">super</span>::fold_full_flags;
+<a href=#871 id=871 data-nosnippet>871</a>
+<a href=#872 id=872 data-nosnippet>872</a>    <span class="attr">#[test]
+<a href=#873 id=873 data-nosnippet>873</a>    </span><span class="kw">fn </span>full_flags_validate_bytes_and_include_nonfinite_weights() {
+<a href=#874 id=874 data-nosnippet>874</a>        <span class="kw">let </span><span class="kw-2">mut </span>flags = Vec::new();
+<a href=#875 id=875 data-nosnippet>875</a>        fold_full_flags(
+<a href=#876 id=876 data-nosnippet>876</a>            <span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">1</span>, <span class="number">0</span>, <span class="number">0</span>, <span class="number">1</span>, <span class="number">0</span>],
+<a href=#877 id=877 data-nosnippet>877</a>            <span class="kw-2">&amp;</span>[<span class="number">1.0</span>, <span class="number">1.0</span>, f32::NAN, f32::INFINITY, f32::NAN, -<span class="number">1.0</span>],
+<a href=#878 id=878 data-nosnippet>878</a>            <span class="kw-2">&amp;mut </span>flags,
+<a href=#879 id=879 data-nosnippet>879</a>        )
+<a href=#880 id=880 data-nosnippet>880</a>        .expect(<span class="string">"valid flags"</span>);
+<a href=#881 id=881 data-nosnippet>881</a>        <span class="macro">assert_eq!</span>(flags, [<span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>]);
+<a href=#882 id=882 data-nosnippet>882</a>
+<a href=#883 id=883 data-nosnippet>883</a>        <span class="kw">let </span>error = fold_full_flags(<span class="kw-2">&amp;</span>[<span class="number">0</span>, <span class="number">2</span>], <span class="kw-2">&amp;</span>[<span class="number">1.0</span>, <span class="number">1.0</span>], <span class="kw-2">&amp;mut </span>Vec::new())
+<a href=#884 id=884 data-nosnippet>884</a>            .expect_err(<span class="string">"invalid boolean byte"</span>);
+<a href=#885 id=885 data-nosnippet>885</a>        <span class="macro">assert!</span>(error.to_string().contains(<span class="string">"FLAG byte 2 is not a boolean"</span>));
+<a href=#886 id=886 data-nosnippet>886</a>    }
+<a href=#887 id=887 data-nosnippet>887</a>}
 </code></pre></div></section></main></body></html>

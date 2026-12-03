@@ -684,10 +684,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#functionality-and-tickets" class="md-nav__link">
+  <a href="#define-the-release-scope-and-milestone" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Functionality and tickets
+        Define the release scope and milestone
       
     </span>
   </a>
@@ -706,10 +706,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#release-scope-and-branch" class="md-nav__link">
+  <a href="#freeze-the-release-branch" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Release scope and branch
+        Freeze the release branch
       
     </span>
   </a>
@@ -725,7 +725,18 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Rehearse and qualify the candidate">
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#publish-the-rc" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Publish the RC
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Publish the RC">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -749,6 +760,17 @@
     <span class="md-ellipsis">
       
         Publish and verify the final release
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#respond-to-a-broken-public-release" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Respond to a broken public release
       
     </span>
   </a>
@@ -785,9 +807,17 @@
 
 <h1 id="release-process">Release process<a class="headerlink" href="#release-process" title="Permanent link">&para;</a></h1>
 <p>Truth class: normative
-Last reality check: 2026-11-27
+Last reality check: 2026-12-02
 Verification: just docs-check</p>
-<h2 id="functionality-and-tickets">Functionality and tickets<a class="headerlink" href="#functionality-and-tickets" title="Permanent link">&para;</a></h2>
+<h2 id="define-the-release-scope-and-milestone">Define the release scope and milestone<a class="headerlink" href="#define-the-release-scope-and-milestone" title="Permanent link">&para;</a></h2>
+<p>Before feature freeze, record the public Python and CLI interfaces, MSv2 and
+MSv4 behavior, and saved parameter profile compatibility. State the compatibility
+commitment for each published public API. Decide which channels will receive
+the release, including GitHub, PyPI, and crates.io as applicable.</p>
+<p>Record the supported platforms, minimum OS or runtime versions, and tested
+Python versions. Distinguish bundled wheel support from source-build support.
+Review upstream Python end-of-life dates when choosing which versions to test
+or keep as legacy targets.</p>
 <ol>
 <li>Create a GitHub milestone named for the release version.</li>
 <li>Create an issue for each new piece of functionality required for the
@@ -819,13 +849,20 @@ Review each document in the repository and decide what to do with it.</p>
 </ol>
 <p>Ask the repository owner about any document that fits none of these categories.
 Include its path and what is unclear before changing its disposition.</p>
-<p>Run <code>just docs-check</code> after the cleanup.</p>
-<h2 id="release-scope-and-branch">Release scope and branch<a class="headerlink" href="#release-scope-and-branch" title="Permanent link">&para;</a></h2>
-<p>Before feature freeze, record the release's public Python and CLI interfaces,
-supported platforms and Python versions, MSv2 and MSv4 behavior, and saved
-parameter profile compatibility. Decide which channels will receive the
-release, including whether it includes Rust crates on crates.io. State the
-compatibility commitment for each published public API.</p>
+<p>Before qualifying the candidate, review the release-facing documentation.</p>
+<ul>
+<li>Check the root <code>README.md</code> and <code>docs/install.md</code> against the release scope.
+  Verify the install commands, supported platforms and Python versions,
+  runtime data requirements, known limitations, and upgrade and rollback links.</li>
+<li>Review <code>frontends/casars-python/README.md</code> separately. It supplies the Python
+  package description used by the distribution metadata.</li>
+<li>Edit <code>AGENTS.md</code> or <code>CLAUDE.md</code> when its standing contributor rules change.
+  Record release procedures here and use the milestone or release notes for
+  current release status.</li>
+</ul>
+<p>Land documentation fixes on <code>main</code> through PRs and backport the relevant edits
+if the release branch already exists. Run <code>just docs-check</code> on the edits.</p>
+<h2 id="freeze-the-release-branch">Freeze the release branch<a class="headerlink" href="#freeze-the-release-branch" title="Permanent link">&para;</a></h2>
 <p>At feature freeze, cut <code>release/&lt;major&gt;.&lt;minor&gt;</code> from validated <code>main</code>. Use it
 for all candidates, the final release, and patches in that series. For 1.0,
 use <code>release/1.0</code> for <code>v1.0.0-rc1</code>, any subsequent RCs, <code>v1.0.0</code>, and patches
@@ -834,22 +871,40 @@ During the RC phase, limit changes on the release branch to release blockers
 and release preparation.</p>
 <h2 id="rehearse-and-qualify-the-candidate">Rehearse and qualify the candidate<a class="headerlink" href="#rehearse-and-qualify-the-candidate" title="Permanent link">&para;</a></h2>
 <ol>
-<li>Prepare the first RC commit and local tag with the
-   <a href="../agent-reference/#release-and-installation">release command</a>.
-   Push the candidate commit to the release branch and manually run the Python
-   Release workflow there before pushing the tag. Verify the wheel and source
-   distribution smoke checks, suite and binary bundles on both supported
-   platforms, and packaging versions. Verify that the rehearsal skips
-   publication.</li>
-<li>Push the RC tag after the rehearsal passes. Verify the tag's release
-   checks and GitHub prerelease assets. Use the
-   <a href="https://github.com/bglenden/casa-rs/blob/main/TESTING.md#releases-and-waivers">release gates</a>
-   for required evidence, including C++ interoperability and CASA parity.</li>
-<li>Run the RC acceptance checks below using the published artifacts.</li>
-<li>Resolve any remaining release blockers before promoting the candidate.
-   If executable behavior or packaging changes, cut the next RC and rerun
-   its release gates and the affected acceptance workloads.</li>
+<li>Prepare the versioned RC commit on the release branch and push the
+   branch by itself. The <a href="../agent-reference/#release-and-installation">release command</a>
+   creates a local tag. Keep that tag local during rehearsal.</li>
+<li>Run the <a href="https://github.com/bglenden/casa-rs/blob/main/.github/workflows/python-release.yml">Python Release workflow</a>
+   manually on the candidate. GitHub Actions builds the Linux x86_64 wheels
+   and executables in a manylinux2014 container with glibc 2.17. An Apple
+   Silicon macOS runner builds the macOS wheels and executables. A separate
+   Ubuntu job builds the Python source distribution. The platform jobs package
+   the suite and standalone executable bundles. Download the resulting Actions
+   artifacts to check the rehearsal builds and manifests.</li>
+<li>Verify the wheel and source distribution smoke checks, both bundle types on
+   both platforms, and the packaged versions. Verify that publication was
+   skipped. Dispatch CI with <code>scope=release</code> on the candidate to rehearse the
+   full hosted checks, including smoke and coverage. Collect the required
+   <a href="https://github.com/bglenden/casa-rs/blob/main/TESTING.md#releases-and-waivers">release evidence</a>,
+   including C++ interoperability and CASA parity. If the candidate moves,
+   check the intervening changes and rerun affected gates under the
+   <a href="https://github.com/bglenden/casa-rs/blob/main/TESTING.md#evidence-source-and-turnaround">evidence-reuse rules</a>.</li>
 </ol>
+<h2 id="publish-the-rc">Publish the RC<a class="headerlink" href="#publish-the-rc" title="Permanent link">&para;</a></h2>
+<p>Prepare a brief for testers with install instructions, known limitations, the
+workflows to exercise, and where to report failures. Include it in the GitHub
+prerelease notes.</p>
+<p>When adopting GitHub release protections, use a tag ruleset to prevent
+updates or deletion of release tags and validate the publication workflow
+before pushing the tag. For immutable releases, attach all assets to the draft
+before publishing and use the release attestation to verify the published
+release and assets. See
+<a href="https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases">GitHub's immutable release guidance</a>.</p>
+<p>After the rehearsal passes and the owner approves, confirm that the RC tag
+points to the qualified commit, then push the tag. The tag runs the release
+gates and the same build workflow. After those checks pass, the workflow
+publishes the GitHub prerelease assets. Verify the tagged run and the published
+prerelease. PyPI publication is reserved for final tags.</p>
 <h3 id="rc-acceptance-checks">RC acceptance checks<a class="headerlink" href="#rc-acceptance-checks" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Install and run.</strong> Use clean Linux x86_64 and macOS arm64 environments
@@ -874,17 +929,35 @@ and release preparation.</p>
 </ul>
 <p>Record the candidate tag, workflow run, platforms and Python versions tested,
 and results in the milestone issues or the release PR. Resolve failures in
-required checks before promotion.</p>
+required checks before promotion. If executable behavior or packaging changes,
+cut the next RC and rerun its release gates and the affected acceptance
+workloads.</p>
 <h2 id="publish-and-verify-the-final-release">Publish and verify the final release<a class="headerlink" href="#publish-and-verify-the-final-release" title="Permanent link">&para;</a></h2>
-<p>Prepare the final tag on the same branch from the accepted RC, with the final
-version metadata and release notes. Include supported workflows, known
-limitations, upgrade and rollback instructions, and links to documentation
-at the release tag.</p>
-<p>Verify the final tag's gates, published assets, and installation from the
-intended channels. Confirm that the suite manifest and installed Python
-package agree with the final version. Close the milestone once its required
-issues and release verification are complete. Treat published tags and
-assets as immutable. Publish corrections under a new version.</p>
+<ol>
+<li>Start from the accepted RC on the same branch. Update the version metadata,
+   incorporate the RC findings into the release-facing documentation, and
+   finalize the release notes before tagging. Include supported workflows,
+   known limitations, upgrade and rollback instructions, and documentation
+   links pinned to the release tag.</li>
+<li>Confirm the publication path for each intended channel before tagging. If
+   PyPI is an intended channel, ensure its upload job receives the tested
+   wheels and source distribution and reports a skipped upload as a failure.
+   Use <a href="https://docs.pypi.org/trusted-publishers/">PyPI Trusted Publishing</a> when
+   setting up the publisher.</li>
+<li>Push the approved final tag and verify its gates, published assets, and
+   installation from each intended channel. If publishing to PyPI, test a
+   clean wheel-only install of the published version. Confirm that the
+   suite manifest and installed Python package agree with the final version.
+   Close the milestone once its required issues and release verification are
+   complete.</li>
+</ol>
+<h2 id="respond-to-a-broken-public-release">Respond to a broken public release<a class="headerlink" href="#respond-to-a-broken-public-release" title="Permanent link">&para;</a></h2>
+<p>Stop promotion of an affected candidate. Record the affected versions and
+workflows, advise users which version to use, and give the rollback instructions
+in the release notes or an advisory. If the affected version is on PyPI, consider
+<a href="https://docs.pypi.org/project-management/yanking/">yanking it</a> when it is broken,
+uninstallable, or unsafe. Treat published tags and assets as immutable. Publish
+the fix in a new candidate or patch and verify its published artifacts.</p>
 <h2 id="maintain-the-release-series">Maintain the release series<a class="headerlink" href="#maintain-the-release-series" title="Permanent link">&para;</a></h2>
 <p>Land fixes on <code>main</code> and backport the relevant commits through pull requests
 to the release branch. Keep patches compatible with the series and record

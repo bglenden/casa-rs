@@ -3,8 +3,8 @@
 <a href=#3 id=3 data-nosnippet>3</a>
 <a href=#4 id=4 data-nosnippet>4</a></span><span class="kw">use </span>std::collections::VecDeque;
 <a href=#5 id=5 data-nosnippet>5</a>
-<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>casa_core::measures::MjdHighPrec;
-<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>casa_ms::observation_io::UpdateSession;
+<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span><span class="kw">super</span>::FlaggingUpdate;
+<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>casa_core::measures::MjdHighPrec;
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>casa_ms::observation_io::selection::ObservationSelection;
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>casa_observation::{
 <a href=#10 id=10 data-nosnippet>10</a>    AccessRequest, BatchBuffers, CorrelationRequest, Grouping, Observation, PartitionId, ReadEvent,
@@ -73,7 +73,7 @@
 <a href=#73 id=73 data-nosnippet>73</a>    plan: <span class="kw-2">&amp;</span>FlaggingPlan,
 <a href=#74 id=74 data-nosnippet>74</a>    write_flags: bool,
 <a href=#75 id=75 data-nosnippet>75</a>    policy: FlaggingRunPolicy,
-<a href=#76 id=76 data-nosnippet>76</a>    session: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>UpdateSession&gt;,
+<a href=#76 id=76 data-nosnippet>76</a>    session: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>FlaggingUpdate&lt;<span class="lifetime">'_</span>&gt;&gt;,
 <a href=#77 id=77 data-nosnippet>77</a>) -&gt; <span class="prelude-ty">Result</span>&lt;ObservationFlagReport, FlaggingError&gt; {
 <a href=#78 id=78 data-nosnippet>78</a>    <span class="kw">let </span><span class="kw-2">mut </span>tracker = MemoryTracker::new(policy.budget_bytes);
 <a href=#79 id=79 data-nosnippet>79</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(tfcrop_opts) = request.tfcrop <span class="kw">else </span>{
@@ -221,7 +221,7 @@
 <a href=#221 id=221 data-nosnippet>221</a>    tfcrop_opts: TfcropOptions,
 <a href=#222 id=222 data-nosnippet>222</a>    write_flags: bool,
 <a href=#223 id=223 data-nosnippet>223</a>    needs_model: bool,
-<a href=#224 id=224 data-nosnippet>224</a>    session: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="lifetime">'s </span>UpdateSession&gt;,
+<a href=#224 id=224 data-nosnippet>224</a>    session: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="lifetime">'s </span>FlaggingUpdate&lt;<span class="lifetime">'s</span>&gt;&gt;,
 <a href=#225 id=225 data-nosnippet>225</a>    shared_updater: <span class="kw-2">&amp;mut </span><span class="prelude-ty">Option</span>&lt;Box&lt;<span class="kw">dyn </span>casa_observation::Updater + <span class="lifetime">'s</span>&gt;&gt;,
 <a href=#226 id=226 data-nosnippet>226</a>    eff_batch: usize,
 <a href=#227 id=227 data-nosnippet>227</a>    sel_chans: <span class="kw-2">&amp;</span>[usize],
@@ -255,7 +255,7 @@
 <a href=#255 id=255 data-nosnippet>255</a>    </span>};
 <a href=#256 id=256 data-nosnippet>256</a>    <span class="kw">let </span><span class="kw-2">mut </span>local_updater = <span class="kw">if </span>write_flags &amp;&amp; shared_updater.is_none() {
 <a href=#257 id=257 data-nosnippet>257</a>        session
-<a href=#258 id=258 data-nosnippet>258</a>            .map(|s| s.updater(<span class="kw-2">&amp;</span>req, <span class="kw-2">&amp;</span>[<span class="number">0</span>]))
+<a href=#258 id=258 data-nosnippet>258</a>            .map(|s| s.updater(<span class="kw-2">&amp;</span>req))
 <a href=#259 id=259 data-nosnippet>259</a>            .transpose()
 <a href=#260 id=260 data-nosnippet>260</a>            .map_err(|e| map_obs_error(<span class="string">"&lt;obs&gt;"</span>.as_ref(), e))<span class="question-mark">?
 <a href=#261 id=261 data-nosnippet>261</a>    </span>} <span class="kw">else </span>{

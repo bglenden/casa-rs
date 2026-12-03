@@ -6,7 +6,7 @@ MeasurementSets’ subtables (<code>casa_observation::merge</code>), their scans
 offset as it offsets them, and their partitions combined by the key the
 MSv2 reader partitions rows by; a combined partition’s inputs must not
 acquire one time and baseline twice. The selected data groups
-(<a href="struct.CreationOptions.html#structfield.data_groups" title="field casa_ms::observation_io::creation::CreationOptions::data_groups"><code>CreationOptions::data_groups</code></a>, by default every input’s) become
+(<a href="struct.CreationOptions.html#structfield.data_groups" title="field casa_ms::observation_io::creation::CreationOptions::data_groups"><code>CreationOptions::data_groups</code></a>, by default each input’s active groups) become
 <code>DATA</code> (<code>base</code>), <code>CORRECTED_DATA</code> (<code>corrected</code>) and <code>MODEL_DATA</code>
 (<code>model</code>), sharing the first group’s flags, weights and UVW; an input
 without <code>corrected</code> is written from its <code>base</code>, and one without <code>model</code>

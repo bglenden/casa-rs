@@ -906,6 +906,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mstransform-preaveraging-can-misweight-a-partial-spectral-bin" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mstransform preaveraging can misweight a partial spectral bin
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#mstransform-regridding-can-flag-entire-windows-in-a-multi-window-selection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mstransform regridding can flag entire windows in a multi-window selection
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#casa-hogbom-niter-off-by-one-bug" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4526,6 +4548,17 @@
     <span class="md-ellipsis">
       
         PCO pixel to world returns NaN on the central meridian
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wcslib-versions-choose-different-longitudes-at-an-exact-native-pole" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        WCSLIB versions choose different longitudes at an exact native pole
       
     </span>
   </a>
@@ -9237,6 +9270,28 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#listobs-can-discard-requested-selectors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        listobs can discard requested selectors
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#hanningsmooth-can-smooth-all-windows-for-a-reversed-range" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        hanningsmooth can smooth all windows for a reversed range
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -9574,6 +9629,33 @@ construction policy in <code>mstransform</code>.</p>
 </ul>
 <p>Those casacore links are not the same bug, but they came out of the same cross-checking and
 parity work that surfaced this CASA-side issue.</p>
+<h2 id="mstransform-preaveraging-can-misweight-a-partial-spectral-bin"><code>mstransform</code> preaveraging can misweight a partial spectral bin<a class="headerlink" href="#mstransform-preaveraging-can-misweight-a-partial-spectral-bin" title="Permanent link">&para;</a></h2>
+<p>CASA 6.7.6.14 warns about preaveraging when the output channel width is at
+least twice the input width. The regression for
+<a href="https://github.com/bglenden/casa-rs/issues/2556">#2556</a> selects channels 0–6 of
+the 44 GHz transform fixture and regrids from 128 MHz to 384 MHz channels.
+The equal-weight preaverage bins have sizes 3, 3, and 1. The second output
+frequency is halfway between the last two bin centres. For the first
+correlation, linear interpolation gives <code>24 + 3.333333j</code> from the middle
+bin average <code>8 + 8.666667j</code> and final input channel <code>40 - 2j</code>. CASA returned
+<code>14 + 3.833333j</code> for that channel.</p>
+<p>Both casa-rs routes average the available samples in the partial bin before
+interpolating. The test checks the resulting visibilities, flags, and mean
+weight against the calculation above.</p>
+<h2 id="mstransform-regridding-can-flag-entire-windows-in-a-multi-window-selection"><code>mstransform</code> regridding can flag entire windows in a multi-window selection<a class="headerlink" href="#mstransform-regridding-can-flag-entire-windows-in-a-multi-window-selection" title="Permanent link">&para;</a></h2>
+<p>On the vendored <code>mssel_test_small_multifield_spw.ms</code> fixture, the
+<a href="https://github.com/bglenden/casa-rs/issues/2556">#2556</a> comparison selects
+observation 2 and SPWs 2–5. The scratch copy's one-receptor FEED labels are
+set to Y to match its stored YY correlation. Same-frame regridding with
+<code>mode="channel", start=5, width=2, nchan=22</code> produces four windows of 1,215 rows.
+CASA 6.7.6.14 flags every output sample in the first three windows and 20%
+in the last. The input has 20% flagged in every window, with whole flagged
+spectra. Regridding the first window alone with CASA retains its 20% flagged
+spectra and agrees with casa-rs in flags, weights, and unflagged visibilities.</p>
+<p>All four casa-rs format pairings preserve the flagged spectra in each
+window. The benchmark uses one window for paired CASA timing and retains
+four windows for comparing regridding with ordinary channel averaging on
+the native observation route.</p>
 <h2 id="casa-hogbom-niter-off-by-one-bug">CASA Hogbom <code>niter</code> off-by-one bug<a class="headerlink" href="#casa-hogbom-niter-off-by-one-bug" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Date noted: 2026-04-05</li>
@@ -15986,6 +16068,18 @@ The frozen PCO checks verify both offset signs using CASA's finite
 world-to-pixel direction and compare ordinary pixels in both directions.
 The projection and parameters remain CASA-readable and image products
 agree at the original tolerance. <a href="https://www.atnf.csiro.au/computing/software/wcs/wcslib-releases/wcslib-8.2.2.tar.bz2">WCSLIB 8.2.2 source</a></p>
+<h2 id="wcslib-versions-choose-different-longitudes-at-an-exact-native-pole">WCSLIB versions choose different longitudes at an exact native pole<a class="headerlink" href="#wcslib-versions-choose-different-longitudes-at-an-exact-native-pole" title="Permanent link">&para;</a></h2>
+<p>For CAR and CEA with celestial reference <code>[0°, -1°]</code>, the sky direction
+<code>[180°, -89°]</code> is the native south pole. WCSLIB 8.4 returns native
+longitude 0° for this input, and 8.9 returns 180°. The grouped
+degree-to-radian factor in 8.9 changes the sign of a roundoff residual
+in the longitude calculation. Both pixels represent the same pole on
+the sky. casa-rs uses the grouped factors and tests that the casacore
+pixel from either convention maps back to the same sky direction.
+Points on either side of the pole still match casacore in both pixel
+coordinates at the original tolerance.</p>
+<p><a href="https://www.atnf.csiro.au/computing/software/wcs/wcslib-releases/wcslib-8.4.tar.bz2">WCSLIB 8.4 source</a>
+and <a href="https://www.atnf.csiro.au/computing/software/wcs/wcslib-releases/wcslib-8.9.tar.bz2">WCSLIB 8.9 source</a>.</p>
 <h2 id="mosaic-and-w-projection-drop-negative-taylor-moments-with-empty-cross-hands">Mosaic and W projection drop negative Taylor moments with empty cross-hands<a class="headerlink" href="#mosaic-and-w-projection-drop-negative-taylor-moments-with-empty-cross-hands" title="Permanent link">&para;</a></h2>
 <p>In CASA 6.7.6.14, <code>MosaicFT::getImage</code> and <code>WProjectFT::getImage</code> check
 <code>max(weights) == 0.0</code>
@@ -20305,6 +20399,25 @@ readable on disk.</p>
 <li><strong>Wider-band control (<code>alma_ephemobj_icrs.ms</code>, <code>FIELD 1</code>, <code>SPW 0,1</code>)</strong>: Retains strict raw agreement (<code>&lt;= 6.12e-7</code> nRMS across products, <code>0.0</code> <code>sumwt</code> delta).</li>
 <li><strong>Single-native-channel MS (<code>venus_ephem_test.ms</code>, <code>FIELD 0</code>, <code>SPW 0</code>, <code>nchan = 1</code> at 245.25 GHz)</strong>: Has zero native spectral bandwidth; CASA's <code>sumwt.tt2 / sumwt.tt0 ≈ 2.1e-16</code> comes solely from orbital Doppler drift smaller than half a single-precision (<code>f32</code>) frequency ULP at 245 GHz (<code>16,384 Hz</code>), where two-term spectral-index estimation has no physical lever arm. Zeroth-moment products (<code>.psf.tt0</code>, <code>.residual.tt0</code>, <code>.weight.tt0</code>, <code>.pb.tt0</code>, <code>.sumwt.tt0</code>) agree with CASA to <code>&lt;= 6.5e-7</code> raw nRMS; higher Taylor moments and <code>.alpha</code> support on single-channel datasets are outside two-term spectral-index parity scope.</li>
 </ul>
+<h2 id="listobs-can-discard-requested-selectors"><code>listobs</code> can discard requested selectors<a class="headerlink" href="#listobs-can-discard-requested-selectors" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Status: CASA behavior casa-rs rejects (#2562)</li>
+<li>Affected code: <code>casatasks/private/task_listobs.py</code> and <code>casatools/src/tools/ms/ms_cmpt.cc</code>
+  (<code>msselect</code> and <code>doMSSelection</code>)</li>
+</ul>
+<p>CASA 6.7.6.14's generated wrapper accepts string lists for several selectors.
+The MS tool then tries to read each as a scalar, logs a type warning, and
+returns control to the task. For example, with <code>scan=["1"]</code> on the
+<code>mssel_test_small.ms</code> fixture, CASA returns all 1,058 rows, including
+scan 3. The task also forwards <code>feed</code> to the MS tool, whose selector dispatcher
+ignores the key. A nonexistent feed such as <code>feed="999"</code> gives the same full
+listing. casa-rs reports an active nonempty selector list or feed expression as
+a parameter error so an apparent successful selection cannot hide either case.</p>
+<h2 id="hanningsmooth-can-smooth-all-windows-for-a-reversed-range"><code>hanningsmooth</code> can smooth all windows for a reversed range<a class="headerlink" href="#hanningsmooth-can-smooth-all-windows-for-a-reversed-range" title="Permanent link">&para;</a></h2>
+<p>With <code>smooth_spw="1~0"</code>, CASA 6.7.6.14 expands the reversed range to an empty
+list and smooths every selected window. casa-rs rejects a reversed
+<code>smooth_spw</code> range before creating the output. An omitted selector still
+smooths all selected windows.</p>
 
 
 

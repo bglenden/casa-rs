@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["existing_report","summary_record","write_report"]};

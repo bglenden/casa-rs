@@ -298,6 +298,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#linux-prerequisites" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linux prerequisites
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#install-a-stable-release" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -823,6 +834,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#linux-prerequisites" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linux prerequisites
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#install-a-stable-release" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -926,11 +948,18 @@ python3<span class="w"> </span>--version
 </code></pre></div>
 
 <p>Release wheels are built for Python 3.10, 3.11 and 3.12.</p>
+<h2 id="linux-prerequisites">Linux prerequisites<a class="headerlink" href="#linux-prerequisites" title="Permanent link">&para;</a></h2>
+<p>Linux suites from 1.0.0-rc1 are built for <code>x86_64</code> with glibc 2.17 or newer.
+The bundled release wheels support CPython 3.10, 3.11 and 3.12. The installer
+also needs that interpreter's <code>venv</code> support.</p>
 <h2 id="install-a-stable-release">Install a stable release<a class="headerlink" href="#install-a-stable-release" title="Permanent link">&para;</a></h2>
-<p>Choose the version you want to install:</p>
-<div class="codehilite"><pre><span></span><code><span class="nv">version</span><span class="o">=</span><span class="m">0</span>.15.0
+<p>Choose a published stable version from the
+<a href="https://github.com/bglenden/casa-rs/releases">releases page</a> and set <code>version</code>
+to its tag without the leading <code>v</code>.</p>
+<div class="codehilite"><pre><span></span><code>:<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">version</span><span class="p">:?Set version to a published stable version without the leading v</span><span class="si">}</span><span class="s2">"</span>
 curl<span class="w"> </span>-fsSL<span class="w"> </span><span class="s2">"https://github.com/bglenden/casa-rs/releases/download/v</span><span class="si">${</span><span class="nv">version</span><span class="si">}</span><span class="s2">/install-casa-rs.sh"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span><span class="p">|</span><span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--version<span class="w"> </span><span class="s2">"</span><span class="nv">$version</span><span class="s2">"</span>
+<span class="w">  </span>-o<span class="w"> </span>install-casa-rs.sh<span class="w"> </span><span class="o">&amp;&amp;</span>
+<span class="w">  </span>bash<span class="w"> </span>install-casa-rs.sh<span class="w"> </span>--version<span class="w"> </span><span class="s2">"</span><span class="nv">$version</span><span class="s2">"</span><span class="w"> </span>--python<span class="w"> </span>python3.12
 </code></pre></div>
 
 <p>That creates:</p>
@@ -951,11 +980,14 @@ command a newer suite does not have, is removed. A file of your own, or a
 link elsewhere, already at one of these names is left in place, and the
 installer says so.</p>
 <h2 id="install-a-release-candidate-side-by-side">Install a release candidate side by side<a class="headerlink" href="#install-a-release-candidate-side-by-side" title="Permanent link">&para;</a></h2>
-<p>Release candidates use the same installer, but by default they update only the
-<code>rc</code> channel links and do not take over <code>current</code>:</p>
-<div class="codehilite"><pre><span></span><code><span class="nv">version</span><span class="o">=</span><span class="m">0</span>.16.0-rc1
+<p>Choose an available prerelease from the
+<a href="https://github.com/bglenden/casa-rs/releases">releases page</a> and set <code>version</code>
+to its tag without the leading <code>v</code>. The installer updates the <code>rc</code> channel
+links and preserves <code>current</code> by default.</p>
+<div class="codehilite"><pre><span></span><code>:<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">version</span><span class="p">:?Set version to a published release candidate without the leading v</span><span class="si">}</span><span class="s2">"</span>
 curl<span class="w"> </span>-fsSL<span class="w"> </span><span class="s2">"https://github.com/bglenden/casa-rs/releases/download/v</span><span class="si">${</span><span class="nv">version</span><span class="si">}</span><span class="s2">/install-casa-rs.sh"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span><span class="p">|</span><span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--version<span class="w"> </span><span class="s2">"</span><span class="nv">$version</span><span class="s2">"</span>
+<span class="w">  </span>-o<span class="w"> </span>install-casa-rs.sh<span class="w"> </span><span class="o">&amp;&amp;</span>
+<span class="w">  </span>bash<span class="w"> </span>install-casa-rs.sh<span class="w"> </span>--version<span class="w"> </span><span class="s2">"</span><span class="nv">$version</span><span class="s2">"</span><span class="w"> </span>--python<span class="w"> </span>python3.12
 </code></pre></div>
 
 <p>That creates:</p>
@@ -985,7 +1017,9 @@ python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import
 
 <p>The Python environment runs tasks through its installed <code>casars._core</code>
 extension. A wheel installed with pip provides the same <code>casars.tasks</code> and
-<code>casars.tools</code> APIs. The standalone CLI executables are available in the
+<code>casars.tools</code> APIs. When installing a downloaded wheel directly on an older
+Linux system, use <code>python -m pip install --prefer-binary &lt;wheel&gt;</code> to prefer
+a compatible NumPy wheel. The standalone CLI executables are available in the
 suite bundle.</p>
 <h2 id="stable-and-rc-installs">Stable and RC installs<a class="headerlink" href="#stable-and-rc-installs" title="Permanent link">&para;</a></h2>
 <p>Stable releases and release candidates can live on the same machine at the same

@@ -568,6 +568,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#transpose-a-casa-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Transpose a CASA image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#create-and-edit-a-native-casa-image" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -821,6 +832,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#transpose-a-casa-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Transpose a CASA image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#create-and-edit-a-native-casa-image" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -906,6 +928,19 @@
   <code>casars.tools</code> classes.</li>
 </ul>
 <h2 id="images">Images<a class="headerlink" href="#images" title="Permanent link">&para;</a></h2>
+<h3 id="transpose-a-casa-image">Transpose a CASA image<a class="headerlink" href="#transpose-a-casa-image" title="Permanent link">&para;</a></h3>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars.tasks</span><span class="w"> </span><span class="kn">import</span> <span class="n">imtrans</span>
+
+<span class="n">imtrans</span><span class="p">(</span><span class="s2">"cube.im"</span><span class="p">,</span> <span class="s2">"dec-freq-ra.im"</span><span class="p">,</span> <span class="n">order</span><span class="o">=</span><span class="s2">"1-20"</span><span class="p">)</span>
+</code></pre></div>
+
+<p>For a right ascension, declination, frequency cube, this order moves
+declination first, reverses the frequency axis, and moves right ascension
+last. A packed integer such as <code>120</code> permutes axes without reversal. A list
+such as <code>["decl", "-freq", "right"]</code> selects axes by unique name prefixes.
+The task preserves the pixel mask and world coordinates, writes a new CASA
+image, and returns <code>None</code>. The destination must be unused. Python accepts
+filesystem path objects as well as strings. The command-line form is <code>imtrans cube.im --outfile dec-freq-ra.im --order 1-20</code>.</p>
 <h3 id="create-and-edit-a-native-casa-image">Create and edit a native CASA image<a class="headerlink" href="#create-and-edit-a-native-casa-image" title="Permanent link">&para;</a></h3>
 <p>Use <code>casars.tools.image</code> to create a native image and edit its pixels and
 coordinates through the CASA Python interface:</p>

@@ -523,6 +523,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#hanning-smooth-hanningsmooth" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hanning Smooth (hanningsmooth)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#applycal-applycal" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -776,6 +787,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#transpose-image-imtrans" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Transpose Image (imtrans)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#image-math-immath" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -956,6 +978,17 @@
     <span class="md-ellipsis">
       
         List Calibration Solutions (listcal)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#list-observation-listobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        List Observation (listobs)
       
     </span>
   </a>
@@ -1584,6 +1617,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#hanning-smooth-hanningsmooth" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hanning Smooth (hanningsmooth)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#applycal-applycal" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1837,6 +1881,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#transpose-image-imtrans" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Transpose Image (imtrans)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#image-math-immath" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2024,6 +2079,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#list-observation-listobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        List Observation (listobs)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#plot-bandpass-plotbandpass" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2194,9 +2260,9 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <ul>
 <li>Parameter catalog schema version: <code>1</code></li>
 <li>Parameter surface schema version: <code>1</code></li>
-<li>Concepts: 979</li>
-<li>Surfaces: 64 (64 task, 0 session)</li>
-<li>Surface bindings: 1449</li>
+<li>Concepts: 983</li>
+<li>Surfaces: 67 (67 task, 0 session)</li>
+<li>Surface bindings: 1487</li>
 </ul>
 <table>
 <thead>
@@ -2297,6 +2363,14 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td><code>mstransform</code></td>
 <td style="text-align: right;">21</td>
 <td>Create a selected MeasurementSet subset, equivalent to CASA split.</td>
+</tr>
+<tr>
+<td><a href="#surface-hanningsmooth">Hanning Smooth</a><br><code>hanningsmooth</code></td>
+<td>task</td>
+<td style="text-align: right;">1</td>
+<td><code>mstransform</code></td>
+<td style="text-align: right;">17</td>
+<td>Apply Hanning smoothing to selected MeasurementSet spectra.</td>
 </tr>
 <tr>
 <td><a href="#surface-applycal">Applycal</a><br><code>applycal</code></td>
@@ -2483,6 +2557,14 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td>Extract a CASA-style image section</td>
 </tr>
 <tr>
+<td><a href="#surface-imtrans">Transpose Image</a><br><code>imtrans</code></td>
+<td>task</td>
+<td style="text-align: right;">1</td>
+<td><code>image_analysis</code></td>
+<td style="text-align: right;">3</td>
+<td>Permute and reverse CASA image axes</td>
+</tr>
+<tr>
 <td><a href="#surface-immath">Image Math</a><br><code>immath</code></td>
 <td>task</td>
 <td style="text-align: right;">5</td>
@@ -2617,6 +2699,14 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td><code>calibration</code></td>
 <td style="text-align: right;">7</td>
 <td>List selected antenna calibration solutions and flags.</td>
+</tr>
+<tr>
+<td><a href="#surface-listobs">List Observation</a><br><code>listobs</code></td>
+<td>task</td>
+<td style="text-align: right;">1</td>
+<td><code>msexplore</code></td>
+<td style="text-align: right;">18</td>
+<td>Summarize a selected MeasurementSet by field and scan</td>
 </tr>
 <tr>
 <td><a href="#surface-plotbandpass">Plot Bandpass</a><br><code>plotbandpass</code></td>
@@ -6262,6 +6352,165 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td><code>""</code>; optional</td>
 <td>Selection</td>
 <td>Raw TaQL WHERE expression to AND with the structured selectors<br><em>Surface:</em> casa-rs's own control: CASA's split has no msselect parameter.</td>
+</tr>
+<tr>
+<td><code>outformat</code></td>
+<td><code>ms.transform.outformat@r1</code></td>
+<td><code>choice (2 values)</code></td>
+<td><code>"msv2"</code>; optional</td>
+<td>Output</td>
+<td>MeasurementSet format written by the transform.</td>
+</tr>
+</tbody>
+</table>
+<p><a id="surface-hanningsmooth"></a></p>
+<h2 id="hanning-smooth-hanningsmooth">Hanning Smooth (<code>hanningsmooth</code>)<a class="headerlink" href="#hanning-smooth-hanningsmooth" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Kind: <code>task</code></li>
+<li>Contract version: <code>1</code></li>
+<li>Category: MeasurementSet</li>
+<li>Provider family: <code>mstransform</code></li>
+<li>Summary: Apply Hanning smoothing to selected MeasurementSet spectra.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Concept ID / revision</th>
+<th>Type / unit</th>
+<th>Default / required</th>
+<th>Group</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>vis</code></td>
+<td><code>data.input.vis@r1</code></td>
+<td><code>array&lt;path (measurement_set)&gt;</code></td>
+<td><code>""</code>; required</td>
+<td>Input</td>
+<td>Input MeasurementSet path or paths.<br><em>Surface:</em> Canonical vis maps to provider field ms.</td>
+</tr>
+<tr>
+<td><code>outputvis</code></td>
+<td><code>parameter.outputvis@r1</code></td>
+<td><code>path (measurement_set)</code></td>
+<td><code>""</code>; required</td>
+<td>Output</td>
+<td>Output MeasurementSet path.<br><em>Surface:</em> Canonical outputvis maps to provider field out.</td>
+</tr>
+<tr>
+<td><code>keepmms</code></td>
+<td><code>parameter.keepmms@r1</code></td>
+<td><code>bool</code></td>
+<td><code>true</code>; optional</td>
+<td>Output</td>
+<td>Preserve MMS structure.</td>
+</tr>
+<tr>
+<td><code>field</code></td>
+<td><code>ms.selection.field@r7</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA field selection for MeasurementSet transforms.</td>
+</tr>
+<tr>
+<td><code>spw</code></td>
+<td><code>ms.selection.spw@r5</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA spw selection for MeasurementSet transforms.</td>
+</tr>
+<tr>
+<td><code>scan</code></td>
+<td><code>ms.selection.scan@r5</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA scan selection for MeasurementSet transforms.</td>
+</tr>
+<tr>
+<td><code>antenna</code></td>
+<td><code>ms.selection.antenna@r6</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA antenna selection for MeasurementSet transforms.</td>
+</tr>
+<tr>
+<td><code>correlation</code></td>
+<td><code>ms.selection.correlation@r2</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA correlation product selection with optional spectral-window qualifiers.</td>
+</tr>
+<tr>
+<td><code>timerange</code></td>
+<td><code>ms.selection.timerange@r5</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA timerange selection for MeasurementSet transforms.</td>
+</tr>
+<tr>
+<td><code>intent</code></td>
+<td><code>ms.selection.intent@r3</code></td>
+<td><code>string</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>Intent selector.</td>
+</tr>
+<tr>
+<td><code>array</code></td>
+<td><code>ms.selection.array@r2</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA subarray selection by ARRAY_ID.</td>
+</tr>
+<tr>
+<td><code>uvrange</code></td>
+<td><code>ms.selection.uvrange@r4</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>Accepts a CASA variant and converts it to selector text during MeasurementSet selection.</td>
+</tr>
+<tr>
+<td><code>observation</code></td>
+<td><code>ms.selection.observation@r4</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>Accepts selector text or an observation ID. Preserve the input type for HISTORY.</td>
+</tr>
+<tr>
+<td><code>feed</code></td>
+<td><code>ms.selection.feed@r2</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA feed IDs and feed pair selection.</td>
+</tr>
+<tr>
+<td><code>smooth_spw</code></td>
+<td><code>hanningsmooth.smooth_spw@r1</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Data</td>
+<td>Spectral windows to smooth among those selected by spw.</td>
+</tr>
+<tr>
+<td><code>datacolumn</code></td>
+<td><code>parameter.datacolumn@r1</code></td>
+<td><code>string</code></td>
+<td><code>"all"</code>; optional</td>
+<td>Data</td>
+<td>Visibility data column used by the surface.</td>
 </tr>
 <tr>
 <td><code>outformat</code></td>
@@ -11146,6 +11395,53 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 </tr>
 </tbody>
 </table>
+<p><a id="surface-imtrans"></a></p>
+<h2 id="transpose-image-imtrans">Transpose Image (<code>imtrans</code>)<a class="headerlink" href="#transpose-image-imtrans" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Kind: <code>task</code></li>
+<li>Contract version: <code>1</code></li>
+<li>Category: Images</li>
+<li>Provider family: <code>image_analysis</code></li>
+<li>Summary: Permute and reverse CASA image axes</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Concept ID / revision</th>
+<th>Type / unit</th>
+<th>Default / required</th>
+<th>Group</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>imagename</code></td>
+<td><code>image.input.imagename@r1</code></td>
+<td><code>array&lt;path (image)&gt;</code></td>
+<td><code>""</code>; required</td>
+<td>Input</td>
+<td>Input CASA image path</td>
+</tr>
+<tr>
+<td><code>outfile</code></td>
+<td><code>parameter.outfile@r1</code></td>
+<td><code>path (image)</code></td>
+<td><code>""</code>; optional</td>
+<td>Output</td>
+<td>Output image.</td>
+</tr>
+<tr>
+<td><code>order</code></td>
+<td><code>transposition.order@r1</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Operation</td>
+<td>Input axes in output order. String forms can reverse axes with a minus prefix.<br><em>Surface:</em> Permute the input axes by zero-based index or by unique CASA axis-name prefix. A leading minus reverses that axis.</td>
+</tr>
+</tbody>
+</table>
 <p><a id="surface-immath"></a></p>
 <h2 id="image-math-immath">Image Math (<code>immath</code>)<a class="headerlink" href="#image-math-immath" title="Permanent link">&para;</a></h2>
 <ul>
@@ -11625,7 +11921,7 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td><code>array&lt;string&gt;</code></td>
 <td><code>[]</code>; optional</td>
 <td>Data</td>
-<td>Data groups to convert; empty converts every one.</td>
+<td>Data groups to convert. Empty selects the active groups and reports omitted flag snapshots.</td>
 </tr>
 <tr>
 <td><code>partitionscheme</code></td>
@@ -13349,7 +13645,7 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td><code>path (file)</code></td>
 <td><code>""</code>; optional</td>
 <td>Output</td>
-<td>Write the solution listing to a new text file. Empty writes to the terminal.</td>
+<td>Write the task's listing to a new text file. Empty writes to the terminal.</td>
 </tr>
 <tr>
 <td><code>pagerows</code></td>
@@ -13358,6 +13654,173 @@ Sources: <code>crates/casa-provider-contracts/resources/parameter-catalog.json</
 <td><code>50</code>; optional</td>
 <td>Output</td>
 <td>Maximum rows per page. Zero or a negative value prints a continuous listing.</td>
+</tr>
+</tbody>
+</table>
+<p><a id="surface-listobs"></a></p>
+<h2 id="list-observation-listobs">List Observation (<code>listobs</code>)<a class="headerlink" href="#list-observation-listobs" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Kind: <code>task</code></li>
+<li>Contract version: <code>1</code></li>
+<li>Category: MeasurementSet</li>
+<li>Provider family: <code>msexplore</code></li>
+<li>Summary: Summarize a selected MeasurementSet by field and scan</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Concept ID / revision</th>
+<th>Type / unit</th>
+<th>Default / required</th>
+<th>Group</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>vis</code></td>
+<td><code>data.input.vis@r3</code></td>
+<td><code>path (measurement_set)</code></td>
+<td><code>""</code>; required</td>
+<td>Input</td>
+<td>One input MeasurementSet path.<br><em>Surface:</em> The MeasurementSet to summarize.</td>
+</tr>
+<tr>
+<td><code>selectdata</code></td>
+<td><code>parameter.selectdata@r1</code></td>
+<td><code>bool</code></td>
+<td><code>true</code>; optional</td>
+<td>Selection</td>
+<td>Whether detailed data-selection controls are enabled.</td>
+</tr>
+<tr>
+<td><code>spw</code></td>
+<td><code>ms.selection.spw@r6</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA flagdata spw selector.<br><em>Surface:</em> Use a scalar CASA selection expression.</td>
+</tr>
+<tr>
+<td><code>field</code></td>
+<td><code>ms.selection.field@r8</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA flagdata field selector.<br><em>Surface:</em> Use a scalar CASA selection expression.</td>
+</tr>
+<tr>
+<td><code>antenna</code></td>
+<td><code>ms.selection.antenna@r7</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA flagdata antenna selector.<br><em>Surface:</em> Use a scalar CASA selection expression.</td>
+</tr>
+<tr>
+<td><code>uvrange</code></td>
+<td><code>ms.selection.uvrange@r4</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>Accepts a CASA variant and converts it to selector text during MeasurementSet selection.<br><em>Surface:</em> Use a scalar CASA selection expression.</td>
+</tr>
+<tr>
+<td><code>timerange</code></td>
+<td><code>ms.selection.timerange@r6</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA flagdata timerange selector.<br><em>Surface:</em> Use a scalar CASA selection expression.</td>
+</tr>
+<tr>
+<td><code>correlation</code></td>
+<td><code>ms.selection.correlation@r3</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA flagging agent correlation selection.<br><em>Surface:</em> Use a scalar CASA selection expression.</td>
+</tr>
+<tr>
+<td><code>scan</code></td>
+<td><code>ms.selection.scan@r6</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA flagdata scan selector.<br><em>Surface:</em> Use a scalar CASA selection expression.</td>
+</tr>
+<tr>
+<td><code>intent</code></td>
+<td><code>ms.selection.intent@r4</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA flagdata intent selector.<br><em>Surface:</em> Use a scalar CASA selection expression.</td>
+</tr>
+<tr>
+<td><code>feed</code></td>
+<td><code>ms.selection.feed@r2</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA feed IDs and feed pair selection.<br><em>Surface:</em> CASA 6.7.6.14 ignores this selector; nonempty values are refused.</td>
+</tr>
+<tr>
+<td><code>array</code></td>
+<td><code>ms.selection.array@r2</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>CASA subarray selection by ARRAY_ID.<br><em>Surface:</em> Use a scalar CASA selection expression.</td>
+</tr>
+<tr>
+<td><code>observation</code></td>
+<td><code>ms.selection.observation@r4</code></td>
+<td><code>variant</code></td>
+<td><code>""</code>; optional</td>
+<td>Selection</td>
+<td>Accepts selector text or an observation ID. Preserve the input type for HISTORY.<br><em>Surface:</em> CASA observation ID or selector expression.</td>
+</tr>
+<tr>
+<td><code>verbose</code></td>
+<td><code>parameter.verbose@r1</code></td>
+<td><code>bool</code></td>
+<td><code>true</code>; optional</td>
+<td>Output</td>
+<td>Verbose logging.<br><em>Surface:</em> Include a scan-by-scan listing in the report.</td>
+</tr>
+<tr>
+<td><code>listfile</code></td>
+<td><code>statistics.listing_file@r1</code></td>
+<td><code>path (file)</code></td>
+<td><code>""</code>; optional</td>
+<td>Output</td>
+<td>Write the task's listing to a new text file. Empty writes to the terminal.<br><em>Surface:</em> Write the report to a file. An empty string sends it to the task log.</td>
+</tr>
+<tr>
+<td><code>listunfl</code></td>
+<td><code>measurementset.summary.listunfl@r1</code></td>
+<td><code>bool</code></td>
+<td><code>false</code>; optional</td>
+<td>Output</td>
+<td>Calculate and display fractions of unflagged data as effective row counts.<br><em>Surface:</em> Include effective unflagged row counts in the report.</td>
+</tr>
+<tr>
+<td><code>cachesize</code></td>
+<td><code>measurementset.summary.cachesize@r1</code></td>
+<td><code>float</code></td>
+<td><code>50.0</code>; optional</td>
+<td>Output</td>
+<td>CASA metadata cache size in MiB. The native reader controls its own budget.<br><em>Surface:</em> Accepted for CASA calls; the native MS reader uses its own bounded I/O policy.</td>
+</tr>
+<tr>
+<td><code>overwrite</code></td>
+<td><code>output.overwrite@r1</code></td>
+<td><code>bool</code></td>
+<td><code>false</code>; optional</td>
+<td>Output</td>
+<td>Replace an existing output file</td>
 </tr>
 </tbody>
 </table>

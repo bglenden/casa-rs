@@ -606,6 +606,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#save-and-restore-flag-versions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Save and restore flag versions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#summarize-an-observation" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1049,6 +1060,17 @@
     <span class="md-ellipsis">
       
         Summarize flags
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#save-and-restore-flag-versions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Save and restore flag versions
       
     </span>
   </a>
@@ -1549,15 +1571,15 @@ in <code>.ps.zarr</code>.</p>
 <td><code>tasks.flagdata(vis=…, mode=…, action=…)</code></td>
 <td>Summarize or apply flags (<code>summary</code>, <code>manual</code>, <code>clip</code>, <code>quack</code>, <code>shadow</code>, <code>elevation</code>, <code>tfcrop</code>, <code>rflag</code>, <code>extend</code>, <code>antint</code>, <code>list</code>)</td>
 <td>Yes</td>
-<td><a href="#summarize-flags">Observation-boundary flagging</a> with <code>flagbackup=False</code> on <code>apply</code>, explicit <code>outfile</code> for <code>savepars</code>, and full MSv4 selection</td>
+<td><a href="#summarize-flags">Observation-boundary flagging</a> with automatic <a href="#save-and-restore-flag-versions">flag backups</a>, explicit <code>outfile</code> for <code>savepars</code>, and full MSv4 selection</td>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_flagdata_formats.py">Verify all modes, list mode, and preservation</a></td>
 </tr>
 <tr>
 <td><code>tasks.flagmanager(vis=…)</code></td>
-<td>Manage <code>.flagversions</code> backups</td>
-<td>Yes</td>
-<td>No (<code>vis</code> validation refusal; no MSv2 <code>.flagversions</code> backups)</td>
-<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_flagdata_formats.py">Verify flagmanager MSv4 refusal</a></td>
+<td>List, save, restore, rename, and delete named flag snapshots</td>
+<td><code>.flagversions</code> backups</td>
+<td><a href="#save-and-restore-flag-versions">Boolean flag snapshots</a> stored as XRADIO data groups</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msv4_flag_versions.py">Verify flag versions and preservation</a></td>
 </tr>
 <tr>
 <td><code>tasks.split(vis=…, outputvis=…, outformat=…)</code></td>
@@ -1567,10 +1589,17 @@ in <code>.ps.zarr</code>.</p>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_transform_formats.py">All four split pairings</a></td>
 </tr>
 <tr>
-<td><code>tasks.mstransform(vis=…, outputvis=…, outformat=…)</code></td>
-<td>Select, average, Hanning-smooth, or subtract continuum into a new MeasurementSet</td>
+<td><code>tasks.hanningsmooth(vis=…, outputvis=…, outformat=…)</code></td>
+<td>Smooth selected spectra, optionally restricted to <code>smooth_spw</code></td>
 <td>Default or <code>outformat="msv2"</code></td>
-<td><a href="#split-transform-and-concatenate-observations">Input and/or <code>outformat="msv4"</code></a> across all four format pairings (<code>regridms</code>, <code>reindex=False</code>, <code>ddistart&gt;0</code>, <code>tileshape</code>, <code>docallib</code> MSv2-only)</td>
+<td>Input and output through the streaming transform boundary</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/hanningsmooth_task_oracle.py">CASA comparison for all four Hanning pairings</a></td>
+</tr>
+<tr>
+<td><code>tasks.mstransform(vis=…, outputvis=…, outformat=…)</code></td>
+<td>Select, average, Hanning-smooth, regrid spectra, or subtract continuum into a new MeasurementSet</td>
+<td>Default or <code>outformat="msv2"</code></td>
+<td><a href="#split-transform-and-concatenate-observations">Input and/or <code>outformat="msv4"</code></a> across all four format pairings, including fixed-field spectral regridding</td>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_transform_formats.py">All four mstransform pairings</a></td>
 </tr>
 <tr>
@@ -1579,6 +1608,13 @@ in <code>.ps.zarr</code>.</p>
 <td>Default / MSv2 target</td>
 <td><a href="#split-transform-and-concatenate-observations">Input and/or <code>outformat="msv4"</code></a> across all four format pairings</td>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_transform_formats.py">All four concat pairings</a></td>
+</tr>
+<tr>
+<td><code>tasks.listobs(vis=…)</code></td>
+<td>Return a CASA summary record and optionally write a text listing</td>
+<td>Yes</td>
+<td><a href="#summarize-an-observation">Selected metadata and listing</a> with field, scan, time and window selection</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_listobs.py">CASA pairing and XRADIO check</a></td>
 </tr>
 <tr>
 <td><code>tasks.msexplore(vis=…)</code></td>
@@ -1690,9 +1726,53 @@ in <code>.ps.zarr</code>.</p>
 <h2 id="summarize-flags">Summarize flags<a class="headerlink" href="#summarize-flags" title="Permanent link">&para;</a></h2>
 <p>Use <code>tasks.flagdata(vis="target.ps.zarr", mode="summary")</code> to count stored flags and acquired samples in an MSv4
 processing set, or run mutating/calculating modes (<code>manual</code>, <code>clip</code>, <code>quack</code>, <code>shadow</code>, <code>elevation</code>, <code>tfcrop</code>, <code>rflag</code>, <code>extend</code>, <code>antint</code>, and <code>list</code>) directly against MSv4.
-When mutating an MSv4 store (<code>action="apply"</code>), set <code>flagbackup=False</code> because MSv4 stores do not maintain MSv2 <code>.flagversions</code> backup tables; <code>tasks.flagmanager</code> refuses MSv4 inputs at <code>vis</code>. <code>savepars=True</code> requires an explicit <code>outfile</code> path on MSv4 rather than writing an MSv2 <code>FLAG_CMD</code> subtable.</p>
+A mutating MSv4 apply creates one snapshot by default, including a list of
+several agents. To skip it, use <code>flagbackup=False</code>. Summary and calculate
+calls leave versions untouched. <code>savepars=True</code> requires an explicit
+<code>outfile</code> path on MSv4.</p>
 <p>Combine standard MS selection parameters (<code>field</code>, <code>scan</code>, <code>spw</code> including channel ranges such as <code>spw="0:8~15"</code>, <code>antenna</code>, <code>timerange</code>, <code>uvrange</code>, <code>observation</code>, <code>intent</code>, and <code>correlation</code>); <code>msselect</code>/TaQL expressions remain MSv2-only and fail at <code>msselect</code>. For <code>summary</code>, the report uses the stored antenna and field names, numeric scan names, and the processing set's window IDs, with <code>array="-1"</code> because MSv4 omits native <code>ARRAY_ID</code>. Channel breakdowns follow the frequency order stored in the input, and rows with all nonfinite weights are treated as grid padding and omitted.</p>
+<h2 id="save-and-restore-flag-versions">Save and restore flag versions<a class="headerlink" href="#save-and-restore-flag-versions" title="Permanent link">&para;</a></h2>
+<p>Save the current MSv4 boolean flags with
+<code>tasks.flagmanager(vis="target.ps.zarr", mode="save", versionname="before_clip")</code>.
+Each partition stores an independent flag array under the <code>flagversion_before_clip</code>
+data group, sharing the active group's visibilities, weights, UVW, and field
+and source metadata. <code>mode="list"</code> reports complete versions across all
+partitions. <code>mode="restore"</code> applies a saved mask to the active flags with
+<code>merge="replace"</code>, <code>"or"</code>, or <code>"and"</code>. Restore requires the saved and active
+flag layouts to match. If writing is interrupted, rerun the restore with the
+same version and merge mode to complete the update.</p>
+<p><code>flagdata</code> uses the same version storage and the next available
+<code>flagdata_N</code> name. It validates the MSv4 selection and the flag targets
+before saving, then holds the write intent through the update. An agent
+whose selected data group has separate flags outside the active
+<code>flagmanager</code> target raises a <code>flagbackup</code> error before mutating any flags.
+An active group that aliases a saved flag array cannot be updated, even
+with backups disabled. The MSv2 route retains CASA's earlier backup timing
+for failed selections.</p>
 <h2 id="summarize-an-observation">Summarize an observation<a class="headerlink" href="#summarize-an-observation" title="Permanent link">&para;</a></h2>
+<p>Use <code>tasks.listobs</code> for the CASA summary record and its text listing.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars</span><span class="w"> </span><span class="kn">import</span> <span class="n">tasks</span>
+
+<span class="n">summary</span> <span class="o">=</span> <span class="n">tasks</span><span class="o">.</span><span class="n">listobs</span><span class="p">(</span>
+    <span class="s2">"target.ms"</span><span class="p">,</span> <span class="n">field</span><span class="o">=</span><span class="s2">"J1617-7717"</span><span class="p">,</span> <span class="n">scan</span><span class="o">=</span><span class="s2">"1"</span><span class="p">,</span> <span class="n">spw</span><span class="o">=</span><span class="s2">"1"</span><span class="p">,</span> <span class="n">listfile</span><span class="o">=</span><span class="s2">"target.txt"</span>
+<span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">summary</span><span class="p">[</span><span class="s2">"numrecords"</span><span class="p">])</span>
+</code></pre></div>
+
+<p>An empty <code>listfile</code> sends the listing to the task log. With <code>verbose=False</code>
+the text omits the per-scan table and the record still contains scan metadata.
+With <code>listunfl=True</code> the MSv2 listing includes effective unflagged row counts.
+<code>overwrite=True</code> permits replacing an existing listing. Set <code>selectdata=False</code>
+to include the entire observation. Combine selection terms in scalar CASA
+expressions such as <code>scan="1,3"</code>. An active nonempty <code>feed</code> selector or a
+nonempty selector list raises an error. The native reader controls its memory
+budget independently of the accepted CASA <code>cachesize</code> argument.</p>
+<p>On MSv4, <code>listobs</code> uses the field, scan, time and window selection described
+below. The scan record reports <code>StateId=-1</code> and the listing uses
+<code>ArrayID=-1</code> because MSv4 lacks those MSv2 identifiers. Use the <code>SpwIds</code>
+from the same store's summary when constructing a window selection.
+MSv4 unflagged row counts and CASA's other selectors are currently
+unavailable in <code>listobs</code>.</p>
 <p>Use <code>tasks.msexplore(vis="target.ps.zarr", preset="none", format="json")</code>
 for a structured summary of an MSv4 processing set. The profile reads the
 <code>base</code> data group and requires decimal scan names that identify distinct
@@ -2087,6 +2167,10 @@ the specific losses.</p>
 <li>MSv4 carries element flags. During conversion from MSv2, a row flag
   contributes to those element flags. The original row flag and flag
   categories cannot be reconstructed from the element flags.</li>
+<li>By default, conversion carries the active observation and reports each
+  omitted named MSv4 flag snapshot. Named snapshots keep their independent
+  flags in the original processing set. Explicitly selecting a snapshot in
+  <code>datagroups</code> is refused by the current writers, which need shared flags.</li>
 <li>MSv4 stores weights and has no <code>SIGMA</code> column. When the source lacks
   <code>SIGMA</code>, an MSv2 output derives it as <code>1 / sqrt(WEIGHT)</code> for positive
   weights.</li>
@@ -2257,18 +2341,50 @@ and whole-window <code>spw</code> selectors.</p>
   tables using <code>field</code>, <code>scan</code>, and whole-window <code>spw</code> selectors.</li>
 </ul>
 <h2 id="split-transform-and-concatenate-observations">Split, transform, and concatenate observations<a class="headerlink" href="#split-transform-and-concatenate-observations" title="Permanent link">&para;</a></h2>
-<p><code>tasks.split</code>, <code>tasks.mstransform</code>, and <code>tasks.concat</code> support both MSv2 and MSv4
-inputs and can emit either format (<code>outformat="msv2"</code> or <code>"msv4"</code>, defaulting
-to <code>"msv2"</code> when omitted on <code>split</code>/<code>mstransform</code> or matching existing
-<code>concatvis</code> format on append).</p>
+<p><code>tasks.split</code>, <code>tasks.mstransform</code>, <code>tasks.hanningsmooth</code>, and <code>tasks.concat</code>
+support both MSv2 and MSv4 inputs and can emit either format
+(<code>outformat="msv2"</code> or <code>"msv4"</code>). The default is <code>"msv2"</code>, with <code>concat</code>
+matching the existing <code>concatvis</code> format on append.</p>
 <ul>
-<li><code>tasks.split</code> and <code>tasks.mstransform</code> stream through the observation boundary
+<li>
+<p><code>tasks.hanningsmooth</code> selects data with <code>spw</code> and limits smoothing within
+  that selection with <code>smooth_spw</code> (for example, <code>"0,2~4"</code>). Other selected
+  windows retain their spectra and flags. <code>datacolumn="all"</code> is the default.
+  With <code>datacolumn="corrected"</code>, the task uses observed visibilities when the
+  selected data have no corrected visibilities. MSv2 output preserves input
+  selection IDs on the MSv2 route. <code>keepmms</code> applies to MSv2-to-MSv2 transforms
+  of multi-MSs. MSv4 output uses MSv4 processing-set partitions.
+  With MSv4 input or output, specific <code>feed</code> and <code>array</code> selections and the
+  <code>FLOAT_DATA</code> and <code>LAG_DATA</code> columns are unsupported. Several visibility
+  data groups must share flags, weights, UVW, and field grids. With
+  <code>datacolumn="all"</code>, every selected partition must contain each requested
+  group present in the selection. DATA-only smoothing derives weights from
+  sigma on MSv2 input and uses stored weights on MSv4. MODEL-only smoothing
+  uses unit input weights.</p>
+</li>
+<li>
+<p><code>tasks.split</code> and <code>tasks.mstransform</code> stream through the observation boundary
   with bounded batch memory for selection (<code>field</code>, <code>spw</code>, <code>scan</code>, <code>antenna</code>,
   <code>correlation</code>, <code>timerange</code>, <code>uvrange</code>, <code>observation</code>, <code>intent</code>), <code>datacolumn</code>,
   <code>keepflags</code>, <code>timeaverage</code>/<code>timebin</code>/<code>timespan</code>, <code>chanaverage</code>/<code>chanbin</code>/<code>width</code>,
   <code>hanning</code>, and continuum subtraction (<code>fitspw</code>, <code>fitorder</code>, <code>want_cont</code>). <code>taql</code>, MMS creation
-  (<code>createmms</code>), <code>combinespws</code>, <code>regridms</code>, <code>reindex=False</code>, <code>ddistart &gt; 0</code>, <code>tileshape</code>, <code>usewtspectrum=True</code> into <code>outformat="msv2"</code>, and <code>docallib</code> on MSv4 raise typed parameter errors without
-  publishing an output.</li>
+  (<code>createmms</code>), <code>combinespws</code>, <code>reindex=False</code>, <code>ddistart &gt; 0</code>, <code>tileshape</code>, <code>usewtspectrum=True</code> into <code>outformat="msv2"</code>, and <code>docallib</code> on MSv4 raise typed parameter errors without
+  publishing an output.</p>
+</li>
+<li><code>tasks.mstransform(regridms=True)</code> can interpolate contiguous selected
+  channels onto one output grid of uniform channel width per input window.
+  When an input or output uses MSv4, the task can change between TOPO,
+  BARY, and LSRK for one selected spectral data partition with a fixed
+  J2000 or ICRS field in the first observing session at a known observatory.
+  The reference grid uses the first selected MSv2 row or MSv4 integration.
+  Each input integration is interpolated with its own epoch.
+  Other frame changes, an explicit <code>phasecenter</code>, multiple output windows
+  per input (<code>nspw&gt;1</code>), and combinations with Hanning smoothing, time
+  averaging, or continuum subtraction raise typed errors before publication.
+  A regrid of several data groups requires shared flags, weights, UVW, and
+  field grids. Channel averaging before regridding supports one data group
+  at a time. For DATA-only regrids, MSv2 derives weights from sigma and MSv4
+  uses its stored weights. MODEL-only regrids use unit weights.</li>
 <li><code>tasks.concat</code> supports all four input/output format pairings (including mixed
   MSv2 and MSv4 inputs), preserves distinct fields and spectral windows within
   <code>freqtol</code> / <code>dirtol</code>, enforces compatible target format on in-place MSv4 append,

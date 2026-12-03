@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["read"],"struct":["Read"]};
+window.SIDEBAR_ITEMS = {"fn":["read","read_with_weights"],"struct":["Read"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["imtrans_front_end"]};

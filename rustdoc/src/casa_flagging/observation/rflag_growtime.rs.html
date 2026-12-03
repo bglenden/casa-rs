@@ -3,8 +3,8 @@
 <a href=#3 id=3 data-nosnippet>3</a>
 <a href=#4 id=4 data-nosnippet>4</a></span><span class="kw">use </span>std::collections::BTreeMap;
 <a href=#5 id=5 data-nosnippet>5</a>
-<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>casa_core::measures::MjdHighPrec;
-<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>casa_ms::observation_io::UpdateSession;
+<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span><span class="kw">super</span>::FlaggingUpdate;
+<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>casa_core::measures::MjdHighPrec;
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>casa_ms::observation_io::selection::ObservationSelection;
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>casa_observation::{
 <a href=#10 id=10 data-nosnippet>10</a>    AccessRequest, BatchBuffers, CorrelationRequest, Grouping, Observation, PartitionId,
@@ -126,7 +126,7 @@
 <a href=#126 id=126 data-nosnippet>126</a>    mjd0: MjdHighPrec,
 <a href=#127 id=127 data-nosnippet>127</a>    request: <span class="kw-2">&amp;</span>FlagDataRequest,
 <a href=#128 id=128 data-nosnippet>128</a>    chunks: <span class="kw-2">&amp;</span>BTreeMap&lt;usize, Vec&lt;bool&gt;&gt;,
-<a href=#129 id=129 data-nosnippet>129</a>    session: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>UpdateSession&gt;,
+<a href=#129 id=129 data-nosnippet>129</a>    session: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>FlaggingUpdate&lt;<span class="lifetime">'_</span>&gt;&gt;,
 <a href=#130 id=130 data-nosnippet>130</a>    batch_bytes: usize,
 <a href=#131 id=131 data-nosnippet>131</a>    tracker: <span class="kw-2">&amp;mut </span>MemoryTracker,
 <a href=#132 id=132 data-nosnippet>132</a>    totals: <span class="kw-2">&amp;mut </span>Pass2Totals&lt;<span class="lifetime">'_</span>&gt;,
@@ -156,7 +156,7 @@
 <a href=#156 id=156 data-nosnippet>156</a>        batch_bytes,
 <a href=#157 id=157 data-nosnippet>157</a>    };
 <a href=#158 id=158 data-nosnippet>158</a>    <span class="kw">let </span><span class="kw-2">mut </span>updater = session
-<a href=#159 id=159 data-nosnippet>159</a>        .map(|s| s.updater(<span class="kw-2">&amp;</span>gt_req, <span class="kw-2">&amp;</span>[<span class="number">0</span>]))
+<a href=#159 id=159 data-nosnippet>159</a>        .map(|s| s.updater(<span class="kw-2">&amp;</span>gt_req))
 <a href=#160 id=160 data-nosnippet>160</a>        .transpose()
 <a href=#161 id=161 data-nosnippet>161</a>        .map_err(|e| map_obs_error(<span class="string">"&lt;obs&gt;"</span>.as_ref(), e))<span class="question-mark">?</span>;
 <a href=#162 id=162 data-nosnippet>162</a>    <span class="kw">let </span><span class="kw-2">mut </span>trav = obs

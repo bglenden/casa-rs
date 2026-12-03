@@ -2082,6 +2082,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#hanningsmooth" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        hanningsmooth
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#imhead" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2185,6 +2196,17 @@
     <span class="md-ellipsis">
       
         imsubimage
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#imtrans" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        imtrans
       
     </span>
   </a>
@@ -2445,6 +2467,17 @@
         
       </ul>
     </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#listobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        listobs
+      
+    </span>
+  </a>
   
 </li>
         
@@ -13121,6 +13154,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#hanningsmooth" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        hanningsmooth
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#imhead" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -13224,6 +13268,17 @@
     <span class="md-ellipsis">
       
         imsubimage
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#imtrans" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        imtrans
       
     </span>
   </a>
@@ -13484,6 +13539,17 @@
         
       </ul>
     </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#listobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        listobs
+      
+    </span>
+  </a>
   
 </li>
         
@@ -22464,6 +22530,17 @@ Sources: <code>resources/casa-compat/casa-6.7.6.14/</code> (read from CASA by <c
 <td style="text-align: right;">0</td>
 </tr>
 <tr>
+<td>hanningsmooth</td>
+<td>hanningsmooth</td>
+<td>yes</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
 <td>imhead</td>
 <td>imhead</td>
 <td>yes</td>
@@ -22574,6 +22651,17 @@ Sources: <code>resources/casa-compat/casa-6.7.6.14/</code> (read from CASA by <c
 <td style="text-align: right;">0</td>
 </tr>
 <tr>
+<td>imtrans</td>
+<td>imtrans</td>
+<td>yes</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
 <td>initweights</td>
 <td>initweights</td>
 <td>yes</td>
@@ -22590,6 +22678,17 @@ Sources: <code>resources/casa-compat/casa-6.7.6.14/</code> (read from CASA by <c
 <td>yes</td>
 <td style="text-align: right;">7</td>
 <td style="text-align: right;">7</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>listobs</td>
+<td>listobs</td>
+<td>yes</td>
+<td style="text-align: right;">18</td>
+<td style="text-align: right;">18</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
@@ -24800,6 +24899,18 @@ Sources: <code>resources/casa-compat/casa-6.7.6.14/</code> (read from CASA by <c
 <li>Command: <code>CASARS_CALIBRATE_BIN=&lt;native-bin&gt; casa-python tools/casa-compat/gencal_jyperk_oracle.py &lt;new-dir&gt;</code>.</li>
 <li>Receipt: <code>https://github.com/bglenden/casa-rs/pull/1969</code>.</li>
 </ul>
+<h3 id="hanningsmooth">hanningsmooth<a class="headerlink" href="#hanningsmooth" title="Permanent link">&para;</a></h3>
+<ul>
+<li>CASA source: <code>casatasks/hanningsmooth.py</code>, 16 parameters</li>
+<li>Implementation: <code>casatasks/private/task_hanningsmooth.py</code>, <code>hanningsmooth</code> (line 16): 1 return statements, 3 raise statements</li>
+<li>returns at line 57: <code>None</code></li>
+<li>Called with its defaults in an empty directory, CASA raises <code>AssertionError</code>: the vis parameter must be a path that exists ('' does not exist)</li>
+<li>CASA's signature: yes</li>
+<li>CASA parameters casa-rs lacks: none</li>
+<li>casa-rs parameters CASA lacks: <code>outformat</code></li>
+<li>Shared parameters: 16, in CASA's order: yes</li>
+<li>Defaults that differ: none</li>
+</ul>
 <h3 id="imhead">imhead<a class="headerlink" href="#imhead" title="Permanent link">&para;</a></h3>
 <ul>
 <li>CASA source: <code>casatasks/imhead.py</code>, 5 parameters</li>
@@ -24920,6 +25031,17 @@ Sources: <code>resources/casa-compat/casa-6.7.6.14/</code> (read from CASA by <c
 <li>CASA parameters casa-rs lacks: none</li>
 <li>casa-rs parameters CASA lacks: none</li>
 <li>Shared parameters: 12, in CASA's order: yes</li>
+<li>Defaults that differ: none</li>
+</ul>
+<h3 id="imtrans">imtrans<a class="headerlink" href="#imtrans" title="Permanent link">&para;</a></h3>
+<ul>
+<li>CASA source: <code>casatasks/imtrans.py</code>, 3 parameters</li>
+<li>Implementation: <code>casatasks/private/task_imtrans.py</code>, <code>imtrans</code> (line 69): 0 return statements, 2 raise statements</li>
+<li>Called with its defaults in an empty directory, CASA raises <code>AssertionError</code>: the imagename parameter must be a path that exists ('' does not exist)</li>
+<li>CASA's signature: yes</li>
+<li>CASA parameters casa-rs lacks: none</li>
+<li>casa-rs parameters CASA lacks: none</li>
+<li>Shared parameters: 3, in CASA's order: yes</li>
 <li>Defaults that differ: none</li>
 </ul>
 <h3 id="initweights">initweights<a class="headerlink" href="#initweights" title="Permanent link">&para;</a></h3>
@@ -25168,6 +25290,18 @@ Sources: <code>resources/casa-compat/casa-6.7.6.14/</code> (read from CASA by <c
 <li>Revision: <code>d3dc98cb7a2a76def5c09125cbcb2d4a7c967c35</code>; CASA: <code>6.7.6.14</code>.</li>
 <li>Command: <code>PYTHONPATH=crates/casars-python/python casa-python tools/casa-compat/listcal_oracle.py --work &lt;empty-directory&gt; --native-bin &lt;calibrate&gt;</code>.</li>
 <li>Receipt: <code>resources/casa-compat/evidence/listcal-20261119.json</code>.</li>
+</ul>
+<h3 id="listobs">listobs<a class="headerlink" href="#listobs" title="Permanent link">&para;</a></h3>
+<ul>
+<li>CASA source: <code>casatasks/listobs.py</code>, 18 parameters</li>
+<li>Implementation: <code>casatasks/private/task_listobs.py</code>, <code>listobs</code> (line 6): 1 return statements, 0 raise statements</li>
+<li>returns at line 57: <code>obs_dict</code></li>
+<li>Called with its defaults in an empty directory, CASA raises <code>AssertionError</code>: the vis parameter must be a path that exists ('' does not exist)</li>
+<li>CASA's signature: yes</li>
+<li>CASA parameters casa-rs lacks: none</li>
+<li>casa-rs parameters CASA lacks: none</li>
+<li>Shared parameters: 18, in CASA's order: yes</li>
+<li>Defaults that differ: none</li>
 </ul>
 <h3 id="mstransform">mstransform<a class="headerlink" href="#mstransform" title="Permanent link">&para;</a></h3>
 <ul>

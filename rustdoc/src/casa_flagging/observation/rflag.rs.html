@@ -3,8 +3,8 @@
 <a href=#3 id=3 data-nosnippet>3</a>
 <a href=#4 id=4 data-nosnippet>4</a></span><span class="kw">use </span>std::collections::{BTreeMap, VecDeque};
 <a href=#5 id=5 data-nosnippet>5</a>
-<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>casa_core::measures::MjdHighPrec;
-<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>casa_ms::observation_io::UpdateSession;
+<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span><span class="kw">super</span>::FlaggingUpdate;
+<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>casa_core::measures::MjdHighPrec;
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>casa_ms::observation_io::selection::ObservationSelection;
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>casa_observation::{
 <a href=#10 id=10 data-nosnippet>10</a>    AccessRequest, BatchBuffers, CorrelationRequest, FieldId, Grouping, Observation, PartitionId,
@@ -56,7 +56,7 @@
 <a href=#56 id=56 data-nosnippet>56</a>    plan: <span class="kw-2">&amp;</span>FlaggingPlan,
 <a href=#57 id=57 data-nosnippet>57</a>    write_flags: bool,
 <a href=#58 id=58 data-nosnippet>58</a>    policy: FlaggingRunPolicy,
-<a href=#59 id=59 data-nosnippet>59</a>    session: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>UpdateSession&gt;,
+<a href=#59 id=59 data-nosnippet>59</a>    session: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>FlaggingUpdate&lt;<span class="lifetime">'_</span>&gt;&gt;,
 <a href=#60 id=60 data-nosnippet>60</a>) -&gt; <span class="prelude-ty">Result</span>&lt;ObservationFlagReport, FlaggingError&gt; {
 <a href=#61 id=61 data-nosnippet>61</a>    <span class="kw">let </span><span class="kw-2">mut </span>tracker = MemoryTracker::new(policy.budget_bytes);
 <a href=#62 id=62 data-nosnippet>62</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(window_size) = request.rflag_window <span class="kw">else </span>{
@@ -602,7 +602,7 @@
 <a href=#602 id=602 data-nosnippet>602</a>    casa_arith: bool,
 <a href=#603 id=603 data-nosnippet>603</a>    mjd0: MjdHighPrec,
 <a href=#604 id=604 data-nosnippet>604</a>    chunk_thresholds: <span class="kw-2">&amp;</span>ChunkThresholdMaps,
-<a href=#605 id=605 data-nosnippet>605</a>    session: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>UpdateSession&gt;,
+<a href=#605 id=605 data-nosnippet>605</a>    session: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>FlaggingUpdate&lt;<span class="lifetime">'_</span>&gt;&gt;,
 <a href=#606 id=606 data-nosnippet>606</a>    tracker: <span class="kw-2">&amp;mut </span>MemoryTracker,
 <a href=#607 id=607 data-nosnippet>607</a>    totals: <span class="kw-2">&amp;mut </span>Pass2Totals&lt;<span class="lifetime">'_</span>&gt;,
 <a href=#608 id=608 data-nosnippet>608</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), FlaggingError&gt; {
@@ -649,7 +649,7 @@
 <a href=#649 id=649 data-nosnippet>649</a>        <span class="prelude-val">None
 <a href=#650 id=650 data-nosnippet>650</a>    </span>};
 <a href=#651 id=651 data-nosnippet>651</a>    <span class="kw">let </span><span class="kw-2">mut </span>updater = session
-<a href=#652 id=652 data-nosnippet>652</a>        .map(|s| s.updater(<span class="kw-2">&amp;</span>pass2_req, <span class="kw-2">&amp;</span>[<span class="number">0</span>]))
+<a href=#652 id=652 data-nosnippet>652</a>        .map(|s| s.updater(<span class="kw-2">&amp;</span>pass2_req))
 <a href=#653 id=653 data-nosnippet>653</a>        .transpose()
 <a href=#654 id=654 data-nosnippet>654</a>        .map_err(|e| map_obs_error(<span class="string">"&lt;obs&gt;"</span>.as_ref(), e))<span class="question-mark">?</span>;
 <a href=#655 id=655 data-nosnippet>655</a>    <span class="kw">let </span><span class="kw-2">mut </span>trav = obs

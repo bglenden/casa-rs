@@ -252,7 +252,7 @@
 <a href=#252 id=252 data-nosnippet>252</a>        <span class="self">self</span>.native
 <a href=#253 id=253 data-nosnippet>253</a>    }
 <a href=#254 id=254 data-nosnippet>254</a>
-<a href=#255 id=255 data-nosnippet>255</a>    <span class="attr">#[cfg(any(feature = <span class="string">"calibration"</span>, feature = <span class="string">"simulation"</span>))]
+<a href=#255 id=255 data-nosnippet>255</a>    <span class="attr">#[cfg(any(feature = <span class="string">"calibration"</span>, feature = <span class="string">"images"</span>, feature = <span class="string">"simulation"</span>))]
 <a href=#256 id=256 data-nosnippet>256</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>cancellation(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>TaskCancellation&gt; {
 <a href=#257 id=257 data-nosnippet>257</a>        <span class="self">self</span>.native.map(|options| <span class="kw-2">&amp;</span>options.cancel)
 <a href=#258 id=258 data-nosnippet>258</a>    }
