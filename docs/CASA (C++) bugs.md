@@ -348,6 +348,39 @@ construction policy in `mstransform`.
 Those casacore links are not the same bug, but they came out of the same cross-checking and
 parity work that surfaced this CASA-side issue.
 
+## `mstransform` preaveraging can misweight a partial spectral bin
+
+CASA 6.7.6.14 warns about preaveraging when the output channel width is at
+least twice the input width. The regression for
+[#2556](https://github.com/bglenden/casa-rs/issues/2556) selects channels 0–6 of
+the 44 GHz transform fixture and regrids from 128 MHz to 384 MHz channels.
+The equal-weight preaverage bins have sizes 3, 3, and 1. The second output
+frequency is halfway between the last two bin centres. For the first
+correlation, linear interpolation gives `24 + 3.333333j` from the middle
+bin average `8 + 8.666667j` and final input channel `40 - 2j`. CASA returned
+`14 + 3.833333j` for that channel.
+
+Both casa-rs routes average the available samples in the partial bin before
+interpolating. The test checks the resulting visibilities, flags, and mean
+weight against the calculation above.
+
+## `mstransform` regridding can flag entire windows in a multi-window selection
+
+On the vendored `mssel_test_small_multifield_spw.ms` fixture, the
+[#2556](https://github.com/bglenden/casa-rs/issues/2556) comparison selects
+observation 2 and SPWs 2–5. The scratch copy's one-receptor FEED labels are
+set to Y to match its stored YY correlation. Same-frame regridding with
+`mode="channel", start=5, width=2, nchan=22` produces four windows of 1,215 rows.
+CASA 6.7.6.14 flags every output sample in the first three windows and 20%
+in the last. The input has 20% flagged in every window, with whole flagged
+spectra. Regridding the first window alone with CASA retains its 20% flagged
+spectra and agrees with casa-rs in flags, weights, and unflagged visibilities.
+
+All four casa-rs format pairings preserve the flagged spectra in each
+window. The benchmark uses one window for paired CASA timing and retains
+four windows for comparing regridding with ordinary channel averaging on
+the native observation route.
+
 ## CASA Hogbom `niter` off-by-one bug
 
 - Date noted: 2026-04-05
