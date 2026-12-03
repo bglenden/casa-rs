@@ -321,7 +321,9 @@ impl Table {
     /// Bind a virtual column computed from a TaQL expression.
     ///
     /// The expression is evaluated per-row against stored columns during
-    /// materialization. The column must already exist in the schema.
+    /// materialization. The column must already exist in the schema. An array
+    /// expression must match the declared element type, rank, and any fixed shape.
+    /// Masked array results cannot be stored in an ordinary table cell.
     ///
     /// # C++ equivalent
     ///
