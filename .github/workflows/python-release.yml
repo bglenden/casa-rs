@@ -168,9 +168,10 @@ jobs:
                 runtime_scratch=$(mktemp -d)
                 export HOME="$runtime_scratch"
                 python=/opt/python/cp312-cp312/bin/python
+                export PATH="${python%/*}:$PATH"
                 "$python" /smoke.py "$1" "$2" "$3"
-                bash /install.sh --version "$1" --bundle "$2" --python "$python" \
-                  --install-root "$runtime_scratch/suite" --bin-dir "$runtime_scratch/bin"
+                bash -s -- --version "$1" --bundle "$2" \
+                  --install-root "$runtime_scratch/suite" --bin-dir "$runtime_scratch/bin" < /install.sh
                 "$runtime_scratch/suite/$1/python/bin/python" -c "from casars import tools; assert callable(tools.image)"
                 "$runtime_scratch/suite/$1/bin/msexplore" --protocol-info
               ' bash "$RELEASE_VERSION" "/dist/$suite" "/dist/$standalone"
