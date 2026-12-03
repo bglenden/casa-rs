@@ -117,6 +117,11 @@ impl Table {
                 "AsdmStMan column '{column}' is read-only"
             )));
         }
+        if self.is_mapped_visibility(column) {
+            return Err(TableError::Storage(format!(
+                "MappedArrayEngine column '{column}' is a computed view; write its backing column"
+            )));
+        }
         Ok(())
     }
 
@@ -194,10 +199,11 @@ impl Table {
     /// If a schema is attached, the row is validated before insertion.
     /// Returns [`TableError`] if the row violates the schema; the table is
     /// left unchanged in that case.
-    pub fn add_row(&mut self, row: RecordValue) -> Result<(), TableError> {
+    pub fn add_row(&mut self, mut row: RecordValue) -> Result<(), TableError> {
         self.require_mutable_row_registration()?;
         let auto_unlock = self.begin_buffered_mutation("add_row")?;
         let result = (|| {
+            self.initialize_mapped_values(&mut row)?;
             let mut undefined = None;
             if let Some(schema) = self.schema() {
                 validate_row_against_schema(self.row_count(), &row, schema)?;
@@ -223,10 +229,11 @@ impl Table {
     ///
     /// Callers that are not certain the row is schema-valid should keep using
     /// [`add_row`](Table::add_row).
-    pub(crate) fn append_row_bound(&mut self, row: RecordValue) -> Result<(), TableError> {
+    pub(crate) fn append_row_bound(&mut self, mut row: RecordValue) -> Result<(), TableError> {
         self.require_mutable_row_registration()?;
         let auto_unlock = self.begin_buffered_mutation("append_row_bound")?;
         let result = (|| {
+            self.initialize_mapped_values(&mut row)?;
             let undefined = self
                 .schema()
                 .map(|schema| undefined_columns_for_row(&row, schema));
@@ -264,6 +271,11 @@ impl Table {
     /// [`row_accessor_mut`](Table::row_accessor_mut).
     pub(crate) fn row_mut(&mut self, row_index: usize) -> Result<&mut RecordValue, TableError> {
         self.require_mutable_row_registration()?;
+        if self.has_mapped_visibility() {
+            return Err(TableError::Storage(
+                "mapped visibility rows require typed cell edits to update the view".into(),
+            ));
+        }
         let row_count = self.row_count();
         self.inner
             .row_mut(row_index)?
@@ -688,10 +700,14 @@ impl Table {
             validate_cell_against_schema_column(row_index, column_schema, Some(&value))?;
         }
 
+        let views = self.mapped_updates(column, &value)?;
         let row = self.inner.editable_cell_row(row_index, column)?;
 
         if schema_column.is_some() {
             row.upsert(column.to_string(), value);
+            for (name, view) in views {
+                row.upsert(name, view);
+            }
             return Ok(());
         }
 
@@ -1244,6 +1260,9 @@ impl Table {
         self.require_column(column)?;
         self.require_writable_column(column)?;
         self.require_row_index_without_loading_rows(row_index)?;
+        if self.is_mapped_backing(column)? {
+            return self.set_cell_impl(row_index, column, Value::Array(value));
+        }
         let Some(value) = self.inner.set_cached_array_cell(row_index, column, value)? else {
             return Ok(());
         };

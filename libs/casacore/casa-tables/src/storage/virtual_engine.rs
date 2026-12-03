@@ -68,6 +68,7 @@ pub(crate) fn lookup_engine(type_name: &str) -> Option<Box<dyn VirtualColumnEngi
     use super::virtual_compress::{
         CompressComplexEngine, CompressComplexVariant, CompressFloatEngine,
     };
+    use super::virtual_mapped_array::{MAPPED_VISIBILITY, MappedVisibilityEngine};
     use super::virtual_scaled_array::{ScaledColumnEngine, ScaledVariant};
     if type_name == "ForwardColumnEngine" {
         Some(Box::new(super::virtual_forward::ForwardColumnEngine))
@@ -99,6 +100,8 @@ pub(crate) fn lookup_engine(type_name: &str) -> Option<Box<dyn VirtualColumnEngi
         Some(Box::new(
             super::virtual_taql_column::VirtualTaQLColumnEngine,
         ))
+    } else if type_name == MAPPED_VISIBILITY {
+        Some(Box::new(MappedVisibilityEngine))
     } else {
         None
     }
@@ -115,12 +118,18 @@ pub(crate) fn is_virtual_engine(type_name: &str) -> bool {
         || type_name == "CompressComplex"
         || type_name == "CompressComplexSD"
         || type_name == "VirtualTaQLColumn"
+        || type_name == super::virtual_mapped_array::MAPPED_VISIBILITY
 }
 
 /// Metadata for a virtual column binding, used during save to produce
 /// the correct DM entries and column keywords in `table.dat`.
 #[derive(Debug, Clone)]
 pub(crate) enum VirtualColumnBinding {
+    /// A Complex32 view over a stored Complex64 array.
+    MappedVisibility {
+        virtual_col: String,
+        stored_col: String,
+    },
     /// A ForwardColumnEngine binding: column `col_name` reads from `ref_table`.
     Forward {
         col_name: String,

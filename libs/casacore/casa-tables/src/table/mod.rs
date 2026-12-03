@@ -32,6 +32,7 @@ mod generated_array;
 mod incremental_check;
 mod io;
 mod locking;
+mod mapped_visibility;
 mod memory;
 mod memory_manager;
 mod mutation;

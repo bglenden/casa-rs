@@ -138,6 +138,8 @@ pub enum CppTableFixture {
     ScaledArray,
     /// VirtualTaQLColumn with a computed float array and variable cell shapes.
     VirtualTaqlArray,
+    /// MappedArrayEngine: single-precision complex view of a double-precision array.
+    MappedVisibility,
     /// AipsIO variable-shape array: Float32 column "data" with ndim=2,
     /// 4 rows with shapes \[2,3\], \[3,2\], \[3,2\], \[2,3\], values 1.0..24.0.
     AipsIOVariableArray,
@@ -310,6 +312,10 @@ fn cell_fixture_entries(fixture: CppTableFixture) -> Result<CellFixtureEntries, 
         CppTableFixture::VirtualTaqlArray => (
             cpp_table_write_virtual_taql_array,
             cpp_table_verify_virtual_taql_array,
+        ),
+        CppTableFixture::MappedVisibility => (
+            cpp_table_write_mapped_visibility,
+            cpp_table_verify_mapped_visibility,
         ),
         other => return Err(format!("{other:?} has no C++ write and verify")),
     };
