@@ -308,7 +308,6 @@ fn a_mosaic_images_the_msv4_conversion_as_the_measurement_set() {
 #[test]
 fn a_refused_second_msv4_writer_does_not_create_the_first_model_group() {
     use casa_ms::observation_io::{OpenOptions, open_update};
-    use casa_observation::{UpdateTarget, WritableRole};
 
     let observation = Observation::synthesise(&[("point", POINT)]);
     let first = converted(&observation, "a-first.ps.zarr");
@@ -319,12 +318,8 @@ fn a_refused_second_msv4_writer_does_not_create_the_first_model_group() {
     let model = first.join(dataset).join("VISIBILITY_MODEL");
     let original = std::fs::read(&attrs).unwrap();
     drop(reader);
-    let held = open_update(
-        &second,
-        &OpenOptions::default(),
-        &[UpdateTarget::new("base", WritableRole::Flags)],
-    )
-    .expect("hold the second store's write intent");
+    let held = open_update(&second, &OpenOptions::default(), &[])
+        .expect("hold the second store's write intent");
 
     let result = observation.try_image_stores(
         &[&first, &second],
