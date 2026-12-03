@@ -77,6 +77,7 @@ TASKS: tuple[tuple[str, str], ...] = (
     ("immath", "casatasks"),
     ("immoments", "casatasks"),
     ("impbcor", "casatasks"),
+    ("importasdm", "casatasks"),
     ("importfits", "casatasks"),
     ("importvla", "casatasks"),
     ("initweights", "casatasks"),

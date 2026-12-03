@@ -420,6 +420,25 @@ run the exact `casa-parity` test with `--ignored --exact` and the input
 and product paths named by that case. The default `casa-parity` test
 invocation does not execute these product comparisons.
 
+**importasdm.** The paired oracle requires CASA 6.7.6.14, both public
+`unittest/importasdm` fixtures, an interpreter with the built `casars`
+package, and a separate interpreter with XRADIO 1.3.1, Zarr v3, and `s3fs`. CASA's
+data path must include `alma/asdm/sdm-v2v3-evla.xsl` for the legacy EVLA
+reference. Run both archive layouts and both eager output formats with
+
+```bash
+"$CASA_PYTHON" tools/casa-compat/importasdm_oracle.py \
+  --datapath "$CASA_TESTDATA/unittest/importasdm" \
+  --native-python "$CASARS_PYTHON" --xradio-python "$XRADIO_PYTHON" \
+  --work "$PWD/target/importasdm-oracle"
+```
+
+The readback compares the declared source, antenna and spectral identities,
+signed complex samples and UVW, per-cell flags and separate MSv2 row flags.
+It includes the EVLA applied-command and ALMA no-match cases plus a single
+planted ALMA command that selects exactly nine acquisitions. Import memory
+and elapsed time are printed from fresh processes before readback begins.
+
 **importvla.** The CASA comparisons need `--features cpp-interop-tests` and a
 CASA Python (`casa_test_support::discover_casa_python`), and write temporary
 MeasurementSets under `target/`. `cargo test -p casacore-interop

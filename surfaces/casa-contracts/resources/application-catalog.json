@@ -47,6 +47,17 @@
       "include_in_suite": true
     },
     {
+      "id": "importasdm",
+      "launch": {
+        "executable": "mstransform",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "archive"
+      ],
+      "include_in_suite": true
+    },
+    {
       "id": "tclean",
       "launch": {
         "executable": "casars-imager",

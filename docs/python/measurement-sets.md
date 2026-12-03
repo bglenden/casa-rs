@@ -14,6 +14,7 @@ in `.ps.zarr`.
 | `tasks.simalma(project=…, outformat=…)` | Create simulated ALMA observations | Default or `outformat="msv2"` | [Interferometric arrays](#simulate-and-image-one-alma-array) with `image=False`, with optional total-power dishes and atmospheric noise. Multiple outputs require `graphics="none"` | [Single- and multiple-array simulation][simalma-format-tests] |
 | `tasks.simanalyze(vis=…)` | Read stored observations for imaging | Yes | [One interferometric input](#simulate-and-image-one-alma-array), named or discovered, with one fixed field and window, `image=True`, `analyze=False` and `graphics="none"` | [Single-array simulation and imaging][simalma-format-tests] |
 | `tasks.importvla(vis=…, outformat=…)` | Create a MeasurementSet from a VLA archive | Default or `outformat="msv2"` | `outformat="msv4"` with [archive limits](#import-vla-archives) | [CASA and XRADIO archive checks][importvla-tests] |
+| `tasks.importasdm(asdm=…, vis=…, outformat=…)` | Eager import of a fixed-field ALMA ASDM or VLA SDM scan | Default or `outformat="msv2"` | `outformat="msv4"` with [ASDM profile limits](#import-alma-asdm-and-vla-sdm) | [CASA and XRADIO ASDM checks][importasdm-tests] |
 | `tasks.msconvert(vis=…)` | Read an existing MeasurementSet | Yes | Yes | [All four input/output pairings][format-tests] |
 | `tasks.msconvert(outputvis=…, outformat=…)` | Create a new MeasurementSet | `outformat="msv2"` | `outformat="msv4"` | [All four input/output pairings][format-tests] |
 | `tasks.rerefant(vis=…)` | Read antenna metadata for re-referencing a calibration table | Yes | Yes | [Read and verify the output calibration table][rerefant-tests] |
@@ -67,6 +68,7 @@ in `.ps.zarr`.
 [simobserve-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/simobserve_format_oracle.py
 [simobserve-graphics-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_simobserve_graphics.py
 [importvla-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/importvla_oracle.py
+[importasdm-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/importasdm_oracle.py
 [format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msconvert_formats.py
 [rerefant-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_rerefant_formats.py
 [smoothcal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_smoothcal_formats.py
@@ -561,6 +563,39 @@ and `.noisy.ps.zarr` products both exist, discovery selects the noisy product.
 Name the clean product explicitly to image it. Projects with discoverable
 MSv2 inputs retain the usual MSv2 selection. Use MSv2 for concatenation,
 total-power inputs, or analysis plots.
+
+## Import ALMA ASDM and VLA SDM
+
+`importasdm` reads raw fixed-field interferometric scans in the supported
+ALMA and legacy VLA SDM layouts. The initial profile handles mixed auto- and
+cross-correlations, uncorrected products, and singleton spectral bins. The
+output stores the visibility data eagerly and can reopen independently of
+the source archive. Both formats return `None`, as CASA does.
+
+```python
+from casars import tasks
+
+tasks.importasdm(asdm="raw.asdm", vis="scan.ms", scans="1",
+                 applyflags=True, flagbackup=False, process_syspower=False)
+tasks.importasdm(asdm="raw.asdm", vis="scan.ps.zarr", scans="1",
+                 outformat="msv4", applyflags=True, flagbackup=False,
+                 process_syspower=False)
+```
+
+MSv2 preserves separate row and element flags and retains online commands
+in `FLAG_CMD` when `process_flags=True`. `applyflags=True` applies the
+commands to the imported data. MSv4 stores their effect on element flags
+and reports that command history, independent row flags and ancillary
+metadata such as `CALDEVICE` and the full `SOURCE` table were projected out.
+The initial profile requires `flagbackup=False` for both output formats.
+For MSv4, also use `process_syspower=False`. Either apply the online flags
+or set `process_flags=False`.
+
+The task reports unsupported options before publishing a product. Deferred
+profiles include lazy storage, Multi-MS, total-power-only data, ephemerides
+and BDF binary flags. The [paired acceptance suite][importasdm-tests] covers
+the published ALMA and EVLA scan-1 fixtures, including exact sample and
+row-flag checks through CASA and XRADIO.
 
 ## Import VLA archives
 

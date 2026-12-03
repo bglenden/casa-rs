@@ -29,6 +29,8 @@ use crate::{MeasurementSet, MeasurementSetBuilder, MsError, SubtableColumnOverri
 pub struct Msv2CreationRow<'a> {
     /// Antenna rows in stored baseline order.
     pub antennas: [i32; 2],
+    /// Feed IDs of the two antennas.
+    pub feeds: [i32; 2],
     /// Observing array number.
     pub array: i32,
     /// Row of DATA_DESCRIPTION.
@@ -37,22 +39,31 @@ pub struct Msv2CreationRow<'a> {
     pub field: i32,
     /// Row of OBSERVATION.
     pub observation: i32,
+    /// Row of PROCESSOR, or -1 if the source does not name one.
+    pub processor: i32,
     /// Scan number in the observing session.
     pub scan: i32,
+    /// Row of STATE, or -1 if the source does not name one.
+    pub state: i32,
     /// Time in seconds in MAIN's epoch frame.
     pub time: f64,
-    /// Interval and exposure in seconds, for producers supplying one value.
-    pub integration: f64,
+    /// Centroid in seconds in MAIN's epoch frame.
+    pub time_centroid: f64,
+    /// Integration interval in seconds.
+    pub interval: f64,
+    /// On-source exposure in seconds.
+    pub exposure: f64,
     /// Row flag, independent of element and category flags.
     pub flagged: bool,
     /// UVW in metres in MAIN's UVW frame.
     pub uvw: [f64; 3],
-    /// DATA, CORRECTED_DATA, MODEL_DATA, correlation × channel.
-    pub visibilities: [&'a ArrayValue; 3],
+    /// DATA, CORRECTED_DATA, MODEL_DATA, correlation × channel. An absent
+    /// column is omitted from the acquisition and the write plan.
+    pub visibilities: [Option<&'a ArrayValue>; 3],
     /// FLAG, correlation × channel.
     pub flags: &'a ArrayValue,
-    /// FLAG_CATEGORY, correlation × channel × category.
-    pub categories: &'a ArrayValue,
+    /// FLAG_CATEGORY, correlation × channel × category, or an undefined cell.
+    pub categories: Option<&'a ArrayValue>,
     /// Stored WEIGHT, per correlation.
     pub weight: &'a ArrayValue,
     /// Stored SIGMA, per correlation.
@@ -136,9 +147,8 @@ impl Msv2MainWriter {
         })
     }
 
-    /// Append an acquisition with raw flags and per-correlation weights.
-    /// The source provides all three visibility columns. Feed IDs are 0,
-    /// processor and state IDs are -1, and time centroid equals time.
+    /// Append an acquisition with independent row and sample flags, physical
+    /// metadata keys, and per-correlation weights.
     ///
     /// # Errors
     /// If a cell's shape or value kind disagrees with the plan, or a column
@@ -148,6 +158,7 @@ impl Msv2MainWriter {
         for (column, value) in ["DATA", "CORRECTED_DATA", "MODEL_DATA"]
             .into_iter()
             .zip(row.visibilities)
+            .filter_map(|(column, value)| value.map(|value| (column, value)))
         {
             let ArrayValue::Complex32(array) = value else {
                 return Err(request_error(format!(
@@ -158,7 +169,11 @@ impl Msv2MainWriter {
                 .push_complex32_row(column, array.shape(), &casa_order(array))
                 .map_err(storage)?;
         }
-        for (column, value) in [("FLAG", row.flags), ("FLAG_CATEGORY", row.categories)] {
+        for (column, value) in [("FLAG", Some(row.flags)), ("FLAG_CATEGORY", row.categories)] {
+            let Some(value) = value else {
+                writer.push_undefined_row(column).map_err(storage)?;
+                continue;
+            };
             let ArrayValue::Bool(array) = value else {
                 return Err(request_error(format!(
                     "MAIN.{column} requires a Bool array"
@@ -186,18 +201,18 @@ impl Msv2MainWriter {
             ("ANTENNA2", ScalarValue::Int32(row.antennas[1])),
             ("ARRAY_ID", ScalarValue::Int32(row.array)),
             ("DATA_DESC_ID", ScalarValue::Int32(row.data_description)),
-            ("EXPOSURE", ScalarValue::Float64(row.integration)),
-            ("FEED1", ScalarValue::Int32(0)),
-            ("FEED2", ScalarValue::Int32(0)),
+            ("EXPOSURE", ScalarValue::Float64(row.exposure)),
+            ("FEED1", ScalarValue::Int32(row.feeds[0])),
+            ("FEED2", ScalarValue::Int32(row.feeds[1])),
             ("FIELD_ID", ScalarValue::Int32(row.field)),
             ("FLAG_ROW", ScalarValue::Bool(row.flagged)),
-            ("INTERVAL", ScalarValue::Float64(row.integration)),
+            ("INTERVAL", ScalarValue::Float64(row.interval)),
             ("OBSERVATION_ID", ScalarValue::Int32(row.observation)),
-            ("PROCESSOR_ID", ScalarValue::Int32(-1)),
+            ("PROCESSOR_ID", ScalarValue::Int32(row.processor)),
             ("SCAN_NUMBER", ScalarValue::Int32(row.scan)),
-            ("STATE_ID", ScalarValue::Int32(-1)),
+            ("STATE_ID", ScalarValue::Int32(row.state)),
             ("TIME", ScalarValue::Float64(row.time)),
-            ("TIME_CENTROID", ScalarValue::Float64(row.time)),
+            ("TIME_CENTROID", ScalarValue::Float64(row.time_centroid)),
         ] {
             writer
                 .push_scalar_row(column, Some(value))

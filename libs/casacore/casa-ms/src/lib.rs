@@ -48,6 +48,7 @@
 //!
 //! </details>
 
+pub mod asdm_import;
 mod asdm_table;
 mod builder;
 mod column_def;

@@ -23,6 +23,8 @@ mod grouping;
 mod heap;
 mod msv2;
 #[cfg(feature = "msv4")]
+pub(crate) use msv2::{POLYNOMIAL_TERMS, scan_rows};
+#[cfg(feature = "msv4")]
 mod msv4;
 mod namespace;
 #[cfg(unix)]

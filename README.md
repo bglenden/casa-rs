@@ -81,7 +81,7 @@ command-line tasks.
 
 ## CASA Compatibility
 
-The 64 CASA-named Python tasks match the parameter order, argument kinds and
+The 65 CASA-named Python tasks match the parameter order, argument kinds and
 defaults of CASA 6.7.6.14. Supported options and behavioral coverage vary by
 task. This list describes the source checkout. Published releases may lag
 it. See the [CASA compatibility reference](docs/reference/casa-compatibility.md)
@@ -92,7 +92,7 @@ for supported parameters, paired tests and remaining gaps.
 | Area | Tasks in `casars.tasks` |
 |---|---|
 | Imaging and image analysis | `exportfits`, `feather`, `imhead`, `immath`, `immoments`, `impbcor`, `importfits`, `impv`, `imregrid`, `imstat`, `imsubimage`, `imtrans`, `tclean` |
-| MeasurementSets and flagging | `concat`, `flagdata`, `flagmanager`, `hanningsmooth`, `importvla`, `initweights`, `listobs`, `mstransform`, `split`, `statwt` |
+| MeasurementSets and flagging | `concat`, `flagdata`, `flagmanager`, `hanningsmooth`, `importasdm`, `importvla`, `initweights`, `listobs`, `mstransform`, `split`, `statwt` |
 | Calibration and visibility models | `accor`, `appendantab`, `applycal`, `bandpass`, `blcal`, `calstat`, `clearcal`, `delmod`, `fluxscale`, `fringefit`, `ft`, `gaincal`, `gencal`, `getantposalma`, `getcalmodvla`, `getjyperkalma`, `listcal`, `pccor`, `polcal`, `polfromgain`, `rerefant`, `setjy`, `smoothcal`, `uvmodelfit`, `uvsub`, `wvrgcal` |
 | Plotting | `plotbandpass`, `plotms` (static plots), `plotweather` |
 | Simulation and observing utilities | `getephemtable`, `predictcomp`, `simalma`, `simanalyze`, `simobserve` |

@@ -19933,6 +19933,444 @@
         "examples": []
       },
       "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.asdm",
+      "semantic_revision": 1,
+      "casa_name": "asdm",
+      "value_domain": {
+        "kind": "path",
+        "resource_kind": "archive"
+      },
+      "normalization": {
+        "kind": "path"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "input_data",
+      "documentation": {
+        "summary": "Name of input ASDM file (directory)",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.corr_mode",
+      "semantic_revision": 1,
+      "casa_name": "corr_mode",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Correlation mode to be considered on input.",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.srt",
+      "semantic_revision": 1,
+      "casa_name": "srt",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Spectral resolution type.",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.time_sampling",
+      "semantic_revision": 1,
+      "casa_name": "time_sampling",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Specifies the time sampling (INTEGRATION and/or",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.ocorr_mode",
+      "semantic_revision": 1,
+      "casa_name": "ocorr_mode",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Output data for correlation mode AUTO_ONLY (ao) or",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.compression",
+      "semantic_revision": 1,
+      "casa_name": "compression",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Produce compressed columns in the resulting measurement",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.lazy",
+      "semantic_revision": 1,
+      "casa_name": "lazy",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Make the MS DATA column read the ASDM Binary data",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.asis",
+      "semantic_revision": 1,
+      "casa_name": "asis",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Creates verbatim copies of the ASDM tables in the output",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.wvr_corrected_data",
+      "semantic_revision": 1,
+      "casa_name": "wvr_corrected_data",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Specifies which values are considerd in the ASDM binary",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.scans",
+      "semantic_revision": 1,
+      "casa_name": "scans",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Processes only the scans specified in the option's value.",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.ignore_time",
+      "semantic_revision": 1,
+      "casa_name": "ignore_time",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "All the rows of the tables Feed, History, Pointing,",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.process_syspower",
+      "semantic_revision": 1,
+      "casa_name": "process_syspower",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "s processed if and only if this",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.process_caldevice",
+      "semantic_revision": 1,
+      "casa_name": "process_caldevice",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "The CalDevice table is processed if and only if this",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.process_pointing",
+      "semantic_revision": 1,
+      "casa_name": "process_pointing",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "The Pointing table is processed if and only if this",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.process_flags",
+      "semantic_revision": 1,
+      "casa_name": "process_flags",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Create online flags based on the Flag.xml, Antenna.xml",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.tbuff",
+      "semantic_revision": 1,
+      "casa_name": "tbuff",
+      "value_domain": {
+        "kind": "float"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Time padding buffer (seconds)",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.applyflags",
+      "semantic_revision": 1,
+      "casa_name": "applyflags",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Apply the online flags to the MS.",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.savecmds",
+      "semantic_revision": 1,
+      "casa_name": "savecmds",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Save the flag commands to an ASCII file given by the",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.outfile",
+      "semantic_revision": 1,
+      "casa_name": "outfile",
+      "value_domain": {
+        "kind": "variant"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "output_data",
+      "documentation": {
+        "summary": "Filename or list of filenames where to save the online",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.bdfflags",
+      "semantic_revision": 1,
+      "casa_name": "bdfflags",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Set the MS FLAG column according to the ASDM _binary_",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.with_pointing_correction",
+      "semantic_revision": 1,
+      "casa_name": "with_pointing_correction",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Add (ASDM::Pointing::encoder -",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.convert_ephem2geo",
+      "semantic_revision": 1,
+      "casa_name": "convert_ephem2geo",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "if True, convert any attached ephemerides to the GEO",
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.polyephem_tabtimestep",
+      "semantic_revision": 1,
+      "casa_name": "polyephem_tabtimestep",
+      "value_domain": {
+        "kind": "float"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Timestep (days) for the tabulation of polynomial",
+        "examples": []
+      },
+      "persistence_class": "profile"
     }
   ]
 }
