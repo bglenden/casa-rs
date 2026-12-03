@@ -59,34 +59,40 @@ Before qualifying the candidate, review the release-facing documentation.
   Record release procedures here and use the milestone or release notes for
   current release status.
 
-Land documentation fixes on `main` through PRs and backport the relevant edits
-if the release branch already exists. Run `just docs-check` on the edits.
+Land documentation fixes on `main` through PRs. Include the relevant
+edits when preparing the next candidate. Run `just docs-check` on the edits.
 
 ## Choose the candidate branch
 
-At feature freeze for a new series, start a temporary candidate branch
-from validated `main`. Rehearse on that branch. Create the long-lived
-`release/<major>.<minor>` branch once, at the same commit as the first
-publication tag for that series. Create the release branch earlier if the
-team needs a shared stabilization branch before the first RC is ready.
+Use `main` for shared code and documentation work. For a new series,
+prepare and rehearse on `main` if it can stay focused on the release.
+Use a temporary candidate branch if the versioned candidate needs to
+be kept separate. Create the long-lived `release/<major>.<minor>` branch
+at the first publication tag, or earlier when the team needs a shared
+stabilization branch before it can publish.
 
-Use an existing release branch for the series' remaining RCs, final
-release, and compatible patches. For 1.0, that branch is `release/1.0`.
-The branch advances as fixes land. Each tag continues to point to the
-commit published for that version. During the RC phase, limit the
-release branch to release blockers and release preparation. Continue
-development for the next release on `main`.
+Use an existing release branch for the series' RCs, final release,
+and compatible patches. For 1.0, that branch is `release/1.0`. While
+`main` is focused on 1.0, use `release/1.0` as a versioned rehearsal
+snapshot. Refresh that snapshot in one preparation PR when the next
+candidate is ready to qualify. Once `main` moves on to the next release,
+select the fixes and preparation that belong on the release branch.
+Each tag continues to point to the commit published for that version.
 
 ## Rehearse and qualify the candidate
 
 Use this sequence for an RC, final release, or patch. Keep the commit
 untagged throughout rehearsal, including in the local checkout.
 
-1. Set the release version in `Cargo.toml`, including the versioned workspace
-   dependencies, and refresh `Cargo.lock` with `cargo metadata --format-version 1`.
-   Commit the version on the candidate branch. For an existing release
-   branch, land the versioned commit through a PR. Push only branch refs
-   during preparation. The
+1. Select the `main` revision that supplies the release work. If the
+   candidate uses a separate branch, bring in the applicable changes
+   together. When the candidate is meant to contain all the selected
+   `main` work, compare the complete trees and check that any differences
+   are intentional, such as the workspace version. Set the version and
+   versioned workspace dependencies in `Cargo.toml`. Refresh `Cargo.lock`
+   with `cargo metadata --format-version 1`. Land the preparation through
+   a PR when using `main` or an existing release branch. Push only branch
+   refs during preparation. The
    [release script](agent-reference.md#release-and-installation) creates a
    local tag when it bumps the version. Prepare the versioned commit
    directly for this workflow.
@@ -137,10 +143,10 @@ workflows when qualifying a final release or patch.
 
 1. Resolve findings from rehearsal and finish the release-facing
    documentation, including the README, install guide, limitations, and
-   upgrade and rollback instructions. Land applicable fixes on `main`
-   and bring them into the candidate branch or backport them to the
-   existing release branch. Review the intervening changes and rerun the
-   affected checks on the updated candidate using the
+   upgrade and rollback instructions. Land applicable fixes on `main`.
+   When the updated candidate is ready, bring those fixes into any separate
+   candidate branch in one preparation PR. Review the intervening changes
+   and rerun the affected checks on the updated candidate using the
    [evidence-reuse rules](https://github.com/bglenden/casa-rs/blob/main/TESTING.md#evidence-source-and-turnaround).
    Rebuild any artifact whose content changed, including a package whose
    README supplies its distribution metadata.
