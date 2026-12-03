@@ -819,28 +819,26 @@ fn scan_direct_grid(
                     let find_anchor = changes_frame && (msv2.is_some() || frame_anchor.is_none());
                     for &bl in kept_baselines {
                         let s = t * in_b + bl;
-                        if find_anchor
-                            && sample_kept(b, s, sel_channels, corr_indices, selection, true)
-                        {
-                            // MSv2 uses the first selected physical row. MSv4 stores
-                            // integrations in time order and has no MAIN row IDs.
-                            let row = match msv2 {
-                                Some(obs) => obs.main_row(pid, mjd_s, b.baselines[bl]),
-                                None => Some(0),
-                            };
-                            if let Some(row) = row
-                                && frame_anchor.is_none_or(|(first, _, _)| row < first)
-                            {
-                                frame_anchor = Some((row, mjd_s, field));
-                            }
+                        if !sample_kept(b, s, sel_channels, corr_indices, selection, keep_flags) {
+                            continue;
                         }
-                        if !has_sample
-                            && sample_kept(b, s, sel_channels, corr_indices, selection, keep_flags)
+                        has_sample = true;
+                        if !find_anchor {
+                            break;
+                        }
+                        // MSv2 uses the first selected physical row. MSv4 stores
+                        // integrations in time order and has no MAIN row IDs.
+                        let row = match msv2 {
+                            Some(obs) => obs.main_row(pid, mjd_s, b.baselines[bl]),
+                            None => Some(0),
+                        };
+                        if let Some(row) = row
+                            && frame_anchor.is_none_or(|(first, _, _)| row < first)
                         {
-                            has_sample = true;
-                            if !find_anchor {
-                                break;
-                            }
+                            frame_anchor = Some((row, mjd_s, field));
+                        }
+                        if msv2.is_none() {
+                            break;
                         }
                     }
                 }

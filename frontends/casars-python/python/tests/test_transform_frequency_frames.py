@@ -131,22 +131,46 @@ def test_fixed_field_frame_change_matches_casa(
 
 
 @pytest.mark.usefixtures("measures")
-def test_fixed_field_frame_change_uses_first_selected_msv2_row(tmp_path):
+@pytest.mark.parametrize("informat,initial", [
+    ("msv2", "latest_first"), ("msv2", "first_flagged"), ("msv4", "first_flagged"),
+])
+def test_fixed_field_frame_change_uses_first_selected_integration(tmp_path, informat, initial):
     casa = pinned_casa()
     casatasks = pytest.importorskip("casatasks")
-    source = _spectral_fixture(tmp_path, casa.table, 5, latest_first=True)
-    times = _read_columns(source, casa.table, ("TIME",))["TIME"]
-    assert times[0] == max(times) and max(times) - min(times) > 5 * 3600
-    parameters = dict(datacolumn="data", regridms=True, outframe="BARY", nchan=5, start=1)
+    reorder = initial == "latest_first"
+    source = _spectral_fixture(tmp_path, casa.table, 5, latest_first=reorder)
+    with closing(casa.table()) as reader:
+        assert reader.open(str(source), nomodify=False)
+        times = reader.getcol("TIME")
+        if reorder:
+            assert times[0] == max(times) and max(times) - min(times) > 5 * 3600
+        else:
+            first = times == min(times)
+            flags = reader.getcol("FLAG")
+            flags[:, :, first] = True
+            assert reader.putcol("FLAG", flags)
+            assert reader.putcol("FLAG_ROW", first)
+    parameters = dict(
+        datacolumn="data", regridms=True, outframe="BARY", mode="channel",
+        nchan=5, start=1, keepflags=reorder,
+    )
     expected = tmp_path / "reference.ms"
     actual = tmp_path / "native.ps.zarr"
     casatasks.mstransform(vis=str(source), outputvis=str(expected), **parameters)
+    if informat == "msv4":
+        converted = tmp_path / "input.ps.zarr"
+        tasks.msconvert(vis=source, outputvis=converted, outformat="msv4")
+        source = converted
     reopened = tmp_path / "reopened.ms"
     tasks.mstransform(vis=source, outputvis=actual, outformat="msv4", **parameters)
     tasks.msconvert(vis=actual, outputvis=reopened, outformat="msv2")
     expected_freq = _read_columns(expected / "SPECTRAL_WINDOW", casa.table, ("CHAN_FREQ",))
     actual_freq = _read_columns(reopened / "SPECTRAL_WINDOW", casa.table, ("CHAN_FREQ",))
     np.testing.assert_allclose(actual_freq["CHAN_FREQ"], expected_freq["CHAN_FREQ"], atol=0.05, rtol=0)
+    expected_times = _read_columns(expected, casa.table, ("TIME",))["TIME"]
+    actual_times = _read_columns(reopened, casa.table, ("TIME",))["TIME"]
+    assert expected_times.size == (120 if reorder else 110)
+    np.testing.assert_allclose(np.sort(actual_times), np.sort(expected_times), atol=2e-6, rtol=0)
 
 
 @pytest.mark.usefixtures("measures")
