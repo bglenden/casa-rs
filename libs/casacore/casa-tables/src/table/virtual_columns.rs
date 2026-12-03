@@ -318,6 +318,54 @@ impl Table {
         Ok(())
     }
 
+    /// Bind a single-precision complex array view over a double-precision array.
+    ///
+    /// Both columns must be declared in the schema. The view keeps the backing
+    /// cell's shape, including undefined cells. Write the double-precision
+    /// source column to preserve the stored precision.
+    ///
+    /// # C++ equivalent
+    ///
+    /// `MappedArrayEngine<Complex,DComplex>`, registered by default in casacore.
+    pub fn bind_mapped_array_column(
+        &mut self,
+        virtual_col: &str,
+        stored_col: &str,
+    ) -> Result<(), TableError> {
+        use crate::schema::ColumnType;
+        use casa_core::PrimitiveType;
+
+        let schema = self.schema().ok_or_else(|| {
+            TableError::Storage("declared column types required to bind MappedArrayEngine".into())
+        })?;
+        for (name, expected) in [
+            (virtual_col, PrimitiveType::Complex32),
+            (stored_col, PrimitiveType::Complex64),
+        ] {
+            let column = schema
+                .column(name)
+                .ok_or_else(|| TableError::SchemaColumnUnknown {
+                    column: name.to_string(),
+                })?;
+            if self.is_virtual_column(name)
+                || !matches!(column.column_type(), ColumnType::Array(_))
+                || column.data_type() != Some(expected)
+            {
+                return Err(TableError::Storage(format!(
+                    "MappedArrayEngine requires a {expected:?} array column for '{name}' before binding"
+                )));
+            }
+        }
+        self.inner.note_change();
+        self.virtual_columns.insert(virtual_col.to_string());
+        self.virtual_bindings
+            .push(VirtualColumnBinding::MappedVisibility {
+                virtual_col: virtual_col.to_string(),
+                stored_col: stored_col.to_string(),
+            });
+        Ok(())
+    }
+
     /// Bind a virtual column computed from a TaQL expression.
     ///
     /// The expression is evaluated per-row against stored columns during

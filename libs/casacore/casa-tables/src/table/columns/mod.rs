@@ -112,9 +112,21 @@ impl Table {
     }
 
     pub(super) fn require_writable_column(&self, column: &str) -> Result<(), TableError> {
+        use crate::storage::virtual_engine::VirtualColumnBinding;
+        use crate::storage::virtual_mapped_array::MAPPED_VISIBILITY;
+
         if self.asdm_manages(column) {
             return Err(TableError::Storage(format!(
                 "AsdmStMan column '{column}' is read-only"
+            )));
+        }
+        if self.virtual_bindings.iter().any(|binding| {
+            matches!(binding, VirtualColumnBinding::MappedVisibility { virtual_col, .. } if virtual_col == column)
+        }) || self.dm_info.iter().any(|manager| {
+            manager.dm_type == MAPPED_VISIBILITY && manager.columns.iter().any(|name| name == column)
+        }) {
+            return Err(TableError::Storage(format!(
+                "MappedArrayEngine column '{column}' is a computed view; write its backing column"
             )));
         }
         Ok(())
