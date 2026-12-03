@@ -10,9 +10,9 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 
 - Parameter catalog schema version: `1`
 - Parameter surface schema version: `1`
-- Concepts: 982
-- Surfaces: 66 (66 task, 0 session)
-- Surface bindings: 1484
+- Concepts: 983
+- Surfaces: 67 (67 task, 0 session)
+- Surface bindings: 1487
 
 | Surface | Kind | Contract | Provider family | Parameters | Summary |
 |---|---|---:|---|---:|---|
@@ -51,6 +51,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | [Primary Beam Correction](#surface-impbcor)<br><code>impbcor</code> | task | 6 | <code>image_analysis</code> | 12 | Apply primary-beam correction to a CASA or FITS image |
 | [Position Velocity](#surface-impv)<br><code>impv</code> | task | 6 | <code>image_analysis</code> | 16 | Extract a CASA-style position-velocity image |
 | [Subimage](#surface-imsubimage)<br><code>imsubimage</code> | task | 5 | <code>image_analysis</code> | 12 | Extract a CASA-style image section |
+| [Transpose Image](#surface-imtrans)<br><code>imtrans</code> | task | 1 | <code>image_analysis</code> | 3 | Permute and reverse CASA image axes |
 | [Image Math](#surface-immath)<br><code>immath</code> | task | 5 | <code>image_analysis</code> | 16 | Evaluate mathematical expressions and spectral or polarization operations on images |
 | [Image Regrid](#surface-imregrid)<br><code>imregrid</code> | task | 6 | <code>image_analysis</code> | 10 | Regrid a CASA image onto a template image |
 | [Feather](#surface-feather)<br><code>feather</code> | task | 6 | <code>image_analysis</code> | 7 | Combine high-resolution and low-resolution images in the Fourier domain |
@@ -1509,6 +1510,22 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | <code>verbose</code> | <code>parameter.verbose@r1</code> | <code>bool</code> | <code>true</code>; optional | Output | Verbose logging. |
 | <code>stretch</code> | <code>parameter.stretch@r2</code> | <code>bool</code> | <code>false</code>; optional | Selection | Stretch the mask along the image's other axes if necessary and possible. |
 | <code>keepaxes</code> | <code>imsubimage.keepaxes@r1</code> | <code>array&lt;integer&gt;</code> | <code>[]</code>; optional | Output | Degenerate axes to keep when dropdeg drops the others. |
+
+<a id="surface-imtrans"></a>
+
+## Transpose Image (<code>imtrans</code>)
+
+- Kind: `task`
+- Contract version: `1`
+- Category: Images
+- Provider family: `image_analysis`
+- Summary: Permute and reverse CASA image axes
+
+| Parameter | Concept ID / revision | Type / unit | Default / required | Group | Summary |
+|---|---|---|---|---|---|
+| <code>imagename</code> | <code>image.input.imagename@r1</code> | <code>array&lt;path (image)&gt;</code> | <code>""</code>; required | Input | Input CASA image path |
+| <code>outfile</code> | <code>parameter.outfile@r1</code> | <code>path (image)</code> | <code>""</code>; optional | Output | Output image. |
+| <code>order</code> | <code>transposition.order@r1</code> | <code>variant</code> | <code>""</code>; optional | Operation | Input axes in output order. String forms can reverse axes with a minus prefix.<br><em>Surface:</em> Permute the input axes by zero-based index or by unique CASA axis-name prefix. A leading minus reverses that axis. |
 
 <a id="surface-immath"></a>
 

@@ -391,6 +391,17 @@
       "include_in_suite": true
     },
     {
+      "id": "imtrans",
+      "launch": {
+        "executable": "imtrans",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
       "id": "immath",
       "launch": {
         "executable": "immath",

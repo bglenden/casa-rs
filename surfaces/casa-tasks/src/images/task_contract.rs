@@ -34,6 +34,8 @@ pub enum ImageAnalysisTaskRequest {
     Impv(ImpvTaskRequest),
     /// CASA `imsubimage` style pixel-box/channel extraction.
     Imsubimage(ImsubimageRequest),
+    /// CASA `imtrans` axis permutation and reversal.
+    Imtrans(ImtransTaskRequest),
     /// CASA `immath(..., mode="evalexpr")` style image arithmetic.
     Immath(ImmathRequest),
     /// CASA `impbcor` style primary-beam correction.
@@ -62,6 +64,8 @@ pub enum ImageAnalysisTaskResult {
     Impv(PvImageSummary),
     /// Result for [`ImageAnalysisTaskRequest::Imsubimage`].
     Imsubimage(ImageSubimageSummary),
+    /// Result for [`ImageAnalysisTaskRequest::Imtrans`].
+    Imtrans(ImtransTaskOutcome),
     /// Result for [`ImageAnalysisTaskRequest::Immath`].
     Immath(ImageMathSummary),
     /// Result for [`ImageAnalysisTaskRequest::Impbcor`].
@@ -74,6 +78,26 @@ pub enum ImageAnalysisTaskResult {
     Exportfits(FitsExportSummary),
     /// Result for [`ImageAnalysisTaskRequest::Importfits`].
     Importfits(FitsImportSummary),
+}
+
+/// JSON/schema wire request for `imtrans`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ImtransTaskRequest {
+    /// Input image path.
+    pub imagename: PathBuf,
+    /// Path of the new CASA image.
+    pub outfile: PathBuf,
+    /// Packed decimal order, signed digit string, or axis name list.
+    pub order: ParameterValue,
+}
+
+/// The product of a successful `imtrans` task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ImtransTaskOutcome {
+    /// Path of the new CASA image.
+    pub outfile: PathBuf,
+    /// Axis lengths in the order stored in the output.
+    pub shape: Vec<usize>,
 }
 
 /// JSON/schema wire request for `impv`.
@@ -293,12 +317,13 @@ pub const IMAGE_ANALYSIS_TASK_PROTOCOL_NAME: &str = "casa_image_analysis_task";
 /// Stable protocol version advertised by the image-analysis task binaries.
 pub const IMAGE_ANALYSIS_TASK_PROTOCOL_VERSION: u32 = 1;
 
-pub(crate) const IMAGE_ANALYSIS_TASK_SURFACES: [&str; 11] = [
+pub(crate) const IMAGE_ANALYSIS_TASK_SURFACES: [&str; 12] = [
     "imhead",
     "imstat",
     "immoments",
     "impv",
     "imsubimage",
+    "imtrans",
     "immath",
     "impbcor",
     "imregrid",
@@ -357,6 +382,11 @@ pub(super) fn try_image_analysis_task_schema_bundle() -> Result<TaskProviderCont
                     result_kind: Some("imsubimage".to_string()),
                 },
                 TaskOperationDescriptor {
+                    name: "imtrans".to_string(),
+                    request_kind: "imtrans".to_string(),
+                    result_kind: Some("imtrans".to_string()),
+                },
+                TaskOperationDescriptor {
                     name: "immath".to_string(),
                     request_kind: "immath".to_string(),
                     result_kind: Some("immath".to_string()),
@@ -407,6 +437,7 @@ pub(super) fn try_image_analysis_task_schema_bundle() -> Result<TaskProviderCont
                     "immoments",
                     "impv",
                     "imsubimage",
+                    "imtrans",
                     "immath",
                     "impbcor",
                     "imregrid",
