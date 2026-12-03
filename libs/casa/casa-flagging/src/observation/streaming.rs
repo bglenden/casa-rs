@@ -5,10 +5,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use casa_core::measures::MjdHighPrec;
-#[cfg(feature = "msv4")]
-use casa_ms::observation_io::UpdateSession;
 use casa_ms::observation_io::selection::ObservationSelection;
-use casa_ms::observation_io::{OpenOptions, open, open_update};
+use casa_ms::observation_io::{OpenOptions, UpdateSession, open, open_update};
 use casa_observation::{
     AccessRequest, AliasScope, BatchBuffers, Catalogue, CorrelationRequest, FieldSelection,
     Grouping, Observation, ObservationError, PartitionId, PatchValues, ReadEvent, Roles,
@@ -37,7 +35,7 @@ pub(crate) fn run_single(
     let options = flagging_open_options();
 
     let mut open_update_err = None;
-    let (session, ro_obs) = if read_only {
+    let (mut session, ro_obs) = if read_only {
         let obs = open(path, &options).map_err(|e| map_obs_error(path, e))?;
         (None, Some(obs))
     } else {
@@ -69,12 +67,9 @@ pub(crate) fn run_single(
         ));
     }
 
-    #[cfg(feature = "msv4")]
-    let mut session = session;
-    #[cfg(feature = "msv4")]
     if request.flagbackup
-        && casa_ms::observation_io::is_msv4_store(path)
         && let Some(session) = &mut session
+        && session.is_msv4()
     {
         request.check_cancelled()?;
         save_flag_backup(
@@ -144,7 +139,6 @@ fn prepare_agent(
     Ok((selection, plan))
 }
 
-#[cfg(feature = "msv4")]
 fn save_flag_backup(
     path: &Path,
     session: &mut UpdateSession,
@@ -171,7 +165,6 @@ fn save_flag_backup(
         })
 }
 
-#[cfg(feature = "msv4")]
 pub(super) fn run_backed_program(
     path: &Path,
     requests: &[FlagDataRequest],

@@ -265,7 +265,8 @@ def test_flagdata_failed_backup_preserves_flags_and_existing_snapshot(tmp_path):
     header.write_text(json.dumps(document))
     before = digests(store)
 
-    with pytest.raises(ValueError, match="active flags share an array with snapshot"):
-        tasks.flagdata(vis=store, mode="manual", spw="0:1")
-    assert digests(store) == before
+    for backup, error in ((True, ValueError), (False, RuntimeError)):
+        with pytest.raises(error, match="active flags share an array with snapshot"):
+            tasks.flagdata(vis=store, mode="manual", spw="0:1", flagbackup=backup)
+        assert digests(store) == before
     assert tasks.flagmanager(vis=store, mode="list")[0]["name"] == "existing"

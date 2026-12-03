@@ -178,11 +178,13 @@ impl Msv4Observation {
             });
         }
         #[cfg(unix)]
-        let store = Arc::new(if matches!(profile, OpeningProfile::Catalogue) {
-            ReadStore::open_held(directory.clone())?
-        } else {
-            ReadStore::open_path(path)?
-        });
+        let store = Arc::new(
+            if matches!(profile, OpeningProfile::Catalogue) || options.omit_owned_flag_versions {
+                ReadStore::open_held(directory.clone())?
+            } else {
+                ReadStore::open_path(path)?
+            },
+        );
         #[cfg(not(unix))]
         let store = Arc::new(ReadStore::open_path(path)?);
         let metadata = held::metadata_bytes(&store)?;

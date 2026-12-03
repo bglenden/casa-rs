@@ -647,6 +647,67 @@ fn automatic_backup_reader_skips_only_owned_snapshot_groups() {
     assert!(scientific.data_group("flagversion_owned").is_none());
     assert!(scientific.data_group("flagversion_foreign").is_some());
     assert!(scientific.data_group("base").is_some());
+
+    let before = snapshot_all_flags(&path);
+    let report = run_observation_flagdata_with_policy(
+        &path,
+        &FlagDataRequest::default(),
+        true,
+        FlaggingRunPolicy::default(),
+    )
+    .unwrap();
+    assert!(report.report.changed_samples > 0);
+    let versions = casa_ms::observation_io::Msv4FlagVersions::open(&path).unwrap();
+    assert!(
+        versions
+            .list()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.name == "flagdata_1")
+    );
+    versions
+        .restore("flagdata_1", casa_ms::observation_io::FlagMerge::Replace)
+        .unwrap();
+    assert_eq!(snapshot_all_flags(&path), before);
+}
+
+#[test]
+fn automatic_backup_uses_the_held_msv4_store_after_its_path_changes() {
+    use casa_ms::observation_io::{Msv4FlagVersions, open_update};
+    use casa_observation::{UpdateTarget, WritableRole};
+
+    let temp = tempdir().unwrap();
+    let v2 = create_multi_spw_ms(temp.path(), "backup-path.ms", 1, 4, 4, false);
+    let path = convert_to_msv4(&v2, &temp.path().join("backup-path.ps.zarr"));
+    let mut session = open_update(
+        &path,
+        &OpenOptions {
+            omit_owned_flag_versions: true,
+            ..OpenOptions::default()
+        },
+        &[UpdateTarget::new("base", WritableRole::Flags)],
+    )
+    .unwrap();
+
+    let relocated = temp.path().join("relocated.ps.zarr");
+    std::fs::rename(&path, &relocated).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(session.is_msv4());
+    let saved = session
+        .save_flag_backup(
+            [(PartitionId(0), 0)],
+            "flagdata",
+            "before the edit",
+            16 << 20,
+        )
+        .unwrap();
+    assert_eq!(saved, "flagdata_1");
+    assert!(std::fs::read_dir(&path).unwrap().next().is_none());
+    drop(session);
+    let versions = Msv4FlagVersions::open(&relocated).unwrap();
+    let listed = versions.list().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, saved);
 }
 
 #[test]

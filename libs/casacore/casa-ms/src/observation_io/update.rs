@@ -324,6 +324,12 @@ impl UpdateSession {
         }
     }
 
+    /// Whether the held update session writes an MSv4 processing set.
+    #[must_use]
+    pub fn is_msv4(&self) -> bool {
+        !matches!(self.store, Store::V2(_))
+    }
+
     /// The declared targets as the store resolved them.
     #[must_use]
     pub fn targets(&self) -> &[ResolvedTarget] {
@@ -340,7 +346,7 @@ impl UpdateSession {
     /// # Errors
     /// For an MSv2 store, an invalid or unrestorable target, insufficient
     /// backup workspace, or a storage failure. Active flags are not changed.
-    #[cfg(all(unix, feature = "msv4"))]
+    #[cfg(unix)]
     pub fn save_flag_backup(
         &mut self,
         selected: impl IntoIterator<Item = (PartitionId, usize)>,
@@ -348,24 +354,32 @@ impl UpdateSession {
         comment: &str,
         budget: usize,
     ) -> Result<String, ObservationError> {
-        let Store::V4(update) = &self.store else {
-            return Err(ObservationError::Unsupported {
-                what: "observation-session flag backups on MSv2",
-            });
-        };
-        let targets = selected
-            .into_iter()
-            .map(|(partition, index)| {
-                self.targets
-                    .get(index)
-                    .filter(|target| target.target.role == WritableRole::Flags)
-                    .map(|target| (partition, target.variable.as_str()))
-                    .ok_or_else(|| {
-                        request_error(format!("session target {index} is not a flag target"))
+        match &self.store {
+            #[cfg(feature = "msv4")]
+            Store::V4(update) => {
+                let targets = selected
+                    .into_iter()
+                    .map(|(partition, index)| {
+                        self.targets
+                            .get(index)
+                            .filter(|target| target.target.role == WritableRole::Flags)
+                            .map(|target| (partition, target.variable.as_str()))
+                            .ok_or_else(|| {
+                                request_error(format!(
+                                    "session target {index} is not a flag target"
+                                ))
+                            })
                     })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        update.save_flag_backup(targets, prefix, comment, budget)
+                    .collect::<Result<Vec<_>, _>>()?;
+                update.save_flag_backup(targets, prefix, comment, budget)
+            }
+            Store::V2(_) => {
+                let _ = (selected, prefix, comment, budget);
+                Err(ObservationError::Unsupported {
+                    what: "observation-session flag backups on MSv2",
+                })
+            }
+        }
     }
 
     /// Initialize declared MSv4 destinations for an operation whose result

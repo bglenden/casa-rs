@@ -101,7 +101,6 @@ pub fn run_observation_program(
             });
         }
     }
-    #[cfg(feature = "msv4")]
     if write_flags
         && casa_ms::observation_io::is_msv4_store(path)
         && requests

@@ -20,7 +20,7 @@ use super::store::ReplacingStore;
 use super::update::{copy_array_chunks, erase_seed_chunks, is_safe_segment, seed_directory_bytes};
 use crate::observation_io::flag_versions::{
     FLAG_VERSION_ARRAY_PREFIX as ARRAY_PREFIX, FLAG_VERSION_GROUP_PREFIX as GROUP_PREFIX,
-    owned_flag_version_array as owned_variable,
+    owned_flag_version_array as owned_variable, snapshot_group_for_array,
 };
 use crate::observation_io::update::{Intent, request_error};
 use crate::observation_io::{FlagMerge, FlagVersionEntry, default_memory_bytes};
@@ -575,13 +575,11 @@ impl DatasetHeader {
 
     fn independent_active_flag(&self) -> Result<&str, ObservationError> {
         let active = flag_variable(self.active()?)?;
-        for (group, record) in self.groups()? {
-            if group.starts_with(GROUP_PREFIX) && flag_variable(record)? == active {
-                return Err(request_error(format!(
-                    "active flags share an array with snapshot {group} in {}",
-                    self.name
-                )));
-            }
+        if let Some(group) = snapshot_group_for_array(self.groups()?, active) {
+            return Err(request_error(format!(
+                "active flags share an array with snapshot {group} in {}",
+                self.name
+            )));
         }
         Ok(active)
     }

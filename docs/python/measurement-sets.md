@@ -117,7 +117,9 @@ same version and merge mode to complete the update.
 before saving, then holds the write intent through the update. An agent
 whose selected data group has separate flags outside the active
 `flagmanager` target raises a `flagbackup` error before mutating any flags.
-The MSv2 route retains CASA's earlier backup timing for failed selections.
+An active group that aliases a saved flag array cannot be updated, even
+with backups disabled. The MSv2 route retains CASA's earlier backup timing
+for failed selections.
 
 ## Summarize an observation
 

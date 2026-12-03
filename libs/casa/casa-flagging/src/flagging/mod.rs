@@ -81,7 +81,7 @@ mod version_backup;
 mod version_storage;
 pub use clip_models::{FlagDataModelFactory, FlagDataModelPredictor};
 pub use summary::{FlagCounts, FlagSummaryBreakdown, FlagSummaryOptions};
-#[cfg(all(unix, feature = "msv4"))]
+#[cfg(unix)]
 pub(crate) use version_backup::autosave_comment;
 pub use version_backup::{
     save_next_casa_flag_backup, save_next_flag_backup, save_next_flag_backup_without_replacing,

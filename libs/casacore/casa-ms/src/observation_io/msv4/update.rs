@@ -33,6 +33,7 @@ use super::metadata::{chunk_bytes, invalid, storage};
 use super::store::ReplacingStore;
 use super::window::Window;
 use crate::observation_io::OpenOptions;
+use crate::observation_io::flag_versions::{owned_flag_version_array, snapshot_group_for_array};
 use crate::observation_io::update::{Claim, Intent, Unit, request_error};
 use crate::schema::main_table::initial_model_visibility;
 
@@ -451,10 +452,13 @@ impl Msv4Update {
                         };
                         Target::Visibilities(Window::new(array, channels)?)
                     }
-                    WritableRole::Flags => Target::Flags(Window::new(
-                        group.flags.with_storage(Arc::clone(store)),
-                        channels,
-                    )?),
+                    WritableRole::Flags => {
+                        refuse_snapshot_flag_write(store, &dataset.path, &group.record.flag)?;
+                        Target::Flags(Window::new(
+                            group.flags.with_storage(Arc::clone(store)),
+                            channels,
+                        )?)
+                    }
                     // A weight patch may change every channel
                     // (`WeightChannels::All`).
                     WritableRole::Weights => Target::Weights(Window::new(
@@ -485,6 +489,28 @@ impl Msv4Update {
 
 fn creates_group(target: &ResolvedTarget) -> bool {
     target.target.create && target.target.role == WritableRole::Visibilities
+}
+
+fn refuse_snapshot_flag_write(
+    store: &Arc<ReplacingStore>,
+    dataset: &str,
+    flag: &str,
+) -> Result<(), ObservationError> {
+    if !owned_flag_version_array(flag) {
+        return Ok(());
+    }
+    let header = zarrs::group::Group::open(Arc::clone(store), dataset).map_err(storage)?;
+    let groups = header
+        .attributes()
+        .get("data_groups")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| invalid(format!("{dataset} has no data groups")))?;
+    if let Some(snapshot) = snapshot_group_for_array(groups, flag) {
+        return Err(request_error(format!(
+            "active flags share an array with snapshot {snapshot} in {dataset}"
+        )));
+    }
+    Ok(())
 }
 
 fn base_group<'a>(
