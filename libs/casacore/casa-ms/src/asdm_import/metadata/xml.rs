@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, ErrorKind};
 use std::path::Path;
 use std::str::FromStr;
 
@@ -88,6 +88,28 @@ pub(super) fn table(root: &Path, name: &str) -> Result<XmlTable> {
             _ => {}
         }
     }
+}
+
+/// Older manifests can omit a supplemental table, including a present Flag.xml.
+pub(super) fn supplemental_rows(
+    root: &Path,
+    name: &str,
+    expected: Option<usize>,
+) -> Result<Vec<Row>> {
+    let rows = match table(root, name) {
+        Ok(table) => table.rows,
+        Err(MetadataError::Io(error)) if error.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    if let Some(expected) = expected
+        && rows.len() != expected
+    {
+        return Err(invalid(format!(
+            "{name}.xml contains {} rows, ASDM.xml declares {expected}",
+            rows.len()
+        )));
+    }
+    Ok(rows)
 }
 
 #[derive(Debug)]

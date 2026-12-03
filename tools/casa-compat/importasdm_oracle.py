@@ -135,6 +135,13 @@ def reference_import(source, destination, apply, *, process_syspower=False):
     }), flush=True)
 
 
+def stage_archive(archive, destination, *, omit):
+    destination.mkdir()
+    for entry in archive.iterdir():
+        if entry.name != omit:
+            (destination / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+
+
 def seed_alma(archive, destination):
     windows = {
         row.findtext("spectralWindowId"): (row.findtext("name"), int(row.findtext("numChan")))
@@ -146,10 +153,7 @@ def seed_alma(archive, destination):
     name = "ALMA_RB_06#BB_1#SW-01#FULL_RES"
     assert windows["SpectralWindow_0"] == (name, 124)
     assert windows["SpectralWindow_16"] == (name, 4096)
-    destination.mkdir()
-    for entry in archive.iterdir():
-        if entry.name != "Flag.xml":
-            (destination / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+    stage_archive(archive, destination, omit="Flag.xml")
     document = ET.parse(archive / "Flag.xml")
     command = document.getroot().find("row")
     assert command.findtext("flagId") == "Flag_0"
@@ -164,6 +168,32 @@ def seed_alma(archive, destination):
             field = ET.SubElement(command, name)
         field.text = value
     document.write(destination / "Flag.xml", encoding="UTF-8", xml_declaration=True)
+
+
+def refused_import(source, workspace, scans, reason):
+    from casars import tasks
+
+    options = {**IMPORT_OPTIONS, "scans": scans}
+    for outformat in ("msv2", "msv4"):
+        before = set(workspace.iterdir())
+        try:
+            tasks.run(
+                "importasdm", workspace=workspace, asdm=source, vis=workspace / "observation",
+                applyflags=True, outformat=outformat, **options,
+            )
+        except (tasks.TaskParameterError, tasks.TaskExecutionError) as error:
+            assert reason in error.completion.message, error
+        else:
+            raise AssertionError(f"{outformat} published {source.name} scan {scans}")
+        assert set(workspace.iterdir()) == before
+
+
+def prove_system_calibration_selection(source, destination):
+    options = {**IMPORT_OPTIONS, "scans": "5"}
+    assert casa().importasdm(asdm=str(source), vis=str(destination), **options) is None
+    with table(destination / "SYSCAL") as tool:
+        assert tool.nrows() == 36
+        np.testing.assert_allclose(tool.getcell("TSYS_SPECTRUM", 0).flat[0], 109.7124, atol=1e-4)
 
 
 def cell_table(path, columns, optional=False):
@@ -599,12 +629,24 @@ def run(args):
         assert flag_difference(references["alma-commands"], references["alma-applied"]) == (0, 0, 0)
         check_seeded_alma(references["alma-applied"], references["alma-seeded"])
         # Reopen eager products after making the staged input unavailable.
-        seeded.rename(args.work / "hidden-seed")
+        hidden_seed = seeded.rename(args.work / "hidden-seed")
         actual_seed = args.work / "alma-seeded-native.ms"
         expected_seed = (args.reference_directory or args.work) / "alma-seeded.ms"
         compare_msv2(expected_seed, actual_seed, references["alma-seeded"])
         child(args.xradio_python, "--read-xradio", args.work / "alma-seeded-reference.npz",
               args.work / "alma-seeded-native.ps.zarr", xradio=True)
+        negative = args.work / "refusals"
+        negative.mkdir()
+        missing = args.work / "missing-flag.alma"
+        stage_archive(hidden_seed, missing, omit="Flag.xml")
+        child(args.native_python, "--expect-refusal", missing, negative, "1",
+              "Flag.xml contains 0 rows, ASDM.xml declares 3765")
+
+        stock = case_inputs["alma-applied"][0]
+        prove_system_calibration_selection(stock, args.work / "alma-scan5-casa.ms")
+        child(args.native_python, "--expect-refusal", stock, negative, "5",
+              "selected scans include SysCal rows")
+        print("Both native formats refused incomplete flags and selected SYSCAL before publication")
     print(f"CASA/MSv2 and XRADIO/MSv4 readback passed {', '.join(fixtures)}")
 
 
@@ -625,6 +667,9 @@ def main():
             return
         if action == "--read-xradio":
             check_xradio(Path(sys.argv[2]), Path(sys.argv[3]))
+            return
+        if action == "--expect-refusal":
+            refused_import(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[5])
             return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--datapath", required=True, type=Path, help="CASA test data's unittest/importasdm")

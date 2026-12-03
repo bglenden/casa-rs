@@ -14,7 +14,7 @@ use casa_core::{RecordField, RecordValue, Value};
 
 use super::ImportOptions;
 use crate::asdm_table::AsdmTableError;
-use xml::{keyed, table};
+use xml::{keyed, supplemental_rows, table};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MetadataError {
@@ -221,6 +221,7 @@ fn xml_allowance(root: &Path, opts: &ImportOptions) -> Result<usize> {
         "Weather",
         "CalDevice",
         "Flag",
+        "SysCal",
     ] {
         if (name == "Flag" && !opts.process_flags)
             || (name == "CalDevice" && !opts.process_caldevice)
@@ -264,6 +265,16 @@ pub(crate) fn read_metadata(
         .iter()
         .map(|r| Ok((r.get("Name")?.to_string(), r.num::<usize>("NumberRows")?)))
         .collect::<Result<BTreeMap<_, _>>>()?;
+    let flag_rows = if options.process_flags {
+        supplemental_rows(root, "Flag", cardinalities.get("Flag").copied())?
+    } else {
+        Vec::new()
+    };
+    let caldevice_rows = if options.process_caldevice {
+        supplemental_rows(root, "CalDevice", cardinalities.get("CalDevice").copied())?
+    } else {
+        Vec::new()
+    };
     let stations = keyed(root, "Station", "stationId")?;
     let mut out = ArchiveMetadata {
         limit,
@@ -274,11 +285,11 @@ pub(crate) fn read_metadata(
     catalogue::fields(root, &mut out, &mut joins)?;
     catalogue::spectra(root, &mut out, &mut joins)?;
     let times = selection::selected_main(root, scans, &mut out, &mut joins)?;
-    ancillary::read(root, &times, &stations, &joins, &mut out, options)?;
-
-    if options.process_flags {
-        selection::flags(root, &mut out, &joins)?;
-    }
+    let syscal = supplemental_rows(root, "SysCal", cardinalities.get("SysCal").copied())?;
+    ancillary::require_no_selected_syscal(syscal, &times)?;
+    ancillary::read(root, &times, &stations, &joins, &mut out)?;
+    ancillary::caldevices(caldevice_rows, &times, &joins, &mut out)?;
+    selection::flags(flag_rows, &mut out, &joins)?;
     out.count_indexes()?;
     drop(stations);
     out.limit = options.memory_bytes;

@@ -302,11 +302,8 @@ pub(super) fn selected_main(
     Ok(ranges)
 }
 
-pub(super) fn flags(root: &Path, out: &mut ArchiveMetadata, j: &Joins) -> Result<()> {
-    if !root.join("Flag.xml").is_file() {
-        return Ok(());
-    }
-    for r in table(root, "Flag")?.rows {
+pub(super) fn flags(rows: Vec<Row>, out: &mut ArchiveMetadata, j: &Joins) -> Result<()> {
+    for r in rows {
         if r.opt("pairedAntennaId").is_some() {
             return Err(unsupported("paired-antenna online flag command"));
         }

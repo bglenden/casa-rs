@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Direct ASDM acquisition batches in the shared XRADIO staging writer.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::sync::Arc;
 
 use casa_core::{
@@ -11,8 +11,8 @@ use casa_core::{
 };
 use casa_observation::{
     AntennaId, BatchBuffers, BatchHeader, Catalogue, CorrelationAxis, FieldId, ObservationId,
-    OrderedBaseline, PartitionId, PointingSeries, Roles, ScanEntry, ScanId, Sharing,
-    TimeBaselineGrid, WeightRule,
+    OrderedBaseline, PartitionEntry, PartitionId, PointingSeries, Roles, ScanEntry, ScanId,
+    Sharing, TimeBaselineGrid, WeightRule,
 };
 
 use super::archive::{Integration, Plan, over_budget};
@@ -53,6 +53,35 @@ impl Key {
 struct GridInputs {
     baselines: BTreeSet<OrderedBaseline>,
     times: Vec<(f64, FieldId)>,
+    last_file: Option<usize>,
+}
+
+struct GridBudget {
+    limit: usize,
+    used: usize,
+}
+
+impl GridBudget {
+    fn new(limit: usize) -> Self {
+        Self { limit, used: 0 }
+    }
+
+    fn charge(&mut self, bytes: usize) -> Result<()> {
+        let required = self.used.saturating_add(bytes);
+        if required > self.limit {
+            return Err(over_budget(
+                "ASDM MSv4 grids and catalogue",
+                required,
+                self.limit,
+            ));
+        }
+        self.used = required;
+        Ok(())
+    }
+
+    fn remaining(&self) -> usize {
+        self.limit - self.used
+    }
 }
 
 type Grids = Vec<(Key, TimeBaselineGrid)>;
@@ -64,10 +93,14 @@ pub(super) fn write(
     archive: &Plan,
     flags: &OnlineFlags,
 ) -> Result<Vec<Loss>> {
+    let mut budget = GridBudget::new(archive.writer_budget());
+    // Reserve the temporary metadata derived by the shared catalogue builder.
+    // Individual partitions' spectral and coordinate copies are charged below.
+    budget.charge(metadata.retained_bytes())?;
     let mut ms = MeasurementSet::create_memory(msv2::builder(&metadata)).map_err(storage)?;
     let extras = msv2::populate(&mut ms, &mut metadata, flags, options.apply_flags)?;
     let (scans, scan_lookup) = scans(&ms, &metadata)?;
-    let grids = grids(archive, &metadata, &scan_lookup)?;
+    let grids = grids(archive, &metadata, &scan_lookup, &mut budget)?;
     let layout = grids
         .iter()
         .map(|(key, grid)| Msv2CreationPartition {
@@ -78,7 +111,7 @@ pub(super) fn write(
         })
         .collect::<Vec<_>>();
     let catalogue = Arc::new(catalogue_for_creation(&ms, scans, &layout)?);
-    let chunks = plan_chunks(archive.writer_budget(), &catalogue, &grids)?;
+    let chunks = plan_chunks(budget.remaining(), &catalogue, &grids)?;
     let mut losses = msv4_subtable_losses(&ms)?;
     losses.extend(
         extras
@@ -91,7 +124,7 @@ pub(super) fn write(
     let mut writers = start_datasets(&set, &catalogue, &grids, &chunks, options)?;
     if options.process_pointing && ms.pointing().map_err(storage)?.row_count() > 0 {
         for ((_, grid), writer) in grids.iter().zip(&writers) {
-            let pointing = pointing(&ms, grid, archive.writer_budget())?;
+            let pointing = pointing(&ms, grid, budget.remaining())?;
             writer.write_pointing(&catalogue, &pointing)?;
         }
         losses.push(Loss::Column(
@@ -168,31 +201,57 @@ fn scans(ms: &MeasurementSet, metadata: &ArchiveMetadata) -> Result<(Vec<ScanEnt
     Ok((scans, ids))
 }
 
-fn grids(archive: &Plan, metadata: &ArchiveMetadata, scans: &ScanIds) -> Result<Grids> {
+fn grids(
+    archive: &Plan,
+    metadata: &ArchiveMetadata,
+    scans: &ScanIds,
+    budget: &mut GridBudget,
+) -> Result<Grids> {
+    // Cover tree nodes, geometrically growing vectors, their conversion to
+    // the final grid and catalogue, and the writer's coordinate copies.
+    const BASELINE_BYTES: usize = 5 * size_of::<OrderedBaseline>() + 3 * size_of::<usize>();
+    const TIME_BYTES: usize = 2 * size_of::<(f64, FieldId)>()
+        + 3 * (size_of::<f64>() + size_of::<FieldId>() + size_of::<ScanId>())
+        + size_of::<bool>();
+    const PARTITION_BYTES: usize = 4 * size_of::<(Key, GridInputs)>()
+        + 2 * size_of::<(Key, TimeBaselineGrid)>()
+        + 2 * size_of::<PartitionEntry>()
+        + 2 * size_of::<Msv4Writer>();
+
     let mut planned = BTreeMap::<Key, GridInputs>::new();
-    for (entry, file) in metadata.main.iter().zip(&archive.files) {
+    for (file_index, (entry, file)) in metadata.main.iter().zip(&archive.files).enumerate() {
         if entry.feeds.iter().any(|&id| id != 0) {
             return Err(unsupported(
                 "writing an ASDM with more than one feed per antenna into MSv4",
             ));
         }
-        let baselines = entry
-            .antennas
-            .iter()
-            .enumerate()
-            .flat_map(|(index, &first)| {
-                entry.antennas[index..]
-                    .iter()
-                    .map(move |&second| baseline([first, second]))
-            })
-            .collect::<Vec<_>>();
         for integration in &file.integrations {
             let (time_s, interval_s) = super::archive::integration_time(integration);
             for &description in &entry.descriptions {
-                let plan = planned
-                    .entry(Key::new(entry, description, interval_s))
-                    .or_default();
-                plan.baselines.extend(baselines.iter().copied());
+                let key = Key::new(entry, description, interval_s);
+                let plan = match planned.entry(key) {
+                    Entry::Vacant(slot) => {
+                        let window = &metadata.windows[metadata.descriptions[description].window];
+                        let vectors = 6 * size_of::<f64>();
+                        let bytes = window.frequencies.len().saturating_mul(vectors);
+                        budget.charge(PARTITION_BYTES.saturating_add(bytes))?;
+                        slot.insert(GridInputs::default())
+                    }
+                    Entry::Occupied(slot) => slot.into_mut(),
+                };
+                if plan.last_file != Some(file_index) {
+                    for (index, &first) in entry.antennas.iter().enumerate() {
+                        for &second in &entry.antennas[index..] {
+                            let baseline = baseline([first, second]);
+                            if !plan.baselines.contains(&baseline) {
+                                budget.charge(BASELINE_BYTES)?;
+                                plan.baselines.insert(baseline);
+                            }
+                        }
+                    }
+                    plan.last_file = Some(file_index);
+                }
+                budget.charge(TIME_BYTES)?;
                 plan.times.push((time_s, FieldId(entry.field as u32)));
             }
         }
@@ -223,7 +282,6 @@ fn grids(archive: &Plan, metadata: &ArchiveMetadata, scans: &ScanIds) -> Result<
 }
 
 fn plan_chunks(budget: usize, catalogue: &Catalogue, grids: &Grids) -> Result<Vec<u64>> {
-    let mut grids_bytes = 0_usize;
     let mut per_time = Vec::with_capacity(grids.len());
     for (index, (_, grid)) in grids.iter().enumerate() {
         let partition = catalogue.partition(PartitionId(index as u32));
@@ -236,11 +294,6 @@ fn plan_chunks(budget: usize, catalogue: &Catalogue, grids: &Grids) -> Result<Ve
         let payload =
             cells.saturating_mul(size_of::<Complex32>() + size_of::<f32>() + size_of::<bool>());
         per_time.push(payload.saturating_add(baselines * 5 * size_of::<f64>()));
-        grids_bytes = grids_bytes.saturating_add(
-            2 * (baselines * size_of::<OrderedBaseline>()
-                + grid.times_s.len()
-                    * (size_of::<f64>() + size_of::<FieldId>() + size_of::<ScanId>())),
-        );
     }
     // Native, packed and compression buffers can coexist while writing one
     // complete chunk. Each interleaved dataset may also hold one unfinished
@@ -248,10 +301,10 @@ fn plan_chunks(budget: usize, catalogue: &Catalogue, grids: &Grids) -> Result<Ve
     // integration can use one-time chunks without reserving a held copy.
     const WRITING_BUFFERS: usize = 3;
     let largest = per_time.iter().copied().max().unwrap_or(0);
-    let minimum = grids_bytes.saturating_add(largest.saturating_mul(WRITING_BUFFERS));
+    let minimum = largest.saturating_mul(WRITING_BUFFERS);
     let remaining = budget
         .checked_sub(minimum)
-        .ok_or_else(|| over_budget("ASDM MSv4 grids and writer", minimum, budget))?;
+        .ok_or_else(|| over_budget("ASDM MSv4 writer", minimum, budget))?;
     let share = TARGET_BATCH_BYTES.min(remaining / (grids.len() + WRITING_BUFFERS));
     Ok(grids
         .iter()
@@ -405,5 +458,50 @@ impl Buffers {
             .batch()
             .expect("finished ASDM integration batch");
         writer.write_groups_reusing(&[batch], &mut self.packing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asdm_import::{OutputFormat, metadata, pipeline_tests};
+
+    #[test]
+    #[ignore = "requires the public EVLA ASDM fixture"]
+    fn admitted_decoder_can_outgrow_the_msv4_grid_budget() {
+        let archive_path =
+            std::path::PathBuf::from(std::env::var_os("CASARS_IMPORTASDM_FIXTURES").unwrap())
+                .join("X_osro_013.55979.93803716435");
+        let workspace = tempfile::tempdir().unwrap();
+        let options = pipeline_tests::options(
+            &archive_path,
+            &workspace.path().join("observation.ps.zarr"),
+            OutputFormat::Msv4,
+        );
+        let metadata = metadata::read_metadata(&archive_path, &[(1, 1)], &options).unwrap();
+        let mut archive = Plan::new(&metadata, options.memory_bytes).unwrap();
+        let scans = ScanIds::from([((metadata.main[0].observation, 1), ScanId(0))]);
+
+        let mut full_budget = GridBudget::new(archive.writer_budget());
+        let full = grids(&archive, &metadata, &scans, &mut full_budget).unwrap();
+        assert_eq!(
+            full.iter()
+                .map(|(_, grid)| grid.times_s.len() * grid.baselines.len())
+                .sum::<usize>(),
+            12_000
+        );
+        let cap = full_budget.used - 1;
+        let mut tight = GridBudget::new(cap);
+        assert!(matches!(
+            grids(&archive, &metadata, &scans, &mut tight),
+            Err(casa_observation::ObservationError::OverBudget { .. })
+        ));
+        for file in &mut archive.files {
+            file.integrations.truncate(1);
+        }
+        let mut tight = GridBudget::new(cap);
+        let short = grids(&archive, &metadata, &scans, &mut tight).unwrap();
+        assert!(short.iter().all(|(_, grid)| grid.times_s.len() == 1));
+        assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
     }
 }
