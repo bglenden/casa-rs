@@ -26,6 +26,12 @@ python3 --version
 
 Release wheels are built for Python 3.10, 3.11 and 3.12.
 
+## Linux prerequisites
+
+Linux suites from 1.0.0-rc1 are built for `x86_64` with glibc 2.17 or newer.
+The bundled release wheels support CPython 3.10, 3.11 and 3.12. The installer
+also needs that interpreter's `venv` support.
+
 ## Install a stable release
 
 Choose the version you want to install:
