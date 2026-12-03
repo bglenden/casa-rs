@@ -21,7 +21,6 @@
 //! finishing discards what its windows hold.
 
 use std::ops::Range;
-use std::sync::Arc;
 
 use casa_observation::ObservationError;
 use num_complex::Complex32;
@@ -91,14 +90,16 @@ impl<T: Cell> Window<T>
 where
     Vec<T>: FromArrayBytes,
 {
-    /// A window over the variable at `path` of `store` that holds the
-    /// channel chunks covering `channels`.
-    pub(super) fn open(
-        store: &Arc<ReplacingStore>,
-        path: &str,
+    pub(super) fn variable(&self) -> &str {
+        self.array.path().as_str()
+    }
+
+    /// Bind a window to an array whose layout is already available.
+    pub(super) fn new(
+        array: Array<ReplacingStore>,
         channels: Range<usize>,
     ) -> Result<Self, ObservationError> {
-        let array = Array::open(store.clone(), path).map_err(storage)?;
+        let path = array.path();
         let dims = |values: &[u64]| -> Result<[usize; 4], ObservationError> {
             let values: Vec<usize> = values.iter().map(|n| *n as usize).collect();
             values

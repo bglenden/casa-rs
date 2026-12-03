@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
+import json
 from pathlib import Path
 import shutil
 
@@ -96,6 +97,67 @@ def test_clearcal_delmod_uvsub_formats(tmp_path, monkeypatch):
 
     tasks.delmod(vis="ms_trial.ps.zarr", otf=False, scr=True)
     assert not (part / "VISIBILITY_MODEL").exists()
+
+
+@pytest.mark.parametrize("group", ["base", "raw"])
+def test_uvsub_initializes_a_fresh_msv4_corrected_group(tmp_path, monkeypatch, group):
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ps.zarr")
+    original = _read_msv2_main("ms_trial.ms", sort_by_key=True)
+    part = _partition_dir("ms_trial.ps.zarr")
+    assert not (part / "VISIBILITY_CORRECTED").exists()
+    assert not (part / "VISIBILITY_MODEL").exists()
+
+    metadata = part / "zarr.json"
+    if group == "raw":
+        document = json.loads(metadata.read_text())
+        groups = document["attributes"]["data_groups"]
+        groups["raw"] = groups.pop("base")
+        metadata.write_text(json.dumps(document))
+    tasks.uvsub(vis="ms_trial.ps.zarr")
+    document = json.loads(metadata.read_text())
+    groups = document["attributes"]["data_groups"]
+    assert group in groups
+    assert groups["corrected"]["correlated_data"] == "VISIBILITY_CORRECTED"
+    if group == "raw":
+        # The MSv2 export maps a group named base to its required DATA column.
+        groups["base"] = groups.pop("raw")
+        metadata.write_text(json.dumps(document))
+    tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="fresh_uvsub.ms", outformat="msv2")
+    updated = _read_msv2_main("fresh_uvsub.ms", sort_by_key=True)
+    np.testing.assert_array_equal(updated["data"], original["data"])
+    np.testing.assert_array_equal(updated["flag"], original["flag"])
+    unit_point = np.array([1, 0, 0, 1], dtype=np.complex64)[:, None, None]
+    np.testing.assert_allclose(updated["corrected"], original["data"] - unit_point)
+    assert not (part / "VISIBILITY_MODEL").exists()
+
+
+def test_ft_creates_a_fresh_msv4_model_group(tmp_path, monkeypatch):
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ps.zarr")
+    assert not (_partition_dir("ms_trial.ps.zarr") / "VISIBILITY_MODEL").exists()
+
+    fields = tools.table()
+    assert fields.open("ms_trial.ms/FIELD")
+    longitude, latitude = fields.getcell("PHASE_DIR", 0)[:, 0]
+    assert fields.close()
+    point = tools.componentlist()
+    assert point.addcomponent(
+        flux=2.0, fluxunit="Jy", dir=f"J2000 {longitude}rad {latitude}rad",
+        shape="point", freq="1.4GHz"
+    )
+    assert point.rename("point.cl")
+    assert point.close()
+    for store in ("ms_trial.ms", "ms_trial.ps.zarr"):
+        tasks.ft(vis=store, field="0", complist="point.cl", usescratch=True)
+
+    assert (_partition_dir("ms_trial.ps.zarr") / "VISIBILITY_MODEL").is_dir()
+    tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="first_ft.ms", outformat="msv2")
+    reference = _read_msv2_main("ms_trial.ms", sort_by_key=True)
+    actual = _read_msv2_main("first_ft.ms", sort_by_key=True)
+    np.testing.assert_array_equal(actual["flag"], reference["flag"])
+    assert np.max(np.abs(reference["model"])) > 1.5
+    np.testing.assert_allclose(actual["model"], reference["model"], rtol=1e-5, atol=1e-6)
 
 
 def _collapsed_weight(readback):

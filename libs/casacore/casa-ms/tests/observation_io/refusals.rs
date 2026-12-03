@@ -339,7 +339,7 @@ fn each_data_group_keeps_its_own_field_context() {
 }
 
 /// Copy directory `from` to `to`, recursively.
-fn copy_dir(from: &Path, to: &Path) {
+pub(super) fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("dir");
     for entry in std::fs::read_dir(from)
         .expect("read")

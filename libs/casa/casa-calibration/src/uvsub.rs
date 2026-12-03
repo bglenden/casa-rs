@@ -66,9 +66,15 @@ pub fn subtract_visibility_model_msv4(
             .iter()
             .map(|c| initial_model_visibility(c.casacore_code()))
             .collect();
+        let (_, corrected_source) = partition
+            .data_group("corrected")
+            .or_else(|| partition.initialization_group())
+            .ok_or_else(|| ObservationError::InvalidStore {
+                reason: format!("{id:?} has no data group for corrected visibilities"),
+            })?;
         let req_corr = AccessRequest {
             partitions: vec![id],
-            data_group: "corrected".to_owned(),
+            data_group: corrected_source.name.clone(),
             roles: Roles {
                 values: true,
                 flags: false,

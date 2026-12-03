@@ -304,6 +304,43 @@ fn a_mosaic_images_the_msv4_conversion_as_the_measurement_set() {
     assert_store_products(&observation, &store, "mosaic", controls);
 }
 
+/// A later store refusing write intent must leave the first store untouched.
+#[test]
+fn a_refused_second_msv4_writer_does_not_create_the_first_model_group() {
+    use casa_ms::observation_io::{OpenOptions, open_update};
+
+    let observation = Observation::synthesise(&[("point", POINT)]);
+    let first = converted(&observation, "a-first.ps.zarr");
+    let second = converted(&observation, "z-held.ps.zarr");
+    let reader = casa_ms::observation_io::Msv4Observation::open(&first).unwrap();
+    let dataset = reader.dataset_name(reader.catalogue().partition_ids()[0]);
+    let attrs = first.join(dataset).join("zarr.json");
+    let model = first.join(dataset).join("VISIBILITY_MODEL");
+    let original = std::fs::read(&attrs).unwrap();
+    drop(reader);
+    let held = open_update(&second, &OpenOptions::default(), &[])
+        .expect("hold the second store's write intent");
+
+    let result = observation.try_image_stores(
+        &[&first, &second],
+        "refused-model-column",
+        json!({"niter": 2, "savemodel": "modelcolumn"}),
+    );
+    let Err(error) = result else {
+        panic!("the second store allowed a second writer");
+    };
+    assert!(
+        error.contains("already holds") && error.contains("z-held.ps.zarr"),
+        "{error}"
+    );
+    assert!(
+        std::fs::read(&attrs).unwrap() == original,
+        "first dataset's metadata changed"
+    );
+    assert!(!model.exists(), "first dataset acquired a model array");
+    drop(held);
+}
+
 /// An imaging run with `savemodel="modelcolumn"` creates and seeds the `model`
 /// data group (`VISIBILITY_MODEL`) on an MSv4 store that lacked one, and
 /// predicts the same model visibilities as `MODEL_DATA` on the MeasurementSet.
