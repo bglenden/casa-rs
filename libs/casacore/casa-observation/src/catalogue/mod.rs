@@ -405,6 +405,13 @@ impl PartitionEntry {
             .find(|(_, group)| group.name == name)
     }
 
+    /// The source group for initializing derived visibilities.
+    #[must_use]
+    pub fn initialization_group(&self) -> Option<(usize, &DataGroupEntry)> {
+        self.data_group("base")
+            .or_else(|| self.data_groups.first().map(|group| (0, group)))
+    }
+
     /// Where `correlation` is along this partition's correlation axis.
     #[must_use]
     pub fn correlation_index(&self, correlation: Correlation) -> Option<usize> {
