@@ -12,10 +12,46 @@ import time
 import numpy as np
 import pytest
 
-from casars import tools
+from casars import tasks, tools
+from test_msexplore_formats import trial_store
 from test_tools_ms import pinned_casa
 from test_tools_ms_selection_indices import same_record, two_spws_dataset
 from test_tools_msmetadata import measures, native_dataset
+
+
+@pytest.mark.parametrize("task", (tasks.split, tasks.mstransform))
+def test_copied_measurement_set_opens_in_casa_after_relocation(tmp_path, monkeypatch, task):
+    casa = pinned_casa()
+    original = trial_store(tmp_path, "ms_trial.ms")
+    output = tmp_path / "selected.ms"
+    elsewhere = tmp_path / "outside"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    with closing(casa.ms()) as ms:
+        assert ms.open(str(original))
+        reference = ms.getdata(["data", "flag"])
+    with closing(casa.table()) as table:
+        assert table.open(str(original / "ANTENNA"))
+        names = table.getcol("NAME")
+
+    task(vis=original, outputvis=output, datacolumn="data", spw="0:1~4")
+    relocated = elsewhere / "moved.ms"
+    with closing(casa.ms()) as ms:
+        assert ms.open(str(output))
+        assert ms.nrow() == reference["data"].shape[-1]
+    output.rename(relocated)
+    with closing(casa.ms()) as ms:
+        assert ms.open(str(relocated))
+        selected = ms.getdata(["data", "flag"])
+    np.testing.assert_array_equal(selected["data"], reference["data"][:, 1:5, :])
+    np.testing.assert_array_equal(selected["flag"], reference["flag"][:, 1:5, :])
+    with closing(casa.table()) as table:
+        assert table.open(str(relocated))
+        assert table.getkeyword("ANTENNA") == f"Table: {relocated / 'ANTENNA'}"
+        assert table.close()
+        assert table.open(str(relocated / "ANTENNA"))
+        np.testing.assert_array_equal(table.getcol("NAME"), names)
 
 
 def test_legacy_selection_rebases_without_changing_modern_selected_rows(two_spws_dataset):
