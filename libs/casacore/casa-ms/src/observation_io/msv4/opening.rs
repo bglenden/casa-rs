@@ -280,6 +280,12 @@ fn processing_set_names(store: &Arc<ReadStore>) -> Result<Vec<String>, Observati
     if text(root.attributes(), "type", "the processing set")? != "processing_set" {
         return Err(invalid("the root group is not a processing_set"));
     }
+    processing_set_datasets(store)
+}
+
+pub(super) fn processing_set_datasets(
+    store: &Arc<ReadStore>,
+) -> Result<Vec<String>, ObservationError> {
     let mut names = Vec::new();
     store.visit_directories("", |name| {
         if has_node(store, &format!("/{name}"))? {

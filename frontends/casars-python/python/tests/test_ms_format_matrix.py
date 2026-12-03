@@ -451,7 +451,6 @@ def test_msv2_only_tasks_and_tools_refuse_msv4_cleanly(tmp_path):
         ("plotweather", "vis", lambda: tasks.plotweather(vis=str(msv4), plotName=str(tmp_path / "pw.png"))),
         ("wvrgcal", "vis", lambda: tasks.wvrgcal(vis=str(msv4), caltable=out)),
         ("polcal", "vis", lambda: tasks.polcal(vis=str(msv4), caltable=out)),
-        ("flagmanager", "vis", lambda: tasks.flagmanager(vis=str(msv4), mode="list")),
         ("sdcal", "infile", lambda: tasks.sdcal(infile=str(msv4), outfile=out)),
         ("sdgaincal", "infile", lambda: tasks.sdgaincal(infile=str(msv4), outfile=out)),
         ("sdsmooth", "infile", lambda: tasks.sdsmooth(infile=str(msv4), outfile=out)),
