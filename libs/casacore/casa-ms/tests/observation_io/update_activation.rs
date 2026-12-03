@@ -112,14 +112,18 @@ fn owned_unpublished_model_is_reseeded_and_an_unowned_array_is_preserved() {
     let seeded = acquisitions(&store, PartitionId(0), "model");
     assert_eq!(seeded.len(), source.len());
     let unit = [1.0, 0.0, 0.0, 1.0].map(|value| Complex32::new(value, 0.0));
-    assert!(
-        source
-            .values()
-            .any(|sample| sample.values.chunks_exact(4).any(|values| values != unit))
-    );
+    assert!(source.values().any(|sample| {
+        sample
+            .values
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|values| *values != unit)
+    }));
     for (key, sample) in seeded {
+        let (values, remainder) = sample.values.as_chunks::<4>();
         assert!(
-            sample.values.chunks_exact(4).all(|values| values == unit),
+            remainder.is_empty() && values.iter().all(|values| *values == unit),
             "{key:?}"
         );
         assert_eq!(sample.flags, source[&key].flags);
