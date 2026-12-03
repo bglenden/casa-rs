@@ -152,7 +152,10 @@ fn complete_row(fields: &[Field<'_>], values: Vec<RecordField>) -> RecordValue {
     row
 }
 
-fn read_field(reader: &mut Reader<impl BufRead>, buffer: &mut Vec<u8>) -> Result<String> {
+pub(crate) fn read_field(
+    reader: &mut Reader<impl BufRead>,
+    buffer: &mut Vec<u8>,
+) -> Result<String> {
     let mut value = String::new();
     loop {
         buffer.clear();

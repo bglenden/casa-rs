@@ -74,6 +74,10 @@ command-line tasks.
   layouts, named coordinates, and data groups. Conversion reports independent
   MSv2 row flags folded into element flags and named MSv4 flag snapshots omitted
   by rewrites. See the [conversion limits](docs/python/measurement-sets.md#conversion-limits).
+- Raw ASDM import covers eager fixed-field ALMA and VLA observations.
+  The initial profile excludes lazy output, Multi-MS, moving targets,
+  total-power observations, and scans with system-calibration spectra. See the
+  [ASDM import limits](docs/python/measurement-sets.md#import-alma-asdm-and-vla-sdm).
 - Specialized casacore storage managers and deployment options are added
   when a dataset or deployment requires them. Custom C++ virtual column
   engines also require their application-specific type and conversion code.
@@ -81,7 +85,7 @@ command-line tasks.
 
 ## CASA Compatibility
 
-The 64 CASA-named Python tasks match the parameter order, argument kinds and
+The 65 CASA-named Python tasks match the parameter order, argument kinds and
 defaults of CASA 6.7.6.14. Supported options and behavioral coverage vary by
 task. This list describes the source checkout. Published releases may lag
 it. See the [CASA compatibility reference](docs/reference/casa-compatibility.md)
@@ -92,7 +96,7 @@ for supported parameters, paired tests and remaining gaps.
 | Area | Tasks in `casars.tasks` |
 |---|---|
 | Imaging and image analysis | `exportfits`, `feather`, `imhead`, `immath`, `immoments`, `impbcor`, `importfits`, `impv`, `imregrid`, `imstat`, `imsubimage`, `imtrans`, `tclean` |
-| MeasurementSets and flagging | `concat`, `flagdata`, `flagmanager`, `hanningsmooth`, `importvla`, `initweights`, `listobs`, `mstransform`, `split`, `statwt` |
+| MeasurementSets and flagging | `concat`, `flagdata`, `flagmanager`, `hanningsmooth`, `importasdm`, `importvla`, `initweights`, `listobs`, `mstransform`, `split`, `statwt` |
 | Calibration and visibility models | `accor`, `appendantab`, `applycal`, `bandpass`, `blcal`, `calstat`, `clearcal`, `delmod`, `fluxscale`, `fringefit`, `ft`, `gaincal`, `gencal`, `getantposalma`, `getcalmodvla`, `getjyperkalma`, `listcal`, `pccor`, `polcal`, `polfromgain`, `rerefant`, `setjy`, `smoothcal`, `uvmodelfit`, `uvsub`, `wvrgcal` |
 | Plotting | `plotbandpass`, `plotms` (static plots), `plotweather` |
 | Simulation and observing utilities | `getephemtable`, `predictcomp`, `simalma`, `simanalyze`, `simobserve` |

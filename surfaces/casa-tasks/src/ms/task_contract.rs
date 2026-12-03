@@ -71,6 +71,76 @@ pub struct MsTransformTaskRequest {
     pub outformat: String,
 }
 
+/// Eager disk import through the MeasurementSet command-line provider.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ImportAsdmTaskRequest {
+    /// Input raw archive directory.
+    pub asdm: PathBuf,
+    /// Output store. An empty path derives the name from the archive.
+    #[serde(default)]
+    pub vis: PathBuf,
+    /// CASA scan selection expression.
+    #[serde(default)]
+    pub scans: String,
+    /// Whether to read Flag.xml and write the online commands in MSv2.
+    #[serde(default = "default_true")]
+    pub process_flags: bool,
+    /// Apply XML commands to the imported visibility flags.
+    #[serde(default)]
+    pub applyflags: bool,
+    /// Widen the XML time range by this many seconds on each end.
+    #[serde(default)]
+    pub tbuff: f64,
+    /// Include selected pointing rows.
+    #[serde(default = "default_true")]
+    pub process_pointing: bool,
+    /// Include selected calibration device rows.
+    #[serde(default = "default_true")]
+    pub process_caldevice: bool,
+    /// Include selected system power rows.
+    #[serde(default = "default_true")]
+    pub process_syspower: bool,
+    /// Save an Original version before applying online commands.
+    #[serde(default = "default_true")]
+    pub flagbackup: bool,
+    /// Output MeasurementSet format (`msv2` or `msv4`).
+    #[serde(default = "default_msv2")]
+    pub outformat: String,
+}
+
+/// Request shapes selected by the MeasurementSet CLI's task surface.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum MsTransformProviderRequest {
+    /// Transform an existing MeasurementSet.
+    Transform(MsTransformTaskRequest),
+    /// Import a raw ASDM archive.
+    ImportAsdm(ImportAsdmTaskRequest),
+}
+
+/// Eager archive import result exposed by the generic task runner and CLI.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct ImportAsdmTaskResult {
+    /// Published MeasurementSet path.
+    pub(crate) vis: PathBuf,
+    /// Number of acquired rows written.
+    pub(crate) rows: usize,
+    /// High-water mark of resident decoded payload bytes.
+    pub(crate) peak_payload_bytes: usize,
+    /// Named metadata losses between the input archive and the requested format.
+    pub(crate) losses: Vec<String>,
+}
+
+/// Typed results produced by the MeasurementSet CLI.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum MsTransformProviderResult {
+    /// Report from a MeasurementSet transform.
+    Transform(casa_mstransform::MsTransformReport),
+    /// Report from an archive import.
+    ImportAsdm(ImportAsdmTaskResult),
+}
+
 fn default_observation() -> serde_json::Value {
     serde_json::Value::String(String::new())
 }
@@ -196,11 +266,11 @@ pub struct FlagManagerMutationResult {
     pub oldname: Option<String>,
 }
 
-/// Canonical provider bundle for `mstransform`, `split`, and `hanningsmooth`.
+/// Canonical provider bundle for transforms and eager ASDM import.
 pub fn mstransform_task_schema_bundle() -> TaskProviderContract {
-    one_shot_contract::<MsTransformTaskRequest, casa_mstransform::MsTransformReport>(
+    one_shot_contract::<MsTransformProviderRequest, MsTransformProviderResult>(
         "casa_ms_transform_task",
-        &["mstransform", "split", "hanningsmooth"],
+        &["mstransform", "split", "hanningsmooth", "importasdm"],
     )
 }
 
