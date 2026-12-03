@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use super::FlaggingUpdate;
 use casa_core::measures::MjdHighPrec;
-use casa_ms::observation_io::UpdateSession;
 use casa_ms::observation_io::selection::ObservationSelection;
 use casa_observation::{
     AccessRequest, BatchBuffers, Catalogue, CorrelationRequest, Grouping, Observation, PartitionId,
@@ -40,7 +40,7 @@ pub(crate) fn run_extend(
     plan: &FlaggingPlan,
     write_flags: bool,
     policy: FlaggingRunPolicy,
-    session: Option<&UpdateSession>,
+    session: Option<&FlaggingUpdate<'_>>,
 ) -> Result<ObservationFlagReport, FlaggingError> {
     if !valid_request(request) {
         let (peak_memory, peak_total_bytes) = MemoryTracker::new(policy.budget_bytes).peak();
@@ -253,7 +253,7 @@ fn patch_extend_partition(
     write_flags: bool,
     policy: FlaggingRunPolicy,
     mjd0: MjdHighPrec,
-    session: Option<&UpdateSession>,
+    session: Option<&FlaggingUpdate<'_>>,
     chunk_counts: &mut BTreeMap<(usize, usize), ExtendChunkCounts>,
     tracker: &mut MemoryTracker,
     totals: &mut (&mut usize, &mut usize, &mut usize, &mut usize, &mut usize),
@@ -276,7 +276,7 @@ fn patch_extend_partition(
     );
     let mut updater = if write_flags {
         session
-            .map(|s| s.updater(&req, &[0]))
+            .map(|s| s.updater(&req))
             .transpose()
             .map_err(|e| map_obs_error("<obs>".as_ref(), e))?
     } else {
