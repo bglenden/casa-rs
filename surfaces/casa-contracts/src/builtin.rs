@@ -821,9 +821,12 @@ mod tests {
     fn every_surface_explicitly_classifies_its_products() {
         let catalog = builtin_surface_catalog().unwrap();
         for surface in &catalog.surfaces {
+            // Signature compatibility reserves default-only parameters for
+            // unimplemented CASA features. A refusal cannot declare a product.
             let output_parameters = surface
                 .bindings()
                 .iter()
+                .filter(|binding| binding.unimplemented.is_none())
                 .filter(|binding| {
                     catalog
                         .catalog

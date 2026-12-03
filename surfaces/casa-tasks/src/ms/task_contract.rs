@@ -113,7 +113,7 @@ pub struct ImportAsdmTaskRequest {
 #[serde(untagged)]
 pub enum MsTransformProviderRequest {
     /// Transform an existing MeasurementSet.
-    Transform(MsTransformTaskRequest),
+    Transform(Box<MsTransformTaskRequest>),
     /// Import a raw ASDM archive.
     ImportAsdm(ImportAsdmTaskRequest),
 }
@@ -136,7 +136,7 @@ pub struct ImportAsdmTaskResult {
 #[serde(untagged)]
 pub enum MsTransformProviderResult {
     /// Report from a MeasurementSet transform.
-    Transform(casa_mstransform::MsTransformReport),
+    Transform(Box<casa_mstransform::MsTransformReport>),
     /// Report from an archive import.
     ImportAsdm(ImportAsdmTaskResult),
 }
