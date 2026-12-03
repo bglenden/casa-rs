@@ -342,6 +342,7 @@ mod tests {
             ("impv", false),
             ("imregrid", false),
             ("imsubimage", false),
+            ("listobs", false),
             ("simobserve", true),
             ("simalma", false),
             ("sdcal", false),

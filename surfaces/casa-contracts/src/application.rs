@@ -281,6 +281,7 @@ mod tests {
                 "impv",
                 "imregrid",
                 "imsubimage",
+                "imtrans",
                 "msconvert",
                 "msexplore",
                 "mstransform",
