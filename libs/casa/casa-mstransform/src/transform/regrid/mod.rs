@@ -128,7 +128,7 @@ impl Plan {
         let frame =
             Frame::for_main_integration(input, options, first_integration, legacy.is_some())?
                 .map(Arc::new);
-        let mut budget = GridBudget::new(budget_bytes, frame.is_some());
+        let mut budget = GridBudget::new(budget_bytes);
         let table = input.spectral_window().map_err(ms_error)?;
         let is_combined = combined.is_some();
         let mut windows = BTreeMap::new();
@@ -209,7 +209,7 @@ impl Plan {
         budget_bytes: usize,
     ) -> Result<Self, MsTransformError> {
         let table = input.spectral_window().map_err(ms_error)?;
-        let mut budget = GridBudget::new(budget_bytes, true);
+        let mut budget = GridBudget::new(budget_bytes);
         let geometry = FrameGeometry::open(input, options, true)?;
         let mut windows = BTreeMap::<i32, Window>::new();
         let mut largest_windows = BTreeMap::<i32, i32>::new();
@@ -381,22 +381,26 @@ fn earliest_integration(main: &Table, rows: &[usize]) -> Result<usize, MsTransfo
 
 pub(super) struct GridBudget {
     remaining: usize,
-    bytes_per_channel: usize,
 }
 
 impl GridBudget {
-    pub(super) fn new(bytes: usize, dynamic: bool) -> Self {
+    pub(super) fn new(bytes: usize) -> Self {
+        Self { remaining: bytes }
+    }
+
+    fn bytes_per_channel(dynamic: bool) -> usize {
         // Allow for retained centre/width arrays, interpolation records and
         // temporary grid construction. A dynamic frame also retains a
         // second interpolation plan for the most recent visibility buffer.
-        Self {
-            remaining: bytes,
-            bytes_per_channel: if dynamic { 256 } else { 128 },
-        }
+        if dynamic { 256 } else { 128 }
     }
 
-    fn maximum_output_channels(&self, input: usize) -> Result<usize, MsTransformError> {
-        let count = (self.remaining / self.bytes_per_channel)
+    fn maximum_output_channels(
+        &self,
+        input: usize,
+        dynamic: bool,
+    ) -> Result<usize, MsTransformError> {
+        let count = (self.remaining / Self::bytes_per_channel(dynamic))
             .saturating_sub(input)
             .min(i32::MAX as usize);
         if count == 0 {
@@ -408,10 +412,15 @@ impl GridBudget {
         }
     }
 
-    fn charge(&mut self, input: usize, output: usize) -> Result<(), MsTransformError> {
+    fn charge(
+        &mut self,
+        input: usize,
+        output: usize,
+        dynamic: bool,
+    ) -> Result<(), MsTransformError> {
         let bytes = input
             .saturating_add(output)
-            .saturating_mul(self.bytes_per_channel);
+            .saturating_mul(Self::bytes_per_channel(dynamic));
         self.remaining = self.remaining.checked_sub(bytes).ok_or_else(|| {
             invalid(format!(
                 "Regridding {output} channels exceeds the {} byte grid budget.",
@@ -558,7 +567,8 @@ impl Window {
         {
             return Err(MsTransformError::LegacyRegridUnchanged);
         }
-        let maximum_channels = budget.maximum_output_channels(frequencies.len())?;
+        let maximum_channels =
+            budget.maximum_output_channels(frequencies.len(), conversion.is_some())?;
         let axis = match legacy {
             Some(
                 grid @ (LegacySpectralGrid::CenteredChannels { .. }
@@ -571,7 +581,7 @@ impl Window {
             _ => axis::output_axis(options, &converted, &converted_widths, maximum_channels)?,
         };
         let count = axis.centres_hz.len();
-        budget.charge(frequencies.len(), count)?;
+        budget.charge(frequencies.len(), count, conversion.is_some())?;
         let mut noise_scale = if needs_weight_scaling {
             (axis.steps_hz[0] / converted_widths[0]) * bins[0].len() as f64
         } else {
@@ -1141,9 +1151,18 @@ mod tests {
 
     #[test]
     fn independent_windows_share_the_grid_allowance() {
-        let mut budget = GridBudget::new(256_000, true);
-        assert_eq!(budget.maximum_output_channels(500).unwrap(), 500);
-        budget.charge(500, 500).unwrap();
-        assert!(budget.maximum_output_channels(500).is_err());
+        let mut budget = GridBudget::new(256_000);
+        assert_eq!(budget.maximum_output_channels(500, true).unwrap(), 500);
+        budget.charge(500, 500, true).unwrap();
+        assert!(budget.maximum_output_channels(500, true).is_err());
+    }
+
+    #[test]
+    fn a_retained_static_window_can_use_the_space_a_frame_change_cannot() {
+        let mut budget = GridBudget::new(16 << 20);
+        assert!(budget.maximum_output_channels(65_536, true).is_err());
+        assert!(budget.maximum_output_channels(65_536, false).unwrap() >= 4);
+        budget.charge(65_536, 4, false).unwrap();
+        assert_eq!(budget.maximum_output_channels(32_000, true).unwrap(), 766);
     }
 }

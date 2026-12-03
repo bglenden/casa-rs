@@ -133,11 +133,13 @@ def test_fixed_field_frame_change_matches_casa(
 @pytest.mark.usefixtures("measures")
 @pytest.mark.parametrize("informat,initial", [
     ("msv2", "latest_first"), ("msv2", "first_flagged"), ("msv4", "first_flagged"),
+    ("msv2", "first_selection_flagged"), ("msv4", "first_selection_flagged"),
 ])
 def test_fixed_field_frame_change_uses_first_selected_integration(tmp_path, informat, initial):
     casa = pinned_casa()
     casatasks = pytest.importorskip("casatasks")
     reorder = initial == "latest_first"
+    flagged_slice = initial == "first_selection_flagged"
     source = _spectral_fixture(tmp_path, casa.table, 5, latest_first=reorder)
     with closing(casa.table()) as reader:
         assert reader.open(str(source), nomodify=False)
@@ -148,12 +150,16 @@ def test_fixed_field_frame_change_uses_first_selected_integration(tmp_path, info
             first = times == min(times)
             flags = reader.getcol("FLAG")
             flags[:, :, first] = True
+            if flagged_slice:
+                flags[:, 7, first] = False
             assert reader.putcol("FLAG", flags)
-            assert reader.putcol("FLAG_ROW", first)
+            assert reader.putcol("FLAG_ROW", first & (not flagged_slice))
     parameters = dict(
         datacolumn="data", regridms=True, outframe="BARY", mode="channel",
-        nchan=5, start=1, keepflags=reorder,
+        nchan=4 if flagged_slice else 5, start=1, keepflags=reorder,
     )
+    if flagged_slice:
+        parameters["spw"] = "0:1~5"
     expected = tmp_path / "reference.ms"
     actual = tmp_path / "native.ps.zarr"
     casatasks.mstransform(vis=str(source), outputvis=str(expected), **parameters)
@@ -169,7 +175,7 @@ def test_fixed_field_frame_change_uses_first_selected_integration(tmp_path, info
     np.testing.assert_allclose(actual_freq["CHAN_FREQ"], expected_freq["CHAN_FREQ"], atol=0.05, rtol=0)
     expected_times = _read_columns(expected, casa.table, ("TIME",))["TIME"]
     actual_times = _read_columns(reopened, casa.table, ("TIME",))["TIME"]
-    assert expected_times.size == (120 if reorder else 110)
+    assert expected_times.size == (110 if initial == "first_flagged" else 120)
     np.testing.assert_allclose(np.sort(actual_times), np.sort(expected_times), atol=2e-6, rtol=0)
 
 
