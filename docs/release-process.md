@@ -1,7 +1,7 @@
 # Release process
 
 Truth class: normative
-Last reality check: 2026-12-02
+Last reality check: 2026-12-03
 Verification: just docs-check
 
 ## Define the release scope and milestone
@@ -64,99 +64,124 @@ if the release branch already exists. Run `just docs-check` on the edits.
 
 ## Freeze the release branch
 
-At feature freeze, cut `release/<major>.<minor>` from validated `main`. Use it
-for all candidates, the final release, and patches in that series. For 1.0,
-use `release/1.0` for `v1.0.0-rc1`, any subsequent RCs, `v1.0.0`, and patches
-starting with `v1.0.1`. Continue development for the next release on `main`.
-During the RC phase, limit changes on the release branch to release blockers
-and release preparation.
+At feature freeze, cut `release/<major>.<minor>` from validated `main` and
+push the branch. Create it once per major/minor series. Use the same branch
+for all candidates, the final release, and compatible patches. A tag points
+to the exact commit published for one version. The branch advances as fixes
+land for the next version.
+
+For 1.0, use the existing `release/1.0` for `v1.0.0-rc1`, any subsequent
+RCs, `v1.0.0`, and patches such as `v1.0.1`. Continue development for the
+next release on `main`. During the RC phase, limit the release branch to
+release blockers and release preparation.
 
 ## Rehearse and qualify the candidate
 
-1. Prepare the versioned RC commit on the release branch and push the
-   branch by itself. The [release command](agent-reference.md#release-and-installation)
-   creates a local tag. Keep that tag local during rehearsal.
+Use this sequence for an RC, final release, or patch. Keep the commit
+untagged throughout rehearsal, including in the local checkout.
+
+1. Set the release version in `Cargo.toml`, including the versioned workspace
+   dependencies, and refresh `Cargo.lock` with `cargo metadata --format-version 1`.
+   Land the versioned commit on the release branch through a PR. Push
+   only branch refs during preparation. The
+   [release script](agent-reference.md#release-and-installation) creates a
+   local tag when it bumps the version. Prepare the versioned commit
+   directly for this workflow.
 2. Run the [Python Release workflow](https://github.com/bglenden/casa-rs/blob/main/.github/workflows/python-release.yml)
    manually on the candidate. GitHub Actions builds the Linux x86_64 wheels
    and executables in a manylinux2014 container with glibc 2.17. An Apple
    Silicon macOS runner builds the macOS wheels and executables. A separate
-   Ubuntu job builds the Python source distribution. The platform jobs package
-   the suite and standalone executable bundles. Download the resulting Actions
-   artifacts to check the rehearsal builds and manifests.
-3. Verify the wheel and source distribution smoke checks, both bundle types on
-   both platforms, and the packaged versions. Verify that publication was
-   skipped. Dispatch CI with `scope=release` on the candidate to rehearse the
-   full hosted checks, including smoke and coverage. Collect the required
+   Ubuntu job builds the Python source distribution. Download the wheels,
+   source distribution, suite bundles, and standalone executable bundles
+   from Actions. Verify their versions, manifests, and licenses, and
+   confirm that publication was skipped.
+3. Dispatch CI with `scope=release` for the full hosted checks, including
+   smoke and coverage. Collect the required
    [release evidence](https://github.com/bglenden/casa-rs/blob/main/TESTING.md#releases-and-waivers),
-   including C++ interoperability and CASA parity. If the candidate moves,
-   check the intervening changes and rerun affected gates under the
-   [evidence-reuse rules](https://github.com/bglenden/casa-rs/blob/main/TESTING.md#evidence-source-and-turnaround).
-
-## Publish the RC
-
-Prepare a brief for testers with install instructions, known limitations, the
-workflows to exercise, and where to report failures. Include it in the GitHub
-prerelease notes.
-
-When adopting GitHub release protections, use a tag ruleset to prevent
-updates or deletion of release tags and validate the publication workflow
-before pushing the tag. For immutable releases, attach all assets to the draft
-before publishing and use the release attestation to verify the published
-release and assets. See
-[GitHub's immutable release guidance](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
-
-After the rehearsal passes and the owner approves, confirm that the RC tag
-points to the qualified commit, then push the tag. The tag runs the release
-gates and the same build workflow. After those checks pass, the workflow
-publishes the GitHub prerelease assets. Verify the tagged run and the published
-prerelease. PyPI publication is reserved for final tags.
+   including C++ interoperability and CASA parity. Run the artifact checks
+   below against the downloaded rehearsal builds.
 
 ### RC acceptance checks
 
+Perform these checks before tagging. Use the same checks for the affected
+workflows when qualifying a final release or patch.
+
 - **Install and run.** Use clean Linux x86_64 and macOS arm64 environments
   with the oldest OS versions the release claims to support. Install and
-  import each shipped Python wheel. Run a CLI task and a Python task from
-  the downloaded suite, and smoke-test the standalone executable bundle.
-  Run these checks outside the source checkout.
+  import each shipped Python wheel and smoke-test an install from the
+  source distribution. Use the installer from the candidate commit with
+  the downloaded suite bundle. Run a CLI task and a Python task from the
+  installed suite, and smoke-test the standalone executable bundle.
+  Perform these checks outside the source checkout.
 - **Upgrade and roll back.** Verify that a
   [side-by-side RC install](install.md#install-a-release-candidate-side-by-side)
   preserves the active stable install. Activate the RC, switch back to
-  stable, and verify which CLI and Python package the user gets.
-- **Check scientific results.** Name a small set of existing cases for
-  MSv2/MSv4 conversion and round-trip, flagging and calibration, and imaging
-  on CPU and Metal. Run them through the published suite. Check required
-  outputs against the existing CASA or casacore reference and its
-  established tolerances, including persisted data where applicable.
+  stable, and verify the CLI and Python versions after each switch.
+- **Check scientific results.** Run a small named set of cases through the
+  rehearsal suite for MSv2/MSv4 conversion and round-trip, flagging,
+  calibration, and imaging on CPU and Metal. Compare the outputs against
+  the existing CASA or casacore reference and its established tolerances,
+  including persisted data where applicable.
 - **Check macOS first launch.** On a fresh Mac with default Gatekeeper
-  settings, try the documented terminal installer and the browser download
-  and extraction path. Run a CLI command and import the native Python
-  extension. For the first RC, record any warnings or blocks and decide how
-  Developer ID signing and notarization will be handled for the final release.
+  settings, exercise the terminal installer and browser download and
+  extraction using rehearsal artifacts. Run a CLI command and import the
+  native Python extension. For the first RC, record warnings or blocks
+  and decide how to handle Developer ID signing and notarization for the
+  final release. After publication, verify any behavior that depends on
+  the public download path.
 
-Record the candidate tag, workflow run, platforms and Python versions tested,
-and results in the milestone issues or the release PR. Resolve failures in
-required checks before promotion. If executable behavior or packaging changes,
-cut the next RC and rerun its release gates and the affected acceptance
-workloads.
+## Finalize the release before tagging
 
-## Publish and verify the final release
+1. Resolve findings from rehearsal and finish the release-facing
+   documentation, including the README, install guide, limitations, and
+   upgrade and rollback instructions. Land applicable fixes on `main`
+   and backport them to the release branch. Review the intervening changes
+   and rerun the affected checks on the updated candidate using the
+   [evidence-reuse rules](https://github.com/bglenden/casa-rs/blob/main/TESTING.md#evidence-source-and-turnaround).
+   Rebuild any artifact whose content changed, including a package whose
+   README supplies its distribution metadata.
+2. Finish the release notes and tester brief. Include the supported
+   workflows, install instructions, known limitations, what to exercise,
+   and where to report failures. Pin release-facing links to the qualified
+   commit or the planned tag.
+3. Confirm the publication path for each intended channel. If PyPI is an
+   intended final-release channel, confirm the upload job receives the
+   tested wheels and source distribution and reports a skipped upload as a
+   failure. Use [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/)
+   when setting up the publisher. When adopting immutable GitHub releases,
+   qualify the draft workflow that attaches all assets before publication.
+   See [GitHub's immutable release guidance](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
+4. Record the exact release-branch commit, planned tag, workflow runs,
+   platform and Python versions, results, and finished notes in the release
+   PR or milestone. Obtain owner approval for that commit before creating
+   the tag.
 
-1. Start from the accepted RC on the same branch. Update the version metadata,
-   incorporate the RC findings into the release-facing documentation, and
-   finalize the release notes before tagging. Include supported workflows,
-   known limitations, upgrade and rollback instructions, and documentation
-   links pinned to the release tag.
-2. Confirm the publication path for each intended channel before tagging. If
-   PyPI is an intended channel, ensure its upload job receives the tested
-   wheels and source distribution and reports a skipped upload as a failure.
-   Use [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/) when
-   setting up the publisher.
-3. Push the approved final tag and verify its gates, published assets, and
-   installation from each intended channel. If publishing to PyPI, test a
-   clean wheel-only install of the published version. Confirm that the
-   suite manifest and installed Python package agree with the final version.
-   Close the milestone once its required issues and release verification are
-   complete.
+## Tag and publish
+
+After approval, verify the release branch still points to the qualified
+commit and the planned tag is unused. Create the version tag on that
+commit and push the tag. The tagged workflow reruns the release gates,
+builds the assets, and publishes them. Add the prepared notes and tester
+brief to the change list the workflow generates for the GitHub release.
+RC tags publish a GitHub prerelease. PyPI publication is reserved for
+final tags.
+
+## Verify publication
+
+Check the tagged workflow, the public release type, notes, installer, and
+asset versions. Install from the public download links and verify the
+suite manifest, CLI, and Python package versions. If publishing to PyPI,
+test a clean wheel-only install of the published release. Record the
+published checks in the release PR or milestone.
+
+## Promote the RC to final
+
+Start from the accepted RC on the same release branch. Incorporate
+feedback, update the version to the final number, and repeat the untagged
+qualification and approvals before tagging. If executable behavior or
+packaging changes during RC acceptance, rehearse and publish the next RC
+before promoting. Close the milestone once its required issues and final
+release verification are complete.
 
 ## Respond to a broken public release
 
@@ -170,7 +195,8 @@ the fix in a new candidate or patch and verify its published artifacts.
 ## Maintain the release series
 
 Land fixes on `main` and backport the relevant commits through pull requests
-to the release branch. Keep patches compatible with the series and record
-user-visible changes in the release notes. Run the release gates for each
-patch, and use a patch RC when a change carries material scientific,
-data-integrity, or packaging risk.
+to the existing release branch. Keep patches compatible with the series.
+For example, prepare `1.0.1` on `release/1.0`, complete its notes and
+rehearsal, then tag the approved commit `v1.0.1`. Keep earlier tags fixed.
+Use a patch RC when a change carries material scientific, data-integrity,
+or packaging risk.
