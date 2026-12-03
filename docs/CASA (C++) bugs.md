@@ -364,6 +364,23 @@ Both casa-rs routes average the available samples in the partial bin before
 interpolating. The test checks the resulting visibilities, flags, and mean
 weight against the calculation above.
 
+## `mstransform` regridding can flag entire windows in a multi-window selection
+
+On the vendored `mssel_test_small_multifield_spw.ms` fixture, the
+[#2556](https://github.com/bglenden/casa-rs/issues/2556) comparison selects
+observation 2 and SPWs 2–5. The scratch copy's one-receptor FEED labels are
+set to Y to match its stored YY correlation. Same-frame regridding with
+`mode="channel", start=5, width=2, nchan=22` produces four windows of 1,215 rows.
+CASA 6.7.6.14 flags every output sample in the first three windows and 20%
+in the last. The input has 20% flagged in every window, with whole flagged
+spectra. Regridding the first window alone with CASA retains its 20% flagged
+spectra and agrees with casa-rs in flags, weights, and unflagged visibilities.
+
+All four casa-rs format pairings preserve the flagged spectra in each
+window. The benchmark uses one window for paired CASA timing and retains
+four windows for comparing regridding with ordinary channel averaging on
+the native observation route.
+
 ## CASA Hogbom `niter` off-by-one bug
 
 - Date noted: 2026-04-05
