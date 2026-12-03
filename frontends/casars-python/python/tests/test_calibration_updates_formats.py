@@ -98,6 +98,45 @@ def test_clearcal_delmod_uvsub_formats(tmp_path, monkeypatch):
     assert not (part / "VISIBILITY_MODEL").exists()
 
 
+def test_uvsub_initializes_a_fresh_msv4_corrected_group(tmp_path, monkeypatch):
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ps.zarr")
+    original = _read_msv2_main("ms_trial.ms", sort_by_key=True)
+    part = _partition_dir("ms_trial.ps.zarr")
+    assert not (part / "VISIBILITY_CORRECTED").exists()
+    assert not (part / "VISIBILITY_MODEL").exists()
+
+    tasks.uvsub(vis="ms_trial.ps.zarr")
+    tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="fresh_uvsub.ms", outformat="msv2")
+    updated = _read_msv2_main("fresh_uvsub.ms", sort_by_key=True)
+    np.testing.assert_array_equal(updated["data"], original["data"])
+    np.testing.assert_array_equal(updated["flag"], original["flag"])
+    unit_point = np.array([1, 0, 0, 1], dtype=np.complex64)[:, None, None]
+    np.testing.assert_allclose(updated["corrected"], original["data"] - unit_point)
+    assert not (part / "VISIBILITY_MODEL").exists()
+
+
+def test_first_incremental_ft_preserves_the_initial_model(tmp_path, monkeypatch):
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
+    prepare_store(tmp_path, monkeypatch, "ms_trial.ps.zarr")
+    assert not (_partition_dir("ms_trial.ps.zarr") / "VISIBILITY_MODEL").exists()
+
+    point = tools.componentlist()
+    assert point.addcomponent(
+        flux=2.0, fluxunit="Jy", dir="J2000 00h00m00s +00d00m00s", shape="point", freq="1.4GHz"
+    )
+    assert point.rename("point.cl")
+    assert point.close()
+    for store in ("ms_trial.ms", "ms_trial.ps.zarr"):
+        tasks.ft(vis=store, complist="point.cl", incremental=True, usescratch=True)
+
+    tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="first_ft.ms", outformat="msv2")
+    reference = _read_msv2_main("ms_trial.ms", sort_by_key=True)
+    actual = _read_msv2_main("first_ft.ms", sort_by_key=True)
+    np.testing.assert_array_equal(actual["flag"], reference["flag"])
+    np.testing.assert_allclose(actual["model"], reference["model"], rtol=1e-5, atol=1e-6)
+
+
 def _collapsed_weight(readback):
     weight = readback["weight"]
     if weight.ndim == 3:

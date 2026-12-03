@@ -68,7 +68,13 @@ pub fn subtract_visibility_model_msv4(
             .collect();
         let req_corr = AccessRequest {
             partitions: vec![id],
-            data_group: "corrected".to_owned(),
+            // A missing corrected group takes its initial values from base.
+            data_group: if partition.data_group("corrected").is_some() {
+                "corrected"
+            } else {
+                "base"
+            }
+            .to_owned(),
             roles: Roles {
                 values: true,
                 flags: false,

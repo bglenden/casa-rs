@@ -97,9 +97,9 @@ fn read(
 /// the MSv2, `MODEL_DATA` is created holding CASA's initial model in every
 /// row and then written for every row from the `DATA` the same session
 /// reads, cells supplied whole and never read; it then opens as a `model`
-/// group with `DATA`'s keywords. An MSv4 store cannot gain a group, so the
-/// same pass there is refused at opening and rewrites `base` instead, its
-/// chunks supplied whole and never read.
+/// group with `DATA`'s keywords. On MSv4, the updater creates the model
+/// group and replaces its chunks. Planning leaves the processing set
+/// unchanged. A separate base rewrite supplies whole chunks.
 #[test]
 fn a_model_pass_reads_one_group_and_writes_another() {
     let root = tempfile::tempdir().expect("root");
@@ -153,17 +153,38 @@ fn a_model_pass_reads_one_group_and_writes_another() {
     };
     assert!(open_update(&v4, &OpenOptions::default(), &[unsupported_group]).is_err());
 
+    let attrs = v4.join("ms_trial_0/zarr.json");
+    let original_attrs = std::fs::read(&attrs).expect("dataset metadata");
     let session_model = open_update(&v4, &OpenOptions::default(), std::slice::from_ref(&created))
         .expect("v4 model create");
     assert!(session_model.targets()[0].created);
     assert_eq!(session_model.targets()[0].variable, "VISIBILITY_MODEL");
     let four_model = per_times(session_model.observation(), request(0..8, 0), 4);
+    let bound = session_model
+        .write_bytes(&four_model, &[0])
+        .expect("model write size");
+    assert!(bound > 0);
+    let invalid = AccessRequest {
+        channels: 0..9,
+        ..four_model.clone()
+    };
+    assert!(session_model.updater(&invalid, &[0]).is_err());
+    assert!(
+        std::fs::read(&attrs).unwrap() == original_attrs,
+        "opening, sizing and rejecting an updater must preserve dataset metadata"
+    );
+    assert!(!v4.join("ms_trial_0/VISIBILITY_MODEL").exists());
+
     pass(&session_model, &four_model, &[0], |batch| {
         vec![Owned::Visibilities(
             batch.group.values.expect("values").mapv(model),
         )]
     })
     .expect("v4 model pass");
+    assert!(
+        bound > session_model.write_bytes(&four_model, &[0]).unwrap(),
+        "the first updater admits the seeding workspace in addition to considering its write windows"
+    );
     drop(session_model);
     let v4_model = read(&v4, "model", 0..8);
     assert_eq!(
@@ -190,6 +211,12 @@ fn a_model_pass_reads_one_group_and_writes_another() {
         std::slice::from_ref(&corrected),
     )
     .expect("v4 corrected create");
+    let corrected_request = per_times(session_corr.observation(), request(0..8, 0), 4);
+    session_corr
+        .updater(&corrected_request, &[0])
+        .expect("activate corrected group")
+        .finish()
+        .expect("finish seeding corrected");
     assert_eq!(
         read(&v4, "corrected", 0..8),
         reference,
