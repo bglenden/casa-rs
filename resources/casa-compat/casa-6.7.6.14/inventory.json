@@ -35,6 +35,7 @@
     "imsubimage",
     "initweights",
     "listcal",
+    "listobs",
     "mstransform",
     "pccor",
     "plotbandpass",

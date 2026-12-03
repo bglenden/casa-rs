@@ -50,6 +50,7 @@ For direct `cBool`, `cFloat`, `cInt`, `cPath` and `cStr` schemas with the record
 | imsubimage | imsubimage | yes | 12 | 12 | 0 | 0 | 0 | 0 |
 | initweights | initweights | yes | 7 | 7 | 0 | 0 | 0 | 0 |
 | listcal | listcal | yes | 7 | 7 | 0 | 0 | 0 | 0 |
+| listobs | listobs | yes | 18 | 18 | 0 | 0 | 0 | 0 |
 | mstransform | mstransform | yes | 55 | 55 | 0 | 0 | 1 | 0 |
 | pccor | pccor | yes | 9 | 9 | 0 | 0 | 0 | 0 |
 | plotbandpass | plotbandpass | yes | 49 | 49 | 0 | 0 | 0 | 0 |
@@ -1625,6 +1626,18 @@ Evidence is scoped to its named revision, inputs and comparator. Historical repo
 - Revision: `d3dc98cb7a2a76def5c09125cbcb2d4a7c967c35`; CASA: `6.7.6.14`.
 - Command: `PYTHONPATH=crates/casars-python/python casa-python tools/casa-compat/listcal_oracle.py --work <empty-directory> --native-bin <calibrate>`.
 - Receipt: `resources/casa-compat/evidence/listcal-20261119.json`.
+
+### listobs
+
+- CASA source: `casatasks/listobs.py`, 18 parameters
+- Implementation: `casatasks/private/task_listobs.py`, `listobs` (line 6): 1 return statements, 0 raise statements
+  - returns at line 57: `obs_dict`
+- Called with its defaults in an empty directory, CASA raises `AssertionError`: the vis parameter must be a path that exists ('' does not exist)
+- CASA's signature: yes
+- CASA parameters casa-rs lacks: none
+- casa-rs parameters CASA lacks: none
+- Shared parameters: 18, in CASA's order: yes
+- Defaults that differ: none
 
 ### mstransform
 
