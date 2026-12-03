@@ -136,7 +136,7 @@ impl FlaggingPlan {
     }
 }
 
-fn resolve_primary_group(request: &FlagDataRequest) -> &'static str {
+pub(super) fn resolve_primary_group(request: &FlagDataRequest) -> &'static str {
     if !matches!(
         request.mode,
         FlagDataMode::Clip | FlagDataMode::Tfcrop | FlagDataMode::Rflag | FlagDataMode::Antint

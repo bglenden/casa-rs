@@ -81,6 +81,8 @@ mod version_backup;
 mod version_storage;
 pub use clip_models::{FlagDataModelFactory, FlagDataModelPredictor};
 pub use summary::{FlagCounts, FlagSummaryBreakdown, FlagSummaryOptions};
+#[cfg(unix)]
+pub(crate) use version_backup::autosave_comment;
 pub use version_backup::{
     save_next_casa_flag_backup, save_next_flag_backup, save_next_flag_backup_without_replacing,
     save_next_partition_flag_backup,
@@ -602,7 +604,7 @@ pub enum FlaggingError {
 }
 
 impl FlagDataRequest {
-    fn check_cancelled(&self) -> Result<(), FlaggingError> {
+    pub(crate) fn check_cancelled(&self) -> Result<(), FlaggingError> {
         check_cancelled(self.cancellation.as_ref())
     }
 }

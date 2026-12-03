@@ -113,7 +113,7 @@ pub fn save_next_partition_flag_backup(
     })
 }
 
-fn autosave_comment() -> String {
+pub(crate) fn autosave_comment() -> String {
     let unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

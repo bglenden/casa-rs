@@ -13,6 +13,8 @@ use serde_json::{Map, Value};
 use zarrs::array::{Array, ArrayMetadata, ArraySubset};
 use zarrs::storage::{ReadableStorageTraits, StoreKey};
 
+use crate::observation_io::flag_versions::is_flag_snapshot_group;
+
 /// The schema version this profile reads and writes.
 pub(crate) const SCHEMA_VERSION: &str = "4.0.1";
 
@@ -563,6 +565,7 @@ pub(crate) struct DataGroupRecord {
 pub(super) fn selected_data_groups(
     attributes: &Map<String, Value>,
     only_group: Option<&str>,
+    omit_owned_flag_versions: bool,
 ) -> Result<Vec<DataGroupRecord>, ObservationError> {
     let groups = attributes
         .get("data_groups")
@@ -575,7 +578,14 @@ pub(super) fn selected_data_groups(
     }
     groups
         .iter()
-        .filter(|(name, _)| only_group.is_none_or(|group| group == name.as_str()))
+        .filter(|(name, group)| {
+            only_group.is_none_or(|only| only == name.as_str())
+                && !(omit_owned_flag_versions
+                    && group
+                        .get("flag")
+                        .and_then(Value::as_str)
+                        .is_some_and(|flag| is_flag_snapshot_group(name, flag)))
+        })
         .map(|(name, group)| {
             let group = group
                 .as_object()

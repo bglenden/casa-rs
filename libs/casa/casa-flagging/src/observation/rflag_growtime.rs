@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use super::FlaggingUpdate;
 use casa_core::measures::MjdHighPrec;
-use casa_ms::observation_io::UpdateSession;
 use casa_ms::observation_io::selection::ObservationSelection;
 use casa_observation::{
     AccessRequest, BatchBuffers, CorrelationRequest, Grouping, Observation, PartitionId,
@@ -126,7 +126,7 @@ pub(super) fn apply_rflag_growtime_pass(
     mjd0: MjdHighPrec,
     request: &FlagDataRequest,
     chunks: &BTreeMap<usize, Vec<bool>>,
-    session: Option<&UpdateSession>,
+    session: Option<&FlaggingUpdate<'_>>,
     batch_bytes: usize,
     tracker: &mut MemoryTracker,
     totals: &mut Pass2Totals<'_>,
@@ -156,7 +156,7 @@ pub(super) fn apply_rflag_growtime_pass(
         batch_bytes,
     };
     let mut updater = session
-        .map(|s| s.updater(&gt_req, &[0]))
+        .map(|s| s.updater(&gt_req))
         .transpose()
         .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
     let mut trav = obs

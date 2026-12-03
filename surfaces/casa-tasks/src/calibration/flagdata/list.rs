@@ -217,12 +217,6 @@ fn run_msv4_list(
     scalar_column: bool,
 ) -> Result<TaskSuccess, TaskFailure> {
     check_cancelled(task)?;
-    if write_flags && task.flag("flagbackup")? {
-        return Err(TaskFailure::validation(
-            "flagbackup writes MSv2 .flagversions backup tables and requires flagbackup=False on MSv4 (#1055)",
-        )
-        .at("flagbackup"));
-    }
     let top_time_chunk = time_chunk_argument(task)?;
     let commands = input::read(task)?;
     let save = task.flag("savepars")?;
@@ -279,6 +273,14 @@ fn run_msv4_list(
             .unzip();
     }
     check_cancelled(task)?;
+    if write_flags
+        && task.flag("flagbackup")?
+        && let Some(request) = requests
+            .iter_mut()
+            .find(|request| request.mode != FlagDataMode::Summary)
+    {
+        request.flagbackup = true;
+    }
     let reports = casa_flagging::observation::run_observation_program(path, &requests, write_flags)
         .map_err(|error| map_program_error(error, false))?;
     if !write_flags {
@@ -337,7 +339,11 @@ fn collect_msv4_requests<'a>(
     action: &str,
     top_time_chunk: Option<f64>,
 ) -> Result<CollectedMsv4Requests<'a>, TaskFailure> {
-    let obs = casa_ms::observation_io::open(path, &casa_ms::observation_io::OpenOptions::default())
+    let options = casa_ms::observation_io::OpenOptions {
+        omit_owned_flag_versions: true,
+        ..casa_ms::observation_io::OpenOptions::default()
+    };
+    let obs = casa_ms::observation_io::open(path, &options)
         .map_err(|error| TaskFailure::execution(error.to_string()).at("vis"))?;
     let cancellation = task.cancellation();
     let mut requests = Vec::new();
