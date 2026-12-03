@@ -462,7 +462,7 @@ def test_transform_msv4_c6_refusals(tmp_path):
         ("createmms", dict(createmms=True, outputvis=str(tmp_path / "no_mms.ps.zarr"))),
         ("taql", dict(taql="ANTENNA1 == 0", outputvis=str(tmp_path / "no_taql.ps.zarr"))),
         ("usewtspectrum", dict(usewtspectrum=True, outformat="msv2", outputvis=str(tmp_path / "no_wtspec.ms"))),
-        ("outframe", dict(regridms=True, outframe="TOPO", outputvis=str(tmp_path / "no_frame.ms"))),
+        ("outframe", dict(regridms=True, outframe="SOURCE", outputvis=str(tmp_path / "no_frame.ms"))),
         ("nspw", dict(regridms=True, nspw=2, outputvis=str(tmp_path / "no_nspw.ms"))),
         ("spw", dict(regridms=True, spw="0:0~7^2", outputvis=str(tmp_path / "no_stride.ms"))),
         ("width", dict(

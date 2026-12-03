@@ -75,6 +75,7 @@ PYCONFIG
       "$tests_dir/test_tools_ms_concatenate.py" \
       "$tests_dir/test_tools_ms_fits.py" \
       "$tests_dir/test_tools_ms_legacy_selection.py" \
+      "$tests_dir/test_transform_frequency_frames.py" \
       "$tests_dir/test_tools_ms_legacy_visibility.py" \
       "$tests_dir/test_tools_ms_visibility_ifraxis.py" \
       "$tests_dir/test_image_decompose.py" \

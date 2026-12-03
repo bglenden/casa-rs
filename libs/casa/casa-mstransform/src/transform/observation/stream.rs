@@ -16,7 +16,8 @@ use casa_ms::observation_io::{Msv4Codec, Msv4ProcessingSetWriter, Msv4StorageOpt
 
 use super::super::{MsTransformError, TimeAverageOptions, TimeUvwAverage};
 use super::process::{
-    ActiveBinMeta, ContinuumPartitionSpec, PartitionPlan, TimeSchedule, bin_exceeded, sample_kept,
+    ActiveBinMeta, ContinuumPartitionSpec, PartitionPlan, RowFlags, TimeSchedule, bin_exceeded,
+    sample_kept,
 };
 use super::write::{TransformedTimeChunk, map_obs_err, write_chunk};
 use crate::convert::resolved_xradio_chunks;
@@ -134,14 +135,15 @@ pub(super) fn write_partition(
 
     let _ = pointing_plan::PointingPlan::default();
     let chunk_times = writer.chunk_times().max(1);
+    let frame_change = entry.frequency_frame != in_cat.partition(plan.input_pid).frequency_frame;
     let written = match &plan.schedule {
-        TimeSchedule::Direct { kept_times } => stream_direct_batches(
+        TimeSchedule::Direct { kept_times, .. } => stream_direct_batches(
             &mut writer,
             obs,
             out_cat,
             plan,
             selection,
-            keep_flags,
+            RowFlags::new(keep_flags, frame_change),
             hanning,
             collapse_scalar_weights,
             kept_times,
@@ -183,7 +185,7 @@ fn stream_direct_batches(
     out_cat: &Arc<Catalogue>,
     plan: &PartitionPlan,
     selection: &ObservationSelection,
-    keep_flags: bool,
+    row_flags: RowFlags,
     hanning: bool,
     collapse_scalar_weights: bool,
     kept_times: &[bool],
@@ -238,6 +240,19 @@ fn stream_direct_batches(
                 times_s.push(time_offsets[it]);
                 field_per_time.push(b0.field[it]);
                 scan_per_time.push(in_scans[it]);
+                let projection = plan
+                    .regrid
+                    .as_ref()
+                    .map(|grid| {
+                        grid.integration(
+                            b0.time.seconds_since(it, MjdHighPrec::new(0.0, 0.0)),
+                            b0.field[it].0 as usize,
+                        )
+                    })
+                    .transpose()
+                    .map_err(|error| casa_observation::ObservationError::InvalidRequest {
+                        reason: error.to_string(),
+                    })?;
                 for (ob, &ib) in plan.kept_baselines.iter().enumerate() {
                     let os = ot * n_bl + ob;
                     let is = it * in_b + ib;
@@ -247,7 +262,7 @@ fn stream_direct_batches(
                         &plan.sel_channels,
                         &plan.corr_indices,
                         selection,
-                        keep_flags,
+                        row_flags,
                     ) {
                         continue;
                     }
@@ -281,7 +296,7 @@ fn stream_direct_batches(
                         };
                         let (vals_row, flags_row, wts_row) = process_sample_spectrum(&ctx);
                         let (vals_row, flags_row, wts_row) =
-                            match &plan.regrid {
+                            match &projection {
                                 Some(grid) => grid.spectrum(vals_row, flags_row, wts_row).map_err(
                                     |error| casa_observation::ObservationError::InvalidRequest {
                                         reason: error.to_string(),
@@ -406,6 +421,8 @@ fn stream_averaged_batches(
         f64::INFINITY
     };
 
+    let row_flags = RowFlags::new(keep_flags, false);
+
     lockstep::read(
         obs,
         plan.input_pid,
@@ -442,7 +459,7 @@ fn stream_averaged_batches(
                         &plan.sel_channels,
                         &plan.corr_indices,
                         selection,
-                        keep_flags,
+                        row_flags,
                     ) {
                         continue;
                     }
