@@ -225,8 +225,24 @@ Path('oracle.json').write_text(json.dumps(records, default=lambda value: value.t
             assert "Data records: 161" in report
             assert "Total elapsed time = 17.472 seconds" in report
             assert ("ObservationID" in report) == verbose
-            assert "ALMA_RB_03#BB_1#SW-01#FULL_RES" in report
+            assert "BBC Num" in report
+            window = next(
+                line.split() for line in report.splitlines()
+                if "ALMA_RB_03#BB_1#SW-01#FULL_RES" in line
+            )
+            assert window == [
+                "1", "ALMA_RB_03#BB_1#SW-01#FULL_RES", "64", "TOPO",
+                "86290.305", "-31250.000", "2000000.0", "85305.9300", "1",
+                "XX", "XY", "YX", "YY",
+            ]
             assert re.search(r"\s161\s+0\.25\s*$", report, flags=re.M)
+            if verbose:
+                sources = report.split("Sources: 6\n", 1)[1].splitlines()
+                assert [line.split()[:3] for line in sources[1:7]] == [
+                    [str(source_id), name, str(spw)]
+                    for source_id, name in enumerate(("J1617-7717", "J1423-7829"))
+                    for spw in range(3)
+                ]
     assert source_files(vis) == source
 
 
@@ -243,6 +259,7 @@ def test_listobs_selected_xradio_processing_set(tmp_path):
     assert re.search(r"\bJ1617-7717_0\s+161\s+\[0\]", report)
     assert "ArrayID = -1" in report and result["field_0"]["code"] == ""
     assert "ALMA_RB_03#BB_1#SW-01#FULL_RES" in report
+    assert "BBC Num" not in report
     with pytest.raises(RuntimeError, match="unflagged counts"):
         tasks.listobs(vis, listfile=listing, overwrite=True, listunfl=True)
     assert listing.read_text() == report

@@ -451,6 +451,9 @@ pub struct SpectralWindowSummary {
     pub max_frequency_hz: f64,
     /// Total bandwidth in Hz.
     pub total_bandwidth_hz: f64,
+    /// Optional stored baseband converter number used in the CASA listing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseband_converter_number: Option<i32>,
     /// DATA_DESCRIPTION rows that point to this spectral window.
     pub data_description_ids: Vec<usize>,
     /// POLARIZATION rows reachable through the linked DATA_DESCRIPTION rows.
@@ -462,7 +465,8 @@ pub struct SpectralWindowSummary {
 /// Summary of one SOURCE subtable row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SourceSummary {
-    /// Display ID for the MSv2 SOURCE row, or the logical source for MSv4.
+    /// Stored SOURCE_ID in CASA listings, an MSv4 logical source ID, or a
+    /// row index in the general MSv2 explorer summary.
     pub source_id: i32,
     /// Source name.
     pub name: String,
@@ -654,6 +658,7 @@ fn build_spectral_windows(
     ms: &MeasurementSet,
     data_descriptions: &[DataDescriptionSummary],
     polarization_setups: &[PolarizationSummary],
+    include_bbc: bool,
 ) -> MsResult<Vec<SpectralWindowSummary>> {
     let pol_lookup: HashMap<usize, &PolarizationSummary> = polarization_setups
         .iter()
@@ -667,6 +672,7 @@ fn build_spectral_windows(
     let spw = ms.spectral_window()?;
     let mut summaries = Vec::with_capacity(spw.row_count());
     let frequency_refs = crate::columns::frequency_columns::ChanFreqColumn::new(spw.table());
+    let read_bbc = include_bbc && crate::subtables::has_column(spw.table(), "BBC_NO");
     for row in 0..spw.row_count() {
         let linked_dds = dd_by_spw.get(&(row as i32)).cloned().unwrap_or_default();
         if linked_dds.is_empty() {
@@ -708,6 +714,9 @@ fn build_spectral_windows(
             min_frequency_hz,
             max_frequency_hz,
             total_bandwidth_hz: spw.total_bandwidth(row)?,
+            baseband_converter_number: read_bbc
+                .then(|| crate::subtables::get_i32(spw.table(), row, "BBC_NO"))
+                .transpose()?,
             data_description_ids,
             polarization_ids: polarization_ids.into_iter().collect(),
             correlation_types,
@@ -718,30 +727,51 @@ fn build_spectral_windows(
 
 fn build_sources(
     ms: &MeasurementSet,
-    used_spw_ids: &BTreeSet<i32>,
-    referenced_sources: Option<&BTreeSet<i32>>,
+    spectral_windows: &[SpectralWindowSummary],
+    fields: &[FieldSummary],
+    tool_view: bool,
+    verbose: bool,
+    restrict_to_fields: bool,
 ) -> MsResult<Vec<SourceSummary>> {
     let source = match ms.source() {
         Ok(source) => source,
         Err(MsError::MissingSubtable(_)) => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
+    let restrict_to_windows = !tool_view || !verbose || restrict_to_fields;
+    let used_spw_ids = restrict_to_windows.then(|| {
+        spectral_windows
+            .iter()
+            .map(|summary| summary.spectral_window_id as i32)
+            .collect::<BTreeSet<_>>()
+    });
+    let referenced_sources = restrict_to_fields.then(|| {
+        fields
+            .iter()
+            .map(|field| field.source_id)
+            .filter(|&id| id >= 0)
+            .collect::<BTreeSet<_>>()
+    });
     let mut summaries = Vec::with_capacity(source.row_count());
     for row in 0..source.row_count() {
         let spw_id = source.i32(row, "SPECTRAL_WINDOW_ID")?;
-        let matches_spw = spw_id < 0 || used_spw_ids.is_empty() || used_spw_ids.contains(&spw_id);
-        if !matches_spw {
+        if used_spw_ids
+            .as_ref()
+            .is_some_and(|ids| spw_id >= 0 && !ids.is_empty() && !ids.contains(&spw_id))
+        {
             continue;
         }
-        let source_id = if let Some(referenced) = referenced_sources {
-            let id = source.i32(row, "SOURCE_ID")?;
-            if !referenced.contains(&id) {
-                continue;
-            }
-            id
+        let source_id = if tool_view || restrict_to_fields {
+            source.i32(row, "SOURCE_ID")?
         } else {
             row as i32
         };
+        if referenced_sources
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(&source_id))
+        {
+            continue;
+        }
         let rest_frequency_hz =
             extract_first_f64_opt(source.optional_array(row, "REST_FREQUENCY")?)?
                 .filter(|value| *value > 0.0);
