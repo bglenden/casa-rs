@@ -147,3 +147,25 @@ def test_fixed_field_frame_change_uses_first_selected_msv2_row(tmp_path):
     expected_freq = _read_columns(expected / "SPECTRAL_WINDOW", casa.table, ("CHAN_FREQ",))
     actual_freq = _read_columns(reopened / "SPECTRAL_WINDOW", casa.table, ("CHAN_FREQ",))
     np.testing.assert_allclose(actual_freq["CHAN_FREQ"], expected_freq["CHAN_FREQ"], atol=0.05, rtol=0)
+
+
+@pytest.mark.usefixtures("measures")
+def test_fixed_field_frame_change_scales_weights_for_new_channel_width(tmp_path):
+    casa = pinned_casa()
+    casatasks = pytest.importorskip("casatasks")
+    source = _spectral_fixture(tmp_path, casa.table, 5)
+    msv4 = tmp_path / "input.ps.zarr"
+    tasks.msconvert(vis=source, outputvis=msv4, outformat="msv4")
+    expected, actual = tmp_path / "reference.ms", tmp_path / "native.ms"
+    parameters = dict(
+        datacolumn="data", regridms=True, outframe="BARY", mode="frequency",
+        start="43999370000Hz", width="150000Hz", nchan=4, interpolation="linear",
+    )
+    casatasks.mstransform(vis=str(source), outputvis=str(expected), **parameters)
+    tasks.mstransform(vis=msv4, outputvis=actual, **parameters)
+    casa_weights = _read_ordered_main(expected, casa.table)["WEIGHT"]
+    native_weights = _read_ordered_main(actual, casa.table)["WEIGHT"]
+    # Input corr 0 has weight 2. A 150 kHz output channel carries about
+    # 1.5 times the weight of its Doppler-converted 100 kHz input channel.
+    np.testing.assert_allclose(casa_weights[0], 3.0, atol=1e-3, rtol=0)
+    np.testing.assert_allclose(native_weights, casa_weights, atol=1e-5, rtol=0)
