@@ -1231,7 +1231,7 @@ fn expr_value_to_value_untyped(val: &ExprValue) -> Value {
 }
 
 /// Convert an `eval::ArrayValue` to a `casa_core::Value::Array` matching `ptype`.
-fn expr_array_to_typed_value(
+pub(crate) fn expr_array_to_typed_value(
     arr: &super::eval::ArrayValue,
     ptype: casa_core::PrimitiveType,
 ) -> Value {

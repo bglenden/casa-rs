@@ -136,6 +136,8 @@ pub enum CppTableFixture {
     /// ScaledArrayEngine interop: stored_col (Int array \[2\], 3 rows) and
     /// virtual_col (Double array, via ScaledArrayEngine with scale=2.5, offset=10.0).
     ScaledArray,
+    /// VirtualTaQLColumn with a computed float array and variable cell shapes.
+    VirtualTaqlArray,
     /// AipsIO variable-shape array: Float32 column "data" with ndim=2,
     /// 4 rows with shapes \[2,3\], \[3,2\], \[3,2\], \[2,3\], values 1.0..24.0.
     AipsIOVariableArray,
@@ -411,6 +413,9 @@ pub(crate) fn cpp_table_write_unlocked(
             CppTableFixture::ScaledArray => {
                 cpp_table_write_scaled_array_fixture(c_path.as_ptr(), &mut error)
             }
+            CppTableFixture::VirtualTaqlArray => {
+                cpp_table_virtual_taql_array(c_path.as_ptr(), true, &mut error)
+            }
             CppTableFixture::AipsIOVariableArray => {
                 cpp_table_write_aipsio_variable_array(c_path.as_ptr(), &mut error)
             }
@@ -625,6 +630,9 @@ pub(crate) fn cpp_table_verify_unlocked(
             }
             CppTableFixture::ScaledArray => {
                 cpp_table_verify_scaled_array_fixture(c_path.as_ptr(), &mut error)
+            }
+            CppTableFixture::VirtualTaqlArray => {
+                cpp_table_virtual_taql_array(c_path.as_ptr(), false, &mut error)
             }
             CppTableFixture::AipsIOVariableArray => {
                 cpp_table_verify_aipsio_variable_array(c_path.as_ptr(), &mut error)
