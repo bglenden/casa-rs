@@ -52,6 +52,20 @@ def test_unsupported_msv4_combinations_refuse_before_reading_or_writing(tmp_path
     assert list(tmp_path.iterdir()) == [archive]
 
 
+@pytest.mark.parametrize(
+    "parameter, value",
+    [("savecmds", True), ("outfile", "online-flags.txt")],
+)
+def test_unsupported_flag_command_file_refuses_before_publication(tmp_path, parameter, value):
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    with pytest.raises(ValueError, match=rf'parameter "{parameter}" is not implemented.*#644'):
+        tasks.importasdm(
+            asdm=archive, vis=tmp_path / "output.ms", flagbackup=False, **{parameter: value},
+        )
+    assert list(tmp_path.iterdir()) == [archive]
+
+
 def test_existing_output_is_preserved_before_archive_admission(tmp_path):
     archive = tmp_path / "archive"
     archive.mkdir()
