@@ -126,11 +126,12 @@ impl Msv4Update {
         Ok(visibility_fill(&base_group(dataset)?.values))
     }
 
-    /// Seed the selected writer's missing groups once. The reader keeps
+    /// Seed the session's missing groups before any updater changes their
+    /// initial values, flags or weights. The reader keeps
     /// its original catalogue and the writer binds the inherited layout.
     pub(in crate::observation_io) fn prepare_targets(
         &self,
-        targets: &[&ResolvedTarget],
+        targets: &[ResolvedTarget],
     ) -> Result<(), ObservationError> {
         if !targets.iter().any(|target| creates_group(target)) {
             return Ok(());
@@ -155,11 +156,7 @@ impl Msv4Update {
             .map_err(storage)?,
         );
         let options = super::codec_options();
-        for target in targets
-            .iter()
-            .copied()
-            .filter(|target| creates_group(target))
-        {
+        for target in targets.iter().filter(|target| creates_group(target)) {
             if initialization.published.contains(&target.target.data_group) {
                 continue;
             }
@@ -207,6 +204,7 @@ impl Msv4Update {
         &'s self,
         request: &AccessRequest,
         targets: &[&ResolvedTarget],
+        declared: &[ResolvedTarget],
         claim: impl FnOnce(Vec<Unit>) -> Result<Claim<'s>, ObservationError>,
     ) -> Result<Box<dyn Updater + 's>, ObservationError> {
         let store = Arc::new(
@@ -240,7 +238,7 @@ impl Msv4Update {
             })
             .collect();
         let claim = claim(units)?;
-        self.prepare_targets(targets)?;
+        self.prepare_targets(declared)?;
         Ok(Box::new(Msv4Updater {
             update: self,
             _claim: claim,
@@ -261,6 +259,7 @@ impl Msv4Update {
         &self,
         request: &AccessRequest,
         targets: &[&ResolvedTarget],
+        declared: &[ResolvedTarget],
     ) -> Result<usize, ObservationError> {
         let store = Arc::new(
             ReplacingStore::new(
@@ -283,12 +282,12 @@ impl Msv4Update {
             })
             .max()
             .unwrap_or(0);
-        Ok(windows.max(self.seed_bytes(targets)?))
+        Ok(windows.max(self.seed_bytes(declared)?))
     }
 
     /// Activation may initialize groups beyond the selected partitions.
     /// Each dataset publishes before the next one is seeded.
-    fn seed_bytes(&self, targets: &[&ResolvedTarget]) -> Result<usize, ObservationError> {
+    fn seed_bytes(&self, targets: &[ResolvedTarget]) -> Result<usize, ObservationError> {
         if !targets.iter().any(|target| creates_group(target)) {
             return Ok(0);
         }
@@ -297,11 +296,7 @@ impl Msv4Update {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut most = 0;
-        for target in targets
-            .iter()
-            .copied()
-            .filter(|target| creates_group(target))
-        {
+        for target in targets.iter().filter(|target| creates_group(target)) {
             let group = &target.target.data_group;
             if initialization.published.contains(group) {
                 continue;
@@ -819,9 +814,11 @@ fn seed_dataset_data_group(
             what: "adding a data group other than corrected or model to an MSv4 store",
         }),
     };
-    if let Err(error) =
-        seeded.and_then(|()| store.set(&ds_meta_key, updated.into()).map_err(storage))
-    {
+    let published = seeded.and_then(|()| {
+        store.sync().map_err(storage)?;
+        store.set(&ds_meta_key, updated.into()).map_err(storage)
+    });
+    if let Err(error) = published {
         // No group references this array. Erase only the new array's keys
         // through the held directory, leaving earlier publications intact.
         for indices in

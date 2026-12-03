@@ -268,6 +268,36 @@ fn a_model_pass_reads_one_group_and_writes_another() {
     }
 }
 
+#[test]
+fn msv4_seeds_corrected_from_base_before_the_first_session_write() {
+    let root = tempfile::tempdir().expect("root");
+    let path = fixture(root.path(), "ms_trial.ps.zarr");
+    let original = read(&path, "base", 0..8);
+    let targets = [
+        UpdateTarget {
+            create: true,
+            ..UpdateTarget::new("corrected", WritableRole::Visibilities)
+        },
+        UpdateTarget::new("base", WritableRole::Visibilities),
+    ];
+    let session = open_update(&path, &OpenOptions::default(), &targets).unwrap();
+    let all = per_times(session.observation(), request(0..8, 0), 4);
+    pass(&session, &all, &[1], |batch| {
+        vec![Owned::Visibilities(
+            batch.group.values.expect("values").mapv(model),
+        )]
+    })
+    .expect("write base first");
+    drop(session);
+
+    assert_eq!(read(&path, "corrected", 0..8), original);
+    let written = read(&path, "base", 0..8);
+    for (key, sample) in original {
+        let expected: Vec<_> = sample.values.into_iter().map(model).collect();
+        assert_eq!(written[&key].values, expected, "{key:?}");
+    }
+}
+
 /// A whole-cell visibility patch need not be contiguous in memory. Writing
 /// a reversed-channel view preserves that view's values at every row.
 #[test]

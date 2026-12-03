@@ -341,7 +341,7 @@ impl UpdateSession {
                 "initializing data groups requires an MSv4 store",
             )),
             #[cfg(feature = "msv4")]
-            Store::V4(update) => update.prepare_targets(&self.targets.iter().collect::<Vec<_>>()),
+            Store::V4(update) => update.prepare_targets(&self.targets),
         }
     }
 
@@ -449,7 +449,7 @@ impl UpdateSession {
         match &self.store {
             Store::V2(update) => update.updater(request, &bound, claim),
             #[cfg(feature = "msv4")]
-            Store::V4(update) => update.updater(request, &bound, claim),
+            Store::V4(update) => update.updater(request, &bound, &self.targets, claim),
         }
     }
 
@@ -482,7 +482,7 @@ impl UpdateSession {
         match &self.store {
             Store::V2(update) => update.write_bytes(request, &bound),
             #[cfg(feature = "msv4")]
-            Store::V4(update) => update.write_bytes(request, &bound),
+            Store::V4(update) => update.write_bytes(request, &bound, &self.targets),
         }
     }
 
