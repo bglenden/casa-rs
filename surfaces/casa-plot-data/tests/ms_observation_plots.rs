@@ -9,7 +9,7 @@ use casa_mstransform::convert::{ConversionOptions, LossKind, PaddingRows, to_msv
 use casa_plot_data::msexplore::{
     DEFAULT_MAX_PLOT_POINTS, MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsFlagAction,
     MsFlagEditSpec, MsFlagRegion, MsIterationAxis, MsPageExportRange, MsPlotPayload, MsPlotPreset,
-    MsPlotSpec, build_msexplore_payload, build_observation_msexplore_output,
+    MsPlotSpec, MsScatterPlotPayload, build_msexplore_payload, build_observation_msexplore_output,
     build_observation_msexplore_payload,
 };
 use flate2::read::GzDecoder;
@@ -84,6 +84,17 @@ fn total_points(payload: &MsPlotPayload) -> usize {
     }
 }
 
+fn assert_plotted_point(plot: &MsScatterPlotPayload, x: f64, y: f64) {
+    assert!(
+        plot.series
+            .iter()
+            .flat_map(|series| &series.points)
+            .any(|p| { (p.0 - x).abs() < 1e-4 && (p.1 - y).abs() < 1e-8 }),
+        "{} is missing point ({x}, {y})",
+        plot.title
+    );
+}
+
 #[test]
 fn msv4_observation_matches_msv2_across_scatter_averaging_and_pages() {
     let (_temp, msv2_path, msv4_path) = unpack_and_convert_fixture();
@@ -123,17 +134,30 @@ fn msv4_observation_matches_msv2_across_scatter_averaging_and_pages() {
         assert!((y2 - y4).abs() < 1e-4, "amp mismatch: {y2} vs {y4}");
     }
 
-    // 2. Amplitude vs UV distance, Flag vs Time, Weight vs Time.
-    for preset in [
-        MsPlotPreset::AmplitudeVsUvDistance,
-        MsPlotPreset::WeightVsTime,
-        MsPlotPreset::FlagVsTime,
+    // MAIN row 0 and its first correlation/channel, read with CASA 6.7.6.14.
+    // Scan 1 is flagged. The UV length excludes W, and the spectrum has no
+    // defined weight cell for this row, so the plot uses its scalar WEIGHT.
+    let time = 4_917_926_159.808;
+    let amplitude = 0.006_667_839_729_806;
+    for (preset, scan, x, y) in [
+        (
+            MsPlotPreset::AmplitudeVsUvDistance,
+            "1",
+            2_756.431_302_862,
+            amplitude,
+        ),
+        (MsPlotPreset::WeightVsTime, "1", time, 120_000_000.0),
+        (MsPlotPreset::FlagVsTime, "1", time, 1.0),
+        (MsPlotPreset::FlagVsTime, "3", 4_917_926_256.0, 0.0),
     ] {
         let mut s = spec_for(&msv4_path, MsPlotSpec::from_preset(preset));
-        s.selection.scan = Some("1".to_string());
+        s.selection.scan = Some(scan.to_string());
         let p = build_observation_msexplore_payload(obs.as_ref(), &s, true, None, true)
             .expect("preset payload");
-        assert!(total_points(&p) > 0, "{preset:?} empty");
+        let MsPlotPayload::Scatter(plot) = p else {
+            panic!("expected scatter for {preset:?}");
+        };
+        assert_plotted_point(&plot, x, y);
     }
 
     // 3. Channel + time averaging & color_by = SpectralWindow.
@@ -141,15 +165,17 @@ fn msv4_observation_matches_msv2_across_scatter_averaging_and_pages() {
     avg_plot.averaging.avgchannel = Some(2);
     avg_plot.averaging.avgtime = Some(60.0);
     avg_plot.color_by = MsColorAxis::SpectralWindow;
-    let avg_payload = build_observation_msexplore_payload(
-        obs.as_ref(),
-        &spec_for(&msv4_path, avg_plot),
-        true,
-        None,
-        false,
-    )
-    .expect("averaged payload");
-    assert!(total_points(&avg_payload) > 0);
+    let mut avg_spec = spec_for(&msv4_path, avg_plot);
+    avg_spec.selection.scan = Some("3".to_string());
+    let avg_payload =
+        build_observation_msexplore_payload(obs.as_ref(), &avg_spec, true, None, false)
+            .expect("averaged payload");
+    let MsPlotPayload::Scatter(avg_plot) = avg_payload else {
+        panic!("expected averaged scatter");
+    };
+    // Baseline 0–9, SPW 1, correlation 0. CASA reads 15 usable times
+    // (rows 345, 368, …, 667) for channels 0–1, with equal weights.
+    assert_plotted_point(&avg_plot, 86_274_679_999.9, 0.027_881_893_446_415);
 
     // 4. Iterated grid (Scan) & Stacked page & ListObs preset.
     let mut iter_plot = MsPlotSpec::from_preset(MsPlotPreset::PhaseVsChannel);
@@ -162,7 +188,23 @@ fn msv4_observation_matches_msv2_across_scatter_averaging_and_pages() {
         false,
     )
     .expect("iterated payload");
-    assert!(matches!(iter_payload, MsPlotPayload::ScatterGrid(_)));
+    let MsPlotPayload::ScatterGrid(grid) = iter_payload else {
+        panic!("expected a scatter grid");
+    };
+    // Channel 1 of MAIN row 345 is unflagged and has a negative phase.
+    let panel = grid
+        .panels
+        .iter()
+        .find(|panel| panel.key == "scan-3")
+        .expect("scan 3 panel");
+    assert!(
+        panel
+            .series
+            .iter()
+            .flat_map(|series| &series.points)
+            .any(|&(x, y)| x == 1.0 && (y - (-0.474_816_038_748)).abs() < 1e-8),
+        "scan 3 is missing the channel 1 phase from MAIN row 345"
+    );
 
     let stacked_payload = build_observation_msexplore_payload(
         obs.as_ref(),
@@ -175,7 +217,19 @@ fn msv4_observation_matches_msv2_across_scatter_averaging_and_pages() {
         false,
     )
     .expect("stacked payload");
-    assert!(matches!(stacked_payload, MsPlotPayload::ScatterPage(_)));
+    let MsPlotPayload::ScatterPage(page) = stacked_payload else {
+        panic!("expected a scatter page");
+    };
+    assert_eq!(page.items.len(), 2);
+    // First channel of the same scan-3 row, as real and imaginary components.
+    let real: f64 = 0.049_229_919_910_431;
+    let imaginary: f64 = -0.000_421_724_835_178;
+    assert_plotted_point(&page.items[0].plot, 4_917_926_256.0, real.hypot(imaginary));
+    assert_plotted_point(
+        &page.items[1].plot,
+        4_917_926_256.0,
+        imaginary.atan2(real).to_degrees(),
+    );
 
     let trial_archive = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
