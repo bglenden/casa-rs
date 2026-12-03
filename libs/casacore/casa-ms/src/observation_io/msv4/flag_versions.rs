@@ -23,6 +23,13 @@ use crate::observation_io::{FlagMerge, FlagVersionEntry, default_memory_bytes};
 
 const GROUP_PREFIX: &str = "flagversion_";
 const ARRAY_PREFIX: &str = "FLAG_VERSION_";
+const GROUP_ROLES: [&str; 5] = [
+    "flag",
+    "correlated_data",
+    "weight",
+    "uvw",
+    "field_and_source",
+];
 
 /// Named flag versions within a local MSv4 processing set. An open handle
 /// holds the same in-process write intent used by observation updates.
@@ -248,8 +255,17 @@ impl Msv4FlagVersions {
     pub fn restore(&self, name: &str, merge: FlagMerge) -> Result<(), ObservationError> {
         let key = self.require_version(name)?;
         for dataset in &self.datasets {
+            let active_flag = flag_variable(dataset.active()?)?;
+            for (group, record) in dataset.groups()? {
+                if group.starts_with(GROUP_PREFIX) && flag_variable(record)? == active_flag {
+                    return Err(request_error(format!(
+                        "active flags share an array with snapshot {group} in {}",
+                        dataset.name
+                    )));
+                }
+            }
             let (active, saved) = self.restore_arrays(dataset, &key)?;
-            self.admit_array(dataset, &active, flag_variable(dataset.active()?)?, 4)?;
+            self.admit_array(dataset, &active, active_flag, 4)?;
             self.admit_array(dataset, &saved, flag_variable(&dataset.groups()?[&key])?, 4)?;
         }
         for dataset in &self.datasets {
@@ -279,8 +295,10 @@ impl Msv4FlagVersions {
         }
         for dataset in &self.datasets {
             let groups = dataset.groups()?;
+            let source = &groups[&from];
+            self.flag_array(dataset, source)?;
             if let Some(existing) = groups.get(&to)
-                && flag_variable(existing)? != flag_variable(&groups[&from])?
+                && flag_variable(existing)? != flag_variable(source)?
             {
                 return Err(request_error(format!(
                     "flag version {new:?} already exists"
@@ -289,7 +307,11 @@ impl Msv4FlagVersions {
         }
         self.invalidate_root_cache()?;
         self.alias_version(&from, &to, comment)?;
-        self.delete(old)
+        for dataset in &mut self.datasets {
+            dataset.groups_mut()?.remove(&from);
+            dataset.publish(&self.store)?;
+        }
+        self.finish_root_cache(&[])
     }
 
     fn alias_version(
@@ -380,9 +402,15 @@ impl Msv4FlagVersions {
         {
             return Ok(());
         }
-        for (dataset, edit) in self.datasets.iter().zip(edits) {
+        for (index, dataset) in self.datasets.iter().enumerate() {
             nodes[&dataset.name]["attributes"] = dataset.document["attributes"].clone();
-            edit.apply(nodes, &format!("{}/", dataset.name));
+            let prefix = format!("{}/", dataset.name);
+            if let Some(edit) = edits.get(index) {
+                edit.apply(nodes, &prefix);
+            }
+            if !dataset.cache_covers_groups(nodes, &prefix)? {
+                return Ok(());
+            }
         }
         // Move the cache into the root for serialization without copying it.
         cache.root["consolidated_metadata"] = std::mem::take(&mut cache.inline);
@@ -459,12 +487,6 @@ impl Msv4FlagVersions {
                 dataset.name
             )));
         }
-        if active.path() == saved.path() {
-            return Err(request_error(format!(
-                "active flags already reference the snapshot in {}",
-                dataset.name
-            )));
-        }
         Ok((active, saved))
     }
 
@@ -527,15 +549,24 @@ impl DatasetHeader {
 
     fn references(&self, variable: &str) -> Result<bool, ObservationError> {
         Ok(self.groups()?.values().any(|group| {
-            [
-                "flag",
-                "correlated_data",
-                "weight",
-                "uvw",
-                "field_and_source",
-            ]
-            .iter()
-            .any(|role| group.get(role).and_then(Value::as_str) == Some(variable))
+            GROUP_ROLES
+                .iter()
+                .any(|role| group.get(role).and_then(Value::as_str) == Some(variable))
+        }))
+    }
+
+    fn cache_covers_groups(
+        &self,
+        nodes: &Map<String, Value>,
+        prefix: &str,
+    ) -> Result<bool, ObservationError> {
+        Ok(self.groups()?.values().all(|group| {
+            GROUP_ROLES.iter().all(|role| {
+                group
+                    .get(role)
+                    .and_then(Value::as_str)
+                    .is_none_or(|name| nodes.contains_key(&format!("{prefix}{name}")))
+            })
         }))
     }
 
@@ -549,7 +580,15 @@ impl DatasetHeader {
         }
     }
 
-    fn publish(&self, store: &ReplacingStore) -> Result<(), ObservationError> {
+    fn publish(&mut self, store: &ReplacingStore) -> Result<(), ObservationError> {
+        if let Some(nodes) = self
+            .document
+            .pointer("/consolidated_metadata/metadata")
+            .and_then(Value::as_object)
+            && !self.cache_covers_groups(nodes, "")?
+        {
+            take_metadata_cache(&mut self.document);
+        }
         publish(store, &metadata_key(&self.name)?, &self.document)
     }
 }

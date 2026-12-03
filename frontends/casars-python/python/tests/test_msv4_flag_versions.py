@@ -115,3 +115,47 @@ def test_later_partition_refusal_preserves_existing_snapshot_and_active_flags(tm
     header.write_bytes(previous_header)
     tasks.flagmanager(vis=store, mode="restore", versionname="original")
     assert tasks.flagmanager(vis=store, mode="list") == expected
+
+    group = json.loads((second / "zarr.json").read_text())["attributes"]["data_groups"]
+    snapshot_header = second / group["flagversion_original"]["flag"] / "zarr.json"
+    snapshot_header.rename(tmp_path / "removed-flag-header.json")
+    before = digests(store)
+    with pytest.raises(tasks.TaskExecutionError, match="missing flag array header"):
+        tasks.flagmanager(vis=store, mode="rename", oldname="original", versionname="new")
+    assert digests(store) == before
+
+
+def test_restore_refuses_to_overwrite_a_different_snapshot_used_as_active_flags(tmp_path):
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
+    dataset = store / "ms_trial_0"
+    tasks.flagmanager(vis=store, mode="save", versionname="original")
+    tasks.flagdata(vis=str(store), mode="manual", action="apply", spw="0:1", flagbackup=False)
+    tasks.flagmanager(vis=store, mode="save", versionname="edited")
+    header = dataset / "zarr.json"
+    document = json.loads(header.read_text())
+    groups = document["attributes"]["data_groups"]
+    groups["base"]["flag"] = groups["flagversion_original"]["flag"]
+    header.write_text(json.dumps(document))
+    before = digests(store)
+    with pytest.raises(RuntimeError, match="active flags share an array with snapshot"):
+        tasks.flagmanager(vis=store, mode="restore", versionname="edited")
+    assert digests(store) == before
+
+
+def test_save_retires_inline_caches_that_miss_a_live_data_group_array(tmp_path):
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
+    before = current_flags(store, tmp_path / "before.ms")
+    dataset = store / "ms_trial_0"
+    header = dataset / "zarr.json"
+    document = json.loads(header.read_text())
+    document["attributes"]["data_groups"]["base"]["flag"] = "NEW_FLAG"
+    (dataset / "FLAG").rename(dataset / "NEW_FLAG")
+    header.write_text(json.dumps(document))
+
+    tasks.flagmanager(vis=store, mode="save", versionname="original")
+    for location in (store / "zarr.json", header):
+        assert "consolidated_metadata" not in json.loads(location.read_text())
+    tasks.flagdata(vis=str(store), mode="manual", action="apply", spw="0:1", flagbackup=False)
+    assert np.count_nonzero(current_flags(store, tmp_path / "edited.ms") & ~before) > 0
+    tasks.flagmanager(vis=store, mode="restore", versionname="original")
+    np.testing.assert_array_equal(current_flags(store, tmp_path / "restored.ms"), before)
