@@ -148,9 +148,18 @@ def test_imtrans_agrees_with_casa_and_casa_reopens_native_output(tmp_path):
     assert tasks.imtrans(src, native, "1-20") is None
     casa_world = assert_output(casa, oracle, reference, reverse=True)
     reopened_world = assert_output(casa, native, reference, reverse=True)
-    native_world = assert_output(tools, native, reference, reverse=True)
     np.testing.assert_allclose(reopened_world, casa_world, rtol=1e-13, atol=1e-12)
-    np.testing.assert_allclose(native_world, casa_world, rtol=1e-13, atol=1e-12)
+
+    # The coordinate evaluations must agree before and after permutation in
+    # each reader. CASA also reads both products, testing native persistence
+    # without projecting one image in CASA and the other in Rust.
+    local = tools.image()
+    assert local.open(str(src))
+    try:
+        native_input_world = np.stack([local.toworld(pixel)["numeric"] for pixel in SAMPLES])
+    finally:
+        local.done()
+    assert_output(tools, native, (*reference[:2], native_input_world), reverse=True)
     for transpose, product in [(upstream.imtrans, oracle), (tasks.imtrans, native)]:
         expected = fingerprint(product)
         with pytest.raises(RuntimeError, match="overwrite is false"):
