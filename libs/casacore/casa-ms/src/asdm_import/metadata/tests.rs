@@ -42,7 +42,8 @@ fn online_commands_preserve_physical_nanoseconds_and_resolve_sparse_tags() {
         windows: BTreeMap::from([(16, 7)]),
         ..Default::default()
     };
-    selection::flags(tmp.path(), &mut out, &j).unwrap();
+    let rows = xml::supplemental_rows(tmp.path(), "Flag", None).unwrap();
+    selection::flags(rows, &mut out, &j).unwrap();
     let f = &out.flags[0];
     assert_eq!(
         (f.start_ns, f.end_ns),
@@ -55,7 +56,8 @@ fn online_commands_preserve_physical_nanoseconds_and_resolve_sparse_tags() {
         flag.replace("1 1 Antenna", "1 99 Antenna"),
     )
     .unwrap();
-    assert!(selection::flags(tmp.path(), &mut out, &j).is_err());
+    let malformed = xml::supplemental_rows(tmp.path(), "Flag", Some(1)).unwrap();
+    assert!(selection::flags(malformed, &mut out, &j).is_err());
 }
 #[test]
 fn catalogues_charge_the_actual_cells_before_retaining_them() {

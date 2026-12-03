@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::catalogue::fixed_direction;
 use super::xml::{Interval, Row, lookup, table};
-use super::{ArchiveMetadata, ImportOptions, Joins, Result, invalid, row, unsupported};
+use super::{ArchiveMetadata, Joins, Result, invalid, row, unsupported};
 use crate::subtable_rows::{b, complex_array, f, f32_array, f64_array, i, s, string_array};
 use casa_core::{ScalarValue, Value};
 use num_complex::Complex32;
@@ -170,13 +170,13 @@ fn sources(root: &Path, ranges: &[(i64, i64)], j: &Joins, out: &mut ArchiveMetad
     }
     Ok(())
 }
-fn caldevices(
-    root: &Path,
+pub(super) fn caldevices(
+    rows: Vec<Row>,
     ranges: &[(i64, i64)],
     j: &Joins,
     out: &mut ArchiveMetadata,
 ) -> Result<()> {
-    for r in table(root, "CalDevice")?.rows {
+    for r in rows {
         let time = r.interval()?;
         if !time.selected(ranges) {
             continue;
@@ -272,21 +272,25 @@ fn weather(
     }
     Ok(())
 }
+pub(super) fn require_no_selected_syscal(rows: Vec<Row>, ranges: &[(i64, i64)]) -> Result<()> {
+    for row in rows {
+        if row.interval()?.selected(ranges) {
+            return Err(unsupported("selected scans include SysCal rows, see #644"));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn read(
     root: &Path,
     ranges: &[(i64, i64)],
     stations: &BTreeMap<usize, Row>,
     j: &Joins,
     out: &mut ArchiveMetadata,
-    opts: &ImportOptions,
 ) -> Result<()> {
     feeds(root, ranges, j, out)?;
     sources(root, ranges, j, out)?;
-    weather(root, ranges, stations, out)?;
-    if opts.process_caldevice && root.join("CalDevice.xml").is_file() {
-        caldevices(root, ranges, j, out)?;
-    }
-    Ok(())
+    weather(root, ranges, stations, out)
 }
 
 pub(crate) fn ancillary_table(

@@ -592,8 +592,8 @@ For MSv4, also use `process_syspower=False`. Either apply the online flags
 or set `process_flags=False`.
 
 The task reports unsupported options before publishing a product. Deferred
-profiles include lazy storage, Multi-MS, total-power-only data, ephemerides
-and BDF binary flags. The [paired acceptance suite][importasdm-tests] covers
+profiles include lazy storage, Multi-MS, total-power-only data, ephemerides,
+BDF binary flags, and selected scans with `SysCal` rows. The [paired acceptance suite][importasdm-tests] covers
 the published ALMA and EVLA scan-1 fixtures, including exact sample and
 row-flag checks through CASA and XRADIO.
 

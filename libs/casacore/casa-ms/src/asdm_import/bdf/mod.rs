@@ -59,6 +59,7 @@ struct Extent {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BdfIntegration {
+    subset: (u32, u32),
     pub(crate) time_ns: i64,
     pub(crate) interval_ns: i64,
     pub(crate) encoding: BdfEncoding,

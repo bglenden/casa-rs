@@ -8,7 +8,7 @@ use std::{fs::OpenOptions, path::PathBuf};
 
 use super::*;
 
-fn options(archive: &Path, output: &Path, format: OutputFormat) -> ImportOptions {
+pub(super) fn options(archive: &Path, output: &Path, format: OutputFormat) -> ImportOptions {
     ImportOptions {
         input: archive.to_path_buf(),
         output: output.to_path_buf(),
@@ -41,6 +41,49 @@ fn refuses_existing_destination_without_opening_or_changing_it() {
     );
     assert_eq!(fs::read(marker).unwrap(), b"previous data");
     assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn refuses_missing_or_incomplete_declared_supplements_before_publication() {
+    let scratch = tempfile::tempdir().unwrap();
+    let input = scratch.path().join("archive.asdm");
+    fs::create_dir(&input).unwrap();
+    let output = scratch.path().join("observation");
+    let formats = [
+        OutputFormat::Msv2,
+        #[cfg(feature = "msv4")]
+        OutputFormat::Msv4,
+    ];
+
+    for table in ["Flag", "CalDevice"] {
+        fs::write(
+            input.join("ASDM.xml"),
+            format!(
+                "<ASDM schemaVersion=\"3\"><Table><Name>{table}</Name><NumberRows>2</NumberRows></Table></ASDM>"
+            ),
+        )
+        .unwrap();
+        let xml = input.join(format!("{table}.xml"));
+        for rows in 0..=1 {
+            if rows == 1 {
+                fs::write(
+                    &xml,
+                    format!("<{table}Table><row><test>1</test></row></{table}Table>"),
+                )
+                .unwrap();
+            }
+            for &format in &formats {
+                let error = import_asdm(&options(&input, &output, format)).unwrap_err();
+                assert!(
+                    matches!(error, ObservationError::InvalidStore { reason } if reason.contains(
+                        &format!("{table}.xml contains {rows} rows, ASDM.xml declares 2")
+                    ))
+                );
+                assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1);
+            }
+        }
+        fs::remove_file(xml).unwrap();
+    }
 }
 
 #[cfg(feature = "msv4")]

@@ -8,6 +8,10 @@ fn append(s: &mut Vec<u8>, text: &str) {
 }
 
 fn synthetic(integrations: usize) -> Vec<u8> {
+    synthetic_subsets(1..=integrations)
+}
+
+fn synthetic_subsets(ids: impl IntoIterator<Item = usize>) -> Vec<u8> {
     let mut s = Vec::new();
     append(
         &mut s,
@@ -32,8 +36,9 @@ fn synthetic(integrations: usize) -> Vec<u8> {
         &mut s,
         r#"<crossData size="192" axes="BAL BAB SPW BIN SPP STO"/><autoData size="64" axes="ANT BAB SPW BIN SPP STO" normalized="false"/></dataStruct></sdmDataHeader>"#,
     );
-    for t in 1..=integrations {
-        let path = format!("0/1/1/{t}/");
+    for (position, id) in ids.into_iter().enumerate() {
+        let t = position + 1;
+        let path = format!("0/1/1/{id}/");
         append(
             &mut s,
             &format!(
@@ -156,6 +161,24 @@ fn replace(bytes: &mut Vec<u8>, old: &str, new: &str) {
         .position(|w| w == old.as_bytes())
         .unwrap();
     bytes.splice(i..i + old.len(), new.bytes());
+}
+
+#[test]
+fn repeated_subset_is_rejected_without_reordering_valid_payloads() {
+    let duplicate = file(&synthetic_subsets([1, 3, 1]));
+    assert!(matches!(
+        BdfPlan::open(duplicate.path(), 8192),
+        Err(BdfError::Malformed(reason)) if reason.contains("duplicate BDF integration")
+    ));
+
+    let distinct = file(&synthetic_subsets([3, 1, 2]));
+    let plan = BdfPlan::open(distinct.path(), 8192).unwrap();
+    let order = plan
+        .integrations
+        .iter()
+        .map(|entry| (entry.subset.0, entry.time_ns))
+        .collect::<Vec<_>>();
+    assert_eq!(order, [(3, 1), (1, 2), (2, 3)]);
 }
 
 #[test]

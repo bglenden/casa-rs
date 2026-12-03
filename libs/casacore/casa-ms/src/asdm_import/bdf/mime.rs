@@ -156,16 +156,14 @@ impl Mime {
         let boundary = self.begin_container("multipart/related")?;
         let (location, subset) = self.xml(&boundary, "sdmDataSubsetHeader")?;
         let path = subset.attr("projectPath")?;
-        let ids = path
+        let mut ids = path
             .strip_prefix(&header.project_path)
             .and_then(|s| s.strip_suffix('/'))
             .ok_or_else(|| invalid("subset project path"))?
-            .split('/')
-            .map(str::parse::<u32>)
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(invalid)?;
-        if !(1..=2).contains(&ids.len())
-            || ids.contains(&0)
+            .split('/');
+        let integration = subset_id(ids.next().unwrap_or_default())?;
+        let subintegration = ids.next().map(subset_id).transpose()?.unwrap_or(0);
+        if ids.next().is_some()
             || location != format!("{path}desc.xml")
             || subset.child("dataStruct")?.attr("ref")? != header.id
         {
@@ -242,6 +240,7 @@ impl Mime {
         let cross = cross.ok_or_else(|| invalid("missing crossData.bin"))?;
         let payload_bytes = add(auto.bytes, cross.bytes)?;
         Ok(BdfIntegration {
+            subset: (integration, subintegration),
             time_ns,
             interval_ns,
             encoding,
@@ -250,6 +249,14 @@ impl Mime {
             cross,
         })
     }
+}
+
+fn subset_id(value: &str) -> Result<u32> {
+    let id = value.parse().map_err(invalid)?;
+    if id == 0 {
+        return Err(invalid("zero integration or subintegration identifier"));
+    }
+    Ok(id)
 }
 
 pub(super) fn index(
@@ -304,8 +311,31 @@ pub(super) fn index(
             return Err(invalid("invalid integration delimiter"));
         }
     }
+    validate_subset_ids(&mut integrations)?;
     if r.file.stream_position()? != end {
         return Err(invalid("unexpected bytes after closing MIME boundary"));
     }
     Ok((header, integrations))
+}
+
+fn validate_subset_ids(integrations: &mut [BdfIntegration]) -> Result<()> {
+    if integrations.is_sorted_by_key(|entry| entry.subset) {
+        return reject_adjacent_duplicates(integrations);
+    }
+    // Preserve the attachment order for valid archives that list subsets
+    // out of identifier order. Both sorts use the already admitted index.
+    integrations.sort_unstable_by_key(|entry| entry.subset);
+    reject_adjacent_duplicates(integrations)?;
+    integrations.sort_unstable_by_key(|entry| entry.auto.start.min(entry.cross.start));
+    Ok(())
+}
+
+fn reject_adjacent_duplicates(integrations: &[BdfIntegration]) -> Result<()> {
+    if integrations
+        .windows(2)
+        .any(|pair| pair[0].subset == pair[1].subset)
+    {
+        return Err(invalid("duplicate BDF integration or subintegration"));
+    }
+    Ok(())
 }
