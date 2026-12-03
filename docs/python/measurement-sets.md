@@ -759,6 +759,10 @@ to `"msv2"` when omitted on `split`/`mstransform` or matching existing
   `phasecenter`, multiple output windows per input (`nspw>1`), and
   combinations with Hanning smoothing, time averaging, or continuum
   subtraction raise typed errors before publication.
+  A regrid of several data groups requires shared flags, weights, UVW, and
+  field grids. Channel averaging before regridding supports one data group
+  at a time. For DATA-only regrids, MSv2 derives weights from sigma and MSv4
+  uses its stored weights. MODEL-only regrids use unit weights.
 - `tasks.concat` supports all four input/output format pairings (including mixed
   MSv2 and MSv4 inputs), preserves distinct fields and spectral windows within
   `freqtol` / `dirtol`, enforces compatible target format on in-place MSv4 append,

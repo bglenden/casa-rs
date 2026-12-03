@@ -2,6 +2,8 @@
 """Exercise split, mstransform, and concat across MSv2 and MSv4 pairings."""
 
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 from shutil import copytree
 
@@ -233,6 +235,126 @@ def test_msv4_regridding_preaverages_the_partial_last_bin(tmp_path):
     )
     np.testing.assert_array_equal(baseline["flag"][0, :, 0], [False, False])
     np.testing.assert_allclose(baseline["weight"][0, 0], 5., rtol=2e-7)
+
+
+@pytest.mark.parametrize(("column", "input_format", "expected"), [
+    ("data", "msv2", 4.),
+    ("data", "msv4", 9.),
+    ("model", "msv2", 1.),
+    ("model", "msv4", 1.),
+])
+def test_regridding_obeys_visibility_column_noise_rules(tmp_path, column, input_format, expected):
+    v2 = _planted_input(tmp_path / "noise_input")
+    tasks.clearcal(vis=v2, addmodel=True)
+    with closing(table()) as writer:
+        assert writer.open(str(v2), nomodify=False)
+        weight = writer.getcell("WEIGHT", 0)
+        sigma = writer.getcell("SIGMA", 0)
+        weight[0] = 9.
+        sigma[0] = 0.5
+        assert writer.putcell("WEIGHT", 0, weight)
+        assert writer.putcell("SIGMA", 0, sigma)
+    src = v2 if input_format == "msv2" else _to_msv4(v2)
+    out = tmp_path / "noise_output.ps.zarr"
+    tasks.mstransform(
+        vis=src, outputvis=out, datacolumn=column, regridms=True, nchan=4, outformat="msv4",
+    )
+    baseline = _baseline(out)
+    # MSv2 DATA uses 1 / SIGMA**2. MSv4 has no SIGMA column and uses
+    # its stored WEIGHT. Regridding MODEL uses unit weights in either store.
+    assert baseline["weight"][0, 0] == pytest.approx(expected)
+    np.testing.assert_array_equal(baseline["flag"][0, :, 0], False)
+
+
+@pytest.mark.parametrize("has_weight_spectrum", (True, False))
+def test_regridding_preaverages_data_with_inverse_sigma_spectrum(tmp_path, has_weight_spectrum):
+    v2 = _planted_input(tmp_path / "spectral_noise_input")
+    with closing(table()) as writer:
+        assert writer.open(str(v2), nomodify=False)
+        columns = ["SIGMA_SPECTRUM"]
+        if has_weight_spectrum:
+            columns.append("WEIGHT_SPECTRUM")
+        assert writer.addcols({
+            name: {"valueType": "float", "ndim": 2, "shape": np.array([4, 8], dtype=np.int32)}
+            for name in columns
+        })
+        sigmas = np.ones((4, 8, writer.nrows()), dtype=np.float32)
+        sigmas[0, 1:3, 0] = 0.5
+        sigmas[0, 4:6, 0] = 0.
+        if has_weight_spectrum:
+            weights = np.full_like(sigmas, 9.)
+            assert writer.putcol("WEIGHT_SPECTRUM", weights)
+        assert writer.putcol("SIGMA_SPECTRUM", sigmas)
+
+    out = tmp_path / "spectral_noise.ps.zarr"
+    tasks.mstransform(
+        vis=v2, outputvis=out, datacolumn="data", regridms=True, chanaverage=True, chanbin=2,
+        mode="frequency", start="44.064GHz", width="256MHz", nchan=3, outformat="msv4",
+    )
+    baseline = _baseline(out)
+    # Pair weights are (1, 4) and (4, 1), independently of the stored 9s.
+    np.testing.assert_allclose(
+        baseline["data"][0, :, 0], [3.2 + 2.4j, 10.8 - 7.6j, 0j], rtol=2e-7,
+    )
+    np.testing.assert_array_equal(baseline["flag"][0, :, 0], [False, False, True])
+    np.testing.assert_allclose(baseline["weight"][0, 0], 5., rtol=2e-7)
+
+
+def test_regridding_preserves_selected_group_flags_and_refuses_distinct_groups(tmp_path):
+    v2 = _planted_input(tmp_path / "groups_input")
+    tasks.clearcal(vis=v2)
+    v4 = _to_msv4(v2)
+    dataset = next(v4.glob("*/FLAG/zarr.json")).parents[1]
+    flags = json.loads((dataset / "FLAG" / "zarr.json").read_text())
+    flags["fill_value"] = True
+    corrected = dataset / "FLAG_CORRECTED"
+    corrected.mkdir()
+    (corrected / "zarr.json").write_text(json.dumps(flags))
+    group_meta = dataset / "zarr.json"
+    metadata = json.loads(group_meta.read_text())
+    metadata["attributes"]["data_groups"]["corrected"]["flag"] = "FLAG_CORRECTED"
+    group_meta.write_text(json.dumps(metadata))
+
+    selected = tmp_path / "corrected.ps.zarr"
+    tasks.mstransform(
+        vis=v4, outputvis=selected, datacolumn="corrected", regridms=True, nchan=4, outformat="msv4",
+    )
+    np.testing.assert_array_equal(_baseline(selected)["flag"], True)
+    refused = tmp_path / "all.ps.zarr"
+    with pytest.raises(tasks.TaskParameterError) as error:
+        tasks.mstransform(
+            vis=v4, outputvis=refused, datacolumn="all", regridms=True, nchan=4, outformat="msv4",
+        )
+    assert error.value.completion.parameter == "datacolumn"
+    assert not refused.exists()
+
+
+def test_regridding_checks_the_frames_of_selected_integrations(tmp_path):
+    v4 = _to_msv4(_planted_input(tmp_path / "lsrk_input"))
+    later = _to_msv4(_planted_input(tmp_path / "later_input", time_shift=3600.))
+    extra = next(later.glob("*/frequency/zarr.json")).parents[1]
+    other = v4 / "unselected_topocentric_window"
+    copytree(extra, other)
+    axis = other / "frequency" / "zarr.json"
+    metadata = json.loads(axis.read_text())
+    metadata["attributes"]["observer"] = "TOPO"
+    metadata["attributes"]["spectral_window_name"] = "other_window"
+    metadata["attributes"]["reference_frequency"]["attrs"]["observer"] = "TOPO"
+    axis.write_text(json.dumps(metadata))
+
+    cutoff = datetime(1858, 11, 17, tzinfo=timezone.utc) + timedelta(seconds=FIRST_TIME + 600)
+    out = tmp_path / "early_only.ps.zarr"
+    tasks.mstransform(
+        vis=v4, outputvis=out, datacolumn="data", regridms=True, outframe="LSRK", nchan=4,
+        timerange=cutoff.strftime("<%Y/%m/%d/%H:%M:%S"), outformat="msv4",
+    )
+    sig = _baseline(out)
+    assert sig["time"].size == 12
+    assert sig["time"][0] == pytest.approx(FIRST_TIME, abs=2e-6, rel=0)
+    with closing(msmetadata()) as metadata:
+        assert metadata.open(str(out))
+        assert metadata.nspw() == 1
+        assert metadata.reffreq(0)["refer"] == "LSRK"
 
 
 def _check_concatenated_samples(path: Path, appended_weight: float):

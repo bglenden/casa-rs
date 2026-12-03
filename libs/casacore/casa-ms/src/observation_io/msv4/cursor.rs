@@ -385,6 +385,9 @@ fn estimate_with_times(
     let weights = match request.weights {
         WeightRequest::InverseSigmaSquared {
             fallback: SigmaFallback::Refuse,
+        }
+        | WeightRequest::Observed {
+            fallback: SigmaFallback::Refuse,
         } if roles.weights => {
             return Err(ObservationError::InvalidRequest {
                 reason: "an MSv4 dataset holds no sigmas for 1/sigma^2 weights, and the request \

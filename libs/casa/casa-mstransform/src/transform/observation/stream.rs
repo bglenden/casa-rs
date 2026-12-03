@@ -37,7 +37,7 @@ pub(super) fn write_partition(
     collapse_scalar_weights: bool,
     creator: &str,
     creation_date: &str,
-    (mut batch_bytes, memory_bytes): (usize, usize),
+    (batch_bytes, memory_bytes): (usize, usize),
 ) -> Result<usize, MsTransformError> {
     let entry = out_cat.partition(plan.out_pid);
     let extents = [
@@ -47,6 +47,7 @@ pub(super) fn write_partition(
         entry.correlations.len(),
     ];
     let mut chunks = resolved_xradio_chunks(extents);
+    let mut read_batch_bytes = batch_bytes;
     if plan.regrid.is_some() {
         // Regridding can make the output much wider than the input. Bound
         // both the streamed batch and the writer's pending chunk in that
@@ -67,7 +68,7 @@ pub(super) fn write_partition(
         }
         let input_channels = in_cat.partition(plan.input_pid).frequencies_hz.len();
         let expansion = extents[2].div_ceil(input_channels).max(1);
-        batch_bytes = (batch_bytes / expansion).max(1);
+        read_batch_bytes = (batch_bytes / expansion).max(1);
         let chunk_times = (memory_bytes / 8 / output_time_bytes.max(1)).max(1);
         chunks[0] = chunks[0].min(chunk_times as u64);
     }
@@ -144,7 +145,7 @@ pub(super) fn write_partition(
             hanning,
             collapse_scalar_weights,
             kept_times,
-            batch_bytes,
+            read_batch_bytes,
             chunk_times,
         )?,
         TimeSchedule::Averaged {
@@ -197,11 +198,11 @@ fn stream_direct_batches(
     let mut in_time_cursor = 0usize;
     let mut written_samples = 0usize;
 
-    lockstep::read(
+    lockstep::read_with_weights(
         obs,
         plan.input_pid,
         &plan.read_groups,
-        Roles::ALL,
+        (Roles::ALL, plan.weights),
         (batch_bytes, Some(chunk_times)),
         |batches| {
             let b0 = &batches[0];
@@ -275,6 +276,8 @@ fn stream_direct_batches(
                             corr_indices: &plan.corr_indices,
                             continuum: plan.continuum.as_ref(),
                             hanning,
+                            model_unit_weights: plan.model_unit_weights,
+                            regridding: plan.regrid.is_some(),
                         };
                         let (vals_row, flags_row, wts_row) = process_sample_spectrum(&ctx);
                         let (vals_row, flags_row, wts_row) =
@@ -729,6 +732,8 @@ struct SpectrumCtx<'a> {
     corr_indices: &'a [usize],
     continuum: Option<&'a ContinuumPartitionSpec>,
     hanning: bool,
+    model_unit_weights: bool,
+    regridding: bool,
 }
 
 fn process_sample_spectrum(
@@ -748,7 +753,13 @@ fn process_sample_spectrum(
             sel_flags[[p, ci]] = ctx.in_flags[[ctx.sample, ch, corr]]
                 || !sel_vals[[p, ci]].is_finite()
                 || !w.is_finite();
-            sel_wts[[p, ci]] = if w.is_finite() && w > 0.0 { w } else { 0.0 };
+            sel_wts[[p, ci]] = if !w.is_finite() {
+                0.0
+            } else if ctx.model_unit_weights {
+                1.0
+            } else {
+                w.max(0.0)
+            };
         }
     }
 
@@ -786,10 +797,10 @@ fn process_sample_spectrum(
                         sum_w += w;
                     }
                 }
-                out_flags[[p, b]] = !any_unflagged;
+                out_flags[[p, b]] = !any_unflagged || (ctx.regridding && sum_w == 0.0);
                 out_vals[[p, b]] = if sum_w > 0.0 {
                     sum / sum_w
-                } else if unweighted_n > 0 {
+                } else if unweighted_n > 0 && !ctx.regridding {
                     unweighted_sum / (unweighted_n as f32)
                 } else {
                     Complex32::new(0.0, 0.0)
@@ -967,6 +978,8 @@ fn accumulate_bin_sample(
             corr_indices: &plan.corr_indices,
             continuum: plan.continuum.as_ref(),
             hanning: false,
+            model_unit_weights: false,
+            regridding: false,
         };
         let (vals_row, flags_row, wts_row) = process_sample_spectrum(&ctx);
         for p in 0..n_corr {

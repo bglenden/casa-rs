@@ -10,7 +10,8 @@ use casa_core::measures::MjdHighPrec;
 use casa_core::measures::frequency::MFrequency;
 use casa_observation::{
     Catalogue, Correlation, DataGroupEntry, FieldId, Observation, OrderedBaseline, PartitionEntry,
-    PartitionId, Roles, ScanId, TimeBaselineGrid, VisibilityBatch, WindowEntry, WindowId,
+    PartitionId, Roles, ScanId, SigmaFallback, TimeBaselineGrid, VisibilityBatch, WeightRequest,
+    WindowEntry, WindowId,
 };
 
 use casa_ms::observation_io::creation::{lockstep, name_msv4_entities};
@@ -67,6 +68,8 @@ pub(super) struct PartitionPlan {
     pub(super) sel_channels: Vec<usize>,
     pub(super) chan_bins: Vec<Vec<usize>>,
     pub(super) regrid: Option<SameFrameWindow>,
+    pub(super) weights: WeightRequest,
+    pub(super) model_unit_weights: bool,
     pub(super) kept_baselines: Vec<usize>,
     pub(super) corr_indices: Vec<usize>,
     pub(super) continuum: Option<ContinuumPartitionSpec>,
@@ -480,17 +483,16 @@ fn build_partition_plan(
     if chan_bins.is_empty() {
         return Err(MsTransformError::NoCompleteChannelBins);
     }
-    if options.regrid.is_some() && sel_channels.windows(2).any(|pair| pair[1] != pair[0] + 1) {
-        return Err(c6_refusal(
-            "spw",
-            "MSv4 regridding currently requires contiguous input channels in each spectral window",
-        ));
-    }
-    let regrid = options
-        .regrid
-        .as_ref()
-        .map(|options| SameFrameWindow::plan(options, entry, &mut chan_bins, regrid_budget))
-        .transpose()?;
+    let weights = if options.regrid.is_some()
+        && read_groups.iter().any(|g| g == "base")
+        && !read_groups.iter().any(|g| g == "corrected")
+    {
+        WeightRequest::Observed {
+            fallback: SigmaFallback::StoredWeights,
+        }
+    } else {
+        WeightRequest::Stored
+    };
     let kept_baselines = selection.baseline_indices(pid).to_vec();
     let corr_indices = selection
         .correlation_indices(pid)
@@ -560,6 +562,7 @@ fn build_partition_plan(
             &corr_indices,
             selection,
             request.keep_flags,
+            weights,
             batch_bytes,
         )?,
         Some(ta) => scan_averaged_grid(
@@ -583,6 +586,25 @@ fn build_partition_plan(
     if out_grid.times_s.is_empty() {
         return Ok(None);
     }
+    let regrid = if let Some(regrid) = &options.regrid {
+        if sel_channels.windows(2).any(|pair| pair[1] != pair[0] + 1) {
+            return Err(c6_refusal(
+                "spw",
+                "MSv4 regridding currently requires contiguous input channels in each spectral window",
+            ));
+        }
+        let grid = SameFrameWindow::plan(regrid, entry, &mut chan_bins, regrid_budget)?;
+        check_regrid_groups(
+            source.observation.as_ref(),
+            pid,
+            read_groups,
+            &in_grid,
+            &chan_bins,
+        )?;
+        Some(grid)
+    } else {
+        None
+    };
 
     Ok(Some(PartitionPlan {
         input_pid: pid,
@@ -594,12 +616,52 @@ fn build_partition_plan(
         sel_channels: sel_channels.to_vec(),
         chan_bins,
         regrid,
+        weights,
+        model_unit_weights: options.regrid.is_some() && read_groups == ["model"],
         kept_baselines,
         corr_indices,
         continuum,
         out_grid,
         schedule,
     }))
+}
+
+fn check_regrid_groups(
+    source: &dyn Observation,
+    id: PartitionId,
+    groups: &[String],
+    grid: &TimeBaselineGrid,
+    bins: &[Vec<usize>],
+) -> Result<(), MsTransformError> {
+    let entry = source.catalogue().partition(id);
+    let (_, first) = entry.data_group(&groups[0]).expect("resolved group");
+    for name in &groups[1..] {
+        let (_, group) = entry.data_group(name).expect("resolved group");
+        if (
+            first.flags.as_str(),
+            first.weights.as_str(),
+            first.uvw.as_str(),
+            first.uvw_frame,
+        ) != (
+            group.flags.as_str(),
+            group.weights.as_str(),
+            group.uvw.as_str(),
+            group.uvw_frame,
+        ) || source.grid(id, name).map_err(map_obs_err)? != *grid
+        {
+            return Err(c6_refusal(
+                "datacolumn",
+                "regridding several data groups requires shared flags, weights, UVW, and field grid",
+            ));
+        }
+        if bins.iter().any(|bin| bin.len() != 1) {
+            return Err(c6_refusal(
+                "datacolumn",
+                "regridding with channel averaging currently requires one input data group",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[expect(
@@ -618,6 +680,7 @@ fn scan_direct_grid(
     corr_indices: &[usize],
     selection: &ObservationSelection,
     keep_flags: bool,
+    weights: WeightRequest,
     batch_bytes: usize,
 ) -> Result<(TimeBaselineGrid, TimeSchedule), MsTransformError> {
     let mut kept_times = Vec::with_capacity(in_grid.times_s.len());
@@ -635,11 +698,11 @@ fn scan_direct_grid(
         exposure: false,
         scan: true,
     };
-    lockstep::read(
+    lockstep::read_with_weights(
         obs,
         pid,
         &[group.to_string()],
-        roles,
+        (roles, weights),
         (batch_bytes, None),
         |batches| {
             let b = &batches[0];
