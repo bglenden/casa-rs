@@ -205,40 +205,28 @@ fn a_model_pass_reads_one_group_and_writes_another() {
         create: true,
         ..UpdateTarget::new("corrected", WritableRole::Visibilities)
     };
-    let session_corr = open_update(
-        &v4,
-        &OpenOptions::default(),
-        std::slice::from_ref(&corrected),
-    )
-    .expect("v4 corrected create");
-    let corrected_request = per_times(session_corr.observation(), request(0..8, 0), 4);
-    session_corr
-        .updater(&corrected_request, &[0])
-        .expect("activate corrected group")
-        .finish()
-        .expect("finish seeding corrected");
-    assert_eq!(
-        read(&v4, "corrected", 0..8),
-        reference,
-        "corrected seeded from base"
-    );
-    drop(session_corr);
-    assert!(
-        casa_ms::observation_io::remove_msv4_data_group(&v4, "corrected")
-            .expect("remove corrected")
-    );
-
     let base = UpdateTarget::new("base", WritableRole::Visibilities);
-    let session = open_update(&v4, &OpenOptions::default(), &[base]).expect("v4");
+    let session = open_update(&v4, &OpenOptions::default(), &[base, corrected]).expect("v4");
     let four = per_times(session.observation(), request(0..8, 0), 4);
-    let bound = session.write_bytes(&four, &[0]).expect("bound");
     let report = pass(&session, &four, &[0], |batch| {
         vec![Owned::Visibilities(
             batch.group.values.expect("values").mapv(model),
         )]
     })
     .expect("v4 pass");
+    let bound = session
+        .write_bytes(&four, &[0])
+        .expect("bound after seeding");
     drop(session);
+    assert_eq!(
+        read(&v4, "corrected", 0..8),
+        reference,
+        "corrected was seeded from base before the first updater changed base"
+    );
+    assert!(
+        casa_ms::observation_io::remove_msv4_data_group(&v4, "corrected")
+            .expect("remove corrected")
+    );
     assert_eq!(
         (report.units_written, report.units_read),
         (6, 0),
@@ -265,36 +253,6 @@ fn a_model_pass_reads_one_group_and_writes_another() {
             .map(|(_, sample)| sample)
             .expect("same sample");
         assert_eq!(back.values, expected, "{key:?}");
-    }
-}
-
-#[test]
-fn msv4_seeds_corrected_from_base_before_the_first_session_write() {
-    let root = tempfile::tempdir().expect("root");
-    let path = fixture(root.path(), "ms_trial.ps.zarr");
-    let original = read(&path, "base", 0..8);
-    let targets = [
-        UpdateTarget {
-            create: true,
-            ..UpdateTarget::new("corrected", WritableRole::Visibilities)
-        },
-        UpdateTarget::new("base", WritableRole::Visibilities),
-    ];
-    let session = open_update(&path, &OpenOptions::default(), &targets).unwrap();
-    let all = per_times(session.observation(), request(0..8, 0), 4);
-    pass(&session, &all, &[1], |batch| {
-        vec![Owned::Visibilities(
-            batch.group.values.expect("values").mapv(model),
-        )]
-    })
-    .expect("write base first");
-    drop(session);
-
-    assert_eq!(read(&path, "corrected", 0..8), original);
-    let written = read(&path, "base", 0..8);
-    for (key, sample) in original {
-        let expected: Vec<_> = sample.values.into_iter().map(model).collect();
-        assert_eq!(written[&key].values, expected, "{key:?}");
     }
 }
 

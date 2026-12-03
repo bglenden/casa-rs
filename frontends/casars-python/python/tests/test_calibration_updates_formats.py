@@ -116,24 +116,31 @@ def test_uvsub_initializes_a_fresh_msv4_corrected_group(tmp_path, monkeypatch):
     assert not (part / "VISIBILITY_MODEL").exists()
 
 
-def test_first_incremental_ft_preserves_the_initial_model(tmp_path, monkeypatch):
+def test_ft_creates_a_fresh_msv4_model_group(tmp_path, monkeypatch):
     prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
     prepare_store(tmp_path, monkeypatch, "ms_trial.ps.zarr")
     assert not (_partition_dir("ms_trial.ps.zarr") / "VISIBILITY_MODEL").exists()
 
+    fields = tools.table()
+    assert fields.open("ms_trial.ms/FIELD")
+    longitude, latitude = fields.getcell("PHASE_DIR", 0)[:, 0]
+    assert fields.close()
     point = tools.componentlist()
     assert point.addcomponent(
-        flux=2.0, fluxunit="Jy", dir="J2000 00h00m00s +00d00m00s", shape="point", freq="1.4GHz"
+        flux=2.0, fluxunit="Jy", dir=f"J2000 {longitude}rad {latitude}rad",
+        shape="point", freq="1.4GHz"
     )
     assert point.rename("point.cl")
     assert point.close()
     for store in ("ms_trial.ms", "ms_trial.ps.zarr"):
-        tasks.ft(vis=store, complist="point.cl", incremental=True, usescratch=True)
+        tasks.ft(vis=store, field="0", complist="point.cl", usescratch=True)
 
+    assert (_partition_dir("ms_trial.ps.zarr") / "VISIBILITY_MODEL").is_dir()
     tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="first_ft.ms", outformat="msv2")
     reference = _read_msv2_main("ms_trial.ms", sort_by_key=True)
     actual = _read_msv2_main("first_ft.ms", sort_by_key=True)
     np.testing.assert_array_equal(actual["flag"], reference["flag"])
+    assert np.max(np.abs(reference["model"])) > 1.5
     np.testing.assert_allclose(actual["model"], reference["model"], rtol=1e-5, atol=1e-6)
 
 

@@ -345,24 +345,6 @@ impl UpdateSession {
         }
     }
 
-    /// The initial model value at padding in a partition that lacks a model
-    /// group. Acquired cells use the initial value for their correlation.
-    ///
-    /// # Errors
-    /// On an MSv2 store or for an unknown partition.
-    pub fn initial_msv4_model_fill(
-        &self,
-        partition: PartitionId,
-    ) -> Result<num_complex::Complex32, ObservationError> {
-        #[cfg(not(feature = "msv4"))]
-        let _ = partition;
-        match &self.store {
-            Store::V2(_) => Err(request_error("MSv4 model fill requires an MSv4 store")),
-            #[cfg(feature = "msv4")]
-            Store::V4(update) => update.initial_model_fill(partition),
-        }
-    }
-
     /// What this store's updates guarantee on failure.
     #[must_use]
     pub fn guarantees(&self) -> UpdateGuarantees {

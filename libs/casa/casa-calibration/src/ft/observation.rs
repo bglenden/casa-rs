@@ -9,7 +9,6 @@ use casa_ms::observation_io::{
     CalibrationObservation, OpenOptions, calibration_subtables, open_update,
     with_calibration_observation,
 };
-use casa_ms::schema::main_table::initial_model_visibility;
 use casa_ms::{
     MeasurementSet, MsSelection, ResolvedMsSelection, ResolvedMsSelectionRow, VirtualModelEntry,
 };
@@ -349,15 +348,11 @@ fn apply_msv4_model_updates(
             .iter()
             .map(|c| c.casacore_code())
             .collect();
-        let reads_model = incremental && partition.data_group("model").is_some();
-        let initial_fill = (incremental && !reads_model)
-            .then(|| session.initial_msv4_model_fill(id))
-            .transpose()?;
         let req = AccessRequest {
             partitions: vec![id],
-            data_group: if reads_model { "model" } else { "base" }.to_owned(),
+            data_group: if incremental { "model" } else { "base" }.to_owned(),
             roles: Roles {
-                values: reads_model,
+                values: incremental,
                 flags: true,
                 weights: true,
                 uvw: true,
@@ -408,19 +403,7 @@ fn apply_msv4_model_updates(
                     }
                     let flags_f = transpose_flags_to_fortran(flags.slice(s![sample, .., ..]));
                     let previous = existing
-                        .map(|vals| transpose_vis_to_fortran(vals.slice(s![sample, .., ..])))
-                        .or_else(|| {
-                            initial_fill.map(|fill| {
-                                ArrayD::from_shape_fn(IxDyn(&[n_corr, n_chan]).f(), |index| {
-                                    let (corr, chan) = (index[0], index[1]);
-                                    if weights[[sample, chan, corr]].is_finite() {
-                                        initial_model_visibility(corr_codes[corr])
-                                    } else {
-                                        fill
-                                    }
-                                })
-                            })
-                        });
+                        .map(|vals| transpose_vis_to_fortran(vals.slice(s![sample, .., ..])));
                     let uvw_metres = uvw.metres();
                     let coord = [
                         uvw_metres[[sample, 0]],

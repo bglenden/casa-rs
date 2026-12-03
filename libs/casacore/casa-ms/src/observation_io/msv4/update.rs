@@ -118,14 +118,6 @@ impl Msv4Update {
         &self.observation
     }
 
-    pub(in crate::observation_io) fn initial_model_fill(
-        &self,
-        id: PartitionId,
-    ) -> Result<Complex32, ObservationError> {
-        let (dataset, _) = self.observation.dataset(id)?;
-        Ok(visibility_fill(&base_group(dataset)?.values))
-    }
-
     /// Seed the session's missing groups before any updater changes their
     /// initial values, flags or weights. The reader keeps
     /// its original catalogue and the writer binds the inherited layout.
@@ -133,7 +125,7 @@ impl Msv4Update {
         &self,
         targets: &[ResolvedTarget],
     ) -> Result<(), ObservationError> {
-        if !targets.iter().any(|target| creates_group(target)) {
+        if !targets.iter().any(creates_group) {
             return Ok(());
         }
         let mut initialization = self
@@ -143,7 +135,7 @@ impl Msv4Update {
         let needs_initialization = |target: &ResolvedTarget| {
             creates_group(target) && !initialization.published.contains(&target.target.data_group)
         };
-        if !targets.iter().any(|target| needs_initialization(target)) {
+        if !targets.iter().any(needs_initialization) {
             return Ok(());
         }
         let store = Arc::new(
@@ -288,7 +280,7 @@ impl Msv4Update {
     /// Activation may initialize groups beyond the selected partitions.
     /// Each dataset publishes before the next one is seeded.
     fn seed_bytes(&self, targets: &[ResolvedTarget]) -> Result<usize, ObservationError> {
-        if !targets.iter().any(|target| creates_group(target)) {
+        if !targets.iter().any(creates_group) {
             return Ok(0);
         }
         let mut initialization = self
@@ -916,7 +908,11 @@ fn seed_model_chunks(
     if grid.len() != 4 {
         return Err(invalid(format!("{} is not four-dimensional", dst.path())));
     }
-    let fill = visibility_fill(dst);
+    let fill_bytes = dst.fill_value().as_ne_bytes();
+    let fill = Complex32::new(
+        f32::from_ne_bytes(fill_bytes[0..4].try_into().expect("four bytes")),
+        f32::from_ne_bytes(fill_bytes[4..8].try_into().expect("four bytes")),
+    );
     let unit: Vec<Complex32> = correlations
         .iter()
         .map(|corr| initial_model_visibility(corr.casacore_code()))
@@ -962,14 +958,6 @@ fn seed_model_chunks(
         }
     }
     Ok(())
-}
-
-fn visibility_fill<T>(array: &Array<T>) -> Complex32 {
-    let bytes = array.fill_value().as_ne_bytes();
-    Complex32::new(
-        f32::from_ne_bytes(bytes[0..4].try_into().expect("four bytes")),
-        f32::from_ne_bytes(bytes[4..8].try_into().expect("four bytes")),
-    )
 }
 
 /// Remove a derived MSv4 data group (`"corrected"` or `"model"`) from every
