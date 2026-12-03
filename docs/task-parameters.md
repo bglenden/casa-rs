@@ -169,8 +169,9 @@ parameters.
 - `SURFACE` is the first word of a family executable, which hosts several
   surfaces: `calibrate` (`calibrate`, `applycal`, `gaincal`, `bandpass`,
   `fluxscale`, `gencal`), `imexplore` (`imhead`, `imstat`), `msexplore`
-  (`msexplore`, `plotms`) and `mstransform` (`mstransform`, `split`). Without
-  it the first hosted surface runs. Other executables host one surface.
+  (`msexplore`, `plotms`) and `mstransform` (`mstransform`, `split`,
+  `hanningsmooth`, `importasdm`). Without it the first hosted surface runs.
+  Other executables host one surface.
 - `SOURCE` is exactly one of `--defaults` (the default), `--last`,
   `--last-successful` or `--params FILE`.
 - `OVERRIDES` are the flags the surface declares, or `--unset NAME`, which

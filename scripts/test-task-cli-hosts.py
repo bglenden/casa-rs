@@ -36,6 +36,7 @@ HOSTED_TASKS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("mstransform", ()),
     ("mstransform", ("split",)),
     ("mstransform", ("hanningsmooth",)),
+    ("mstransform", ("importasdm",)),
     ("flagdata", ()),
     ("flagmanager", ()),
     ("exportfits", ()),

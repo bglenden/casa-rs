@@ -206,6 +206,52 @@ def importvla(
     """
     return _call_casa(importvla, locals())
 
+def importasdm(
+    asdm: StrPath = '',
+    vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    createmms: bool = False,
+    separationaxis: str = 'auto',
+    numsubms: str | int = 'auto',
+    corr_mode: str = 'all',
+    srt: str = 'all',
+    time_sampling: str = 'all',
+    ocorr_mode: str = 'ca',
+    compression: bool = False,
+    lazy: bool = False,
+    asis: str = '',
+    wvr_corrected_data: str = 'no',
+    scans: str = '',
+    ignore_time: bool = False,
+    process_syspower: bool = True,
+    process_caldevice: bool = True,
+    process_pointing: bool = True,
+    process_flags: bool = True,
+    tbuff: float = 0.0,
+    applyflags: bool = False,
+    savecmds: bool = False,
+    outfile: str | list[str] | tuple[str, ...] = '',
+    flagbackup: bool = True,
+    verbose: bool = False,
+    overwrite: bool = False,
+    bdfflags: bool = False,
+    with_pointing_correction: bool = False,
+    convert_ephem2geo: bool = True,
+    polyephem_tabtimestep: float = 0.0,
+    *,
+    outformat: Literal['msv2', 'msv4'] = 'msv2',
+) -> Any:
+    """Import selected fixed-field ALMA ASDM or VLA SDM scans into an eager MeasurementSet.
+
+    CASA's ``importasdm``: its parameters, defaults and return value.
+    Only CASA's defaults are accepted for ``createmms``, ``separationaxis``,
+    ``numsubms``, ``corr_mode``, ``srt``, ``time_sampling``, ``ocorr_mode``,
+    ``compression``, ``lazy``, ``asis``, ``wvr_corrected_data``,
+    ``ignore_time``, ``savecmds``, ``outfile``, ``overwrite``, ``bdfflags``,
+    ``with_pointing_correction``, ``polyephem_tabtimestep`` where CASA reads
+    them (see #644).
+    """
+    return _call_casa(importasdm, locals())
+
 def tclean(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     selectdata: bool = True,
@@ -2080,6 +2126,6 @@ def sdatmcor(
     """
     return _call_casa(sdatmcor, locals())
 
-TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor')
+TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor')
 
-__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor']
+__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor']

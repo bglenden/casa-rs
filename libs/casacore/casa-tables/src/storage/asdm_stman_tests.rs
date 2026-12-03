@@ -5,7 +5,7 @@ use crate::storage::table_control::{
     ColumnDescContents, PlainColumnEntry, read_table_dat, write_table_dat,
 };
 use crate::{ColumnSchema, Table, TableOptions, TableSchema};
-use casa_core::{RecordField, RecordValue, ScalarValue, Value};
+use casa_core::{Complex32, RecordField, RecordValue, ScalarValue, Value};
 
 thread_local! {
     pub(super) static INDEX_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

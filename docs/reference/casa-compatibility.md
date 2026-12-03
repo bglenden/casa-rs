@@ -43,6 +43,7 @@ For direct `cBool`, `cFloat`, `cInt`, `cPath` and `cStr` schemas with the record
 | immath | immath | yes | 15 | 15 | 0 | 0 | 1 | 0 |
 | immoments | immoments | yes | 12 | 12 | 0 | 0 | 1 | 0 |
 | impbcor | impbcor | yes | 12 | 12 | 0 | 0 | 0 | 0 |
+| importasdm | importasdm | yes | 30 | 30 | 0 | 18 | 1 | 0 |
 | importfits | importfits | yes | 9 | 9 | 0 | 0 | 0 | 0 |
 | importvla | importvla | yes | 12 | 12 | 0 | 0 | 1 | 0 |
 | impv | impv | yes | 16 | 16 | 0 | 0 | 0 | 0 |
@@ -1410,6 +1411,18 @@ Evidence is scoped to its named revision, inputs and comparator. Historical repo
 - CASA parameters casa-rs lacks: none
 - casa-rs parameters CASA lacks: none
 - Shared parameters: 12, in CASA's order: yes
+- Defaults that differ: none
+
+### importasdm
+
+- CASA source: `casatasks/importasdm.py`, 30 parameters
+- Implementation: `casatasks/private/task_importasdm.py`, `importasdm` (line 13): 0 return statements, 8 raise statements
+- Called with its defaults in an empty directory, CASA raises `AssertionError`: the asdm parameter must be a path that exists ('' does not exist)
+- CASA's signature: yes
+- CASA parameters casa-rs lacks: none
+- Accepted only at CASA's default until #644: `createmms`, `separationaxis`, `numsubms`, `corr_mode`, `srt`, `time_sampling`, `ocorr_mode`, `compression`, `lazy`, `asis`, `wvr_corrected_data`, `ignore_time`, `savecmds`, `outfile`, `overwrite`, `bdfflags`, `with_pointing_correction`, `polyephem_tabtimestep`
+- casa-rs parameters CASA lacks: `outformat`
+- Shared parameters: 30, in CASA's order: yes
 - Defaults that differ: none
 
 ### importfits
