@@ -189,13 +189,14 @@ impl Msv4Observation {
         grant(metadata)?;
         let names = processing_set_names(&store)?;
         let only_group = profile.only_group();
+        let omit_versions = options.omit_owned_flag_versions;
         let projections: Vec<Projection> = names
             .iter()
-            .map(|name| project(&store, &format!("/{name}"), only_group))
+            .map(|name| project(&store, &format!("/{name}"), only_group, omit_versions))
             .collect();
         let decoded = names
             .iter()
-            .map(|name| held::dataset_bytes(&store, &format!("/{name}"), only_group))
+            .map(|name| held::dataset_bytes(&store, &format!("/{name}"), only_group, omit_versions))
             .sum::<Result<usize, _>>()?;
         grant(metadata.saturating_add(opening_bytes(&projections).max(decoded)))?;
         let mut observation = Self {
@@ -339,7 +340,12 @@ pub(super) fn opening_bytes(projections: &[Projection]) -> usize {
 /// Dataset `path`'s opening, projected from its metadata. A dataset whose
 /// metadata does not state a shape projects nothing for it: opening refuses
 /// it, with the reason, before decoding it.
-fn project(store: &Arc<ReadStore>, path: &str, only_group: Option<&str>) -> Projection {
+fn project(
+    store: &Arc<ReadStore>,
+    path: &str,
+    only_group: Option<&str>,
+    omit_versions: bool,
+) -> Projection {
     let length = |name: &str| shape(store, &format!("{path}/{name}"), 0);
     let times = length("time");
     let baselines = length("baseline_id");
@@ -358,7 +364,7 @@ fn project(store: &Arc<ReadStore>, path: &str, only_group: Option<&str>) -> Proj
     };
     let records = Group::open(store.clone(), path)
         .ok()
-        .and_then(|group| selected_data_groups(group.attributes(), only_group).ok())
+        .and_then(|group| selected_data_groups(group.attributes(), only_group, omit_versions).ok())
         .unwrap_or_default();
     let mut field_datasets: Vec<&str> = records
         .iter()

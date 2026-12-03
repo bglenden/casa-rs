@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use super::FlaggingUpdate;
 use casa_core::measures::MjdHighPrec;
-use casa_ms::observation_io::UpdateSession;
 use casa_ms::observation_io::selection::ObservationSelection;
 use casa_observation::{
     AccessRequest, BatchBuffers, CorrelationRequest, FieldId, Grouping, Observation, PartitionId,
@@ -56,7 +56,7 @@ pub(crate) fn run_rflag(
     plan: &FlaggingPlan,
     write_flags: bool,
     policy: FlaggingRunPolicy,
-    session: Option<&UpdateSession>,
+    session: Option<&FlaggingUpdate<'_>>,
 ) -> Result<ObservationFlagReport, FlaggingError> {
     let mut tracker = MemoryTracker::new(policy.budget_bytes);
     let Some(window_size) = request.rflag_window else {
@@ -602,7 +602,7 @@ fn run_rflag_pass2_partition(
     casa_arith: bool,
     mjd0: MjdHighPrec,
     chunk_thresholds: &ChunkThresholdMaps,
-    session: Option<&UpdateSession>,
+    session: Option<&FlaggingUpdate<'_>>,
     tracker: &mut MemoryTracker,
     totals: &mut Pass2Totals<'_>,
 ) -> Result<(), FlaggingError> {
@@ -649,7 +649,7 @@ fn run_rflag_pass2_partition(
         None
     };
     let mut updater = session
-        .map(|s| s.updater(&pass2_req, &[0]))
+        .map(|s| s.updater(&pass2_req))
         .transpose()
         .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
     let mut trav = obs

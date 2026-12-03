@@ -18,11 +18,13 @@ use super::opening::processing_set_datasets;
 use super::read_store::{ReadStore, metadata_key};
 use super::store::ReplacingStore;
 use super::update::{copy_array_chunks, erase_seed_chunks, is_safe_segment, seed_directory_bytes};
+use crate::observation_io::flag_versions::{
+    FLAG_VERSION_ARRAY_PREFIX as ARRAY_PREFIX, FLAG_VERSION_GROUP_PREFIX as GROUP_PREFIX,
+    owned_flag_version_array as owned_variable,
+};
 use crate::observation_io::update::{Intent, request_error};
 use crate::observation_io::{FlagMerge, FlagVersionEntry, default_memory_bytes};
 
-const GROUP_PREFIX: &str = "flagversion_";
-const ARRAY_PREFIX: &str = "FLAG_VERSION_";
 const GROUP_ROLES: [&str; 5] = [
     "flag",
     "correlated_data",
@@ -38,7 +40,7 @@ pub struct Msv4FlagVersions {
     root_cache: Option<RootCache>,
     datasets: Vec<DatasetHeader>,
     available: usize,
-    _intent: Intent,
+    _intent: Option<Intent>,
 }
 
 struct RootCache {
@@ -80,9 +82,15 @@ impl Msv4FlagVersions {
     pub fn open(path: &Path) -> Result<Self, ObservationError> {
         let intent = Intent::take(path)?;
         let directory = Arc::new(File::open(path).map_err(storage)?);
+        let mut versions = Self::open_held(directory, default_memory_bytes()?)?;
+        versions._intent = Some(intent);
+        Ok(versions)
+    }
+
+    // Callers must already hold the write intent for this directory.
+    pub(super) fn open_held(directory: Arc<File>, budget: usize) -> Result<Self, ObservationError> {
         let reader = Arc::new(ReadStore::open_held(Arc::clone(&directory))?);
         let store = Arc::new(ReplacingStore::new(directory).map_err(storage)?);
-        let budget = default_memory_bytes()?;
         let mut held = super::GROUP_METADATA_OVERHEAD;
         let mut root = read_document(&store, &metadata_key("")?, &mut held, budget)?;
         if root.pointer("/attributes/type").and_then(Value::as_str) != Some("processing_set") {
@@ -107,8 +115,38 @@ impl Msv4FlagVersions {
             root_cache,
             datasets,
             available: budget.saturating_sub(held),
-            _intent: intent,
+            _intent: None,
         })
+    }
+
+    pub(super) fn save_automatic<'a>(
+        &mut self,
+        targets: impl IntoIterator<Item = (&'a str, &'a str)>,
+        prefix: &str,
+        comment: &str,
+    ) -> Result<String, ObservationError> {
+        let mut used = std::collections::HashSet::new();
+        let mut active = BTreeMap::new();
+        for dataset in &self.datasets {
+            active.insert(dataset.name.as_str(), dataset.independent_active_flag()?);
+            used.extend(dataset.groups()?.keys().map(String::as_str));
+        }
+        for (dataset, variable) in targets {
+            if active.get(dataset).copied() != Some(variable) {
+                return Err(request_error(format!(
+                    "flagbackup cannot restore the separate flag array {variable} in {dataset}; use flagbackup=False for this target"
+                )));
+            }
+        }
+        // A partial generation can have a name even when it is not listed.
+        let name = (1..)
+            .find_map(|index| {
+                let name = format!("{prefix}_{index}");
+                (!used.contains(format!("{GROUP_PREFIX}{name}").as_str())).then_some(name)
+            })
+            .expect("finite flag-version names");
+        self.save(&name, comment)?;
+        Ok(name)
     }
 
     /// Versions present with one matching generation across all datasets.
@@ -255,15 +293,7 @@ impl Msv4FlagVersions {
     pub fn restore(&self, name: &str, merge: FlagMerge) -> Result<(), ObservationError> {
         let key = self.require_version(name)?;
         for dataset in &self.datasets {
-            let active_flag = flag_variable(dataset.active()?)?;
-            for (group, record) in dataset.groups()? {
-                if group.starts_with(GROUP_PREFIX) && flag_variable(record)? == active_flag {
-                    return Err(request_error(format!(
-                        "active flags share an array with snapshot {group} in {}",
-                        dataset.name
-                    )));
-                }
-            }
+            let active_flag = dataset.independent_active_flag()?;
             let (active, saved) = self.restore_arrays(dataset, &key)?;
             self.admit_array(dataset, &active, active_flag, 4)?;
             self.admit_array(dataset, &saved, flag_variable(&dataset.groups()?[&key])?, 4)?;
@@ -543,6 +573,19 @@ impl DatasetHeader {
             .ok_or_else(|| invalid(format!("{} has no active flag group", self.name)))
     }
 
+    fn independent_active_flag(&self) -> Result<&str, ObservationError> {
+        let active = flag_variable(self.active()?)?;
+        for (group, record) in self.groups()? {
+            if group.starts_with(GROUP_PREFIX) && flag_variable(record)? == active {
+                return Err(request_error(format!(
+                    "active flags share an array with snapshot {group} in {}",
+                    self.name
+                )));
+            }
+        }
+        Ok(active)
+    }
+
     fn array_path(&self, variable: &str) -> String {
         format!("/{}/{variable}", self.name)
     }
@@ -606,12 +649,6 @@ fn flag_variable(group: &Value) -> Result<&str, ObservationError> {
         .and_then(Value::as_str)
         .filter(|name| is_safe_segment(name))
         .ok_or_else(|| invalid("a data group lacks a safe flag array name"))
-}
-
-fn owned_variable(variable: &str) -> bool {
-    variable
-        .strip_prefix(ARRAY_PREFIX)
-        .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn read_document(

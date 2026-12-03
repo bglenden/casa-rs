@@ -159,3 +159,113 @@ def test_save_retires_inline_caches_that_miss_a_live_data_group_array(tmp_path):
     assert np.count_nonzero(current_flags(store, tmp_path / "edited.ms") & ~before) > 0
     tasks.flagmanager(vis=store, mode="restore", versionname="original")
     np.testing.assert_array_equal(current_flags(store, tmp_path / "restored.ms"), before)
+
+
+@pytest.mark.parametrize("mode", ("manual", "list"))
+def test_flagdata_default_creates_one_restorable_snapshot(tmp_path, mode):
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
+    dataset = store / "ms_trial_0"
+    original = current_flags(store, tmp_path / "original.ms")
+    groups = json.loads((dataset / "zarr.json").read_text())["attributes"]["data_groups"]
+    shared = [groups["base"][role] for role in ("correlated_data", "weight", "uvw", "field_and_source")]
+    before = {name: digests(dataset / name) for name in shared}
+    tasks.flagmanager(vis=store, mode="save", versionname="flagdata_2", comment="keep")
+
+    if mode == "list":
+        args = dict(inpfile=["mode='manual' spw='0:1'", "mode='unflag' spw='0:2'"])
+    else:
+        args = dict(spw="0:1")
+    tasks.flagdata(vis=store, mode=mode, **args)
+
+    listed = tasks.flagmanager(vis=store, mode="list")
+    versions = {item["name"]: item["comment"] for key, item in listed.items() if key != "MS"}
+    assert set(versions) == {"flagdata_1", "flagdata_2"}
+    assert versions["flagdata_1"].startswith("Flags autosave on ")
+    assert versions["flagdata_2"] == "keep"
+    edited = current_flags(store, tmp_path / "edited.ms")
+    assert np.count_nonzero(edited[:, 1, :] & ~original[:, 1, :]) > 0
+    if mode == "list":
+        assert np.count_nonzero(original[:, 2, :] & ~edited[:, 2, :]) > 0
+        unchanged = [0, 3, 4, 5, 6, 7]
+    else:
+        unchanged = [0, 2, 3, 4, 5, 6, 7]
+    np.testing.assert_array_equal(edited[:, unchanged, :], original[:, unchanged, :])
+    assert not store.with_name(store.name + ".flagversions").exists()
+
+    tasks.flagmanager(vis=store, mode="restore", versionname="flagdata_1", merge="replace")
+    np.testing.assert_array_equal(current_flags(store, tmp_path / "restored.ms"), original)
+    assert {name: digests(dataset / name) for name in shared} == before
+
+
+def test_flagdata_only_writes_a_snapshot_on_default_mutating_apply(tmp_path):
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
+    before = digests(store)
+    for kwargs in (
+        dict(mode="manual", action="calculate", spw="0:1"),
+        dict(mode="summary"),
+        dict(mode="list", inpfile=["mode='summary'"]),
+    ):
+        tasks.flagdata(vis=store, **kwargs)
+        assert digests(store) == before
+
+    with pytest.raises(RuntimeError, match="(?i)field|zero rows"):
+        tasks.flagdata(vis=store, field="missing_field")
+    assert digests(store) == before
+
+    tasks.flagdata(vis=store, flagbackup=False, spw="0:1")
+    assert digests(store) != before
+    assert tasks.flagmanager(vis=store, mode="list") == {"MS": str(store)}
+
+
+@pytest.mark.parametrize("mode", ("clip", "list"))
+def test_flagdata_backup_refuses_separate_flags_before_any_agent_mutates(tmp_path, mode):
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
+    dataset = store / "ms_trial_0"
+    header = dataset / "zarr.json"
+    document = json.loads(header.read_text())
+    groups = document["attributes"]["data_groups"]
+    groups["corrected"] = dict(groups["base"], flag="FLAG_CORRECTED")
+    shutil.copytree(dataset / "FLAG", dataset / "FLAG_CORRECTED")
+    header.write_text(json.dumps(document))
+    before = digests(store)
+    corrected = digests(dataset / "FLAG_CORRECTED")
+
+    if mode == "list":
+        options = dict(inpfile=[
+            "mode='manual' spw='0:1'",
+            "mode='clip' datacolumn='corrected' clipminmax=[0,0] clipoutside=True",
+        ])
+    else:
+        options = dict(datacolumn="corrected", clipminmax=[0, 0], clipoutside=True)
+    with pytest.raises(tasks.TaskParameterError, match="separate flag array FLAG_CORRECTED") as failure:
+        tasks.run("flagdata", vis=store, mode=mode, **options)
+    assert failure.value.completion.parameter == "flagbackup"
+    assert digests(store) == before
+
+    # The same store can safely snapshot a write to the active base flags.
+    tasks.flagdata(vis=store, mode="manual", spw="0:1")
+    assert digests(dataset / "FLAG_CORRECTED") == corrected
+    versions = tasks.flagmanager(vis=store, mode="list")
+    assert set(versions) == {"MS", 0}
+    assert versions[0]["name"] == "flagdata_1"
+
+    tasks.flagdata(vis=store, mode=mode, flagbackup=False, **options)
+    assert digests(dataset / "FLAG_CORRECTED") != corrected
+    assert tasks.flagmanager(vis=store, mode="list") == versions
+
+
+def test_flagdata_failed_backup_preserves_flags_and_existing_snapshot(tmp_path):
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
+    dataset = store / "ms_trial_0"
+    tasks.flagmanager(vis=store, mode="save", versionname="existing")
+    header = dataset / "zarr.json"
+    document = json.loads(header.read_text())
+    groups = document["attributes"]["data_groups"]
+    groups["base"]["flag"] = groups["flagversion_existing"]["flag"]
+    header.write_text(json.dumps(document))
+    before = digests(store)
+
+    with pytest.raises(ValueError, match="active flags share an array with snapshot"):
+        tasks.flagdata(vis=store, mode="manual", spw="0:1")
+    assert digests(store) == before
+    assert tasks.flagmanager(vis=store, mode="list")[0]["name"] == "existing"

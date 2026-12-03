@@ -27,6 +27,17 @@ use crate::{FlagDataColumn, FlagDataMode, FlagDataReport, FlagDataRequest, Flagg
 pub use memory::{FlaggingMemoryBuckets, FlaggingRunPolicy, ObservationFlagReport};
 pub use plan::{FlaggingPlan, MutationOrder};
 
+pub(crate) struct FlaggingUpdate<'s> {
+    session: &'s UpdateSession,
+    index: usize,
+}
+
+impl FlaggingUpdate<'_> {
+    fn updater(&self, access: &AccessRequest) -> Result<Box<dyn Updater + '_>, ObservationError> {
+        self.session.updater(access, &[self.index])
+    }
+}
+
 /// Execute native `flagdata` over the observation boundary (`open` / `open_update`)
 /// using the host default memory policy.
 ///
@@ -90,6 +101,16 @@ pub fn run_observation_program(
             });
         }
     }
+    #[cfg(feature = "msv4")]
+    if write_flags
+        && casa_ms::observation_io::is_msv4_store(path)
+        && requests
+            .iter()
+            .any(|request| request.flagbackup && request.mode != FlagDataMode::Summary)
+    {
+        return streaming::run_backed_program(path, requests, FlaggingRunPolicy::default());
+    }
+
     let mut reports = Vec::with_capacity(requests.len());
     for req in requests {
         let report = streaming::run_single(path, req, write_flags, FlaggingRunPolicy::default())?;
@@ -257,7 +278,7 @@ pub(crate) fn flush_completed_batches(
 
 pub(crate) fn bind_uniform_updater<'s>(
     obs: &dyn Observation,
-    session: Option<&'s UpdateSession>,
+    session: Option<&'s FlaggingUpdate<'s>>,
     pids: &[PartitionId],
     data_group: &str,
     roles: Roles,
@@ -303,7 +324,7 @@ pub(crate) fn bind_uniform_updater<'s>(
         batch_bytes: batch_bytes.max(min_time_bytes),
         ..probe
     };
-    s.updater(&req, &[0])
+    s.updater(&req)
         .map(Some)
         .map_err(|e| map_obs_error("<obs>".as_ref(), e))
 }

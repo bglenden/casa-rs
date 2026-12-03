@@ -34,7 +34,7 @@ in `.ps.zarr`.
 | `tasks.ft(vis=…)` | Predict component-list visibility models into `model` | Yes | [`usescratch=True` with `complist`](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
 | `tasks.uvmodelfit(vis=…)` | Fit a single sky component to selected visibilities | Yes | [Point, Gaussian, or disk fit for one fixed field](#fit-models-and-solve-autocorrelation-gains) | [Calibration update format parity][cal-update-tests] |
 | `tasks.accor(vis=…)` | Solve sampler normalization gains from autocorrelations | Yes | [Time-interval `Accor Jones` solve with `field`/`scan`/`spw`](#fit-models-and-solve-autocorrelation-gains) | [Calibration update format parity][cal-update-tests] |
-| `tasks.flagdata(vis=…, mode=…, action=…)` | Summarize or apply flags (`summary`, `manual`, `clip`, `quack`, `shadow`, `elevation`, `tfcrop`, `rflag`, `extend`, `antint`, `list`) | Yes | [Observation-boundary flagging](#summarize-flags) with `flagbackup=False` on `apply`, explicit `outfile` for `savepars`, and full MSv4 selection | [Verify all modes, list mode, and preservation][flagdata-format-tests] |
+| `tasks.flagdata(vis=…, mode=…, action=…)` | Summarize or apply flags (`summary`, `manual`, `clip`, `quack`, `shadow`, `elevation`, `tfcrop`, `rflag`, `extend`, `antint`, `list`) | Yes | [Observation-boundary flagging](#summarize-flags) with automatic [flag backups](#save-and-restore-flag-versions), explicit `outfile` for `savepars`, and full MSv4 selection | [Verify all modes, list mode, and preservation][flagdata-format-tests] |
 | `tasks.flagmanager(vis=…)` | List, save, restore, rename, and delete named flag snapshots | `.flagversions` backups | [Boolean flag snapshots](#save-and-restore-flag-versions) stored as XRADIO data groups | [Verify flag versions and preservation][flagmanager-format-tests] |
 | `tasks.split(vis=…, outputvis=…, outformat=…)` | Select, average, and write a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings | [All four split pairings][transform-format-tests] |
 | `tasks.hanningsmooth(vis=…, outputvis=…, outformat=…)` | Smooth selected spectra, optionally restricted to `smooth_spw` | Default or `outformat="msv2"` | Input and output through the streaming transform boundary | [CASA comparison for all four Hanning pairings][hanning-format-tests] |
@@ -93,7 +93,10 @@ in `.ps.zarr`.
 
 Use `tasks.flagdata(vis="target.ps.zarr", mode="summary")` to count stored flags and acquired samples in an MSv4
 processing set, or run mutating/calculating modes (`manual`, `clip`, `quack`, `shadow`, `elevation`, `tfcrop`, `rflag`, `extend`, `antint`, and `list`) directly against MSv4.
-When mutating an MSv4 store (`action="apply"`), set `flagbackup=False` and use `tasks.flagmanager` to save a named snapshot first. `savepars=True` requires an explicit `outfile` path on MSv4.
+A mutating MSv4 apply creates one snapshot by default, including a list of
+several agents. To skip it, use `flagbackup=False`. Summary and calculate
+calls leave versions untouched. `savepars=True` requires an explicit
+`outfile` path on MSv4.
 
 Combine standard MS selection parameters (`field`, `scan`, `spw` including channel ranges such as `spw="0:8~15"`, `antenna`, `timerange`, `uvrange`, `observation`, `intent`, and `correlation`); `msselect`/TaQL expressions remain MSv2-only and fail at `msselect`. For `summary`, the report uses the stored antenna and field names, numeric scan names, and the processing set's window IDs, with `array="-1"` because MSv4 omits native `ARRAY_ID`. Channel breakdowns follow the frequency order stored in the input, and rows with all nonfinite weights are treated as grid padding and omitted.
 
@@ -108,6 +111,13 @@ partitions. `mode="restore"` applies a saved mask to the active flags with
 `merge="replace"`, `"or"`, or `"and"`. Restore requires the saved and active
 flag layouts to match. If writing is interrupted, rerun the restore with the
 same version and merge mode to complete the update.
+
+`flagdata` uses the same version storage and the next available
+`flagdata_N` name. It validates the MSv4 selection and the flag targets
+before saving, then holds the write intent through the update. An agent
+whose selected data group has separate flags outside the active
+`flagmanager` target raises a `flagbackup` error before mutating any flags.
+The MSv2 route retains CASA's earlier backup timing for failed selections.
 
 ## Summarize an observation
 

@@ -118,6 +118,33 @@ impl Msv4Update {
         &self.observation
     }
 
+    #[cfg(unix)]
+    pub(in crate::observation_io) fn save_flag_backup<'a>(
+        &self,
+        targets: impl IntoIterator<Item = (PartitionId, &'a str)>,
+        prefix: &str,
+        comment: &str,
+        budget: usize,
+    ) -> Result<String, ObservationError> {
+        let targets = targets
+            .into_iter()
+            .map(|(partition, variable)| {
+                self.observation
+                    .datasets
+                    .get(partition.0 as usize)
+                    .map(|dataset| (dataset.path.trim_start_matches('/'), variable))
+                    .ok_or_else(|| {
+                        request_error(format!("unknown flag backup partition {partition:?}"))
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        super::flag_versions::Msv4FlagVersions::open_held(
+            Arc::clone(&self.observation.directory),
+            budget,
+        )?
+        .save_automatic(targets, prefix, comment)
+    }
+
     /// Seed the session's missing groups before any updater changes their
     /// initial values, flags or weights. The reader keeps
     /// its original catalogue and the writer binds the inherited layout.

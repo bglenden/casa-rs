@@ -330,6 +330,44 @@ impl UpdateSession {
         &self.targets
     }
 
+    /// Save the MSv4 active flags as the next unused `<prefix>_N` version.
+    /// The selected partition and target indices must refer to the physical
+    /// flag arrays restored by the public flag-version operation.
+    ///
+    /// The session's intent covers both backup and subsequent updates.
+    /// Exclusive access to the session keeps live updaters out of the backup.
+    ///
+    /// # Errors
+    /// For an MSv2 store, an invalid or unrestorable target, insufficient
+    /// backup workspace, or a storage failure. Active flags are not changed.
+    #[cfg(all(unix, feature = "msv4"))]
+    pub fn save_flag_backup(
+        &mut self,
+        selected: impl IntoIterator<Item = (PartitionId, usize)>,
+        prefix: &str,
+        comment: &str,
+        budget: usize,
+    ) -> Result<String, ObservationError> {
+        let Store::V4(update) = &self.store else {
+            return Err(ObservationError::Unsupported {
+                what: "observation-session flag backups on MSv2",
+            });
+        };
+        let targets = selected
+            .into_iter()
+            .map(|(partition, index)| {
+                self.targets
+                    .get(index)
+                    .filter(|target| target.target.role == WritableRole::Flags)
+                    .map(|target| (partition, target.variable.as_str()))
+                    .ok_or_else(|| {
+                        request_error(format!("session target {index} is not a flag target"))
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        update.save_flag_backup(targets, prefix, comment, budget)
+    }
+
     /// Initialize declared MSv4 destinations for an operation whose result
     /// includes the newly seeded groups even when it writes no batches.
     ///

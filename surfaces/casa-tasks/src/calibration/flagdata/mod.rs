@@ -184,12 +184,6 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         time_chunk,
     )?;
     if is_msv4 {
-        if !calculate && request.mode != FlagDataMode::Summary && request.flagbackup {
-            return Err(TaskFailure::validation(
-                "flagbackup writes MSv2 .flagversions backup tables and requires flagbackup=False on MSv4 (#1055)",
-            )
-            .at("flagbackup"));
-        }
         if save_parameters
             && display_option.is_empty()
             && task.required_file_text("outfile")?.is_empty()
@@ -778,10 +772,7 @@ fn backup_before_failed_apply(task: &TaskInvocation<'_>, action: &str) -> Result
     if action == "apply" && task.required_text("mode")? != "summary" && task.flag("flagbackup")? {
         let vis = task.path("vis")?;
         if casa_ms::observation_io::is_msv4_store(&vis) {
-            return Err(TaskFailure::validation(
-                "flagbackup writes MSv2 .flagversions backup tables and requires flagbackup=False on MSv4 (#1055)",
-            )
-            .at("flagbackup"));
+            return Ok(());
         }
         let ms =
             MeasurementSet::open(vis).map_err(|error| TaskFailure::execution(error.to_string()))?;
