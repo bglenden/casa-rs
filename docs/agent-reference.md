@@ -147,8 +147,10 @@ extend it; a session reads them when it starts.
 
 ## Release And Installation
 
-- Release: `scripts/release.sh <version-or-flag>`; `--help` lists the gates
-  it runs and those `--full` adds
+- Follow the [release process](release-process.md) to qualify an untagged
+  release-branch commit. The `scripts/release.sh <version-or-flag>` helper
+  commits a version bump and creates a local tag in one invocation.
+  Its `--help` lists the release gates and the additional `--full` checks.
 - Local installs: `just install-local` (or `just install-local-suite`)
 - Release install: `just install-release <version>`
 
