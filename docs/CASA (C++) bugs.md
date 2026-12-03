@@ -12863,3 +12863,15 @@ With `smooth_spw="1~0"`, CASA 6.7.6.14 expands the reversed range to an empty
 list and smooths every selected window. casa-rs rejects a reversed
 `smooth_spw` range before creating the output. An omitted selector still
 smooths all selected windows.
+
+## `importasdm` can retain out-of-scan SYSPOWER rows
+
+On the stock EVLA `X_osro_013.55979.93803716435` archive, CASA 6.7.6.14
+with `scans="1"`, `ignore_time=False`, and `process_syspower=True` writes
+all 5,904 SYSPOWER rows. Its converter tests whether an input chunk contains
+selected rows and passes the full chunk to the table filler. The documented
+default selects ancillary tables by the scan's time range. casa-rs writes
+the 432 rows whose intervals overlap scan 1, comparing the source
+nanosecond times before converting them to MeasurementSet seconds.
+The selected rows' eight columns agree with CASA's full table.
+[CASA 6.7.6.14 converter](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/tools/sdm/sdm_cmpt.cc?at=9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2#5021)

@@ -55488,6 +55488,1622 @@
           }
         }
       ]
+    },
+    {
+      "kind": "task",
+      "id": "importasdm",
+      "contract_version": 1,
+      "display_name": "Import ASDM",
+      "category": "Import",
+      "summary": "Import selected fixed-field ALMA ASDM or VLA SDM scans into an eager MeasurementSet.",
+      "provider_family": "mstransform",
+      "casa_task": "importasdm",
+      "execution": {
+        "invocation_name": "mstransform",
+        "fixed_args": [],
+        "managed_output": null,
+        "products": {
+          "kind": "declared",
+          "products": [
+            {
+              "id": "vis",
+              "role": "primary",
+              "resource_kind": "measurement_set",
+              "source": {
+                "kind": "parameter",
+                "parameter": "vis"
+              },
+              "cardinality": "one",
+              "optional": true,
+              "probe_supported": true
+            }
+          ]
+        }
+      },
+      "bindings": [
+        {
+          "name": "asdm",
+          "concept": {
+            "id": "sdm.import.asdm",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "always"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": "input_dataset",
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--asdm"
+              ],
+              "false_flags": [],
+              "metavar": "VALUE"
+            },
+            "provider": {
+              "field": "asdm",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "asdm",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Asdm",
+              "group": "Input",
+              "advanced": false,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": {
+            "review_id": "ADR-0006",
+            "reason": "importasdm opens a raw ASDM directory, while getantposalma sends an ASDM UID to a service."
+          },
+          "order": 0,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "vis",
+          "concept": {
+            "id": "data.output.vis",
+            "semantic_revision": 1
+          },
+          "order": 1,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [
+            {
+              "kind": "length",
+              "min": 0,
+              "max": 1
+            }
+          ],
+          "context_role": "output_product",
+          "surface_note": "An empty vis derives the output beside the input archive.",
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--vis"
+              ],
+              "false_flags": [],
+              "metavar": "PATH"
+            },
+            "provider": {
+              "field": "vis",
+              "adapter": "omit_none"
+            },
+            "python": {
+              "name": "vis",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Output MeasurementSet",
+              "group": "Output",
+              "advanced": false,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "createmms",
+          "concept": {
+            "id": "mstransform.createmms",
+            "semantic_revision": 1
+          },
+          "order": 2,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "flags": [
+                "--createmms"
+              ],
+              "false_flags": [
+                "--no-createmms"
+              ]
+            },
+            "provider": {
+              "field": "createmms"
+            },
+            "python": {
+              "name": "createmms"
+            },
+            "presentation": {
+              "label": "Create MMS",
+              "group": "Output",
+              "advanced": true
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "separationaxis",
+          "concept": {
+            "id": "mstransform.separationaxis",
+            "semantic_revision": 1
+          },
+          "order": 3,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "auto"
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "flags": [
+                "--separationaxis"
+              ],
+              "metavar": "AXIS"
+            },
+            "provider": {
+              "field": "separationaxis"
+            },
+            "python": {
+              "name": "separationaxis"
+            },
+            "presentation": {
+              "label": "Separation Axis",
+              "group": "Output",
+              "advanced": true
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "numsubms",
+          "concept": {
+            "id": "mstransform.numsubms",
+            "semantic_revision": 1
+          },
+          "order": 4,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "auto"
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "flags": [
+                "--numsubms"
+              ],
+              "metavar": "N"
+            },
+            "provider": {
+              "field": "numsubms"
+            },
+            "python": {
+              "name": "numsubms",
+              "type_hint": "str | int"
+            },
+            "presentation": {
+              "label": "Sub-MS Count",
+              "group": "Output",
+              "advanced": true
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "corr_mode",
+          "concept": {
+            "id": "sdm.import.corr_mode",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--corr_mode"
+              ],
+              "false_flags": [],
+              "metavar": "VALUE"
+            },
+            "provider": {
+              "field": "corr_mode",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "corr_mode",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Corr Mode",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 5,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "all"
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "srt",
+          "concept": {
+            "id": "sdm.import.srt",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--srt"
+              ],
+              "false_flags": [],
+              "metavar": "VALUE"
+            },
+            "provider": {
+              "field": "srt",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "srt",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Srt",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 6,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "all"
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "time_sampling",
+          "concept": {
+            "id": "sdm.import.time_sampling",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--time_sampling"
+              ],
+              "false_flags": [],
+              "metavar": "VALUE"
+            },
+            "provider": {
+              "field": "time_sampling",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "time_sampling",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Time Sampling",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 7,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "all"
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "ocorr_mode",
+          "concept": {
+            "id": "sdm.import.ocorr_mode",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--ocorr_mode"
+              ],
+              "false_flags": [],
+              "metavar": "VALUE"
+            },
+            "provider": {
+              "field": "ocorr_mode",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "ocorr_mode",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Ocorr Mode",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 8,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "ca"
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "compression",
+          "concept": {
+            "id": "sdm.import.compression",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--compression"
+              ],
+              "false_flags": [
+                "--no-compression"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "compression",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "compression",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Compression",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 9,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "lazy",
+          "concept": {
+            "id": "sdm.import.lazy",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--lazy"
+              ],
+              "false_flags": [
+                "--no-lazy"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "lazy",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "lazy",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Lazy",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 10,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "asis",
+          "concept": {
+            "id": "sdm.import.asis",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--asis"
+              ],
+              "false_flags": [],
+              "metavar": "VALUE"
+            },
+            "provider": {
+              "field": "asis",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "asis",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Asis",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": {
+            "review_id": "ADR-0006",
+            "reason": "ASDM asis asks for a list of source tables to copy, distinct from the ephemeris conversion mode."
+          },
+          "order": 11,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "wvr_corrected_data",
+          "concept": {
+            "id": "sdm.import.wvr_corrected_data",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--wvr_corrected_data"
+              ],
+              "false_flags": [],
+              "metavar": "VALUE"
+            },
+            "provider": {
+              "field": "wvr_corrected_data",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "wvr_corrected_data",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Wvr Corrected Data",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 12,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "no"
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "scans",
+          "concept": {
+            "id": "sdm.import.scans",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--scans"
+              ],
+              "false_flags": [],
+              "metavar": "VALUE"
+            },
+            "provider": {
+              "field": "scans",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "scans",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Scans",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": {
+            "review_id": "ADR-0006",
+            "reason": "ASDM scans can include execution block indexes and ranges, distinct from plotbandpass scan selection."
+          },
+          "order": 13,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "ignore_time",
+          "concept": {
+            "id": "sdm.import.ignore_time",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--ignore_time"
+              ],
+              "false_flags": [
+                "--no-ignore_time"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "ignore_time",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "ignore_time",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Ignore Time",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 14,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "process_syspower",
+          "concept": {
+            "id": "sdm.import.process_syspower",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--process_syspower"
+              ],
+              "false_flags": [
+                "--no-process_syspower"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "process_syspower",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "process_syspower",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Process Syspower",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 15,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": true
+            }
+          }
+        },
+        {
+          "name": "process_caldevice",
+          "concept": {
+            "id": "sdm.import.process_caldevice",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--process_caldevice"
+              ],
+              "false_flags": [
+                "--no-process_caldevice"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "process_caldevice",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "process_caldevice",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Process Caldevice",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 16,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": true
+            }
+          }
+        },
+        {
+          "name": "process_pointing",
+          "concept": {
+            "id": "sdm.import.process_pointing",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--process_pointing"
+              ],
+              "false_flags": [
+                "--no-process_pointing"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "process_pointing",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "process_pointing",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Process Pointing",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 17,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": true
+            }
+          }
+        },
+        {
+          "name": "process_flags",
+          "concept": {
+            "id": "sdm.import.process_flags",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--process_flags"
+              ],
+              "false_flags": [
+                "--no-process_flags"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "process_flags",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "process_flags",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Process Flags",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 18,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": true
+            }
+          }
+        },
+        {
+          "name": "tbuff",
+          "concept": {
+            "id": "sdm.import.tbuff",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--tbuff"
+              ],
+              "false_flags": [],
+              "metavar": "VALUE"
+            },
+            "provider": {
+              "field": "tbuff",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "tbuff",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Tbuff",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": {
+            "review_id": "ADR-0006",
+            "reason": "ASDM tbuff is one scalar time margin for the online Flag.xml commands, distinct from flagdata list margins."
+          },
+          "order": 19,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "float",
+              "value": 0.0
+            }
+          }
+        },
+        {
+          "name": "applyflags",
+          "concept": {
+            "id": "sdm.import.applyflags",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--applyflags"
+              ],
+              "false_flags": [
+                "--no-applyflags"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "applyflags",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "applyflags",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Applyflags",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 20,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": false
+            }
+          }
+        },
+        {
+          "name": "savecmds",
+          "concept": {
+            "id": "sdm.import.savecmds",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--savecmds"
+              ],
+              "false_flags": [
+                "--no-savecmds"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "savecmds",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "savecmds",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Savecmds",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 21,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "outfile",
+          "concept": {
+            "id": "sdm.import.outfile",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--outfile"
+              ],
+              "false_flags": [],
+              "metavar": "VALUE"
+            },
+            "provider": {
+              "field": "outfile",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "outfile",
+              "type_hint": "str | list[str] | tuple[str, ...]"
+            },
+            "presentation": {
+              "label": "Outfile",
+              "group": "Output",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": {
+            "review_id": "ADR-0006",
+            "reason": "importasdm outfile names ASCII online flag commands, distinct from image and table products."
+          },
+          "order": 22,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "flagbackup",
+          "concept": {
+            "id": "parameter.flagbackup",
+            "semantic_revision": 1
+          },
+          "order": 23,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--flagbackup"
+              ],
+              "false_flags": [
+                "--no-flagbackup"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "flagbackup",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "flagbackup",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Create Flag Backup",
+              "group": "Safety",
+              "advanced": false,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "verbose",
+          "concept": {
+            "id": "parameter.verbose",
+            "semantic_revision": 1
+          },
+          "order": 24,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "flags": [
+                "--verbose"
+              ],
+              "false_flags": [
+                "--no-verbose"
+              ]
+            },
+            "provider": {
+              "field": "verbose"
+            },
+            "python": {
+              "name": "verbose"
+            },
+            "presentation": {
+              "label": "Verbose Report",
+              "group": "Output",
+              "advanced": false,
+              "hidden": false
+            }
+          },
+          "surface_note": "Include a scan-by-scan listing in the report."
+        },
+        {
+          "name": "overwrite",
+          "concept": {
+            "id": "output.overwrite",
+            "semantic_revision": 1
+          },
+          "order": 25,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--overwrite"
+              ],
+              "false_flags": [],
+              "metavar": null
+            },
+            "provider": {
+              "field": "overwrite",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "overwrite",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Overwrite Output",
+              "group": "Output",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "bdfflags",
+          "concept": {
+            "id": "sdm.import.bdfflags",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--bdfflags"
+              ],
+              "false_flags": [
+                "--no-bdfflags"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "bdfflags",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "bdfflags",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Bdfflags",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 26,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "with_pointing_correction",
+          "concept": {
+            "id": "sdm.import.with_pointing_correction",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--with_pointing_correction"
+              ],
+              "false_flags": [
+                "--no-with_pointing_correction"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "with_pointing_correction",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "with_pointing_correction",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "With Pointing Correction",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 27,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "convert_ephem2geo",
+          "concept": {
+            "id": "sdm.import.convert_ephem2geo",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--convert_ephem2geo"
+              ],
+              "false_flags": [
+                "--no-convert_ephem2geo"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "convert_ephem2geo",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "convert_ephem2geo",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Convert Ephem2Geo",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 28,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": true
+            }
+          }
+        },
+        {
+          "name": "polyephem_tabtimestep",
+          "concept": {
+            "id": "sdm.import.polyephem_tabtimestep",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--polyephem_tabtimestep"
+              ],
+              "false_flags": [],
+              "metavar": "VALUE"
+            },
+            "provider": {
+              "field": "polyephem_tabtimestep",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "polyephem_tabtimestep",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Polyephem Tabtimestep",
+              "group": "Import",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 29,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "float",
+              "value": 0.0
+            }
+          },
+          "unimplemented": {
+            "issue": 644
+          }
+        },
+        {
+          "name": "outformat",
+          "concept": {
+            "id": "ms.transform.outformat",
+            "semantic_revision": 1
+          },
+          "order": 30,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "msv2"
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "flags": [
+                "--outformat"
+              ],
+              "metavar": "FORMAT"
+            },
+            "provider": {
+              "field": "outformat",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "outformat",
+              "keyword_only": true
+            },
+            "presentation": {
+              "label": "Output Format",
+              "group": "Output"
+            }
+          }
+        }
+      ]
     }
   ]
 }

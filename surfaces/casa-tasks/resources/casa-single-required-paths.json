@@ -19,6 +19,7 @@
   "imhead": "imagename",
   "immoments": "imagename",
   "impbcor": "imagename",
+  "importasdm": "asdm",
   "importfits": "fitsimage",
   "impv": "imagename",
   "imregrid": "imagename",

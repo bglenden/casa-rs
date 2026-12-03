@@ -10,9 +10,9 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 
 - Parameter catalog schema version: `1`
 - Parameter surface schema version: `1`
-- Concepts: 983
-- Surfaces: 67 (67 task, 0 session)
-- Surface bindings: 1487
+- Concepts: 1006
+- Surfaces: 68 (68 task, 0 session)
+- Surface bindings: 1518
 
 | Surface | Kind | Contract | Provider family | Parameters | Summary |
 |---|---|---:|---|---:|---|
@@ -83,6 +83,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | [Single-dish spectral baselines](#surface-sdbaseline)<br><code>sdbaseline</code> | task | 1 | <code>calibration</code> | 38 | Fit, subtract and apply spectral baselines to selected single-dish observations. |
 | [Single-Dish Line Fitting](#surface-sdfit)<br><code>sdfit</code> | task | 1 | <code>calibration</code> | 21 | Fit Gaussian or Lorentzian lines to selected single-dish spectra. |
 | [Single-Dish Atmospheric Correction](#surface-sdatmcor)<br><code>sdatmcor</code> | task | 1 | <code>calibration</code> | 29 | Correct calibrated single-dish spectra for differential atmospheric emission. |
+| [Import ASDM](#surface-importasdm)<br><code>importasdm</code> | task | 1 | <code>mstransform</code> | 31 | Import selected fixed-field ALMA ASDM or VLA SDM scans into an eager MeasurementSet. |
 
 <a id="surface-msexplore"></a>
 
@@ -2441,5 +2442,49 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | <code>dpm</code> | <code>single_dish.atmosphere.dpm@r1</code> | <code>float</code> | <code>-1.0</code>; optional | Atmosphere | Pressure multiplicative factor for steps. |
 | <code>layerboundaries</code> | <code>single_dish.atmosphere.layerboundaries@r1</code> | <code>variant</code> | <code>""</code>; optional | Atmosphere | Altitude of user-defined temperature profile. |
 | <code>layertemperature</code> | <code>single_dish.atmosphere.layertemperature@r1</code> | <code>variant</code> | <code>""</code>; optional | Atmosphere | User-defined temperature profile [K]. |
+
+<a id="surface-importasdm"></a>
+
+## Import ASDM (<code>importasdm</code>)
+
+- Kind: `task`
+- Contract version: `1`
+- Category: Import
+- Provider family: `mstransform`
+- Summary: Import selected fixed-field ALMA ASDM or VLA SDM scans into an eager MeasurementSet.
+
+| Parameter | Concept ID / revision | Type / unit | Default / required | Group | Summary |
+|---|---|---|---|---|---|
+| <code>asdm</code> | <code>sdm.import.asdm@r1</code> | <code>path (archive)</code> | <code>""</code>; required | Input | Name of input ASDM file (directory) |
+| <code>vis</code> | <code>data.output.vis@r1</code> | <code>array&lt;path (measurement_set)&gt;</code> | <code>""</code>; optional | Output | Output MeasurementSet path; defaults to ./&lt;first-archive-stem&gt;.ms for imports<br><em>Surface:</em> An empty vis derives the output beside the input archive. |
+| <code>createmms</code> | <code>mstransform.createmms@r1</code> | <code>bool</code> | <code>false</code>; optional | Output | Write a multi-MS rather than one MeasurementSet. |
+| <code>separationaxis</code> | <code>mstransform.separationaxis@r1</code> | <code>string</code> | <code>"auto"</code>; optional | Output | Axis a multi-MS is partitioned along. |
+| <code>numsubms</code> | <code>mstransform.numsubms@r1</code> | <code>variant</code> | <code>"auto"</code>; optional | Output | Number of sub-MeasurementSets in a multi-MS: 'auto' or a count. |
+| <code>corr_mode</code> | <code>sdm.import.corr_mode@r1</code> | <code>string</code> | <code>"all"</code>; optional | Import | Correlation mode to be considered on input. |
+| <code>srt</code> | <code>sdm.import.srt@r1</code> | <code>string</code> | <code>"all"</code>; optional | Import | Spectral resolution type. |
+| <code>time_sampling</code> | <code>sdm.import.time_sampling@r1</code> | <code>string</code> | <code>"all"</code>; optional | Import | Specifies the time sampling (INTEGRATION and/or |
+| <code>ocorr_mode</code> | <code>sdm.import.ocorr_mode@r1</code> | <code>string</code> | <code>"ca"</code>; optional | Import | Output data for correlation mode AUTO_ONLY (ao) or |
+| <code>compression</code> | <code>sdm.import.compression@r1</code> | <code>bool</code> | <code>false</code>; optional | Import | Produce compressed columns in the resulting measurement |
+| <code>lazy</code> | <code>sdm.import.lazy@r1</code> | <code>bool</code> | <code>false</code>; optional | Import | Make the MS DATA column read the ASDM Binary data |
+| <code>asis</code> | <code>sdm.import.asis@r1</code> | <code>string</code> | <code>""</code>; optional | Import | Creates verbatim copies of the ASDM tables in the output |
+| <code>wvr_corrected_data</code> | <code>sdm.import.wvr_corrected_data@r1</code> | <code>string</code> | <code>"no"</code>; optional | Import | Specifies which values are considerd in the ASDM binary |
+| <code>scans</code> | <code>sdm.import.scans@r1</code> | <code>string</code> | <code>""</code>; optional | Import | Processes only the scans specified in the option's value. |
+| <code>ignore_time</code> | <code>sdm.import.ignore_time@r1</code> | <code>bool</code> | <code>false</code>; optional | Import | All the rows of the tables Feed, History, Pointing, |
+| <code>process_syspower</code> | <code>sdm.import.process_syspower@r1</code> | <code>bool</code> | <code>true</code>; optional | Import | s processed if and only if this |
+| <code>process_caldevice</code> | <code>sdm.import.process_caldevice@r1</code> | <code>bool</code> | <code>true</code>; optional | Import | The CalDevice table is processed if and only if this |
+| <code>process_pointing</code> | <code>sdm.import.process_pointing@r1</code> | <code>bool</code> | <code>true</code>; optional | Import | The Pointing table is processed if and only if this |
+| <code>process_flags</code> | <code>sdm.import.process_flags@r1</code> | <code>bool</code> | <code>true</code>; optional | Import | Create online flags based on the Flag.xml, Antenna.xml |
+| <code>tbuff</code> | <code>sdm.import.tbuff@r1</code> | <code>float</code> | <code>0.0</code>; optional | Import | Time padding buffer (seconds) |
+| <code>applyflags</code> | <code>sdm.import.applyflags@r1</code> | <code>bool</code> | <code>false</code>; optional | Import | Apply the online flags to the MS. |
+| <code>savecmds</code> | <code>sdm.import.savecmds@r1</code> | <code>bool</code> | <code>false</code>; optional | Import | Save the flag commands to an ASCII file given by the |
+| <code>outfile</code> | <code>sdm.import.outfile@r1</code> | <code>variant</code> | <code>""</code>; optional | Output | Filename or list of filenames where to save the online |
+| <code>flagbackup</code> | <code>parameter.flagbackup@r1</code> | <code>bool</code> | <code>true</code>; optional | Safety | Create a flagmanager backup before mutating flags. |
+| <code>verbose</code> | <code>parameter.verbose@r1</code> | <code>bool</code> | <code>false</code>; optional | Output | Verbose logging.<br><em>Surface:</em> Include a scan-by-scan listing in the report. |
+| <code>overwrite</code> | <code>output.overwrite@r1</code> | <code>bool</code> | <code>false</code>; optional | Output | Replace an existing output file |
+| <code>bdfflags</code> | <code>sdm.import.bdfflags@r1</code> | <code>bool</code> | <code>false</code>; optional | Import | Set the MS FLAG column according to the ASDM _binary_ |
+| <code>with_pointing_correction</code> | <code>sdm.import.with_pointing_correction@r1</code> | <code>bool</code> | <code>false</code>; optional | Import | Add (ASDM::Pointing::encoder - |
+| <code>convert_ephem2geo</code> | <code>sdm.import.convert_ephem2geo@r1</code> | <code>bool</code> | <code>true</code>; optional | Import | if True, convert any attached ephemerides to the GEO |
+| <code>polyephem_tabtimestep</code> | <code>sdm.import.polyephem_tabtimestep@r1</code> | <code>float</code> | <code>0.0</code>; optional | Import | Timestep (days) for the tabulation of polynomial |
+| <code>outformat</code> | <code>ms.transform.outformat@r1</code> | <code>choice (2 values)</code> | <code>"msv2"</code>; optional | Output | MeasurementSet format written by the transform. |
 
 _End of generated reference._

@@ -7,8 +7,11 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use crate::asdm_bdf::{
+    BdfEncoding as Encoding, decode_cell_into, float32, physical_cross_baseline,
+};
 use casa_aipsio::{AipsIo, AipsOpenOption, ByteOrder};
-use casa_core::{ArrayValue, Complex32, PrimitiveType};
+use casa_core::{ArrayValue, PrimitiveType};
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
 use super::StorageError;
@@ -254,30 +257,13 @@ fn read_bdf_name(io: &mut AipsIo, size: u64) -> Result<PathBuf, StorageError> {
     Ok(PathBuf::from(name))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Encoding {
-    CrossShort,
-    CrossInt,
-    CrossFloat,
-    Auto,
-}
-
-impl Encoding {
-    fn read(io: &mut AipsIo) -> Result<Self, StorageError> {
-        match io.get_i16()? {
-            0 => Ok(Self::CrossShort),
-            1 => Ok(Self::CrossInt),
-            3 => Ok(Self::CrossFloat),
-            10 => Ok(Self::Auto),
-            tag => Err(invalid(format!("unsupported encoding {tag}"))),
-        }
-    }
-
-    fn unit_bytes(self) -> u64 {
-        match self {
-            Self::CrossShort | Self::Auto => 4,
-            Self::CrossInt | Self::CrossFloat => 8,
-        }
+fn read_encoding(io: &mut AipsIo) -> Result<Encoding, StorageError> {
+    match io.get_i16()? {
+        0 => Ok(Encoding::CrossShort),
+        1 => Ok(Encoding::CrossInt),
+        3 => Ok(Encoding::CrossFloat),
+        10 => Ok(Encoding::Auto),
+        tag => Err(invalid(format!("unsupported encoding {tag}"))),
     }
 }
 
@@ -304,7 +290,7 @@ impl Descriptor {
         if version != 1 {
             return Err(invalid(format!("unsupported descriptor version {version}")));
         }
-        let encoding = Encoding::read(io)?;
+        let encoding = read_encoding(io)?;
         let file = io.get_u32()? as usize;
         let baselines = u64::from(io.get_u32()?);
         let windows = io.get_u32()?;
@@ -355,18 +341,16 @@ impl Descriptor {
             }
             antennas
         };
-        let samples = match (encoding, polarizations) {
-            (Encoding::Auto, 3) => 4,
-            (Encoding::Auto, 4) => 6,
-            (_, count) => count,
-        };
+        let samples = encoding
+            .units_per_channel(polarizations)
+            .ok_or_else(|| invalid("invalid polarization count"))?;
         let row_units = channels as u64 * samples as u64;
         if window_offset + row_units > step {
             return Err(invalid(format!(
                 "spectral window at row {start} exceeds BDF baseline stride"
             )));
         }
-        let unit_bytes = encoding.unit_bytes();
+        let unit_bytes = encoding.unit_bytes() as u64;
         let block_end = baselines
             .checked_mul(step)
             .and_then(|units| units.checked_mul(unit_bytes))
@@ -411,7 +395,8 @@ impl Descriptor {
         } else {
             physical_baseline(self.antennas, logical)
         };
-        self.block_start + (self.window_offset + baseline * self.step) * self.encoding.unit_bytes()
+        self.block_start
+            + (self.window_offset + baseline * self.step) * self.encoding.unit_bytes() as u64
     }
 }
 
@@ -433,7 +418,7 @@ fn physical_baseline(antennas: u64, logical: u64) -> u64 {
         }
     }
     let second = first + 1 + logical - prefix(first);
-    second * (second - 1) / 2 + first
+    physical_cross_baseline(first as u32, second as u32)
 }
 
 #[derive(Clone, Copy)]
@@ -548,7 +533,16 @@ impl Reader<'_> {
                 .collect();
             ArrayValue::Float32(ArrayD::from_shape_vec(layout, values).map_err(shape_error)?)
         } else {
-            let values = decode_complex(descriptor, bytes, order);
+            let mut values = Vec::new();
+            decode_cell_into(
+                descriptor.encoding,
+                order,
+                descriptor.polarizations,
+                descriptor.scale,
+                bytes,
+                &mut values,
+            )
+            .ok_or_else(|| invalid("invalid BDF visibility cell"))?;
             ArrayValue::Complex32(ArrayD::from_shape_vec(layout, values).map_err(shape_error)?)
         };
         Ok(value)
@@ -601,78 +595,6 @@ impl Reader<'_> {
         bdf.file.read_exact(&mut self.bytes)?;
         Ok(())
     }
-}
-
-fn decode_complex(descriptor: &Descriptor, bytes: &[u8], order: ByteOrder) -> Vec<Complex32> {
-    if descriptor.encoding == Encoding::Auto {
-        return decode_auto(descriptor.polarizations, bytes, order);
-    }
-    let sample_bytes = descriptor.encoding.unit_bytes() as usize;
-    bytes
-        .chunks_exact(sample_bytes)
-        .map(|sample| {
-            let (real, imag) = sample.split_at(sample_bytes / 2);
-            let read = |bytes| match descriptor.encoding {
-                Encoding::CrossShort => f64::from(int16(bytes, order)),
-                Encoding::CrossInt => f64::from(int32(bytes, order)),
-                Encoding::CrossFloat => f64::from(float32(bytes, order)),
-                Encoding::Auto => unreachable!("autocorrelations decoded separately"),
-            };
-            Complex32::new(
-                (read(real) / descriptor.scale) as f32,
-                (read(imag) / descriptor.scale) as f32,
-            )
-        })
-        .collect()
-}
-
-fn decode_auto(polarizations: usize, bytes: &[u8], order: ByteOrder) -> Vec<Complex32> {
-    let real = |sample| Complex32::new(sample, 0.);
-    let lanes = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|bytes| float32(bytes, order));
-    if polarizations <= 2 {
-        return lanes.map(real).collect();
-    }
-    let width = if polarizations == 3 { 4 } else { 6 };
-    let mut output = Vec::with_capacity(bytes.len() / width);
-    for channel in bytes.chunks_exact(width * 4) {
-        let get = |lane: usize| float32(&channel[lane * 4..][..4], order);
-        let xy = Complex32::new(get(1), get(2));
-        let yx = if polarizations == 3 {
-            xy.conj()
-        } else {
-            Complex32::new(get(3), get(4))
-        };
-        output.extend([real(get(0)), xy, yx, real(get(width - 1))]);
-    }
-    output
-}
-
-fn int16(bytes: &[u8], order: ByteOrder) -> i16 {
-    let bytes = bytes
-        .try_into()
-        .expect("short sample decoded in two-byte chunks");
-    match order {
-        ByteOrder::BigEndian => i16::from_be_bytes(bytes),
-        ByteOrder::LittleEndian => i16::from_le_bytes(bytes),
-    }
-}
-
-fn int32(bytes: &[u8], order: ByteOrder) -> i32 {
-    let bytes = bytes
-        .try_into()
-        .expect("integer sample decoded in four-byte chunks");
-    match order {
-        ByteOrder::BigEndian => i32::from_be_bytes(bytes),
-        ByteOrder::LittleEndian => i32::from_le_bytes(bytes),
-    }
-}
-
-fn float32(bytes: &[u8], order: ByteOrder) -> f32 {
-    f32::from_bits(int32(bytes, order) as u32)
 }
 
 fn shape_error(error: ndarray::ShapeError) -> StorageError {

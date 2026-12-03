@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! `mstransform` - tutorial-scoped MeasurementSet transform, the `mstransform`
-//! `split`, and `hanningsmooth` task provider. Its first word names the
+//! `split`, `hanningsmooth`, and `importasdm` task provider. Its first word names the
 //! surface (`mstransform split ...`); `mstransform` runs otherwise.
 
 use std::{io::ErrorKind, num::NonZeroUsize};
@@ -26,7 +26,7 @@ pub fn mstransform_front_end()
     TaskFrontEnd::new_with_deferred_schema(
         "mstransform",
         mstransform_task_schema_bundle(),
-        &["mstransform", "split", "hanningsmooth"],
+        &["mstransform", "split", "hanningsmooth", "importasdm"],
         run,
     )
     .expect("the transform contract carries all transform tasks")
@@ -34,6 +34,9 @@ pub fn mstransform_front_end()
 
 /// Run the shared transform and project the public task's return value.
 pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
+    if task.surface() == "importasdm" {
+        return crate::ms::importasdm::run(task);
+    }
     let (request, mut options) = transform_request(task)?;
     let is_obs = casa_ms::observation_io::is_msv4_store(&request.input_ms)
         || options.output_format == TransformOutputFormat::Msv4;
@@ -851,7 +854,7 @@ mod tests {
                 .iter()
                 .map(|surface| surface.surface.id())
                 .collect::<Vec<_>>(),
-            ["mstransform", "split", "hanningsmooth"]
+            ["mstransform", "split", "hanningsmooth", "importasdm"]
         );
         bundle.validate().expect("valid transform provider");
     }

@@ -171,6 +171,8 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
         #[cfg(feature = "ms")]
         "msconvert" => crate::ms::msconvert::run_task(task),
         #[cfg(feature = "ms")]
+        "importasdm" => crate::ms::importasdm::run(task),
+        #[cfg(feature = "ms")]
         "listobs" => crate::ms::listobs::run(task),
         #[cfg(feature = "ms")]
         "msexplore" | "plotms" => {

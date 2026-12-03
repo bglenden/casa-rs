@@ -337,6 +337,7 @@ mod tests {
             ("getantposalma", false),
             ("getcalmodvla", false),
             ("getephemtable", false),
+            ("importasdm", false),
             ("importfits", false),
             ("impbcor", false),
             ("impv", false),
