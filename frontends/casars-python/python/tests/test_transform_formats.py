@@ -11,6 +11,7 @@ import pytest
 from casars import tasks
 from casars.tools import ms, msmetadata, table
 
+from test_msconvert_formats import read_columns
 from test_msexplore_formats import trial_store
 
 
@@ -195,6 +196,57 @@ def test_concat_all_four_pairings_mixed_inputs_and_inplace(tmp_path):
     tasks.concat(vis=[str(v4_b)], concatvis=str(inplace), visweightscale=[1.5])
     assert tasks.flagdata(vis=str(inplace), mode="summary")["total"] == 2 * 3840
     _check_concatenated_samples(inplace, appended_weight=3.)
+
+
+@pytest.mark.parametrize(("outformat", "suffix"), [("msv2", ".ms"), ("msv4", ".ps.zarr")])
+def test_transform_accepts_xradio_input(tmp_path, outformat, suffix):
+    xradio = trial_store(tmp_path, "ms_trial.ps.zarr")
+    # The paired MSv2 archive is the input XRADIO 1.3.1 encoded. Read its
+    # MAIN columns directly to get the expected W08–W16 baseline samples.
+    reference = trial_store(tmp_path, "ms_trial.ms")
+    baseline_rows = np.arange(0, 120, 10)
+    raw = {
+        name: values[..., baseline_rows]
+        for name, values in read_columns(reference, ("DATA", "FLAG", "WEIGHT", "TIME")).items()
+    }
+    assert not raw["FLAG"][0, :, :2].any()
+
+    split = tmp_path / f"split{suffix}"
+    tasks.split(vis=xradio, outputvis=split, datacolumn="data", spw="0:1~4", width=2,
+                keepflags=True, outformat=outformat)
+    selected = _baseline(split)
+    expected = raw["DATA"][0, 1:5, 0].reshape(2, 2).mean(axis=1)
+    np.testing.assert_allclose(selected["data"][0, :, 0], expected, rtol=2e-7)
+    np.testing.assert_array_equal(selected["flag"][0, :, 0], [False, False])
+    np.testing.assert_allclose(selected["weight"][0, 0], 2. * raw["WEIGHT"][0, 0], rtol=2e-7)
+
+    transform = tmp_path / f"transform{suffix}"
+    tasks.mstransform(vis=xradio, outputvis=transform, datacolumn="data", chanaverage=True,
+                      chanbin=2, timeaverage=True, timebin="20s", hanning=True, outformat=outformat)
+    averaged = _baseline(transform)
+    samples = raw["DATA"][0, :, :2].T.reshape(2, 4, 2).mean(axis=2)
+    weights = raw["WEIGHT"][0, :2]
+    kernel = np.array([0.25, 0.5, 0.25])
+    expected = np.convolve(np.average(samples, axis=0, weights=weights), kernel, mode="valid")
+    np.testing.assert_allclose(averaged["data"][0, 1:-1, 0], expected, rtol=2e-7)
+    np.testing.assert_array_equal(averaged["flag"][0, :, 0], [True, False, False, True])
+    np.testing.assert_allclose(averaged["weight"][0, 0], 2. * weights.sum() / (kernel @ kernel),
+                               rtol=2e-7)
+
+    concat = tmp_path / f"concat{suffix}"
+    appended = _to_msv4(_planted_input(tmp_path / "appended", time_shift=3600., offset=3 - 7j))
+    tasks.concat(vis=[xradio, appended], concatvis=concat, visweightscale=[1., 2.], outformat=outformat)
+    products = [concat]
+    if outformat == "msv4":
+        tasks.concat(vis=[appended], concatvis=xradio, visweightscale=[2.])
+        products.append(xradio)
+    for product in products:
+        combined = _baseline(product)
+        assert combined["time"].size == 24
+        for name, values in raw.items():
+            np.testing.assert_array_equal(combined[name.lower()][..., :12], values, err_msg=name)
+        np.testing.assert_array_equal(combined["data"][0, :2, 12], [3 - 3j, 7 - 5j])
+        np.testing.assert_array_equal(combined["weight"][0, 12], 4.)
 
 
 def test_transform_msv4_c6_refusals(tmp_path):
