@@ -134,6 +134,54 @@ fn cc_and_cr_mapped_visibility() {
     TableOracle::table_write(CppTableFixture::MappedVisibility, &path).expect("C++ writes");
     TableOracle::table_verify(CppTableFixture::MappedVisibility, &path).expect("C++ reopens");
     verify_mapping_in_rust(&path);
+    let mut table = Table::open(TableOptions::new(&path)).unwrap();
+    for manager in [
+        casa_tables::DataManagerKind::StandardStMan,
+        casa_tables::DataManagerKind::StManAipsIO,
+    ] {
+        let copy = dir.path().join(format!("mapped-copy-{manager:?}.tbl"));
+        table
+            .save(TableOptions::new(&copy).with_data_manager(manager))
+            .unwrap();
+        TableOracle::table_verify(CppTableFixture::MappedVisibility, &copy)
+            .expect("C++ reopens copy");
+        verify_mapping_in_rust(&copy);
+    }
+
+    let replacement = ArrayD::from_elem(IxDyn(&[2, 3]), Complex64::new(7.5, -3.25));
+    table
+        .cell_accessor_mut(0, "wide")
+        .unwrap()
+        .set(Value::Array(ArrayValue::Complex64(replacement.clone())))
+        .unwrap();
+    check_edited_mapped_cell(&table, 0);
+    {
+        let mut prepared = table.row_accessor_mut().prepare(&["wide"]).unwrap();
+        prepared.seek(2).unwrap();
+        prepared
+            .set_value_at(0, Value::Array(ArrayValue::Complex64(replacement)))
+            .unwrap();
+    }
+    check_edited_mapped_cell(&table, 2);
+    table.flush().unwrap();
+    let table = Table::open(TableOptions::new(&path)).unwrap();
+    for row in [0, 2] {
+        check_edited_mapped_cell(&table, row);
+    }
+}
+
+fn check_edited_mapped_cell(table: &Table, row: usize) {
+    assert!(table.is_cell_defined(row, "visibility").unwrap());
+    let Some(Value::Array(ArrayValue::Complex32(view))) =
+        table_cell(table, row, "visibility").unwrap()
+    else {
+        panic!("row {row}: mapped value missing after backing write");
+    };
+    assert_eq!(view.shape(), &[2, 3]);
+    assert!(
+        view.iter()
+            .all(|value| *value == Complex32::new(7.5, -3.25))
+    );
 }
 
 #[test]
@@ -150,9 +198,6 @@ fn rr_and_rc_mapped_visibility() {
         table.bind_mapped_array_column("wide", "visibility"),
         Err(casa_tables::TableError::Storage(message)) if message.contains("Complex32")
     ));
-    table
-        .bind_mapped_array_column("visibility", "wide")
-        .unwrap();
     for (row, shape) in [[2, 3], [3, 2]].into_iter().enumerate() {
         let values = ArrayD::from_shape_fn(IxDyn(&shape).f(), |index| {
             wide_visibility(row, index[0], index[1])
@@ -163,12 +208,52 @@ fn rr_and_rc_mapped_visibility() {
                 Value::Array(ArrayValue::Complex64(values)),
             )]))
             .unwrap();
+        if row == 0 {
+            table
+                .bind_mapped_array_column("visibility", "wide")
+                .unwrap();
+        }
+        let Some(Value::Array(ArrayValue::Complex32(view))) =
+            table_cell(&table, row, "visibility").unwrap()
+        else {
+            panic!("row {row}: mapped value missing from live table");
+        };
+        assert_eq!(view.shape(), shape);
+        assert_eq!(
+            view[[0, 0]],
+            Complex32::new([16_777_216.0, 16_777_226.0][row], -0.125 * (1 + row) as f32)
+        );
     }
     table.add_row(RecordValue::default()).unwrap();
     assert!(matches!(
         table.cell_accessor_mut(0, "visibility"),
         Err(casa_tables::TableError::Storage(message)) if message.contains("backing column")
     ));
+    let invalid_manager = dir.path().join("incremental.tbl");
+    let err = table
+        .save(
+            TableOptions::new(&invalid_manager)
+                .with_data_manager(casa_tables::DataManagerKind::IncrementalStMan),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("full saves require"));
+    assert!(!invalid_manager.exists());
+    let explicit = dir.path().join("explicit.tbl");
+    let bindings = std::collections::HashMap::from([(
+        "wide".to_owned(),
+        casa_tables::ColumnBinding {
+            data_manager: casa_tables::DataManagerKind::StandardStMan,
+            tile_shape: None,
+        },
+    )]);
+    let err = table
+        .save_with_bindings(TableOptions::new(&explicit), &bindings)
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("explicit storage-manager bindings")
+    );
+    assert!(!explicit.exists());
     table.save(TableOptions::new(&path)).expect("Rust writes");
     if casacore_oracle_available() {
         TableOracle::table_verify(CppTableFixture::MappedVisibility, &path).expect("C++ reopens");
@@ -179,6 +264,26 @@ fn rr_and_rc_mapped_visibility() {
         table.cell_accessor_mut(0, "visibility"),
         Err(casa_tables::TableError::Storage(message)) if message.contains("backing column")
     ));
+}
+
+#[test]
+fn mapped_visibility_refuses_incompatible_shape_contracts() {
+    let fixed_backing = ColumnSchema::array_fixed("wide", PrimitiveType::Complex64, vec![2, 3]);
+    let variable = ColumnSchema::array_variable("visibility", PrimitiveType::Complex32, Some(2));
+    let wrong_fixed = ColumnSchema::array_fixed("visibility", PrimitiveType::Complex32, vec![3, 2]);
+    let wrong_rank = ColumnSchema::array_variable("wide", PrimitiveType::Complex64, Some(1));
+    for (view, backing) in [
+        (variable.clone(), fixed_backing.clone()),
+        (wrong_fixed, fixed_backing),
+        (variable, wrong_rank),
+    ] {
+        let mut table = Table::with_schema(TableSchema::new(vec![view, backing]).unwrap());
+        let error = table
+            .bind_mapped_array_column("visibility", "wide")
+            .unwrap_err();
+        assert!(error.to_string().contains("shape contract incompatible"));
+        assert!(!table.is_virtual_column("visibility"));
+    }
 }
 
 // ===================== ForwardColumnEngine =====================

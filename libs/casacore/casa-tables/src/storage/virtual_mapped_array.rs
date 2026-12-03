@@ -9,7 +9,11 @@ use super::virtual_engine::{VirtualColumnEngine, VirtualContext, is_virtual_engi
 
 /// The MappedArrayEngine specialization registered by casacore by default.
 pub(crate) const MAPPED_VISIBILITY: &str = "MappedArrayEngine<Complex ,DComplex>";
-pub(super) const BACKING_COLUMN: &str = "_BaseMappedArrayEngine_Name";
+pub(crate) const BACKING_COLUMN: &str = "_BaseMappedArrayEngine_Name";
+
+pub(crate) fn narrow_visibility(array: &ndarray::ArrayD<casa_core::Complex64>) -> ArrayValue {
+    ArrayValue::Complex32(array.mapv(|value| Complex32::new(value.re as f32, value.im as f32)))
+}
 
 #[derive(Debug)]
 pub(super) struct MappedVisibilityEngine;
@@ -47,12 +51,7 @@ impl VirtualColumnEngine for MappedVisibilityEngine {
                                 mapped.col_name
                             )));
                         }
-                        let narrowed =
-                            array.mapv(|value| Complex32::new(value.re as f32, value.im as f32));
-                        output.upsert(
-                            &mapped.col_name,
-                            Value::Array(ArrayValue::Complex32(narrowed)),
-                        );
+                        output.upsert(&mapped.col_name, Value::Array(narrow_visibility(array)));
                     }
                     Some(_) => {
                         return Err(StorageError::FormatMismatch(format!(
