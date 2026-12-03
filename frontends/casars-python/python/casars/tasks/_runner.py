@@ -226,13 +226,7 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
             if not arguments[parameter]:
                 raise AssertionError(f"{parameter} must be specified")
     if name == "imtrans":
-        _validate_required_path(values, "imagename", arguments["imagename"], search_data=True)
-        if arguments["outfile"] is None:
-            raise AssertionError("{'outfile': ['null value not allowed']}")
-        if arguments["order"] is None:
-            raise AssertionError("{'order': ['null value not allowed']}")
-        if arguments["outfile"] == "":
-            raise ValueError("outfile parameter must be specified.")
+        return _call_imtrans(values, arguments)
     if name == "importfits":
         try:
             return run(name, **values).value
@@ -1744,6 +1738,36 @@ def _call_getantposalma(values: dict[str, Any]) -> Any:
         raise
     except (TypeError, ValueError) as error:
         raise AssertionError(str(error)) from error
+
+
+def _call_imtrans(values: dict[str, Any], arguments: Mapping[str, Any]) -> None:
+    import numpy as np
+
+    imagename, outfile, order = (arguments[name] for name in ("imagename", "outfile", "order"))
+    if imagename is not None:
+        _validate_required_path(values, "imagename", imagename, search_data=True)
+    if isinstance(order, np.int32):
+        order = values["order"] = int(order)
+    elif isinstance(order, (np.int64, np.float32, np.float64)):
+        order = values["order"] = float(order)
+
+    errors = {
+        name: ["null value not allowed"]
+        for name in ("imagename", "order", "outfile")
+        if arguments[name] is None
+    }
+    if order is not None and not isinstance(order, (str, int, dict, list, float, np.ndarray)):
+        errors["order"] = ["must be of cVariant type"]
+    if outfile is not None and not isinstance(outfile, (str, PathLike)):
+        errors["outfile"] = ["must be of cStr type"]
+    if errors:
+        raise AssertionError(str(dict(sorted(errors.items()))))
+    try:
+        return run("imtrans", **values).value
+    except TaskParameterError as error:
+        if outfile == "" and error.completion.parameter == "outfile":
+            raise ValueError(error.completion.message) from error
+        raise
 
 
 def _validate_required_path(

@@ -22,8 +22,8 @@ declination first, reverses the frequency axis, and moves right ascension
 last. A packed integer such as `120` permutes axes without reversal. A list
 such as `["decl", "-freq", "right"]` selects axes by unique name prefixes.
 The task preserves the pixel mask and world coordinates, writes a new CASA
-image, and returns `None`. The destination must be unused. The command-line
-form is `imtrans cube.im --outfile dec-freq-ra.im --order 1-20`.
+image, and returns `None`. The destination must be unused. Python accepts
+filesystem path objects as well as strings. The command-line form is `imtrans cube.im --outfile dec-freq-ra.im --order 1-20`.
 
 ### Create and edit a native CASA image
 

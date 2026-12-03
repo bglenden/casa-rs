@@ -1524,7 +1524,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | Parameter | Concept ID / revision | Type / unit | Default / required | Group | Summary |
 |---|---|---|---|---|---|
 | <code>imagename</code> | <code>image.input.imagename@r1</code> | <code>array&lt;path (image)&gt;</code> | <code>""</code>; required | Input | Input CASA image path |
-| <code>outfile</code> | <code>parameter.outfile@r1</code> | <code>path (image)</code> | <code>""</code>; required | Output | Output image. |
+| <code>outfile</code> | <code>parameter.outfile@r1</code> | <code>path (image)</code> | <code>""</code>; optional | Output | Output image. |
 | <code>order</code> | <code>transposition.order@r1</code> | <code>variant</code> | <code>""</code>; optional | Operation | Input axes in output order. String forms can reverse axes with a minus prefix.<br><em>Surface:</em> Permute the input axes by zero-based index or by unique CASA axis-name prefix. A leading minus reverses that axis. |
 
 <a id="surface-immath"></a>

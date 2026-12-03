@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! CASA’s image transpose task on the image tool’s native operation.
 
-use casa_contracts::{ParameterValue, python_repr};
+use casa_contracts::{EmptyArrayType, ParameterValue, python_repr};
 use casa_imageanalysis::tool::attachment::AttachedImage;
 use casa_imageanalysis::tool::transpose::{TransposeOrder, transpose_attached};
 
@@ -18,6 +18,13 @@ pub fn imtrans_front_end()
 
 pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let imagename = task.input_path("imagename")?;
+    let input = AttachedImage::open(&imagename).map_err(|error| {
+        TaskFailure::execution(format!(
+            "Unable to open image {}: {error}",
+            imagename.display()
+        ))
+        .at("imagename")
+    })?;
     let output = task
         .text("outfile")?
         .filter(|path| !path.is_empty())
@@ -28,8 +35,6 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
     let order = task
         .value("order")
         .ok_or_else(|| TaskFailure::validation("order must specify the output axes").at("order"))?;
-    let input = AttachedImage::open(&imagename)
-        .map_err(|error| TaskFailure::execution(error.to_string()).at("imagename"))?;
     let product = transpose_attached(
         &input,
         &outfile.to_string_lossy(),
@@ -73,6 +78,16 @@ fn transpose_order(value: &ParameterValue) -> TransposeOrder {
             }
             if items
                 .iter()
+                .any(|item| matches!(item, ParameterValue::Complex(_)))
+            {
+                "complexvec"
+            } else if items
+                .iter()
+                .all(|item| matches!(item, ParameterValue::Bool(_)))
+            {
+                "boolvec"
+            } else if items
+                .iter()
                 .all(|item| matches!(item, ParameterValue::Integer(_)))
             {
                 "intvec"
@@ -83,7 +98,14 @@ fn transpose_order(value: &ParameterValue) -> TransposeOrder {
         ParameterValue::NumpyScalar { value, .. } | ParameterValue::ScalarArray(value) => {
             return transpose_order(value);
         }
-        ParameterValue::Array(_) | ParameterValue::EmptyArray { .. } => "boolvec",
+        ParameterValue::Array(_) => "boolvec",
+        ParameterValue::EmptyArray { dtype, .. } => match dtype {
+            EmptyArrayType::Bool => "boolvec",
+            EmptyArrayType::Integer => "intvec",
+            EmptyArrayType::Float => "doublevec",
+            EmptyArrayType::Complex => "complexvec",
+            EmptyArrayType::String => return TransposeOrder::Tokens(Vec::new()),
+        },
         ParameterValue::Bool(_) => "bool",
         ParameterValue::Float(_) => "double",
         ParameterValue::Complex(_) => "complex",

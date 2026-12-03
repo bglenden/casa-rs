@@ -110,6 +110,28 @@ def test_imtrans_supported_orders(tmp_path, order, reverse):
     assert fingerprint(src) == original
 
 
+def assert_schema_refusals(transpose, src, directory):
+    output = directory / "must-stay-absent.im"
+    good, outfile = str(src), str(output)
+    bad = directory / "not-an-image"
+    bad.write_text("ordinary file")
+    for arguments, error_type, message in [
+        ((None, outfile, "012"), AssertionError, "imagename.*null value not allowed"),
+        ((good, outfile, None), AssertionError, "order.*null value not allowed"),
+        ((good, outfile, ("decl", "-freq", "right")), AssertionError, "must be of cVariant type"),
+        ((good, 3, "012"), AssertionError, "must be of cStr type"),
+        ((good, [], "012"), AssertionError, "must be of cStr type"),
+        ((good, outfile, [1j, 2j]), RuntimeError, "Unsupported type for order parameter complexvec"),
+        ((good, outfile, np.array([], dtype="int64")), RuntimeError, "Unsupported type for order parameter intvec"),
+        ((good, outfile, np.int64(120)), RuntimeError, "Unsupported type for order parameter double"),
+        ((str(bad),), RuntimeError, "Unable to open image"),
+        ((good,), ValueError, "outfile parameter must be specified"),
+    ]:
+        with pytest.raises(error_type, match=message):
+            transpose(*arguments)
+        assert not output.exists()
+
+
 def test_imtrans_refuses_missing_or_occupied_paths_and_invalid_orders(tmp_path):
     assert signature(tasks.imtrans) == SIGNATURE
     src, out = tmp_path / "src.im", tmp_path / "transposed.im"
@@ -118,8 +140,7 @@ def test_imtrans_refuses_missing_or_occupied_paths_and_invalid_orders(tmp_path):
         tasks.imtrans()
     with pytest.raises(ValueError, match="outfile parameter must be specified"):
         tasks.imtrans(src, order="012")
-    with pytest.raises(AssertionError, match="null value not allowed"):
-        tasks.imtrans(src, out, None)
+    assert_schema_refusals(tasks.imtrans, src, tmp_path)
     for order, message in [
         ("", "Incorrect order specification"),
         ("110", "specified multiple times"),
@@ -161,6 +182,7 @@ def test_imtrans_agrees_with_casa_and_casa_reopens_native_output(tmp_path):
         local.done()
     assert_output(tools, native, (*reference[:2], native_input_world), reverse=True)
     for transpose, product in [(upstream.imtrans, oracle), (tasks.imtrans, native)]:
+        assert_schema_refusals(transpose, src, tmp_path)
         expected = fingerprint(product)
         with pytest.raises(RuntimeError, match="overwrite is false"):
             transpose(str(src), str(product), "012")
