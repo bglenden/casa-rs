@@ -213,6 +213,8 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
         _validate_required_path(values, "vis", arguments["vis"])
     if name == "wvrgcal":
         return _call_wvrgcal(values, arguments)
+    if name == "listobs":
+        _validate_required_path(values, "vis", arguments["vis"], search_data=True)
     if name in ("flagdata", "flagmanager"):
         vis = arguments["vis"]
         if vis is not None and not isinstance(vis, (list, tuple)):

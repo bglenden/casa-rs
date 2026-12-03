@@ -24,6 +24,7 @@
   "imstat": "imagename",
   "imsubimage": "imagename",
   "initweights": "vis",
+  "listobs": "vis",
   "mstransform": "vis",
   "pccor": "vis",
   "plotbandpass": "caltable",

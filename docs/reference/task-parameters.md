@@ -10,9 +10,9 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 
 - Parameter catalog schema version: `1`
 - Parameter surface schema version: `1`
-- Concepts: 979
-- Surfaces: 64 (64 task, 0 session)
-- Surface bindings: 1449
+- Concepts: 981
+- Surfaces: 65 (65 task, 0 session)
+- Surface bindings: 1467
 
 | Surface | Kind | Contract | Provider family | Parameters | Summary |
 |---|---|---:|---|---:|---|
@@ -67,6 +67,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | [Statistical Weights](#surface-statwt)<br><code>statwt</code> | task | 1 | <code>calibration</code> | 25 | Estimate MeasurementSet weights from visibility variance. |
 | [Calibration Statistics](#surface-calstat)<br><code>calstat</code> | task | 1 | <code>calibration</code> | 3 | Compute descriptive statistics for a calibration table column. |
 | [List Calibration Solutions](#surface-listcal)<br><code>listcal</code> | task | 1 | <code>calibration</code> | 7 | List selected antenna calibration solutions and flags. |
+| [List Observation](#surface-listobs)<br><code>listobs</code> | task | 1 | <code>msexplore</code> | 18 | Summarize a selected MeasurementSet by field and scan |
 | [Plot Bandpass](#surface-plotbandpass)<br><code>plotbandpass</code> | task | 1 | <code>calibration</code> | 49 | Plot calibration spectra and channel derivatives. |
 | [Get Ephemeris Table](#surface-getephemtable)<br><code>getephemtable</code> | task | 1 | <code>calibration</code> | 7 | Retrieve a solar-system ephemeris from JPL Horizons. |
 | [Get VLA Calibrator Model](#surface-getcalmodvla)<br><code>getcalmodvla</code> | task | 1 | <code>calibration</code> | 8 | Retrieve a calibrator brightness model from the VLA service. |
@@ -1924,8 +1925,39 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | <code>field</code> | <code>ms.selection.field@r4</code> | <code>string</code> | <code>""</code>; optional | Selection | CASA field selector text. Empty selects every field. |
 | <code>antenna</code> | <code>ms.selection.antenna@r4</code> | <code>string</code> | <code>""</code>; optional | Selection | Applycal antenna selector text. |
 | <code>spw</code> | <code>ms.selection.spw@r3</code> | <code>string</code> | <code>""</code>; optional | Selection | Applycal spw selector text. |
-| <code>listfile</code> | <code>statistics.listing_file@r1</code> | <code>path (file)</code> | <code>""</code>; optional | Output | Write the solution listing to a new text file. Empty writes to the terminal. |
+| <code>listfile</code> | <code>statistics.listing_file@r1</code> | <code>path (file)</code> | <code>""</code>; optional | Output | Write the task's listing to a new text file. Empty writes to the terminal. |
 | <code>pagerows</code> | <code>statistics.listing_pagerows@r1</code> | <code>integer</code> | <code>50</code>; optional | Output | Maximum rows per page. Zero or a negative value prints a continuous listing. |
+
+<a id="surface-listobs"></a>
+
+## List Observation (<code>listobs</code>)
+
+- Kind: `task`
+- Contract version: `1`
+- Category: MeasurementSet
+- Provider family: `msexplore`
+- Summary: Summarize a selected MeasurementSet by field and scan
+
+| Parameter | Concept ID / revision | Type / unit | Default / required | Group | Summary |
+|---|---|---|---|---|---|
+| <code>vis</code> | <code>data.input.vis@r3</code> | <code>path (measurement_set)</code> | <code>""</code>; required | Input | One input MeasurementSet path.<br><em>Surface:</em> The MeasurementSet to summarize. |
+| <code>selectdata</code> | <code>parameter.selectdata@r1</code> | <code>bool</code> | <code>true</code>; optional | Selection | Whether detailed data-selection controls are enabled. |
+| <code>spw</code> | <code>ms.selection.spw@r6</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA flagdata spw selector.<br><em>Surface:</em> Use a scalar CASA selection expression. |
+| <code>field</code> | <code>ms.selection.field@r8</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA flagdata field selector.<br><em>Surface:</em> Use a scalar CASA selection expression. |
+| <code>antenna</code> | <code>ms.selection.antenna@r7</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA flagdata antenna selector.<br><em>Surface:</em> Use a scalar CASA selection expression. |
+| <code>uvrange</code> | <code>ms.selection.uvrange@r4</code> | <code>variant</code> | <code>""</code>; optional | Selection | Accepts a CASA variant and converts it to selector text during MeasurementSet selection.<br><em>Surface:</em> Use a scalar CASA selection expression. |
+| <code>timerange</code> | <code>ms.selection.timerange@r6</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA flagdata timerange selector.<br><em>Surface:</em> Use a scalar CASA selection expression. |
+| <code>correlation</code> | <code>ms.selection.correlation@r3</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA flagging agent correlation selection.<br><em>Surface:</em> Use a scalar CASA selection expression. |
+| <code>scan</code> | <code>ms.selection.scan@r6</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA flagdata scan selector.<br><em>Surface:</em> Use a scalar CASA selection expression. |
+| <code>intent</code> | <code>ms.selection.intent@r4</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA flagdata intent selector.<br><em>Surface:</em> Use a scalar CASA selection expression. |
+| <code>feed</code> | <code>ms.selection.feed@r2</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA feed IDs and feed pair selection.<br><em>Surface:</em> CASA 6.7.6.14 ignores this selector; nonempty values are refused. |
+| <code>array</code> | <code>ms.selection.array@r2</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA subarray selection by ARRAY_ID.<br><em>Surface:</em> Use a scalar CASA selection expression. |
+| <code>observation</code> | <code>ms.selection.observation@r4</code> | <code>variant</code> | <code>""</code>; optional | Selection | Accepts selector text or an observation ID. Preserve the input type for HISTORY.<br><em>Surface:</em> CASA observation ID or selector expression. |
+| <code>verbose</code> | <code>parameter.verbose@r1</code> | <code>bool</code> | <code>true</code>; optional | Output | Verbose logging.<br><em>Surface:</em> Include a scan-by-scan listing in the report. |
+| <code>listfile</code> | <code>statistics.listing_file@r1</code> | <code>path (file)</code> | <code>""</code>; optional | Output | Write the task's listing to a new text file. Empty writes to the terminal.<br><em>Surface:</em> Write the report to a file. An empty string sends it to the task log. |
+| <code>listunfl</code> | <code>measurementset.summary.listunfl@r1</code> | <code>bool</code> | <code>false</code>; optional | Output | Calculate and display fractions of unflagged data as effective row counts.<br><em>Surface:</em> Include effective unflagged row counts in the report. |
+| <code>cachesize</code> | <code>measurementset.summary.cachesize@r1</code> | <code>float</code> | <code>50.0</code>; optional | Output | CASA metadata cache size in MiB. The native reader controls its own budget.<br><em>Surface:</em> Accepted for CASA calls; the native MS reader uses its own bounded I/O policy. |
+| <code>overwrite</code> | <code>output.overwrite@r1</code> | <code>bool</code> | <code>false</code>; optional | Output | Replace an existing output file |
 
 <a id="surface-plotbandpass"></a>
 

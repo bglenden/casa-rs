@@ -84,6 +84,7 @@ TASKS: tuple[tuple[str, str], ...] = (
     ("imstat", "casatasks"),
     ("imsubimage", "casatasks"),
     ("listcal", "casatasks"),
+    ("listobs", "casatasks"),
     ("mstransform", "casatasks"),
     ("plotbandpass", "casatasks"),
     ("plotms", "casaplotms"),
