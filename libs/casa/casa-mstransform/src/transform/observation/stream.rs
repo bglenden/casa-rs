@@ -600,7 +600,7 @@ fn commit_bin(
             }
         }
     }
-    if hanning && n_chan >= 3 {
+    if hanning {
         for values in bin.values_by_group.iter_mut().take(n_groups) {
             apply_hanning_values(values);
         }
@@ -829,7 +829,7 @@ fn process_sample_spectrum(
         (out_vals, out_flags, out_wts)
     };
 
-    if ctx.hanning && n_out >= 3 {
+    if ctx.hanning {
         apply_hanning_values(&mut out_vals);
         apply_hanning_flags_weights(&mut out_flags, &mut out_wts);
     }
@@ -857,7 +857,7 @@ fn apply_hanning_values(vals: &mut Array2<Complex32>) {
 fn apply_hanning_flags_weights(flags: &mut Array2<bool>, wts: &mut Array2<f32>) {
     const COEFFS: [f32; 3] = [0.25, 0.5, 0.25];
     let (n_corr, n_out) = flags.dim();
-    if n_out < 3 {
+    if n_out == 0 {
         return;
     }
     for p in 0..n_corr {
@@ -868,16 +868,15 @@ fn apply_hanning_flags_weights(flags: &mut Array2<bool>, wts: &mut Array2<f32>) 
             let cur_wt = wts[[p, c]];
             let next_fl = flags[[p, c + 1]];
             let next_wt = wts[[p, c + 1]];
-            let mut flagged = prev_fl || cur_fl || next_fl;
+            // Keep the visibility mask independent of the noise spectrum.
+            // CASA's plainSmoothSpectrum omits nonpositive weight terms.
             let mut variance = 0.0f32;
             for (w, coeff) in [prev_wt, cur_wt, next_wt].into_iter().zip(COEFFS) {
-                if w <= f32::MIN_POSITIVE {
-                    flagged = true;
-                } else {
+                if w > f32::MIN_POSITIVE {
                     variance += coeff * coeff / w;
                 }
             }
-            flags[[p, c]] = flagged;
+            flags[[p, c]] = prev_fl || cur_fl || next_fl;
             wts[[p, c]] = if variance > f32::MIN_POSITIVE {
                 variance.recip()
             } else {

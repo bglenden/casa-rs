@@ -35,6 +35,7 @@ HOSTED_TASKS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("casars-imager", ()),
     ("mstransform", ()),
     ("mstransform", ("split",)),
+    ("mstransform", ("hanningsmooth",)),
     ("flagdata", ()),
     ("flagmanager", ()),
     ("exportfits", ()),

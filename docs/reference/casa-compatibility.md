@@ -38,6 +38,7 @@ For direct `cBool`, `cFloat`, `cInt`, `cPath` and `cStr` schemas with the record
 | getcalmodvla | getcalmodvla | yes | 8 | 8 | 0 | 0 | 0 | 0 |
 | getephemtable | getephemtable | yes | 7 | 7 | 0 | 0 | 0 | 0 |
 | getjyperkalma | getjyperkalma | yes | 10 | 10 | 0 | 0 | 3 | 0 |
+| hanningsmooth | hanningsmooth | yes | 16 | 16 | 0 | 0 | 1 | 0 |
 | imhead | imhead | yes | 5 | 5 | 0 | 0 | 0 | 0 |
 | immath | immath | yes | 15 | 15 | 0 | 0 | 1 | 0 |
 | immoments | immoments | yes | 12 | 12 | 0 | 0 | 1 | 0 |
@@ -1345,6 +1346,18 @@ Evidence is scoped to its named revision, inputs and comparator. Historical repo
 - Revision: `0886835f74c8d8215774fd93b1577fad093d9321`; CASA: `6.7.6.14`.
 - Command: `CASARS_CALIBRATE_BIN=<native-bin> casa-python tools/casa-compat/gencal_jyperk_oracle.py <new-dir>`.
 - Receipt: `https://github.com/bglenden/casa-rs/pull/1969`.
+
+### hanningsmooth
+
+- CASA source: `casatasks/hanningsmooth.py`, 16 parameters
+- Implementation: `casatasks/private/task_hanningsmooth.py`, `hanningsmooth` (line 16): 1 return statements, 3 raise statements
+  - returns at line 57: `None`
+- Called with its defaults in an empty directory, CASA raises `AssertionError`: the vis parameter must be a path that exists ('' does not exist)
+- CASA's signature: yes
+- CASA parameters casa-rs lacks: none
+- casa-rs parameters CASA lacks: `outformat`
+- Shared parameters: 16, in CASA's order: yes
+- Defaults that differ: none
 
 ### imhead
 

@@ -72,6 +72,7 @@ TASKS: tuple[tuple[str, str], ...] = (
     ("getcalmodvla", "casatasks"),
     ("getephemtable", "casatasks"),
     ("getjyperkalma", "casatasks"),
+    ("hanningsmooth", "casatasks"),
     ("imhead", "casatasks"),
     ("immath", "casatasks"),
     ("immoments", "casatasks"),

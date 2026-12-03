@@ -23,6 +23,7 @@
     "getcalmodvla",
     "getephemtable",
     "getjyperkalma",
+    "hanningsmooth",
     "imhead",
     "immath",
     "immoments",
