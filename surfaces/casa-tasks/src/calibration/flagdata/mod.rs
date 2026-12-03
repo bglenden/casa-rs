@@ -183,16 +183,15 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         calibration,
         time_chunk,
     )?;
-    if is_msv4 {
-        if save_parameters
-            && display_option.is_empty()
-            && task.required_file_text("outfile")?.is_empty()
-        {
-            return Err(TaskFailure::validation(
-                "savepars to MSv2 FLAG_CMD table requires an MSv2 MeasurementSet or explicit outfile on MSv4 (#1055)",
-            )
-            .at("savepars"));
-        }
+    if is_msv4
+        && save_parameters
+        && display_option.is_empty()
+        && task.required_file_text("outfile")?.is_empty()
+    {
+        return Err(TaskFailure::validation(
+            "savepars to MSv2 FLAG_CMD table requires an MSv2 MeasurementSet or explicit outfile on MSv4 (#1055)",
+        )
+        .at("savepars"));
     }
     if let Some(parameters) = &shadow {
         request.shadow = parameters.options.clone();
