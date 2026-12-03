@@ -306,6 +306,10 @@ def test_conversion_carries_current_observation_and_reports_snapshot_loss(tmp_pa
     with pytest.raises((tasks.TaskExecutionError, tasks.TaskParameterError), match="flagversion|share"):
         tasks.msconvert(vis=store, outputvis=explicit, outformat=outformat, datagroups=["base", "flagversion_original"])
     assert not explicit.exists()
+    if outformat == "msv4":
+        with pytest.raises(tasks.TaskParameterError, match="flag snapshot flagversion_original"):
+            tasks.msconvert(vis=store, outputvis=explicit, outformat=outformat, datagroups=["flagversion_original"])
+        assert not explicit.exists()
     assert digests(store) == source_digests
     assert tasks.flagmanager(vis=store, mode="list")[0] == {"name": "original", "comment": "pre-edit flags"}
 

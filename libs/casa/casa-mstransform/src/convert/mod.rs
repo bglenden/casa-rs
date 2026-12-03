@@ -34,8 +34,8 @@ use casa_ms::observation_io::Msv4Codec;
 
 /// The data groups a conversion into an MSv4 of the observation
 /// `catalogue` describes selects from `requested`, or its active groups,
-/// `base` first, for `None`; refused as [`to_msv4()`] refuses them: no group,
-/// a group selected twice, or one a partition lacks. A caller can check a
+/// `base` first, for `None`. Refuses an empty selection, duplicates, a group
+/// a partition lacks, or an explicit flag snapshot. A caller can check a
 /// request with it before converting.
 ///
 /// # Errors

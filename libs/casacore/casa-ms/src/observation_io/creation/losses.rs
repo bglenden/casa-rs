@@ -86,14 +86,18 @@ pub fn selected_groups(
         )));
     }
     for entry in &catalogue.partitions {
-        if let Some(missing) = groups
-            .iter()
-            .find(|group| entry.data_group(group).is_none())
-        {
-            return Err(request_error(format!(
-                "partition {} has no data group {missing}",
-                entry.spectral_window
-            )));
+        for name in &groups {
+            let (_, group) = entry.data_group(name).ok_or_else(|| {
+                request_error(format!(
+                    "partition {} has no data group {name}",
+                    entry.spectral_window
+                ))
+            })?;
+            if is_flag_snapshot_group(name, &group.flags) {
+                return Err(request_error(format!(
+                    "flag snapshot {name} cannot be written as a visibility data group"
+                )));
+            }
         }
     }
     Ok(groups)
