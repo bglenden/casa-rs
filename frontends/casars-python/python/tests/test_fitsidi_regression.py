@@ -72,8 +72,19 @@ def test_fitsidi_decodes_visibility_channels_and_ancillary_data(tmp_path, fitsid
                                       [[100, 101], [200, 201]])
         np.testing.assert_allclose(read(output, "PHASE_CAL", "CABLE_CAL"), 1e-6,
                                    rtol=0, atol=1e-12)
-        np.testing.assert_array_equal(read(output, "WEATHER", "H2O"), [1.25])
-        np.testing.assert_array_equal(read(output, "WEATHER", "IONOS_ELECTRON"), [2.5])
+        # The fixture encodes Celsius and degrees. MeasurementSets store Kelvin and radians.
+        weather_wire_values = {
+            "DEW_POINT": 7. + 273.15,
+            "TEMPERATURE": 13. + 273.15,
+            "PRESSURE": 1013.,
+            "WIND_SPEED": 4.,
+            "WIND_DIRECTION": np.pi / 2,
+            "H2O": 1.25,
+            "IONOS_ELECTRON": 2.5,
+        }
+        for column, expected in weather_wire_values.items():
+            np.testing.assert_array_equal(read(output, "WEATHER", column),
+                                          np.array([expected], dtype=np.float32), err_msg=column)
         command = read(output, "FLAG_CMD", "COMMAND")[-1]
         assert command.startswith("spw='") and command.endswith("'")
         with closing(tools.ms()) as selector:

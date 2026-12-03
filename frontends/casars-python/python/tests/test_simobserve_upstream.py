@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Native regressions from CASA 6.7.6.14's test_task_simobserve.py."""
+from contextlib import closing
 from pathlib import Path
 import tarfile
 
@@ -111,3 +112,41 @@ def test_upstream_leakage_cases_apply_the_saved_jones_matrices(sky_inputs, tmp_p
         expected[row, 2] += da[1] * before[row, 0] + db[0].conjugate() * before[row, 3]
     np.testing.assert_allclose(after, expected, rtol=2e-6, atol=1e-7)
     assert np.any(after != before)
+
+
+def test_simobserve_leakage_matches_requested_real_and_imaginary_variance(sky_inputs, tmp_path):
+    inputs, small_config = sky_inputs
+    count = 64
+    config = tmp_path / 'large.cfg'
+    positions = [
+        f'{2225021.1636 + 50 * (ant % 8):.4f} '
+        f'{-5440082.36994 + 50 * (ant // 8):.5f} -2481681.150540 12 A{ant:02d}\n'
+        for ant in range(count)
+    ]
+    config.write_text('# observatory=ALMA\n# coordsys=XYZ\n' + ''.join(positions))
+    settings = dict(workspace=tmp_path, graphics='none', thermalnoise='',
+                    complist=str(inputs / 'core5ps.cl'), indirection='J2000 19h00m00 -23d00m00',
+                    mapsize='1arcsec', incell='1arcsec', incenter='345GHz', inwidth='1GHz',
+                    compwidth='1GHz', totaltime='10s', integration='10s')
+    amplitude = .12
+    tasks.run('simobserve', project='distribution', antennalist=str(config),
+              leakage=amplitude, **settings)
+    path = tmp_path / 'distribution/distribution.large.fullpol.cal'
+    with closing(open_table(path)) as solutions:
+        np.testing.assert_array_equal(np.sort(read_column(solutions, 'ANTENNA1')), np.arange(count))
+        dterms = np.asarray(read_column(solutions, 'CPARAM'))[:, :, 0]
+    assert dterms.shape == (count, 2)
+
+    # The requested amplitude is the Gaussian standard deviation of each
+    # component, with zero offset. There are 128 independent draws per
+    # quadrature, so the second moment has 12.5% relative standard error.
+    components = np.stack((dterms.real, dterms.imag)).reshape(2, -1)
+    np.testing.assert_allclose(np.mean(components, axis=1), 0., rtol=0., atol=.4 * amplitude)
+    np.testing.assert_allclose(np.mean(components ** 2, axis=1), amplitude ** 2, rtol=.55, atol=0.)
+
+    tasks.run('simobserve', project='no-leakage', antennalist=str(small_config),
+              leakage=0., **settings)
+    clean = tmp_path / 'no-leakage'
+    assert (clean / 'no-leakage.small.ms').is_dir()
+    assert not (clean / 'no-leakage.small.fullpol.ms').exists()
+    assert not (clean / 'no-leakage.small.fullpol.cal').exists()
