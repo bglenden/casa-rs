@@ -34,12 +34,15 @@ also needs that interpreter's `venv` support.
 
 ## Install a stable release
 
-Choose the version you want to install:
+Choose a published stable version from the
+[releases page](https://github.com/bglenden/casa-rs/releases) and set `version`
+to its tag without the leading `v`.
 
 ```bash
-version=0.15.0
+: "${version:?Set version to a published stable version without the leading v}"
 curl -fsSL "https://github.com/bglenden/casa-rs/releases/download/v${version}/install-casa-rs.sh" \
-  | bash -s -- --version "$version"
+  -o install-casa-rs.sh &&
+  bash install-casa-rs.sh --version "$version" --python python3.12
 ```
 
 That creates:
@@ -62,13 +65,16 @@ installer says so.
 
 ## Install a release candidate side by side
 
-Release candidates use the same installer, but by default they update only the
-`rc` channel links and do not take over `current`:
+Choose an available prerelease from the
+[releases page](https://github.com/bglenden/casa-rs/releases) and set `version`
+to its tag without the leading `v`. The installer updates the `rc` channel
+links and preserves `current` by default.
 
 ```bash
-version=0.16.0-rc1
+: "${version:?Set version to a published release candidate without the leading v}"
 curl -fsSL "https://github.com/bglenden/casa-rs/releases/download/v${version}/install-casa-rs.sh" \
-  | bash -s -- --version "$version"
+  -o install-casa-rs.sh &&
+  bash install-casa-rs.sh --version "$version" --python python3.12
 ```
 
 That creates:
@@ -107,7 +113,9 @@ python -c "import casars; print(casars.__version__)"
 
 The Python environment runs tasks through its installed `casars._core`
 extension. A wheel installed with pip provides the same `casars.tasks` and
-`casars.tools` APIs. The standalone CLI executables are available in the
+`casars.tools` APIs. When installing a downloaded wheel directly on an older
+Linux system, use `python -m pip install --prefer-binary <wheel>` to prefer
+a compatible NumPy wheel. The standalone CLI executables are available in the
 suite bundle.
 
 ## Stable and RC installs
