@@ -12856,3 +12856,10 @@ scan 3. The task also forwards `feed` to the MS tool, whose selector dispatcher
 ignores the key. A nonexistent feed such as `feed="999"` gives the same full
 listing. casa-rs reports an active nonempty selector list or feed expression as
 a parameter error so an apparent successful selection cannot hide either case.
+
+## `hanningsmooth` can smooth all windows for a reversed range
+
+With `smooth_spw="1~0"`, CASA 6.7.6.14 expands the reversed range to an empty
+list and smooths every selected window. casa-rs rejects a reversed
+`smooth_spw` range before creating the output. An omitted selector still
+smooths all selected windows.

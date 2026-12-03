@@ -138,11 +138,25 @@ pub(super) fn execute(
     )
     .map_err(|err| map_selection_error(request, err))?;
 
+    let data_column = if options.corrected_or_data
+        && request.data_column == TransformDataColumn::CorrectedData
+        && selection.channels_by_partition.keys().all(|pid| {
+            source
+                .catalogue
+                .partition(*pid)
+                .data_group("corrected")
+                .is_none()
+        }) {
+        tracing::warn!("Input corrected data group does not exist. Will use base");
+        TransformDataColumn::Data
+    } else {
+        request.data_column
+    };
     let (read_groups, out_groups, src_label, out_label) = resolve_groups(
         &request.input_ms,
         &source.catalogue,
         &selection,
-        request.data_column,
+        data_column,
     )?;
     let widths_by_pid = resolve_channel_widths(request, options, &source.spw_ids, &selection)?;
     let fit_spw_sel = resolve_fit_spw(source.observation.as_ref(), options.continuum.as_ref())?;
@@ -233,7 +247,7 @@ pub(super) fn execute(
             plan,
             &selection,
             request.keep_flags,
-            options.hanning,
+            options.uses_hanning(plan.spw_id),
             collapse_scalar_weights,
             &creator,
             &creation_date,

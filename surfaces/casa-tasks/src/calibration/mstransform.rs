@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! `mstransform` - tutorial-scoped MeasurementSet transform, the `mstransform`
-//! and `split` task provider, on the shared task front end. Its first word
-//! names the surface (`mstransform split ...`); `mstransform` runs otherwise.
+//! `split`, and `hanningsmooth` task provider. Its first word names the
+//! surface (`mstransform split ...`); `mstransform` runs otherwise.
 
 use std::{io::ErrorKind, num::NonZeroUsize};
 
@@ -20,16 +20,16 @@ use casa_mstransform::{
     mstransform_task,
 };
 
-/// Front end of the `mstransform` binary, hosting `mstransform` and `split`.
+/// Front end of the `mstransform` binary, hosting the transform tasks.
 pub fn mstransform_front_end()
 -> TaskFrontEnd<impl Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>> {
     TaskFrontEnd::new_with_deferred_schema(
         "mstransform",
         mstransform_task_schema_bundle(),
-        &["mstransform", "split"],
+        &["mstransform", "split", "hanningsmooth"],
         run,
     )
-    .expect("the transform contract carries mstransform and split")
+    .expect("the transform contract carries all transform tasks")
 }
 
 /// Run the shared transform and project the public task's return value.
@@ -91,15 +91,22 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         }
         other => TaskFailure::execution(other.to_string()),
     })?;
-    let result = report
-        .retained_mms
-        .map_or(CasaValue::None, |value| CasaValue::Bool { value });
+    let result = if task.surface() == "hanningsmooth" {
+        CasaValue::None
+    } else {
+        report
+            .retained_mms
+            .map_or(CasaValue::None, |value| CasaValue::Bool { value })
+    };
     ms_task_success(result, &report)
 }
 
 fn transform_request(
     task: &TaskInvocation<'_>,
 ) -> Result<(MsTransformRequest, MsTransformTaskOptions), TaskFailure> {
+    if task.surface() == "hanningsmooth" {
+        return hanning_request(task);
+    }
     let (width, channel_widths) = channel_width(task)?;
     let request = MsTransformRequest {
         input_ms: task.path("vis")?,
@@ -125,21 +132,7 @@ fn transform_request(
     } else {
         (None, None)
     };
-    let output_format = match task
-        .required_text("outformat")?
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "msv2" => TransformOutputFormat::Msv2,
-        "msv4" => TransformOutputFormat::Msv4,
-        other => {
-            return Err(TaskFailure::validation(format!(
-                "unsupported outformat {other:?}; expected 'msv2' or 'msv4'"
-            ))
-            .at("outformat"));
-        }
-    };
+    let output_format = output_format(task)?;
     let options = MsTransformTaskOptions {
         cancel: task.cancellation().cloned(),
         use_weight_spectrum: task.surface() == "mstransform" && task.flag("usewtspectrum")?,
@@ -165,6 +158,91 @@ fn transform_request(
         ..MsTransformTaskOptions::default()
     };
     Ok((request, options))
+}
+
+fn output_format(task: &TaskInvocation<'_>) -> Result<TransformOutputFormat, TaskFailure> {
+    match task
+        .required_text("outformat")?
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "msv2" => Ok(TransformOutputFormat::Msv2),
+        "msv4" => Ok(TransformOutputFormat::Msv4),
+        other => Err(TaskFailure::validation(format!(
+            "unsupported outformat {other:?}; expected 'msv2' or 'msv4'"
+        ))
+        .at("outformat")),
+    }
+}
+
+fn hanning_request(
+    task: &TaskInvocation<'_>,
+) -> Result<(MsTransformRequest, MsTransformTaskOptions), TaskFailure> {
+    let input_ms = task.path("vis")?;
+    let output_format = output_format(task)?;
+    let preserve_ids = output_format == TransformOutputFormat::Msv2
+        && !casa_ms::observation_io::is_msv4_store(&input_ms);
+    Ok((
+        MsTransformRequest {
+            input_ms,
+            output_ms: task.path("outputvis")?,
+            spw: variant_selector(task, "spw")?.unwrap_or_default(),
+            width: 1,
+            data_column: data_column(&task.required_text("datacolumn")?)?,
+            selection: selection(task)?,
+            keep_flags: true,
+        },
+        MsTransformTaskOptions {
+            cancel: task.cancellation().cloned(),
+            hanning: true,
+            hanning_windows: hanning_windows(task.value("smooth_spw"))?,
+            corrected_or_data: true,
+            preserve_ids,
+            history: Some(task_history(task)),
+            keep_mms: Some(task.flag("keepmms")?),
+            output_format,
+            ..MsTransformTaskOptions::default()
+        },
+    ))
+}
+
+fn hanning_windows(
+    value: Option<&ParameterValue>,
+) -> Result<Vec<std::ops::RangeInclusive<i32>>, TaskFailure> {
+    let invalid = || {
+        TaskFailure::validation("smooth_spw expects nonnegative IDs or inclusive ID ranges")
+            .at("smooth_spw")
+    };
+    let id = |value: i64| i32::try_from(value).ok().filter(|&value| value >= 0);
+    let singleton = |value: &ParameterValue| {
+        let value = channel_integer(value).and_then(id).ok_or_else(invalid)?;
+        Ok(value..=value)
+    };
+    match value {
+        None | Some(ParameterValue::EmptyArray { .. }) => Ok(Vec::new()),
+        Some(ParameterValue::String(text)) if text.trim().is_empty() => Ok(Vec::new()),
+        Some(ParameterValue::String(text)) => text
+            .split(',')
+            .map(|window| {
+                let (first, last) = window.split_once('~').unwrap_or((window, window));
+                let number = |part: &str| {
+                    part.trim()
+                        .parse::<i64>()
+                        .ok()
+                        .and_then(id)
+                        .ok_or_else(invalid)
+                };
+                let (first, last) = (number(first)?, number(last)?);
+                if first > last {
+                    return Err(invalid());
+                }
+                Ok(first..=last)
+            })
+            .collect(),
+        Some(ParameterValue::Array(values)) => values.iter().map(singleton).collect(),
+        Some(value) => Ok(vec![singleton(value)?]),
+    }
 }
 
 fn continuum_options(
@@ -574,10 +652,10 @@ fn selection(task: &TaskInvocation<'_>) -> Result<MsSelection, TaskFailure> {
         let text = task_selection_text(task, name)?;
         Ok((!text.trim().is_empty()).then_some(text))
     };
-    let taql_name = if task.surface() == "split" {
-        "msselect"
-    } else {
-        "taql"
+    let msselect = match task.surface() {
+        "hanningsmooth" => None,
+        "split" => selector("msselect")?,
+        _ => selector("taql")?,
     };
     let mut selection = MsSelection {
         field: variant_selector(task, "field")?,
@@ -590,7 +668,7 @@ fn selection(task: &TaskInvocation<'_>) -> Result<MsSelection, TaskFailure> {
         array: variant_selector(task, "array")?,
         uvrange: variant_selector(task, "uvrange")?,
         feed: variant_selector(task, "feed")?,
-        msselect: selector(taql_name)?,
+        msselect,
         ..MsSelection::default()
     };
     // Earlier releases accepted absolute MJD seconds as a numeric pair.
@@ -773,7 +851,7 @@ mod tests {
                 .iter()
                 .map(|surface| surface.surface.id())
                 .collect::<Vec<_>>(),
-            ["mstransform", "split"]
+            ["mstransform", "split", "hanningsmooth"]
         );
         bundle.validate().expect("valid transform provider");
     }

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Exercise split, mstransform, and concat across MSv2 and MSv4 pairings."""
+"""Exercise split, mstransform, hanningsmooth, and concat across MS format pairings."""
 
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -151,6 +151,65 @@ def test_mstransform_all_four_format_pairings(tmp_path, informat, outformat):
     np.testing.assert_allclose(baseline["data"][0, 1:-1, 0], expected, rtol=0, atol=2e-7)
     np.testing.assert_array_equal(baseline["flag"][0, :, 0], [True, False, False, True])
     np.testing.assert_allclose(baseline["weight"][0, 0], 16. / np.sum(kernel ** 2), rtol=2e-7)
+
+
+@pytest.mark.parametrize("informat", ("msv2", "msv4"))
+@pytest.mark.parametrize("outformat", ("msv2", "msv4"))
+@pytest.mark.parametrize("smooth_spw", ([0], "7~9"))
+def test_hanningsmooth_selected_spectrum(tmp_path, informat, outformat, smooth_spw):
+    source = _planted_input(tmp_path / "hanning_input")
+    with closing(table()) as tb:
+        assert tb.open(str(source), nomodify=False)
+        flags = tb.getcell("FLAG", 0)
+        flags[0, 3] = True
+        assert tb.putcell("FLAG", 0, flags)
+    if informat == "msv4":
+        source = _to_msv4(source)
+    output = tmp_path / ("hanning.ms" if outformat == "msv2" else "hanning.ps.zarr")
+    assert tasks.hanningsmooth(
+        vis=source, outputvis=output, spw="0:1~6",
+        smooth_spw=smooth_spw, datacolumn="data", outformat=outformat,
+    ) is None
+    assert (output / ("table.dat" if outformat == "msv2" else "zarr.json")).is_file()
+
+    baseline = _baseline(output)
+    np.testing.assert_allclose(baseline["time"][0], FIRST_TIME, rtol=0, atol=2e-6)
+    if smooth_spw == [0]:
+        # Take one quarter of each neighbor and half of the center, even
+        # when the center or either neighbor is flagged. Flag the edges
+        # of the channel selection and the three outputs that span input 3.
+        values = [4 + 2j, 9.5 - 4j, 9 + 0.5j, 5.5 + 8.5j, 15.5 + 9.5j, 40 - 2j]
+        flags = [True, True, True, True, False, True]
+    else:
+        # The selected window is outside the requested smoothing range.
+        values = [4 + 2j, 10 - 10j, 14 + 2j, -2 + 8j, 12 + 16j, 40 - 2j]
+        flags = [False, False, True, False, False, False]
+    np.testing.assert_array_equal(baseline["data"][0, :, 0], values)
+    np.testing.assert_array_equal(baseline["flag"][0, :, 0], flags)
+
+
+@pytest.mark.parametrize("channels", (1, 2))
+def test_hanningsmooth_flags_short_selected_spectra(tmp_path, channels):
+    source = _planted_input(tmp_path / "short_hanning_input")
+    output = tmp_path / "short_hanning.ps.zarr"
+    tasks.hanningsmooth(
+        vis=source, outputvis=output, spw=f"0:1~{channels}",
+        datacolumn="data", outformat="msv4",
+    )
+
+    baseline = _baseline(output)
+    # CASA retains the acquired edge values and flags every selected sample
+    # when the selection has no interior channel for a three-tap kernel.
+    np.testing.assert_array_equal(baseline["data"][0, :, 0], [4 + 2j, 10 - 10j][:channels])
+    np.testing.assert_array_equal(baseline["flag"][:, :, 0], np.ones((4, channels), dtype=bool))
+
+
+def test_hanningsmooth_rejects_reversed_window_range_before_writing(tmp_path):
+    source = _planted_input(tmp_path / "invalid_hanning_input")
+    output = tmp_path / "invalid_hanning.ms"
+    with pytest.raises(ValueError, match="smooth_spw"):
+        tasks.hanningsmooth(vis=source, outputvis=output, smooth_spw="1~0")
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("informat", ("msv2", "msv4"))
