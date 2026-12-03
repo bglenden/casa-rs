@@ -74,6 +74,10 @@ command-line tasks.
   layouts, named coordinates, and data groups. Conversion reports independent
   MSv2 row flags folded into element flags and named MSv4 flag snapshots omitted
   by rewrites. See the [conversion limits](docs/python/measurement-sets.md#conversion-limits).
+- Raw ASDM import covers eager fixed-field ALMA and VLA observations.
+  Lazy output, Multi-MS, moving targets, and total-power observations are
+  outside the initial import profile. See the
+  [ASDM import limits](docs/python/measurement-sets.md#import-alma-asdm-and-vla-sdm).
 - Specialized casacore storage managers and deployment options are added
   when a dataset or deployment requires them. Custom C++ virtual column
   engines also require their application-specific type and conversion code.
