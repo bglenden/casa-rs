@@ -18,13 +18,8 @@ pub fn imtrans_front_end()
 
 pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let imagename = task.input_path("imagename")?;
-    let input = AttachedImage::open(&imagename).map_err(|error| {
-        TaskFailure::execution(format!(
-            "Unable to open image {}: {error}",
-            imagename.display()
-        ))
-        .at("imagename")
-    })?;
+    let input = AttachedImage::open(&imagename)
+        .map_err(|error| TaskFailure::execution(error.to_string()).at("imagename"))?;
     let output = task
         .text("outfile")?
         .filter(|path| !path.is_empty())
