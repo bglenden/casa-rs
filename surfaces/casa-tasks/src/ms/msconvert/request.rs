@@ -111,7 +111,7 @@ pub struct MsconvertRequest {
     pub informat: StoreFormat,
     /// The format of `outputvis`.
     pub outformat: StoreFormat,
-    /// The data groups converted; `None` for every one.
+    /// The data groups converted; `None` for the active groups.
     pub data_groups: Option<Vec<String>>,
     /// MSv2 into MSv4: the keys the MSv2 is further partitioned by.
     pub partition_scheme: PartitionScheme,

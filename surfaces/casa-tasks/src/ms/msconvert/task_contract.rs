@@ -83,7 +83,7 @@ pub struct MsconvertTaskRequest {
     #[serde(default)]
     pub outformat: String,
     /// The data groups to convert, the first carrying flags, weights and
-    /// UVW; empty for every group, `base` first.
+    /// UVW; empty for the active groups, `base` first.
     #[serde(default)]
     pub datagroups: Vec<String>,
     /// MSv2 into MSv4: further keys the MSv2 is partitioned by, XRADIO's

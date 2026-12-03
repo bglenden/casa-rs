@@ -71,9 +71,9 @@ command-line tasks.
   See the [Python surface decision](docs/adr/0017-python-first-surface.md).
 - Physical controls such as `tileshape` and `ddistart` describe MSv2
   outputs. Raw casacore table access also applies to MSv2. MSv4 uses XRADIO
-  layouts, named coordinates, and data groups. Conversion reports information it
-  cannot preserve, including independent MSv2 row flags folded into element
-  flags. See the [conversion limits](docs/python/measurement-sets.md#conversion-limits).
+  layouts, named coordinates, and data groups. Conversion reports independent
+  MSv2 row flags folded into element flags and named MSv4 flag snapshots omitted
+  by rewrites. See the [conversion limits](docs/python/measurement-sets.md#conversion-limits).
 - Specialized casacore storage managers and deployment options are added
   when a dataset or deployment requires them. Custom C++ virtual column
   engines also require their application-specific type and conversion code.

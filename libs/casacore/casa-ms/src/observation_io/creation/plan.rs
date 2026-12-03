@@ -42,7 +42,7 @@ use crate::write_session::MeasurementSetWritePlan;
 /// offset as it offsets them, and their partitions combined by the key the
 /// MSv2 reader partitions rows by; a combined partition's inputs must not
 /// acquire one time and baseline twice. The selected data groups
-/// ([`CreationOptions::data_groups`], by default every input's) become
+/// ([`CreationOptions::data_groups`], by default each input's active groups) become
 /// `DATA` (`base`), `CORRECTED_DATA` (`corrected`) and `MODEL_DATA`
 /// (`model`), sharing the first group's flags, weights and UVW; an input
 /// without `corrected` is written from its `base`, and one without `model`
@@ -533,26 +533,19 @@ impl CreationPlan {
     }
 }
 
-/// The data groups to write: `requested`, or every input's, `base` first.
+/// The data groups to write: `requested`, or each input's active groups,
+/// `base` first.
 fn selected_groups(
     inputs: &[Input],
     requested: Option<&[String]>,
 ) -> Result<Vec<String>, ObservationError> {
     let groups: Vec<String> = match requested {
         Some(requested) => requested.to_vec(),
-        None => {
-            let mut groups = vec!["base".to_string()];
-            for input in inputs {
-                for entry in &input.observation().catalogue().partitions {
-                    for group in &entry.data_groups {
-                        if !groups.contains(&group.name) {
-                            groups.push(group.name.clone());
-                        }
-                    }
-                }
-            }
-            groups
-        }
+        None => losses::default_groups(
+            inputs
+                .iter()
+                .map(|input| input.observation().catalogue().as_ref()),
+        ),
     };
     if groups.first().map(String::as_str) != Some("base") {
         return Err(request_error(

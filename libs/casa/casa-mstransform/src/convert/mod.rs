@@ -33,7 +33,7 @@ pub use to_msv4::{ChunkShape, Msv4Conversion, to_msv4, to_msv4_with};
 use casa_ms::observation_io::Msv4Codec;
 
 /// The data groups a conversion into an MSv4 of the observation
-/// `catalogue` describes selects from `requested`, or every group of it,
+/// `catalogue` describes selects from `requested`, or its active groups,
 /// `base` first, for `None`; refused as [`to_msv4()`] refuses them: no group,
 /// a group selected twice, or one a partition lacks. A caller can check a
 /// request with it before converting.
@@ -52,7 +52,8 @@ pub fn selected_data_groups(
 #[derive(Clone, Debug)]
 pub struct ConversionOptions {
     /// The data groups to convert, the first carrying every role; `None`
-    /// converts every group of the source, `base` first.
+    /// converts the active groups, `base` first. Omitted flag snapshots are
+    /// reported with the conversion's other losses.
     pub data_groups: Option<Vec<String>>,
     /// The losses accepted; any other refuses the conversion.
     pub accept: Vec<LossKind>,
