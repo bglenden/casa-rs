@@ -233,7 +233,7 @@ fn polarization(r: &Row, out: &mut ArchiveMetadata) -> Result<usize> {
     let count = r.num::<usize>("numCorr")?;
     let raw = r.arr::<String>("corrType", &[count])?;
     let pairs = r.arr::<String>("corrProduct", &[count, 2])?;
-    for (product, receptors) in raw.iter().zip(pairs.chunks_exact(2)) {
+    for (product, receptors) in raw.iter().zip(pairs.as_chunks::<2>().0.iter()) {
         if receptors.concat() != *product {
             return Err(invalid(
                 "polarization receptor products disagree with corrType",

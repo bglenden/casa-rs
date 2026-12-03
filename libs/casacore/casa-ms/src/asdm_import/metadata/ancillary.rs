@@ -53,7 +53,9 @@ fn feeds(root: &Path, ranges: &[(i64, i64)], j: &Joins, out: &mut ArchiveMetadat
         let beams = transpose(&r.arr::<f64>("beamOffset", &[n, 2])?, n, 2);
         let complex = r
             .array::<f32>("polResponse", &[n, n], 2)?
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| Complex32::new(c[0], c[1]))
             .collect::<Vec<_>>();
         let position = if r.opt("position").is_some() {

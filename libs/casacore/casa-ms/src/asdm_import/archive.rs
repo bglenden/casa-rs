@@ -120,7 +120,7 @@ impl Plan {
                     let window_line = &metadata.windows[binding.window];
                     let products = &metadata.polarizations[binding.polarization].products;
                     if let Some(flags) = online_flags {
-                        flags.masks(time_s, binding.window, products, &mut masks);
+                        flags.masks(time_s, &window_line.name, products, &mut masks);
                     }
                     write(Integration {
                         entry,
