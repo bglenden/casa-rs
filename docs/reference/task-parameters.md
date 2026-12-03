@@ -10,9 +10,9 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 
 - Parameter catalog schema version: `1`
 - Parameter surface schema version: `1`
-- Concepts: 981
-- Surfaces: 65 (65 task, 0 session)
-- Surface bindings: 1467
+- Concepts: 982
+- Surfaces: 66 (66 task, 0 session)
+- Surface bindings: 1484
 
 | Surface | Kind | Contract | Provider family | Parameters | Summary |
 |---|---|---:|---|---:|---|
@@ -27,6 +27,7 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | [Export FITS](#surface-exportfits)<br><code>exportfits</code> | task | 5 | <code>image_analysis</code> | 12 | Export CASA images to FITS |
 | [MSTransform](#surface-mstransform)<br><code>mstransform</code> | task | 8 | <code>mstransform</code> | 56 | Materialize a selected MeasurementSet into a new output MS. |
 | [Split](#surface-split)<br><code>split</code> | task | 8 | <code>mstransform</code> | 21 | Create a selected MeasurementSet subset, equivalent to CASA split. |
+| [Hanning Smooth](#surface-hanningsmooth)<br><code>hanningsmooth</code> | task | 1 | <code>mstransform</code> | 17 | Apply Hanning smoothing to selected MeasurementSet spectra. |
 | [Applycal](#surface-applycal)<br><code>applycal</code> | task | 7 | <code>calibration</code> | 25 | Apply one or more calibration tables to a MeasurementSet. |
 | [Gaincal](#surface-gaincal)<br><code>gaincal</code> | task | 6 | <code>calibration</code> | 42 | Solve antenna gain calibration for a MeasurementSet. |
 | [ACCOR](#surface-accor)<br><code>accor</code> | task | 1 | <code>calibration</code> | 24 | Normalize sampler amplitudes using antenna autocorrelations. |
@@ -635,6 +636,36 @@ Sources: `crates/casa-provider-contracts/resources/parameter-catalog.json`, `cra
 | <code>timebin</code> | <code>parameter.timebin@r2</code> | <code>string</code> | <code>"0s"</code>; optional | Averaging | Averaging time bin, a time quantity as CASA writes it. |
 | <code>combine</code> | <code>parameter.combine@r2</code> | <code>variant</code> | <code>""</code>; optional | Averaging | Let time averages span scan, field or state boundaries. |
 | <code>msselect</code> | <code>ms.selection.msselect@r1</code> | <code>string</code> | <code>""</code>; optional | Selection | Raw TaQL WHERE expression to AND with the structured selectors<br><em>Surface:</em> casa-rs's own control: CASA's split has no msselect parameter. |
+| <code>outformat</code> | <code>ms.transform.outformat@r1</code> | <code>choice (2 values)</code> | <code>"msv2"</code>; optional | Output | MeasurementSet format written by the transform. |
+
+<a id="surface-hanningsmooth"></a>
+
+## Hanning Smooth (<code>hanningsmooth</code>)
+
+- Kind: `task`
+- Contract version: `1`
+- Category: MeasurementSet
+- Provider family: `mstransform`
+- Summary: Apply Hanning smoothing to selected MeasurementSet spectra.
+
+| Parameter | Concept ID / revision | Type / unit | Default / required | Group | Summary |
+|---|---|---|---|---|---|
+| <code>vis</code> | <code>data.input.vis@r1</code> | <code>array&lt;path (measurement_set)&gt;</code> | <code>""</code>; required | Input | Input MeasurementSet path or paths.<br><em>Surface:</em> Canonical vis maps to provider field ms. |
+| <code>outputvis</code> | <code>parameter.outputvis@r1</code> | <code>path (measurement_set)</code> | <code>""</code>; required | Output | Output MeasurementSet path.<br><em>Surface:</em> Canonical outputvis maps to provider field out. |
+| <code>keepmms</code> | <code>parameter.keepmms@r1</code> | <code>bool</code> | <code>true</code>; optional | Output | Preserve MMS structure. |
+| <code>field</code> | <code>ms.selection.field@r7</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA field selection for MeasurementSet transforms. |
+| <code>spw</code> | <code>ms.selection.spw@r5</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA spw selection for MeasurementSet transforms. |
+| <code>scan</code> | <code>ms.selection.scan@r5</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA scan selection for MeasurementSet transforms. |
+| <code>antenna</code> | <code>ms.selection.antenna@r6</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA antenna selection for MeasurementSet transforms. |
+| <code>correlation</code> | <code>ms.selection.correlation@r2</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA correlation product selection with optional spectral-window qualifiers. |
+| <code>timerange</code> | <code>ms.selection.timerange@r5</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA timerange selection for MeasurementSet transforms. |
+| <code>intent</code> | <code>ms.selection.intent@r3</code> | <code>string</code> | <code>""</code>; optional | Selection | Intent selector. |
+| <code>array</code> | <code>ms.selection.array@r2</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA subarray selection by ARRAY_ID. |
+| <code>uvrange</code> | <code>ms.selection.uvrange@r4</code> | <code>variant</code> | <code>""</code>; optional | Selection | Accepts a CASA variant and converts it to selector text during MeasurementSet selection. |
+| <code>observation</code> | <code>ms.selection.observation@r4</code> | <code>variant</code> | <code>""</code>; optional | Selection | Accepts selector text or an observation ID. Preserve the input type for HISTORY. |
+| <code>feed</code> | <code>ms.selection.feed@r2</code> | <code>variant</code> | <code>""</code>; optional | Selection | CASA feed IDs and feed pair selection. |
+| <code>smooth_spw</code> | <code>hanningsmooth.smooth_spw@r1</code> | <code>variant</code> | <code>""</code>; optional | Data | Spectral windows to smooth among those selected by spw. |
+| <code>datacolumn</code> | <code>parameter.datacolumn@r1</code> | <code>string</code> | <code>"all"</code>; optional | Data | Visibility data column used by the surface. |
 | <code>outformat</code> | <code>ms.transform.outformat@r1</code> | <code>choice (2 values)</code> | <code>"msv2"</code>; optional | Output | MeasurementSet format written by the transform. |
 
 <a id="surface-applycal"></a>

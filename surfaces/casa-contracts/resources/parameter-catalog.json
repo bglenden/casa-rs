@@ -1766,6 +1766,31 @@
       "persistence_class": "profile"
     },
     {
+      "id": "hanningsmooth.smooth_spw",
+      "semantic_revision": 1,
+      "casa_name": "smooth_spw",
+      "value_domain": {
+        "kind": "variant"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Spectral windows to smooth among those selected by spw.",
+        "details": "An empty selector smooths all selected windows. Other windows remain in the output without smoothing.",
+        "examples": [
+          "",
+          "0",
+          "0,2~4",
+          "[0, 2]"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
       "id": "mstransform.chanbin",
       "semantic_revision": 1,
       "casa_name": "chanbin",

@@ -200,6 +200,11 @@ pub struct MsTransformTaskOptions {
     pub ddi_start: usize,
     /// Apply a three-channel Hanning window after selection and averaging.
     pub hanning: bool,
+    /// Smooth only these input spectral-window IDs when Hanning is enabled.
+    /// An empty list smooths all selected spectral windows.
+    pub hanning_windows: Vec<std::ops::RangeInclusive<i32>>,
+    /// Use DATA when the requested CORRECTED_DATA column is absent.
+    pub corrected_or_data: bool,
     /// Combine selected spectral windows for each simultaneous baseline sample.
     pub combine_spws: bool,
     /// Fit and subtract a continuum, or produce just the fitted continuum.
@@ -232,6 +237,15 @@ pub struct MsTransformTaskOptions {
 }
 
 impl MsTransformTaskOptions {
+    fn uses_hanning(&self, spw: i32) -> bool {
+        self.hanning
+            && (self.hanning_windows.is_empty()
+                || self
+                    .hanning_windows
+                    .iter()
+                    .any(|range| range.contains(&spw)))
+    }
+
     fn check_cancelled(&self) -> Result<(), MsTransformError> {
         if self.cancel.as_ref().is_some_and(Cancellation::is_cancelled) {
             return Err(MsTransformError::Interrupted);

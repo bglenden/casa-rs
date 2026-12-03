@@ -340,6 +340,11 @@
     "pol": "cStr",
     "backup_hosts": "cStrVec"
   },
+  "hanningsmooth": {
+    "outputvis": "cStr",
+    "keepmms": "cBool",
+    "datacolumn": "cStr"
+  },
   "imhead": {
     "mode": "cStr",
     "hdkey": "cStr",

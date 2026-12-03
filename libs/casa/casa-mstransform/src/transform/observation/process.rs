@@ -138,11 +138,26 @@ pub(super) fn execute(
     )
     .map_err(|err| map_selection_error(request, err))?;
 
+    let data_column = if options.corrected_or_data
+        && request.data_column == TransformDataColumn::CorrectedData
+        && selection.channels_by_partition.keys().all(|pid| {
+            source
+                .catalogue
+                .partition(*pid)
+                .data_group("corrected")
+                .is_none()
+        }) {
+        tracing::warn!("Input corrected data group does not exist. Will use base");
+        TransformDataColumn::Data
+    } else {
+        request.data_column
+    };
     let (read_groups, out_groups, src_label, out_label) = resolve_groups(
         &request.input_ms,
         &source.catalogue,
         &selection,
-        request.data_column,
+        data_column,
+        options.hanning,
     )?;
     let widths_by_pid = resolve_channel_widths(request, options, &source.spw_ids, &selection)?;
     let fit_spw_sel = resolve_fit_spw(source.observation.as_ref(), options.continuum.as_ref())?;
@@ -233,7 +248,7 @@ pub(super) fn execute(
             plan,
             &selection,
             request.keep_flags,
-            options.hanning,
+            options.uses_hanning(plan.spw_id),
             collapse_scalar_weights,
             &creator,
             &creation_date,
@@ -340,6 +355,7 @@ fn resolve_groups(
     catalogue: &Catalogue,
     selection: &ObservationSelection,
     data_column: TransformDataColumn,
+    require_complete_groups: bool,
 ) -> Result<(Vec<String>, Vec<String>, String, String), MsTransformError> {
     let has_on_all = |group: &str| {
         selection
@@ -413,6 +429,18 @@ fn resolve_groups(
                 if has_on_all(group) {
                     groups.push(group.to_string());
                     labels.push(col);
+                } else if require_complete_groups
+                    && selection
+                        .channels_by_partition
+                        .keys()
+                        .any(|pid| catalogue.partition(*pid).data_group(group).is_some())
+                {
+                    return Err(MsTransformError::ObservationParameter {
+                        parameter: "datacolumn",
+                        reason: format!(
+                            "Hanning smoothing with datacolumn='all' requires {col} on every selected partition when it is present"
+                        ),
+                    });
                 }
             }
             if groups.is_empty() {
@@ -519,16 +547,9 @@ fn build_partition_plan(
     if chan_bins.is_empty() {
         return Err(MsTransformError::NoCompleteChannelBins);
     }
-    let weights = if options.regrid.is_some()
-        && read_groups.iter().any(|g| g == "base")
-        && !read_groups.iter().any(|g| g == "corrected")
-    {
-        WeightRequest::Observed {
-            fallback: SigmaFallback::StoredWeights,
-        }
-    } else {
-        WeightRequest::Stored
-    };
+    let spw_id = source.spw_ids[pid.0 as usize];
+    let hanning = options.uses_hanning(spw_id);
+    let weights = spectral_weight_request(read_groups, options.regrid.is_some(), hanning);
     let kept_baselines = selection.baseline_indices(pid).to_vec();
     let corr_indices = selection
         .correlation_indices(pid)
@@ -629,6 +650,15 @@ fn build_partition_plan(
     if out_grid.times_s.is_empty() {
         return Ok(None);
     }
+    if options.hanning {
+        check_shared_group_roles(
+            source.observation.as_ref(),
+            pid,
+            read_groups,
+            &in_grid,
+            "Hanning smoothing several data groups requires shared flags, weights, UVW, and field grid",
+        )?;
+    }
     let regrid = if let Some(regrid) = &options.regrid {
         if sel_channels.windows(2).any(|pair| pair[1] != pair[0] + 1) {
             return Err(c6_refusal(
@@ -697,7 +727,7 @@ fn build_partition_plan(
     Ok(Some(PartitionPlan {
         input_pid: pid,
         out_pid: pid,
-        spw_id: source.spw_ids[pid.0 as usize],
+        spw_id,
         dataset_name: source.dataset_names[pid.0 as usize].clone(),
         read_groups: read_groups.to_vec(),
         out_groups: out_groups.to_vec(),
@@ -705,7 +735,7 @@ fn build_partition_plan(
         chan_bins,
         regrid,
         weights,
-        model_unit_weights: options.regrid.is_some() && read_groups == ["model"],
+        model_unit_weights: (hanning || options.regrid.is_some()) && read_groups == ["model"],
         kept_baselines,
         corr_indices,
         continuum,
@@ -714,12 +744,48 @@ fn build_partition_plan(
     }))
 }
 
+fn spectral_weight_request(groups: &[String], regrid: bool, hanning: bool) -> WeightRequest {
+    let regrid_observed = regrid
+        && groups.iter().any(|group| group == "base")
+        && !groups.iter().any(|group| group == "corrected");
+    if regrid_observed || (hanning && groups == ["base"]) {
+        WeightRequest::Observed {
+            fallback: SigmaFallback::StoredWeights,
+        }
+    } else {
+        WeightRequest::Stored
+    }
+}
+
 fn check_regrid_groups(
     source: &dyn Observation,
     id: PartitionId,
     groups: &[String],
     grid: &TimeBaselineGrid,
     bins: &[Vec<usize>],
+) -> Result<(), MsTransformError> {
+    check_shared_group_roles(
+        source,
+        id,
+        groups,
+        grid,
+        "regridding several data groups requires shared flags, weights, UVW, and field grid",
+    )?;
+    if groups.len() > 1 && bins.iter().any(|bin| bin.len() != 1) {
+        return Err(c6_refusal(
+            "datacolumn",
+            "regridding with channel averaging currently requires one input data group",
+        ));
+    }
+    Ok(())
+}
+
+fn check_shared_group_roles(
+    source: &dyn Observation,
+    id: PartitionId,
+    groups: &[String],
+    grid: &TimeBaselineGrid,
+    reason: &str,
 ) -> Result<(), MsTransformError> {
     let entry = source.catalogue().partition(id);
     let (_, first) = entry.data_group(&groups[0]).expect("resolved group");
@@ -737,16 +803,7 @@ fn check_regrid_groups(
             group.uvw_frame,
         ) || source.grid(id, name).map_err(map_obs_err)? != *grid
         {
-            return Err(c6_refusal(
-                "datacolumn",
-                "regridding several data groups requires shared flags, weights, UVW, and field grid",
-            ));
-        }
-        if bins.iter().any(|bin| bin.len() != 1) {
-            return Err(c6_refusal(
-                "datacolumn",
-                "regridding with channel averaging currently requires one input data group",
-            ));
+            return Err(c6_refusal("datacolumn", reason));
         }
     }
     Ok(())

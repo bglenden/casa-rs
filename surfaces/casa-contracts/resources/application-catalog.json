@@ -136,6 +136,17 @@
       "include_in_suite": true
     },
     {
+      "id": "hanningsmooth",
+      "launch": {
+        "executable": "mstransform",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
       "id": "applycal",
       "launch": {
         "executable": "calibrate",
