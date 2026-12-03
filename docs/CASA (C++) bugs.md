@@ -12841,3 +12841,25 @@ When imaging an ephemeris-tracked field with `TOPO` channels converted to `LSRK`
 - **Wider-band control (`alma_ephemobj_icrs.ms`, `FIELD 1`, `SPW 0,1`)**: Retains strict raw agreement (`<= 6.12e-7` nRMS across products, `0.0` `sumwt` delta).
 - **Single-native-channel MS (`venus_ephem_test.ms`, `FIELD 0`, `SPW 0`, `nchan = 1` at 245.25 GHz)**: Has zero native spectral bandwidth; CASA's `sumwt.tt2 / sumwt.tt0 ≈ 2.1e-16` comes solely from orbital Doppler drift smaller than half a single-precision (`f32`) frequency ULP at 245 GHz (`16,384 Hz`), where two-term spectral-index estimation has no physical lever arm. Zeroth-moment products (`.psf.tt0`, `.residual.tt0`, `.weight.tt0`, `.pb.tt0`, `.sumwt.tt0`) agree with CASA to `<= 6.5e-7` raw nRMS; higher Taylor moments and `.alpha` support on single-channel datasets are outside two-term spectral-index parity scope.
 
+
+## `listobs` can discard requested selectors
+
+- Status: CASA behavior casa-rs rejects (#2562)
+- Affected code: `casatasks/private/task_listobs.py` and `casatools/src/tools/ms/ms_cmpt.cc`
+  (`msselect` and `doMSSelection`)
+
+CASA 6.7.6.14's generated wrapper accepts string lists for several selectors.
+The MS tool then tries to read each as a scalar, logs a type warning, and
+returns control to the task. For example, with `scan=["1"]` on the
+`mssel_test_small.ms` fixture, CASA returns all 1,058 rows, including
+scan 3. The task also forwards `feed` to the MS tool, whose selector dispatcher
+ignores the key. A nonexistent feed such as `feed="999"` gives the same full
+listing. casa-rs reports an active nonempty selector list or feed expression as
+a parameter error so an apparent successful selection cannot hide either case.
+
+## `hanningsmooth` can smooth all windows for a reversed range
+
+With `smooth_spw="1~0"`, CASA 6.7.6.14 expands the reversed range to an empty
+list and smooths every selected window. casa-rs rejects a reversed
+`smooth_spw` range before creating the output. An omitted selector still
+smooths all selected windows.

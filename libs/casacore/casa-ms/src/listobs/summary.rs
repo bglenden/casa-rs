@@ -15,16 +15,40 @@ impl ListObsSummary {
     /// using explicit task-style options.
     pub fn from_ms_with_options(ms: &MeasurementSet, options: &ListObsOptions) -> MsResult<Self> {
         options.validate_supported()?;
-        let selected_rows = if !options.selectdata || !options.has_selection() {
-            None
-        } else {
-            Some(resolve_row_indices_with_system_budget(
-                ms,
-                &MsSelection::from_summary_options(options),
-            )?)
-        };
+        let selected_rows = Self::selected_rows(ms, options)?;
         Self::from_rows(ms, options, selected_rows.as_deref(), false, None)
             .map(|(summary, _)| summary)
+    }
+
+    /// Apply a CASA task selection and summarize it using the MS tool's
+    /// per-scan field grouping and phase-direction measures.
+    ///
+    /// # Errors
+    /// The selection cannot be resolved, or the selected rows or metadata
+    /// cannot be read.
+    pub fn from_casa_task(
+        ms: &MeasurementSet,
+        options: &ListObsOptions,
+    ) -> MsResult<(Self, Vec<MetadataDirection>)> {
+        let selected_rows = Self::selected_rows(ms, options)?;
+        Self::from_rows(
+            ms,
+            options,
+            selected_rows.as_deref(),
+            true,
+            Some(&OnceLock::new()),
+        )
+    }
+
+    fn selected_rows(
+        ms: &MeasurementSet,
+        options: &ListObsOptions,
+    ) -> MsResult<Option<Vec<usize>>> {
+        if !options.selectdata || !options.has_selection() {
+            return Ok(None);
+        }
+        resolve_row_indices_with_system_budget(ms, &MsSelection::from_summary_options(options))
+            .map(Some)
     }
 
     /// Summarize the current MS tool view, grouping each scan by field.
@@ -99,19 +123,15 @@ impl ListObsSummary {
         let polarization_setups = build_polarizations(ms)?;
         let data_descriptions = build_data_descriptions(ms, main_usage)?;
         let spectral_windows =
-            build_spectral_windows(ms, &data_descriptions, &polarization_setups)?;
-        let used_spw_ids = spectral_windows
-            .iter()
-            .map(|summary| summary.spectral_window_id as i32)
-            .collect::<BTreeSet<_>>();
-        let source_ids = restrict_sources_to_fields.then(|| {
-            fields
-                .iter()
-                .map(|field| field.source_id)
-                .filter(|&id| id >= 0)
-                .collect::<BTreeSet<_>>()
-        });
-        let sources = build_sources(ms, &used_spw_ids, source_ids.as_ref())?;
+            build_spectral_windows(ms, &data_descriptions, &polarization_setups, tool_view)?;
+        let sources = build_sources(
+            ms,
+            &spectral_windows,
+            &fields,
+            tool_view,
+            options.verbose,
+            restrict_sources_to_fields,
+        )?;
         let antennas = build_antennas(
             ms,
             &observations,
@@ -337,7 +357,10 @@ impl ListObsSummary {
             out,
             "Data records: {}       Total elapsed time = {}",
             self.measurement_set.row_count,
-            format_elapsed(self.measurement_set.total_elapsed_seconds)
+            format_elapsed(
+                self.measurement_set.total_elapsed_seconds,
+                if tool_view { 6 } else { 0 },
+            )
         );
         if let Some((start, end)) = self
             .measurement_set
@@ -489,24 +512,38 @@ impl ListObsSummary {
                 self.polarization_setups.len()
             },
         );
+        let has_bbc = self
+            .spectral_windows
+            .iter()
+            .any(|spw| spw.baseband_converter_number.is_some());
+        let bbc_heading = if has_bbc { " BBC Num" } else { "" };
         let _ = writeln!(
             out,
-            "  SpwID  Name                           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz)  Corrs"
+            "  SpwID  Name                           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz){bbc_heading}  Corrs"
         );
         for spw in &self.spectral_windows {
-            let _ = writeln!(
+            let name = spw_display_name(spw);
+            let name = if tool_view {
+                name
+            } else {
+                truncate_for_column(&name, 30)
+            };
+            let _ = write!(
                 out,
-                "  {:<7}{:<30}{:>8}   {:<6}{:>10.3}{:>14.3}{:>12.1}{:>13.4}   {}",
+                "  {:<7}{:<30}{:>8}   {:<6}{:>10.3}{:>14.3}{:>12.1}{:>13.4}",
                 spw.spectral_window_id,
-                truncate_for_column(&spw_display_name(spw), 30),
+                name,
                 spw.num_channels,
                 spw.frame.as_deref().unwrap_or("?"),
                 spw.first_channel_frequency_hz / 1.0e6,
                 spw.channel_width_hz / 1.0e3,
                 spw.total_bandwidth_hz / 1.0e3,
                 spw.center_frequency_hz / 1.0e6,
-                join_with_padding(&spw.correlation_types),
             );
+            if let Some(number) = spw.baseband_converter_number {
+                let _ = write!(out, "{number:>8}");
+            }
+            let _ = writeln!(out, "   {}", join_with_padding(&spw.correlation_types));
         }
         let _ = writeln!(out);
 

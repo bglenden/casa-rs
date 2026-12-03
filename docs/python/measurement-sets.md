@@ -37,8 +37,10 @@ in `.ps.zarr`.
 | `tasks.flagdata(vis=…, mode=…, action=…)` | Summarize or apply flags (`summary`, `manual`, `clip`, `quack`, `shadow`, `elevation`, `tfcrop`, `rflag`, `extend`, `antint`, `list`) | Yes | [Observation-boundary flagging](#summarize-flags) with `flagbackup=False` on `apply`, explicit `outfile` for `savepars`, and full MSv4 selection | [Verify all modes, list mode, and preservation][flagdata-format-tests] |
 | `tasks.flagmanager(vis=…)` | List, save, restore, rename, and delete named flag snapshots | `.flagversions` backups | [Boolean flag snapshots](#save-and-restore-flag-versions) stored as XRADIO data groups | [Verify flag versions and preservation][flagmanager-format-tests] |
 | `tasks.split(vis=…, outputvis=…, outformat=…)` | Select, average, and write a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings | [All four split pairings][transform-format-tests] |
-| `tasks.mstransform(vis=…, outputvis=…, outformat=…)` | Select, average, Hanning-smooth, regrid spectra, or subtract continuum into a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings, including same-frame spectral regridding | [All four mstransform pairings][transform-format-tests] |
+| `tasks.hanningsmooth(vis=…, outputvis=…, outformat=…)` | Smooth selected spectra, optionally restricted to `smooth_spw` | Default or `outformat="msv2"` | Input and output through the streaming transform boundary | [CASA comparison for all four Hanning pairings][hanning-format-tests] |
+| `tasks.mstransform(vis=…, outputvis=…, outformat=…)` | Select, average, Hanning-smooth, regrid spectra, or subtract continuum into a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings, including fixed-field spectral regridding | [All four mstransform pairings][transform-format-tests] |
 | `tasks.concat(vis=…, concatvis=…, outformat=…)` | Concatenate multiple MeasurementSets into a new or existing store | Default / MSv2 target | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings | [All four concat pairings][transform-format-tests] |
+| `tasks.listobs(vis=…)` | Return a CASA summary record and optionally write a text listing | Yes | [Selected metadata and listing](#summarize-an-observation) with field, scan, time and window selection | [CASA pairing and XRADIO check][listobs-tests] |
 | `tasks.msexplore(vis=…)` | Summarize, export UV coverage, or plot MS data/metadata | Yes | [Summary, UV coverage, and MSv4 scatter/averaged plotting](#summarize-an-observation) (`preset="none"`, averaging, `color_by`, `iteraxis`, JSON/TXT/image export) | [MSv4 summary & plotting checks][msexplore-tests] and [MS format matrix][format-matrix-tests] |
 | `tasks.plotms(vis=…)` | Plot MS visibilities/metadata or export antenna declination | Yes | [Scatter/averaged MSv4 plotting](#export-antenna-declination) and J2000 `ant-dec` pointing (TXT/PNG/SVG/PDF) | [Plotms MSv4 checks][plotms-format-tests] and [MS format matrix][format-matrix-tests] |
 | `tasks.plotbandpass(vis=…)` | Overlay bandpass calibration tables with MS spectral/field/correlation metadata | Yes | Yes (`showatm=True` / `showtsky=True` refuse MSv4 at `vis`) | [MS format matrix][format-matrix-tests] |
@@ -78,7 +80,9 @@ in `.ps.zarr`.
 [cal-update-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py
 [flagdata-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_flagdata_formats.py
 [flagmanager-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msv4_flag_versions.py
+[hanning-format-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/hanningsmooth_task_oracle.py
 [transform-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_transform_formats.py
+[listobs-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_listobs.py
 [msexplore-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msexplore_formats.py
 [plotms-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_plotms_formats.py
 [ms-tool-summary-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_ms_msv4_summary.py
@@ -106,6 +110,33 @@ flag layouts to match. If writing is interrupted, rerun the restore with the
 same version and merge mode to complete the update.
 
 ## Summarize an observation
+
+Use `tasks.listobs` for the CASA summary record and its text listing.
+
+```python
+from casars import tasks
+
+summary = tasks.listobs(
+    "target.ms", field="J1617-7717", scan="1", spw="1", listfile="target.txt"
+)
+print(summary["numrecords"])
+```
+
+An empty `listfile` sends the listing to the task log. With `verbose=False`
+the text omits the per-scan table and the record still contains scan metadata.
+With `listunfl=True` the MSv2 listing includes effective unflagged row counts.
+`overwrite=True` permits replacing an existing listing. Set `selectdata=False`
+to include the entire observation. Combine selection terms in scalar CASA
+expressions such as `scan="1,3"`. An active nonempty `feed` selector or a
+nonempty selector list raises an error. The native reader controls its memory
+budget independently of the accepted CASA `cachesize` argument.
+
+On MSv4, `listobs` uses the field, scan, time and window selection described
+below. The scan record reports `StateId=-1` and the listing uses
+`ArrayID=-1` because MSv4 lacks those MSv2 identifiers. Use the `SpwIds`
+from the same store's summary when constructing a window selection.
+MSv4 unflagged row counts and CASA's other selectors are currently
+unavailable in `listobs`.
 
 Use `tasks.msexplore(vis="target.ps.zarr", preset="none", format="json")`
 for a structured summary of an MSv4 processing set. The profile reads the
@@ -754,10 +785,25 @@ and whole-window `spw` selectors.
 
 ## Split, transform, and concatenate observations
 
-`tasks.split`, `tasks.mstransform`, and `tasks.concat` support both MSv2 and MSv4
-inputs and can emit either format (`outformat="msv2"` or `"msv4"`, defaulting
-to `"msv2"` when omitted on `split`/`mstransform` or matching existing
-`concatvis` format on append).
+`tasks.split`, `tasks.mstransform`, `tasks.hanningsmooth`, and `tasks.concat`
+support both MSv2 and MSv4 inputs and can emit either format
+(`outformat="msv2"` or `"msv4"`). The default is `"msv2"`, with `concat`
+matching the existing `concatvis` format on append.
+
+- `tasks.hanningsmooth` selects data with `spw` and limits smoothing within
+  that selection with `smooth_spw` (for example, `"0,2~4"`). Other selected
+  windows retain their spectra and flags. `datacolumn="all"` is the default.
+  With `datacolumn="corrected"`, the task uses observed visibilities when the
+  selected data have no corrected visibilities. MSv2 output preserves input
+  selection IDs on the MSv2 route. `keepmms` applies to MSv2-to-MSv2 transforms
+  of multi-MSs. MSv4 output uses MSv4 processing-set partitions.
+  With MSv4 input or output, specific `feed` and `array` selections and the
+  `FLOAT_DATA` and `LAG_DATA` columns are unsupported. Several visibility
+  data groups must share flags, weights, UVW, and field grids. With
+  `datacolumn="all"`, every selected partition must contain each requested
+  group present in the selection. DATA-only smoothing derives weights from
+  sigma on MSv2 input and uses stored weights on MSv4. MODEL-only smoothing
+  uses unit input weights.
 
 - `tasks.split` and `tasks.mstransform` stream through the observation boundary
   with bounded batch memory for selection (`field`, `spw`, `scan`, `antenna`,
@@ -767,11 +813,15 @@ to `"msv2"` when omitted on `split`/`mstransform` or matching existing
   (`createmms`), `combinespws`, `reindex=False`, `ddistart > 0`, `tileshape`, `usewtspectrum=True` into `outformat="msv2"`, and `docallib` on MSv4 raise typed parameter errors without
   publishing an output.
 - `tasks.mstransform(regridms=True)` can interpolate contiguous selected
-  channels onto one output grid of uniform channel width per input window in
-  the stored frequency frame. On the MSv4 route, frame changes, an explicit
-  `phasecenter`, multiple output windows per input (`nspw>1`), and
-  combinations with Hanning smoothing, time averaging, or continuum
-  subtraction raise typed errors before publication.
+  channels onto one output grid of uniform channel width per input window.
+  When an input or output uses MSv4, the task can change between TOPO,
+  BARY, and LSRK for one selected spectral data partition with a fixed
+  J2000 or ICRS field in the first observing session at a known observatory.
+  The reference grid uses the first selected MSv2 row or MSv4 integration.
+  Each input integration is interpolated with its own epoch.
+  Other frame changes, an explicit `phasecenter`, multiple output windows
+  per input (`nspw>1`), and combinations with Hanning smoothing, time
+  averaging, or continuum subtraction raise typed errors before publication.
   A regrid of several data groups requires shared flags, weights, UVW, and
   field grids. Channel averaging before regridding supports one data group
   at a time. For DATA-only regrids, MSv2 derives weights from sigma and MSv4

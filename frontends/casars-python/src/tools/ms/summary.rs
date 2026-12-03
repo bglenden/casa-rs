@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::collections::BTreeMap;
-use std::fs::OpenOptions;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use casa_contracts::CasaValue;
+
+use casa_ms::MeasurementSetSummary;
 #[cfg(unix)]
 use casa_ms::observation_io::PlainSummaryError;
 use casa_ms::subtables::MetadataDirection;
-use casa_ms::{MeasurementSetScanSummary, MeasurementSetSummary};
+use casa_tasks::ms::listobs::{existing_report, summary_record, write_report};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
@@ -17,8 +17,7 @@ use super::attachment::AttachmentState;
 use super::attachment::{msv4_error, unsupported_msv4};
 use super::selection_indices::selection_text;
 use super::{PyMsTool, runtime_error, strict_bool};
-use crate::convert::value::CasaValue;
-use crate::tools::msmetadata::direction_record;
+use crate::convert::reply_value::reply_value;
 use crate::tools::{LogLine, emit};
 
 #[pymethods]
@@ -61,7 +60,7 @@ impl PyMsTool {
                 && !overwrite
                 && path.exists()
             {
-                return Err(existing_report(path));
+                return Err(runtime_error(existing_report(path)));
             }
             let link = attachment.working_metadata_link();
             let (snapshot, rows) = link.source_and_rows().map_err(runtime_error)?;
@@ -79,12 +78,17 @@ impl PyMsTool {
             let (record, report) = render_summary(&summary, directions, wantreturn);
             link.verify_directory().map_err(runtime_error)?;
             if let Some(path) = listfile.as_deref() {
-                write_report(path, overwrite, &report)?;
+                write_report(path, overwrite, &report).map_err(runtime_error)?;
             }
             Ok(Some((record, report)))
         })?;
         let Some((record, report)) = result else {
-            return CasaValue::empty_record().into_python(py);
+            return reply_value(
+                py,
+                &CasaValue::Dict {
+                    entries: Vec::new(),
+                },
+            );
         };
         let line = if let Some(path) = listfile.as_deref() {
             LogLine::info(format!("Writing output to file: {}", path.display()))
@@ -92,7 +96,7 @@ impl PyMsTool {
             LogLine::info(report)
         };
         emit(py, "casars.tools.ms", &[line])?;
-        record.into_python(py)
+        reply_value(py, &record)
     }
 }
 
@@ -104,142 +108,11 @@ fn render_summary(
     let record = if wantreturn {
         summary_record(summary, directions)
     } else {
-        CasaValue::empty_record()
+        CasaValue::Dict {
+            entries: Vec::new(),
+        }
     };
     (record, summary.render_tool_text())
-}
-
-fn write_report(path: &Path, overwrite: bool, report: &str) -> PyResult<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(overwrite)
-        .truncate(overwrite)
-        .create_new(!overwrite)
-        .open(path)
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists && !overwrite {
-                existing_report(path)
-            } else {
-                runtime_error(format!("cannot write {}: {error}", path.display()))
-            }
-        })?;
-    file.write_all(report.as_bytes()).map_err(runtime_error)
-}
-
-fn existing_report(path: &Path) -> PyErr {
-    runtime_error(format!(
-        "File: {} already exists; delete it, choose another name, or set overwrite=true.",
-        path.display()
-    ))
-}
-
-fn summary_record(
-    summary: &MeasurementSetSummary,
-    directions: Vec<MetadataDirection>,
-) -> CasaValue {
-    let info = &summary.measurement_set;
-    let Some((begin, end)) = info.start_mjd_seconds.zip(info.end_mjd_seconds) else {
-        return CasaValue::empty_record();
-    };
-    let mut record = vec![
-        (
-            "numrecords".to_string(),
-            CasaValue::Int(info.row_count as i64),
-        ),
-        ("IntegrationTime".to_string(), CasaValue::Float(end - begin)),
-        ("BeginTime".to_string(), CasaValue::Float(begin / 86_400.0)),
-        ("EndTime".to_string(), CasaValue::Float(end / 86_400.0)),
-        (
-            "timeref".to_string(),
-            CasaValue::Text(info.time_reference.clone().unwrap_or_default()),
-        ),
-        (
-            "nfields".to_string(),
-            CasaValue::Int(info.field_count as i64),
-        ),
-    ];
-    for (field, direction) in summary.fields.iter().zip(directions) {
-        record.push((
-            format!("field_{}", field.field_id),
-            CasaValue::record([
-                ("name", CasaValue::Text(mark_long_field_name(&field.name))),
-                ("code", CasaValue::Text(field.code.clone())),
-                ("direction", direction_record(direction)),
-            ]),
-        ));
-    }
-
-    let mut scans = BTreeMap::<i32, BTreeMap<usize, CasaValue>>::new();
-    let mut previous = None;
-    let mut subset = 0;
-    for scan in summary.scans.iter().take(10_000) {
-        let key = (scan.observation_id, scan.array_id, scan.scan_number);
-        subset = if previous == Some(key) { subset + 1 } else { 0 };
-        previous = Some(key);
-        scans
-            .entry(scan.scan_number)
-            .or_default()
-            .insert(subset, scan_record(scan, summary.options.verbose));
-    }
-    record.extend(scans.into_iter().map(|(scan, fields)| {
-        let subs = fields
-            .into_iter()
-            .map(|(index, value)| (index.to_string(), value));
-        (format!("scan_{scan}"), CasaValue::record(subs))
-    }));
-    CasaValue::record(record)
-}
-
-fn scan_record(scan: &MeasurementSetScanSummary, verbose: bool) -> CasaValue {
-    CasaValue::record([
-        (
-            "BeginTime",
-            CasaValue::Float(scan.start_mjd_seconds / 86_400.0),
-        ),
-        ("EndTime", CasaValue::Float(scan.end_mjd_seconds / 86_400.0)),
-        ("scanId", CasaValue::Int(scan.scan_number.into())),
-        ("FieldId", CasaValue::Int(scan.field_id.into())),
-        (
-            "FieldName",
-            CasaValue::Text(if verbose {
-                mark_long_field_name(&scan.field_name)
-            } else {
-                scan.field_name.clone()
-            }),
-        ),
-        (
-            "StateId",
-            CasaValue::Int(i64::from(scan.state_ids.first().copied().unwrap_or(-1))),
-        ),
-        ("nRow", CasaValue::Int(scan.row_count as i64)),
-        (
-            "IntegrationTime",
-            CasaValue::Float(scan.mean_interval_seconds),
-        ),
-        (
-            "SpwIds",
-            CasaValue::Ints {
-                shape: vec![scan.spectral_window_ids.len()],
-                values: scan
-                    .spectral_window_ids
-                    .iter()
-                    .copied()
-                    .map(i64::from)
-                    .collect(),
-            },
-        ),
-    ])
-}
-
-fn mark_long_field_name(name: &str) -> String {
-    let Some((suffix, _)) = name.char_indices().nth(20) else {
-        return name.into();
-    };
-    let (marker, _) = name[..suffix]
-        .char_indices()
-        .next_back()
-        .expect("at least twenty characters");
-    format!("{}*{}", &name[..marker], &name[suffix..])
 }
 
 fn listfile_argument(value: &Bound<'_, PyAny>) -> PyResult<Option<PathBuf>> {

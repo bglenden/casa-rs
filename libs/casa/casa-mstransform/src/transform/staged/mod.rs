@@ -822,6 +822,7 @@ pub(super) fn mstransform_staged(
                     reason: format!("MAIN row {row_index} references DATA_DESC_ID {ddid}, which has no DATA_DESCRIPTION row"),
                 }
             })?;
+            let hanning = hanning && options.uses_hanning(spw_id);
             let bins = binned_time_channels.as_ref().or(local_channel_bins.as_ref()).unwrap_or(&channel_bins).get(&spw_id).ok_or_else(|| MsTransformError::InvalidSpw {
                 selector: request.spw.clone(),
                 reason: format!("selected row {row_index} maps to spectral window {spw_id}, but --spw does not include that SPW"),

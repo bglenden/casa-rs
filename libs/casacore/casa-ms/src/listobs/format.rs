@@ -21,9 +21,9 @@ pub(super) fn truncate_for_column(value: &str, width: usize) -> String {
     truncated
 }
 
-pub(super) fn format_elapsed(value: Option<f64>) -> String {
+pub(super) fn format_elapsed(value: Option<f64>, decimal_places: usize) -> String {
     match value {
-        Some(seconds) => format!("{seconds:.0} seconds"),
+        Some(seconds) => format!("{} seconds", format_float_compact(seconds, decimal_places)),
         None => "unknown".to_string(),
     }
 }

@@ -22,7 +22,7 @@ use casa_ms::observation_io::{
 };
 use casa_ms::selection::MsSelection;
 
-use super::super::regrid::{GridBudget, SameFrameWindow};
+use super::super::regrid::{GridBudget, ObservationWindow};
 use super::super::{
     ContinuumFitOptions, MsTransformError, MsTransformReport, MsTransformRequest,
     MsTransformTaskOptions, TimeAverageOptions, TransformDataColumn, TransformOutputFormat,
@@ -31,8 +31,29 @@ use super::c6_refusal;
 use super::stream::write_partition;
 use super::write::{OutputPublishStats, map_obs_err, publish_staged_msv4, unused_sibling_stage};
 
+enum OpenedObservation {
+    Msv2(Box<Msv2Observation>),
+    Msv4(Box<Msv4Observation>),
+}
+
+impl OpenedObservation {
+    fn as_ref(&self) -> &dyn Observation {
+        match self {
+            Self::Msv2(observation) => observation.as_ref(),
+            Self::Msv4(observation) => observation.as_ref(),
+        }
+    }
+
+    fn msv2(&self) -> Option<&Msv2Observation> {
+        match self {
+            Self::Msv2(observation) => Some(observation.as_ref()),
+            Self::Msv4(_) => None,
+        }
+    }
+}
+
 struct OpenedSource {
-    observation: Box<dyn Observation>,
+    observation: OpenedObservation,
     catalogue: Catalogue,
     spw_ids: Vec<i32>,
     dataset_names: Vec<String>,
@@ -48,6 +69,7 @@ pub(super) struct ContinuumPartitionSpec {
 pub(super) enum TimeSchedule {
     Direct {
         kept_times: Vec<bool>,
+        frame_anchor: Option<(f64, FieldId)>,
     },
     Averaged {
         options: TimeAverageOptions,
@@ -67,7 +89,7 @@ pub(super) struct PartitionPlan {
     pub(super) out_groups: Vec<String>,
     pub(super) sel_channels: Vec<usize>,
     pub(super) chan_bins: Vec<Vec<usize>>,
-    pub(super) regrid: Option<SameFrameWindow>,
+    pub(super) regrid: Option<ObservationWindow>,
     pub(super) weights: WeightRequest,
     pub(super) model_unit_weights: bool,
     pub(super) kept_baselines: Vec<usize>,
@@ -116,11 +138,26 @@ pub(super) fn execute(
     )
     .map_err(|err| map_selection_error(request, err))?;
 
+    let data_column = if options.corrected_or_data
+        && request.data_column == TransformDataColumn::CorrectedData
+        && selection.channels_by_partition.keys().all(|pid| {
+            source
+                .catalogue
+                .partition(*pid)
+                .data_group("corrected")
+                .is_none()
+        }) {
+        tracing::warn!("Input corrected data group does not exist. Will use base");
+        TransformDataColumn::Data
+    } else {
+        request.data_column
+    };
     let (read_groups, out_groups, src_label, out_label) = resolve_groups(
         &request.input_ms,
         &source.catalogue,
         &selection,
-        request.data_column,
+        data_column,
+        options.hanning,
     )?;
     let widths_by_pid = resolve_channel_widths(request, options, &source.spw_ids, &selection)?;
     let fit_spw_sel = resolve_fit_spw(source.observation.as_ref(), options.continuum.as_ref())?;
@@ -132,7 +169,7 @@ pub(super) fn execute(
     let mut plans = Vec::new();
     let mut spw_set = BTreeSet::new();
     let mut output_channels_by_spw = BTreeMap::new();
-    let mut regrid_budget = GridBudget::new(memory_bytes / 4, false);
+    let mut regrid_budget = GridBudget::new(memory_bytes / 4);
     for (&input_pid, sel_channels) in &selection.channels_by_partition {
         options.check_cancelled()?;
         let width = widths_by_pid[&input_pid];
@@ -178,6 +215,20 @@ pub(super) fn execute(
         });
     }
 
+    if plans.len() > 1
+        && plans.iter().any(|plan| {
+            let input_frame = source.catalogue.partition(plan.input_pid).frequency_frame;
+            plan.regrid
+                .as_ref()
+                .is_some_and(|grid| grid.frequency_frame() != input_frame)
+        })
+    {
+        return Err(c6_refusal(
+            "outframe",
+            "changing frames requires one selected spectral data partition (#2566)",
+        ));
+    }
+
     let out_catalogue = Arc::new(out_catalogue);
     let staged_msv4 = unused_sibling_stage(&request.output_ms)?;
     let mut guard = StageGuard(Some(staged_msv4.clone()));
@@ -197,7 +248,7 @@ pub(super) fn execute(
             plan,
             &selection,
             request.keep_flags,
-            options.hanning,
+            options.uses_hanning(plan.spw_id),
             collapse_scalar_weights,
             &creator,
             &creation_date,
@@ -245,7 +296,7 @@ fn open_source(
             .map(|id| obs.dataset_name(*id).to_string())
             .collect();
         return Ok(OpenedSource {
-            observation: Box::new(obs),
+            observation: OpenedObservation::Msv4(Box::new(obs)),
             catalogue: cat,
             spw_ids,
             dataset_names,
@@ -292,7 +343,7 @@ fn open_source(
         dataset_names[idx] = format!("{stem}_{num:0width$}");
     }
     Ok(OpenedSource {
-        observation: Box::new(obs),
+        observation: OpenedObservation::Msv2(Box::new(obs)),
         catalogue,
         spw_ids,
         dataset_names,
@@ -304,6 +355,7 @@ fn resolve_groups(
     catalogue: &Catalogue,
     selection: &ObservationSelection,
     data_column: TransformDataColumn,
+    require_complete_groups: bool,
 ) -> Result<(Vec<String>, Vec<String>, String, String), MsTransformError> {
     let has_on_all = |group: &str| {
         selection
@@ -377,6 +429,18 @@ fn resolve_groups(
                 if has_on_all(group) {
                     groups.push(group.to_string());
                     labels.push(col);
+                } else if require_complete_groups
+                    && selection
+                        .channels_by_partition
+                        .keys()
+                        .any(|pid| catalogue.partition(*pid).data_group(group).is_some())
+                {
+                    return Err(MsTransformError::ObservationParameter {
+                        parameter: "datacolumn",
+                        reason: format!(
+                            "Hanning smoothing with datacolumn='all' requires {col} on every selected partition when it is present"
+                        ),
+                    });
                 }
             }
             if groups.is_empty() {
@@ -483,16 +547,9 @@ fn build_partition_plan(
     if chan_bins.is_empty() {
         return Err(MsTransformError::NoCompleteChannelBins);
     }
-    let weights = if options.regrid.is_some()
-        && read_groups.iter().any(|g| g == "base")
-        && !read_groups.iter().any(|g| g == "corrected")
-    {
-        WeightRequest::Observed {
-            fallback: SigmaFallback::StoredWeights,
-        }
-    } else {
-        WeightRequest::Stored
-    };
+    let spw_id = source.spw_ids[pid.0 as usize];
+    let hanning = options.uses_hanning(spw_id);
+    let weights = spectral_weight_request(read_groups, options.regrid.is_some(), hanning);
     let kept_baselines = selection.baseline_indices(pid).to_vec();
     let corr_indices = selection
         .correlation_indices(pid)
@@ -540,8 +597,13 @@ fn build_partition_plan(
         })
     });
 
+    let changes_frame = options
+        .regrid
+        .as_ref()
+        .is_some_and(|regrid| ObservationWindow::changes_frame(regrid, entry));
     let in_grid = source
         .observation
+        .as_ref()
         .grid(pid, &read_groups[0])
         .map_err(map_obs_err)?;
     let out_baselines: Vec<OrderedBaseline> = kept_baselines
@@ -564,6 +626,8 @@ fn build_partition_plan(
             request.keep_flags,
             weights,
             batch_bytes,
+            changes_frame,
+            source.observation.msv2(),
         )?,
         Some(ta) => scan_averaged_grid(
             source.observation.as_ref(),
@@ -586,6 +650,15 @@ fn build_partition_plan(
     if out_grid.times_s.is_empty() {
         return Ok(None);
     }
+    if options.hanning {
+        check_shared_group_roles(
+            source.observation.as_ref(),
+            pid,
+            read_groups,
+            &in_grid,
+            "Hanning smoothing several data groups requires shared flags, weights, UVW, and field grid",
+        )?;
+    }
     let regrid = if let Some(regrid) = &options.regrid {
         if sel_channels.windows(2).any(|pair| pair[1] != pair[0] + 1) {
             return Err(c6_refusal(
@@ -593,7 +666,52 @@ fn build_partition_plan(
                 "MSv4 regridding currently requires contiguous input channels in each spectral window",
             ));
         }
-        let grid = SameFrameWindow::plan(regrid, entry, &mut chan_bins, regrid_budget)?;
+        let anchor = match &schedule {
+            TimeSchedule::Direct { frame_anchor, .. } => *frame_anchor,
+            TimeSchedule::Averaged { .. } => None,
+        };
+        let reference = match anchor {
+            Some(anchor) => {
+                if out_grid
+                    .field_per_time
+                    .iter()
+                    .any(|&field| field != anchor.1)
+                {
+                    return Err(c6_refusal(
+                        "outframe",
+                        "changing frames requires one fixed selected field (#2566)",
+                    ));
+                }
+                let has_polynomial = source
+                    .observation
+                    .msv2()
+                    .map(|obs| {
+                        obs.measurement_set()
+                            .field()?
+                            .num_poly(anchor.1.0 as usize)
+                            .map(|order| order != 0)
+                    })
+                    .transpose()
+                    .map_err(|error| MsTransformError::Spectrum(error.to_string()))?
+                    .unwrap_or(false);
+                if has_polynomial {
+                    return Err(c6_refusal(
+                        "outframe",
+                        "changing frames does not yet support a moving field (#2566)",
+                    ));
+                }
+                Some((anchor.0, anchor.1.0 as usize))
+            }
+            None => None,
+        };
+        let grid = ObservationWindow::plan(
+            regrid,
+            entry,
+            &source.catalogue,
+            reference,
+            &mut chan_bins,
+            regrid_budget,
+        )?;
         check_regrid_groups(
             source.observation.as_ref(),
             pid,
@@ -609,7 +727,7 @@ fn build_partition_plan(
     Ok(Some(PartitionPlan {
         input_pid: pid,
         out_pid: pid,
-        spw_id: source.spw_ids[pid.0 as usize],
+        spw_id,
         dataset_name: source.dataset_names[pid.0 as usize].clone(),
         read_groups: read_groups.to_vec(),
         out_groups: out_groups.to_vec(),
@@ -617,7 +735,7 @@ fn build_partition_plan(
         chan_bins,
         regrid,
         weights,
-        model_unit_weights: options.regrid.is_some() && read_groups == ["model"],
+        model_unit_weights: (hanning || options.regrid.is_some()) && read_groups == ["model"],
         kept_baselines,
         corr_indices,
         continuum,
@@ -626,12 +744,48 @@ fn build_partition_plan(
     }))
 }
 
+fn spectral_weight_request(groups: &[String], regrid: bool, hanning: bool) -> WeightRequest {
+    let regrid_observed = regrid
+        && groups.iter().any(|group| group == "base")
+        && !groups.iter().any(|group| group == "corrected");
+    if regrid_observed || (hanning && groups == ["base"]) {
+        WeightRequest::Observed {
+            fallback: SigmaFallback::StoredWeights,
+        }
+    } else {
+        WeightRequest::Stored
+    }
+}
+
 fn check_regrid_groups(
     source: &dyn Observation,
     id: PartitionId,
     groups: &[String],
     grid: &TimeBaselineGrid,
     bins: &[Vec<usize>],
+) -> Result<(), MsTransformError> {
+    check_shared_group_roles(
+        source,
+        id,
+        groups,
+        grid,
+        "regridding several data groups requires shared flags, weights, UVW, and field grid",
+    )?;
+    if groups.len() > 1 && bins.iter().any(|bin| bin.len() != 1) {
+        return Err(c6_refusal(
+            "datacolumn",
+            "regridding with channel averaging currently requires one input data group",
+        ));
+    }
+    Ok(())
+}
+
+fn check_shared_group_roles(
+    source: &dyn Observation,
+    id: PartitionId,
+    groups: &[String],
+    grid: &TimeBaselineGrid,
+    reason: &str,
 ) -> Result<(), MsTransformError> {
     let entry = source.catalogue().partition(id);
     let (_, first) = entry.data_group(&groups[0]).expect("resolved group");
@@ -649,16 +803,7 @@ fn check_regrid_groups(
             group.uvw_frame,
         ) || source.grid(id, name).map_err(map_obs_err)? != *grid
         {
-            return Err(c6_refusal(
-                "datacolumn",
-                "regridding several data groups requires shared flags, weights, UVW, and field grid",
-            ));
-        }
-        if bins.iter().any(|bin| bin.len() != 1) {
-            return Err(c6_refusal(
-                "datacolumn",
-                "regridding with channel averaging currently requires one input data group",
-            ));
+            return Err(c6_refusal("datacolumn", reason));
         }
     }
     Ok(())
@@ -682,12 +827,16 @@ fn scan_direct_grid(
     keep_flags: bool,
     weights: WeightRequest,
     batch_bytes: usize,
+    changes_frame: bool,
+    msv2: Option<&Msv2Observation>,
 ) -> Result<(TimeBaselineGrid, TimeSchedule), MsTransformError> {
+    let mut frame_anchor = None;
     let mut kept_times = Vec::with_capacity(in_grid.times_s.len());
     let mut out_times = Vec::new();
     let mut out_fields = Vec::new();
     let mut out_scans = Vec::new();
     let mjd0 = MjdHighPrec::new(0.0, 0.0);
+    let row_flags = RowFlags::new(keep_flags, changes_frame);
     let roles = Roles {
         values: !keep_flags,
         flags: !keep_flags,
@@ -718,10 +867,28 @@ fn scan_direct_grid(
                     && selection.time_selected(mjd_s);
                 let mut has_sample = false;
                 if time_ok {
+                    let find_anchor = changes_frame && (msv2.is_some() || frame_anchor.is_none());
                     for &bl in kept_baselines {
                         let s = t * in_b + bl;
-                        if sample_kept(b, s, sel_channels, corr_indices, selection, keep_flags) {
-                            has_sample = true;
+                        if !sample_kept(b, s, sel_channels, corr_indices, selection, row_flags) {
+                            continue;
+                        }
+                        has_sample = true;
+                        if !find_anchor {
+                            break;
+                        }
+                        // MSv2 uses the first selected physical row. MSv4 stores
+                        // integrations in time order and has no MAIN row IDs.
+                        let row = match msv2 {
+                            Some(obs) => obs.main_row(pid, mjd_s, b.baselines[bl]),
+                            None => Some(0),
+                        };
+                        if let Some(row) = row
+                            && frame_anchor.is_none_or(|(first, _, _)| row < first)
+                        {
+                            frame_anchor = Some((row, mjd_s, field));
+                        }
+                        if msv2.is_none() {
                             break;
                         }
                     }
@@ -746,7 +913,14 @@ fn scan_direct_grid(
         field_per_time: out_fields,
         scan_per_time: out_scans,
     };
-    Ok((grid, TimeSchedule::Direct { kept_times }))
+    let frame_anchor = frame_anchor.map(|(_, time, field)| (time, field));
+    Ok((
+        grid,
+        TimeSchedule::Direct {
+            kept_times,
+            frame_anchor,
+        },
+    ))
 }
 
 #[derive(Clone, Copy)]
@@ -783,6 +957,7 @@ fn scan_averaged_grid(
     ta: TimeAverageOptions,
     batch_bytes: usize,
 ) -> Result<(TimeBaselineGrid, TimeSchedule), MsTransformError> {
+    let row_flags = RowFlags::new(keep_flags, false);
     let mut active: Vec<Option<ActiveBinMeta>> = vec![None; kept_baselines.len()];
     let mut finished: Vec<ActiveBinMeta> = Vec::new();
     let max_time = 0.999 * ta.interval_seconds;
@@ -830,7 +1005,7 @@ fn scan_averaged_grid(
                 }
                 for (bl_out, &bl_in) in kept_baselines.iter().enumerate() {
                     let s = t * in_b + bl_in;
-                    if !sample_kept(b, s, sel_channels, corr_indices, selection, keep_flags) {
+                    if !sample_kept(b, s, sel_channels, corr_indices, selection, row_flags) {
                         continue;
                     }
                     let uvw_s = [uvw[[s, 0]], uvw[[s, 1]], uvw[[s, 2]]];
@@ -976,13 +1151,30 @@ pub(super) fn bin_exceeded(
     false
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RowFlags {
+    Keep,
+    FullRow,
+    SelectedCells,
+}
+
+impl RowFlags {
+    pub(super) fn new(keep_flags: bool, frame_change: bool) -> Self {
+        match (keep_flags, frame_change) {
+            (true, _) => Self::Keep,
+            (false, true) => Self::FullRow,
+            (false, false) => Self::SelectedCells,
+        }
+    }
+}
+
 pub(super) fn sample_kept(
     batch: &VisibilityBatch<'_>,
     sample: usize,
     sel_channels: &[usize],
     corr_indices: &[usize],
     selection: &ObservationSelection,
-    keep_flags: bool,
+    row_flags: RowFlags,
 ) -> bool {
     let weights = batch.group.weights.expect("requested weights role");
     let has_finite = corr_indices.iter().any(|&p| {
@@ -1001,18 +1193,26 @@ pub(super) fn sample_kept(
             return false;
         }
     }
-    if !keep_flags {
-        let validity = batch.validity();
-        let any_unflagged = sel_channels.iter().any(|&c| {
-            corr_indices
-                .iter()
-                .any(|&p| !validity.excluded(sample, c, p))
-        });
-        if !any_unflagged {
-            return false;
+    match row_flags {
+        RowFlags::Keep => true,
+        // CASA applies FLAG_ROW and ALL(FLAG) before selecting channels
+        // or correlations. The observation cursor folds FLAG_ROW into FLAG.
+        RowFlags::FullRow => batch
+            .group
+            .flags
+            .expect("requested flags role")
+            .index_axis(ndarray::Axis(0), sample)
+            .iter()
+            .any(|&flag| !flag),
+        RowFlags::SelectedCells => {
+            let validity = batch.validity();
+            sel_channels.iter().any(|&c| {
+                corr_indices
+                    .iter()
+                    .any(|&p| !validity.excluded(sample, c, p))
+            })
         }
     }
-    true
 }
 
 fn sample_row_all_flagged(
@@ -1104,7 +1304,10 @@ fn build_out_partition_entry(
         window: WindowId(out_window_idx),
         frequencies_hz: out_freqs,
         channel_widths_hz: out_widths,
-        frequency_frame: src.frequency_frame,
+        frequency_frame: plan
+            .regrid
+            .as_ref()
+            .map_or(src.frequency_frame, ObservationWindow::frequency_frame),
         correlations: out_corrs,
         intents: src.intents.clone(),
         observation: src.observation,

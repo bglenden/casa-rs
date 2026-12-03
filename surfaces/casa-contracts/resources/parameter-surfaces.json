@@ -14196,6 +14196,284 @@
     },
     {
       "kind": "task",
+      "id": "hanningsmooth",
+      "contract_version": 1,
+      "display_name": "Hanning Smooth",
+      "category": "MeasurementSet",
+      "summary": "Apply Hanning smoothing to selected MeasurementSet spectra.",
+      "provider_family": "mstransform",
+      "casa_task": "hanningsmooth",
+      "execution": {
+        "invocation_name": "mstransform",
+        "fixed_args": [],
+        "managed_output": null,
+        "products": {
+          "kind": "declared",
+          "products": [
+            {
+              "id": "outputvis",
+              "role": "primary",
+              "resource_kind": "measurement_set",
+              "source": {
+                "kind": "parameter",
+                "parameter": "outputvis"
+              },
+              "cardinality": "one",
+              "optional": false,
+              "probe_supported": true
+            }
+          ]
+        }
+      },
+      "bindings": [
+        {
+          "name": "vis",
+          "concept": {"id": "data.input.vis", "semantic_revision": 1},
+          "order": 0,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "always"},
+          "active_when": {"kind": "always"},
+          "refinements": [{"kind": "length", "min": 0, "max": 1}],
+          "context_role": "input_dataset",
+          "surface_note": "Canonical vis maps to provider field ms.",
+          "projections": {
+            "cli": {"flags": ["--ms", "--vis"], "metavar": "MS"},
+            "provider": {"field": "ms", "adapter": "identity"},
+            "python": {"name": "vis"},
+            "presentation": {"label": "Input MS", "group": "Input"}
+          }
+        },
+        {
+          "name": "outputvis",
+          "concept": {"id": "parameter.outputvis", "semantic_revision": 1},
+          "order": 1,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "always"},
+          "active_when": {"kind": "always"},
+          "surface_note": "Canonical outputvis maps to provider field out.",
+          "projections": {
+            "cli": {"flags": ["--out", "--outputvis"], "metavar": "MS"},
+            "provider": {"field": "out", "adapter": "identity"},
+            "python": {"name": "outputvis"},
+            "presentation": {"label": "Output MS", "group": "Output"}
+          }
+        },
+        {
+          "name": "keepmms",
+          "concept": {"id": "parameter.keepmms", "semantic_revision": 1},
+          "order": 2,
+          "default": {"kind": "literal", "value": {"kind": "bool", "value": true}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--keepmms"], "false_flags": ["--no-keepmms"]},
+            "provider": {"field": "keepmms"},
+            "python": {"name": "keepmms"},
+            "presentation": {"label": "Keep MMS", "group": "Output", "advanced": true}
+          }
+        },
+        {
+          "name": "field",
+          "concept": {"id": "ms.selection.field", "semantic_revision": 7},
+          "order": 3,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "context_role": "field_selection",
+          "projections": {
+            "cli": {"flags": ["--field"], "metavar": "IDS"},
+            "provider": {"field": "field", "adapter": "omit_none"},
+            "python": {"name": "field", "type_hint": "str"},
+            "presentation": {"label": "Field", "group": "Selection"}
+          }
+        },
+        {
+          "name": "spw",
+          "concept": {"id": "ms.selection.spw", "semantic_revision": 5},
+          "order": 4,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "context_role": "spectral_window_selection",
+          "projections": {
+            "cli": {"flags": ["--spw"], "metavar": "SPW[:CHANNELS]"},
+            "provider": {"field": "spw", "adapter": "omit_none"},
+            "python": {"name": "spw", "type_hint": "str"},
+            "presentation": {"label": "Spectral Window", "group": "Selection"}
+          }
+        },
+        {
+          "name": "scan",
+          "concept": {"id": "ms.selection.scan", "semantic_revision": 5},
+          "order": 5,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--scan"], "metavar": "IDS"},
+            "provider": {"field": "scan", "adapter": "omit_none"},
+            "python": {"name": "scan", "type_hint": "str"},
+            "presentation": {"label": "Scan", "group": "Selection"}
+          }
+        },
+        {
+          "name": "antenna",
+          "concept": {"id": "ms.selection.antenna", "semantic_revision": 6},
+          "order": 6,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--antenna"], "metavar": "IDS"},
+            "provider": {"field": "antenna", "adapter": "omit_none"},
+            "python": {"name": "antenna", "type_hint": "str"},
+            "presentation": {"label": "Antenna", "group": "Selection"}
+          }
+        },
+        {
+          "name": "correlation",
+          "concept": {"id": "ms.selection.correlation", "semantic_revision": 2},
+          "order": 7,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--correlation"], "metavar": "SELECTOR"},
+            "provider": {"field": "correlation"},
+            "python": {"name": "correlation", "type_hint": "str"},
+            "presentation": {"label": "Correlation", "group": "Selection", "advanced": true}
+          }
+        },
+        {
+          "name": "timerange",
+          "concept": {"id": "ms.selection.timerange", "semantic_revision": 5},
+          "order": 8,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--timerange"], "metavar": "START~END"},
+            "provider": {"field": "timerange", "adapter": "omit_none"},
+            "python": {"name": "timerange", "type_hint": "str"},
+            "presentation": {"label": "Time Range", "group": "Selection"}
+          }
+        },
+        {
+          "name": "intent",
+          "concept": {"id": "ms.selection.intent", "semantic_revision": 3},
+          "order": 9,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--intent"], "metavar": "SELECTOR"},
+            "provider": {"field": "intent"},
+            "python": {"name": "intent"},
+            "presentation": {"label": "Intent", "group": "Selection", "advanced": true}
+          }
+        },
+        {
+          "name": "array",
+          "concept": {"id": "ms.selection.array", "semantic_revision": 2},
+          "order": 10,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--array"], "metavar": "SELECTOR"},
+            "provider": {"field": "array"},
+            "python": {"name": "array", "type_hint": "str"},
+            "presentation": {"label": "Array", "group": "Selection", "advanced": true}
+          }
+        },
+        {
+          "name": "uvrange",
+          "concept": {"id": "ms.selection.uvrange", "semantic_revision": 4},
+          "order": 11,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--uvrange"], "metavar": "SELECTOR"},
+            "provider": {"field": "uvrange"},
+            "python": {"name": "uvrange", "type_hint": "str"},
+            "presentation": {"label": "UV Range", "group": "Selection", "advanced": true}
+          }
+        },
+        {
+          "name": "observation",
+          "concept": {"id": "ms.selection.observation", "semantic_revision": 4},
+          "order": 12,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--observation"], "metavar": "SELECTOR"},
+            "provider": {"field": "observation"},
+            "python": {"name": "observation", "type_hint": "str | int"},
+            "presentation": {"label": "Observation", "group": "Selection", "advanced": true}
+          }
+        },
+        {
+          "name": "feed",
+          "concept": {"id": "ms.selection.feed", "semantic_revision": 2},
+          "order": 13,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--feed"], "metavar": "SELECTOR"},
+            "provider": {"field": "feed"},
+            "python": {"name": "feed", "type_hint": "str"},
+            "presentation": {"label": "Feed", "group": "Selection", "advanced": true}
+          }
+        },
+        {
+          "name": "smooth_spw",
+          "concept": {"id": "hanningsmooth.smooth_spw", "semantic_revision": 1},
+          "order": 14,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--smooth-spw", "--smooth_spw"], "metavar": "SPWS"},
+            "provider": {"field": "smooth_spw"},
+            "python": {"name": "smooth_spw", "type_hint": "str | int | list[int]"},
+            "presentation": {"label": "Windows to Smooth", "group": "Data"}
+          }
+        },
+        {
+          "name": "datacolumn",
+          "concept": {"id": "parameter.datacolumn", "semantic_revision": 1},
+          "order": 15,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": "all"}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--datacolumn"], "metavar": "COLUMN"},
+            "provider": {"field": "datacolumn", "adapter": "identity"},
+            "python": {"name": "datacolumn"},
+            "presentation": {"label": "Data Column", "group": "Data"}
+          }
+        },
+        {
+          "name": "outformat",
+          "concept": {"id": "ms.transform.outformat", "semantic_revision": 1},
+          "order": 16,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": "msv2"}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--outformat"], "metavar": "FORMAT"},
+            "provider": {"field": "outformat", "adapter": "identity"},
+            "python": {"name": "outformat", "keyword_only": true},
+            "presentation": {"label": "Output Format", "group": "Output"}
+          }
+        }
+      ]
+    },
+    {
+      "kind": "task",
       "id": "applycal",
       "contract_version": 7,
       "display_name": "Applycal",
@@ -43035,6 +43313,856 @@
             "presentation": {
               "label": "Rows Per Page",
               "group": "Output"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "task",
+      "id": "listobs",
+      "contract_version": 1,
+      "display_name": "List Observation",
+      "category": "MeasurementSet",
+      "summary": "Summarize a selected MeasurementSet by field and scan",
+      "provider_family": "msexplore",
+      "casa_task": "listobs",
+      "execution": {
+        "invocation_name": "msexplore",
+        "fixed_args": [],
+        "managed_output": null,
+        "products": {
+          "kind": "declared",
+          "products": [
+            {
+              "id": "listfile",
+              "role": "primary",
+              "resource_kind": "file",
+              "source": {
+                "kind": "parameter",
+                "parameter": "listfile"
+              },
+              "cardinality": "one",
+              "optional": true,
+              "probe_supported": false
+            }
+          ]
+        }
+      },
+      "bindings": [
+        {
+          "name": "vis",
+          "concept": {
+            "id": "data.input.vis",
+            "semantic_revision": 3
+          },
+          "order": 0,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "always"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": "input_dataset",
+          "surface_note": "The MeasurementSet to summarize.",
+          "projections": {
+            "cli": {
+              "positional": 0,
+              "flags": [],
+              "false_flags": [],
+              "metavar": "ms-path"
+            },
+            "provider": {
+              "field": "ms_path",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "vis"
+            },
+            "presentation": {
+              "label": "Input MS",
+              "group": "Input"
+            }
+          }
+        },
+        {
+          "name": "selectdata",
+          "concept": {
+            "id": "parameter.selectdata",
+            "semantic_revision": 1
+          },
+          "order": 1,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--selectdata"
+              ],
+              "false_flags": [
+                "--no-selectdata"
+              ],
+              "metavar": null
+            },
+            "provider": {
+              "field": "selectdata",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "selectdata",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Apply Selection",
+              "group": "Selection",
+              "advanced": false,
+              "hidden": false
+            }
+          }
+        },
+        {
+          "name": "spw",
+          "concept": {
+            "id": "ms.selection.spw",
+            "semantic_revision": 6
+          },
+          "order": 2,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": "spectral_window_selection",
+          "surface_note": "Use a scalar CASA selection expression.",
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--spw"
+              ],
+              "false_flags": [],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "spw",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "spw",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Spectral Window",
+              "group": "Selection",
+              "advanced": false,
+              "hidden": false
+            }
+          }
+        },
+        {
+          "name": "field",
+          "concept": {
+            "id": "ms.selection.field",
+            "semantic_revision": 8
+          },
+          "order": 3,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": "field_selection",
+          "surface_note": "Use a scalar CASA selection expression.",
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--field"
+              ],
+              "false_flags": [],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "field",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "field",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Field",
+              "group": "Selection",
+              "advanced": false,
+              "hidden": false
+            }
+          }
+        },
+        {
+          "name": "antenna",
+          "concept": {
+            "id": "ms.selection.antenna",
+            "semantic_revision": 7
+          },
+          "order": 4,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": "Use a scalar CASA selection expression.",
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--antenna"
+              ],
+              "false_flags": [],
+              "metavar": "IDS_OR_NAMES"
+            },
+            "provider": {
+              "field": "antenna",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "antenna",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Antenna",
+              "group": "Selection",
+              "advanced": false,
+              "hidden": false
+            }
+          }
+        },
+        {
+          "name": "uvrange",
+          "concept": {
+            "id": "ms.selection.uvrange",
+            "semantic_revision": 4
+          },
+          "order": 5,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "flags": [
+                "--uvrange"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "uvrange",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "uvrange",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "UV Range",
+              "group": "Selection",
+              "advanced": true
+            }
+          },
+          "surface_note": "Use a scalar CASA selection expression."
+        },
+        {
+          "name": "timerange",
+          "concept": {
+            "id": "ms.selection.timerange",
+            "semantic_revision": 6
+          },
+          "order": 6,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "flags": [
+                "--timerange"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "timerange",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "timerange",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Time Range",
+              "group": "Selection",
+              "advanced": true
+            }
+          },
+          "surface_note": "Use a scalar CASA selection expression."
+        },
+        {
+          "name": "correlation",
+          "concept": {
+            "id": "ms.selection.correlation",
+            "semantic_revision": 3
+          },
+          "order": 7,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "flags": [
+                "--correlation"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "correlation"
+            },
+            "python": {
+              "name": "correlation",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Correlation",
+              "group": "Selection",
+              "advanced": true
+            }
+          },
+          "surface_note": "Use a scalar CASA selection expression."
+        },
+        {
+          "name": "scan",
+          "concept": {
+            "id": "ms.selection.scan",
+            "semantic_revision": 6
+          },
+          "order": 8,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": "Use a scalar CASA selection expression.",
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--scan"
+              ],
+              "false_flags": [],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "scan",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "scan",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Scan",
+              "group": "Selection",
+              "advanced": false,
+              "hidden": false
+            }
+          }
+        },
+        {
+          "name": "intent",
+          "concept": {
+            "id": "ms.selection.intent",
+            "semantic_revision": 4
+          },
+          "order": 9,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "flags": [
+                "--intent"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "intent",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "intent",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Intent",
+              "group": "Selection",
+              "advanced": true
+            }
+          },
+          "surface_note": "Use a scalar CASA selection expression."
+        },
+        {
+          "name": "feed",
+          "concept": {
+            "id": "ms.selection.feed",
+            "semantic_revision": 2
+          },
+          "order": 10,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "surface_note": "CASA 6.7.6.14 ignores this selector; nonempty values are refused.",
+          "projections": {
+            "cli": {
+              "flags": [
+                "--feed"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "feed"
+            },
+            "python": {
+              "name": "feed",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Feed",
+              "group": "Selection",
+              "advanced": true
+            }
+          }
+        },
+        {
+          "name": "array",
+          "concept": {
+            "id": "ms.selection.array",
+            "semantic_revision": 2
+          },
+          "order": 11,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "flags": [
+                "--array"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "array"
+            },
+            "python": {
+              "name": "array",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Array",
+              "group": "Selection",
+              "advanced": true
+            }
+          },
+          "surface_note": "Use a scalar CASA selection expression."
+        },
+        {
+          "name": "observation",
+          "concept": {
+            "id": "ms.selection.observation",
+            "semantic_revision": 4
+          },
+          "order": 12,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "flags": [
+                "--observation"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "observation"
+            },
+            "python": {
+              "name": "observation",
+              "type_hint": "str | int"
+            },
+            "presentation": {
+              "label": "Observation",
+              "group": "Selection",
+              "advanced": true
+            }
+          },
+          "surface_note": "CASA observation ID or selector expression."
+        },
+        {
+          "name": "verbose",
+          "concept": {
+            "id": "parameter.verbose",
+            "semantic_revision": 1
+          },
+          "order": 13,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": true
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "flags": [
+                "--verbose"
+              ],
+              "false_flags": [
+                "--no-verbose"
+              ]
+            },
+            "provider": {
+              "field": "verbose"
+            },
+            "python": {
+              "name": "verbose"
+            },
+            "presentation": {
+              "label": "Verbose Report",
+              "group": "Output",
+              "advanced": false,
+              "hidden": false
+            }
+          },
+          "surface_note": "Include a scan-by-scan listing in the report."
+        },
+        {
+          "name": "listfile",
+          "concept": {
+            "id": "statistics.listing_file",
+            "semantic_revision": 1
+          },
+          "order": 14,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--listfile"
+              ],
+              "false_flags": [],
+              "metavar": "PATH"
+            },
+            "provider": {
+              "field": "listfile",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "listfile",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Listing Path",
+              "group": "Output",
+              "advanced": false,
+              "hidden": false
+            }
+          },
+          "surface_note": "Write the report to a file. An empty string sends it to the task log.",
+          "refinements": []
+        },
+        {
+          "name": "listunfl",
+          "concept": {
+            "id": "measurementset.summary.listunfl",
+            "semantic_revision": 1
+          },
+          "order": 15,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--listunfl"
+              ],
+              "false_flags": [],
+              "metavar": null
+            },
+            "provider": {
+              "field": "listunfl",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "listunfl",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Count Unflagged Rows",
+              "group": "Output",
+              "advanced": true,
+              "hidden": false
+            }
+          },
+          "surface_note": "Include effective unflagged row counts in the report.",
+          "refinements": []
+        },
+        {
+          "name": "cachesize",
+          "concept": {
+            "id": "measurementset.summary.cachesize",
+            "semantic_revision": 1
+          },
+          "order": 16,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "float",
+              "value": 50.0
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": "presentation",
+          "surface_note": "Accepted for CASA calls; the native MS reader uses its own bounded I/O policy.",
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--cachesize"
+              ],
+              "false_flags": [],
+              "metavar": "MIB"
+            },
+            "provider": {
+              "field": "cachesize",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "cachesize",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Cache Size",
+              "group": "Output",
+              "advanced": true,
+              "hidden": false
+            }
+          }
+        },
+        {
+          "name": "overwrite",
+          "concept": {
+            "id": "output.overwrite",
+            "semantic_revision": 1
+          },
+          "order": 17,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "positional": null,
+              "flags": [
+                "--overwrite"
+              ],
+              "false_flags": [],
+              "metavar": null
+            },
+            "provider": {
+              "field": "overwrite",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "overwrite",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Overwrite Output",
+              "group": "Output",
+              "advanced": true,
+              "hidden": false
             }
           }
         }
