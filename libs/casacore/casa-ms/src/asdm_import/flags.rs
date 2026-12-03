@@ -12,7 +12,7 @@ const DAY_S: f64 = 86_400.0;
 
 struct Command {
     antenna: Option<usize>,
-    windows: Vec<usize>,
+    windows: Vec<String>,
     products: Option<Vec<&'static str>>,
     start_s: f64,
     end_s: f64,
@@ -20,8 +20,8 @@ struct Command {
     reason: String,
 }
 
-/// CASA sets FLAG_ROW when one matching command excludes the whole cell.
-/// Separately selected products can cover the whole cell by union.
+/// CASA sets FLAG_ROW for a command without a spectral-window or product
+/// selector. Explicit selections can fill FLAG independently of FLAG_ROW.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Mask {
     pub(super) products: u8,
@@ -57,7 +57,7 @@ impl OnlineFlags {
     pub(super) fn masks(
         &self,
         time_s: f64,
-        window: usize,
+        window: &str,
         products: &[String],
         antennas: &mut [Mask],
     ) {
@@ -67,7 +67,8 @@ impl OnlineFlags {
         for command in &self.commands {
             if time_s < command.start_s
                 || time_s > command.end_s
-                || (!command.windows.is_empty() && !command.windows.contains(&window))
+                || (!command.windows.is_empty()
+                    && !command.windows.iter().any(|name| name == window))
             {
                 continue;
             }
@@ -83,7 +84,7 @@ impl OnlineFlags {
             };
             let addition = Mask {
                 products,
-                row: products == all_products,
+                row: command.windows.is_empty() && command.products.is_none(),
             };
             match command.antenna {
                 Some(antenna) => antennas[antenna].merge(addition),
@@ -111,13 +112,23 @@ impl Command {
             [_] => return Err(invalid("ASDM flag references an unknown antenna")),
             _ => return Err(unsupported("an ASDM online flag with several antennas")),
         };
-        if raw
-            .windows
-            .iter()
-            .any(|&window| window >= metadata.windows.len())
-        {
-            return Err(invalid("ASDM flag references an unknown spectral window"));
-        }
+        // The CASA command selects names. Several input IDs can share the
+        // named window across scans or configurations.
+        let windows =
+            raw.windows
+                .iter()
+                .map(|&id| {
+                    let definition = metadata.windows.get(id).ok_or_else(|| {
+                        invalid("ASDM flag references an unknown spectral window")
+                    })?;
+                    if definition.name.is_empty() {
+                        return Err(unsupported(
+                            "an ASDM flag addressing an unnamed spectral window",
+                        ));
+                    }
+                    Ok(definition.name.clone())
+                })
+                .collect::<Result<_>>()?;
         if raw
             .polarization_types
             .iter()
@@ -160,7 +171,7 @@ impl Command {
         let end = serialize(end);
         Ok(Self {
             antenna,
-            windows: raw.windows.clone(),
+            windows,
             products,
             start_s: parse(&start)?,
             end_s: parse(&end)?,
@@ -178,7 +189,7 @@ impl Command {
             let names = self
                 .windows
                 .iter()
-                .map(|&id| format!("\"{}\"", metadata.windows[id].name))
+                .map(|name| format!("\"{name}\""))
                 .collect::<Vec<_>>()
                 .join(",");
             command.push_str(&format!(" spw='{names}'"));
@@ -207,24 +218,92 @@ impl Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::asdm_import::metadata::Antenna;
 
     #[test]
-    fn union_of_product_commands_does_not_set_the_independent_row_flag() {
+    fn flag_command_cells_match_pinned_casa_order_and_half_millisecond_rounding() {
+        let mut metadata = ArchiveMetadata::default();
+        for name in ["CM02", "ea27"] {
+            metadata.antennas.push(Antenna {
+                name: name.to_owned(),
+                station_position: [0.; 3],
+            });
+        }
+        for (start_ns, end_ns, antenna, pol, expected) in [
+            (
+                4_891_197_465_666_518_000,
+                4_891_197_468_508_500_000,
+                0,
+                None,
+                "antenna='CM02&&*' timerange='2013/11/15/01:57:45.667~2013/11/15/01:57:48.508'",
+            ),
+            (
+                4_836_666_656_009_999_360,
+                4_836_666_656_030_000_128,
+                1,
+                Some("R"),
+                "antenna='ea27&&*' timerange='2012/02/22/22:30:56.010~2012/02/22/22:30:56.030' correlation='RR,RL,LR'",
+            ),
+        ] {
+            let raw = FlagCommand {
+                start_ns,
+                end_ns,
+                reason: "independent reference".into(),
+                antennas: vec![antenna],
+                windows: Vec::new(),
+                polarization_types: pol.into_iter().map(str::to_owned).collect(),
+            };
+            let row = Command::from_raw(&raw, 0., &metadata)
+                .unwrap()
+                .table_row(&metadata, false);
+            let s = |value: &str| Value::Scalar(ScalarValue::String(value.to_owned()));
+            assert_eq!(row.get("COMMAND"), Some(&s(expected)));
+            assert_eq!(row.get("TYPE"), Some(&s("")));
+            assert_eq!(
+                row.get("APPLIED"),
+                Some(&Value::Scalar(ScalarValue::Bool(false)))
+            );
+            for column in ["INTERVAL", "TIME"] {
+                assert_eq!(
+                    row.get(column),
+                    Some(&Value::Scalar(ScalarValue::Float64(0.)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn product_union_and_window_specific_commands_keep_the_independent_row_flag_clear() {
         let command = |products: &[&'static str], antenna| Command {
             antenna: Some(antenna),
-            windows: vec![2],
+            windows: vec!["target".into()],
             products: (!products.is_empty()).then(|| products.to_vec()),
             start_s: 10.,
             end_s: 15.,
             timerange: String::new(),
             reason: String::new(),
         };
+        let unrestricted = Command {
+            windows: Vec::new(),
+            antenna: Some(3),
+            ..command(&[], 2)
+        };
+        let all_products = Command {
+            windows: Vec::new(),
+            ..command(&["XX", "YY"], 4)
+        };
         let flags = OnlineFlags {
-            commands: vec![command(&["XX"], 0), command(&["YY"], 1), command(&[], 2)],
+            commands: vec![
+                command(&["XX"], 0),
+                command(&["YY"], 1),
+                command(&[], 2),
+                unrestricted,
+                all_products,
+            ],
         };
         let pol = ["XX".to_owned(), "YY".to_owned()];
-        let mut antennas = [Mask::default(); 3];
-        flags.masks(10., 2, &pol, &mut antennas);
+        let mut antennas = [Mask::default(); 5];
+        flags.masks(10., "target", &pol, &mut antennas);
         assert_eq!(
             antennas[0].joined(antennas[1]),
             Mask {
@@ -236,12 +315,33 @@ mod tests {
             antennas[0].joined(antennas[2]),
             Mask {
                 products: 3,
+                row: false
+            }
+        );
+        assert_eq!(
+            antennas[0].joined(antennas[3]),
+            Mask {
+                products: 3,
                 row: true
             }
         );
-        flags.masks(9.99, 2, &pol, &mut antennas);
-        assert_eq!(antennas, [Mask::default(); 3]);
-        flags.masks(10., 3, &pol, &mut antennas);
-        assert_eq!(antennas, [Mask::default(); 3]);
+        assert_eq!(
+            antennas[4],
+            Mask {
+                products: 3,
+                row: false
+            }
+        );
+        flags.masks(9.99, "target", &pol, &mut antennas);
+        assert_eq!(antennas, [Mask::default(); 5]);
+        flags.masks(10., "other", &pol, &mut antennas);
+        assert_eq!(antennas[..3], [Mask::default(); 3]);
+        assert_eq!(
+            antennas[3],
+            Mask {
+                products: 3,
+                row: true
+            }
+        );
     }
 }

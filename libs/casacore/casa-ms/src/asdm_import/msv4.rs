@@ -27,6 +27,7 @@ use crate::observation_io::{
 };
 use crate::{
     MeasurementSet, PointingDirectionColumn, PointingReadPlan, SelectedPointingQueryDomain,
+    TARGET_BATCH_BYTES,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,6 +56,7 @@ struct GridInputs {
 }
 
 type Grids = Vec<(Key, TimeBaselineGrid)>;
+type ScanIds = BTreeMap<(usize, u32), ScanId>;
 
 pub(super) fn write(
     options: &ImportOptions,
@@ -76,7 +78,7 @@ pub(super) fn write(
         })
         .collect::<Vec<_>>();
     let catalogue = Arc::new(catalogue_for_creation(&ms, scans, &layout)?);
-    admit_writer(archive, &catalogue, &grids)?;
+    let chunks = plan_chunks(archive.writer_budget(), &catalogue, &grids)?;
     let mut losses = msv4_subtable_losses(&ms)?;
     losses.extend(
         extras
@@ -86,7 +88,7 @@ pub(super) fn write(
     losses.push(Loss::Sigma);
 
     let set = Msv4ProcessingSetWriter::create(&options.output)?;
-    let mut writers = start_datasets(&set, &catalogue, &grids, options)?;
+    let mut writers = start_datasets(&set, &catalogue, &grids, &chunks, options)?;
     if options.process_pointing && ms.pointing().map_err(storage)?.row_count() > 0 {
         for ((_, grid), writer) in grids.iter().zip(&writers) {
             let pointing = pointing(&ms, grid, archive.writer_budget())?;
@@ -134,10 +136,7 @@ pub(super) fn write(
     Ok(losses)
 }
 
-fn scans(
-    ms: &MeasurementSet,
-    metadata: &ArchiveMetadata,
-) -> Result<(Vec<ScanEntry>, BTreeMap<(usize, u32), ScanId>)> {
+fn scans(ms: &MeasurementSet, metadata: &ArchiveMetadata) -> Result<(Vec<ScanEntry>, ScanIds)> {
     let table = ms.state().map_err(storage)?;
     let mut found = BTreeMap::<(usize, u32), BTreeSet<String>>::new();
     for entry in &metadata.main {
@@ -169,11 +168,7 @@ fn scans(
     Ok((scans, ids))
 }
 
-fn grids(
-    archive: &Plan,
-    metadata: &ArchiveMetadata,
-    scans: &BTreeMap<(usize, u32), ScanId>,
-) -> Result<Grids> {
+fn grids(archive: &Plan, metadata: &ArchiveMetadata, scans: &ScanIds) -> Result<Grids> {
     let mut planned = BTreeMap::<Key, GridInputs>::new();
     for (entry, file) in metadata.main.iter().zip(&archive.files) {
         if entry.feeds.iter().any(|&id| id != 0) {
@@ -227,46 +222,49 @@ fn grids(
         .collect()
 }
 
-fn admit_writer(archive: &Plan, catalogue: &Catalogue, grids: &Grids) -> Result<()> {
+fn plan_chunks(budget: usize, catalogue: &Catalogue, grids: &Grids) -> Result<Vec<u64>> {
     let mut grids_bytes = 0_usize;
-    let mut largest = 0_usize;
+    let mut per_time = Vec::with_capacity(grids.len());
     for (index, (_, grid)) in grids.iter().enumerate() {
         let partition = catalogue.partition(PartitionId(index as u32));
         let baselines = grid.baselines.len();
         let cells = baselines
             .saturating_mul(partition.frequencies_hz.len())
             .saturating_mul(partition.correlations.len());
-        // At one time, hold native values+flags+weights and their packing.
-        // Three payload-sized buffers cover native, encoded and compression
-        // output. Extra scalars are coordinates and the row's UVW/epoch.
+        // The writer materializes weights on disk over all channels. The
+        // auxiliary scalars are UVW, time centroid and exposure per baseline.
         let payload =
             cells.saturating_mul(size_of::<Complex32>() + size_of::<f32>() + size_of::<bool>());
-        largest = largest.max(
-            payload
-                .saturating_mul(3)
-                .saturating_add(baselines * 5 * size_of::<f64>()),
-        );
+        per_time.push(payload.saturating_add(baselines * 5 * size_of::<f64>()));
         grids_bytes = grids_bytes.saturating_add(
             2 * (baselines * size_of::<OrderedBaseline>()
                 + grid.times_s.len()
                     * (size_of::<f64>() + size_of::<FieldId>() + size_of::<ScanId>())),
         );
     }
-    let required = grids_bytes.saturating_add(largest);
-    if required > archive.writer_budget() {
-        return Err(over_budget(
-            "ASDM MSv4 grids and writer",
-            required,
-            archive.writer_budget(),
-        ));
-    }
-    Ok(())
+    // Native, packed and compression buffers can coexist while writing one
+    // complete chunk. Each interleaved dataset may also hold one unfinished
+    // chunk. Reserve enough for one integration first so a large single
+    // integration can use one-time chunks without reserving a held copy.
+    const WRITING_BUFFERS: usize = 3;
+    let largest = per_time.iter().copied().max().unwrap_or(0);
+    let minimum = grids_bytes.saturating_add(largest.saturating_mul(WRITING_BUFFERS));
+    let remaining = budget
+        .checked_sub(minimum)
+        .ok_or_else(|| over_budget("ASDM MSv4 grids and writer", minimum, budget))?;
+    let share = TARGET_BATCH_BYTES.min(remaining / (grids.len() + WRITING_BUFFERS));
+    Ok(grids
+        .iter()
+        .zip(per_time)
+        .map(|((_, grid), bytes)| (share / bytes.max(1)).clamp(1, grid.times_s.len()) as u64)
+        .collect())
 }
 
 fn start_datasets(
     set: &Msv4ProcessingSetWriter,
     catalogue: &Catalogue,
     grids: &Grids,
+    chunks: &[u64],
     options: &ImportOptions,
 ) -> Result<Vec<Msv4Writer>> {
     let stem = options
@@ -292,7 +290,7 @@ fn start_datasets(
                     creator: "casa-rs".into(),
                     creation_date: date.clone(),
                     chunks: [
-                        1,
+                        chunks[index],
                         grid.baselines.len() as u64,
                         entry.frequencies_hz.len() as u64,
                         entry.correlations.len() as u64,

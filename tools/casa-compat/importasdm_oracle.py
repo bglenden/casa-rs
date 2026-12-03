@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 import os
 import resource
+import struct
 import subprocess
 import sys
 from time import monotonic
@@ -98,16 +99,17 @@ def peak_rss_bytes():
     return rss if sys.platform == "darwin" else rss * 1024
 
 
-def native_import(source, destination, outformat, apply):
+def native_import(source, destination, outformat, apply, *, process_syspower=False):
     from casars import tasks
 
+    options = {**IMPORT_OPTIONS, "process_syspower": process_syspower}
     start = monotonic()
     if outformat == "msv2":
-        assert tasks.importasdm(asdm=source, vis=destination, applyflags=apply, **IMPORT_OPTIONS) is None
+        assert tasks.importasdm(asdm=source, vis=destination, applyflags=apply, **options) is None
     else:
         completion = tasks.run(
             "importasdm", asdm=source, vis=destination, applyflags=apply,
-            outformat=outformat, **IMPORT_OPTIONS,
+            outformat=outformat, **options,
         )
         assert completion.successful and completion.value is None, completion
         for loss in ("FLAG_CMD", "SOURCE", "WEATHER", "CALDEVICE"):
@@ -119,11 +121,12 @@ def native_import(source, destination, outformat, apply):
     }), flush=True)
 
 
-def reference_import(source, destination, apply):
+def reference_import(source, destination, apply, *, process_syspower=False):
     tasks = casa()
+    options = {**IMPORT_OPTIONS, "process_syspower": process_syspower}
     start = monotonic()
     assert tasks.importasdm(
-        asdm=str(source), vis=str(destination), applyflags=apply, **IMPORT_OPTIONS,
+        asdm=str(source), vis=str(destination), applyflags=apply, **options,
     ) is None
     assert destination.is_dir()
     print(json.dumps({
@@ -133,6 +136,16 @@ def reference_import(source, destination, apply):
 
 
 def seed_alma(archive, destination):
+    windows = {
+        row.findtext("spectralWindowId"): (row.findtext("name"), int(row.findtext("numChan")))
+        for row in ET.parse(archive / "SpectralWindow.xml").getroot().findall("row")
+    }
+    # The raw annotation names the 4096-channel window. CASA resolves that
+    # ID to a name and flags the selected 124-channel window with the same
+    # name, so a numeric-ID matcher alone must fail this test.
+    name = "ALMA_RB_06#BB_1#SW-01#FULL_RES"
+    assert windows["SpectralWindow_0"] == (name, 124)
+    assert windows["SpectralWindow_16"] == (name, 4096)
     destination.mkdir()
     for entry in archive.iterdir():
         if entry.name != "Flag.xml":
@@ -299,8 +312,72 @@ def check_seeded_alma(original, seeded):
         expected = baseline["FLAG"].copy()
         expected[select] = True
         np.testing.assert_array_equal(edited["FLAG"], expected)
+        # CASA leaves the independent row flag clear for this explicit SPW
+        # selection even though the command flags every element in its cell.
+        np.testing.assert_array_equal(edited["FLAG_ROW"], baseline["FLAG_ROW"])
         total += np.count_nonzero(select)
     assert total == 9, total
+
+
+def evla_power_selection(archive):
+    """Compute which original EVLA rows overlap scan 1 in raw integer ns.
+
+    The 6.7.6.14 oracle writes the whole binary chunk. Selecting from its MS
+    floating-point seconds would round away a sub-microsecond overlap at
+    the edge. Read only times from the raw attachment and compare actual
+    power values through casacore C++ in both outputs.
+    """
+    scans = ET.parse(archive / "Scan.xml").getroot()
+    scan, = [row for row in scans.findall("row") if row.findtext("scanNumber").strip() == "1"]
+    first, last = (int(scan.findtext(key)) for key in ("startTime", "endTime"))
+    selected = []
+    with (archive / "SysPower.bin").open("rb") as stream:
+        for line in stream:
+            if b"<content.bin>" in line:
+                break
+        else:
+            raise AssertionError("EVLA SYSPOWER has no MIME binary part")
+        assert stream.readline().strip() == b""
+
+        def integer():
+            return struct.unpack(">i", stream.read(4))[0]
+
+        def skip_text():
+            size = integer()
+            assert 0 <= size <= 65536, size
+            stream.seek(size, 1)
+
+        # The data header starts with the table and container entity IDs.
+        for _ in range(10):
+            skip_text()
+        integer()  # The old archive may leave the binary row count unspecified.
+        for _ in range(5904):
+            skip_text()  # antenna ID
+            skip_text()  # spectral window ID
+            integer()    # feed ID
+            midpoint, duration = struct.unpack(">qq", stream.read(16))
+            integer()    # receptor count
+            selected.append(midpoint + duration // 2 > first and midpoint - duration // 2 < last)
+            for _ in range(3):
+                present = stream.read(1)
+                assert present in (b"\x00", b"\x01"), present
+                if present == b"\x01":
+                    stream.seek(integer() * 4, 1)
+    mask = np.asarray(selected, dtype=bool)
+    assert np.count_nonzero(mask) == 432
+    return mask
+
+
+def compare_evla_power(archive, reference, actual):
+    mask = evla_power_selection(archive)
+    columns = {"ANTENNA_ID", "FEED_ID", "SPECTRAL_WINDOW_ID", "TIME", "INTERVAL",
+               "SWITCHED_DIFF", "SWITCHED_SUM", "REQUANTIZER_GAIN"}
+    with table(reference / "SYSPOWER") as expected, table(actual / "SYSPOWER") as native:
+        assert expected.nrows() == len(mask) and native.nrows() == np.count_nonzero(mask)
+        assert set(expected.colnames()) == set(native.colnames()) == columns
+        for name in sorted(columns):
+            compare_column(name, expected.getcol(name)[..., mask], native.getcol(name), "EVLA SYSPOWER")
+    print("EVLA SYSPOWER preserved all eight columns for 432 independently selected rows", flush=True)
 
 
 def save_xradio_reference(path, blocks, metadata):
@@ -509,6 +586,15 @@ def run(args):
         assert flag_difference(references["evla-commands"], references["evla-applied"]) == (
             2_852_672, 11_563, 6_948,
         )
+        archive = case_inputs["evla-applied"][0]
+        reference_power = (args.reference_directory or args.work) / "evla-syspower.ms"
+        if not reference_power.is_dir():
+            # Keep an optional reference directory read only.
+            reference_power = args.work / "evla-syspower.ms"
+            child(sys.executable, "--reference-syspower", archive, reference_power)
+        actual_power = args.work / "evla-syspower-native.ms"
+        child(args.native_python, "--import-syspower", archive, actual_power)
+        compare_evla_power(archive, reference_power, actual_power)
     if "alma" in fixtures:
         assert flag_difference(references["alma-commands"], references["alma-applied"]) == (0, 0, 0)
         check_seeded_alma(references["alma-applied"], references["alma-seeded"])
@@ -528,8 +614,14 @@ def main():
         if action == "--reference":
             reference_import(Path(sys.argv[2]), Path(sys.argv[3]), bool(int(sys.argv[4])))
             return
+        if action == "--reference-syspower":
+            reference_import(Path(sys.argv[2]), Path(sys.argv[3]), True, process_syspower=True)
+            return
         if action == "--import":
             native_import(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], bool(int(sys.argv[5])))
+            return
+        if action == "--import-syspower":
+            native_import(Path(sys.argv[2]), Path(sys.argv[3]), "msv2", True, process_syspower=True)
             return
         if action == "--read-xradio":
             check_xradio(Path(sys.argv[2]), Path(sys.argv[3]))
