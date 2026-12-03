@@ -125,16 +125,21 @@ impl ReplacingStore {
             .collect();
         let mut first = Ok(());
         for directory in touched {
-            #[cfg(not(unix))]
-            let synced = File::open(&directory).and_then(|handle| handle.sync_all());
-            #[cfg(unix)]
-            let synced = bound_root::subdirectory(&self.directory, &directory, false)
-                .and_then(|(handle, _)| handle.sync_all());
+            let synced = self.sync_directory(&directory);
             if let (Err(error), Ok(())) = (synced, &first) {
-                first = Err(io(error));
+                first = Err(error);
             }
         }
         first
+    }
+
+    pub(super) fn sync_directory(&self, directory: &Path) -> Result<(), StorageError> {
+        #[cfg(not(unix))]
+        let handle = File::open(self.root.join(directory)).map_err(io)?;
+        #[cfg(unix)]
+        let (handle, _) =
+            bound_root::subdirectory(&self.directory, directory, false).map_err(io)?;
+        handle.sync_all().map_err(io)
     }
 
     /// Record that `directory`'s entries changed; `created` adds the

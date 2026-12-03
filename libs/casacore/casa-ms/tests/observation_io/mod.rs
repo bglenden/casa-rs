@@ -34,6 +34,8 @@ mod split;
 mod times;
 #[path = "update.rs"]
 mod update;
+#[cfg(unix)]
+mod update_activation;
 #[path = "weights.rs"]
 mod weights;
 #[path = "work.rs"]

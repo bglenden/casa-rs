@@ -165,7 +165,7 @@ impl Msv4Update {
                     &store,
                     &dataset.path,
                     entry,
-                    base_group(dataset)?,
+                    base_group(dataset, entry)?,
                     &target.target.data_group,
                     &target.variable,
                     &options,
@@ -212,21 +212,17 @@ impl Msv4Update {
         if let Some((replacements, point)) = self.failure.lock().expect("failure hook").take() {
             store.fail_after(replacements, point);
         }
-        let partitions = self.partitions(&store, request, targets)?;
+        let partitions = self.partitions(&store, request, targets, declared)?;
         let units = partitions
             .iter()
             .flat_map(|partition| {
-                partition
-                    .targets
-                    .iter()
-                    .zip(targets)
-                    .flat_map(|(window, target)| {
-                        partition.selected.runs().iter().map(|run| Unit {
-                            partition: partition.id,
-                            variable: target.variable.clone(),
-                            times: window.chunk_rows(run.clone()),
-                        })
+                partition.targets.iter().flat_map(|window| {
+                    partition.selected.runs().iter().map(|run| Unit {
+                        partition: partition.id,
+                        variable: window.variable().to_owned(),
+                        times: window.chunk_rows(run.clone()),
                     })
+                })
             })
             .collect();
         let claim = claim(units)?;
@@ -263,7 +259,7 @@ impl Msv4Update {
             .map_err(storage)?,
         );
         let windows = self
-            .partitions(&store, request, targets)?
+            .partitions(&store, request, targets, declared)?
             .iter()
             .map(|partition| {
                 partition
@@ -274,12 +270,16 @@ impl Msv4Update {
             })
             .max()
             .unwrap_or(0);
-        Ok(windows.max(self.seed_bytes(declared)?))
+        Ok(windows.max(self.seed_bytes(&store, declared)?))
     }
 
     /// Activation may initialize groups beyond the selected partitions.
     /// Each dataset publishes before the next one is seeded.
-    fn seed_bytes(&self, targets: &[ResolvedTarget]) -> Result<usize, ObservationError> {
+    fn seed_bytes(
+        &self,
+        store: &ReplacingStore,
+        targets: &[ResolvedTarget],
+    ) -> Result<usize, ObservationError> {
         if !targets.iter().any(creates_group) {
             return Ok(0);
         }
@@ -296,7 +296,7 @@ impl Msv4Update {
             let peak = match initialization.bytes.get(group) {
                 Some(&bytes) => bytes,
                 None => {
-                    let bytes = self.group_seed_bytes(group)?;
+                    let bytes = self.group_seed_bytes(store, target)?;
                     initialization.bytes.insert(group.clone(), bytes);
                     bytes
                 }
@@ -306,9 +306,19 @@ impl Msv4Update {
         Ok(most)
     }
 
-    fn group_seed_bytes(&self, group: &str) -> Result<usize, ObservationError> {
+    fn group_seed_bytes(
+        &self,
+        store: &ReplacingStore,
+        target: &ResolvedTarget,
+    ) -> Result<usize, ObservationError> {
+        let group = target.target.data_group.as_str();
         let mut most = 0;
-        for dataset in &self.observation.datasets {
+        for (dataset, entry) in self
+            .observation
+            .datasets
+            .iter()
+            .zip(&self.observation.catalogue().partitions)
+        {
             if dataset
                 .groups
                 .iter()
@@ -316,14 +326,19 @@ impl Msv4Update {
             {
                 continue;
             }
-            let key = super::read_store::metadata_key(&dataset.path)?;
-            let header = self
-                .observation
-                .store
-                .size_key(&key)
-                .map_err(storage)?
-                .unwrap_or(0);
-            let base = base_group(dataset)?;
+            let base = base_group(dataset, entry)?;
+            let meta_bytes = |path: &str| {
+                let key = super::read_store::metadata_key(path)?;
+                let size = store
+                    .size_key(&key)
+                    .map_err(storage)?
+                    .ok_or_else(|| invalid(format!("missing Zarr metadata {}", key.as_str())))?;
+                Ok::<_, ObservationError>(super::decoded_group_metadata_bytes(size))
+            };
+            let header = meta_bytes(&dataset.path)?;
+            // The source visibility handle, raw header and new array
+            // description can coexist during seeding.
+            let visibility_meta = meta_bytes(base.values.path().as_str())?.saturating_mul(2);
             let visibility = chunk_bytes(&base.values)?;
             // Corrected holds an encoded chunk. Model also holds its
             // output, a weight subset, and one weight decoder at a time.
@@ -331,11 +346,18 @@ impl Msv4Update {
                 visibility
                     .saturating_mul(3)
                     .saturating_add(chunk_bytes(&base.weights)?.saturating_mul(2))
+                    .saturating_add(meta_bytes(base.weights.path().as_str())?)
             } else {
                 visibility.saturating_mul(2)
             };
             let bytes = super::GROUP_METADATA_OVERHEAD
-                .saturating_add(super::decoded_group_metadata_bytes(header))
+                .saturating_add(header)
+                .saturating_add(visibility_meta)
+                .saturating_add(seed_directory_bytes(
+                    &base.values,
+                    &dataset.path,
+                    &target.variable,
+                ))
                 .saturating_add(payload);
             most = most.max(bytes);
         }
@@ -349,40 +371,59 @@ impl Msv4Update {
         store: &Arc<ReplacingStore>,
         request: &AccessRequest,
         targets: &[&ResolvedTarget],
+        declared: &[ResolvedTarget],
     ) -> Result<Vec<Partition>, ObservationError> {
         let estimate = self.observation.estimate(request)?;
         let mut partitions = Vec::with_capacity(request.partitions.len());
         for (id, selection) in request.partitions.iter().zip(&estimate.partitions) {
-            let (dataset, _) = self.observation.dataset(*id)?;
+            let (dataset, entry) = self.observation.dataset(*id)?;
             let mut windows = Vec::with_capacity(targets.len());
             for target in targets {
                 let group = dataset
                     .groups
                     .iter()
                     .find(|group| group.record.name == target.target.data_group);
-                let path = |variable: &str| format!("{}/{variable}", dataset.path);
                 let channels = request.channels.clone();
-                let Some(group) = group else {
-                    if !creates_group(target) {
-                        return Err(request_error(format!(
-                            "{id:?} has no data group {}",
-                            target.target.data_group
-                        )));
+                let (group, destination) = match group {
+                    Some(group) => (group, None),
+                    None => {
+                        let creation = declared
+                            .iter()
+                            .find(|declaration| {
+                                creates_group(declaration)
+                                    && declaration.target.data_group == target.target.data_group
+                            })
+                            .ok_or_else(|| {
+                                request_error(format!(
+                                    "{id:?} has no data group {}",
+                                    target.target.data_group
+                                ))
+                            })?;
+                        let template = base_group(dataset, entry)?;
+                        if target.target.role != WritableRole::Visibilities
+                            && target.target.aliases == casa_observation::AliasScope::Refuse
+                        {
+                            return Err(request_error(format!(
+                                "group {} will share {:?} with {}; accept those aliases to write it",
+                                target.target.data_group, target.target.role, template.record.name
+                            )));
+                        }
+                        (template, Some(&creation.variable))
                     }
-                    let array = Array::new_with_metadata(
-                        Arc::clone(store),
-                        &path(&target.variable),
-                        base_group(dataset)?.values.metadata().clone(),
-                    )
-                    .map_err(storage)?;
-                    windows.push(Target::Visibilities(Window::new(array, channels)?));
-                    continue;
                 };
-                windows.push(match target.target.role {
-                    WritableRole::Visibilities => Target::Visibilities(Window::new(
-                        group.values.with_storage(Arc::clone(store)),
-                        channels,
-                    )?),
+                let planned = match target.target.role {
+                    WritableRole::Visibilities => {
+                        let array = match destination {
+                            Some(variable) => Array::new_with_metadata(
+                                Arc::clone(store),
+                                &format!("{}/{variable}", dataset.path),
+                                group.values.metadata().clone(),
+                            )
+                            .map_err(storage)?,
+                            None => group.values.with_storage(Arc::clone(store)),
+                        };
+                        Target::Visibilities(Window::new(array, channels)?)
+                    }
                     WritableRole::Flags => Target::Flags(Window::new(
                         group.flags.with_storage(Arc::clone(store)),
                         channels,
@@ -393,7 +434,17 @@ impl Msv4Update {
                         group.weights.with_storage(Arc::clone(store)),
                         0..catalogue_channels(self, *id),
                     )?),
-                });
+                };
+                if windows
+                    .iter()
+                    .any(|window: &Target| window.variable() == planned.variable())
+                {
+                    return Err(request_error(format!(
+                        "two bound targets write {}; bind it once",
+                        planned.variable()
+                    )));
+                }
+                windows.push(planned);
             }
             partitions.push(Partition {
                 id: *id,
@@ -409,18 +460,56 @@ fn creates_group(target: &ResolvedTarget) -> bool {
     target.target.create && target.target.role == WritableRole::Visibilities
 }
 
-fn base_group(
-    dataset: &super::read::Dataset,
-) -> Result<&super::read::GroupArrays, ObservationError> {
-    dataset
-        .groups
-        .iter()
-        .find(|group| group.record.name == "base")
-        .or_else(|| dataset.groups.first())
+fn base_group<'a>(
+    dataset: &'a super::read::Dataset,
+    entry: &PartitionEntry,
+) -> Result<&'a super::read::GroupArrays, ObservationError> {
+    entry
+        .initialization_group()
+        .and_then(|(index, _)| dataset.groups.get(index))
         .ok_or_else(|| invalid(format!("dataset {} has no base data group", dataset.path)))
 }
 
+/// Bound the paths retained before directory synchronization. Built-in
+/// slash encodings create one directory per prefix of the chunk grid.
+fn seed_directory_bytes<S>(array: &Array<S>, dataset: &str, variable: &str) -> usize {
+    let grid = array.chunk_grid_shape();
+    let last: Vec<_> = grid.iter().map(|extent| extent.saturating_sub(1)).collect();
+    let encoding = array.chunk_key_encoding();
+    let key = encoding.encode(&last);
+    let components = key.as_str().split('/').count();
+    let directories = if components == 1 {
+        0
+    } else if matches!(encoding.metadata().name(), "default" | "v2") {
+        grid.iter()
+            .take(grid.len().saturating_sub(1))
+            .scan(1_usize, |prefix, &extent| {
+                *prefix = prefix.saturating_mul(usize::try_from(extent).unwrap_or(usize::MAX));
+                Some(*prefix)
+            })
+            .fold(0, usize::saturating_add)
+    } else {
+        grid.iter().fold(components, |count, &extent| {
+            count.saturating_mul(usize::try_from(extent).unwrap_or(usize::MAX))
+        })
+    };
+    let path_bytes = dataset.len() + variable.len() + key.as_str().len() + 2;
+    // Include the dataset, the array, the chunk prefix and the store root.
+    // During sync the hash table and the drained vector both hold handles.
+    directories.saturating_add(4).saturating_mul(
+        2 * path_bytes + 4 * size_of::<std::path::PathBuf>() + 4 * size_of::<usize>(),
+    )
+}
+
 impl Target {
+    fn variable(&self) -> &str {
+        match self {
+            Self::Visibilities(window) => window.variable(),
+            Self::Flags(window) => window.variable(),
+            Self::Weights(window) => window.variable(),
+        }
+    }
+
     /// The grid times `times` widened to whole chunk rows of the variable.
     fn chunk_rows(&self, times: Range<usize>) -> Range<usize> {
         match self {
@@ -727,6 +816,9 @@ fn refuse_padding_changes(
     Ok(())
 }
 
+// The marker distinguishes a recoverable seed from a pre-existing array.
+const SEED_MARKER: &[u8] = b"casa-rs pending derived visibility group\n";
+
 fn seed_dataset_data_group(
     store: &Arc<ReplacingStore>,
     dataset: &str,
@@ -738,6 +830,7 @@ fn seed_dataset_data_group(
 ) -> Result<(), ObservationError> {
     let rel = dataset.trim_start_matches('/');
     let ds_meta_key = StoreKey::new(format!("{rel}/zarr.json")).map_err(storage)?;
+    let seed_key = StoreKey::new(format!("{rel}/{variable}/.casars-seeding")).map_err(storage)?;
     let ds_bytes = store
         .get(&ds_meta_key)
         .map_err(storage)?
@@ -748,17 +841,22 @@ fn seed_dataset_data_group(
         .and_then(serde_json::Value::as_object_mut)
         .ok_or_else(|| invalid(format!("dataset {dataset} has no data_groups map")))?;
     if let Some(group) = groups.get(group_name) {
-        return if group
+        if group
             .get("correlated_data")
             .and_then(serde_json::Value::as_str)
-            == Some(variable)
+            != Some(variable)
         {
-            Ok(())
-        } else {
-            Err(request_error(format!(
+            return Err(request_error(format!(
                 "data group {group_name} changed in {dataset}"
-            )))
-        };
+            )));
+        }
+        // Retry a failed directory sync after a successful header replacement.
+        store.sync_directory(Path::new(rel)).map_err(storage)?;
+        if owns_seed(store, &seed_key)? {
+            store.erase(&seed_key).map_err(storage)?;
+            store.sync().map_err(storage)?;
+        }
+        return Ok(());
     }
     let mut new_entry = groups
         .get(&base.record.name)
@@ -780,11 +878,6 @@ fn seed_dataset_data_group(
     let src_meta_key = StoreKey::new(format!("{rel}/{}/zarr.json", base.record.correlated_data))
         .map_err(storage)?;
     let dst_meta_key = StoreKey::new(format!("{rel}/{variable}/zarr.json")).map_err(storage)?;
-    if store.get(&dst_meta_key).map_err(storage)?.is_some() {
-        return Err(request_error(format!(
-            "cannot initialize {group_name}: {dst_path} already has an array"
-        )));
-    }
     let source = base.values.with_storage(Arc::clone(store));
     let destination =
         Array::new_with_metadata(Arc::clone(store), &dst_path, source.metadata().clone())
@@ -793,7 +886,29 @@ fn seed_dataset_data_group(
         .get(&src_meta_key)
         .map_err(storage)?
         .ok_or_else(|| invalid(format!("missing Zarr metadata {}", src_meta_key.as_str())))?;
+    let occupied = || {
+        request_error(format!(
+            "cannot initialize {group_name}: {dst_path} is occupied by a different array or seed"
+        ))
+    };
+    let pending = owns_seed(store, &seed_key)?;
+    let existing = store.size_key(&dst_meta_key).map_err(storage)?;
+    if let Some(bytes) = existing {
+        if !pending
+            || bytes != metadata.len() as u64
+            || store.get(&dst_meta_key).map_err(storage)?.as_ref() != Some(&metadata)
+        {
+            return Err(occupied());
+        }
+        erase_seed_chunks(store, &destination)?;
+    } else if !pending {
+        if store.size_key(&seed_key).map_err(storage)?.is_some() {
+            return Err(occupied());
+        }
+        store.set(&seed_key, SEED_MARKER.into()).map_err(storage)?;
+    }
     store.set(&dst_meta_key, metadata).map_err(storage)?;
+    store.sync().map_err(storage)?;
     let seeded = match group_name {
         "corrected" => copy_array_chunks(store, &source, &destination),
         "model" => seed_model_chunks(
@@ -813,17 +928,32 @@ fn seed_dataset_data_group(
     if let Err(error) = published {
         // No group references this array. Erase only the new array's keys
         // through the held directory, leaving earlier publications intact.
-        for indices in
-            &ArraySubset::new_with_shape(destination.chunk_grid_shape().to_vec()).indices()
-        {
-            let key = encoded_chunk_key(&destination, &indices)?;
-            store.erase(&key).map_err(storage)?;
-        }
+        erase_seed_chunks(store, &destination)?;
         store.erase(&dst_meta_key).map_err(storage)?;
         store.sync().map_err(storage)?;
         return Err(error);
     }
+    store.sync().map_err(storage)?;
+    store.erase(&seed_key).map_err(storage)?;
     store.sync().map_err(storage)
+}
+
+fn owns_seed(store: &ReplacingStore, key: &StoreKey) -> Result<bool, ObservationError> {
+    Ok(
+        store.size_key(key).map_err(storage)? == Some(SEED_MARKER.len() as u64)
+            && store.get(key).map_err(storage)?.as_deref() == Some(SEED_MARKER),
+    )
+}
+
+fn erase_seed_chunks(
+    store: &ReplacingStore,
+    destination: &Array<ReplacingStore>,
+) -> Result<(), ObservationError> {
+    for indices in &ArraySubset::new_with_shape(destination.chunk_grid_shape().to_vec()).indices() {
+        let key = encoded_chunk_key(destination, &indices)?;
+        store.erase(&key).map_err(storage)?;
+    }
+    Ok(())
 }
 
 fn is_safe_segment(segment: &str) -> bool {

@@ -288,10 +288,10 @@ impl UpdateSession {
             .filter(|target| {
                 creatable
                     && target.create
-                    && !catalogue
+                    && catalogue
                         .partitions
                         .iter()
-                        .any(|entry| entry.data_group(&target.data_group).is_some())
+                        .any(|entry| entry.data_group(&target.data_group).is_none())
             })
             .map(|target| target.data_group.clone())
             .collect();

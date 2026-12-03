@@ -90,6 +90,10 @@ impl<T: Cell> Window<T>
 where
     Vec<T>: FromArrayBytes,
 {
+    pub(super) fn variable(&self) -> &str {
+        self.array.path().as_str()
+    }
+
     /// Bind a window to an array whose layout is already available.
     pub(super) fn new(
         array: Array<ReplacingStore>,

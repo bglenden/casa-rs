@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
+import json
 from pathlib import Path
 import shutil
 
@@ -98,7 +99,8 @@ def test_clearcal_delmod_uvsub_formats(tmp_path, monkeypatch):
     assert not (part / "VISIBILITY_MODEL").exists()
 
 
-def test_uvsub_initializes_a_fresh_msv4_corrected_group(tmp_path, monkeypatch):
+@pytest.mark.parametrize("group", ["base", "raw"])
+def test_uvsub_initializes_a_fresh_msv4_corrected_group(tmp_path, monkeypatch, group):
     prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
     prepare_store(tmp_path, monkeypatch, "ms_trial.ps.zarr")
     original = _read_msv2_main("ms_trial.ms", sort_by_key=True)
@@ -106,7 +108,21 @@ def test_uvsub_initializes_a_fresh_msv4_corrected_group(tmp_path, monkeypatch):
     assert not (part / "VISIBILITY_CORRECTED").exists()
     assert not (part / "VISIBILITY_MODEL").exists()
 
+    metadata = part / "zarr.json"
+    if group == "raw":
+        document = json.loads(metadata.read_text())
+        groups = document["attributes"]["data_groups"]
+        groups["raw"] = groups.pop("base")
+        metadata.write_text(json.dumps(document))
     tasks.uvsub(vis="ms_trial.ps.zarr")
+    document = json.loads(metadata.read_text())
+    groups = document["attributes"]["data_groups"]
+    assert group in groups
+    assert groups["corrected"]["correlated_data"] == "VISIBILITY_CORRECTED"
+    if group == "raw":
+        # The MSv2 export maps a group named base to its required DATA column.
+        groups["base"] = groups.pop("raw")
+        metadata.write_text(json.dumps(document))
     tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="fresh_uvsub.ms", outformat="msv2")
     updated = _read_msv2_main("fresh_uvsub.ms", sort_by_key=True)
     np.testing.assert_array_equal(updated["data"], original["data"])
