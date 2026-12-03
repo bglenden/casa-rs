@@ -345,7 +345,7 @@ def test_transform_msv4_c6_refusals(tmp_path):
         ("spw", dict(regridms=True, spw="0:0~7^2", outputvis=str(tmp_path / "no_stride.ms"))),
         ("width", dict(
             regridms=True, mode="velocity", veltype="optical", restfreq="44GHz",
-            start="-430000m/s", width="-850000m/s", nchan=3, outputvis=str(tmp_path / "no_width.ms"),
+            start="-430000m/s", width="-1000000m/s", nchan=3, outputvis=str(tmp_path / "no_width.ms"),
         )),
     ):
         with pytest.raises(tasks.TaskParameterError) as refusal:
