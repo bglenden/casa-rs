@@ -481,10 +481,37 @@ mod tests {
             bundle.protocol.protocol_name,
             IMAGE_ANALYSIS_TASK_PROTOCOL_NAME
         );
-        assert_eq!(bundle.semantic.operations.len(), 11);
-        assert_eq!(bundle.parameter_surfaces.len(), 11);
-        assert_eq!(bundle.parameter_surfaces[0].surface.id(), "imhead");
-        assert_eq!(bundle.parameter_surfaces[10].surface.id(), "importfits");
+        let expected = [
+            "imhead",
+            "imstat",
+            "immoments",
+            "impv",
+            "imsubimage",
+            "imtrans",
+            "immath",
+            "impbcor",
+            "imregrid",
+            "feather",
+            "exportfits",
+            "importfits",
+        ];
+        assert_eq!(
+            bundle
+                .semantic
+                .operations
+                .iter()
+                .map(|operation| operation.name.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            bundle
+                .parameter_surfaces
+                .iter()
+                .map(|surface| surface.surface.id())
+                .collect::<Vec<_>>(),
+            expected
+        );
         for surface in &bundle.parameter_surfaces {
             surface.validate().unwrap_or_else(|errors| {
                 panic!(
@@ -498,7 +525,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            11
+            expected.len()
         );
         assert_eq!(
             bundle
@@ -511,10 +538,9 @@ mod tests {
                 .as_deref(),
             Some("--json-run <SOURCE>")
         );
-        assert_eq!(
-            bundle.projections.python.as_ref().unwrap()["module"],
-            "casars.tasks.image_analysis"
-        );
+        let python = bundle.projections.python.as_ref().unwrap();
+        assert_eq!(python["module"], "casars.tasks.image_analysis");
+        assert_eq!(python["functions"], serde_json::json!(expected));
     }
 
     #[test]
