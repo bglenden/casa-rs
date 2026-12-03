@@ -25,6 +25,7 @@ SIGNATURE = (
     "listfile='', listunfl=False, cachesize=50.0, overwrite=False)"
 )
 SELECTION = {"field": "J1617-7717", "scan": "1", "spw": "1"}
+DISJOINT = {**SELECTION, "field": "J1423-7829"}
 
 
 def task_signature():
@@ -145,6 +146,8 @@ def test_listobs_selected_record_text_and_overwrite(tmp_path, capsys):
     )
     assert full["numrecords"] == 1058 and full["nfields"] == 2
     assert {"scan_1", "scan_3", "field_0", "field_1"} <= full.keys()
+    # Scan 1 and the other field each have rows in window 1, but never together.
+    assert tasks.listobs(vis, listfile=tmp_path / "disjoint.txt", **DISJOINT) == {}
     assert source_files(vis) == source
 
 
@@ -176,6 +179,17 @@ for name, options in [
 ]:
     full = listobs(vis, listfile=f'casa-{name}.txt', **options)
     records[name] = {'rows': full['numrecords'], 'scan_3': 'scan_3' in full}
+sentinel = Path('casa-sentinel.txt')
+sentinel.write_text('keep the existing listing')
+try:
+    listobs(vis, listfile=str(sentinel), **selection)
+except RuntimeError as error:
+    assert 'already exists' in str(error)
+    assert sentinel.read_text() == 'keep the existing listing'
+else:
+    raise AssertionError('CASA replaced an existing listfile without overwrite=True')
+disjoint = {**selection, 'field': 'J1423-7829'}
+assert listobs(vis, listfile='casa-disjoint.txt', **disjoint) == {}
 Path('oracle.json').write_text(json.dumps(records, default=lambda value: value.tolist()))
 """
     proc = subprocess.run(
@@ -232,4 +246,7 @@ def test_listobs_selected_xradio_processing_set(tmp_path):
     with pytest.raises(RuntimeError, match="unflagged counts"):
         tasks.listobs(vis, listfile=listing, overwrite=True, listunfl=True)
     assert listing.read_text() == report
+    assert tasks.listobs(
+        vis, listfile=tmp_path / "disjoint-v4.txt", **{**DISJOINT, "spw": "0"}
+    ) == {}
     assert source_files(vis) == source
