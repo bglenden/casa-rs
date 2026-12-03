@@ -37,7 +37,7 @@ in `.ps.zarr`.
 | `tasks.flagdata(vis=…, mode=…, action=…)` | Summarize or apply flags (`summary`, `manual`, `clip`, `quack`, `shadow`, `elevation`, `tfcrop`, `rflag`, `extend`, `antint`, `list`) | Yes | [Observation-boundary flagging](#summarize-flags) with `flagbackup=False` on `apply`, explicit `outfile` for `savepars`, and full MSv4 selection | [Verify all modes, list mode, and preservation][flagdata-format-tests] |
 | `tasks.flagmanager(vis=…)` | Manage `.flagversions` backups | Yes | No (`vis` validation refusal; no MSv2 `.flagversions` backups) | [Verify flagmanager MSv4 refusal][flagdata-format-tests] |
 | `tasks.split(vis=…, outputvis=…, outformat=…)` | Select, average, and write a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings | [All four split pairings][transform-format-tests] |
-| `tasks.mstransform(vis=…, outputvis=…, outformat=…)` | Select, average, Hanning-smooth, regrid spectra, or subtract continuum into a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings, including same-frame spectral regridding | [All four mstransform pairings][transform-format-tests] |
+| `tasks.mstransform(vis=…, outputvis=…, outformat=…)` | Select, average, Hanning-smooth, regrid spectra, or subtract continuum into a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings, including fixed-field spectral regridding | [All four mstransform pairings][transform-format-tests] |
 | `tasks.concat(vis=…, concatvis=…, outformat=…)` | Concatenate multiple MeasurementSets into a new or existing store | Default / MSv2 target | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings | [All four concat pairings][transform-format-tests] |
 | `tasks.listobs(vis=…)` | Return a CASA summary record and optionally write a text listing | Yes | [Selected metadata and listing](#summarize-an-observation) with field, scan, time and window selection | [CASA pairing and XRADIO check][listobs-tests] |
 | `tasks.msexplore(vis=…)` | Summarize, export UV coverage, or plot MS data/metadata | Yes | [Summary, UV coverage, and MSv4 scatter/averaged plotting](#summarize-an-observation) (`preset="none"`, averaging, `color_by`, `iteraxis`, JSON/TXT/image export) | [MSv4 summary & plotting checks][msexplore-tests] and [MS format matrix][format-matrix-tests] |
@@ -783,11 +783,15 @@ to `"msv2"` when omitted on `split`/`mstransform` or matching existing
   (`createmms`), `combinespws`, `reindex=False`, `ddistart > 0`, `tileshape`, `usewtspectrum=True` into `outformat="msv2"`, and `docallib` on MSv4 raise typed parameter errors without
   publishing an output.
 - `tasks.mstransform(regridms=True)` can interpolate contiguous selected
-  channels onto one output grid of uniform channel width per input window in
-  the stored frequency frame. On the MSv4 route, frame changes, an explicit
-  `phasecenter`, multiple output windows per input (`nspw>1`), and
-  combinations with Hanning smoothing, time averaging, or continuum
-  subtraction raise typed errors before publication.
+  channels onto one output grid of uniform channel width per input window.
+  When an input or output uses MSv4, the task can change between TOPO,
+  BARY, and LSRK for one selected spectral data partition with a fixed
+  J2000 or ICRS field in the first observing session at a known observatory.
+  The reference grid uses the first selected MSv2 row or MSv4 integration.
+  Each input integration is interpolated with its own epoch.
+  Other frame changes, an explicit `phasecenter`, multiple output windows
+  per input (`nspw>1`), and combinations with Hanning smoothing, time
+  averaging, or continuum subtraction raise typed errors before publication.
   A regrid of several data groups requires shared flags, weights, UVW, and
   field grids. Channel averaging before regridding supports one data group
   at a time. For DATA-only regrids, MSv2 derives weights from sigma and MSv4
