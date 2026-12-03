@@ -12335,7 +12335,7 @@
       "unit_dimension": null,
       "semantic_role": "selection",
       "documentation": {
-        "summary": "Data groups to convert; empty converts every one.",
+        "summary": "Data groups to convert. Empty selects the active groups and reports omitted flag snapshots.",
         "details": "An MSv2's groups are base (DATA), corrected (CORRECTED_DATA) and model (MODEL_DATA). The first group named carries the flags, weights and UVW; a group not converted is reported as a loss.",
         "examples": [
           "[]",

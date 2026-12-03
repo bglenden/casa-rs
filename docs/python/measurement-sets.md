@@ -603,6 +603,10 @@ the specific losses.
 - MSv4 carries element flags. During conversion from MSv2, a row flag
   contributes to those element flags. The original row flag and flag
   categories cannot be reconstructed from the element flags.
+- By default, conversion carries the active observation and reports each
+  omitted named MSv4 flag snapshot. Named snapshots keep their independent
+  flags in the original processing set. Explicitly selecting a snapshot in
+  `datagroups` is refused by the current writers, which need shared flags.
 - MSv4 stores weights and has no `SIGMA` column. When the source lacks
   `SIGMA`, an MSv2 output derives it as `1 / sqrt(WEIGHT)` for positive
   weights.

@@ -32,11 +32,36 @@ use casa_observation::{Catalogue, FieldEphemeris, ObservationError};
 use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut};
 
 use super::{Loss, LossKind};
+#[cfg(feature = "msv4")]
+use crate::observation_io::flag_versions::is_flag_snapshot_group;
 use crate::observation_io::update::{request_error, storage};
 use crate::schema::SubtableId;
 
+/// The active data groups to convert by default, with `base` first.
+/// Omitted snapshots are included in the regular data-group loss inventory.
+pub(super) fn default_groups<'a>(
+    catalogues: impl IntoIterator<Item = &'a Catalogue>,
+) -> Vec<String> {
+    let mut groups = vec!["base".to_string()];
+    for group in catalogues.into_iter().flat_map(|catalogue| {
+        catalogue
+            .partitions
+            .iter()
+            .flat_map(|entry| &entry.data_groups)
+    }) {
+        #[cfg(feature = "msv4")]
+        if is_flag_snapshot_group(&group.name, &group.flags) {
+            continue;
+        }
+        if !groups.contains(&group.name) {
+            groups.push(group.name.clone());
+        }
+    }
+    groups
+}
+
 /// The data groups to convert into an MSv4: `requested`, each present in
-/// every partition, or every group of the source with `base` first.
+/// every partition, or the source's active groups with `base` first.
 #[cfg(feature = "msv4")]
 pub fn selected_groups(
     catalogue: &Catalogue,
@@ -44,17 +69,7 @@ pub fn selected_groups(
 ) -> Result<Vec<String>, ObservationError> {
     let groups: Vec<String> = match requested {
         Some(requested) => requested.to_vec(),
-        None => {
-            let mut groups = vec!["base".to_string()];
-            for entry in &catalogue.partitions {
-                for group in &entry.data_groups {
-                    if !groups.contains(&group.name) {
-                        groups.push(group.name.clone());
-                    }
-                }
-            }
-            groups
-        }
+        None => default_groups([catalogue]),
     };
     if groups.is_empty() {
         return Err(request_error(
@@ -71,14 +86,18 @@ pub fn selected_groups(
         )));
     }
     for entry in &catalogue.partitions {
-        if let Some(missing) = groups
-            .iter()
-            .find(|group| entry.data_group(group).is_none())
-        {
-            return Err(request_error(format!(
-                "partition {} has no data group {missing}",
-                entry.spectral_window
-            )));
+        for name in &groups {
+            let (_, group) = entry.data_group(name).ok_or_else(|| {
+                request_error(format!(
+                    "partition {} has no data group {name}",
+                    entry.spectral_window
+                ))
+            })?;
+            if is_flag_snapshot_group(name, &group.flags) {
+                return Err(request_error(format!(
+                    "flag snapshot {name} cannot be written as a visibility data group"
+                )));
+            }
         }
     }
     Ok(groups)

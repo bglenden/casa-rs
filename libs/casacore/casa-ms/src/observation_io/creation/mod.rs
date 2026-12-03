@@ -267,7 +267,8 @@ pub struct CreationOptions {
     /// `copypointing=False` deliberately writes an empty POINTING table.
     pub copy_pointing: bool,
     /// The data groups to write, the first carrying every role; `None`
-    /// writes every group of the inputs, `base` first.
+    /// writes each input's active groups, `base` first. Named flag snapshots
+    /// are reported as omitted data groups.
     pub data_groups: Option<Vec<String>>,
     /// The losses accepted; any other refuses the plan.
     pub accept: Vec<LossKind>,
