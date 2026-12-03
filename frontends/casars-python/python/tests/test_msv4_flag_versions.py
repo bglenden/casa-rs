@@ -16,11 +16,15 @@ from test_msexplore_formats import trial_store
 
 def current_flags(store, path):
     tasks.msconvert(vis=store, outputvis=path, datagroups=["base"], outformat="msv2")
+    return ordered_columns(path, ("FLAG",))["FLAG"]
+
+
+def ordered_columns(path, names):
     reader = table()
     assert reader.open(str(path))
     try:
         order = np.lexsort((reader.getcol("ANTENNA2"), reader.getcol("ANTENNA1"), reader.getcol("TIME")))
-        return reader.getcol("FLAG")[..., order]
+        return {name: reader.getcol(name)[..., order] for name in names}
     finally:
         assert reader.close()
 
@@ -270,3 +274,54 @@ def test_flagdata_failed_backup_preserves_flags_and_existing_snapshot(tmp_path):
             tasks.flagdata(vis=store, mode="manual", spw="0:1", flagbackup=backup)
         assert digests(store) == before
     assert tasks.flagmanager(vis=store, mode="list")[0]["name"] == "existing"
+
+
+@pytest.mark.parametrize("outformat", ["msv2", "msv4"])
+def test_conversion_carries_current_observation_and_reports_snapshot_loss(tmp_path, outformat):
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
+    original = tmp_path / "original.ms"
+    tasks.msconvert(vis=store, outputvis=original, outformat="msv2")
+    names = ("DATA", "FLAG", "WEIGHT", "UVW")
+    expected = ordered_columns(original, names)
+    assert (~expected["FLAG"][:, 1, :]).any()
+    expected["FLAG"][:, 1, :] = True
+    tasks.flagmanager(vis=store, mode="save", versionname="original", comment="pre-edit flags")
+    tasks.flagdata(vis=str(store), mode="manual", action="apply", spw="0:1", flagbackup=False)
+    source_digests = digests(store)
+
+    suffix = ".ms" if outformat == "msv2" else ".ps.zarr"
+    output = tmp_path / f"converted{suffix}"
+    result = tasks.msconvert(vis=store, outputvis=output, outformat=outformat)
+    assert result.successful, result.describe()
+    assert "data group flagversion_original is not converted" in result.value["losses"]
+    if outformat == "msv4":
+        reopened = tmp_path / "reopened.ms"
+        tasks.msconvert(vis=output, outputvis=reopened, outformat="msv2")
+        output = reopened
+    actual = ordered_columns(output, names)
+    for name in names:
+        np.testing.assert_array_equal(actual[name], expected[name], err_msg=name)
+
+    explicit = tmp_path / f"explicit{suffix}"
+    with pytest.raises((tasks.TaskExecutionError, tasks.TaskParameterError), match="flagversion|share"):
+        tasks.msconvert(vis=store, outputvis=explicit, outformat=outformat, datagroups=["base", "flagversion_original"])
+    assert not explicit.exists()
+    if outformat == "msv4":
+        with pytest.raises(tasks.TaskParameterError, match="flag snapshot flagversion_original"):
+            tasks.msconvert(vis=store, outputvis=explicit, outformat=outformat, datagroups=["flagversion_original"])
+        assert not explicit.exists()
+    assert digests(store) == source_digests
+    assert tasks.flagmanager(vis=store, mode="list")[0] == {"name": "original", "comment": "pre-edit flags"}
+
+
+def test_default_msv2_conversion_still_refuses_unrecognized_group(tmp_path):
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
+    header = store / "ms_trial_0" / "zarr.json"
+    metadata = json.loads(header.read_text())
+    groups = metadata["attributes"]["data_groups"]
+    groups["flagversion_foreign"] = groups["base"].copy()
+    header.write_text(json.dumps(metadata))
+    dest = tmp_path / "converted.ms"
+    with pytest.raises((tasks.TaskExecutionError, tasks.TaskParameterError), match="flagversion_foreign has no MSv2 column"):
+        tasks.msconvert(vis=store, outputvis=dest, outformat="msv2")
+    assert not dest.exists()
