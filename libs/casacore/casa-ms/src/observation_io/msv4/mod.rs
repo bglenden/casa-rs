@@ -15,6 +15,8 @@ mod catalogue_source;
 mod copy;
 mod cursor;
 mod ephemeris;
+#[cfg(unix)]
+pub(super) mod flag_versions;
 mod held;
 mod metadata;
 mod opening;

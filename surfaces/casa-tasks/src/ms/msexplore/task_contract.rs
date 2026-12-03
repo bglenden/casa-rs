@@ -450,7 +450,7 @@ pub fn msexplore_task_schema_bundle() -> TaskProviderContract {
             }),
             python: None,
         },
-        parameter_surfaces: ["msexplore", "plotms"]
+        parameter_surfaces: ["msexplore", "plotms", "listobs"]
             .into_iter()
             .map(|surface| {
                 builtin_surface_bundle(surface).unwrap_or_else(|error| {
@@ -551,13 +551,14 @@ mod tests {
         assert_eq!(bundle.semantic.operations.len(), 1);
         assert_eq!(bundle.semantic.operations[0].request_kind, "run");
         assert!(bundle.components.contains_key("MsExploreRunTaskRequest"));
+        let expected = ["msexplore", "plotms", "listobs"];
         assert_eq!(
             bundle
                 .parameter_surfaces
                 .iter()
                 .map(|surface| surface.surface.id())
                 .collect::<Vec<_>>(),
-            ["msexplore", "plotms"]
+            expected
         );
         assert!(
             bundle
@@ -570,7 +571,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            2
+            expected.len()
         );
     }
 

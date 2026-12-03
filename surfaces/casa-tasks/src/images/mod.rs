@@ -14,6 +14,7 @@ pub mod importfits;
 pub mod impv;
 pub mod imregrid;
 pub mod imsubimage;
+pub mod imtrans;
 pub mod task_contract;
 
 pub use casa_return::{

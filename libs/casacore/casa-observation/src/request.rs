@@ -130,6 +130,13 @@ pub enum WeightRequest {
         /// What a store without sigmas delivers.
         fallback: SigmaFallback,
     },
+    /// Observed weights for spectral regridding. Use inverse squared
+    /// `SIGMA_SPECTRUM` when it is defined, including MSv2 stores without
+    /// a `WEIGHT_SPECTRUM` column. Otherwise use the per-row sigma.
+    Observed {
+        /// What a store without sigmas delivers.
+        fallback: SigmaFallback,
+    },
 }
 
 /// What a store that holds no sigmas delivers for

@@ -16,6 +16,7 @@
 #[cfg(unix)]
 pub mod creation;
 mod field_namespace;
+mod flag_versions;
 #[cfg(unix)]
 mod geometry;
 mod grouping;
@@ -36,6 +37,9 @@ use std::path::Path;
 use casa_observation::Observation;
 
 pub use casa_observation::ObservationError;
+pub use flag_versions::{FlagMerge, FlagVersionEntry};
+#[cfg(all(unix, feature = "msv4"))]
+pub use msv4::flag_versions::Msv4FlagVersions;
 
 #[cfg(unix)]
 pub use creation::default_memory_bytes;
@@ -133,6 +137,9 @@ pub struct OpenOptions {
     /// visibility iterator does: use the row's `MEAS_FREQ_REF` for its
     /// channel frame. General measure metadata retains its own reference.
     pub visibility_frequency_frame: bool,
+    /// Skip casa-rs flag-version data groups while opening MSv4. Leave
+    /// scientific and foreign data groups visible. MSv2 ignores this option.
+    pub omit_owned_flag_versions: bool,
 }
 
 /// Whether the store at `path` is an MSv4 processing set: a Zarr group,

@@ -577,6 +577,7 @@ impl TableDatContents {
             .iter()
             .map(|b| match b {
                 VirtualColumnBinding::Forward { col_name, .. } => col_name.as_str(),
+                VirtualColumnBinding::MappedVisibility { virtual_col, .. } => virtual_col.as_str(),
                 VirtualColumnBinding::ScaledArray { virtual_col, .. } => virtual_col.as_str(),
                 VirtualColumnBinding::ScaledComplexData { virtual_col, .. } => virtual_col.as_str(),
                 VirtualColumnBinding::BitFlags { virtual_col, .. } => virtual_col.as_str(),
@@ -603,6 +604,20 @@ impl TableDatContents {
 
         for binding in virtual_bindings {
             match binding {
+                VirtualColumnBinding::MappedVisibility { virtual_col, .. } => {
+                    let type_name = super::virtual_mapped_array::MAPPED_VISIBILITY.to_string();
+                    let seq_nr = next_seq_nr;
+                    next_seq_nr += 1;
+                    dm_entries.push(DataManagerEntry {
+                        type_name: type_name.clone(),
+                        seq_nr,
+                        data: Vec::new(),
+                    });
+                    col_dm_map.insert(
+                        virtual_col.clone(),
+                        (seq_nr, type_name, virtual_col.clone()),
+                    );
+                }
                 VirtualColumnBinding::Forward { col_name, .. } => {
                     // Each ForwardColumnEngine binding gets its own DM entry.
                     let seq = next_seq_nr;
@@ -760,6 +775,17 @@ impl TableDatContents {
         // Inject engine-specific keywords into virtual column descriptors.
         for binding in virtual_bindings {
             match binding {
+                VirtualColumnBinding::MappedVisibility {
+                    virtual_col,
+                    stored_col,
+                } => {
+                    if let Some(desc) = columns.iter_mut().find(|c| c.col_name == *virtual_col) {
+                        desc.keywords.upsert(
+                            super::virtual_mapped_array::BACKING_COLUMN,
+                            Value::Scalar(ScalarValue::String(stored_col.clone())),
+                        );
+                    }
+                }
                 VirtualColumnBinding::Forward {
                     col_name,
                     ref_table,
@@ -954,7 +980,7 @@ impl TableDatContents {
                 } => {
                     if let Some(desc) = columns.iter_mut().find(|c| c.col_name == *col_name) {
                         desc.keywords.push(RecordField::new(
-                            "_VirtualTaQLColumn_CalcExpr".to_string(),
+                            super::virtual_taql_column::EXPR_KEYWORD.to_string(),
                             Value::Scalar(ScalarValue::String(expression.clone())),
                         ));
                     }

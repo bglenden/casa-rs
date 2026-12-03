@@ -577,6 +577,140 @@ fn request_for(mode: FlagDataMode) -> FlagDataRequest {
 }
 
 #[test]
+fn automatic_msv4_backup_admits_workspace_before_flagdata_mutates() {
+    let temp = tempdir().unwrap();
+    let v2 = create_multi_spw_ms(temp.path(), "backup-budget.ms", 1, 4, 4, false);
+    let path = convert_to_msv4(&v2, &temp.path().join("backup-budget.ps.zarr"));
+    let flags = snapshot_all_flags(&path);
+    let request = FlagDataRequest::default();
+    let policy = FlaggingRunPolicy {
+        budget_bytes: 32 << 10,
+        batch_bytes: 4096,
+    };
+
+    assert!(matches!(
+        run_observation_flagdata_with_policy(&path, &request, true, policy),
+        Err(FlaggingError::ObservationOverBudget {
+            what: "MSv4 flag versions",
+            required,
+            budget,
+        }) if required > budget
+    ));
+    assert_eq!(flags, snapshot_all_flags(&path));
+    let versions = casa_ms::observation_io::Msv4FlagVersions::open(&path).unwrap();
+    assert!(versions.list().unwrap().is_empty());
+    drop(versions);
+
+    let without_backup = FlagDataRequest {
+        flagbackup: false,
+        ..request
+    };
+    let report =
+        run_observation_flagdata_with_policy(&path, &without_backup, true, policy).unwrap();
+    assert!(report.report.changed_samples > 0);
+}
+
+#[test]
+fn automatic_backup_reader_skips_only_owned_snapshot_groups() {
+    let temp = tempdir().unwrap();
+    let v2 = create_multi_spw_ms(temp.path(), "backup-projection.ms", 1, 4, 4, false);
+    let path = convert_to_msv4(&v2, &temp.path().join("backup-projection.ps.zarr"));
+    let mut versions = casa_ms::observation_io::Msv4FlagVersions::open(&path).unwrap();
+    versions
+        .save("owned", "retained by the public reader")
+        .unwrap();
+    drop(versions);
+
+    let header = path.join("obs_0/zarr.json");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&header).unwrap()).unwrap();
+    let groups = document["attributes"]["data_groups"]
+        .as_object_mut()
+        .unwrap();
+    // An unrelated producer can use the same group-name prefix without
+    // writing a casa-rs-owned flag-version array.
+    groups.insert("flagversion_foreign".into(), groups["base"].clone());
+    std::fs::write(header, serde_json::to_vec(&document).unwrap()).unwrap();
+
+    let full = open(&path, &OpenOptions::default()).unwrap();
+    let scientific = open(
+        &path,
+        &OpenOptions {
+            omit_owned_flag_versions: true,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    let full = &full.catalogue().partitions[0];
+    let scientific = &scientific.catalogue().partitions[0];
+    assert!(full.data_group("flagversion_owned").is_some());
+    assert!(scientific.data_group("flagversion_owned").is_none());
+    assert!(scientific.data_group("flagversion_foreign").is_some());
+    assert!(scientific.data_group("base").is_some());
+
+    let before = snapshot_all_flags(&path);
+    let report = run_observation_flagdata_with_policy(
+        &path,
+        &FlagDataRequest::default(),
+        true,
+        FlaggingRunPolicy::default(),
+    )
+    .unwrap();
+    assert!(report.report.changed_samples > 0);
+    let versions = casa_ms::observation_io::Msv4FlagVersions::open(&path).unwrap();
+    assert!(
+        versions
+            .list()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.name == "flagdata_1")
+    );
+    versions
+        .restore("flagdata_1", casa_ms::observation_io::FlagMerge::Replace)
+        .unwrap();
+    assert_eq!(snapshot_all_flags(&path), before);
+}
+
+#[test]
+fn automatic_backup_uses_the_held_msv4_store_after_its_path_changes() {
+    use casa_ms::observation_io::{Msv4FlagVersions, open_update};
+    use casa_observation::{UpdateTarget, WritableRole};
+
+    let temp = tempdir().unwrap();
+    let v2 = create_multi_spw_ms(temp.path(), "backup-path.ms", 1, 4, 4, false);
+    let path = convert_to_msv4(&v2, &temp.path().join("backup-path.ps.zarr"));
+    let mut session = open_update(
+        &path,
+        &OpenOptions {
+            omit_owned_flag_versions: true,
+            ..OpenOptions::default()
+        },
+        &[UpdateTarget::new("base", WritableRole::Flags)],
+    )
+    .unwrap();
+
+    let relocated = temp.path().join("relocated.ps.zarr");
+    std::fs::rename(&path, &relocated).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(session.is_msv4());
+    let saved = session
+        .save_flag_backup(
+            [(PartitionId(0), 0)],
+            "flagdata",
+            "before the edit",
+            16 << 20,
+        )
+        .unwrap();
+    assert_eq!(saved, "flagdata_1");
+    assert!(std::fs::read_dir(&path).unwrap().next().is_none());
+    drop(session);
+    let versions = Msv4FlagVersions::open(&relocated).unwrap();
+    let listed = versions.list().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, saved);
+}
+
+#[test]
 fn sweep1_peak_memory_is_flat_in_group_count_on_msv2_and_msv4() {
     let temp = tempdir().expect("tempdir");
     let ns = [2usize, 8, 32];

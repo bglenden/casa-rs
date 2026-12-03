@@ -6,6 +6,10 @@ pub use axis::LegacySpectralGrid;
 mod frame_only;
 pub use frame_only::{reframe_staged_ms, stage_frame_only_ms};
 mod interpolate;
+#[cfg(all(unix, feature = "msv4"))]
+mod observation;
+#[cfg(all(unix, feature = "msv4"))]
+pub(super) use observation::ObservationWindow;
 mod partition;
 mod shift;
 mod tool_grid;
@@ -124,7 +128,7 @@ impl Plan {
         let frame =
             Frame::for_main_integration(input, options, first_integration, legacy.is_some())?
                 .map(Arc::new);
-        let mut budget = GridBudget::new(budget_bytes, frame.is_some());
+        let mut budget = GridBudget::new(budget_bytes);
         let table = input.spectral_window().map_err(ms_error)?;
         let is_combined = combined.is_some();
         let mut windows = BTreeMap::new();
@@ -205,7 +209,7 @@ impl Plan {
         budget_bytes: usize,
     ) -> Result<Self, MsTransformError> {
         let table = input.spectral_window().map_err(ms_error)?;
-        let mut budget = GridBudget::new(budget_bytes, true);
+        let mut budget = GridBudget::new(budget_bytes);
         let geometry = FrameGeometry::open(input, options, true)?;
         let mut windows = BTreeMap::<i32, Window>::new();
         let mut largest_windows = BTreeMap::<i32, i32>::new();
@@ -292,10 +296,7 @@ impl Plan {
             self.window_id(spw)
         };
         let window = self.windows.get_mut(&id).expect("selected window");
-        let dynamic = window.conversion.as_ref().filter(|frame| {
-            window.frame != frame.target_reference || frame.source_velocity.is_some()
-        });
-        let (interpolation, shift) = if let Some(frame) = dynamic {
+        if window.changes_frame() {
             let time = casa_ms::subtables::get_f64(input, row, "TIME").map_err(ms_error)?;
             let field =
                 casa_ms::subtables::get_i32(input, row, "FIELD_ID").map_err(ms_error)? as usize;
@@ -304,54 +305,10 @@ impl Plan {
                 .as_ref()
                 .is_some_and(|recent| time == recent.time && field == recent.field)
             {
-                let convert = frame.row_conversion(window.frame, time, field)?;
-                let mut recent = Recent {
-                    time,
-                    field,
-                    interpolation: None,
-                    shift: None,
-                };
-                if window.method == Method::FftShift {
-                    let output = &window.axis.centres_hz;
-                    if output.len() > 1 {
-                        let centre = window.frequencies[window.frequencies.len() / 2];
-                        let bandwidth =
-                            output[output.len() - 1] - output[0] + output[1] - output[0];
-                        let offset = convert(centre) - window.reference_centre_hz;
-                        recent.shift = Shift::new(-offset / bandwidth).map_err(ms_error)?;
-                    }
-                } else {
-                    let grid = window
-                        .frequencies
-                        .iter()
-                        .copied()
-                        .map(convert)
-                        .collect::<Vec<_>>();
-                    recent.interpolation = Some(
-                        Interpolation::plan(&grid, &window.sample_grid, window.method)
-                            .map_err(ms_error)?,
-                    );
-                }
-                window.recent = Some(recent);
+                window.recent = window.prepare_integration(time, field)?;
             }
-            let recent = window.recent.as_ref().expect("cached grid");
-            (
-                recent
-                    .interpolation
-                    .as_ref()
-                    .unwrap_or(&window.interpolation),
-                recent.shift,
-            )
-        } else {
-            (&window.interpolation, None)
-        };
-        Ok(Projection {
-            interpolation,
-            shift,
-            channel_map: window.channel_map.as_deref(),
-            output_len: window.axis.centres_hz.len(),
-            noise_scale: window.noise_scale,
-        })
+        }
+        Ok(window.integration_projection(window.recent.as_ref()))
     }
 
     pub(super) fn write_metadata(
@@ -422,24 +379,28 @@ fn earliest_integration(main: &Table, rows: &[usize]) -> Result<usize, MsTransfo
         .ok_or_else(|| invalid("No integration for cvel frame conversion.".into()))
 }
 
-struct GridBudget {
+pub(super) struct GridBudget {
     remaining: usize,
-    bytes_per_channel: usize,
 }
 
 impl GridBudget {
-    fn new(bytes: usize, dynamic: bool) -> Self {
+    pub(super) fn new(bytes: usize) -> Self {
+        Self { remaining: bytes }
+    }
+
+    fn bytes_per_channel(dynamic: bool) -> usize {
         // Allow for retained centre/width arrays, interpolation records and
         // temporary grid construction. A dynamic frame also retains a
         // second interpolation plan for the most recent visibility buffer.
-        Self {
-            remaining: bytes,
-            bytes_per_channel: if dynamic { 256 } else { 128 },
-        }
+        if dynamic { 256 } else { 128 }
     }
 
-    fn maximum_output_channels(&self, input: usize) -> Result<usize, MsTransformError> {
-        let count = (self.remaining / self.bytes_per_channel)
+    fn maximum_output_channels(
+        &self,
+        input: usize,
+        dynamic: bool,
+    ) -> Result<usize, MsTransformError> {
+        let count = (self.remaining / Self::bytes_per_channel(dynamic))
             .saturating_sub(input)
             .min(i32::MAX as usize);
         if count == 0 {
@@ -451,10 +412,15 @@ impl GridBudget {
         }
     }
 
-    fn charge(&mut self, input: usize, output: usize) -> Result<(), MsTransformError> {
+    fn charge(
+        &mut self,
+        input: usize,
+        output: usize,
+        dynamic: bool,
+    ) -> Result<(), MsTransformError> {
         let bytes = input
             .saturating_add(output)
-            .saturating_mul(self.bytes_per_channel);
+            .saturating_mul(Self::bytes_per_channel(dynamic));
         self.remaining = self.remaining.checked_sub(bytes).ok_or_else(|| {
             invalid(format!(
                 "Regridding {output} channels exceeds the {} byte grid budget.",
@@ -466,6 +432,86 @@ impl GridBudget {
 }
 
 impl Window {
+    fn changes_frame(&self) -> bool {
+        self.conversion.as_ref().is_some_and(|frame| {
+            self.frame != frame.target_reference || frame.source_velocity.is_some()
+        })
+    }
+
+    fn prepare_integration(
+        &self,
+        time: f64,
+        field: usize,
+    ) -> Result<Option<Recent>, MsTransformError> {
+        let Some(frame) = self.conversion.as_ref().filter(|_| self.changes_frame()) else {
+            return Ok(None);
+        };
+        let convert = frame.row_conversion(self.frame, time, field)?;
+        let mut recent = Recent {
+            time,
+            field,
+            interpolation: None,
+            shift: None,
+        };
+        if self.method == Method::FftShift {
+            let output = &self.axis.centres_hz;
+            if output.len() > 1 {
+                let centre = self.frequencies[self.frequencies.len() / 2];
+                let bandwidth = output[output.len() - 1] - output[0] + output[1] - output[0];
+                let offset = convert(centre) - self.reference_centre_hz;
+                recent.shift = Shift::new(-offset / bandwidth).map_err(ms_error)?;
+            }
+        } else {
+            let grid = self
+                .frequencies
+                .iter()
+                .copied()
+                .map(convert)
+                .collect::<Vec<_>>();
+            recent.interpolation =
+                Some(Interpolation::plan(&grid, &self.sample_grid, self.method).map_err(ms_error)?);
+        }
+        Ok(Some(recent))
+    }
+
+    fn integration_projection<'a>(&'a self, recent: Option<&'a Recent>) -> Projection<'a> {
+        let interpolation = recent.and_then(|plan| plan.interpolation.as_ref());
+        self.projection(
+            interpolation.unwrap_or(&self.interpolation),
+            recent.and_then(|plan| plan.shift),
+        )
+    }
+
+    fn projection<'a>(
+        &'a self,
+        interpolation: &'a Interpolation,
+        shift: Option<Shift>,
+    ) -> Projection<'a> {
+        Projection {
+            interpolation,
+            shift,
+            channel_map: self.channel_map.as_deref(),
+            output_len: self.axis.centres_hz.len(),
+            noise_scale: self.noise_scale,
+        }
+    }
+
+    fn signed_widths(&self, range: std::ops::Range<usize>, legacy: bool) -> Vec<f64> {
+        let widths = &self.axis.steps_hz[range];
+        if legacy || self.axis.centres_hz.first() < self.axis.centres_hz.last() {
+            widths.to_vec()
+        } else {
+            widths.iter().map(|width| -width).collect()
+        }
+    }
+
+    fn bandwidth(&self, range: std::ops::Range<usize>) -> f64 {
+        let centres = &self.axis.centres_hz[range.clone()];
+        let widths = &self.axis.steps_hz[range];
+        (centres[centres.len() - 1] - centres[0]).abs()
+            + (widths[0] + widths[widths.len() - 1]) / 2.
+    }
+
     fn new(
         (options, legacy): (&MsRegridOptions, Option<LegacySpectralGrid>),
         method: Method,
@@ -521,7 +567,8 @@ impl Window {
         {
             return Err(MsTransformError::LegacyRegridUnchanged);
         }
-        let maximum_channels = budget.maximum_output_channels(frequencies.len())?;
+        let maximum_channels =
+            budget.maximum_output_channels(frequencies.len(), conversion.is_some())?;
         let axis = match legacy {
             Some(
                 grid @ (LegacySpectralGrid::CenteredChannels { .. }
@@ -534,7 +581,7 @@ impl Window {
             _ => axis::output_axis(options, &converted, &converted_widths, maximum_channels)?,
         };
         let count = axis.centres_hz.len();
-        budget.charge(frequencies.len(), count)?;
+        budget.charge(frequencies.len(), count, conversion.is_some())?;
         let mut noise_scale = if needs_weight_scaling {
             (axis.steps_hz[0] / converted_widths[0]) * bins[0].len() as f64
         } else {
@@ -599,13 +646,8 @@ impl Window {
         legacy: bool,
     ) -> [(&'static str, Value); 8] {
         let centres = &self.axis.centres_hz[range.clone()];
-        let widths = &self.axis.steps_hz[range];
-        let signed_widths = if legacy || self.axis.centres_hz.first() < self.axis.centres_hz.last()
-        {
-            widths.to_vec()
-        } else {
-            widths.iter().map(|width| -width).collect()
-        };
+        let signed_widths = self.signed_widths(range.clone(), legacy);
+        let bandwidth = self.bandwidth(range);
         let array = |values: &[f64]| {
             Value::Array(ArrayValue::Float64(
                 Array1::from_vec(values.to_vec()).into_dyn(),
@@ -615,8 +657,6 @@ impl Window {
             .conversion
             .as_ref()
             .map_or(self.frame, |frame| frame.metadata_reference);
-        let bandwidth = (centres[centres.len() - 1] - centres[0]).abs()
-            + (widths[0] + widths[widths.len() - 1]) / 2.;
         [
             ("CHAN_FREQ", array(centres)),
             ("CHAN_WIDTH", array(&signed_widths)),
@@ -788,7 +828,7 @@ impl Frame {
         reference_field: usize,
         geometry: &Arc<FrameGeometry>,
     ) -> Result<Self, MsTransformError> {
-        let name = options.outframe.to_ascii_uppercase();
+        let name = options.outframe.trim().to_ascii_uppercase();
         let target_reference = if name == "SOURCE" {
             FrequencyRef::GEO
         } else {
@@ -1111,9 +1151,18 @@ mod tests {
 
     #[test]
     fn independent_windows_share_the_grid_allowance() {
-        let mut budget = GridBudget::new(256_000, true);
-        assert_eq!(budget.maximum_output_channels(500).unwrap(), 500);
-        budget.charge(500, 500).unwrap();
-        assert!(budget.maximum_output_channels(500).is_err());
+        let mut budget = GridBudget::new(256_000);
+        assert_eq!(budget.maximum_output_channels(500, true).unwrap(), 500);
+        budget.charge(500, 500, true).unwrap();
+        assert!(budget.maximum_output_channels(500, true).is_err());
+    }
+
+    #[test]
+    fn a_retained_static_window_can_use_the_space_a_frame_change_cannot() {
+        let mut budget = GridBudget::new(16 << 20);
+        assert!(budget.maximum_output_channels(65_536, true).is_err());
+        assert!(budget.maximum_output_channels(65_536, false).unwrap() >= 4);
+        budget.charge(65_536, 4, false).unwrap();
+        assert_eq!(budget.maximum_output_channels(32_000, true).unwrap(), 766);
     }
 }

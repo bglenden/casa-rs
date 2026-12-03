@@ -278,7 +278,7 @@ pub fn tool_channel_frequencies(
     } else if validate_moving_field {
         frame().map_err(|error| *error)?;
     }
-    let limit = GridBudget::new(budget_bytes, false).maximum_output_channels(centres.len())?;
+    let limit = GridBudget::new(budget_bytes).maximum_output_channels(centres.len(), false)?;
     Ok(axis::output_axis(options, &centres, &widths, limit)?.centres_hz)
 }
 

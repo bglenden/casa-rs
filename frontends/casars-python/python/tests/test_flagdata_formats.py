@@ -76,16 +76,7 @@ def test_flagdata_summary_counts_stored_flags_in_both_formats(tmp_path):
     assert selected_v4["flagged"] == selected_v2["flagged"] == 2
     assert selected_v4["total"] == selected_v2["total"] == 1536
 
-    with pytest.raises(ValueError, match="flagbackup=False"):
-        tasks.flagdata(vis=str(msv4), mode="manual", action="apply", flagbackup=True)
-    with pytest.raises(tasks.TaskParameterError, match="flagbackup=False") as refusal:
-        tasks.run("flagdata", vis=str(msv4), mode="manual", action="apply", flagbackup=True)
-    assert refusal.value.completion.parameter == "flagbackup"
-    assert digests(msv4) == before
-
-    with pytest.raises(tasks.TaskParameterError, match="MSv2") as mgr_refusal:
-        tasks.run("flagmanager", vis=str(msv4), mode="list")
-    assert mgr_refusal.value.completion.parameter == "vis"
+    assert tasks.flagmanager(vis=str(msv4), mode="list") == {"MS": str(msv4)}
     assert digests(msv4) == before
 
 

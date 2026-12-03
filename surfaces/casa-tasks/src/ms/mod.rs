@@ -5,6 +5,7 @@ pub mod casa_return;
 pub mod concat;
 pub mod flagmanager;
 pub mod front_end;
+pub mod listobs;
 pub mod msconvert;
 pub mod msexplore;
 pub mod task_contract;

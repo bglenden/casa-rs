@@ -1,7 +1,7 @@
 # casa-rs
 
 Truth class: current descriptive
-Last reality check: 2026-11-27
+Last reality check: 2026-12-02
 Verification: just docs-check
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
@@ -16,8 +16,9 @@ x86_64** and **macOS on Apple Silicon**. See [Installation](#installation).
 `tsdimaging` accept either format as input. With `msconvert`, pass either
 format as `vis` and choose the output format independently with
 `outformat="msv2"` or `outformat="msv4"`. See the [`msconvert` parameters](docs/reference/task-parameters.md#surface-msconvert).
-`mstransform` and `flagdata` still require MSv2, and `simobserve` writes MSv2.
-Broader task support is tracked in the [MeasurementSet format migration](https://github.com/bglenden/casa-rs/issues/1055).
+`simobserve` can create either format. Supported `mstransform` modes can read
+and write either format, and supported `flagdata` modes can update either
+format in place. See the [Python format support matrix](docs/python/measurement-sets.md#python-format-support).
 
 Matched benchmarks show speedups over CASA across a wide range of tasks and
 tools, including calibration, MeasurementSet transforms, plotting and image
@@ -41,9 +42,46 @@ are GPL-3.0-or-later. See [License](#license).
 Python is the user-facing surface, alongside reusable Rust libraries and
 command-line tasks.
 
+## 1.0 Release Goals
+
+1. **CASA Python task and tool compatibility with good performance.** Cover
+   the public scientific tasks and tools of CASA 6.7.6.14, including signatures,
+   options, return values, and scientific results. Compare behavior with CASA
+   and measure performance on representative end-to-end workloads. The
+   [compatibility reference](docs/reference/casa-compatibility.md) describes
+   the coverage available today.
+2. **MSv2 and MSv4 across the public MeasurementSet API.** Accept either format
+   on every public MeasurementSet input for operations both formats can
+   express. Let callers choose the format of a new MeasurementSet independently
+   of its inputs, and preserve the existing format for in-place updates.
+   Document and report any unrepresentable data or conversion losses. The
+   [format matrix](docs/python/measurement-sets.md#python-format-support)
+   records current support and links to the tests.
+3. **Core casacore and CASA capabilities in Rust with interoperable files.**
+   Provide idiomatic Rust APIs for tables and queries, MeasurementSets, images,
+   coordinates and measures, calibration, flagging, simulation, and imaging.
+   Verify bidirectional exchange for supported casacore files and verify
+   supported MSv4 stores against XRADIO. See the
+   [Rust libraries](#rust-libraries-and-source-layout) and [test suites](TESTING.md).
+
+### Deliberate limits
+
+- CASA's desktop viewers and interactive PlotMS window are outside the 1.0
+  Python and headless task scope. Python can render and inspect the plot data.
+  See the [Python surface decision](docs/adr/0017-python-first-surface.md).
+- Physical controls such as `tileshape` and `ddistart` describe MSv2
+  outputs. Raw casacore table access also applies to MSv2. MSv4 uses XRADIO
+  layouts, named coordinates, and data groups. Conversion reports independent
+  MSv2 row flags folded into element flags and named MSv4 flag snapshots omitted
+  by rewrites. See the [conversion limits](docs/python/measurement-sets.md#conversion-limits).
+- Specialized casacore storage managers and deployment options are added
+  when a dataset or deployment requires them. Custom C++ virtual column
+  engines also require their application-specific type and conversion code.
+  See the [storage backlog](https://github.com/bglenden/casa-rs/issues/12).
+
 ## CASA Compatibility
 
-The 61 CASA-named Python tasks match the parameter order, argument kinds and
+The 64 CASA-named Python tasks match the parameter order, argument kinds and
 defaults of CASA 6.7.6.14. Supported options and behavioral coverage vary by
 task. This list describes the source checkout. Published releases may lag
 it. See the [CASA compatibility reference](docs/reference/casa-compatibility.md)
@@ -53,8 +91,8 @@ for supported parameters, paired tests and remaining gaps.
 
 | Area | Tasks in `casars.tasks` |
 |---|---|
-| Imaging and image analysis | `exportfits`, `feather`, `imhead`, `immath`, `immoments`, `impbcor`, `importfits`, `impv`, `imregrid`, `imstat`, `imsubimage`, `tclean` |
-| MeasurementSets and flagging | `concat`, `flagdata`, `flagmanager`, `importvla`, `initweights`, `mstransform`, `split`, `statwt` |
+| Imaging and image analysis | `exportfits`, `feather`, `imhead`, `immath`, `immoments`, `impbcor`, `importfits`, `impv`, `imregrid`, `imstat`, `imsubimage`, `imtrans`, `tclean` |
+| MeasurementSets and flagging | `concat`, `flagdata`, `flagmanager`, `hanningsmooth`, `importvla`, `initweights`, `listobs`, `mstransform`, `split`, `statwt` |
 | Calibration and visibility models | `accor`, `appendantab`, `applycal`, `bandpass`, `blcal`, `calstat`, `clearcal`, `delmod`, `fluxscale`, `fringefit`, `ft`, `gaincal`, `gencal`, `getantposalma`, `getcalmodvla`, `getjyperkalma`, `listcal`, `pccor`, `polcal`, `polfromgain`, `rerefant`, `setjy`, `smoothcal`, `uvmodelfit`, `uvsub`, `wvrgcal` |
 | Plotting | `plotbandpass`, `plotms` (static plots), `plotweather` |
 | Simulation and observing utilities | `getephemtable`, `predictcomp`, `simalma`, `simanalyze`, `simobserve` |

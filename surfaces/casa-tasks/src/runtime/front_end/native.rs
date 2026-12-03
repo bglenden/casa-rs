@@ -125,7 +125,7 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
         #[cfg(feature = "calibration")]
         "flagdata" => crate::calibration::run_flagdata(task),
         #[cfg(feature = "calibration")]
-        "mstransform" | "split" => crate::calibration::run_mstransform(task),
+        "mstransform" | "split" | "hanningsmooth" => crate::calibration::run_mstransform(task),
         #[cfg(feature = "calibration")]
         id if crate::calibration::CALIBRATION_SURFACES.contains(&id) => {
             crate::calibration::cli::run_task(task)
@@ -162,12 +162,16 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
         "imregrid" => crate::images::imregrid::run(task),
         #[cfg(feature = "images")]
         "imsubimage" => crate::images::imsubimage::run(task),
+        #[cfg(feature = "images")]
+        "imtrans" => crate::images::imtrans::run(task),
         #[cfg(feature = "ms")]
         "concat" => crate::ms::concat::run(task),
         #[cfg(feature = "ms")]
         "flagmanager" => crate::ms::flagmanager::run(task),
         #[cfg(feature = "ms")]
         "msconvert" => crate::ms::msconvert::run_task(task),
+        #[cfg(feature = "ms")]
+        "listobs" => crate::ms::listobs::run(task),
         #[cfg(feature = "ms")]
         "msexplore" | "plotms" => {
             let payload = task

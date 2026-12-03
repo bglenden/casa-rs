@@ -49,6 +49,7 @@ pub(super) fn copy_subtables(
         };
         let destination = output_path.join(id.name());
         copy_attached_subtable(source, output_path, &destination)?;
+        let reference = strip_directory(&destination, output_path);
         if copy_external_links {
             copied.insert(
                 destination,
@@ -58,7 +59,7 @@ pub(super) fn copy_subtables(
             );
         }
         main.keywords_mut()
-            .upsert(id.name(), Value::TableRef(id.name().into()));
+            .upsert(id.name(), Value::TableRef(reference));
     }
 
     if copy_external_links {

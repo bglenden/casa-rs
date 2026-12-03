@@ -65,11 +65,22 @@ fn preflight_c6(
             "ddistart > 0 is unsupported on MSv4 or MSv4 output (#1055)",
         ));
     }
-    if options.regrid.is_some() {
-        return Err(c6_refusal(
-            "regridms",
-            "regridms is unsupported on MSv4 or MSv4 output (#1055)",
-        ));
+    if let Some(regrid) = &options.regrid {
+        if regrid.nspw != 1 {
+            return Err(c6_refusal("nspw", "MSv4 regridding requires nspw=1"));
+        }
+        let combinations = [
+            ("phasecenter", !regrid.phasecenter.trim().is_empty()),
+            ("hanning", options.hanning),
+            ("timeaverage", options.time_averaging.is_some()),
+            ("douvcontsub", options.continuum.is_some()),
+        ];
+        if let Some((parameter, _)) = combinations.into_iter().find(|(_, active)| *active) {
+            return Err(c6_refusal(
+                parameter,
+                format!("{parameter} cannot yet be combined with MSv4 regridding"),
+            ));
+        }
     }
     if options.combine_spws {
         return Err(c6_refusal(

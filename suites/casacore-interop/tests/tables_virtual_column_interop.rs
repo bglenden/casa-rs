@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Virtual column engine interop tests between Rust and C++ casacore.
 //!
-//! Tests cover ForwardColumnEngine and ScaledArrayEngine in the standard
-//! 2×2 matrix (CC, CR, RC, RR). These tests are skipped when `pkg-config
+//! Tests exercise virtual engines in the standard 2×2 matrix (CC, CR, RC, RR).
+//! C++ checks are skipped when `pkg-config
 //! casacore` is not available.
 
 #![cfg(feature = "cpp-interop-tests")]
@@ -21,6 +21,269 @@ fn table_cell<'a>(
     column: &str,
 ) -> Result<Option<&'a Value>, casa_tables::TableError> {
     table.cell_accessor(row_index, column)?.value()
+}
+
+const TAQL_ARRAY_SHAPES: [[usize; 2]; 2] = [[2, 3], [3, 2]];
+
+fn verify_taql_array_in_rust(path: &std::path::Path) {
+    let table = Table::open(TableOptions::new(path)).expect("reopen table");
+    assert_eq!(table.row_count(), 2);
+    assert!(table.is_virtual_column("calibrated"));
+    for (row, shape) in TAQL_ARRAY_SHAPES.into_iter().enumerate() {
+        let Some(Value::Array(ArrayValue::Float32(cell))) =
+            table_cell(&table, row, "calibrated").expect("computed cell")
+        else {
+            panic!("row {row}: expected a Float32 array");
+        };
+        assert_eq!(cell.shape(), shape, "row {row}");
+        for (index, value) in cell.indexed_iter() {
+            let input = (12 * row + 3 * index[1]) as f32 - index[0] as f32 - 2.0;
+            assert_eq!(*value, input * 2.5 + 0.75, "row {row}, index {index:?}");
+        }
+    }
+}
+
+#[test]
+fn cc_and_cr_virtual_taql_array() {
+    if !casacore_oracle_available() {
+        eprintln!("skipping CC/CR virtual TaQL array: C++ casacore not available");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("taql.tbl");
+    TableOracle::table_write(CppTableFixture::VirtualTaqlArray, &path).expect("C++ writes");
+    TableOracle::table_verify(CppTableFixture::VirtualTaqlArray, &path).expect("C++ reopens");
+    verify_taql_array_in_rust(&path);
+}
+
+#[test]
+fn rr_and_rc_virtual_taql_array() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("taql.tbl");
+    let schema = TableSchema::new(vec![
+        ColumnSchema::array_variable("samples", PrimitiveType::Float32, Some(2)),
+        ColumnSchema::array_variable("calibrated", PrimitiveType::Float32, Some(2)),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    for (row, shape) in TAQL_ARRAY_SHAPES.into_iter().enumerate() {
+        let cell = ArrayD::from_shape_fn(IxDyn(&shape).f(), |index| {
+            (12 * row + 3 * index[1]) as f32 - index[0] as f32 - 2.0
+        });
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "samples",
+                Value::Array(ArrayValue::Float32(cell)),
+            )]))
+            .unwrap();
+    }
+    table
+        .bind_taql_column("calibrated", "samples * 2.5 + 0.75")
+        .unwrap();
+    table.save(TableOptions::new(&path)).expect("Rust writes");
+    if casacore_oracle_available() {
+        TableOracle::table_verify(CppTableFixture::VirtualTaqlArray, &path).expect("C++ reopens");
+    }
+    verify_taql_array_in_rust(&path);
+}
+
+fn wide_visibility(row: usize, x: usize, y: usize) -> Complex64 {
+    Complex64::new(
+        16_777_217.0 + (9 * row + 3 * y + x) as f64,
+        -0.125 * (1 + row + x + 2 * y) as f64,
+    )
+}
+
+fn verify_mapping_in_rust(path: &std::path::Path) {
+    let table = Table::open(TableOptions::new(path)).expect("reopen table");
+    assert_eq!(table.row_count(), 3);
+    assert!(table.is_virtual_column("visibility"));
+    assert!(!table.is_cell_defined(2, "visibility").unwrap());
+    for (row, shape) in [[2, 3], [3, 2]].into_iter().enumerate() {
+        let Some(Value::Array(ArrayValue::Complex32(view))) =
+            table_cell(&table, row, "visibility").expect("cast cell")
+        else {
+            panic!("row {row}: expected a single-precision complex array");
+        };
+        let Some(Value::Array(ArrayValue::Complex64(backing))) =
+            table_cell(&table, row, "wide").expect("backing cell")
+        else {
+            panic!("row {row}: expected a double-precision complex array");
+        };
+        assert_eq!(view.shape(), shape);
+        assert_eq!(backing.shape(), shape);
+        for (index, value) in view.indexed_iter() {
+            let expected = wide_visibility(row, index[0], index[1]);
+            assert_eq!(backing[index], expected);
+            assert_eq!(
+                *value,
+                Complex32::new(expected.re as f32, expected.im as f32)
+            );
+        }
+    }
+}
+
+#[test]
+fn cc_and_cr_mapped_visibility() {
+    if !casacore_oracle_available() {
+        eprintln!("skipping CC/CR mapped visibility: C++ casacore not available");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mapped.tbl");
+    TableOracle::table_write(CppTableFixture::MappedVisibility, &path).expect("C++ writes");
+    TableOracle::table_verify(CppTableFixture::MappedVisibility, &path).expect("C++ reopens");
+    verify_mapping_in_rust(&path);
+    let mut table = Table::open(TableOptions::new(&path)).unwrap();
+    for manager in [
+        casa_tables::DataManagerKind::StandardStMan,
+        casa_tables::DataManagerKind::StManAipsIO,
+    ] {
+        let copy = dir.path().join(format!("mapped-copy-{manager:?}.tbl"));
+        table
+            .save(TableOptions::new(&copy).with_data_manager(manager))
+            .unwrap();
+        TableOracle::table_verify(CppTableFixture::MappedVisibility, &copy)
+            .expect("C++ reopens copy");
+        verify_mapping_in_rust(&copy);
+    }
+
+    let replacement = ArrayD::from_elem(IxDyn(&[2, 3]), Complex64::new(7.5, -3.25));
+    table
+        .cell_accessor_mut(0, "wide")
+        .unwrap()
+        .set(Value::Array(ArrayValue::Complex64(replacement.clone())))
+        .unwrap();
+    check_edited_mapped_cell(&table, 0);
+    {
+        let mut prepared = table.row_accessor_mut().prepare(&["wide"]).unwrap();
+        prepared.seek(2).unwrap();
+        prepared
+            .set_value_at(0, Value::Array(ArrayValue::Complex64(replacement)))
+            .unwrap();
+    }
+    check_edited_mapped_cell(&table, 2);
+    table.flush().unwrap();
+    let table = Table::open(TableOptions::new(&path)).unwrap();
+    for row in [0, 2] {
+        check_edited_mapped_cell(&table, row);
+    }
+}
+
+fn check_edited_mapped_cell(table: &Table, row: usize) {
+    assert!(table.is_cell_defined(row, "visibility").unwrap());
+    let Some(Value::Array(ArrayValue::Complex32(view))) =
+        table_cell(table, row, "visibility").unwrap()
+    else {
+        panic!("row {row}: mapped value missing after backing write");
+    };
+    assert_eq!(view.shape(), &[2, 3]);
+    assert!(
+        view.iter()
+            .all(|value| *value == Complex32::new(7.5, -3.25))
+    );
+}
+
+#[test]
+fn rr_and_rc_mapped_visibility() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mapped.tbl");
+    let schema = TableSchema::new(vec![
+        ColumnSchema::array_variable("wide", PrimitiveType::Complex64, Some(2)),
+        ColumnSchema::array_variable("visibility", PrimitiveType::Complex32, Some(2)),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    assert!(matches!(
+        table.bind_mapped_array_column("wide", "visibility"),
+        Err(casa_tables::TableError::Storage(message)) if message.contains("Complex32")
+    ));
+    for (row, shape) in [[2, 3], [3, 2]].into_iter().enumerate() {
+        let values = ArrayD::from_shape_fn(IxDyn(&shape).f(), |index| {
+            wide_visibility(row, index[0], index[1])
+        });
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "wide",
+                Value::Array(ArrayValue::Complex64(values)),
+            )]))
+            .unwrap();
+        if row == 0 {
+            table
+                .bind_mapped_array_column("visibility", "wide")
+                .unwrap();
+        }
+        let Some(Value::Array(ArrayValue::Complex32(view))) =
+            table_cell(&table, row, "visibility").unwrap()
+        else {
+            panic!("row {row}: mapped value missing from live table");
+        };
+        assert_eq!(view.shape(), shape);
+        assert_eq!(
+            view[[0, 0]],
+            Complex32::new([16_777_216.0, 16_777_226.0][row], -0.125 * (1 + row) as f32)
+        );
+    }
+    table.add_row(RecordValue::default()).unwrap();
+    assert!(matches!(
+        table.cell_accessor_mut(0, "visibility"),
+        Err(casa_tables::TableError::Storage(message)) if message.contains("backing column")
+    ));
+    let invalid_manager = dir.path().join("incremental.tbl");
+    let err = table
+        .save(
+            TableOptions::new(&invalid_manager)
+                .with_data_manager(casa_tables::DataManagerKind::IncrementalStMan),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("full saves require"));
+    assert!(!invalid_manager.exists());
+    let explicit = dir.path().join("explicit.tbl");
+    let bindings = std::collections::HashMap::from([(
+        "wide".to_owned(),
+        casa_tables::ColumnBinding {
+            data_manager: casa_tables::DataManagerKind::StandardStMan,
+            tile_shape: None,
+        },
+    )]);
+    let err = table
+        .save_with_bindings(TableOptions::new(&explicit), &bindings)
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("explicit storage-manager bindings")
+    );
+    assert!(!explicit.exists());
+    table.save(TableOptions::new(&path)).expect("Rust writes");
+    if casacore_oracle_available() {
+        TableOracle::table_verify(CppTableFixture::MappedVisibility, &path).expect("C++ reopens");
+    }
+    verify_mapping_in_rust(&path);
+    let mut table = Table::open(TableOptions::new(&path)).unwrap();
+    assert!(matches!(
+        table.cell_accessor_mut(0, "visibility"),
+        Err(casa_tables::TableError::Storage(message)) if message.contains("backing column")
+    ));
+}
+
+#[test]
+fn mapped_visibility_refuses_incompatible_shape_contracts() {
+    let fixed_backing = ColumnSchema::array_fixed("wide", PrimitiveType::Complex64, vec![2, 3]);
+    let variable = ColumnSchema::array_variable("visibility", PrimitiveType::Complex32, Some(2));
+    let wrong_fixed = ColumnSchema::array_fixed("visibility", PrimitiveType::Complex32, vec![3, 2]);
+    let wrong_rank = ColumnSchema::array_variable("wide", PrimitiveType::Complex64, Some(1));
+    for (view, backing) in [
+        (variable.clone(), fixed_backing.clone()),
+        (wrong_fixed, fixed_backing),
+        (variable, wrong_rank),
+    ] {
+        let mut table = Table::with_schema(TableSchema::new(vec![view, backing]).unwrap());
+        let error = table
+            .bind_mapped_array_column("visibility", "wide")
+            .unwrap_err();
+        assert!(error.to_string().contains("shape contract incompatible"));
+        assert!(!table.is_virtual_column("visibility"));
+    }
 }
 
 // ===================== ForwardColumnEngine =====================

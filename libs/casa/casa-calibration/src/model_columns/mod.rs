@@ -823,15 +823,6 @@ pub fn reset_scratch_columns_msv4(
         )??;
 
     let write_model = add_model || any_model;
-    if !any_corrected && !write_model {
-        let targets = [UpdateTarget {
-            create: true,
-            ..UpdateTarget::new("corrected", WritableRole::Visibilities)
-        }];
-        let _session = open_update(path, &OpenOptions::default(), &targets)?;
-        return Ok(());
-    }
-
     let mut targets = vec![UpdateTarget {
         create: true,
         ..UpdateTarget::new("corrected", WritableRole::Visibilities)
@@ -846,6 +837,7 @@ pub fn reset_scratch_columns_msv4(
         index
     });
     let session = open_update(path, &OpenOptions::default(), &targets)?;
+    session.initialize_msv4_targets()?;
     let observation = session.observation();
     let catalogue = observation.catalogue();
     for id in selected_partitions {

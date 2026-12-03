@@ -178,24 +178,27 @@ impl Msv4Observation {
             });
         }
         #[cfg(unix)]
-        let store = Arc::new(if matches!(profile, OpeningProfile::Catalogue) {
-            ReadStore::open_held(directory.clone())?
-        } else {
-            ReadStore::open_path(path)?
-        });
+        let store = Arc::new(
+            if matches!(profile, OpeningProfile::Catalogue) || options.omit_owned_flag_versions {
+                ReadStore::open_held(directory.clone())?
+            } else {
+                ReadStore::open_path(path)?
+            },
+        );
         #[cfg(not(unix))]
         let store = Arc::new(ReadStore::open_path(path)?);
         let metadata = held::metadata_bytes(&store)?;
         grant(metadata)?;
         let names = processing_set_names(&store)?;
         let only_group = profile.only_group();
+        let omit_versions = options.omit_owned_flag_versions;
         let projections: Vec<Projection> = names
             .iter()
-            .map(|name| project(&store, &format!("/{name}"), only_group))
+            .map(|name| project(&store, &format!("/{name}"), only_group, omit_versions))
             .collect();
         let decoded = names
             .iter()
-            .map(|name| held::dataset_bytes(&store, &format!("/{name}"), only_group))
+            .map(|name| held::dataset_bytes(&store, &format!("/{name}"), only_group, omit_versions))
             .sum::<Result<usize, _>>()?;
         grant(metadata.saturating_add(opening_bytes(&projections).max(decoded)))?;
         let mut observation = Self {
@@ -280,6 +283,12 @@ fn processing_set_names(store: &Arc<ReadStore>) -> Result<Vec<String>, Observati
     if text(root.attributes(), "type", "the processing set")? != "processing_set" {
         return Err(invalid("the root group is not a processing_set"));
     }
+    processing_set_datasets(store)
+}
+
+pub(super) fn processing_set_datasets(
+    store: &Arc<ReadStore>,
+) -> Result<Vec<String>, ObservationError> {
     let mut names = Vec::new();
     store.visit_directories("", |name| {
         if has_node(store, &format!("/{name}"))? {
@@ -333,7 +342,12 @@ pub(super) fn opening_bytes(projections: &[Projection]) -> usize {
 /// Dataset `path`'s opening, projected from its metadata. A dataset whose
 /// metadata does not state a shape projects nothing for it: opening refuses
 /// it, with the reason, before decoding it.
-fn project(store: &Arc<ReadStore>, path: &str, only_group: Option<&str>) -> Projection {
+fn project(
+    store: &Arc<ReadStore>,
+    path: &str,
+    only_group: Option<&str>,
+    omit_versions: bool,
+) -> Projection {
     let length = |name: &str| shape(store, &format!("{path}/{name}"), 0);
     let times = length("time");
     let baselines = length("baseline_id");
@@ -352,7 +366,7 @@ fn project(store: &Arc<ReadStore>, path: &str, only_group: Option<&str>) -> Proj
     };
     let records = Group::open(store.clone(), path)
         .ok()
-        .and_then(|group| selected_data_groups(group.attributes(), only_group).ok())
+        .and_then(|group| selected_data_groups(group.attributes(), only_group, omit_versions).ok())
         .unwrap_or_default();
     let mut field_datasets: Vec<&str> = records
         .iter()

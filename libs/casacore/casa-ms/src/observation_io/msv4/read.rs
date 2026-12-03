@@ -280,7 +280,11 @@ impl Msv4Observation {
         // Each field dataset's fields, by the dataset and its groups' UVW
         // frame.
         let mut contexts: Vec<((String, DirectionRef), Vec<FieldId>)> = Vec::new();
-        for record in selected_data_groups(attributes, profile.only_group())? {
+        for record in selected_data_groups(
+            attributes,
+            profile.only_group(),
+            self.open.omit_owned_flag_versions,
+        )? {
             let uvw = format!("{path}/{}", record.uvw);
             let uvw_frame = direction_frame(open_array(store, &uvw)?.attributes(), "UVW")?;
             let key = (record.field_and_source.clone(), uvw_frame);

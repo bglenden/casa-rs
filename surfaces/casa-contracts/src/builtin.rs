@@ -279,11 +279,12 @@ mod tests {
                     .map(|projection| &projection.adapter);
                 // These transform and single-dish selectors still omit the absent value
                 // after their domains widened to accept CASA variants.
-                let transform_variant = matches!(surface.id(), "mstransform" | "split")
-                    && matches!(
-                        binding.name.as_str(),
-                        "field" | "spw" | "scan" | "antenna" | "timerange"
-                    );
+                let transform_variant =
+                    matches!(surface.id(), "mstransform" | "split" | "hanningsmooth")
+                        && matches!(
+                            binding.name.as_str(),
+                            "field" | "spw" | "scan" | "antenna" | "timerange"
+                        );
                 let single_dish_timerange = matches!(
                     surface.id(),
                     "sdsmooth" | "sdbaseline" | "sdfit" | "sdatmcor"
@@ -341,6 +342,7 @@ mod tests {
             ("impv", false),
             ("imregrid", false),
             ("imsubimage", false),
+            ("listobs", false),
             ("simobserve", true),
             ("simalma", false),
             ("sdcal", false),

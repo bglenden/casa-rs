@@ -3,8 +3,8 @@
 
 use std::collections::VecDeque;
 
+use super::FlaggingUpdate;
 use casa_core::measures::MjdHighPrec;
-use casa_ms::observation_io::UpdateSession;
 use casa_ms::observation_io::selection::ObservationSelection;
 use casa_observation::{
     AccessRequest, BatchBuffers, CorrelationRequest, Grouping, Observation, PartitionId, ReadEvent,
@@ -73,7 +73,7 @@ pub(crate) fn run_tfcrop(
     plan: &FlaggingPlan,
     write_flags: bool,
     policy: FlaggingRunPolicy,
-    session: Option<&UpdateSession>,
+    session: Option<&FlaggingUpdate<'_>>,
 ) -> Result<ObservationFlagReport, FlaggingError> {
     let mut tracker = MemoryTracker::new(policy.budget_bytes);
     let Some(tfcrop_opts) = request.tfcrop else {
@@ -221,7 +221,7 @@ fn run_tfcrop_partition<'s>(
     tfcrop_opts: TfcropOptions,
     write_flags: bool,
     needs_model: bool,
-    session: Option<&'s UpdateSession>,
+    session: Option<&'s FlaggingUpdate<'s>>,
     shared_updater: &mut Option<Box<dyn casa_observation::Updater + 's>>,
     eff_batch: usize,
     sel_chans: &[usize],
@@ -255,7 +255,7 @@ fn run_tfcrop_partition<'s>(
     };
     let mut local_updater = if write_flags && shared_updater.is_none() {
         session
-            .map(|s| s.updater(&req, &[0]))
+            .map(|s| s.updater(&req))
             .transpose()
             .map_err(|e| map_obs_error("<obs>".as_ref(), e))?
     } else {

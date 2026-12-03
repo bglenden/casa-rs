@@ -270,7 +270,7 @@ impl UpdateSession {
 
     /// The session of `store`, its `targets` resolved, under `intent`.
     fn with(
-        mut store: Store,
+        store: Store,
         targets: &[UpdateTarget],
         intent: Intent,
     ) -> Result<Self, ObservationError> {
@@ -288,10 +288,10 @@ impl UpdateSession {
             .filter(|target| {
                 creatable
                     && target.create
-                    && !catalogue
+                    && catalogue
                         .partitions
                         .iter()
-                        .any(|entry| entry.data_group(&target.data_group).is_some())
+                        .any(|entry| entry.data_group(&target.data_group).is_none())
             })
             .map(|target| target.data_group.clone())
             .collect();
@@ -299,10 +299,10 @@ impl UpdateSession {
             .iter()
             .map(|target| resolve(catalogue, target, creatable, is_msv4, &creating))
             .collect::<Result<Vec<_>, _>>()?;
-        match &mut store {
+        match &store {
             Store::V2(update) => update.preflight(&targets)?,
             #[cfg(feature = "msv4")]
-            Store::V4(update) => update.prepare_targets(&targets)?,
+            Store::V4(_) => {}
         }
         Ok(UpdateSession {
             store,
@@ -313,6 +313,8 @@ impl UpdateSession {
     }
 
     /// The observation, for reading: the same store the updaters write.
+    /// On MSv4, its catalogue reflects the groups present when the session
+    /// opened. Open a fresh observation to read groups created by this session.
     #[must_use]
     pub fn observation(&self) -> &dyn Observation {
         match &self.store {
@@ -322,10 +324,77 @@ impl UpdateSession {
         }
     }
 
+    /// Whether the held update session writes an MSv4 processing set.
+    #[must_use]
+    pub fn is_msv4(&self) -> bool {
+        !matches!(self.store, Store::V2(_))
+    }
+
     /// The declared targets as the store resolved them.
     #[must_use]
     pub fn targets(&self) -> &[ResolvedTarget] {
         &self.targets
+    }
+
+    /// Save the MSv4 active flags as the next unused `<prefix>_N` version.
+    /// The selected partition and target indices must refer to the physical
+    /// flag arrays restored by the public flag-version operation.
+    ///
+    /// The session's intent covers both backup and subsequent updates.
+    /// Exclusive access to the session keeps live updaters out of the backup.
+    ///
+    /// # Errors
+    /// For an MSv2 store, an invalid or unrestorable target, insufficient
+    /// backup workspace, or a storage failure. Active flags are not changed.
+    #[cfg(unix)]
+    pub fn save_flag_backup(
+        &mut self,
+        selected: impl IntoIterator<Item = (PartitionId, usize)>,
+        prefix: &str,
+        comment: &str,
+        budget: usize,
+    ) -> Result<String, ObservationError> {
+        match &self.store {
+            #[cfg(feature = "msv4")]
+            Store::V4(update) => {
+                let targets = selected
+                    .into_iter()
+                    .map(|(partition, index)| {
+                        self.targets
+                            .get(index)
+                            .filter(|target| target.target.role == WritableRole::Flags)
+                            .map(|target| (partition, target.variable.as_str()))
+                            .ok_or_else(|| {
+                                request_error(format!(
+                                    "session target {index} is not a flag target"
+                                ))
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                update.save_flag_backup(targets, prefix, comment, budget)
+            }
+            Store::V2(_) => {
+                let _ = (selected, prefix, comment, budget);
+                Err(ObservationError::Unsupported {
+                    what: "observation-session flag backups on MSv2",
+                })
+            }
+        }
+    }
+
+    /// Initialize declared MSv4 destinations for an operation whose result
+    /// includes the newly seeded groups even when it writes no batches.
+    ///
+    /// # Errors
+    /// On an MSv2 store, or when the MSv4 store cannot publish the groups.
+    pub fn initialize_msv4_targets(&self) -> Result<(), ObservationError> {
+        match &self.store {
+            Store::V2(_) => Err(request_error(
+                "initializing data groups requires an MSv4 store",
+            )),
+            #[cfg(feature = "msv4")]
+            Store::V4(update) => update.prepare_targets(&self.targets),
+        }
     }
 
     /// What this store's updates guarantee on failure.
@@ -414,7 +483,7 @@ impl UpdateSession {
         match &self.store {
             Store::V2(update) => update.updater(request, &bound, claim),
             #[cfg(feature = "msv4")]
-            Store::V4(update) => update.updater(request, &bound, claim),
+            Store::V4(update) => update.updater(request, &bound, &self.targets, claim),
         }
     }
 
@@ -423,8 +492,8 @@ impl UpdateSession {
     /// it is given: what a pass that writes admits for it. On MSv2, the
     /// cells of the largest batch's rows, built or read and merged, and the
     /// mutation that writes them, or the seeding of a `MODEL_DATA` the
-    /// session creates; on MSv4, one partition's windows and the chunks
-    /// they replace.
+    /// session creates. On MSv4 it covers one partition's windows and the
+    /// chunks they replace, or the workspace to seed the declared groups.
     ///
     /// # Errors
     ///
@@ -447,7 +516,7 @@ impl UpdateSession {
         match &self.store {
             Store::V2(update) => update.write_bytes(request, &bound),
             #[cfg(feature = "msv4")]
-            Store::V4(update) => update.write_bytes(request, &bound),
+            Store::V4(update) => update.write_bytes(request, &bound, &self.targets),
         }
     }
 

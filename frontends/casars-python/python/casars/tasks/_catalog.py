@@ -99,6 +99,32 @@ def msexplore(
     """explore and export common MeasurementSet plotms-style plots"""
     return _run("msexplore", _explicit(locals(), ('vis', 'format', 'output', 'overwrite', 'selectdata', 'field', 'spw', 'timerange', 'uvrange', 'antenna', 'scan', 'correlation', 'observation', 'array', 'intent', 'feed', 'msselect', 'page_spec', 'preset', 'x_axis', 'y_axis', 'y_axis2', 'datacolumn', 'color_by', 'avgchannel', 'avgtime', 'avgscan', 'avgfield', 'avgbaseline', 'avgantenna', 'avgspw', 'scalar', 'freqframe', 'restfreq', 'veldef', 'iteraxis', 'gridrows', 'gridcols', 'xselfscale', 'yselfscale', 'xsharedaxis', 'ysharedaxis', 'title', 'xlabel', 'ylabel', 'symbol_size', 'showlegend', 'legendposition', 'showmajorgrid', 'showminorgrid', 'headeritems', 'max_points', 'plot_output', 'plot_format', 'flag_action', 'flag_xmin', 'flag_xmax', 'flag_ymin', 'flag_ymax', 'flag_plotindex', 'flag_panel', 'flag_extcorr', 'flag_extchannel', 'flag_selected', 'flag_apply', 'flag_output')))
 
+def listobs(
+    vis: StrPath = '',
+    selectdata: bool = True,
+    spw: str = '',
+    field: str = '',
+    antenna: str = '',
+    uvrange: str = '',
+    timerange: str = '',
+    correlation: str = '',
+    scan: str = '',
+    intent: str = '',
+    feed: str = '',
+    array: str = '',
+    observation: str | int = '',
+    verbose: bool = True,
+    listfile: StrPath = '',
+    listunfl: bool = False,
+    cachesize: float = 50.0,
+    overwrite: bool = False,
+) -> Any:
+    """Summarize a selected MeasurementSet by field and scan
+
+    CASA's ``listobs``: its parameters, defaults and return value.
+    """
+    return _call_casa(listobs, locals())
+
 def calibrate(
     *,
     mode: Literal['apply', 'export_corrected_data', 'fluxscale', 'gencal', 'solve_bandpass', 'solve_gain', 'stats', 'summary'] | object = _UNSET,
@@ -532,6 +558,32 @@ def split(
     CASA's ``split``: its parameters, defaults and return value.
     """
     return _call_casa(split, locals())
+
+def hanningsmooth(
+    vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    outputvis: StrPath = '',
+    keepmms: bool = True,
+    field: str = '',
+    spw: str = '',
+    scan: str = '',
+    antenna: str = '',
+    correlation: str = '',
+    timerange: str = '',
+    intent: str = '',
+    array: str = '',
+    uvrange: str = '',
+    observation: str | int = '',
+    feed: str = '',
+    smooth_spw: str | int | list[int] = '',
+    datacolumn: str = 'all',
+    *,
+    outformat: Literal['msv2', 'msv4'] = 'msv2',
+) -> Any:
+    """Apply Hanning smoothing to selected MeasurementSet spectra.
+
+    CASA's ``hanningsmooth``: its parameters, defaults and return value.
+    """
+    return _call_casa(hanningsmooth, locals())
 
 def applycal(
     vis: StrPath = '',
@@ -1249,6 +1301,17 @@ def imsubimage(
     CASA's ``imsubimage``: its parameters, defaults and return value.
     """
     return _call_casa(imsubimage, locals())
+
+def imtrans(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    outfile: StrPath = '',
+    order: str | int | list[str] = '',
+) -> Any:
+    """Permute and reverse CASA image axes
+
+    CASA's ``imtrans``: its parameters, defaults and return value.
+    """
+    return _call_casa(imtrans, locals())
 
 def immath(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
@@ -2017,6 +2080,6 @@ def sdatmcor(
     """
     return _call_casa(sdatmcor, locals())
 
-TASK_SURFACES = ('msexplore', 'calibrate', 'importvla', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor')
+TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor')
 
-__all__ = ['TASK_SURFACES', 'msexplore', 'calibrate', 'importvla', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor']
+__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor']

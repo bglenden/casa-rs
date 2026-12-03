@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use casa_flagging::{FlagMerge, FlagVersionEntry};
 
 /// JSON request accepted by the native `mstransform` provider, for its
-/// `mstransform` and `split` surfaces.
+/// `mstransform`, `split`, and `hanningsmooth` surfaces.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MsTransformTaskRequest {
     /// Input MeasurementSet.
@@ -24,6 +24,9 @@ pub struct MsTransformTaskRequest {
     /// CASA spectral-window selector.
     #[serde(default)]
     pub spw: String,
+    /// `hanningsmooth`: input spectral-window IDs to smooth.
+    #[serde(default)]
+    pub smooth_spw: Option<serde_json::Value>,
     /// `split`: adjacent channels to average.
     #[serde(default = "default_width")]
     pub width: usize,
@@ -193,11 +196,11 @@ pub struct FlagManagerMutationResult {
     pub oldname: Option<String>,
 }
 
-/// Canonical provider bundle for `mstransform` and `split`.
+/// Canonical provider bundle for `mstransform`, `split`, and `hanningsmooth`.
 pub fn mstransform_task_schema_bundle() -> TaskProviderContract {
     one_shot_contract::<MsTransformTaskRequest, casa_mstransform::MsTransformReport>(
         "casa_ms_transform_task",
-        &["mstransform", "split"],
+        &["mstransform", "split", "hanningsmooth"],
     )
 }
 

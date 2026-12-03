@@ -27,6 +27,7 @@ use serde_json::json;
 use thiserror::Error;
 
 use casa_ms::MeasurementSet;
+pub use casa_ms::observation_io::{FlagMerge, FlagVersionEntry};
 use casa_ms::schema::main_table::{OptionalMainColumn, VisibilityDataColumn};
 use casa_ms::selection::syntax::{ChannelSelection, parse_spw_selector};
 use casa_ms::selection::{
@@ -80,6 +81,8 @@ mod version_backup;
 mod version_storage;
 pub use clip_models::{FlagDataModelFactory, FlagDataModelPredictor};
 pub use summary::{FlagCounts, FlagSummaryBreakdown, FlagSummaryOptions};
+#[cfg(unix)]
+pub(crate) use version_backup::autosave_comment;
 pub use version_backup::{
     save_next_casa_flag_backup, save_next_flag_backup, save_next_flag_backup_without_replacing,
     save_next_partition_flag_backup,
@@ -453,28 +456,6 @@ pub struct FlagDataReport {
     pub summary: Option<FlagSummaryBreakdown>,
 }
 
-/// Flag-version merge behavior.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum FlagMerge {
-    /// Replace destination flags.
-    #[default]
-    Replace,
-    /// Logical OR source and destination flags.
-    Or,
-    /// Logical AND source and destination flags.
-    And,
-}
-
-/// One `flagmanager` list entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct FlagVersionEntry {
-    /// Version name.
-    pub name: String,
-    /// Version comment.
-    pub comment: String,
-}
-
 /// Native flagging errors.
 #[derive(Debug, Error)]
 pub enum FlaggingError {
@@ -623,7 +604,7 @@ pub enum FlaggingError {
 }
 
 impl FlagDataRequest {
-    fn check_cancelled(&self) -> Result<(), FlaggingError> {
+    pub(crate) fn check_cancelled(&self) -> Result<(), FlaggingError> {
         check_cancelled(self.cancellation.as_ref())
     }
 }

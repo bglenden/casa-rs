@@ -340,6 +340,11 @@
     "pol": "cStr",
     "backup_hosts": "cStrVec"
   },
+  "hanningsmooth": {
+    "outputvis": "cStr",
+    "keepmms": "cBool",
+    "datacolumn": "cStr"
+  },
   "imhead": {
     "mode": "cStr",
     "hdkey": "cStr",
@@ -451,6 +456,9 @@
     "stretch": "cBool",
     "keepaxes": "cIntVec"
   },
+  "imtrans": {
+    "outfile": "cStr"
+  },
   "initweights": {
     "wtmode": "cStr",
     "tsystable": "cPath",
@@ -465,6 +473,14 @@
     "spw": "cStr",
     "listfile": "cStr",
     "pagerows": "cInt"
+  },
+  "listobs": {
+    "selectdata": "cBool",
+    "verbose": "cBool",
+    "listfile": "cStr",
+    "listunfl": "cBool",
+    "cachesize": "cFloat",
+    "overwrite": "cBool"
   },
   "mstransform": {
     "outputvis": "cStr",

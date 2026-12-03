@@ -83,9 +83,21 @@ pub(super) fn select_input(
         ));
     }
     let view_factory = options.input_view.as_deref();
+    let data_column = if options.corrected_or_data
+        && request.data_column == TransformDataColumn::CorrectedData
+        && !input
+            .main_table()
+            .schema()
+            .is_some_and(|schema| schema.contains_column("CORRECTED_DATA"))
+    {
+        tracing::warn!("Input CORRECTED_DATA does not exist. Will use DATA");
+        TransformDataColumn::Data
+    } else {
+        request.data_column
+    };
     let mut visibility = VisibilityColumns::resolve(
         &input,
-        request.data_column,
+        data_column,
         options.visibility_columns.as_deref(),
         &request.input_ms,
         view_factory,

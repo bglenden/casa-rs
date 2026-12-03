@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Exercise split, mstransform, and concat across MSv2 and MSv4 pairings."""
+"""Exercise split, mstransform, hanningsmooth, and concat across MS format pairings."""
 
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 from shutil import copytree
 
@@ -151,6 +153,370 @@ def test_mstransform_all_four_format_pairings(tmp_path, informat, outformat):
     np.testing.assert_allclose(baseline["weight"][0, 0], 16. / np.sum(kernel ** 2), rtol=2e-7)
 
 
+@pytest.mark.parametrize("informat", ("msv2", "msv4"))
+@pytest.mark.parametrize("outformat", ("msv2", "msv4"))
+@pytest.mark.parametrize("smooth_spw", ([0], "7~9"))
+def test_hanningsmooth_selected_spectrum(tmp_path, informat, outformat, smooth_spw):
+    source = _planted_input(tmp_path / "hanning_input")
+    with closing(table()) as tb:
+        assert tb.open(str(source), nomodify=False)
+        flags = tb.getcell("FLAG", 0)
+        flags[0, 3] = True
+        assert tb.putcell("FLAG", 0, flags)
+    if informat == "msv4":
+        source = _to_msv4(source)
+    output = tmp_path / ("hanning.ms" if outformat == "msv2" else "hanning.ps.zarr")
+    assert tasks.hanningsmooth(
+        vis=source, outputvis=output, spw="0:1~6",
+        smooth_spw=smooth_spw, datacolumn="data", outformat=outformat,
+    ) is None
+    assert (output / ("table.dat" if outformat == "msv2" else "zarr.json")).is_file()
+
+    baseline = _baseline(output)
+    np.testing.assert_allclose(baseline["time"][0], FIRST_TIME, rtol=0, atol=2e-6)
+    if smooth_spw == [0]:
+        # Take one quarter of each neighbor and half of the center, even
+        # when the center or either neighbor is flagged. Flag the edges
+        # of the channel selection and the three outputs that span input 3.
+        values = [4 + 2j, 9.5 - 4j, 9 + 0.5j, 5.5 + 8.5j, 15.5 + 9.5j, 40 - 2j]
+        flags = [True, True, True, True, False, True]
+    else:
+        # The selected window is outside the requested smoothing range.
+        values = [4 + 2j, 10 - 10j, 14 + 2j, -2 + 8j, 12 + 16j, 40 - 2j]
+        flags = [False, False, True, False, False, False]
+    np.testing.assert_array_equal(baseline["data"][0, :, 0], values)
+    np.testing.assert_array_equal(baseline["flag"][0, :, 0], flags)
+
+
+@pytest.mark.parametrize("channels", (1, 2))
+def test_hanningsmooth_flags_short_selected_spectra(tmp_path, channels):
+    source = _planted_input(tmp_path / "short_hanning_input")
+    output = tmp_path / "short_hanning.ps.zarr"
+    tasks.hanningsmooth(
+        vis=source, outputvis=output, spw=f"0:1~{channels}",
+        datacolumn="data", outformat="msv4",
+    )
+
+    baseline = _baseline(output)
+    # CASA retains the acquired edge values and flags every selected sample
+    # when the selection has no interior channel for a three-tap kernel.
+    np.testing.assert_array_equal(baseline["data"][0, :, 0], [4 + 2j, 10 - 10j][:channels])
+    np.testing.assert_array_equal(baseline["flag"][:, :, 0], np.ones((4, channels), dtype=bool))
+
+
+def test_hanningsmooth_rejects_reversed_window_range_before_writing(tmp_path):
+    source = _planted_input(tmp_path / "invalid_hanning_input")
+    output = tmp_path / "invalid_hanning.ms"
+    with pytest.raises(ValueError, match="smooth_spw"):
+        tasks.hanningsmooth(vis=source, outputvis=output, smooth_spw="1~0")
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(("column", "input_format", "expected"), [
+    ("data", "msv2", 8. / 3.),
+    ("data", "msv4", 24.),
+    ("model", "msv2", 8. / 3.),
+    ("model", "msv4", 8. / 3.),
+])
+def test_hanningsmooth_obeys_visibility_column_noise_rules(tmp_path, column, input_format, expected):
+    v2 = _planted_input(tmp_path / "hanning_noise_input")
+    if column == "model":
+        tasks.clearcal(vis=v2, addmodel=True)
+    with closing(table()) as writer:
+        assert writer.open(str(v2), nomodify=False)
+        assert writer.putcell("WEIGHT", 0, np.full(4, 9.))
+        assert writer.putcell("SIGMA", 0, np.ones(4))
+    source = v2 if input_format == "msv2" else _to_msv4(v2)
+    output = tmp_path / "hanning_noise_output.ps.zarr"
+    tasks.hanningsmooth(
+        vis=source, outputvis=output, spw="0:0~2", datacolumn=column, outformat="msv4",
+    )
+    baseline = _baseline(output)
+    # The only unflagged output is the center of the three selected channels.
+    # Its inverse variance is the source weight divided by 1/16 + 1/4 + 1/16.
+    np.testing.assert_array_equal(baseline["flag"][0, :, 0], [True, False, True])
+    assert baseline["weight"][0, 0] == pytest.approx(expected)
+
+
+def test_hanningsmooth_zero_weight_does_not_flag_a_finite_visibility(tmp_path):
+    v2 = _planted_input(tmp_path / "hanning_zero_weight_input")
+    tasks.clearcal(vis=v2)
+    with closing(table()) as writer:
+        assert writer.open(str(v2), nomodify=False)
+        assert writer.addcols({
+            "WEIGHT_SPECTRUM": {"valueType": "float", "ndim": 2, "shape": np.array([4, 8], dtype=np.int32)},
+        })
+        weights = np.ones((4, 8, writer.nrows()), dtype=np.float32)
+        weights[0, 1, 0] = 0.
+        assert writer.putcol("WEIGHT_SPECTRUM", weights)
+    output = tmp_path / "hanning_zero_weight_output.ps.zarr"
+    tasks.hanningsmooth(
+        vis=v2, outputvis=output, spw="0:0~2", datacolumn="corrected", outformat="msv4",
+    )
+    baseline = _baseline(output)
+    # Plain smoothing uses the flagged mask independently of the noise weights.
+    # The zero-weight center retains its half contribution to the visibility.
+    np.testing.assert_array_equal(baseline["data"][0, :, 0], [4j, 4.5 - 0.5j, 10 - 10j])
+    np.testing.assert_array_equal(baseline["flag"][0, :, 0], [True, False, True])
+    # Only the two nonzero weights enter the squared-kernel variance sum.
+    assert baseline["weight"][0, 0] == pytest.approx(8.)
+
+
+def test_hanningsmooth_all_preserves_distinct_visibilities_with_shared_roles(tmp_path):
+    source = _planted_input(tmp_path / "hanning_shared_groups_input")
+    tasks.clearcal(vis=source)
+    with closing(table()) as writer:
+        assert writer.open(str(source), nomodify=False)
+        corrected = writer.getcell("CORRECTED_DATA", 0)
+        corrected[0, :3] = [0j, 4 + 4j, 20 + 8j]
+        assert writer.putcell("CORRECTED_DATA", 0, corrected)
+    output = tmp_path / "hanning_shared_groups_output.ps.zarr"
+    tasks.hanningsmooth(vis=source, outputvis=output, spw="0:0~2", outformat="msv4")
+
+    corrected = tmp_path / "hanning_readback_corrected.ps.zarr"
+    tasks.split(vis=output, outputvis=corrected, datacolumn="corrected", outformat="msv4")
+    for dataset, values in (
+        (output, [4j, 4.5 - 0.5j, 10 - 10j]),
+        (corrected, [0j, 7 + 4j, 20 + 8j]),
+    ):
+        baseline = _baseline(dataset)
+        np.testing.assert_array_equal(baseline["data"][0, :, 0], values)
+        np.testing.assert_array_equal(baseline["flag"][0, :, 0], [True, False, True])
+
+
+def test_hanningsmooth_refuses_a_group_missing_from_one_window(tmp_path):
+    v2 = _planted_input(tmp_path / "hanning_partial_group_input")
+    tasks.clearcal(vis=v2)
+    v4 = _to_msv4(v2)
+    source = next(v4.glob("*/frequency/zarr.json")).parents[1]
+    other = v4 / "window_without_corrected"
+    copytree(source, other)
+    axis = other / "frequency" / "zarr.json"
+    metadata = json.loads(axis.read_text())
+    metadata["attributes"]["spectral_window_name"] = "other_window"
+    axis.write_text(json.dumps(metadata))
+    group_meta = other / "zarr.json"
+    metadata = json.loads(group_meta.read_text())
+    del metadata["attributes"]["data_groups"]["corrected"]
+    group_meta.write_text(json.dumps(metadata))
+
+    with closing(msmetadata()) as reader:
+        assert reader.open(str(v4))
+        assert reader.nspw() == 2
+    refused = tmp_path / "hanning_partial_group_output.ps.zarr"
+    with pytest.raises(tasks.TaskParameterError) as error:
+        tasks.hanningsmooth(vis=v4, outputvis=refused, datacolumn="all", outformat="msv4")
+    assert error.value.completion.parameter == "datacolumn"
+    assert not refused.exists()
+
+
+@pytest.mark.parametrize("informat", ("msv2", "msv4"))
+@pytest.mark.parametrize("outformat", ("msv2", "msv4"))
+@pytest.mark.parametrize("axis", ("frequency", "radio_velocity"))
+def test_mstransform_regrids_fractional_channels(tmp_path, informat, outformat, axis):
+    src = _planted_input(tmp_path / "regrid_input")
+    if informat == "msv4":
+        src = _to_msv4(src)
+    suffix = ".ms" if outformat == "msv2" else ".ps.zarr"
+    out = tmp_path / f"regridded{suffix}"
+    if axis == "radio_velocity":
+        # With a 44 GHz rest frequency, these velocity increments map
+        # to a half-channel offset and 128 MHz steps in the radio convention.
+        speed_of_light = 299_792_458.
+        grid = dict(
+            mode="velocity",
+            veltype="radio",
+            restfreq="44GHz",
+            start=f"{-speed_of_light * 64e6 / 44e9}m/s",
+            width=f"{-speed_of_light * 128e6 / 44e9}m/s",
+        )
+    else:
+        grid = dict(mode="frequency", start="44.064GHz", width="128MHz")
+    tasks.mstransform(
+        vis=src,
+        outputvis=out,
+        datacolumn="data",
+        regridms=True,
+        nchan=4,
+        interpolation="linear",
+        outformat=outformat,
+        **grid,
+    )
+
+    # The new channel centres straddle pairs of input channels on the
+    # 44 GHz, 128 MHz input grid. The complex numbers below are averages
+    # of the two planted neighbours and agree with CASA 6.7.6.14.
+    with closing(msmetadata()) as metadata:
+        assert metadata.open(str(out))
+        np.testing.assert_allclose(
+            metadata.chanfreqs(0), [44.064e9, 44.192e9, 44.320e9, 44.448e9],
+            rtol=0, atol=1e-4,
+        )
+        np.testing.assert_allclose(
+            metadata.chanwidths(0), [128e6] * 4, rtol=0, atol=1e-4,
+        )
+        reference = metadata.reffreq(0)
+        assert reference["refer"] == "LSRK"
+        assert reference["m0"]["value"] == pytest.approx(44.064e9, abs=1e-4, rel=0)
+    baseline = _baseline(out)
+    np.testing.assert_array_equal(
+        baseline["data"][0, :, :2],
+        [[2 + 3j, 10 + 4j], [7 - 4j, 23 + 4j], [12 - 4j, 20 - 4j], [6 + 5j, 13 - 2j]],
+    )
+    np.testing.assert_array_equal(baseline["flag"][0, :, :2], False)
+    np.testing.assert_array_equal(baseline["flag"][1, 1:, 0], True)
+    np.testing.assert_allclose(baseline["weight"][0, :2], [2., 6.], rtol=2e-7)
+
+
+def test_msv4_regridding_preaverages_the_partial_last_bin(tmp_path):
+    v4 = _to_msv4(_planted_input(tmp_path / "preaverage_input"))
+    out = tmp_path / "preaveraged.ps.zarr"
+    tasks.mstransform(
+        vis=v4,
+        outputvis=out,
+        datacolumn="data",
+        spw="0:0~6",
+        regridms=True,
+        preaverage=True,
+        mode="frequency",
+        start="44.256GHz",
+        width="384MHz",
+        nchan=2,
+        outformat="msv4",
+    )
+    # The seven selected channels preaverage into bins of sizes 3, 3, 1.
+    # The second output is halfway between the last two bin centres.
+    baseline = _baseline(out)
+    np.testing.assert_allclose(
+        baseline["data"][0, :, 0], [52. / 9. + 2j, 24. + (10. / 3.) * 1j], rtol=2e-7,
+    )
+    np.testing.assert_array_equal(baseline["flag"][0, :, 0], [False, False])
+    np.testing.assert_allclose(baseline["weight"][0, 0], 5., rtol=2e-7)
+
+
+@pytest.mark.parametrize(("column", "input_format", "expected"), [
+    ("data", "msv2", 4.),
+    ("data", "msv4", 9.),
+    ("model", "msv2", 1.),
+    ("model", "msv4", 1.),
+])
+def test_regridding_obeys_visibility_column_noise_rules(tmp_path, column, input_format, expected):
+    v2 = _planted_input(tmp_path / "noise_input")
+    tasks.clearcal(vis=v2, addmodel=True)
+    with closing(table()) as writer:
+        assert writer.open(str(v2), nomodify=False)
+        weight = writer.getcell("WEIGHT", 0)
+        sigma = writer.getcell("SIGMA", 0)
+        weight[0] = 9.
+        sigma[0] = 0.5
+        assert writer.putcell("WEIGHT", 0, weight)
+        assert writer.putcell("SIGMA", 0, sigma)
+    src = v2 if input_format == "msv2" else _to_msv4(v2)
+    out = tmp_path / "noise_output.ps.zarr"
+    tasks.mstransform(
+        vis=src, outputvis=out, datacolumn=column, regridms=True, nchan=4, outformat="msv4",
+    )
+    baseline = _baseline(out)
+    # MSv2 DATA uses 1 / SIGMA**2. MSv4 has no SIGMA column and uses
+    # its stored WEIGHT. Regridding MODEL uses unit weights in either store.
+    assert baseline["weight"][0, 0] == pytest.approx(expected)
+    np.testing.assert_array_equal(baseline["flag"][0, :, 0], False)
+
+
+@pytest.mark.parametrize("has_weight_spectrum", (True, False))
+def test_regridding_preaverages_data_with_inverse_sigma_spectrum(tmp_path, has_weight_spectrum):
+    v2 = _planted_input(tmp_path / "spectral_noise_input")
+    with closing(table()) as writer:
+        assert writer.open(str(v2), nomodify=False)
+        columns = ["SIGMA_SPECTRUM"]
+        if has_weight_spectrum:
+            columns.append("WEIGHT_SPECTRUM")
+        assert writer.addcols({
+            name: {"valueType": "float", "ndim": 2, "shape": np.array([4, 8], dtype=np.int32)}
+            for name in columns
+        })
+        sigmas = np.ones((4, 8, writer.nrows()), dtype=np.float32)
+        sigmas[0, 1:3, 0] = 0.5
+        sigmas[0, 4:6, 0] = 0.
+        if has_weight_spectrum:
+            weights = np.full_like(sigmas, 9.)
+            assert writer.putcol("WEIGHT_SPECTRUM", weights)
+        assert writer.putcol("SIGMA_SPECTRUM", sigmas)
+
+    out = tmp_path / "spectral_noise.ps.zarr"
+    tasks.mstransform(
+        vis=v2, outputvis=out, datacolumn="data", regridms=True, chanaverage=True, chanbin=2,
+        mode="frequency", start="44.064GHz", width="256MHz", nchan=3, outformat="msv4",
+    )
+    baseline = _baseline(out)
+    # Pair weights are (1, 4) and (4, 1), independently of the stored 9s.
+    np.testing.assert_allclose(
+        baseline["data"][0, :, 0], [3.2 + 2.4j, 10.8 - 7.6j, 0j], rtol=2e-7,
+    )
+    np.testing.assert_array_equal(baseline["flag"][0, :, 0], [False, False, True])
+    np.testing.assert_allclose(baseline["weight"][0, 0], 5., rtol=2e-7)
+
+
+@pytest.mark.parametrize("operation", ("regrid", "hanning"))
+def test_spectral_transform_preserves_selected_group_flags_and_refuses_distinct_groups(
+    tmp_path, operation,
+):
+    v2 = _planted_input(tmp_path / "groups_input")
+    tasks.clearcal(vis=v2)
+    v4 = _to_msv4(v2)
+    dataset = next(v4.glob("*/FLAG/zarr.json")).parents[1]
+    flags = json.loads((dataset / "FLAG" / "zarr.json").read_text())
+    flags["fill_value"] = True
+    corrected = dataset / "FLAG_CORRECTED"
+    corrected.mkdir()
+    (corrected / "zarr.json").write_text(json.dumps(flags))
+    group_meta = dataset / "zarr.json"
+    metadata = json.loads(group_meta.read_text())
+    metadata["attributes"]["data_groups"]["corrected"]["flag"] = "FLAG_CORRECTED"
+    group_meta.write_text(json.dumps(metadata))
+
+    if operation == "hanning":
+        task, options = tasks.hanningsmooth, {}
+    else:
+        task, options = tasks.mstransform, {"regridms": True, "nchan": 4}
+    selected = tmp_path / "corrected.ps.zarr"
+    task(vis=v4, outputvis=selected, datacolumn="corrected", outformat="msv4", **options)
+    np.testing.assert_array_equal(_baseline(selected)["flag"], True)
+    refused = tmp_path / "all.ps.zarr"
+    with pytest.raises(tasks.TaskParameterError) as error:
+        task(vis=v4, outputvis=refused, datacolumn="all", outformat="msv4", **options)
+    assert error.value.completion.parameter == "datacolumn"
+    assert not refused.exists()
+
+
+def test_regridding_checks_the_frames_of_selected_integrations(tmp_path):
+    v4 = _to_msv4(_planted_input(tmp_path / "lsrk_input"))
+    later = _to_msv4(_planted_input(tmp_path / "later_input", time_shift=3600.))
+    extra = next(later.glob("*/frequency/zarr.json")).parents[1]
+    other = v4 / "unselected_topocentric_window"
+    copytree(extra, other)
+    axis = other / "frequency" / "zarr.json"
+    metadata = json.loads(axis.read_text())
+    metadata["attributes"]["observer"] = "TOPO"
+    metadata["attributes"]["spectral_window_name"] = "other_window"
+    metadata["attributes"]["reference_frequency"]["attrs"]["observer"] = "TOPO"
+    axis.write_text(json.dumps(metadata))
+
+    cutoff = datetime(1858, 11, 17, tzinfo=timezone.utc) + timedelta(seconds=FIRST_TIME + 600)
+    out = tmp_path / "early_only.ps.zarr"
+    tasks.mstransform(
+        vis=v4, outputvis=out, datacolumn="data", regridms=True, outframe="LSRK", nchan=4,
+        timerange=cutoff.strftime("<%Y/%m/%d/%H:%M:%S"), outformat="msv4",
+    )
+    sig = _baseline(out)
+    assert sig["time"].size == 12
+    assert sig["time"][0] == pytest.approx(FIRST_TIME, abs=2e-6, rel=0)
+    with closing(msmetadata()) as metadata:
+        assert metadata.open(str(out))
+        assert metadata.nspw() == 1
+        assert metadata.reffreq(0)["refer"] == "LSRK"
+
+
 def _check_concatenated_samples(path: Path, appended_weight: float):
     baseline = _baseline(path)
     # This baseline has 12 integrations per input; compare the first of each.
@@ -256,7 +622,15 @@ def test_transform_msv4_c6_refusals(tmp_path):
         ("createmms", dict(createmms=True, outputvis=str(tmp_path / "no_mms.ps.zarr"))),
         ("taql", dict(taql="ANTENNA1 == 0", outputvis=str(tmp_path / "no_taql.ps.zarr"))),
         ("usewtspectrum", dict(usewtspectrum=True, outformat="msv2", outputvis=str(tmp_path / "no_wtspec.ms"))),
+        ("outframe", dict(regridms=True, outframe="SOURCE", outputvis=str(tmp_path / "no_frame.ms"))),
+        ("nspw", dict(regridms=True, nspw=2, outputvis=str(tmp_path / "no_nspw.ms"))),
+        ("spw", dict(regridms=True, spw="0:0~7^2", outputvis=str(tmp_path / "no_stride.ms"))),
+        ("width", dict(
+            regridms=True, mode="velocity", veltype="optical", restfreq="44GHz",
+            start="-430000m/s", width="-1000000m/s", nchan=3, outputvis=str(tmp_path / "no_width.ms"),
+        )),
     ):
         with pytest.raises(tasks.TaskParameterError) as refusal:
-            tasks.run("mstransform", vis=str(v4), **extra)
+            tasks.run("mstransform", vis=str(v4), datacolumn="data", **extra)
         assert refusal.value.completion.parameter == name
+        assert not Path(extra["outputvis"]).exists()

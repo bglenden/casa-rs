@@ -125,6 +125,11 @@ path = "src/bin/imsubimage.rs"
 required-features = ["images"]
 
 [[bin]]
+name = "imtrans"
+path = "src/bin/imtrans.rs"
+required-features = ["images"]
+
+[[bin]]
 name = "concat"
 path = "src/bin/concat.rs"
 required-features = ["ms"]

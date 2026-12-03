@@ -16,6 +16,7 @@ use zarrs::storage::{ReadableStorageTraits, WritableStorageTraits, store::Memory
 
 use super::metadata::{chunk_bytes, selected_data_groups, storage};
 use super::read_store::{ReadStore, metadata_key};
+use crate::observation_io::flag_versions::owned_flag_version_array;
 
 /// Times their files' size the processing set's metadata (`zarr.json`)
 /// holds once parsed: array descriptions and attributes.
@@ -74,22 +75,28 @@ pub(super) fn dataset_bytes(
     store: &Arc<ReadStore>,
     dataset: &str,
     only_group: Option<&str>,
+    omit_versions: bool,
 ) -> Result<usize, ObservationError> {
-    let selected = if only_group.is_some() {
+    let groups = if only_group.is_some() || omit_versions {
         let group = Group::open(store.clone(), dataset).map_err(storage)?;
-        selected_data_groups(group.attributes(), only_group)?
-            .pop()
-            .map(|record| record.field_and_source)
+        selected_data_groups(group.attributes(), only_group, omit_versions)?
     } else {
-        None
+        Vec::new()
     };
     let mut bytes = 0_usize;
     store.visit_directories(dataset, |name| {
+        if omit_versions
+            && owned_flag_version_array(name)
+            && !groups.iter().any(|group| group.flag == name)
+        {
+            return Ok(());
+        }
         let path = format!("{dataset}/{name}");
-        let field_dataset = selected.as_ref().map_or_else(
-            || name.starts_with("field_and_source"),
-            |selected| selected == name,
-        );
+        let field_dataset = if only_group.is_some() {
+            groups.iter().any(|group| group.field_and_source == name)
+        } else {
+            name.starts_with("field_and_source")
+        };
         if name.starts_with("antenna_xds") || field_dataset {
             store.visit_directories(&path, |nested| {
                 let nested = format!("{path}/{nested}");

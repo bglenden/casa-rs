@@ -252,7 +252,7 @@ impl<'a> TaskInvocation<'a> {
         self.native
     }
 
-    #[cfg(any(feature = "calibration", feature = "simulation"))]
+    #[cfg(any(feature = "calibration", feature = "images", feature = "simulation"))]
     pub(crate) fn cancellation(&self) -> Option<&TaskCancellation> {
         self.native.map(|options| &options.cancel)
     }

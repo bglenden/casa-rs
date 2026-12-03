@@ -348,6 +348,39 @@ construction policy in `mstransform`.
 Those casacore links are not the same bug, but they came out of the same cross-checking and
 parity work that surfaced this CASA-side issue.
 
+## `mstransform` preaveraging can misweight a partial spectral bin
+
+CASA 6.7.6.14 warns about preaveraging when the output channel width is at
+least twice the input width. The regression for
+[#2556](https://github.com/bglenden/casa-rs/issues/2556) selects channels 0–6 of
+the 44 GHz transform fixture and regrids from 128 MHz to 384 MHz channels.
+The equal-weight preaverage bins have sizes 3, 3, and 1. The second output
+frequency is halfway between the last two bin centres. For the first
+correlation, linear interpolation gives `24 + 3.333333j` from the middle
+bin average `8 + 8.666667j` and final input channel `40 - 2j`. CASA returned
+`14 + 3.833333j` for that channel.
+
+Both casa-rs routes average the available samples in the partial bin before
+interpolating. The test checks the resulting visibilities, flags, and mean
+weight against the calculation above.
+
+## `mstransform` regridding can flag entire windows in a multi-window selection
+
+On the vendored `mssel_test_small_multifield_spw.ms` fixture, the
+[#2556](https://github.com/bglenden/casa-rs/issues/2556) comparison selects
+observation 2 and SPWs 2–5. The scratch copy's one-receptor FEED labels are
+set to Y to match its stored YY correlation. Same-frame regridding with
+`mode="channel", start=5, width=2, nchan=22` produces four windows of 1,215 rows.
+CASA 6.7.6.14 flags every output sample in the first three windows and 20%
+in the last. The input has 20% flagged in every window, with whole flagged
+spectra. Regridding the first window alone with CASA retains its 20% flagged
+spectra and agrees with casa-rs in flags, weights, and unflagged visibilities.
+
+All four casa-rs format pairings preserve the flagged spectra in each
+window. The benchmark uses one window for paired CASA timing and retains
+four windows for comparing regridding with ordinary channel averaging on
+the native observation route.
+
 ## CASA Hogbom `niter` off-by-one bug
 
 - Date noted: 2026-04-05
@@ -12808,3 +12841,25 @@ When imaging an ephemeris-tracked field with `TOPO` channels converted to `LSRK`
 - **Wider-band control (`alma_ephemobj_icrs.ms`, `FIELD 1`, `SPW 0,1`)**: Retains strict raw agreement (`<= 6.12e-7` nRMS across products, `0.0` `sumwt` delta).
 - **Single-native-channel MS (`venus_ephem_test.ms`, `FIELD 0`, `SPW 0`, `nchan = 1` at 245.25 GHz)**: Has zero native spectral bandwidth; CASA's `sumwt.tt2 / sumwt.tt0 ≈ 2.1e-16` comes solely from orbital Doppler drift smaller than half a single-precision (`f32`) frequency ULP at 245 GHz (`16,384 Hz`), where two-term spectral-index estimation has no physical lever arm. Zeroth-moment products (`.psf.tt0`, `.residual.tt0`, `.weight.tt0`, `.pb.tt0`, `.sumwt.tt0`) agree with CASA to `<= 6.5e-7` raw nRMS; higher Taylor moments and `.alpha` support on single-channel datasets are outside two-term spectral-index parity scope.
 
+
+## `listobs` can discard requested selectors
+
+- Status: CASA behavior casa-rs rejects (#2562)
+- Affected code: `casatasks/private/task_listobs.py` and `casatools/src/tools/ms/ms_cmpt.cc`
+  (`msselect` and `doMSSelection`)
+
+CASA 6.7.6.14's generated wrapper accepts string lists for several selectors.
+The MS tool then tries to read each as a scalar, logs a type warning, and
+returns control to the task. For example, with `scan=["1"]` on the
+`mssel_test_small.ms` fixture, CASA returns all 1,058 rows, including
+scan 3. The task also forwards `feed` to the MS tool, whose selector dispatcher
+ignores the key. A nonexistent feed such as `feed="999"` gives the same full
+listing. casa-rs reports an active nonempty selector list or feed expression as
+a parameter error so an apparent successful selection cannot hide either case.
+
+## `hanningsmooth` can smooth all windows for a reversed range
+
+With `smooth_spw="1~0"`, CASA 6.7.6.14 expands the reversed range to an empty
+list and smooths every selected window. casa-rs rejects a reversed
+`smooth_spw` range before creating the output. An omitted selector still
+smooths all selected windows.

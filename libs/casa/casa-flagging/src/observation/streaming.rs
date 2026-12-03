@@ -18,10 +18,11 @@ use crate::{
     FlagDataAction, FlagDataColumn, FlagDataMode, FlagDataReport, FlagDataRequest, FlaggingError,
 };
 
+use super::FlaggingUpdate;
 use super::geometry::{ElevationEvaluator, QuackScanBounds, shadowed_antennas_for_time};
 use super::map_obs_error;
 use super::memory::{FlaggingRunPolicy, MemoryTracker, ObservationFlagReport};
-use super::plan::{FlaggingPlan, roles_for_mode};
+use super::plan::{FlaggingPlan, resolve_primary_group, roles_for_mode};
 use super::summary::SummaryAccumulator;
 
 pub(crate) fn run_single(
@@ -30,30 +31,23 @@ pub(crate) fn run_single(
     write_flags: bool,
     policy: FlaggingRunPolicy,
 ) -> Result<ObservationFlagReport, FlaggingError> {
-    let spw_str = request.spw.as_deref().unwrap_or("");
     let read_only = !write_flags || request.mode == FlagDataMode::Summary;
+    let options = flagging_open_options();
 
     let mut open_update_err = None;
-    let (session, ro_obs) = if read_only {
-        let obs = open(path, &OpenOptions::default()).map_err(|e| map_obs_error(path, e))?;
+    let (mut session, ro_obs) = if read_only {
+        let obs = open(path, &options).map_err(|e| map_obs_error(path, e))?;
         (None, Some(obs))
     } else {
-        let open_opts = OpenOptions::default();
-        let probe_group = primary_group_name(request).to_string();
-        let target = UpdateTarget {
-            data_group: probe_group.clone(),
-            role: WritableRole::Flags,
-            aliases: AliasScope::Accept,
-            create: false,
-        };
-        match open_update(path, &open_opts, &[target]) {
+        let target = update_target(request);
+        let non_base = target.data_group != "base";
+        match open_update(path, &options, &[target]) {
             Ok(session) => (Some(session), None),
-            Err(err @ ObservationError::InvalidRequest { .. }) if probe_group != "base" => {
+            Err(err @ ObservationError::InvalidRequest { .. }) if non_base => {
                 // Non-base target data group (e.g. "corrected") may be missing; open
                 // read-only first so validate_requested_data_groups emits Missing*Column.
                 open_update_err = Some(err);
-                let obs =
-                    open(path, &OpenOptions::default()).map_err(|e| map_obs_error(path, e))?;
+                let obs = open(path, &options).map_err(|e| map_obs_error(path, e))?;
                 (None, Some(obs))
             }
             Err(err) => return Err(map_obs_error(path, err)),
@@ -65,10 +59,7 @@ pub(crate) fn run_single(
         (_, Some(o)) => o.as_ref(),
         _ => unreachable!(),
     };
-    let selection = ObservationSelection::resolve(obs, spw_str, &request.selection)
-        .map_err(|e| map_obs_error(path, e))?;
-    let plan = FlaggingPlan::build(obs, &selection, request, write_flags, policy)?;
-    validate_requested_data_groups(obs.catalogue(), &selection, request, &plan)?;
+    let (selection, plan) = prepare_agent(path, obs, request, write_flags, policy)?;
     if !read_only && session.is_none() {
         return Err(map_obs_error(
             path,
@@ -76,6 +67,183 @@ pub(crate) fn run_single(
         ));
     }
 
+    if request.flagbackup
+        && let Some(session) = &mut session
+        && session.is_msv4()
+    {
+        request.check_cancelled()?;
+        save_flag_backup(
+            path,
+            session,
+            selection
+                .channels_by_partition
+                .keys()
+                .map(|&partition| (partition, 0)),
+            policy,
+        )?;
+    }
+
+    match (&session, &ro_obs) {
+        (Some(session), _) => run_prepared(
+            path,
+            session.observation(),
+            &selection,
+            request,
+            &plan,
+            write_flags,
+            policy,
+            Some(&FlaggingUpdate { session, index: 0 }),
+        ),
+        (_, Some(obs)) => run_prepared(
+            path,
+            obs.as_ref(),
+            &selection,
+            request,
+            &plan,
+            write_flags,
+            policy,
+            None,
+        ),
+        _ => unreachable!(),
+    }
+}
+
+fn flagging_open_options() -> OpenOptions {
+    OpenOptions {
+        omit_owned_flag_versions: true,
+        ..OpenOptions::default()
+    }
+}
+
+fn update_target(request: &FlagDataRequest) -> UpdateTarget {
+    UpdateTarget {
+        data_group: resolve_primary_group(request).to_owned(),
+        role: WritableRole::Flags,
+        aliases: AliasScope::Accept,
+        create: false,
+    }
+}
+
+fn prepare_agent(
+    path: &Path,
+    obs: &dyn Observation,
+    request: &FlagDataRequest,
+    write_flags: bool,
+    policy: FlaggingRunPolicy,
+) -> Result<(ObservationSelection, FlaggingPlan), FlaggingError> {
+    let spw = request.spw.as_deref().unwrap_or("");
+    let selection = ObservationSelection::resolve(obs, spw, &request.selection)
+        .map_err(|e| map_obs_error(path, e))?;
+    let plan = FlaggingPlan::build(obs, &selection, request, write_flags, policy)?;
+    validate_requested_data_groups(obs.catalogue(), &selection, request, &plan)?;
+    Ok((selection, plan))
+}
+
+fn save_flag_backup(
+    path: &Path,
+    session: &mut UpdateSession,
+    selected: impl IntoIterator<Item = (PartitionId, usize)>,
+    policy: FlaggingRunPolicy,
+) -> Result<String, FlaggingError> {
+    session
+        .save_flag_backup(
+            selected,
+            "flagdata",
+            &crate::flagging::autosave_comment(),
+            policy.budget_bytes,
+        )
+        .map_err(|error| match error {
+            ObservationError::InvalidRequest { reason } => FlaggingError::ObservationUnsupported {
+                parameter: "flagbackup",
+                reason,
+            },
+            ObservationError::OverBudget { .. } => map_obs_error(path, error),
+            other => FlaggingError::FlagVersion {
+                path: path.display().to_string(),
+                reason: format!("save flagdata auto-backup: {other}"),
+            },
+        })
+}
+
+pub(super) fn run_backed_program(
+    path: &Path,
+    requests: &[FlagDataRequest],
+    policy: FlaggingRunPolicy,
+) -> Result<Vec<Option<FlagDataReport>>, FlaggingError> {
+    let mut targets = Vec::new();
+    let bindings: Vec<_> = requests
+        .iter()
+        .map(|request| {
+            if request.mode == FlagDataMode::Summary {
+                return None;
+            }
+            let target = update_target(request);
+            let index = targets
+                .iter()
+                .position(|existing| *existing == target)
+                .unwrap_or_else(|| {
+                    targets.push(target);
+                    targets.len() - 1
+                });
+            Some(index)
+        })
+        .collect();
+    let mut session = open_update(path, &flagging_open_options(), &targets)
+        .map_err(|error| map_obs_error(path, error))?;
+    let mut selected = std::collections::BTreeSet::new();
+    for (request, index) in requests.iter().zip(&bindings) {
+        request.check_cancelled()?;
+        let (selection, _) = prepare_agent(path, session.observation(), request, true, policy)?;
+        if let Some(index) = index {
+            selected.extend(
+                selection
+                    .channels_by_partition
+                    .keys()
+                    .map(|&partition| (partition, *index)),
+            );
+        }
+    }
+    save_flag_backup(path, &mut session, selected, policy)?;
+
+    requests
+        .iter()
+        .zip(bindings)
+        .map(|(request, index)| {
+            let obs = session.observation();
+            let (selection, plan) = prepare_agent(path, obs, request, true, policy)?;
+            let update = index.map(|index| FlaggingUpdate {
+                session: &session,
+                index,
+            });
+            let result = run_prepared(
+                path,
+                obs,
+                &selection,
+                request,
+                &plan,
+                index.is_some(),
+                policy,
+                update.as_ref(),
+            )?;
+            Ok(Some(result.report))
+        })
+        .collect()
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "executes an admitted agent against the selected observation and update"
+)]
+fn run_prepared(
+    path: &Path,
+    obs: &dyn Observation,
+    selection: &ObservationSelection,
+    request: &FlagDataRequest,
+    plan: &FlaggingPlan,
+    write_flags: bool,
+    policy: FlaggingRunPolicy,
+    session: Option<&FlaggingUpdate<'_>>,
+) -> Result<ObservationFlagReport, FlaggingError> {
     let cat = obs.catalogue();
     let spw_ids: BTreeMap<PartitionId, i32> = selection
         .channels_by_partition
@@ -84,44 +252,32 @@ pub(crate) fn run_single(
         .collect();
 
     match request.mode {
-        FlagDataMode::Extend => super::extend::run_extend(
-            obs,
-            &selection,
-            request,
-            &plan,
-            write_flags,
-            policy,
-            session.as_ref(),
-        ),
-        FlagDataMode::Tfcrop => super::tfcrop::run_tfcrop(
-            obs,
-            &selection,
-            request,
-            &plan,
-            write_flags,
-            policy,
-            session.as_ref(),
-        ),
+        FlagDataMode::Extend => {
+            super::extend::run_extend(obs, selection, request, plan, write_flags, policy, session)
+        }
+        FlagDataMode::Tfcrop => {
+            super::tfcrop::run_tfcrop(obs, selection, request, plan, write_flags, policy, session)
+        }
         FlagDataMode::Rflag => super::rflag::run_rflag(
             obs,
-            &selection,
+            selection,
             &spw_ids,
             request,
-            &plan,
+            plan,
             write_flags,
             policy,
-            session.as_ref(),
+            session,
         ),
         _ => run_direct_modes(
             path,
             obs,
-            &selection,
+            selection,
             &spw_ids,
             request,
-            &plan,
+            plan,
             write_flags,
             policy,
-            session.as_ref(),
+            session,
         ),
     }
 }
@@ -139,7 +295,7 @@ fn run_direct_modes(
     plan: &FlaggingPlan,
     write_flags: bool,
     policy: FlaggingRunPolicy,
-    session: Option<&UpdateSession>,
+    session: Option<&FlaggingUpdate<'_>>,
 ) -> Result<ObservationFlagReport, FlaggingError> {
     let mut tracker = MemoryTracker::new(policy.budget_bytes);
     let cat = obs.catalogue();
@@ -278,7 +434,7 @@ struct DirectModeCtx<'a> {
     plan: &'a FlaggingPlan,
     write_flags: bool,
     policy: FlaggingRunPolicy,
-    session: Option<&'a UpdateSession>,
+    session: Option<&'a FlaggingUpdate<'a>>,
     mjd0: MjdHighPrec,
     quack_bounds: Option<&'a QuackScanBounds>,
     elev_eval: Option<&'a mut ElevationEvaluator>,
@@ -335,7 +491,7 @@ fn run_direct_partition(
 
     let mut updater = if ctx.write_flags && request.mode != FlagDataMode::Summary {
         ctx.session
-            .map(|s| s.updater(&req, &[0]))
+            .map(|s| s.updater(&req))
             .transpose()
             .map_err(|e| map_obs_error(ctx.path, e))?
     } else {
@@ -660,20 +816,6 @@ pub(crate) fn effective_batch_bytes(
         .estimate(&probe)
         .map_err(|e| map_obs_error("<obs>".as_ref(), e))?;
     Ok(requested.max(est.partitions[0].held_bytes_per_time().max(1)))
-}
-
-fn primary_group_name(request: &FlagDataRequest) -> &'static str {
-    if !matches!(
-        request.mode,
-        FlagDataMode::Clip | FlagDataMode::Tfcrop | FlagDataMode::Rflag | FlagDataMode::Antint
-    ) {
-        return "base";
-    }
-    match request.data_column {
-        FlagDataColumn::CorrectedData | FlagDataColumn::Residual => "corrected",
-        FlagDataColumn::ModelData => "model",
-        _ => "base",
-    }
 }
 
 struct ClipSpec {
