@@ -135,7 +135,7 @@ pub(super) fn write_partition(
     let _ = pointing_plan::PointingPlan::default();
     let chunk_times = writer.chunk_times().max(1);
     let written = match &plan.schedule {
-        TimeSchedule::Direct { kept_times } => stream_direct_batches(
+        TimeSchedule::Direct { kept_times, .. } => stream_direct_batches(
             &mut writer,
             obs,
             out_cat,
@@ -238,6 +238,19 @@ fn stream_direct_batches(
                 times_s.push(time_offsets[it]);
                 field_per_time.push(b0.field[it]);
                 scan_per_time.push(in_scans[it]);
+                let projection = plan
+                    .regrid
+                    .as_ref()
+                    .map(|grid| {
+                        grid.integration(
+                            b0.time.seconds_since(it, MjdHighPrec::new(0.0, 0.0)),
+                            b0.field[it].0 as usize,
+                        )
+                    })
+                    .transpose()
+                    .map_err(|error| casa_observation::ObservationError::InvalidRequest {
+                        reason: error.to_string(),
+                    })?;
                 for (ob, &ib) in plan.kept_baselines.iter().enumerate() {
                     let os = ot * n_bl + ob;
                     let is = it * in_b + ib;
@@ -281,7 +294,7 @@ fn stream_direct_batches(
                         };
                         let (vals_row, flags_row, wts_row) = process_sample_spectrum(&ctx);
                         let (vals_row, flags_row, wts_row) =
-                            match &plan.regrid {
+                            match &projection {
                                 Some(grid) => grid.spectrum(vals_row, flags_row, wts_row).map_err(
                                     |error| casa_observation::ObservationError::InvalidRequest {
                                         reason: error.to_string(),
