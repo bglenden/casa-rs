@@ -100,13 +100,15 @@ fn both_stores_state_a_fields_source_and_its_lines_by_window() {
         let (converted, frames) = lines(xradio);
         assert_eq!(converted, expected);
         assert!(frames.iter().all(Option::is_none), "no frame is invented");
-        // XRADIO states the direction, at no time, and nothing else.
-        let direction = |record: &SourceRecord| {
+        // ms_trial_lines plants this direction in both source rows. XRADIO
+        // states the same direction without a reference time.
+        for record in [mine, xradio] {
             let direction = record.direction.as_ref().expect("direction");
-            (direction.as_angles(), direction.refer())
-        };
-        assert_eq!(direction(xradio), direction(mine));
-        assert_eq!(direction(xradio).1, DirectionRef::J2000);
+            let (longitude, latitude) = direction.as_angles();
+            assert!((longitude - 1.23).abs() < 1e-14, "longitude: {longitude}");
+            assert!((latitude - (-0.45)).abs() < 1e-14, "latitude: {latitude}");
+            assert_eq!(direction.refer(), DirectionRef::J2000);
+        }
         assert!(xradio.time.is_none() && xradio.code.is_none());
     }
 

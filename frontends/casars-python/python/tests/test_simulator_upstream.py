@@ -4,6 +4,7 @@
 The PLP scenario follows test_tool_simulator.sm_predict_test.test_plp
 (CAS-13439). Expected visibilities come from the analytic spectral law.
 """
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -62,13 +63,17 @@ def test_upstream_plp_predicts_spectral_curvature(tmp_path):
     assert np.allclose(data[50, 0].real, expected, rtol=5e-8, atol=1e-8)
 
 
-def screen_table(tmp_path, interval):
-    """The upstream settrop parameters on a compact 0.1 s native observation."""
+def screen_ms(tmp_path):
     with tarfile.open(Path(__file__).parent / 'data/upstream_simulator_screen.ms.tgz') as archive:
         options = {'filter': 'data'} if sys.version_info >= (3, 12) else {}
         archive.extractall(tmp_path, **options)
+    return tmp_path / 'screen.ms'
+
+
+def screen_table(tmp_path, interval):
+    """The upstream settrop parameters on a compact 0.1 s native observation."""
     path = tmp_path / f'screen-{interval}.ms'
-    shutil.move(tmp_path / 'screen.ms', path)
+    shutil.move(screen_ms(tmp_path), path)
     sm = simulator()
     assert sm.openfromms(str(path))
     output = tmp_path / f'screen-{interval}.cal'
@@ -111,3 +116,34 @@ def test_upstream_settrop_uses_the_requested_screen_sampling(tmp_path):
     assert_screen_sampling(screen_table(tmp_path, .1))
     with pytest.raises(AssertionError):
         assert_screen_sampling(screen_table(tmp_path, 10.))
+
+
+@pytest.mark.skipif(not os.environ.get('CASA_RS_MEASURESPATH'), reason='needs measures runtime')
+def test_troposphere_screen_phase_has_the_requested_rms(tmp_path):
+    sm = simulator()
+    assert sm.openfromms(str(screen_ms(tmp_path)))
+    screens = [tmp_path / f'screen-seed-{seed}.cal' for seed in range(48)]
+    for seed, output in enumerate(screens):
+        assert sm.setseed(seed)
+        assert sm.settrop(mode='screen', table=str(output), pwv=3., deltapwv=.15,
+                          beta=1.1, windspeed=7., simint=.1)
+        assert sm.reset()
+    assert sm.close()
+
+    # Independent CASA 6.7.6.14 ATM result at this fixture's 1.4 GHz, from
+    # tools/simulation/troposphere_stats.py::at_tool_wet_delays. The 3 mm
+    # zenith wet delay is the sum of the dispersive and continuum terms.
+    wet_phase_rad = 0.000001990418342 + 0.617458012270
+    expected_mean_square = (.15 * wet_phase_rad) ** 2
+    # The zero-mean screen has translation-invariant draws, so the sampled
+    # phase has the full screen's ensemble variance. Use one mean square
+    # per independent screen since samples in a screen are correlated.
+    observed = []
+    for output in screens:
+        with closing(open_table(output)) as solutions:
+            gain = np.asarray(read_column(solutions, 'CPARAM'))[:, 0, 0]
+            phase = np.angle(gain).astype(np.float64)
+        observed.append(np.mean(phase ** 2))
+    # Across 48 screens the observed standard error is about 3.2% of the
+    # reference; allow 20% for sampling variation and the ATM differences.
+    np.testing.assert_allclose(np.mean(observed), expected_mean_square, rtol=.20, atol=0.)
