@@ -359,10 +359,11 @@ fn create_staging(destination: &Path) -> Result<PathBuf, ObservationError> {
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     let (c_from, c_to) = (c_path(from)?, c_path(to)?);
-    // SAFETY: both paths are NUL-terminated C strings that outlive the
-    // call; renameat2 reads them only.
+    // The Linux kernel provides renameat2 before glibc 2.28 exposes its wrapper.
+    // SAFETY: both paths are NUL-terminated and remain valid for the call.
     let result = unsafe {
-        libc::renameat2(
+        libc::syscall(
+            libc::SYS_renameat2,
             libc::AT_FDCWD,
             c_from.as_ptr(),
             libc::AT_FDCWD,
