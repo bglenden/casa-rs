@@ -632,10 +632,14 @@ scientific failure.
 
 ## Releases and waivers
 
-- The local release command runs the smoke, blocking C++ interop, suite install
-  and slow parity gates. Version-tag CI adds full hosted checks and coverage.
-  Use `scripts/release.sh --full` for local coverage reproduction and the
-  informational performance suite.
+- Qualify the untagged release commit using the
+  [release process](docs/release-process.md#rehearse-and-qualify-the-candidate).
+  Run smoke, blocking C++ interop, suite installation, and slow parity. Dispatch
+  CI with `scope=release` for full hosted checks and coverage. Version-tag CI
+  runs the release checks again before publication.
+- To reproduce coverage locally, run
+  `scripts/run-coverage.sh --ci-like --casa-pairs`. Run the informational
+  performance suite with `just release-perf`.
 - Release performance evidence is informational by default and becomes
   blocking only when `CASA_RS_ENFORCE_PERF=1`.
 - Slow CASA parity checks run when the work touches those concerns.
