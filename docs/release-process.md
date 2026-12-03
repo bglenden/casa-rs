@@ -62,18 +62,20 @@ Before qualifying the candidate, review the release-facing documentation.
 Land documentation fixes on `main` through PRs and backport the relevant edits
 if the release branch already exists. Run `just docs-check` on the edits.
 
-## Freeze the release branch
+## Choose the candidate branch
 
-At feature freeze, cut `release/<major>.<minor>` from validated `main` and
-push the branch. Create it once per major/minor series. Use the same branch
-for all candidates, the final release, and compatible patches. A tag points
-to the exact commit published for one version. The branch advances as fixes
-land for the next version.
+At feature freeze for a new series, start a temporary candidate branch
+from validated `main`. Rehearse on that branch. Create the long-lived
+`release/<major>.<minor>` branch once, at the same commit as the first
+publication tag for that series. Create the release branch earlier if the
+team needs a shared stabilization branch before the first RC is ready.
 
-For 1.0, use the existing `release/1.0` for `v1.0.0-rc1`, any subsequent
-RCs, `v1.0.0`, and patches such as `v1.0.1`. Continue development for the
-next release on `main`. During the RC phase, limit the release branch to
-release blockers and release preparation.
+Use an existing release branch for the series' remaining RCs, final
+release, and compatible patches. For 1.0, that branch is `release/1.0`.
+The branch advances as fixes land. Each tag continues to point to the
+commit published for that version. During the RC phase, limit the
+release branch to release blockers and release preparation. Continue
+development for the next release on `main`.
 
 ## Rehearse and qualify the candidate
 
@@ -82,8 +84,9 @@ untagged throughout rehearsal, including in the local checkout.
 
 1. Set the release version in `Cargo.toml`, including the versioned workspace
    dependencies, and refresh `Cargo.lock` with `cargo metadata --format-version 1`.
-   Land the versioned commit on the release branch through a PR. Push
-   only branch refs during preparation. The
+   Commit the version on the candidate branch. For an existing release
+   branch, land the versioned commit through a PR. Push only branch refs
+   during preparation. The
    [release script](agent-reference.md#release-and-installation) creates a
    local tag when it bumps the version. Prepare the versioned commit
    directly for this workflow.
@@ -135,8 +138,9 @@ workflows when qualifying a final release or patch.
 1. Resolve findings from rehearsal and finish the release-facing
    documentation, including the README, install guide, limitations, and
    upgrade and rollback instructions. Land applicable fixes on `main`
-   and backport them to the release branch. Review the intervening changes
-   and rerun the affected checks on the updated candidate using the
+   and bring them into the candidate branch or backport them to the
+   existing release branch. Review the intervening changes and rerun the
+   affected checks on the updated candidate using the
    [evidence-reuse rules](https://github.com/bglenden/casa-rs/blob/main/TESTING.md#evidence-source-and-turnaround).
    Rebuild any artifact whose content changed, including a package whose
    README supplies its distribution metadata.
@@ -151,20 +155,23 @@ workflows when qualifying a final release or patch.
    when setting up the publisher. When adopting immutable GitHub releases,
    qualify the draft workflow that attaches all assets before publication.
    See [GitHub's immutable release guidance](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
-4. Record the exact release-branch commit, planned tag, workflow runs,
+4. Record the exact candidate commit, planned tag, workflow runs,
    platform and Python versions, results, and finished notes in the release
    PR or milestone. Obtain owner approval for that commit before creating
    the tag.
 
 ## Tag and publish
 
-After approval, verify the release branch still points to the qualified
-commit and the planned tag is unused. Create the version tag on that
-commit and push the tag. The tagged workflow reruns the release gates,
-builds the assets, and publishes them. Add the prepared notes and tester
-brief to the change list the workflow generates for the GitHub release.
-RC tags publish a GitHub prerelease. PyPI publication is reserved for
-final tags.
+After approval, verify the qualified commit and check that the planned
+tag is unused. If the series branch still needs to be created, create
+it and the version tag at that exact commit and push them together.
+For an existing release branch, verify it points to the approved
+commit, then create and push the version tag.
+
+The tagged workflow reruns the release gates, builds the assets, and
+publishes them. Add the prepared notes and tester brief to the change
+list the workflow generates for the GitHub release. RC tags publish a
+GitHub prerelease. PyPI publication is reserved for final tags.
 
 ## Verify publication
 
