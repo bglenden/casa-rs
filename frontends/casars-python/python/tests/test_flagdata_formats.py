@@ -83,9 +83,7 @@ def test_flagdata_summary_counts_stored_flags_in_both_formats(tmp_path):
     assert refusal.value.completion.parameter == "flagbackup"
     assert digests(msv4) == before
 
-    with pytest.raises(tasks.TaskParameterError, match="MSv2") as mgr_refusal:
-        tasks.run("flagmanager", vis=str(msv4), mode="list")
-    assert mgr_refusal.value.completion.parameter == "vis"
+    assert tasks.flagmanager(vis=str(msv4), mode="list") == {"MS": str(msv4)}
     assert digests(msv4) == before
 
 

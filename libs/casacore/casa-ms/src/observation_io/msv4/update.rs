@@ -472,7 +472,7 @@ fn base_group<'a>(
 
 /// Bound the paths retained before directory synchronization. Built-in
 /// slash encodings create one directory per prefix of the chunk grid.
-fn seed_directory_bytes<S>(array: &Array<S>, dataset: &str, variable: &str) -> usize {
+pub(super) fn seed_directory_bytes<S>(array: &Array<S>, dataset: &str, variable: &str) -> usize {
     let grid = array.chunk_grid_shape();
     let last: Vec<_> = grid.iter().map(|extent| extent.saturating_sub(1)).collect();
     let encoding = array.chunk_key_encoding();
@@ -910,7 +910,7 @@ fn seed_dataset_data_group(
     store.set(&dst_meta_key, metadata).map_err(storage)?;
     store.sync().map_err(storage)?;
     let seeded = match group_name {
-        "corrected" => copy_array_chunks(store, &source, &destination),
+        "corrected" => copy_array_chunks(store, &source, &destination, false),
         "model" => seed_model_chunks(
             &base.weights.with_storage(Arc::clone(store)),
             &destination,
@@ -945,7 +945,7 @@ fn owns_seed(store: &ReplacingStore, key: &StoreKey) -> Result<bool, Observation
     )
 }
 
-fn erase_seed_chunks(
+pub(super) fn erase_seed_chunks(
     store: &ReplacingStore,
     destination: &Array<ReplacingStore>,
 ) -> Result<(), ObservationError> {
@@ -956,7 +956,7 @@ fn erase_seed_chunks(
     Ok(())
 }
 
-fn is_safe_segment(segment: &str) -> bool {
+pub(super) fn is_safe_segment(segment: &str) -> bool {
     !segment.is_empty()
         && segment != "."
         && segment != ".."
@@ -1002,10 +1002,11 @@ fn encoded_chunk_key(
     StoreKey::new(key).map_err(storage)
 }
 
-fn copy_array_chunks(
+pub(super) fn copy_array_chunks(
     store: &Arc<ReplacingStore>,
     src: &Array<ReplacingStore>,
     dst: &Array<ReplacingStore>,
+    erase_missing: bool,
 ) -> Result<(), ObservationError> {
     let grid = src.chunk_grid_shape();
     if grid.len() != 4 {
@@ -1020,6 +1021,10 @@ fn copy_array_chunks(
                     if let Some(bytes) = store.get(&src_key).map_err(storage)? {
                         let dst_key = encoded_chunk_key(dst, &indices)?;
                         store.set(&dst_key, bytes).map_err(storage)?;
+                    } else if erase_missing {
+                        store
+                            .erase(&encoded_chunk_key(dst, &indices)?)
+                            .map_err(storage)?;
                     }
                 }
             }

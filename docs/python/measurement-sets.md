@@ -35,7 +35,7 @@ in `.ps.zarr`.
 | `tasks.uvmodelfit(vis=…)` | Fit a single sky component to selected visibilities | Yes | [Point, Gaussian, or disk fit for one fixed field](#fit-models-and-solve-autocorrelation-gains) | [Calibration update format parity][cal-update-tests] |
 | `tasks.accor(vis=…)` | Solve sampler normalization gains from autocorrelations | Yes | [Time-interval `Accor Jones` solve with `field`/`scan`/`spw`](#fit-models-and-solve-autocorrelation-gains) | [Calibration update format parity][cal-update-tests] |
 | `tasks.flagdata(vis=…, mode=…, action=…)` | Summarize or apply flags (`summary`, `manual`, `clip`, `quack`, `shadow`, `elevation`, `tfcrop`, `rflag`, `extend`, `antint`, `list`) | Yes | [Observation-boundary flagging](#summarize-flags) with `flagbackup=False` on `apply`, explicit `outfile` for `savepars`, and full MSv4 selection | [Verify all modes, list mode, and preservation][flagdata-format-tests] |
-| `tasks.flagmanager(vis=…)` | Manage `.flagversions` backups | Yes | No (`vis` validation refusal; no MSv2 `.flagversions` backups) | [Verify flagmanager MSv4 refusal][flagdata-format-tests] |
+| `tasks.flagmanager(vis=…)` | List, save, restore, rename, and delete named flag snapshots | `.flagversions` backups | [Boolean flag snapshots](#save-and-restore-flag-versions) stored as XRADIO data groups | [Verify flag versions and preservation][flagmanager-format-tests] |
 | `tasks.split(vis=…, outputvis=…, outformat=…)` | Select, average, and write a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings | [All four split pairings][transform-format-tests] |
 | `tasks.hanningsmooth(vis=…, outputvis=…, outformat=…)` | Smooth selected spectra, optionally restricted to `smooth_spw` | Default or `outformat="msv2"` | Input and output through the streaming transform boundary | [CASA comparison for all four Hanning pairings][hanning-format-tests] |
 | `tasks.mstransform(vis=…, outputvis=…, outformat=…)` | Select, average, Hanning-smooth, regrid spectra, or subtract continuum into a new MeasurementSet | Default or `outformat="msv2"` | [Input and/or `outformat="msv4"`](#split-transform-and-concatenate-observations) across all four format pairings, including fixed-field spectral regridding | [All four mstransform pairings][transform-format-tests] |
@@ -79,6 +79,7 @@ in `.ps.zarr`.
 [applycal-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_applycal_formats.py
 [cal-update-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py
 [flagdata-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_flagdata_formats.py
+[flagmanager-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_msv4_flag_versions.py
 [hanning-format-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/hanningsmooth_task_oracle.py
 [transform-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_transform_formats.py
 [listobs-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_listobs.py
@@ -92,9 +93,21 @@ in `.ps.zarr`.
 
 Use `tasks.flagdata(vis="target.ps.zarr", mode="summary")` to count stored flags and acquired samples in an MSv4
 processing set, or run mutating/calculating modes (`manual`, `clip`, `quack`, `shadow`, `elevation`, `tfcrop`, `rflag`, `extend`, `antint`, and `list`) directly against MSv4.
-When mutating an MSv4 store (`action="apply"`), set `flagbackup=False` because MSv4 stores do not maintain MSv2 `.flagversions` backup tables; `tasks.flagmanager` refuses MSv4 inputs at `vis`. `savepars=True` requires an explicit `outfile` path on MSv4 rather than writing an MSv2 `FLAG_CMD` subtable.
+When mutating an MSv4 store (`action="apply"`), set `flagbackup=False` and use `tasks.flagmanager` to save a named snapshot first. `savepars=True` requires an explicit `outfile` path on MSv4.
 
 Combine standard MS selection parameters (`field`, `scan`, `spw` including channel ranges such as `spw="0:8~15"`, `antenna`, `timerange`, `uvrange`, `observation`, `intent`, and `correlation`); `msselect`/TaQL expressions remain MSv2-only and fail at `msselect`. For `summary`, the report uses the stored antenna and field names, numeric scan names, and the processing set's window IDs, with `array="-1"` because MSv4 omits native `ARRAY_ID`. Channel breakdowns follow the frequency order stored in the input, and rows with all nonfinite weights are treated as grid padding and omitted.
+
+## Save and restore flag versions
+
+Save the current MSv4 boolean flags with
+`tasks.flagmanager(vis="target.ps.zarr", mode="save", versionname="before_clip")`.
+Each partition stores an independent flag array under the `flagversion_before_clip`
+data group, sharing the active group's visibilities, weights, UVW, and field
+and source metadata. `mode="list"` reports complete versions across all
+partitions. `mode="restore"` applies a saved mask to the active flags with
+`merge="replace"`, `"or"`, or `"and"`. Restore requires the saved and active
+flag layouts to match. If writing is interrupted, rerun the restore with the
+same version and merge mode to complete the update.
 
 ## Summarize an observation
 
