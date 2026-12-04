@@ -92,7 +92,7 @@ def configure(figure, panel_axes, document, options):
     primary = panel_axes if isinstance(panel_axes, list) else [panel_axes]
     _format_axes(figure, primary, document, options)
     if not document["panels"] and not positioned:
-        panel_axes.set_title("")
+        primary[0].set_title("")
     layout = document.get("layout")
     if layout and document["panels"]:
         if measurement_set:
@@ -146,7 +146,7 @@ def configure(figure, panel_axes, document, options):
                 legend.remove()
         position = options.get("legendposition") or "upperRight"
         location, anchor = _LEGEND[position]
-        if measurement_set and position in ("exteriorRight", "exteriorLeft"):
+        if measurement_set and position in ("exteriorRight", "exteriorLeft") and anchor is not None:
             location = "upper left" if position == "exteriorRight" else "upper right"
             anchor = (anchor[0], 1.0)
         if handles:
@@ -251,6 +251,7 @@ def _format_clock(axis, dimension, clock, options, averaged):
     rendered_axis = getattr(axis, f"{dimension}axis")
     class ClockLocator(Locator):
         def __call__(self):
+            assert self.axis is not None
             lower, upper = sorted(self.axis.get_view_interval())
             bins = min(8, max(2, self.axis.get_tick_space()))
             interval = (upper - lower) / bins
@@ -410,7 +411,7 @@ def _mesh_marker(marker, fill):
                 filled = not sparse if fill == "mesh1" else sparse
             if filled:
                 clipped = outline.clip_to_bbox(Bbox.from_extents(left, bottom, right, top))
-                if len(clipped.vertices):
+                if len(np.asarray(clipped.vertices)):
                     regions.append(clipped)
     path = Path.make_compound_path(*regions)
     # Keep the size of the underlying marker when Matplotlib normalizes a custom path.

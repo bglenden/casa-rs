@@ -157,7 +157,7 @@ def _draw_layer(figure, axis, layer, payload):
         radii = array_view(payload, data["radii"])
         box = None
         if data.get("anchored"):
-            from matplotlib.offsetbox import AnchoredOffsetbox, AuxTransformBox
+            from matplotlib.offsetbox import AuxTransformBox
 
             box = AuxTransformBox(axis.transData)
             box.set_alpha(0.7)
@@ -169,7 +169,9 @@ def _draw_layer(figure, axis, layer, payload):
             else:
                 box.add_artist(circle)
         if box is not None:
-            anchored = AnchoredOffsetbox(loc=3, pad=0.2, borderpad=0, child=box, frameon=False)
+            from matplotlib.offsetbox import AnchoredOffsetbox
+
+            anchored = AnchoredOffsetbox(loc="lower left", pad=0.2, borderpad=0, child=box, frameon=False)
             anchored.set_alpha(0.7)
             axis.add_artist(anchored)
         return

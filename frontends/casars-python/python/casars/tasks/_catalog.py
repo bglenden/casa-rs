@@ -315,7 +315,7 @@ def tclean(
     uvtaper: str | list[str] | tuple[str, ...] = [''],
     niter: int = 0,
     gain: float = 0.1,
-    threshold: str = 0.0,
+    threshold: str | float = 0.0,
     nsigma: float = 0.0,
     cycleniter: int = -1,
     cyclefactor: float = 1.0,

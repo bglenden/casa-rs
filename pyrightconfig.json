@@ -1,0 +1,26 @@
+{
+  "typeCheckingMode": "standard",
+  "pythonVersion": "3.10",
+  "include": [
+    "frontends/casars-python/python/casars"
+  ],
+  "exclude": [
+    "**/__pycache__",
+    "target",
+    "resources",
+    "suites",
+    "tools"
+  ],
+  "ignore": [
+    "frontends/casars-python/python/tests",
+    "libs",
+    "resources",
+    "scripts",
+    "suites",
+    "tools"
+  ],
+  "extraPaths": [
+    "frontends/casars-python/python"
+  ],
+  "reportMissingModuleSource": "none"
+}

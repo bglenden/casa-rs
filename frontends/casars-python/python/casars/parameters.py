@@ -526,7 +526,11 @@ def last_successful(
     return TaskParameters.last_successful(surface, workspace=workspace)
 
 
-_MISSING = object()
+class _Missing(Enum):
+    TOKEN = 0
+
+
+_MISSING = _Missing.TOKEN
 
 
 __all__ = [
