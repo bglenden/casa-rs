@@ -80,16 +80,18 @@ def test_calibration_default_flag_backup_restores_the_pre_task_flags(tmp_path, t
 @pytest.mark.parametrize("task_name", ["applycal", "statwt"])
 def test_failed_calibration_backup_leaves_the_observation_untouched(tmp_path, task_name):
     store = trial_store(tmp_path, "ms_trial.ps.zarr")
-    before = digests(store)
     kwargs = flag_changing_calibration_args(tmp_path, store, task_name)
+    before = digests(store)
     # Block creation of the backup array while leaving the original flag and
     # weight arrays and their chunk directories writable.
     dataset = store / "ms_trial_0"
     permissions = dataset.stat().st_mode
     dataset.chmod(0o555)
     try:
-        with pytest.raises(tasks.TaskExecutionError, match="[Pp]ermission denied"):
+        with pytest.raises(tasks.TaskExecutionError, match="[Pp]ermission denied") as failure:
             getattr(tasks, task_name)(vis=store, **kwargs)
+        if task_name == "applycal":
+            assert failure.value.completion.parameter == "flagbackup"
     finally:
         dataset.chmod(permissions)
     assert digests(store) == before

@@ -448,12 +448,12 @@ pub struct ApplyExecutionReport {
 /// Task-level choices for one apply run that are not part of its plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ApplyExecutionOptions {
-    /// Save the MAIN flags to the next free `applycal_N` flag version before
-    /// anything is written, as CASA's `applycal(flagbackup=True)` does.
+    /// Save active flags to the next free `applycal_N` version before applying
+    /// calibration.
     ///
-    /// Flag-writing modes save this before selection and calibration-table
-    /// validation, as CASA does; a rejected request can leave a backup.
-    /// Cal-only and trial modes save none.
+    /// MSv2 follows CASA and backs up before selection and calibration-table
+    /// validation. MSv4 backs up after validation, before writing data.
+    /// Cal-only and trial modes skip flag backup.
     pub flag_backup: bool,
 }
 
