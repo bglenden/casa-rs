@@ -214,7 +214,7 @@ pub(crate) fn run_task(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFai
                     ApplyExecutionError::Interrupted => {
                         TaskFailure::interrupted("applycal interrupted")
                     }
-                    ApplyExecutionError::FlagBackupUnsupported { .. } => {
+                    ApplyExecutionError::ObservationFlagBackup(_) => {
                         TaskFailure::execution(error.to_string()).at("flagbackup")
                     }
                     ApplyExecutionError::Observation(ref obs) => {

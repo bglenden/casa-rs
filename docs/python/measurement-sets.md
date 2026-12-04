@@ -27,12 +27,12 @@ The matrix links each format claim to its workflow or acceptance test.
 | `tasks.gencal(vis=…)` | Read metadata for explicit calibration prescriptions | Yes | `amp`, `ph`, `sbd`, `mbd`, `opac`, [manual antenna offsets](#prescribe-calibration-values) | [Create and accumulate priors on both stores][gencal-tests] |
 | `tasks.listcal(vis=…)` | Read metadata for a CASA calibration listing | Yes | Fixed fields, terminal and file output | [Verify file output on both stores][listcal-tests] |
 | `tasks.polfromgain(vis=…)` | Read observation geometry and receptor angles for gain polarization estimation | Yes | [Fixed fields and stored receptor angles](#estimate-fractional-polarization-from-gains) | [Verify Stokes estimates, normalized tables, and format limits][polfromgain-tests] |
-| `tasks.applycal(vis=…)` | Apply calibration tables to visibilities, flags, and weights | Yes | [`calflag` / `calonly` / `flagonly` / `trial` with `flagbackup=False`](#apply-calibration-tables) | [Apply, strict/trial modes, and format limits][applycal-tests] |
+| `tasks.applycal(vis=…)` | Apply calibration tables to visibilities, flags, and weights | Yes | [`calflag` / `calonly` / `flagonly` / `trial` and native flag backups](#apply-calibration-tables) | [Apply, strict/trial modes, and format limits][applycal-tests] |
 | `tasks.clearcal(vis=…)` | Initialize or reset `corrected` and `model` visibility data groups | Yes | [`corrected` and optional `model` data-group reset](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
 | `tasks.delmod(vis=…)` | Delete stored scratch model data | Yes | [`scr=True` whole-store `model` group removal with `otf=False`](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
 | `tasks.uvsub(vis=…)` | Subtract or restore the `model` group in `corrected` visibilities | Yes | Yes | [Calibration update format parity][cal-update-tests] |
 | `tasks.initweights(vis=…)` | Initialize per-channel visibility weights | Yes | [`wtmode="ones"`, `"nyq"`, or `"weight"` (`dowtsp=True`)](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
-| `tasks.statwt(vis=…)` | Estimate statistical weights and propagate low-weight flags | Yes | [Block/sliding variance reweighting with `flagbackup=False` or `preview=True`](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
+| `tasks.statwt(vis=…)` | Estimate statistical weights and propagate low-weight flags | Yes | [Block/sliding variance reweighting with native flag backups](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
 | `tasks.setjy(vis=…)` | Predict calibrator flux-density visibility models into `model` | Yes | [`usescratch=True` manual, catalog, and Solar2010 models](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
 | `tasks.ft(vis=…)` | Predict component-list visibility models into `model` | Yes | [`usescratch=True` with `complist`](#update-and-initialize-calibration-visibilities-and-weights) | [Calibration update format parity][cal-update-tests] |
 | `tasks.uvmodelfit(vis=…)` | Fit a single sky component to selected visibilities | Yes | [Point, Gaussian, or disk fit for one fixed field](#fit-models-and-solve-autocorrelation-gains) | [Calibration update format parity][cal-update-tests] |
@@ -154,7 +154,9 @@ partitions. After an interruption, rerun the restore with the same version
 and merge mode.
 
 A mutating `flagdata` apply makes one `flagdata_N` backup by default, even
-for a list of agents. Use `flagbackup=False` to skip it. Summary and
+for a list of agents. Flag-writing `applycal` and mutating `statwt` likewise
+save an `applycal_N` or `statwt_N` version before writing. Use
+`flagbackup=False` to skip automatic backup. Summary and
 calculate calls leave versions untouched. MSv4 validates selection and
 flag targets before saving. If selected groups have separate flags, backup
 requires a target aligned with the data that the task will change. A group
@@ -482,10 +484,9 @@ names.
 ## Apply calibration tables
 
 MSv4 `applycal` writes calibrated data to `corrected`, seeded from
-`base` when needed. Modes that change flags require `flagbackup=False`;
-`calonly` and `trial` accept the default. The task checks the physical
-antenna, field and spectral-window identities before mutation. An explicit
-`gainfield` or nearest-field selection can map across fields.
+`base` when needed. `calonly` and `trial` skip flag backup. The task checks
+the physical antenna, field and spectral-window identities before mutation.
+An explicit `gainfield` or nearest-field selection can map across fields.
 
 ## Update and initialize calibration visibilities and weights
 
@@ -495,8 +496,8 @@ antenna, field and spectral-window identities before mutation. An explicit
   MSv4 has no MSv2 virtual model keywords.
 - `uvsub` subtracts the model from `corrected`, seeding it from `base`
   when necessary. `reverse=True` adds the model back.
-- `initweights` uses per-channel MSv4 weights. Mutating `statwt` requires
-  `flagbackup=False`.
+- `initweights` uses per-channel MSv4 weights. `statwt(preview=True)` leaves
+  weights and flag versions untouched.
 - `setjy` and `ft` require `usescratch=True` to write `model`. On MSv4,
   `ft` takes component lists.
 

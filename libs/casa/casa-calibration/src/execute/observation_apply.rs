@@ -68,11 +68,6 @@ pub(super) fn execute_msv4(
 ) -> Result<ApplyExecutionReport, ApplyExecutionError> {
     let total_started_at = Instant::now();
     check_cancel(cancellation)?;
-    if options.flag_backup && request.apply_mode.writes_flags() {
-        return Err(ApplyExecutionError::FlagBackupUnsupported {
-            path: path.display().to_string(),
-        });
-    }
     let planned = with_calibration_observation(
         path,
         |_| Ok(()),
@@ -142,7 +137,22 @@ pub(super) fn execute_msv4(
     }
 
     let targets = build_update_targets(plan.apply_mode, any_calwt);
-    let session = open_update(path, &OpenOptions::default(), &targets).map_err(Box::new)?;
+    let mut session = open_update(path, &OpenOptions::default(), &targets).map_err(Box::new)?;
+    check_cancel(cancellation)?;
+    let flag_backup_version = if options.flag_backup && plan.apply_mode.writes_flags() {
+        let flag_target = targets
+            .iter()
+            .position(|target| target.role == WritableRole::Flags)
+            .expect("flag-writing modes declare a flag target");
+        let selected = selected_partitions.iter().map(|&id| (id, flag_target));
+        Some(
+            session
+                .save_flag_backup(selected, "applycal", "Flags before applycal", batch_bytes)
+                .map_err(|error| ApplyExecutionError::ObservationFlagBackup(Box::new(error)))?,
+        )
+    } else {
+        None
+    };
     let created_corrected_data_column = session
         .targets()
         .iter()
@@ -173,7 +183,7 @@ pub(super) fn execute_msv4(
         updated_row_count: stats.updated_row_count,
         flagged_row_count: stats.flagged_row_count,
         flagged_sample_count: stats.flagged_sample_count,
-        flag_backup_version: None,
+        flag_backup_version,
         timings: ApplyExecutionTimings {
             planning_ns: plan_timings.calibration_table_plans_ns
                 + plan_timings.measurement_set_spectral_windows_ns,

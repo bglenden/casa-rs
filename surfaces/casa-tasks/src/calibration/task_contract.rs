@@ -602,9 +602,9 @@ impl CalibrationTaskRequest {
                 .execute_apply()
                 .map(CalibrationTaskResult::Apply)
                 .map_err(|error| match error.as_ref() {
-                    casa_calibration::apply::ApplyExecutionError::FlagBackupUnsupported {
-                        ..
-                    } => TaskFailure::execution(error.to_string()).at("flagbackup"),
+                    casa_calibration::apply::ApplyExecutionError::ObservationFlagBackup(_) => {
+                        TaskFailure::execution(error.to_string()).at("flagbackup")
+                    }
                     casa_calibration::apply::ApplyExecutionError::Observation(obs) => {
                         super::cli::observation_task_failure(
                             obs,

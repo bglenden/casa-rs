@@ -2,6 +2,7 @@
 """Public MSv4 flag versions keep snapshots and observation data independent."""
 
 import json
+import os
 import shutil
 
 import numpy as np
@@ -27,6 +28,72 @@ def ordered_columns(path, names):
         return {name: reader.getcol(name)[..., order] for name in names}
     finally:
         assert reader.close()
+
+
+def flag_changing_calibration_args(tmp_path, store, task_name):
+    if task_name == "applycal":
+        gains = str(tmp_path / "flagged.cal")
+        tasks.gaincal(
+            vis=store, caltable=gains, solint="60s", refant="0", smodel=[1.0, 0.0, 0.0, 0.0],
+        )
+        writer = table()
+        assert writer.open(gains, nomodify=False)
+        try:
+            assert writer.putcol("FLAG", np.ones_like(writer.getcol("FLAG")))
+        finally:
+            assert writer.close()
+        return {"gaintable": [gains]}
+    # Reject every fitted weight for these data, generating new flags.
+    return {"datacolumn": "data", "wtrange": [1e20, 1e21]}
+
+
+@pytest.mark.parametrize("task_name", ["applycal", "statwt"])
+def test_calibration_default_flag_backup_restores_the_pre_task_flags(tmp_path, task_name):
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
+    original = current_flags(store, tmp_path / "original.ms")
+    assert (~original).any()
+    kwargs = flag_changing_calibration_args(tmp_path, store, task_name)
+    run = getattr(tasks, task_name)
+    run(vis=store, **kwargs)
+    edited = current_flags(store, tmp_path / "edited.ms")
+    assert (edited & ~original).any()
+    assert not (original & ~edited).any()
+
+    run(vis=store, **kwargs)
+    listed = tasks.flagmanager(vis=store, mode="list")
+    assert {entry["name"] for key, entry in listed.items() if key != "MS"} == {
+        f"{task_name}_1", f"{task_name}_2",
+    }
+
+    tasks.flagmanager(vis=store, mode="restore", versionname=f"{task_name}_1", merge="replace")
+    np.testing.assert_array_equal(current_flags(store, tmp_path / "restored.ms"), original)
+    tasks.flagmanager(vis=store, mode="restore", versionname=f"{task_name}_2", merge="replace")
+    np.testing.assert_array_equal(current_flags(store, tmp_path / "restored_later.ms"), edited)
+
+    tasks.flagmanager(vis=store, mode="restore", versionname=f"{task_name}_1", merge="replace")
+    run(vis=store, flagbackup=False, **kwargs)
+    np.testing.assert_array_equal(current_flags(store, tmp_path / "no_backup.ms"), edited)
+    assert tasks.flagmanager(vis=store, mode="list") == listed
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="requires directory permissions to restrict writes")
+@pytest.mark.parametrize("task_name", ["applycal", "statwt"])
+def test_failed_calibration_backup_leaves_the_observation_untouched(tmp_path, task_name):
+    store = trial_store(tmp_path, "ms_trial.ps.zarr")
+    before = digests(store)
+    kwargs = flag_changing_calibration_args(tmp_path, store, task_name)
+    # Block creation of the backup array while leaving the original flag and
+    # weight arrays and their chunk directories writable.
+    dataset = store / "ms_trial_0"
+    permissions = dataset.stat().st_mode
+    dataset.chmod(0o555)
+    try:
+        with pytest.raises(tasks.TaskExecutionError, match="[Pp]ermission denied"):
+            getattr(tasks, task_name)(vis=store, **kwargs)
+    finally:
+        dataset.chmod(permissions)
+    assert digests(store) == before
+    assert tasks.flagmanager(vis=store, mode="list") == {"MS": str(store)}
 
 
 def test_named_msv4_flags_restore_and_remain_independent(tmp_path):

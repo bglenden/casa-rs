@@ -146,6 +146,7 @@ def test_applycal_msv2_msv4_parity_modes(tmp_path, monkeypatch):
     shutil.copytree("ms_trial.ps.zarr", "v4_calonly.ps.zarr")
     tasks.applycal(vis="v4_calonly.ps.zarr", gaintable=["g_v2.cal"], applymode="calonly")
     assert (_msv4_partition_dir("v4_calonly.ps.zarr") / "VISIBILITY_CORRECTED").is_dir()
+    assert set(tasks.flagmanager(vis="v4_calonly.ps.zarr", mode="list")) == {"MS"}
 
     # Flagonly leaves corrected group absent while propagating flags cleanly when flagbackup=False.
     shutil.copytree("ms_trial.ps.zarr", "v4_flagonly.ps.zarr")
@@ -223,17 +224,7 @@ def test_applycal_msv4_refusals(tmp_path, monkeypatch):
         smodel=[1.0, 0.0, 0.0, 0.0],
     )
 
-    # Mutating flag-writing mode with flagbackup=True must refuse before touching MSv4.
     before = snapshot_tree("ms_trial.ps.zarr")
-    with pytest.raises((AssertionError, ValueError, RuntimeError), match="flagbackup"):
-        tasks.applycal(
-            vis="ms_trial.ps.zarr",
-            gaintable=["g_ref.cal"],
-            applymode="calflag",
-            flagbackup=True,
-        )
-    assert snapshot_tree("ms_trial.ps.zarr") == before
-
     # Mismatched caltable SPECTRAL_WINDOW identity must refuse before creating VISIBILITY_CORRECTED.
     table = tools.table()
     assert table.open("g_ref.cal/SPECTRAL_WINDOW", nomodify=False)
@@ -249,7 +240,6 @@ def test_applycal_msv4_refusals(tmp_path, monkeypatch):
             vis="ms_trial.ps.zarr",
             gaintable=["g_ref.cal"],
             applymode="calflag",
-            flagbackup=False,
         )
     assert snapshot_tree("ms_trial.ps.zarr") == before
 

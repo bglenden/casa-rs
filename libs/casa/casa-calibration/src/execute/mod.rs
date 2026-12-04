@@ -555,14 +555,9 @@ pub enum ApplyExecutionError {
         source: Box<FlaggingError>,
     },
 
-    /// MSv4 stores do not maintain `.flagversions` backups.
-    #[error(
-        "MSv4 store {path} does not support .flagversions flag backup; rerun with flagbackup=False"
-    )]
-    FlagBackupUnsupported {
-        /// MSv4 path.
-        path: String,
-    },
+    /// An MSv4 flag version could not be saved before applying calibration.
+    #[error("failed to back up the MSv4 flags: {0}")]
+    ObservationFlagBackup(#[source] Box<casa_ms::observation_io::ObservationError>),
 
     /// Observation-boundary execution failed.
     #[error("{0}")]
