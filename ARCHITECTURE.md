@@ -1,110 +1,51 @@
 # Architecture
 
-Truth class: current descriptive
-Last reality check: 2026-12-03
-Verification: just docs-check
+Truth class: normative
+Last reality check: 2026-12-04
+Verification: just arch-check && just docs-check
 
-## System purpose
+Architecture rules, cross-cutting invariants and governance policies that are
+not self-evident from the source or machine-enforced configuration. For the
+enforced workspace layout, crate tiers, ADR-0016 imaging layers and source
+restrictions, see
+[`scripts/check-workspace-arch.py`](scripts/check-workspace-arch.py) and
+[`resources/imaging-architecture/dependency-policy.json`](resources/imaging-architecture/dependency-policy.json)
+(`just arch-check`). Accepted design decisions live in [`docs/adr/`](docs/adr/);
+developer and user guides are indexed in [`docs/README.md`](docs/README.md).
 
-`casa-rs` implements native Rust libraries and applications that read, write,
-and manipulate casacore-compatible tables, MeasurementSets, images,
-coordinates, measures, and related workflows.
+## Architectural boundaries and invariants
 
-## Major modules / crates / packages
-
-Production dependencies point from the frontends through the shared
-surfaces into the libraries. `cargo metadata --no-deps --format-version 1`
-supplies the workspace inventory.
-
-| Tier | Responsibility |
-|---|---|
-| `frontends/` | CLI entry points and the PyO3 package |
-| `surfaces/` | Shared task contracts, adapters and renderer-neutral plot data |
-| `libs/casacore/` | Data and persistence foundations |
-| `libs/casa/` | Scientific libraries and CASA workflows |
-| `libs/imaging/` | Imaging operators, products, reconstruction and execution |
-| `dev/`, `suites/` | Developer tools, independent oracles and opt-in tests |
-
-## Dependency direction
-
-General direction:
-
-The frontends use `casa-contracts`, `casa-tasks`, and `casa-plot-data`.
-These surfaces use the foundation, persistent storage, and scientific
-libraries that implement their operations.
-
-Imaging follows the stricter ADR-0016 layering:
-
-`science -> observation / reconstruction -> products -> execution -> backends -> application -> frontends`
-
-`resources/imaging-architecture/dependency-policy.json` lists each layer's
-crates and each native crate's exact workspace dependencies.
-`scripts/check-workspace-arch.py` (in `just arch-check`) enforces it and
-rejects edges outside the layering, inexact dependency sets, definitional
-crates that reach beyond one another or do I/O, device APIs outside
-`casa-imaging-metal`, and environment reads, `eprintln!` and content hashing
-in imaging crates. Its grandfathered-file lists only shrink.
-
-The definitional crates, `casa-core` and `casa-coordinates`,
-sit beneath every layer: they define values, units, quanta, measures and
-coordinate systems and the pure functions on them, do no file, network,
-process or environment I/O, start no threads, use no device and depend only
-on one another, so every crate in the layering may use them (ADR-0016
-decision 10). Adding a crate to that set is the owner's decision.
-
-`casa-test-support` stays outside the product dependency chain.
-
-### Crate boundaries
-
-- Storage managers share the framed `casa-aipsio` codec and choose byte
-  order explicitly. The public table API controls row, column and cell
-  access. Dirty state remains under exclusive mutable ownership.
-- `casa-core` defines the pure Measures API. An application opens a
-  fallible `casa-measures` runtime at an operation boundary and passes
-  it inward.
-- `casa-contracts` defines [the shared task boundary](docs/provider-contracts.md).
-  Frontends select a request and resource policy. Shared native execution
-  owns science, implementation selection, resource admission and publishing.
-
-### Imaging ownership
-
-[ADR-0016](docs/adr/0016-imaging-foundation.md#decision) defines ownership of
-the operator, solver, runtime and request. The minor cycle and published
-products use the same normalization rules. All `tclean` entry points resolve
-through the provider catalog. The application opens one Measures provider
-for compile and run and passes it inward.
-
-The workspace check also enforces physical crate tiers and registry dependency
-versions, test and allocator isolation, UI-free libraries and surfaces,
-in-process Python task execution, and directory entry points for Rust modules
-with child files. `just arch-check` also enforces the 1,500-line file limit.
-
-## Runtime model
-
-The task frontends invoke the same synchronous Rust adapters. Python
-runs them inside its interpreter process and carries the caller's
-workspace with the invocation. Cancellation joins the worker before
-returning control. The
-[provider contract](docs/provider-contracts.md#the-shared-task-front-end-and-typed-replies)
-describes the boundary.
-
-### Imaging execution
-
-Interferometric modes share the compile, plan and run path and major-cycle
-pass. Single-dish imaging uses the image-plane operator in
-[ADR-0016 decision 13](docs/adr/0016-imaging-foundation.md#decision).
-The measurement equation, weighting, reconstruction and product contracts
-are in [ADR-0009](docs/adr/0009-mathematical-imaging-architecture.md).
-Multiple observations share one reconstruction and weighting plan with
-source-specific selections and geometry. Each phase admits the bytes its
-owners report. Paging keeps the retained model and normal state bounded.
-
-`availability::check` admits the compiled request for the chosen backend,
-precision and host before execution. Unsupported requests return a typed
-refusal before work starts. A failure in the selected implementation is
-terminal. Extend automatic Metal selection only
-after a T1 CPU comparison covers the case. Read the run summary to find the
-executed backend and precision.
+- **Definitional crates:** `casa-core` and `casa-coordinates` sit beneath every
+  layer, define values, units, quanta, measures, coordinates and pure functions
+  on them, perform no I/O, threading or device access, and depend only on one
+  another ([ADR-0016](docs/adr/0016-imaging-foundation.md#decision), decision 10).
+  Adding a crate to this set widens what every layer may depend on and requires
+  an owner decision.
+- **Measures injection:** `casa-core` defines the pure Measures API. An
+  application opens a fallible `casa-measures` runtime once at an operation
+  boundary and passes it inward rather than discovering it inside libraries.
+- **Table state ownership:** Dirty table state stays under exclusive mutable
+  ownership behind the public `casa-tables` API; storage managers choose byte
+  order explicitly on `casa-aipsio`
+  ([ADR-0008](docs/adr/0008-casacore-storage-and-bounded-measurementset-writes.md)).
+- **Shared task boundary:** `surfaces/` holds UI-free contracts, native
+  adapters and renderer-neutral plot data so CLI executables and in-process
+  Python invoke the same synchronous Rust adapters
+  ([provider contracts](docs/provider-contracts.md),
+  [ADR-0017](docs/adr/0017-python-first-surface.md)). Frontends own CLI/Python
+  presentation, workspace scoping and (in Python) direct CASA tool bindings;
+  native execution owns science, implementation selection, resource admission
+  and publishing. Task cancellation joins the worker before returning control.
+- **Backend selection and refusal:** `availability::check` validates a compiled
+  imaging request for backend, precision and host before work starts.
+  Unsupported requests return a typed refusal; a failure in the selected
+  implementation is terminal (no silent fallback). Extend automatic Metal
+  selection only after a T1 CPU comparison covers the case.
+- **Persistence and live oracles:** Visibility-column updates remain
+  independent of staged image publication
+  ([ADR-0014](docs/adr/0014-trusted-product-generation-without-content-attestation.md),
+  [MeasurementSet contracts](docs/measurement-set/contracts.md)). Live CASA and
+  casacore oracles stay out of shipped execution ([TESTING.md](TESTING.md)).
 
 ## Imaging code rules
 
@@ -167,46 +108,10 @@ the dependency checker. They are numbered so that code can cite them.
     shared types cannot express is raised as an issue, not kept as a second
     path.
 
-## Persistence / external systems
-
-- [ADR-0008](docs/adr/0008-casacore-storage-and-bounded-measurementset-writes.md)
-  governs casacore-compatible tables, locking and bounded writes.
-  [The MeasurementSet boundary](docs/measurement-set/contracts.md)
-  governs storage-independent access and updates.
-- [ADR-0014](docs/adr/0014-trusted-product-generation-without-content-attestation.md)
-  governs staged image publication and continuation. Visibility-column updates
-  are independent of image publication, with their own destination checks and
-  write guarantees.
-- The [parameter guide](docs/task-parameters.md) defines sparse TOML and managed
-  state. The [test strategy](TESTING.md) defines data discovery for the
-  independent oracles.
-
-## Public interfaces
-
-The [Python package](docs/python/index.md), [standalone tasks](docs/install.md)
-and [Rust libraries](docs/rust-api.md) share interoperable persistence.
-The [provider contract](docs/provider-contracts.md) owns the machine boundary.
-
 ## Approved dependency classes
 
 - N-dimensional arrays and numeric containers: `ndarray`
+- Dense linear algebra: `nalgebra` (confined to `casa-numerics`)
 - FFT: direct, in-place FFTW 3 through `casa-fft`
-- error types: `thiserror`
-- Adding a second library in the same category requires review.
-
-## Known constraints
-
-Preserve interoperability and keep live oracles out of shipped execution.
-See [TESTING.md](TESTING.md) for opt-in suites and environment prerequisites.
-
-## ADR index
-
-| ADR | Title | Status |
-|---|---|---|
-| 0006 | One parameter model and current sparse profiles | accepted |
-| 0008 | Casacore storage and bounded MeasurementSet writes | accepted |
-| 0009 | Mathematical imaging architecture | accepted |
-| 0014 | Identity is ownership, without content attestation | accepted |
-| 0016 | Imaging foundation | accepted |
-| 0017 | Rust computation and CASA-shaped Python interfaces | accepted |
-| 0020 | Build for one investigator | accepted |
+- Error types: `thiserror`
+- Adding a second library in any of these categories requires review.
