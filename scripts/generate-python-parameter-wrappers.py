@@ -396,7 +396,7 @@ def render_task_module(
         "from numpy.typing import NDArray",
         "",
         "from ..parameters import ParameterData",
-        "from ._runner import TaskCompletion, _call_casa, _run",
+        "from ._runner import TaskCompletion" if stub else "from ._runner import TaskCompletion, _call_casa, _run",
         "",
         "StrPath: TypeAlias = str | PathLike[str]",
     ]
