@@ -14,7 +14,8 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBuffer, MTLCommandQueue, MTLCompileOptions, MTLComputePipelineState,
-    MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily, MTLLibrary, MTLResourceOptions,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily, MTLLanguageVersion, MTLLibrary,
+    MTLResourceOptions,
 };
 
 const SOURCE: &str = include_str!("kernels.metal");
@@ -82,6 +83,11 @@ impl Device {
         }
         let queue = device.newCommandQueue()?;
         let options = MTLCompileOptions::new();
+        // The kernels use atomic_float, which needs Metal 3 even when the
+        // calling application was linked against an older SDK.
+        if options.languageVersion() < MTLLanguageVersion::Version3_0 {
+            options.setLanguageVersion(MTLLanguageVersion::Version3_0);
+        }
         #[allow(deprecated, reason = "the replacement `setMathMode` needs macOS 15")]
         options.setFastMathEnabled(false);
         // The contract's kernels and the cell noise, which the source of
