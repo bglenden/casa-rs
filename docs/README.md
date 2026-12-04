@@ -36,8 +36,6 @@ built from `main`.
   share
 - [CASA (C++) bugs](CASA%20(C%2B%2B)%20bugs.md): every recorded divergence
   from CASA or casacore, and the CASA behaviours casa-rs follows for parity
-- [Agent reference](agent-reference.md): workstation, CASA/C++ oracle, data
-  and storage locations, and release recipes
 - [Release process](release-process.md) for milestone triage and documentation
   cleanup
 - `adr/`: accepted architecture decisions
@@ -49,7 +47,7 @@ At the repository root,
 [ARCHITECTURE.md](https://github.com/bglenden/casa-rs/blob/main/ARCHITECTURE.md)
 describes the crates and their boundaries,
 [TESTING.md](https://github.com/bglenden/casa-rs/blob/main/TESTING.md) the
-gates and evidence rules, and
+gates, oracle setup, and evidence rules, and
 [GLOSSARY.md](https://github.com/bglenden/casa-rs/blob/main/GLOSSARY.md) the
 domain vocabulary.
 

@@ -48,8 +48,8 @@ Generated benchmark data does not default to the repository `target/`. When
 `/Volumes/GLENDENNING/casa-rs-imperformance/_tmp_safe_to_delete/imperformance-artifacts/`,
 which is disposable scratch and never the only copy of anything needed later.
 Override it with `CASA_RS_IMPERF_ARTIFACT_ROOT` or `--artifact-root`; small
-JSON and log results can go elsewhere with `--output-dir`. Retained evidence
-goes where `docs/agent-reference.md` puts it.
+JSON and log results can go elsewhere with `--output-dir`. Save retained
+evidence outside scratch with the build revision, input identity, and command.
 
 ## Usage
 
@@ -189,8 +189,8 @@ beside the runs under `<output-root>/<comparison-id>/runs/`.
 each role runs; both default to this one. Each role runs its own checkout's
 `run_workload.py` and `target/release/casars-imager`, so two checkouts need
 their own `target/`: the harness refuses to start when `CARGO_TARGET_DIR` is
-set or both resolve to one directory. Build both with the same FFTW
-(`docs/agent-reference.md`) before alternating, and set
+set or both resolve to one directory. Build both with the same FFTW before
+alternating. Set `PKG_CONFIG_PATH` if using a locally built FFTW, and set
 `IMAGER_BENCH_PREBUILT=1` so no Cargo check runs just before a timed run (it
 perturbs the cache state). Remove the baseline worktree's `target/`
 afterwards; a release build tree is tens of GB.

@@ -123,9 +123,6 @@ imaging-t59-low-memory representative_ms casa_prefix:
 release-perf:
     bash scripts/test-release-perf.sh
 
-external-data-cleanup *args:
-    suites/perf/imager/cleanup_external_data.py {{args}}
-
 # Tests of the imaging performance and evidence tools (suites/perf/imager).
 perf-tools-test *args:
     bash scripts/test-perf-tools.sh {{args}}

@@ -22,8 +22,9 @@ not part of any casa-rs task.
 
 ## Recipe
 
-Build the example from the commit under review, with the SIMD FFTW
-(`docs/agent-reference.md`):
+Build the example from the commit under review with the same FFTW build
+used for the comparison. Use `scripts/build-fftw.sh` for the release build
+of FFTW and set `PKG_CONFIG_PATH` to find its pkg-config files:
 
 ```bash
 cargo build --release -p casa-ms --example ms_create_from

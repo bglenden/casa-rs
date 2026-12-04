@@ -11,7 +11,6 @@ required_headers=(
   "ARCHITECTURE.md:Truth class: current descriptive"
   "TESTING.md:Truth class: normative"
   "docs/README.md:Truth class: current descriptive"
-  "docs/agent-reference.md:Truth class: normative"
 )
 
 for spec in "${required_headers[@]}"; do

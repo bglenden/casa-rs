@@ -41,9 +41,8 @@ history live in issues; `just docs-check` rejects issue references here.
 ## Where Things Live
 
 - `ARCHITECTURE.md`: crates, boundaries, dependency direction
-- `TESTING.md`: which gates to run, CI, test data
-- `docs/agent-reference.md`: workstation, CASA/C++ oracle, data and storage
-  locations, release recipes
+- `TESTING.md`: validation gates, CI, oracle setup, and test data
+- `docs/release-process.md`: release preparation, qualification, and publication
 - `docs/adr/`: short records of durable decisions; broad new designs need
   external review (see Review)
 - `.agents/skills/`: casa-rs domain skills (e.g. imaging performance); generic
@@ -97,13 +96,8 @@ When sources disagree: code/tests/CI > ADRs > ARCHITECTURE/TESTING > issues.
 
 ## Storage
 
-Disks are small, on the laptop and in every cloud container. Each host's
-locations are in `docs/agent-reference.md`.
-
-- The internal disk holds source, builds, and only small durable items for
-  quick tests. Large or long-lived artifacts go on the NAS. The external
-  working disk holds large datasets and runs, never the only copy of
-  anything that matters.
+- Use storage configured for the host. Keep large datasets and run output
+  away from the checkout and retain durable evidence outside scratch.
 - Development artifacts (intermediate images, sweep outputs, probe results)
   are disposable. Tools and tests write them under `target/`, where
   housekeeping clears them; keep only what an issue or PR needs as
@@ -114,10 +108,7 @@ locations are in `docs/agent-reference.md`.
   and judges freshness by file times), so a test can run another branch's
   code. A full debug tree is tens of GB; `CARGO_PROFILE_DEV_DEBUG=0` and
   `CARGO_PROFILE_TEST_DEBUG=0` keep one small.
-- Check free space before large runs. The laptop's 40 GB floor is on the
-  stop list below; cloud environments have fixed internal disk capacity, so
-  that floor does not apply there. Work within the space available and keep
-  cloud build artifacts small.
+- Check free space before large runs and honor the host's storage limits.
 - Evidence needed later never lives only in a temporary directory.
 
 ## Work And Git
@@ -178,8 +169,7 @@ locations are in `docs/agent-reference.md`.
   the post-commit hook runs daily housekeeping (`just housekeeping`): it
   removes merged and squash-merged worktrees and branches whose HEAD has
   not moved for a day, sweeps old build output, and clears `target/`
-  scratch untouched for a week. `scripts/mac-run.sh` prunes Mac copies
-  unused for two weeks. Remove anything else of yours (scratch outside
+  scratch untouched for a week. Remove anything else of yours (scratch outside
   `target/`, other remote copies) once its work is pushed, without asking.
 - The repository is public; copying its source to any host is fine. Never
   copy credentials, secrets, or non-public datasets.
@@ -271,15 +261,13 @@ existing explicit direction is sufficient. Otherwise ask the owner only
 before these, asynchronously where the host allows:
 
 1. deleting or overwriting anything outside the repository and your own
-   scratch (NAS or GLENDENNING data, releases, branches you did not
-   create);
+   scratch (shared data, releases, branches you did not create);
 2. a change to scientific data persistence that breaks CASA/casacore or
    MSv4 interoperability, or stops casa-rs reading scientific data it wrote before;
 3. building a design for a broad new capability before its external review
    (see Review);
-4. taking the laptop's internal disk below about 40 GB free, when deleting
-   your own artifacts and running `cleanup-disk` (where the host has it)
-   cannot prevent it; this floor does not apply in a cloud environment;
+4. exceeding a host's configured storage limit when cleaning your own scratch
+   cannot prevent it;
 5. handling credentials, secrets or non-public data.
 
 Everything else is decided and recorded within the frozen behavior,

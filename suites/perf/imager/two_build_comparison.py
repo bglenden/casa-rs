@@ -145,7 +145,7 @@ def describe_binary(
     """The imager binary a run used: its digest and linked FFTW codelets.
 
     ``fftw_n1fv_symbols`` counts FFTW's NEON codelet symbols
-    (``nm BIN | grep -c n1fv_``, ``docs/agent-reference.md``): zero means a
+    (``nm BIN | grep -c n1fv_``): zero means a
     scalar FFTW. Results are cached by path, size and modification time.
     """
 

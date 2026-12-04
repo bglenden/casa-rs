@@ -84,6 +84,10 @@ Each tag continues to point to the commit published for that version.
 Use this sequence for an RC, final release, or patch. Keep the commit
 untagged throughout rehearsal, including in the local checkout.
 
+Use `just install-local` or `just install-local-suite` for checkout builds.
+Use `just install-release <version>` for a published version. Run
+`scripts/release.sh --help` for the release script's gates and options.
+
 1. Select the `main` revision that supplies the release work. If the
    candidate uses a separate branch, bring in the applicable changes
    together. When the candidate is meant to contain all the selected
@@ -93,8 +97,8 @@ untagged throughout rehearsal, including in the local checkout.
    with `cargo metadata --format-version 1`. Land the preparation through
    a PR when using `main` or an existing release branch. Push only branch
    refs during preparation. The
-   [release script](agent-reference.md#release-and-installation) creates a
-   local tag when it bumps the version. Prepare the versioned commit
+   [release script](https://github.com/bglenden/casa-rs/blob/main/scripts/release.sh)
+   creates a local tag when it bumps the version. Prepare the versioned commit
    directly for this workflow.
 2. Run the [Python Release workflow](https://github.com/bglenden/casa-rs/blob/main/.github/workflows/python-release.yml)
    manually on the candidate. GitHub Actions builds the Linux x86_64 wheels

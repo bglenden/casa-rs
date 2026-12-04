@@ -464,7 +464,7 @@ Tagged `v*` releases trigger the Python release workflow, which builds wheels,
 a source distribution, suite and standalone-binary bundles, and the installer.
 The workflow publishes release assets and can publish Python distributions
 when the PyPI credential is configured. Release procedures are documented in
-[`docs/agent-reference.md`](docs/agent-reference.md).
+[the release process](docs/release-process.md).
 
 ## CASA bugs found during parity testing
 

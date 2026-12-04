@@ -41,17 +41,13 @@ Verification: just docs-check (policy); applicable domain gates below (code)
   unavailable. They call casacore through the typed facades in
   `casa-test-support` (`CasacoreOracleRuntime`), which return
   `OracleError::Unavailable` in builds without the C++ backend.
-- Tests and scripts that use shared CASA C++ datasets use the shared
-  resolver policy: default fixtures may search `CASA_RS_TESTDATA_ROOT`,
-  `../casatestdata`, and `~/SoftwareProjects/casatestdata`; long gates may also
-  consider the shared `/Volumes/home/casatestdata` mirror after preflight. When
-  a long gate declares required dataset paths, preflight selects the first
-  available root that contains those paths instead of stopping at an
-  incomplete earlier mirror.
+- Set `CASA_RS_TESTDATA_ROOT` for tests and scripts that use a shared
+  casatestdata checkout. The resolver also searches local checkouts such as
+  `../casatestdata`. Long gates preflight and report the selected root, and
+  choose a root containing all required paths.
 - Tutorial parity datasets are registry-backed and staged separately under
-  `CASA_RS_TUTORIAL_DATA_ROOT/tutorial-parity/...` or
-  `~/SoftwareProjects/casa-tutorial-data/tutorial-parity/...`; default gates
-  must not select them implicitly.
+  `CASA_RS_TUTORIAL_DATA_ROOT/tutorial-parity/...`. Select them explicitly
+  for tutorial gates.
 - Heavy parity suites stay behind explicit opt-in gates such as `scripts/test-slow.sh`.
 - Release-only Cargo integration suites stay out of the default compile path
   via explicit `[[test]]` entries and `required-features`, not only file-local
@@ -196,6 +192,19 @@ changes intervened, rerun only the affected gate.
 
 ## Domain gates
 
+### CASA oracle and runtime data
+
+Set `CASA_RS_CASA_PYTHON` to the CASA 6.7.6.14 interpreter with
+`casatasks` and `casatools` installed. A complete measures runtime can be
+selected with `CASA_RS_MEASURESPATH`; application discovery also checks
+`~/.casa/data`. Discovery opens an existing runtime.
+
+For headless CASA `plotms` PNG comparisons, supply a usable `DISPLAY`,
+set `QT_QPA_PLATFORM=offscreen` and `MPLBACKEND=Agg`, and call with
+`showgui=False`, `plotfile=...`, `expformat="png"`, and `overwrite=True`.
+On Linux, use a virtual X display if the runner has no display. On macOS,
+run the Qt oracle from an environment that permits CPU feature detection.
+
 **Python package.** `cargo test -p casars-python` (which includes the
 repository provider-conformance tests, `tests/provider_contract_conformance.rs`)
 and `scripts/test-python-package.sh`, which runs the Python tests against an
@@ -258,7 +267,7 @@ available, run the imported suite against both implementations:
 
 ```bash
 CASA_PYTHON tools/casa-compat/upstream_image_suite.py imsubimage \
-  --casatestdata /Volumes/home/casatestdata --out target/upstream-image-tests
+  --casatestdata "$CASA_RS_TESTDATA_ROOT" --out target/upstream-image-tests
 ```
 
 Replace `CASA_PYTHON` with the installed CASA Python executable. The task
@@ -273,7 +282,7 @@ isolation and result reports:
 
 ```bash
 CASA_PYTHON tools/casa-compat/upstream_image_tool_suite.py coordsys \
-  --casatestdata /Volumes/home/casatestdata --out target/upstream-image-tool-tests
+  --casatestdata "$CASA_RS_TESTDATA_ROOT" --out target/upstream-image-tool-tests
 ```
 
 Use `--help` to list suite names and `--only` to select individual tests.
@@ -299,7 +308,7 @@ imported MeasurementSet suites, with installed CASA 6.7.6.14 as the control.
 
 ```bash
 CASA_PYTHON tools/casa-compat/upstream_ms_suite.py importvla \
-  --casatestdata /Volumes/home/casatestdata --out target/upstream-ms-tests
+  --casatestdata "$CASA_RS_TESTDATA_ROOT" --out target/upstream-ms-tests
 ```
 
 `--only` takes a pytest case-name expression for a focused run. An omitted
@@ -372,9 +381,9 @@ two full workflows; their completed comparisons can be reused.
 combined case's admission geometry, axis-order handling and overflow refusal.
 Feather FFT workspace is charged per direction plane and reused over channels;
 flat-only completion does not reserve convolution or fidelity buffers.
-The original 1458×1458×1×128 combined case is also checked on the Mac mini with
-an explicit 13,130,571,776-byte reservation plus 128 MiB normal overhead, using
-the evidence-only policy procedure in `docs/agent-reference.md`. Its native
+The original 1458×1458×1×128 combined case is also checked with an explicit
+13,130,571,776-byte reservation plus 128 MiB normal overhead, using the
+evidence-only procedure under [Imaging tiers and evidence](#imaging-tiers-and-evidence). Its native
 products, including the feather cube, are read back with CASA C++. Preserve
 the raw upstream `.image0` assertion failure separately: the actual TP path
 is `.sd.image0`.
@@ -471,6 +480,11 @@ law localizes a defect but proves no agreement with CASA, a green toy
 end-to-end test cannot make a T2 row representative, and resource evidence
 does not stand in for a scientific comparison.
 
+For a run requiring a fixed budget or forced paging, use an evidence-only
+build from the tested revision. Apply the resource-policy change in an isolated
+checkout and record the patch with the exact binary and run. Production
+admission uses its own resource policy.
+
 Generate the upstream `tclean` case matrix from the vendored CASA test
 before replaying its cases. The
 [inventory recipe](resources/casa-compat/upstream-plot-imaging-tests/README.md#generate-the-tclean-case-inventory)
@@ -492,9 +506,8 @@ also produces the summary and current-contract gap report.
 - **T1.5, CASA-paired small fixtures** (local, before an imaging review):
   the casatestdata `refim_*` and kernel fixtures against CASA 6.7.6
   references, NRMS ≤ 1e-3 on every product and `.sumwt` within 5e-5. The
-  harness lives outside the repository with its references
-  (`docs/agent-reference.md`). T1 checks casa-rs against itself; a
-  convention shared by casa-rs's simulator and its operator cancels there,
+  harness and reference products live with the staged test data. T1 exercises
+  the native simulator and operator together. A convention they share cancels there,
   so a gridding, kernel or normalisation change is not done until its T1.5
   rows agree with CASA.
 - **T2, representative** (hours; when a row's code changes): the matrix in
