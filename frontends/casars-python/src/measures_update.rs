@@ -63,6 +63,7 @@ pub(crate) fn update_measures(
 
     let out = PyDict::new(py);
     out.set_item("path", result.path)?;
+    out.set_item("previous_path", result.previous_path)?;
     out.set_item("casarundata_version", result.casarundata_version)?;
     out.set_item("measures_version", result.measures_version)?;
     out.set_item("measures_site", result.measures_site)?;

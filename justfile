@@ -66,6 +66,3 @@ install-local *args:
 
 install-local-suite *args:
     bash scripts/install-local-suite.sh {{ args }}
-
-install-release version *args:
-    bash scripts/install-release.sh {{ version }} {{ args }}

@@ -37,6 +37,9 @@ class MeasuresUpdateResult:
     measures_site: str
     """Resolved mirror URL from which the measures overlay was fetched."""
 
+    previous_path: Path | None = None
+    """Location of the retained previous tree, if the updater replaced one."""
+
 
 def default_measures_path() -> Path:
     """Return the default destination for CASA measures runtime data.
@@ -55,6 +58,10 @@ def update_measures(
     measures_sites: Sequence[str] | None = None,
 ) -> MeasuresUpdateResult:
     """Download or refresh CASA measures and runtime data into `path`.
+
+    The destination must be missing, empty, or managed by this updater.
+    A refresh keeps the previous tree at `previous_path`, including any
+    local additions or edits.
 
     Args:
         path: Destination directory. When omitted, defaults to
@@ -85,11 +92,13 @@ def update_measures(
         casarundata_site=casarundata_site,
         measures_sites=sites,
     )
+    previous = raw["previous_path"]
     return MeasuresUpdateResult(
         path=Path(raw["path"]),
         casarundata_version=raw["casarundata_version"],
         measures_version=raw["measures_version"],
         measures_site=raw["measures_site"],
+        previous_path=Path(previous) if previous is not None else None,
     )
 
 
@@ -146,6 +155,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     print(f"Installed: {result.path}")
+    if result.previous_path is not None:
+        print(f"Previous data retained at: {result.previous_path}")
     print(f"casarundata: {result.casarundata_version}")
     print(f"measures: {result.measures_version}")
     print(f"site: {result.measures_site}")

@@ -74,22 +74,24 @@ jobs:
             platform: linux-x86_64
             target: x86_64-unknown-linux-gnu
             manylinux: "2014"
-            bin_dir: target/x86_64-unknown-linux-gnu/release
           - os: macos-15
             artifact_name: release-assets-macos-arm64
             platform: macos-arm64
             target: aarch64-apple-darwin
             manylinux: off
-            bin_dir: target/release
 
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Set up smoke-test Python
+      - name: Set up macOS smoke-test interpreters
+        if: runner.os == 'macOS'
         uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: |
+            3.10
+            3.11
+            3.12
 
       - name: Build SIMD FFTW from pinned source
         if: runner.os == 'macOS'
@@ -101,7 +103,7 @@ jobs:
           bash scripts/build-fftw.sh "$prefix"
           echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig" >> "$GITHUB_ENV"
 
-      - name: Build wheels and Linux suite binaries
+      - name: Build wheels
         uses: PyO3/maturin-action@v1
         with:
           command: build
@@ -109,75 +111,37 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
           before-script-linux: |
-            # Build the executables in the same glibc 2.17 environment as the wheels.
             test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"
             prefix="$(pwd)/.native/fftw-release"
             bash scripts/build-fftw.sh "$prefix"
             export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
-            bash scripts/build-release-suite-binaries.sh --target x86_64-unknown-linux-gnu
           args: --release --manifest-path frontends/casars-python/Cargo.toml --interpreter 3.10 3.11 3.12 --out dist
 
-      - name: Build macOS suite binaries
+      - name: Smoke-test macOS wheels
         if: runner.os == 'macOS'
-        shell: bash
-        run: bash scripts/build-release-suite-binaries.sh
-
-      - name: Smoke-test built wheel
         shell: bash
         env:
           PYTHON_RELEASE_VERSION: ${{ needs.release_version.outputs.python_version }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          wheels=(dist/*-cp312-*.whl)
-          if [[ ${#wheels[@]} -ne 1 ]]; then
-            echo "expected exactly one cp312 wheel, found ${#wheels[@]}" >&2
-            printf '%s\n' "${wheels[@]}" >&2
-            exit 1
-          fi
-          bash scripts/test-release-python-artifact.sh "${wheels[0]}" "$PYTHON_RELEASE_VERSION"
+          bash scripts/test-release-python-wheels.sh dist "$PYTHON_RELEASE_VERSION"
 
-      - name: Package suite and standalone binary bundles
+      - name: Smoke-test Linux wheels on glibc 2.17
+        if: runner.os == 'Linux'
         shell: bash
         env:
-          RELEASE_VERSION: ${{ needs.release_version.outputs.version }}
+          PYTHON_RELEASE_VERSION: ${{ needs.release_version.outputs.python_version }}
         run: |
           set -euo pipefail
-          scripts/package-suite-bundle.sh \
-            --version "$RELEASE_VERSION" \
-            --platform "${{ matrix.platform }}" \
-            --bin-dir "${{ matrix.bin_dir }}" \
-            --wheel-dir dist \
-            --out-dir dist
-
-      - name: Smoke-test release archives and Linux suite installation
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ needs.release_version.outputs.version }}
-          PLATFORM: ${{ matrix.platform }}
-        run: |
-          set -euo pipefail
-          suite="casa-rs-suite-$RELEASE_VERSION-$PLATFORM.tar.gz"
-          standalone="casa-rs-binaries-$RELEASE_VERSION-$PLATFORM.tar.gz"
-          if [[ "$PLATFORM" == linux-x86_64 ]]; then
-            docker run --rm --user "$(id -u):$(id -g)" --env PIP_NO_CACHE_DIR=1 \
-              --mount "type=bind,source=$PWD/dist,target=/dist,readonly" \
-              --mount "type=bind,source=$PWD/scripts/test-release-suite-binaries.py,target=/smoke.py,readonly" \
-              --mount "type=bind,source=$PWD/scripts/install-suite.sh,target=/install.sh,readonly" \
-              quay.io/pypa/manylinux2014_x86_64:latest bash -euc '
-                runtime_scratch=$(mktemp -d)
-                export HOME="$runtime_scratch"
-                python=/opt/python/cp312-cp312/bin/python
-                export PATH="${python%/*}:$PATH"
-                "$python" /smoke.py "$1" "$2" "$3"
-                bash -s -- --version "$1" --bundle "$2" \
-                  --install-root "$runtime_scratch/suite" --bin-dir "$runtime_scratch/bin" < /install.sh
-                "$runtime_scratch/suite/$1/python/bin/python" -c "from casars import tools; assert callable(tools.image)"
-                "$runtime_scratch/suite/$1/bin/msexplore" --protocol-info
-              ' bash "$RELEASE_VERSION" "/dist/$suite" "/dist/$standalone"
-          else
-            python scripts/test-release-suite-binaries.py "$RELEASE_VERSION" "dist/$suite" "dist/$standalone"
-          fi
+          docker run --rm --user "$(id -u):$(id -g)" --env PIP_NO_CACHE_DIR=1 \
+            --env PYTHON_RELEASE_VERSION \
+            --mount "type=bind,source=$PWD,target=/workspace,readonly" \
+            --workdir /workspace quay.io/pypa/manylinux2014_x86_64:latest bash -euc '
+              test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"
+              export HOME="$(mktemp -d)"
+              export PATH="/opt/python/cp310-cp310/bin:/opt/python/cp311-cp311/bin:/opt/python/cp312-cp312/bin:$PATH"
+              bash scripts/test-release-python-wheels.sh dist "$PYTHON_RELEASE_VERSION"
+            '
 
       - name: Include corresponding FFTW source and build recipe
         shell: bash
@@ -189,7 +153,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}
-          path: dist/*
+          path: |
+            dist/*.whl
+            dist/fftw-*.tar.gz
+            dist/build-fftw.sh
           if-no-files-found: error
 
   build_sdist:
@@ -234,7 +201,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: python-sdist
-          path: dist/*
+          path: dist/*.tar.gz
           if-no-files-found: error
 
   publish:
@@ -245,10 +212,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Download Python artifacts
+      - name: Download wheels and FFTW source
         uses: actions/download-artifact@v4
         with:
           pattern: release-assets-*
@@ -262,10 +226,9 @@ jobs:
           path: python-dist
           merge-multiple: true
 
-      - name: Add installer script asset
+      - name: Add source distribution to the release assets
         run: |
-          cp scripts/install-suite.sh release-dist/install-casa-rs.sh
-          cp python-dist/* release-dist/
+          cp python-dist/*.tar.gz release-dist/
 
       - name: Publish GitHub release assets
         uses: softprops/action-gh-release@v2
@@ -292,7 +255,7 @@ jobs:
 
           python -m pip install --upgrade pip
           python -m pip install 'maturin>=1.7,<2'
-          maturin upload --non-interactive python-dist/*
+          maturin upload --non-interactive release-dist/*.whl python-dist/*.tar.gz
 
       - name: Skip PyPI upload for prerelease tags
         if: ${{ contains(github.ref_name, '-') }}

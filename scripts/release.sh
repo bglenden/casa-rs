@@ -23,7 +23,6 @@ Default local release gates:
   - scripts/test-release-cpp-interop.sh
   - scripts/test-python-package.sh
   - scripts/test-smoke.sh
-  - scripts/test-install-suite.sh
   - scripts/test-slow.sh
 
 Use --full to additionally run:
@@ -226,7 +225,6 @@ main() {
   run_timed_step "C++ interop release gate" bash scripts/test-release-cpp-interop.sh
   run_timed_step "python package gate" scripts/test-python-package.sh
   run_timed_step "smoke gate" bash scripts/test-smoke.sh
-  run_timed_step "suite install gate" scripts/test-install-suite.sh
   run_timed_step "slow parity gate" scripts/test-slow.sh
 
   if [[ "$run_full" == "true" ]]; then

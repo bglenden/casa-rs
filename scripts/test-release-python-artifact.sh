@@ -7,16 +7,18 @@ if [[ $# -ne 2 ]]; then
   exit 2
 fi
 
-repo_root="$(git rev-parse --show-toplevel)"
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp_root="$(mktemp -d)"
 trap 'rm -rf "$tmp_root"' EXIT
 python_bin="$tmp_root/venv/bin/python"
 
-python -m venv "$tmp_root/venv"
-"$python_bin" -m pip install "$1"
+"${PYTHON_BIN:-python}" -m venv "$tmp_root/venv"
+"$python_bin" -m pip install --prefer-binary "$1"
 
 measures_root="$tmp_root/casa-measures"
-python "$repo_root/scripts/install-measures-snapshot.py" "$measures_root"
+# Prepare the fixture with the release tooling's Python 3.12. Older patch
+# releases of Python 3.10 lack the tarfile data filter used by the installer.
+python3.12 "$repo_root/scripts/install-measures-snapshot.py" "$measures_root"
 mkdir "$tmp_root/work" "$tmp_root/no-commands"
 tar -xzf "$repo_root/libs/casacore/casa-ms/tests/fixtures/mssel_test_small.ms.tgz" -C "$tmp_root/work"
 cd "$tmp_root/work"

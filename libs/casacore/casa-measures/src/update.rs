@@ -16,6 +16,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use casa_tables::publication::exchange_directories;
 use flate2::read::GzDecoder;
 use tar::Archive;
 use time::OffsetDateTime;
@@ -37,6 +38,8 @@ pub const DEFAULT_MEASURES_SITES: &[&str] =
 /// Provenance filename written into refreshed runtime trees.
 pub const PROVENANCE_FILENAME: &str = "casa-rs-measures-provenance.json";
 
+const UPDATER_MARKER: &str = ".casa-rs-measures-updater";
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 const INDEX_BODY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -47,6 +50,8 @@ const ARCHIVE_BODY_TIMEOUT: Duration = Duration::from_secs(1800);
 pub struct RefreshResult {
     /// Installed runtime root.
     pub path: PathBuf,
+    /// Retained copy of the previous runtime, if a managed tree was replaced.
+    pub previous_path: Option<PathBuf>,
     /// `casarundata` archive used for the refresh.
     pub casarundata_version: String,
     /// Measures overlay archive used for the refresh.
@@ -85,8 +90,9 @@ pub fn refresh_measures_path(dest_root: &Path) -> Result<RefreshResult, Measures
 /// Validates `dest_root` before making network requests, follows HTTP redirects
 /// on the directory indexes so archive filenames are resolved against the final
 /// mirror base URL, streams the compressed tarballs directly to disk, preserves
-/// the base `geodetic/Observatories` table, and atomically swaps the staged
-/// tree into place.
+/// the base `geodetic/Observatories` table, and installs the staged tree.
+/// A nonempty destination must have been created by this updater. Refreshes
+/// retain the previous tree so files added or changed locally can be recovered.
 ///
 /// # Errors
 ///
@@ -115,39 +121,48 @@ pub fn refresh_measures_path_with_sites(
     })?;
 
     let mut staging_guard =
-        TempDirGuard::create(unique_sibling_path(&parent, ".casa-rs-measures-staging"))?;
+        TempDirGuard::create(unique_sibling_path(&parent, ".casa-rs-measures-tree"))?;
     let mut observatories_guard = TempDirGuard::uncreated(unique_sibling_path(
         &parent,
         ".casa-rs-observatories-backup",
     ));
 
     download_and_extract_gzip_tar(&archive_agent, &casarundata_url, staging_guard.path())?;
+    let staged_root = casarundata_root(staging_guard.path(), &casarundata_version);
     preserve_observatories(
         &archive_agent,
-        staging_guard.path(),
+        &staged_root,
         observatories_guard.path(),
         &measures_url,
     )?;
     observatories_guard.remove_now()?;
 
-    if !super::measures_tree_complete(staging_guard.path()) {
+    if !super::measures_tree_complete(&staged_root) {
         return Err(MeasuresDataError::Bootstrap(format!(
             "downloaded runtime tree at {} is missing required measures tables",
-            staging_guard.path().display()
+            staged_root.display()
         )));
     }
 
     write_provenance(
-        staging_guard.path(),
+        &staged_root,
         &casarundata_version,
         &measures_version,
         &measures_site,
     )?;
 
-    swap_staged_tree(&mut staging_guard, &parent, dest_root)?;
+    let marker = staged_root.join(UPDATER_MARKER);
+    fs::write(&marker, b"Managed by the casa-rs measures updater\n").map_err(|error| {
+        MeasuresDataError::Bootstrap(format!("writing {}: {error}", marker.display()))
+    })?;
+    let previous_path = install_staged_tree(&staged_root, &parent, dest_root)?;
+    if previous_path.is_some() {
+        staging_guard.disarm();
+    }
 
     Ok(RefreshResult {
         path: dest_root.to_path_buf(),
+        previous_path,
         casarundata_version,
         measures_version,
         measures_site,
@@ -171,6 +186,11 @@ fn validate_destination(dest_root: &Path) -> Result<PathBuf, MeasuresDataError> 
             )));
         }
     };
+    destination_is_managed(dest_root)?;
+    Ok(parent)
+}
+
+fn destination_is_managed(dest_root: &Path) -> Result<bool, MeasuresDataError> {
     match fs::symlink_metadata(dest_root) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(MeasuresDataError::Bootstrap(format!(
@@ -185,7 +205,7 @@ fn validate_destination(dest_root: &Path) -> Result<PathBuf, MeasuresDataError> 
             )));
         }
         Ok(_) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         Err(error) => {
             return Err(MeasuresDataError::Bootstrap(format!(
                 "inspecting {}: {error}",
@@ -193,7 +213,34 @@ fn validate_destination(dest_root: &Path) -> Result<PathBuf, MeasuresDataError> 
             )));
         }
     }
-    Ok(parent)
+    let first_entry = fs::read_dir(dest_root)
+        .and_then(|mut entries| entries.next().transpose())
+        .map_err(|error| {
+            MeasuresDataError::Bootstrap(format!("reading {}: {error}", dest_root.display()))
+        })?;
+    if first_entry.is_none() {
+        return Ok(false);
+    }
+    let marker = fs::symlink_metadata(dest_root.join(UPDATER_MARKER));
+    if marker.is_ok_and(|metadata| metadata.is_file()) {
+        return Ok(true);
+    }
+    Err(MeasuresDataError::Bootstrap(format!(
+        "destination {} contains data not managed by the casa-rs updater; use a new or empty directory",
+        dest_root.display()
+    )))
+}
+
+fn casarundata_root(staging_root: &Path, archive_name: &str) -> PathBuf {
+    // NRAO archives use their versioned filename as the top-level directory.
+    // Mirrors can also supply a flat tree.
+    let wrapper = archive_name.trim_end_matches(".tar.gz");
+    let wrapped_root = staging_root.join(wrapper);
+    if wrapped_root.is_dir() {
+        wrapped_root
+    } else {
+        staging_root.to_path_buf()
+    }
 }
 
 fn build_http_agent(body_timeout: Duration) -> ureq::Agent {
@@ -287,43 +334,45 @@ fn write_provenance(
     Ok(())
 }
 
-fn swap_staged_tree(
-    staging_guard: &mut TempDirGuard,
+fn install_staged_tree(
+    staged_root: &Path,
     parent: &Path,
     dest_root: &Path,
-) -> Result<(), MeasuresDataError> {
-    let backup_root = unique_sibling_path(parent, ".casa-rs-measures-backup");
-    if backup_root.exists() {
-        let _ = fs::remove_dir_all(&backup_root);
-    }
-    let had_existing = fs::symlink_metadata(dest_root).is_ok();
-    if had_existing {
-        fs::rename(dest_root, &backup_root).map_err(|error| {
-            MeasuresDataError::Bootstrap(format!(
-                "moving existing {} aside: {error}",
-                dest_root.display()
-            ))
+) -> Result<Option<PathBuf>, MeasuresDataError> {
+    // Keep the lock file in place so all publishers lock the same inode, even
+    // when the runtime directory itself changes.
+    let mut lock_name = OsString::from(".");
+    lock_name.push(dest_root.file_name().expect("validated destination name"));
+    lock_name.push(".casa-rs-measures.lock");
+    let lock_path = parent.join(lock_name);
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|error| {
+            MeasuresDataError::Bootstrap(format!("opening {}: {error}", lock_path.display()))
         })?;
-    }
-    if let Err(error) = fs::rename(staging_guard.path(), dest_root) {
-        if had_existing {
-            let _ = fs::rename(&backup_root, dest_root);
-        }
-        return Err(MeasuresDataError::Bootstrap(format!(
-            "installing refreshed runtime at {}: {error}",
+    lock.try_lock().map_err(|error| {
+        MeasuresDataError::Bootstrap(format!("locking {}: {error}", lock_path.display()))
+    })?;
+
+    let managed = destination_is_managed(dest_root)?;
+    let result = if managed {
+        // The previous tree remains at the stage path, including local edits.
+        exchange_directories(staged_root, dest_root)
+    } else {
+        // A directory rename can replace an empty directory. If another
+        // writer has added files in the meantime, the rename fails safely.
+        fs::rename(staged_root, dest_root)
+    };
+    result.map_err(|error| {
+        MeasuresDataError::Bootstrap(format!(
+            "installing runtime at {}: {error}",
             dest_root.display()
-        )));
-    }
-    staging_guard.disarm();
-    if fs::symlink_metadata(&backup_root).is_ok() {
-        fs::remove_dir_all(&backup_root).map_err(|error| {
-            MeasuresDataError::Bootstrap(format!(
-                "removing backup {}: {error}",
-                backup_root.display()
-            ))
-        })?;
-    }
-    Ok(())
+        ))
+    })?;
+    Ok(managed.then(|| staged_root.to_path_buf()))
 }
 
 fn latest_archive_name(
@@ -502,10 +551,7 @@ struct TempDirGuard {
 
 impl TempDirGuard {
     fn create(path: PathBuf) -> Result<Self, MeasuresDataError> {
-        if path.exists() {
-            let _ = fs::remove_dir_all(&path);
-        }
-        fs::create_dir_all(&path).map_err(|error| {
+        fs::create_dir(&path).map_err(|error| {
             MeasuresDataError::Bootstrap(format!("creating {}: {error}", path.display()))
         })?;
         Ok(Self { path, armed: true })
