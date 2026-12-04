@@ -68,38 +68,11 @@ decision 10). Adding a crate to that set is the owner's decision.
 
 ### Imaging ownership
 
-- `casa-imaging-model` owns the request science, the compiled problem (one
-  `ProblemInput`, compiled at one site in the application), the Observation
-  Snapshot and the geometry of observation batches (`GeometryPlan`,
-  `BatchGeometry`) over `casa-observation`. It depends on no
-  MeasurementSet, backend, device, cache or allocation API.
-- `casa-imaging-operator` owns the measurement operator A and its adjoint:
-  the four kernel sets (`Spheroidal`, `WPlanes`, `AwCatalog`, `MosaicPb`),
-  the `GridBackend` contract and its CPU implementation, imaging weights, the
-  one spectral resampler and CASA's visibility-domain continuum fit.
-- `casa-imaging-deconvolution` owns the model lifecycle, the normal state a
-  pass forms, the `MajorCycle` that pairs them, the masks and the minor-cycle
-  driver and solvers.
-- `casa-imaging-products` owns normalization, restoration, Taylor, PB and
-  pbcor products and the CASA image writer. Its normalization rules are also
-  the ones the minor cycle uses, so the units a solve sees and the units
-  products publish are one definition.
-- `casa-imaging-runtime` owns host resources, admission, the major-cycle
-  pass and its worker teams, cancellation, the paged cube state and the run
-  summary. `casa-imaging-metal` implements `GridBackend` on Metal.
-- `casa-imaging` is the sole production composition. Its input
-  is one `ImagingRequest`, made from the `tclean` parameters the provider
-  catalog resolves; every route (command line, `--json-run`, Python) reaches
-  it through that resolution, so the catalog is the only source of defaults.
-  It opens one Measures provider for compile and run and injects it; no
-  adapter or geometry discovers runtime data. `casars-imager` only resolves
-  parameters, speaks the task protocol and presents the result.
-- Availability is checked once (`availability::check`), on the compiled
-  problem, backend, grid precision and host, before any phase. An
-  unsupported request returns a typed unavailable result and starts no work;
-  a selected implementation's failure is terminal, with no alternate
-  implementation, retry or stage-level delegation. Component presence alone
-  never makes a route available.
+[ADR-0016](docs/adr/0016-imaging-foundation.md#decision) defines ownership of
+the operator, solver, runtime and request. The minor cycle and published
+products use the same normalization rules. All `tclean` entry points resolve
+through the provider catalog. The application opens one Measures provider
+for compile and run and passes it inward.
 
 The workspace check also enforces physical crate tiers and registry dependency
 versions, test and allocator isolation, UI-free libraries and surfaces,
@@ -117,7 +90,9 @@ describes the boundary.
 
 ### Imaging execution
 
-Every mode uses the same compile, plan and run path and major-cycle pass.
+Interferometric modes share the compile, plan and run path and major-cycle
+pass. Single-dish imaging uses the image-plane operator in
+[ADR-0016 decision 13](docs/adr/0016-imaging-foundation.md#decision).
 The measurement equation, weighting, reconstruction and product contracts
 are in [ADR-0009](docs/adr/0009-mathematical-imaging-architecture.md).
 Multiple observations share one reconstruction and weighting plan with
@@ -125,7 +100,9 @@ source-specific selections and geometry. Each phase admits the bytes its
 owners report. Paging keeps the retained model and normal state bounded.
 
 `availability::check` admits the compiled request for the chosen backend,
-precision and host before execution. Extend automatic Metal selection only
+precision and host before execution. Unsupported requests return a typed
+refusal before work starts. A failure in the selected implementation is
+terminal. Extend automatic Metal selection only
 after a T1 CPU comparison covers the case. Read the run summary to find the
 executed backend and precision.
 

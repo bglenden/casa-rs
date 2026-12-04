@@ -43,8 +43,8 @@ Verification: just docs-check (policy); applicable domain gates below (code)
   `OracleError::Unavailable` in builds without the C++ backend.
 - Set `CASA_RS_TESTDATA_ROOT` for tests and scripts that use a shared
   casatestdata checkout. The resolver also searches local checkouts such as
-  `../casatestdata`. Long gates preflight and report the selected root, and
-  choose a root containing all required paths.
+  `../casatestdata`. Long gates preflight the first existing root and report
+  any required paths missing there.
 - Tutorial parity datasets are registry-backed and staged separately under
   `CASA_RS_TUTORIAL_DATA_ROOT/tutorial-parity/...`. Select them explicitly
   for tutorial gates.

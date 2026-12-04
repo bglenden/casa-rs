@@ -13,7 +13,7 @@ import os
 import pathlib
 from typing import Any, Iterable
 
-from perf_paths import configured_root
+from perf_paths import SAFE_TO_DELETE_MARKER, configured_root
 
 from .errors import HarnessError
 
@@ -109,6 +109,19 @@ def _canonical_requirement(
     return expected
 
 
+def disposable_path_reason(
+    path: pathlib.Path, forbidden_parts: Iterable[str],
+) -> str | None:
+    forbidden = sorted(set(forbidden_parts).intersection(path.parts))
+    if forbidden:
+        return ", ".join(forbidden)
+    for ancestor in (path, *path.parents):
+        marker = ancestor / SAFE_TO_DELETE_MARKER
+        if marker.exists() or marker.is_symlink():
+            return str(marker)
+    return None
+
+
 def validate_requirement_paths(
     value: dict[str, Any] | None, *, paths: Iterable[pathlib.Path], dry_run: bool = False
 ) -> None:
@@ -119,16 +132,14 @@ def validate_requirement_paths(
         return
 
     required_root = pathlib.Path(expected["required_root"])
-    forbidden_parts = set(expected["forbidden_path_parts"])
     for path in paths:
         if path != required_root and required_root not in path.parents:
             raise HarnessError(
                 f"durable evidence path must be under {required_root}: {path}"
             )
-        forbidden = sorted(forbidden_parts & set(path.parts))
-        if forbidden:
+        if reason := disposable_path_reason(path, expected["forbidden_path_parts"]):
             raise HarnessError(
-                f"durable evidence path is disposable ({', '.join(forbidden)}): {path}"
+                f"durable evidence path is disposable ({reason}): {path}"
             )
 
 

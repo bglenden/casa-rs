@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+from contextlib import chdir
 import hashlib
 import json
 import unittest
@@ -1790,6 +1791,41 @@ real 1.145408
             str(root / manifest["run"]["reuse_casa_prefix"]),
             plan["command"]["env"]["IMAGER_BENCH_REUSE_CASA_PREFIX"],
         )
+
+    def test_protected_dataset_keeps_its_cwd_relative_data_root(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        dataset_path = root / "evidence" / "data" / "input.ms"
+        dataset_path.mkdir(parents=True)
+        manifest = {
+            "id": "protected-path",
+            "mode_id": "standard-mfs-dirty-control",
+            "dataset": {
+                "key": "vlass-fragment-fixture",
+                "root_env": "CASA_RS_VLASS_DATA_ROOT",
+                "relative_path": "input.ms",
+            },
+            "imaging": {"mode": "dirty", "specmode": "mfs", "gridder": "standard"},
+            "run": {"storage_label": "vlass-archive"},
+        }
+        with chdir(root), mock.patch.dict(
+            os.environ,
+            {
+                "CASA_RS_VLASS_DATA_ROOT": "evidence/data",
+                "CASA_RS_VLASS_EVIDENCE_ROOT": "evidence",
+                "CASA_RS_CASA_PYTHON": sys.executable,
+            },
+            clear=True,
+        ):
+            plan = run_workload.build_plan(
+                manifest_path=Path("manifest.json"),
+                manifest=manifest,
+                repeats_override=None,
+                run_label_override=None,
+                storage_label_override=None,
+                dry_run=False,
+            )
+        self.assertEqual(str(dataset_path), plan["command"]["argv"][1])
+        self.assertEqual(str(dataset_path), plan["dataset"]["path"])
 
     def test_vlass_recipe_rejects_wrong_or_omitted_w_and_pa_controls(self) -> None:
         manifest_path = run_workload.WORKLOAD_DIR / "vlass-fragment-smoke-cold.json"

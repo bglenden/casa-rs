@@ -32,6 +32,9 @@ and reply shapes. Use the schema at the executable's revision. A frontend
 may add presentation metadata, drawing or input conversion around the
 canonical meanings.
 
+Keep changes additive within a protocol version. Bump the version for a
+breaking wire-shape change.
+
 ## Object Surfaces
 
 For Python tools, use

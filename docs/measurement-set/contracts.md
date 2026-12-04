@@ -36,7 +36,8 @@ for imaging weights and charge unused grid cells to admission.
 ## Updates and new capabilities
 
 Resolve a patch's affected extent and conflicts in the store's native
-domain, after expanding broadcast and data-group aliases. For example, a
+domain, after expanding broadcast and data-group aliases. Compose conflicting
+patches by a defined rule or refuse them. For example, a
 single channel update to a broadcast row `WEIGHT` needs a declared
 whole-value scope, a bounded channel-resolved destination or a typed
 refusal. Calibration owns reductions from channel to row weights.
@@ -59,10 +60,12 @@ ADR. Current casacore guarantees are in
 
 ### Bulk Measures conversion
 
+Bulk conversion must cover every supported Measures and quanta family.
 Prepare a route, units and contextual terms once at their valid scope.
 Apply the prepared transform to slices into reusable buffers, retaining
 any required nonlinear or iterative work. A prepared transform depends on
 all context that affects it, even when its reference enum stays the same.
 Keep the ordering required by CASA-compatible interpolation across
-batches. Verify scalar, bulk and CASA agreement per family and measure
-binding and preparation separately from application.
+batches. Verify scalar, bulk and CASA agreement for each family's production
+consumer. Time binding and preparation separately from application and
+compare with both the scalar path and any existing prepared production path.

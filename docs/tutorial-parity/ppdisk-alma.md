@@ -94,12 +94,18 @@ python tools/simulation/ppdisk_tutorial.py --engine download --out target/ppdisk
 
 The default end-to-end regression uses the same small eight-antenna inputs
 as the existing graphics oracle and compares 13 products from an actual
-CASA run, including the documented full-precision fidelity control:
+CASA run, including the documented full-precision fidelity control.
 
 ```sh
 cargo test -p casa-parity --test api legacy_simulation_fits
 cargo test -p casa-parity --test api simanalyze_task_casa::
-python frontends/casars-python/python/tests/test_ppdisk_tutorial.py
+```
+
+With the `test` and `plot` extras, check native rendering and retained plot
+data on a synthetic sky model.
+
+```sh
+"$NATIVEPY" -m pytest frontends/casars-python/python/tests/test_ppdisk_tutorial.py
 ```
 
 ## Timing

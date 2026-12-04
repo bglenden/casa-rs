@@ -24,6 +24,7 @@ from perf_harness.evidence_storage import (
     validate_requirement_paths,
 )
 from perf_harness.schema import RUN_RESULT_SCHEMA_VERSION, validate_run_result
+from perf_paths import SAFE_TO_DELETE_MARKER, mark_safe_to_delete
 from test_support import canonical_test_environment
 
 
@@ -57,6 +58,20 @@ class EvidenceStorageTests(unittest.TestCase):
             validate_requirement_capacity(
                 self.requirement, available_bytes=(1 << 40) - 1
             )
+
+    def test_evidence_paths_reject_disposable_ancestor_above_configured_root(self) -> None:
+        scratch = self.root / "scratch"
+        evidence_root = scratch / "vlass"
+        with mock.patch.dict(os.environ, {VLASS_ROOT_ENV: str(evidence_root)}):
+            requirement = requirement_for_storage_label("vlass-archive")
+            assert requirement is not None
+            self.assertEqual(
+                str(evidence_root / "masks" / "fixture.mask"),
+                resolve_evidence_path(requirement, "masks/fixture.mask"),
+            )
+            mark_safe_to_delete(scratch)
+            with self.assertRaisesRegex(HarnessError, SAFE_TO_DELETE_MARKER):
+                resolve_evidence_path(requirement, "masks/fixture.mask")
 
     def test_requirement_record_cannot_rebind_the_canonical_root(self) -> None:
         modified = {**self.requirement, "required_root": "/tmp/vlass"}

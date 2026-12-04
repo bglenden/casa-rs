@@ -568,7 +568,7 @@ def build_plan(
     dataset_path = resolve_dataset_path(dataset, dry_run=dry_run)
     if evidence_storage and not dry_run:
         dataset_path = pathlib.Path(
-            resolve_evidence_path(evidence_storage, str(dataset_path))
+            resolve_evidence_path(evidence_storage, str(dataset_path.absolute()))
         )
     casa_python = os.environ.get("CASA_RS_CASA_PYTHON")
     if not dry_run and not casa_python:

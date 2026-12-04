@@ -12,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import stage_vlass_fragment as stage
+from perf_paths import mark_safe_to_delete
 
 
 class StageVlassFragmentTests(unittest.TestCase):
@@ -70,6 +71,20 @@ class StageVlassFragmentTests(unittest.TestCase):
         stage._require_durable_root(pathlib.Path("/staging/vlass"))
         with self.assertRaisesRegex(stage.StagingError, "destination is disposable"):
             stage._require_durable_root(pathlib.Path("/staging/_tmp_safe_to_delete/vlass"))
+
+    def test_staging_refuses_marked_scratch_before_creating_the_destination(self) -> None:
+        scratch = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        mark_safe_to_delete(scratch)
+        archive = scratch / "vlass.tgz"
+        archive.touch()
+        root = scratch / "staged" / "vlass"
+
+        with self.assertRaisesRegex(stage.StagingError, "destination is disposable"):
+            stage.stage_archive(
+                archive=archive, root=root,
+                minimum_free_bytes=stage.VLASS_MINIMUM_FREE_BYTES,
+            )
+        self.assertFalse(root.exists())
 
     def test_existing_stage_accepts_matching_receipt_and_tree(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

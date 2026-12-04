@@ -25,6 +25,7 @@ from perf_harness.evidence_storage import (
     VLASS_FORBIDDEN_PATH_PARTS,
     VLASS_MINIMUM_FREE_BYTES,
     VLASS_ROOT_ENV,
+    disposable_path_reason,
 )
 from perf_harness.tree_identity import (
     TreeIdentityError,
@@ -235,8 +236,8 @@ def tree_identity(root: pathlib.Path) -> dict[str, Any]:
 
 
 def _require_durable_root(root: pathlib.Path) -> None:
-    if any(part in root.parts for part in VLASS_FORBIDDEN_PATH_PARTS):
-        raise StagingError(f"destination is disposable: {root}")
+    if reason := disposable_path_reason(root, VLASS_FORBIDDEN_PATH_PARTS):
+        raise StagingError(f"destination is disposable ({reason}): {root}")
 
 
 def _require_same_device(archive: pathlib.Path, root: pathlib.Path) -> None:
