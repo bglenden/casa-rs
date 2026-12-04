@@ -19,6 +19,7 @@ __all__ = [
     "SurfaceParameters",
     "TaskParameters",
     "data",
+    "measures",
     "parameters",
     "tasks",
     "tools",
@@ -27,8 +28,8 @@ __all__ = [
 
 
 def __getattr__(name: str) -> Any:
-    """Load the data and tool surfaces lazily so task wrappers work without `_core`."""
+    """Load the data, measures, and tool surfaces lazily so task wrappers work without `_core`."""
 
-    if name in {"data", "imexplore", "tools"}:
+    if name in {"data", "imexplore", "measures", "tools"}:
         return import_module(f".{name}", __name__)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

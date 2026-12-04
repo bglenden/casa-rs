@@ -76,3 +76,394 @@ fn same_size_snapshot_with_an_altered_byte_is_refused_before_extraction() {
     );
     assert!(!destination.exists());
 }
+
+#[cfg(feature = "update")]
+mod update {
+    use std::collections::HashMap;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::thread;
+
+    use casa_measures::update::{PROVENANCE_FILENAME, refresh_measures_path_with_sites};
+    use casa_measures::{MeasuresRuntime, REQUIRED_RELATIVE_PATHS, RuntimePolicy};
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use tar::{Builder, EntryType, Header};
+
+    enum RouteResponse {
+        Redirect(String),
+        Ok {
+            content_type: &'static str,
+            body: Vec<u8>,
+        },
+    }
+
+    fn spawn_test_server(
+        routes: HashMap<String, RouteResponse>,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = Arc::new(routes);
+        let handle = thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let routes = Arc::clone(&routes);
+                thread::spawn(move || handle_http_connection(stream, &routes));
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    fn handle_http_connection(
+        mut stream: std::net::TcpStream,
+        routes: &HashMap<String, RouteResponse>,
+    ) {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut request_line = String::new();
+        if reader.read_line(&mut request_line).is_err() {
+            return;
+        }
+        let path = request_line
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("/")
+            .to_string();
+        let mut line = String::new();
+        while reader.read_line(&mut line).is_ok() {
+            if line == "\r\n" || line == "\n" || line.is_empty() {
+                break;
+            }
+            line.clear();
+        }
+        match routes.get(&path) {
+            Some(RouteResponse::Redirect(location)) => {
+                let response = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+            Some(RouteResponse::Ok { content_type, body }) => {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(body);
+            }
+            None => {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        }
+    }
+
+    fn build_tar_gz(files: &[(&str, &[u8])], compression: Compression) -> Vec<u8> {
+        let encoder = GzEncoder::new(Vec::new(), compression);
+        let mut builder = Builder::new(encoder);
+        for (path, content) in files {
+            let mut header = Header::new_gnu();
+            header.set_size(content.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, path, *content).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn valid_base_files() -> Vec<(&'static str, &'static [u8])> {
+        let mut base_files: Vec<(&str, &[u8])> = REQUIRED_RELATIVE_PATHS
+            .iter()
+            .map(|path| {
+                if *path == "geodetic/Observatories/table.dat" {
+                    (*path, b"base-observatories".as_slice())
+                } else {
+                    (*path, b"base-table".as_slice())
+                }
+            })
+            .collect();
+        base_files.push(("ephemerides/JPL-Horizons/dummy.tab", b"horizons"));
+        base_files.push(("alma/simmos/alma.cycle1.1.cfg", b"simmos-cfg"));
+        base_files
+    }
+
+    fn mock_mirror_routes(
+        casarundata_tar: Vec<u8>,
+        measures_tar: Vec<u8>,
+    ) -> HashMap<String, RouteResponse> {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/go-data/".to_string(),
+            RouteResponse::Redirect("/download/data/".to_string()),
+        );
+        // Include a decoy prefix occurrence before the real archive links.
+        routes.insert(
+            "/download/data/".to_string(),
+            RouteResponse::Ok {
+                content_type: "text/html",
+                body: b"<h1>casarundata- archive listing</h1>\
+                        <a href=\"casarundata-2026.02.19-1.tar.gz\">old</a>\
+                        <a href=\"casarundata-2026.10.27-1.tar.gz\">new</a>"
+                    .to_vec(),
+            },
+        );
+        routes.insert(
+            "/download/data/casarundata-2026.10.27-1.tar.gz".to_string(),
+            RouteResponse::Ok {
+                content_type: "application/gzip",
+                body: casarundata_tar,
+            },
+        );
+        routes.insert(
+            "/go-iers/".to_string(),
+            RouteResponse::Redirect("/iers/".to_string()),
+        );
+        routes.insert(
+            "/iers/".to_string(),
+            RouteResponse::Ok {
+                content_type: "text/html",
+                body: b"<a href=\"WSRT_Measures_20261204-151505.ztar\">latest</a>".to_vec(),
+            },
+        );
+        routes.insert(
+            "/iers/WSRT_Measures_20261204-151505.ztar".to_string(),
+            RouteResponse::Ok {
+                content_type: "application/gzip",
+                body: measures_tar,
+            },
+        );
+        routes
+    }
+
+    #[test]
+    fn refresh_follows_redirects_streams_archives_and_preserves_observatories() {
+        let casarundata_tar = build_tar_gz(&valid_base_files(), Compression::default());
+        let measures_tar = build_tar_gz(
+            &[
+                ("geodetic/IERSeop97/table.dat", b"updated-eop"),
+                ("geodetic/Observatories/table.dat", b"overlay-observatories"),
+            ],
+            Compression::default(),
+        );
+        let (base_url, _server) =
+            spawn_test_server(mock_mirror_routes(casarundata_tar, measures_tar));
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("measures-data");
+
+        // Pre-populate dest to exercise overwriting an existing directory.
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("stale.txt"), b"remove-me").unwrap();
+
+        // First measures site returns 404; second succeeds via redirect.
+        let result = refresh_measures_path_with_sites(
+            &dest,
+            &format!("{base_url}/go-data/"),
+            &[
+                &format!("{base_url}/broken-iers/"),
+                &format!("{base_url}/go-iers/"),
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(result.path, dest);
+        assert_eq!(
+            result.casarundata_version,
+            "casarundata-2026.10.27-1.tar.gz"
+        );
+        assert_eq!(
+            result.measures_version,
+            "WSRT_Measures_20261204-151505.ztar"
+        );
+        assert_eq!(result.measures_site, format!("{base_url}/iers/"));
+
+        assert!(!dest.join("stale.txt").exists());
+        assert_eq!(
+            std::fs::read(dest.join("geodetic/IERSeop97/table.dat")).unwrap(),
+            b"updated-eop"
+        );
+        assert_eq!(
+            std::fs::read(dest.join("geodetic/Observatories/table.dat")).unwrap(),
+            b"base-observatories"
+        );
+        assert_eq!(
+            std::fs::read(dest.join("alma/simmos/alma.cycle1.1.cfg")).unwrap(),
+            b"simmos-cfg"
+        );
+
+        let public_prov = std::fs::read_to_string(dest.join(PROVENANCE_FILENAME)).unwrap();
+        let installed_prov =
+            std::fs::read_to_string(dest.join(".casa-rs-measures-provenance.json")).unwrap();
+        assert_eq!(public_prov, installed_prov);
+
+        let runtime = MeasuresRuntime::open(
+            dest.clone(),
+            RuntimePolicy {
+                require_provenance: true,
+                ..RuntimePolicy::default()
+            },
+        )
+        .unwrap();
+        let prov = runtime.provenance().unwrap();
+        assert_eq!(prov.measures_version, "WSRT_Measures_20261204-151505.ztar");
+        assert!(prov.included_paths.iter().any(|path| path == "alma"));
+        let ts = prov.generated_at_utc.as_bytes();
+        assert!(
+            ts.len() >= 20
+                && ts[4] == b'-'
+                && ts[7] == b'-'
+                && ts[10] == b'T'
+                && ts[13] == b':'
+                && ts[16] == b':'
+                && prov.generated_at_utc.ends_with('Z'),
+            "expected RFC 3339 UTC timestamp, got {}",
+            prov.generated_at_utc
+        );
+
+        let entries: Vec<_> = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["measures-data"]);
+    }
+
+    #[test]
+    fn refresh_streams_archives_larger_than_10_mib() {
+        // Use stored (uncompressed) gzip so the HTTP response body exceeds ureq's 10 MiB
+        // default read_to_vec limit while staying fast in tests.
+        let large_payload = vec![0x5Au8; 11 * 1024 * 1024];
+        let mut files = valid_base_files();
+        files.push(("ephemerides/DE405/large.bin", large_payload.as_slice()));
+        let casarundata_tar = build_tar_gz(&files, Compression::none());
+        assert!(casarundata_tar.len() > 10 * 1024 * 1024);
+
+        let measures_tar = build_tar_gz(
+            &[("geodetic/IERSeop97/table.dat", b"updated-eop")],
+            Compression::default(),
+        );
+        let (base_url, _server) =
+            spawn_test_server(mock_mirror_routes(casarundata_tar, measures_tar));
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("measures-large");
+
+        refresh_measures_path_with_sites(
+            &dest,
+            &format!("{base_url}/go-data/"),
+            &[&format!("{base_url}/go-iers/")],
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::metadata(dest.join("ephemerides/DE405/large.bin"))
+                .unwrap()
+                .len(),
+            large_payload.len() as u64
+        );
+    }
+
+    #[test]
+    fn failed_incomplete_and_symlink_refreshes_preserve_destination() {
+        // 1. Missing tarball download fails and preserves existing destination.
+        let mut missing_routes = HashMap::new();
+        missing_routes.insert(
+            "/data/".to_string(),
+            RouteResponse::Ok {
+                content_type: "text/html",
+                body: b"<a href=\"casarundata-2026.10.27-1.tar.gz\">new</a>".to_vec(),
+            },
+        );
+        missing_routes.insert(
+            "/iers/".to_string(),
+            RouteResponse::Ok {
+                content_type: "text/html",
+                body: b"<a href=\"WSRT_Measures_20261204-151505.ztar\">latest</a>".to_vec(),
+            },
+        );
+        let (base_url, _server1) = spawn_test_server(missing_routes);
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("measures-data");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("sentinel.txt"), b"keep-me").unwrap();
+
+        let error = refresh_measures_path_with_sites(
+            &dest,
+            &format!("{base_url}/data/"),
+            &[&format!("{base_url}/iers/")],
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("downloading"));
+        assert_eq!(
+            std::fs::read(dest.join("sentinel.txt")).unwrap(),
+            b"keep-me"
+        );
+
+        // 2. Incomplete archive fails validation without modifying dest or leaving staging.
+        let incomplete_tar = build_tar_gz(
+            &[("geodetic/Observatories/table.dat", b"only-one")],
+            Compression::default(),
+        );
+        let empty_measures = build_tar_gz(
+            &[("geodetic/IERSeop97/table.dat", b"eop")],
+            Compression::default(),
+        );
+        let (base2, _server2) =
+            spawn_test_server(mock_mirror_routes(incomplete_tar, empty_measures));
+        let incomplete_err = refresh_measures_path_with_sites(
+            &dest,
+            &format!("{base2}/go-data/"),
+            &[&format!("{base2}/go-iers/")],
+        )
+        .unwrap_err();
+        assert!(incomplete_err.to_string().contains("missing required"));
+        assert_eq!(
+            std::fs::read(dest.join("sentinel.txt")).unwrap(),
+            b"keep-me"
+        );
+
+        // 3. Archive containing a symlink entry is rejected.
+        let encoder = GzEncoder::new(Vec::new(), Compression::default());
+        let mut builder = Builder::new(encoder);
+        let mut header = Header::new_gnu();
+        header.set_entry_type(EntryType::Symlink);
+        header.set_size(0);
+        header.set_mode(0o777);
+        builder
+            .append_link(&mut header, "geodetic/escape", "/etc/passwd")
+            .unwrap();
+        let symlink_tar = builder.into_inner().unwrap().finish().unwrap();
+        let (base3, _server3) = spawn_test_server(mock_mirror_routes(
+            symlink_tar,
+            build_tar_gz(
+                &[("geodetic/IERSeop97/table.dat", b"eop")],
+                Compression::default(),
+            ),
+        ));
+        let symlink_err = refresh_measures_path_with_sites(
+            &dest,
+            &format!("{base3}/go-data/"),
+            &[&format!("{base3}/go-iers/")],
+        )
+        .unwrap_err();
+        assert!(symlink_err.to_string().contains("non-regular tar entry"));
+        assert_eq!(
+            std::fs::read(dest.join("sentinel.txt")).unwrap(),
+            b"keep-me"
+        );
+
+        // 4. Existing file destination is rejected before network I/O.
+        let file_dest = temp.path().join("regular-file");
+        std::fs::write(&file_dest, b"not-a-dir").unwrap();
+        let file_err = refresh_measures_path_with_sites(
+            &file_dest,
+            "http://127.0.0.1:1/unreachable/",
+            &["http://127.0.0.1:1/unreachable/"],
+        )
+        .unwrap_err();
+        assert!(file_err.to_string().contains("not a directory"));
+
+        let mut entries: Vec<_> = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(entries, vec!["measures-data", "regular-file"]);
+    }
+}

@@ -13,6 +13,10 @@ See [Task Parameter Profiles](../task-parameters.md) for saved parameters and
 
 ::: casars.data
 
+## `casars.measures`
+
+::: casars.measures
+
 ## `casars.tasks`
 
 ::: casars.tasks
