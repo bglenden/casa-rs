@@ -57,7 +57,7 @@
 //! IAU 1976/1980 path.
 //!
 //! A test program comparing casacore and ERFA (SOFA) side-by-side is in
-//! `misc/casacore_vs_sofa_deviation.cpp`.
+//! `tools/measures/casacore_vs_sofa_deviation.cpp`.
 //!
 //! # Implemented routes
 //!

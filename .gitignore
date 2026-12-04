@@ -29,5 +29,5 @@ autoresearch-results
 .claude/settings.local.json
 # Antigravity runtime-materialized system skills
 /skills/system/
-# Private build trees, one per worktree (AGENTS.md "Storage").
+# Private build trees, one per worktree.
 /target-*/

@@ -30,20 +30,10 @@ python3 scripts/generate-parameter-reference.py >/dev/null
 python3 scripts/check-casa-inventory.py
 python3 scripts/generate-python-parameter-wrappers.py --check
 
-[[ -f "CLAUDE.md" ]] || {
-  echo "docs-check: missing CLAUDE.md" >&2
-  exit 1
-}
-
-grep -Fxq '@AGENTS.md' CLAUDE.md || {
-  echo "docs-check: CLAUDE.md must start with @AGENTS.md" >&2
-  exit 1
-}
-
 # The always-loaded agent contract holds standing rules, not work state:
 # open-work lists and issue references go stale and belong in issues.
-if grep -nE '(^|[^&[:alnum:]])#[0-9]+' AGENTS.md CLAUDE.md; then
-  echo "docs-check: AGENTS.md and CLAUDE.md hold standing rules only; move issue references to the issues" >&2
+if grep -nE '(^|[^&[:alnum:]])#[0-9]+' AGENTS.md; then
+  echo "docs-check: AGENTS.md holds standing rules only; move issue references to the issues" >&2
   exit 1
 fi
 

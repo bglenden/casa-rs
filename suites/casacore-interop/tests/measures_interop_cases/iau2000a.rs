@@ -17,7 +17,7 @@ use super::*;
 // explicitly bounded here. The smaller ~1.5 mas residual still remains
 // from the expected aberration/deflection and velocity-series differences.
 //
-// Tolerance: 1e-7 rad ≈ 20 mas. See misc/casacore_vs_sofa_deviation.cpp
+// Tolerance: 1e-7 rad ≈ 20 mas. See tools/measures/casacore_vs_sofa_deviation.cpp
 // for a standalone C++ test quantifying this, and the corresponding
 // GitHub issue filed with the casacore maintainers.
 // ==========================================================================
