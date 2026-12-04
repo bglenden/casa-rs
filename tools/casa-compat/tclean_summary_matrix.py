@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from extract_tclean_test_cases import Extractor  # noqa: E402
 from tclean_compare import run_native  # noqa: E402
 
 LIMIT = 2e-3
@@ -109,12 +110,12 @@ CASES = {
 
 def casa_test_cases():
     """The calls of CASA's own tests of these rows, from the extracted cases."""
-    path = Path(__file__).resolve().parents[2] / "resources/casa-compat/tclean-casa-test-cases.json"
-    cases = json.loads(path.read_text())["cases"]
+    extractor = Extractor()
+    extractor.run()
     return {
         name: [{key: value for key, value in dict(case["params"], vis=case["vis"]).items()
                 if key not in ("parallel", "imagename")}]
-        for name, case in cases.items()
+        for name, case in extractor.cases.items()
         if "fullsummary" in name
     }
 

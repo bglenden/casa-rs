@@ -126,9 +126,9 @@ kept in git at the location above as a record, not a binding document.
     private copies of it, such as `CorrelationType`, `DirectionFrame`,
     `FrequencyFrame` and `Epoch`.)
 11. **Joint continuum-plus-line reconstruction** is removed from the code.
-    ADR-0011's sequential continuum subtraction remains; its joint-basis
-    decision is superseded and may be re-proposed as a separate ADR with its
-    own scientific contract.
+    [Sequential continuum subtraction](0009-mathematical-imaging-architecture.md#spectral-semantics)
+    remains a visibility transform. A joint solver requires a separate ADR
+    with its own scientific contract.
 12. **Process.** The migration matrix, contract revisions, evidence
     registries and programme-specific closure rules are retired and are not
     restored. Every imaging change is held to the imaging code rules in

@@ -6,7 +6,7 @@ Verification: `cargo test -p casa-parity --test api simalma_casa::` and `cargo t
 
 `casars.tasks.simalma` runs native ALMA/ACA observations, images each array,
 concatenates the interferometric data and combines them with total power.
-The [parameter reference](reference/task-parameters.md) gives CASA's exact
+The [parameter reference](https://bglenden.github.io/casa-rs/reference/task-parameters/) gives CASA's exact
 signature and defaults. Computation runs in Rust through the same simulator,
 concat, single-dish gridder, synthesis imager and image-analysis applications.
 

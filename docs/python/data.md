@@ -3,9 +3,16 @@
 Use `casars.tools` to work with image and table files in process.
 `casars.data` provides data helpers and publishes the native object protocol.
 
+## Object protocol
+
 - `protocol_info()` returns the stable object protocol descriptor.
 - `schema_bundle()` returns the canonical schema bundle for the
   `casars.tools` classes.
+
+The descriptor names `casars_data_objects`, version `1`, with surface
+kind `object`. Each tool's projection supplies its module, class and
+argument order. The bundle describes the Python binding's supported
+methods and records its shared components.
 
 ## Images
 

@@ -20,7 +20,8 @@ implementation gets its own MeasurementSet copies), `expect_error` (CASA's
 test expects an exception), `tolerates_error`, `casa_skip` (CASA's suite skips
 the test; the case is skipped unless `--include-skipped`), `casa_environment`
 (variables set for CASA's call), `skip_scalars` and `note`.
-`resources/casa-compat/tclean-casa-test-cases.json` documents the format.
+Use `tools/casa-compat/extract_tclean_test_cases.py` to generate the matrix
+for the vendored CASA tests.
 
 Both CASA's `casatasks.tclean` and casa-rs's public Python `casars.tasks.tclean`
 (through the native extension in the `--casars-python` interpreter)

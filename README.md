@@ -15,7 +15,7 @@ x86_64** and **macOS on Apple Silicon**. See [Installation](#installation).
 **casa-rs reads and writes both MSv2 and XRADIO MSv4.** `tclean` and
 `tsdimaging` accept either format as input. With `msconvert`, pass either
 format as `vis` and choose the output format independently with
-`outformat="msv2"` or `outformat="msv4"`. See the [`msconvert` parameters](docs/reference/task-parameters.md#surface-msconvert).
+`outformat="msv2"` or `outformat="msv4"`. See the [`msconvert` parameters](https://bglenden.github.io/casa-rs/reference/task-parameters/#surface-msconvert).
 `simobserve` can create either format. Supported `mstransform` modes can read
 and write either format, and supported `flagdata` modes can update either
 format in place. See the [Python format support matrix](docs/python/measurement-sets.md#python-format-support).
@@ -48,7 +48,7 @@ command-line tasks.
    the public scientific tasks and tools of CASA 6.7.6.14, including signatures,
    options, return values, and scientific results. Compare behavior with CASA
    and measure performance on representative end-to-end workloads. The
-   [compatibility reference](docs/reference/casa-compatibility.md) describes
+   [compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/) describes
    the coverage available today.
 2. **MSv2 and MSv4 across the public MeasurementSet API.** Accept either format
    on every public MeasurementSet input for operations both formats can
@@ -88,7 +88,7 @@ command-line tasks.
 The 65 CASA-named Python tasks match the parameter order, argument kinds and
 defaults of CASA 6.7.6.14. Supported options and behavioral coverage vary by
 task. This list describes the source checkout. Published releases may lag
-it. See the [CASA compatibility reference](docs/reference/casa-compatibility.md)
+it. See the [CASA compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
 for supported parameters, paired tests and remaining gaps.
 
 ### Python tasks and tools
@@ -180,7 +180,7 @@ Current work and remaining acceptance obligations live in
 - [Python overview](docs/python/index.md), [data API](docs/python/data.md),
   and [API reference](docs/python/api.md).
 - [Task parameter profiles](docs/task-parameters.md) and the
-  [generated parameter reference](docs/reference/task-parameters.md).
+  [generated parameter reference](https://bglenden.github.io/casa-rs/reference/task-parameters/).
 - [Calibration guide](docs/casars-calibrate-user-guide.md).
 - [Documentation index](docs/README.md), [architecture](ARCHITECTURE.md),
   and [testing and scientific evidence](TESTING.md).
@@ -247,7 +247,7 @@ calls save neither. CASA's own parameters are the consent to change data:
 `overwrite=True` replaces a product, and a task that changes data in place
 does so, as in CASA.
 See [task parameters](docs/task-parameters.md) and the
-[generated reference](docs/reference/task-parameters.md) for defaults and
+[generated reference](https://bglenden.github.io/casa-rs/reference/task-parameters/) for defaults and
 supported options.
 
 ## Rust Libraries and Source Layout
@@ -304,54 +304,6 @@ License v3.0 or later](COPYING.LESSER) (SPDX: `LGPL-3.0-or-later`). Imaging
 applications and Python extensions linked with FFTW are distributed as
 combined works under [GNU GPL v3.0 or later](COPYING). See
 [third-party notices](THIRD_PARTY_NOTICES.md) for FFTW's copyright and license.
-
-## UI Experiments
-
-We explored several user interfaces for casa-rs: Python bindings, a terminal
-user interface (TUI), and a native Swift GUI. These experiments demonstrated
-that multiple interfaces can share the same computational codebase and
-task schemas, without reimplementing the scientific algorithms.
-
-The TUI worked well in Ghostty using the kitty graphics protocol. This
-approach is potentially portable across macOS, Windows, and Linux with a
-compatible terminal, although only macOS was tested. In 2026, I am unsure
-how much value a TUI adds when the cost of creating a native GUI is no longer
-particularly high.
-
-The Swift GUI also worked well and had no difficulty interoperating with
-the main Rust computational codebase. The comparisons below show the TUI
-on the left and the Swift GUI on the right.
-
-*Visibility-amplitude spectra from the same G37.40+1.52 MeasurementSet and
-selection. These are visibility amplitudes, not image-integrated flux.*
-
-![G37.40+1.52 visibility spectrum in the TUI and Swift GUI](docs/images/ui-experiments/spectrum-comparison.png)
-
-*The same plane of a synthetic image cube, with its linked spectrum.
-This is synthetic test data.*
-
-![Synthetic cube plane in the TUI and Swift GUI](docs/images/ui-experiments/cube-comparison.png)
-
-*Imaging parameter controls in the two interfaces.*
-
-![Imaging parameters in the TUI and Swift GUI](docs/images/ui-experiments/parameters-comparison.png)
-
-I also created an experimental notebook system with an integrated AI
-assistant. Keeping discussion, analysis results, and plots together seemed
-very promising. The screenshot below shows a genuine assistant conversation
-that inspected the dataset through tools, with its response and a spectrum
-saved in the notebook. I am still unsure how much this adds over using a
-coding agent with the Python bindings, or a notebook environment such as
-Jupyter AI.
-
-![Experimental Swift notebook with a genuine AI conversation, results table, and spectrum](docs/images/ui-experiments/ai-notebook.png)
-
-Python is the focus for continued work. The TUI, the Swift GUI, the notebook
-and assistant, the interactive image and table browsers, and Rust-side plot
-rasterisation were removed in October 2026 (issue #833; see
-[ADR-0017](docs/adr/0017-python-first-surface.md)). Their last state is
-preserved at the tag
-[`ui-experiments-2026-10-20`](https://github.com/bglenden/casa-rs/tree/ui-experiments-2026-10-20).
 
 ## Installation
 

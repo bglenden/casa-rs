@@ -390,7 +390,6 @@ the dependency checker. They are numbered so that code can cite them.
 | 0006 | One parameter model and current sparse profiles | accepted |
 | 0008 | Casacore storage and bounded MeasurementSet writes | accepted |
 | 0009 | Mathematical imaging architecture | accepted |
-| 0011 | Continuum-line coupling | retired |
 | 0014 | Identity is ownership, without content attestation | accepted |
 | 0016 | Imaging foundation | accepted |
 | 0017 | Rust computation and CASA-shaped Python interfaces | accepted |

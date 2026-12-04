@@ -27,7 +27,8 @@ for spec in "${required_headers[@]}"; do
   }
 done
 
-python3 scripts/generate-parameter-reference.py --check
+python3 scripts/generate-parameter-reference.py >/dev/null
+python3 scripts/check-casa-inventory.py
 python3 scripts/generate-python-parameter-wrappers.py --check
 
 [[ -f "CLAUDE.md" ]] || {

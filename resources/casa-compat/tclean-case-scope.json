@@ -1,7 +1,7 @@
 {
  "source": {
   "tool": "tools/casa-compat/tclean_case_scope.py",
-  "case_file": "resources/casa-compat/tclean-casa-test-cases.json",
+  "case_file": "https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/resources/casa-compat/tclean-casa-test-cases.json",
   "case_file_sha256": "9b013f95ef2900975db882e714977570766076bb31854c28ea376f6410265112",
   "decided": "2026-11-02"
  },

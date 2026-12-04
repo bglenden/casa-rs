@@ -4,7 +4,7 @@
     "casa_version": "6.7.6.14",
     "tool": "tools/casa-compat/tclean_case_matrix.py"
   },
-  "format": "tclean_case_matrix.py's case matrix (resources/casa-compat/tclean-casa-test-cases.json documents it)",
+  "format": "tclean_case_matrix.py's case matrix; see tools/casa-compat/tclean_case_matrix.py",
   "inputs": {
     "refim_point_linRL.ms": "unittest/tclean/refim_point_linRL.ms",
     "refim_mawproject.ms": "unittest/tclean/refim_mawproject.ms"

@@ -7,8 +7,7 @@ whitespace was removed. See the shared
 - [CASA 6.7.6.14](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse?at=refs%2Ftags%2F6.7.6.14)
   at `9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2` supplies the public
   `casatasks/tests/tasks/test_task_tclean.py` and the tclean-only regression
-  and performance modules under `casatests/`. The source of the public
-  task tests matches the hash in [the extracted case inventory](../tclean-casa-test-cases-summary.json).
+  and performance modules under `casatests/`.
   Use [the accepted case scope](../tclean-case-scope.json) and #980 for
   the casa-rs imaging checks. The upstream modules require CASA fixtures
   and include MPI and performance configurations.
@@ -19,3 +18,20 @@ whitespace was removed. See the shared
   name. The CASA runner uses `casatestdata/unittest/plotms`, a desktop or
   virtual display, and the pinned casaplotms package. #1032 owns the static
   casa-rs task comparisons and performance qualification.
+
+## Generate the tclean case inventory
+
+From the checkout root, use Python 3 to generate the case matrix and summary
+from the vendored test and the [recorded CASA signature](../casa-6.7.6.14/tasks/tclean.json).
+The reports record hashes of both inputs. The gap report classifies cases
+against the checked-out casa-rs contract.
+
+```sh
+python3 -I tools/casa-compat/extract_tclean_test_cases.py
+python3 -I tools/casa-compat/classify_tclean_test_cases.py \\
+    --cases target/tclean-case-inventory/tclean-casa-test-cases.json \\
+    --output target/tclean-case-inventory/tclean-casa-test-gaps.json
+```
+
+Pass the generated matrix to `tclean_case_matrix.py --cases` for a CASA
+comparison. That comparison needs the pinned CASA runtime and casatestdata.

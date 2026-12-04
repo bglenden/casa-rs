@@ -11,9 +11,8 @@ The installer published with each release:
 4. updates the stable/rc channel links, and links the suite's task
    executables into `~/.local/bin`
 
-That keeps the task executables and the Python package behaving as one
-installed suite: the suite's Python starts the executables in its own
-suite's `bin/`.
+The wheel and the standalone task executables come from the same release.
+Python task calls run in process through the wheel's native extension.
 
 ## macOS prerequisites
 

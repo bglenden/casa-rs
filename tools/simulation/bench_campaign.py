@@ -47,9 +47,8 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 
 THREADS = os.cpu_count() or 1
 
-# The default policy (Balanced: the performance cores) on Metal and the CPU,
-# one worker, and every thread (as today's simulator, `bench_old_simulator.py`,
-# uses them).
+# Compare the default balanced policy, one worker, and every thread on CPU,
+# plus the automatic backend with one worker.
 VARIANTS = [
     ("metal-1", ["--backend", "auto"]),
     ("cpu", ["--backend", "cpu"]),

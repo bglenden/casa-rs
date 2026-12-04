@@ -37,8 +37,8 @@ family gives its reason. Everything else is NOW. Cases CASA's own suite skips
 are tagged too and marked `casa_skip`; the matrix
 (`tclean_case_matrix.py`) leaves them out, and the totals count both. Usage:
 
-    tclean_case_scope.py --cases resources/casa-compat/tclean-casa-test-cases.json \\
-        --output resources/casa-compat/tclean-case-scope.json
+    tclean_case_scope.py --cases target/tclean-case-inventory/tclean-casa-test-cases.json \\
+        --output target/tclean-case-inventory/tclean-case-scope.json
 """
 
 import argparse

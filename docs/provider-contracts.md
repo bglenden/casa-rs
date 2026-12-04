@@ -80,7 +80,7 @@ the native extension. One bundle,
 `casars_data_objects` (`casars.data.schema_bundle()`, protocol version 1),
 describes them all; its tool entries all come from one list of the
 `casars.tools` classes, and each names its own module in its projection
-entry ([Compatibility](python/versioning.md)).
+entry ([Data API](python/data.md#object-protocol)).
 `casars.simutil`, a port of CASA's `simutil` helper class rather than a CASA
 tool, is not an object surface and is not in the bundle.
 
@@ -401,7 +401,7 @@ a second implementation of defaults.
 ## Surface inventory
 
 Every catalog surface is a task surface; the
-[generated parameter reference](reference/task-parameters.md) lists them.
+[generated parameter reference](https://bglenden.github.io/casa-rs/reference/task-parameters/) lists them.
 The object surfaces above are not parameter-profile surfaces.
 
 ## Implementation Guidance

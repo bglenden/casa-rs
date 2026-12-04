@@ -5,8 +5,9 @@ This guide shows how to run the casa-rs calibration tasks from the
 
 ## The calibration surfaces
 
-All calibration work runs through one provider executable, `calibrate`. The
-application catalog exposes it as these task surfaces:
+The `calibrate` executable and the in-process Python wrappers share the
+same native calibration providers. The application catalog exposes these
+task surfaces:
 
 - `calibrate`: the general surface; `--mode` selects `apply`,
   `export_corrected_data`, `fluxscale`, `gencal`, `solve_bandpass`,
@@ -20,7 +21,7 @@ which resolves a parameter profile (Defaults, Last, Last Successful, or a
 TOML file), applies overrides, saves Last state in the workspace, and runs
 the task. See
 [Task Parameter Profiles](task-parameters.md) for sources and managed Last
-files, and the [generated parameter reference](reference/task-parameters.md)
+files, and the [generated parameter reference](https://bglenden.github.io/casa-rs/reference/task-parameters/)
 for every parameter and its CLI flag.
 
 Use a writable copy of the dataset when you intend to apply calibration,
@@ -90,7 +91,7 @@ when the selected data has a stored model. A CASA parameter casa-rs does
 not implement yet is taken only at its default, and a
 CASA value such as `gaintype='GSPLINE'` is refused until implemented. These
 errors name [#979](https://github.com/bglenden/casa-rs/issues/979).
-`docs/reference/casa-compatibility.md` lists them.
+The [CASA compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/) lists them.
 
 Channelized bandpass can average selected channels before solving. Use
 `solint='inf,4ch'` for four channels per solution or `solint='25s,3MHz'`
@@ -108,14 +109,15 @@ subsequent solve as a prior calibration table.
 
 ## Python
 
-The same surfaces are generated functions under `casars.tasks` with CASA's
-signatures (`casars.tasks.gaincal(...)`, `casars.tasks.applycal(...)`, and so
-on), returning what CASA's tasks return, and `casars.tasks.run("gaincal",
-...)` accepts the same parameters and returns the run's `TaskCompletion`.
-Each call starts the `calibrate` executable in the current directory (or in
-`tasks.run`'s `workspace`), passes its log to `sys.stderr`, and saves no
-Last. CASA's parameters are the consent; there are no separate
-confirmations.
+The generated `casars.tasks` functions run in process through
+`casars._core`, stream logs to `sys.stderr`, and leave Last profiles
+untouched. `gaincal` and `bandpass` return CASA-shaped dictionaries with
+`apply_tables`, `solve_tables`, `selectvis` and `solvestats`. `fluxscale`
+returns flux densities per field and window. `applycal` and `gencal`
+return `None`. Use `tasks.calibrate(...)` or `tasks.run("gaincal", ...)`
+for a `TaskCompletion`. Parameter refusals raise `TaskParameterError`,
+and a task that starts and fails raises `TaskExecutionError`. See the
+[API reference](python/api.md) for the exceptions and their completions.
 
 ```python
 from casars import tasks
@@ -126,12 +128,9 @@ solved = tasks.gaincal(vis="ngc5921.ms", caltable="ngc5921.G0", refant="VA15",
 solved["selectvis"]["antennas"]   # the antennas the solve selected
 ```
 
-Profiles saved before these surfaces took CASA's names load as the runs they
-meant: `out_table` becomes `caltable`, `gain_type='g'` becomes
-`gaintype='G'`, the `;`-separated per-table lists become CASA's positional
-lists, and so on. Where CASA's default differs (`applycal`'s `calwt`,
-`gaincal`'s `calmode` and `smodel`, `bandpass`'s `combine` and `smodel`), a
-profile that left the value out adopts CASA's default with a warning.
+Re-create older saved profiles from the current template. On the CASA-named
+surfaces, `gainfield`, `interp`, `spwmap` and per-table `calwt` values
+follow `gaintable` order. Use `docallib=True` for a CASA calibration library.
 
 Scientific products follow each CASA task's lifecycle: `gaincal` and
 `bandpass` replace an existing calibration table unless `append=True`;

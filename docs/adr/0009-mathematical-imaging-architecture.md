@@ -118,11 +118,19 @@ behavior:
 
 A cube uses a channel-local Reconstruction Basis but is not defined by that
 basis and is not an application loop around a continuum imager. Sequential
-continuum fitting/subtraction is an explicit visibility transform with fit
-channels, weights, model, provenance, and output-weight semantics (ADR-0011).
+continuum subtraction fits each row and correlation on the fit channels
+using CASA's min/max frequency basis, then subtracts the fit on the
+application channels. It preserves the input flags and weights. The
+transform makes no claim about propagated fit covariance.
+`casa-numerics` owns the shared row fitter, `casa-imaging-operator` owns
+imaging channel selection, and `casa-mstransform` owns MS transform policy.
 Joint continuum-plus-line reconstruction is a different capability requiring a
 block normal operator with continuum-line cross terms and a separately accepted
 scientific decision.
+
+The `continuum` integration tests in `casa-imaging-operator` check the
+basis, selection, flag and weight preservation, and a frozen CASA
+`UVContSubTVI` row.
 
 ### Side effects
 

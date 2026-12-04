@@ -15,7 +15,7 @@ current-only surface evolution. Provider JSON requests, results, and
 progress remain machine transports; TOML is the sole human-authored
 parameter-profile format.
 
-The [generated parameter reference](reference/task-parameters.md) lists every
+The [generated parameter reference](https://bglenden.github.io/casa-rs/reference/task-parameters/) lists every
 cataloged task surface, its parameters, and their canonical concept revisions,
 types, units, defaults, groups, and summaries.
 
@@ -288,7 +288,7 @@ only at CASA's
 default and refused at any other value, naming its issue; the wrapper's
 docstring lists them. The other wrappers take keyword arguments and return
 the `TaskCompletion`.
-[CASA compatibility](reference/casa-compatibility.md) compares each surface
+[CASA compatibility](https://bglenden.github.io/casa-rs/reference/casa-compatibility/) compares each surface
 with its CASA task.
 
 ## What profiles intentionally exclude

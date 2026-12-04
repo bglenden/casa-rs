@@ -4,8 +4,10 @@
 
 import copy
 import importlib.util
+import json
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -41,6 +43,41 @@ class SemanticReferenceTests(unittest.TestCase):
         refusals = classifier["Refusals"](surface, {"spw": [False]}, "a.ms", "out")
         refusals.catalog()
         self.assertEqual(refusals.bad_shape, {"spw"})
+
+    def test_tclean_inventory_replays_the_reviewed_upstream_cases(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            matrix_path = Path(scratch) / "cases.json"
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(ROOT / "tools/casa-compat/extract_tclean_test_cases.py"),
+                    "--output",
+                    str(matrix_path),
+                    "--summary",
+                    str(Path(scratch) / "summary.json"),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            cases = json.loads(matrix_path.read_bytes())["cases"]
+        scope_path = ROOT / "resources/casa-compat/tclean-case-scope.json"
+        reviewed = json.loads(scope_path.read_bytes())["cases"]
+        self.assertEqual(cases.keys(), reviewed.keys())
+        self.assertEqual(
+            {name for name, case in cases.items() if "casa_skip" in case},
+            {name for name, case in reviewed.items() if case.get("casa_skip")},
+        )
+        sequence = cases["test_onefield.test_onefield_restart_mfs.1+2+3+4"]["sequence"]
+        first, second = sequence[:2]
+        self.assertEqual(first["vis"], "refim_twochan.ms")
+        self.assertEqual(first["imagename"], second["imagename"])
+        self.assertEqual(second["depends_on"], [1])
+        self.assertIs(first["params"]["calcpsf"], True)
+        self.assertIs(first["params"]["calcres"], False)
+        self.assertIs(second["params"]["calcpsf"], False)
+        self.assertIs(second["params"]["calcres"], True)
 
     def test_runtime_default_only_cannot_be_promoted_by_an_annotation(self):
         binding = next(b for b in self.surface["bindings"] if b["name"] == "interactive")

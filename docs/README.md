@@ -14,17 +14,15 @@ shared Rust task providers in process through `casars._core`.
 - [Install](install.md): the suite installer, release channels, and
   building from source
 - [Python](python/index.md): data access, tasks, CASA tools, parameter
-  profiles and plotting, with the [data API](python/data.md), the
-  [calibrate tasks](python/tasks-calibrate.md),
-  [compatibility](python/versioning.md) and the
+  profiles and plotting, with the [data API](python/data.md) and the
   [API reference](python/api.md)
 - [Calibration tasks user guide](casars-calibrate-user-guide.md)
 - [Simulation imaging and analysis](casars-simanalyze-user-guide.md)
 - [ALMA and ACA simulation](casars-simalma-user-guide.md)
 - [Task parameter profiles](task-parameters.md): sparse TOML profiles, Last
   state, and the task command line
-- [Task parameter reference](reference/task-parameters.md) and
-  [CASA compatibility](reference/casa-compatibility.md), both generated
+- [Task parameter reference](https://bglenden.github.io/casa-rs/reference/task-parameters/) and
+  [CASA compatibility](https://bglenden.github.io/casa-rs/reference/casa-compatibility/), both generated
 - [Rust API](rust-api.md)
 
 The published site is `https://bglenden.github.io/casa-rs/`, with the Rust
@@ -45,8 +43,6 @@ built from `main`.
 - `adr/`: accepted architecture decisions
 - [MeasurementSet boundary](measurement-set/contracts.md): its rules and
   the obligations for capabilities not yet offered
-- [Simulation plan](simulation/simulation-plan-20261020.md): requirements,
-  decisions and the deferred phases
 - [Tutorial parity](tutorial-parity/README.md): the First Look runner
 
 At the repository root,

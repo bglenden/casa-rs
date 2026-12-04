@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Extract a tclean case matrix from CASA's own tclean test suite (#980).
 
-Evidence tooling, not a runtime dependency. It reads CASA's
-`test_task_tclean.py` (and `task_tclean.py`, for tclean's positional order)
-with Python's `ast` and never executes them. It interprets each test method
+This tool reads the vendored CASA test with Python's `ast` and takes tclean's
+positional order from the recorded CASA signature. It interprets each test method
 statically, as a serial (non-MPI) CASA run on Linux would execute it:
 `self.parallel` is False, `ParallelTaskHelper.isMPIEnabled()` is False, and a
 GPU check is unknown. Every `tclean(...)` call the test makes becomes a case
@@ -71,10 +70,7 @@ The summary counts tests, calls and cases by class, unresolved cases by
 reason, the casatestdata inputs and how many resolved cases use each, and
 how often each parameter and value appears in the resolved calls.
 
-    python3 -I tools/casa-compat/extract_tclean_test_cases.py \\
-        --tests .../test_task_tclean.py --task .../task_tclean.py \\
-        --output resources/casa-compat/tclean-casa-test-cases.json \\
-        --summary resources/casa-compat/tclean-casa-test-cases-summary.json
+    python3 -I tools/casa-compat/extract_tclean_test_cases.py
 """
 
 import argparse
@@ -89,6 +85,13 @@ import shlex
 from pathlib import Path
 
 CASA_VERSION = "6.7.6.14"
+ROOT = Path(__file__).resolve().parents[2]
+COMPAT = ROOT / "resources/casa-compat"
+CASA_TEST = (
+    COMPAT / "upstream-plot-imaging-tests" / f"casa-{CASA_VERSION}" / "test_task_tclean.py"
+)
+CASA_SIGNATURE = COMPAT / f"casa-{CASA_VERSION}" / "tasks/tclean.json"
+OUTPUT_DIR = ROOT / "target/tclean-case-inventory"
 TESTDATA = "<casatestdata>/"
 REFDATA = TESTDATA + "unittest/tclean/"
 # The attributes `testref_base.setUp` sets.
@@ -183,12 +186,13 @@ def calls_in(node):
         yield node
 
 
-def tclean_signature(task_path):
-    tree = ast.parse(task_path.read_text())
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == "tclean":
-            return [arg.arg for arg in node.args.args]
-    raise SystemExit(f"{task_path}: no tclean function")
+def tclean_signature():
+    record = json.loads(CASA_SIGNATURE.read_bytes())
+    return [
+        parameter["name"]
+        for parameter in record["parameters"]
+        if parameter["kind"] == "POSITIONAL_OR_KEYWORD"
+    ]
 
 
 def module_constants(tree):
@@ -908,10 +912,9 @@ class TestRun:
 
 
 class Extractor:
-    def __init__(self, tests_path, task_path):
+    def __init__(self, tests_path=CASA_TEST):
         self.tests_path = tests_path
-        self.task_path = task_path
-        self.signature = tclean_signature(task_path)
+        self.signature = tclean_signature()
         self.tree = ast.parse(tests_path.read_text())
         self.constants = module_constants(self.tree)
         self.inputs = {}
@@ -1269,7 +1272,7 @@ def source(extractor):
         "casa_version": CASA_VERSION,
         "test_file": "test_task_tclean.py of CASA 6.7.6.14 (read, not run)",
         "test_file_sha256": sha256(extractor.tests_path),
-        "task_file_sha256": sha256(extractor.task_path),
+        "task_signature_sha256": sha256(CASA_SIGNATURE),
         "extractor": "tools/casa-compat/extract_tclean_test_cases.py",
         "assumptions": [
             "serial run: self.parallel and ParallelTaskHelper.isMPIEnabled() are False",
@@ -1283,12 +1286,15 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--tests", type=Path, required=True, help="CASA's test_task_tclean.py")
-    parser.add_argument("--task", type=Path, required=True, help="CASA's task_tclean.py")
-    parser.add_argument("--output", type=Path, required=True, help="case-matrix JSON")
-    parser.add_argument("--summary", type=Path, required=True, help="summary JSON")
+    parser.add_argument("--tests", type=Path, default=CASA_TEST, help="CASA's test_task_tclean.py")
+    parser.add_argument(
+        "--output", type=Path, default=OUTPUT_DIR / "tclean-casa-test-cases.json", help="case-matrix JSON"
+    )
+    parser.add_argument(
+        "--summary", type=Path, default=OUTPUT_DIR / "tclean-casa-test-cases-summary.json", help="summary JSON"
+    )
     args = parser.parse_args()
-    extractor = Extractor(args.tests, args.task)
+    extractor = Extractor(args.tests)
     extractor.run()
     matrix = {
         "source": source(extractor),
@@ -1298,9 +1304,10 @@ def main():
         "cases": extractor.cases,
         "unresolved": extractor.unresolved,
     }
-    args.output.write_text(json.dumps(matrix, indent=1) + "\n")
     report = summary(extractor)
-    args.summary.write_text(json.dumps(report, indent=1) + "\n")
+    for path, data in ((args.output, matrix), (args.summary, report)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=1) + "\n")
     print(json.dumps(report["totals"], indent=1))
     return 0
 

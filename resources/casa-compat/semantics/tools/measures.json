@@ -458,7 +458,7 @@
     "bugs-record"
    ],
    "state": "Previously agreed",
-   "owner_decision": "Owner approved on 2026-11-05; see docs/simulation/owner-decisions-20261105.md."
+   "owner_decision": "Owner approved on 2026-11-05; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md)."
   },
   {
    "id": "iau2000-keeps-iau1980-sidereal",
