@@ -855,7 +855,7 @@
    ],
    "casa_version": "casatasks 6.7.6.14, casatools 6.7.6-14",
    "revision": "49c810c57210127fc4bc4f66289cadec90f49947",
-   "command": "CASAPY tools/simulation/simobserve_parity.py --out OUT --casars-bin TARGET/release/simobserve --casatestdata /Volumes/home/casatestdata --atmosphere-model TARGET/release/examples/at_tool_quantities (bg-mac-mini, CPU)",
+   "command": "CASAPY tools/simulation/simobserve_parity.py --out OUT --casars-bin TARGET/release/simobserve --casatestdata <casatestdata> --atmosphere-model TARGET/release/examples/at_tool_quantities (bg-mac-mini, CPU)",
    "receipt": "resources/casa-compat/evidence/simobserve-parity-20261103.json"
   },
   "casa-suite-20261103": {

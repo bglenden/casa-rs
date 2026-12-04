@@ -30,6 +30,7 @@ from perf_harness import (
 )
 from perf_harness import casa_tclean_workflow
 from perf_harness.errors import HarnessError
+from perf_harness.evidence_storage import resolve_evidence_path
 from perf_harness.image_compare import compare_products as compare_image_products
 from perf_harness.provenance import capture_provenance, executable_path
 from perf_harness.stages import (
@@ -113,7 +114,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "root for large benchmark artifacts such as image products, panels, "
             f"and scratch data; defaults to ${perf_paths.ARTIFACT_ROOT_ENV} or "
-            f"{perf_paths.DEFAULT_EXTERNAL_ARTIFACT_ROOT}"
+            f"{perf_paths.FALLBACK_ARTIFACT_ROOT}"
         ),
     )
     parser.add_argument(
@@ -212,9 +213,6 @@ def main() -> None:
             if args.cf_cache_root is not None
             else casa_tclean_workflow.default_cf_cache_root(plan, artifact_root)
         )
-        output_dir.mkdir(parents=True, exist_ok=True)
-        if not args.dry_run and plan["command"].get("kind") != "casa_tclean_protocol":
-            perf_paths.mark_safe_to_delete(artifact_root)
         if not args.dry_run:
             casa_tclean_workflow.validate_storage_preconditions(
                 plan,
@@ -222,6 +220,12 @@ def main() -> None:
                 artifact_root=artifact_root,
                 cf_cache_root=cf_cache_root,
             )
+            if (
+                plan["command"].get("kind") != "casa_tclean_protocol"
+                and not plan["command"].get("evidence_storage")
+            ):
+                perf_paths.mark_safe_to_delete(artifact_root)
+        output_dir.mkdir(parents=True, exist_ok=True)
         result_path = output_dir / f"{plan['run_id']}.json"
         log_path = output_dir / f"{plan['run_id']}.log"
         attach_output_paths(
@@ -458,6 +462,14 @@ def build_plan(
     imaging = required_object(manifest, "imaging")
     run = object_value(manifest, "run")
     comparison = object_value(manifest, "comparison")
+    evidence_storage = casa_tclean_workflow.storage_requirement(
+        run, dataset, dry_run=dry_run
+    )
+    if evidence_storage and (mask := str_value(imaging, "mask_image", "")):
+        imaging = {
+            **imaging,
+            "mask_image": resolve_evidence_path(evidence_storage, mask, dry_run=dry_run),
+        }
 
     specmode = enum_value(imaging, "specmode", SUPPORTED_SPEC_MODES)
     gridder = enum_value(imaging, "gridder", SUPPORTED_GRIDDER_VALUES)
@@ -523,6 +535,10 @@ def build_plan(
     reuse_casa_prefix = os.environ.get("CASA_RS_BENCH_REUSE_CASA_PREFIX") or str_value(
         run, "reuse_casa_prefix", ""
     )
+    if evidence_storage and reuse_casa_prefix:
+        reuse_casa_prefix = resolve_evidence_path(
+            evidence_storage, reuse_casa_prefix, dry_run=dry_run
+        )
     if reuse_rust_prefix:
         skip_rust = "1"
     if reuse_casa_prefix:
@@ -550,6 +566,10 @@ def build_plan(
         )
 
     dataset_path = resolve_dataset_path(dataset, dry_run=dry_run)
+    if evidence_storage and not dry_run:
+        dataset_path = pathlib.Path(
+            resolve_evidence_path(evidence_storage, str(dataset_path))
+        )
     casa_python = os.environ.get("CASA_RS_CASA_PYTHON")
     if not dry_run and not casa_python:
         raise HarnessError("CASA_RS_CASA_PYTHON is required for a benchmark run")
@@ -728,13 +748,13 @@ def build_plan(
             casa_python=casa_python,
             dry_run=dry_run,
         )
-        command_plan["evidence_storage"] = casa_tclean_workflow.storage_requirement(
-            run, dataset
-        )
+        command_plan["evidence_storage"] = evidence_storage
         command_plan["argv"] = command
         command_plan["env"] = env
     else:
         command_plan = {"kind": "legacy_benchmark_script", "argv": command, "env": env}
+        if evidence_storage:
+            command_plan["evidence_storage"] = evidence_storage
     plan = {
         "run_id": f"{utc_stamp()}-{workload_id}-{uuid.uuid4().hex[:8]}",
         "created_at": utc_now(),
@@ -956,7 +976,7 @@ def review_contract_value(
         )
     evidence_role = str_value(run, "evidence_role", "unspecified")
     return {
-        "required_reviewer": str_value(review, "required_reviewer", "Brian"),
+        "required_reviewer": str_value(review, "required_reviewer", "owner"),
         "requires_human_acceptance_before_done": bool(
             review.get("requires_human_acceptance_before_done", True)
         ),
@@ -979,7 +999,7 @@ def human_review_gate(
             structured_review = value
     return {
         "status": "pending",
-        "required_reviewer": review.get("required_reviewer", "Brian"),
+        "required_reviewer": review.get("required_reviewer", "owner"),
         "requires_human_acceptance_before_done": review.get(
             "requires_human_acceptance_before_done", True
         ),

@@ -273,45 +273,16 @@ pub const TUTORIAL_DATASETS: &[TutorialDataset] = &[
     },
 ];
 
-/// Resolve the shared `casatestdata` checkout used by CASA parity tests.
-///
-/// The default-fixture lookup order is:
-/// 1. `CASA_RS_TESTDATA_ROOT`
-/// 2. `../casatestdata` relative to the repo root
-/// 3. `~/SoftwareProjects/casatestdata`
+/// Resolve `CASA_RS_TESTDATA_ROOT` or the checkout's sibling `casatestdata`.
 pub fn casatestdata_root() -> Option<PathBuf> {
-    casatestdata_root_for_tier(CasaTestDataTier::DefaultFixture)
-}
-
-/// Resolve the shared `casatestdata` checkout for a gate tier.
-pub fn casatestdata_root_for_tier(tier: CasaTestDataTier) -> Option<PathBuf> {
-    if let Some(root) = std::env::var_os("CASA_RS_TESTDATA_ROOT") {
-        let path = PathBuf::from(root);
-        if path.exists() {
-            return Some(normalize_existing_path(&path));
-        }
-    }
-
-    select_casatestdata_root(
-        casatestdata_root_candidates_for_tier(tier),
-        &[] as &[PathBuf],
-    )
-}
-
-/// Resolve the shared `casatestdata` checkout for a gate tier, preferring roots
-/// that contain all paths required by that gate.
-pub fn casatestdata_root_for_tier_with_required_paths(
-    tier: CasaTestDataTier,
-    required_paths: &[impl AsRef<Path>],
-) -> Option<PathBuf> {
-    if let Some(root) = std::env::var_os("CASA_RS_TESTDATA_ROOT") {
-        let path = PathBuf::from(root);
-        if path.exists() {
-            return Some(normalize_existing_path(&path));
-        }
-    }
-
-    select_casatestdata_root(casatestdata_root_candidates_for_tier(tier), required_paths)
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("repo root");
+    existing_path_from_candidates([
+        std::env::var_os("CASA_RS_TESTDATA_ROOT").map(PathBuf::from),
+        Some(repo_root.join("../casatestdata")),
+    ])
 }
 
 /// Resolve a path relative to the shared `casatestdata` checkout.
@@ -319,52 +290,11 @@ pub fn casatestdata_path(relative: impl AsRef<Path>) -> Option<PathBuf> {
     casatestdata_root().map(|root| root.join(relative.as_ref()))
 }
 
-/// Resolve a path relative to the shared `casatestdata` checkout for a gate tier.
-pub fn casatestdata_path_for_tier(
-    tier: CasaTestDataTier,
-    relative: impl AsRef<Path>,
-) -> Option<PathBuf> {
-    let relative = relative.as_ref();
-    if let Some(root) = std::env::var_os("CASA_RS_TESTDATA_ROOT") {
-        let path = PathBuf::from(root);
-        if path.exists() {
-            return Some(normalize_existing_path(&path).join(relative));
-        }
-    }
-
-    let mut first_existing = None;
-    for candidate in casatestdata_root_candidates_for_tier(tier) {
-        if !candidate.exists() {
-            continue;
-        }
-        let root = normalize_existing_path(&candidate);
-        let path = root.join(relative);
-        if path.exists() {
-            return Some(path);
-        }
-        first_existing.get_or_insert(path);
-    }
-    first_existing
-}
-
-/// Resolve the local CASA tutorial data mirror used by tutorial-registry keys.
-///
-/// This stays separate from the external C++ `casatestdata` checkout.
+/// Resolve the separate tutorial data mirror from `CASA_RS_TUTORIAL_DATA_ROOT`.
 pub fn casa_tutorial_data_root() -> Option<PathBuf> {
-    if let Some(root) = std::env::var_os("CASA_RS_TUTORIAL_DATA_ROOT") {
-        let path = PathBuf::from(root);
-        if path.exists() {
-            return Some(normalize_existing_path(&path));
-        }
-    }
-
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let candidate = home.join("SoftwareProjects/casa-tutorial-data");
-    if candidate.exists() {
-        Some(normalize_existing_path(&candidate))
-    } else {
-        None
-    }
+    existing_path_from_candidates([
+        std::env::var_os("CASA_RS_TUTORIAL_DATA_ROOT").map(PathBuf::from)
+    ])
 }
 
 /// Resolve a tutorial registry entry by key.
@@ -410,9 +340,6 @@ pub fn casa_source_root() -> Option<PathBuf> {
     existing_path_from_candidates([
         std::env::var_os("CASA_RS_CASA_ROOT").map(PathBuf::from),
         std::env::var_os("CASA_ROOT").map(PathBuf::from),
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|home| home.join("SoftwareProjects").join("casa")),
     ])
 }
 
@@ -421,9 +348,6 @@ pub fn casacore_source_root() -> Option<PathBuf> {
     existing_path_from_candidates([
         std::env::var_os("CASA_RS_CASACORE_ROOT").map(PathBuf::from),
         std::env::var_os("CASACORE_ROOT").map(PathBuf::from),
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|home| home.join("SoftwareProjects").join("casacore")),
     ])
 }
 
@@ -441,54 +365,6 @@ pub fn git_head_commit(path: &Path) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-#[cfg(test)]
-pub(crate) fn casatestdata_root_candidates() -> Vec<PathBuf> {
-    casatestdata_root_candidates_for_tier(CasaTestDataTier::DefaultFixture)
-}
-
-pub(crate) fn casatestdata_root_candidates_for_tier(tier: CasaTestDataTier) -> Vec<PathBuf> {
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("repo root");
-    let mut candidates = vec![repo_root.join("../casatestdata")];
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(
-            PathBuf::from(home)
-                .join("SoftwareProjects")
-                .join("casatestdata"),
-        );
-    }
-    if matches!(
-        tier,
-        CasaTestDataTier::TutorialParity | CasaTestDataTier::SlowParity
-    ) {
-        candidates.push(PathBuf::from("/Volumes/home/casatestdata"));
-    }
-    candidates
-}
-
-pub(crate) fn select_casatestdata_root(
-    candidates: Vec<PathBuf>,
-    required_paths: &[impl AsRef<Path>],
-) -> Option<PathBuf> {
-    let mut first_existing = None;
-    for candidate in candidates {
-        if !candidate.exists() {
-            continue;
-        }
-        let root = normalize_existing_path(&candidate);
-        first_existing.get_or_insert_with(|| root.clone());
-        if required_paths
-            .iter()
-            .all(|relative| root.join(relative.as_ref()).exists())
-        {
-            return Some(root);
-        }
-    }
-    first_existing
-}
-
 pub(crate) fn normalize_existing_path(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
@@ -499,16 +375,6 @@ pub(crate) fn casa_python_candidates() -> Vec<PathBuf> {
         if let Some(value) = std::env::var_os(key) {
             candidates.push(PathBuf::from(value));
         }
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(
-            PathBuf::from(home)
-                .join("SoftwareProjects")
-                .join("casa-build")
-                .join("venv")
-                .join("bin")
-                .join("python"),
-        );
     }
     candidates.push(PathBuf::from("python3"));
     candidates.push(PathBuf::from("python"));

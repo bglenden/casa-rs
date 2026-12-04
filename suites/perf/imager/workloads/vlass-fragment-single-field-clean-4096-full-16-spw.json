@@ -64,7 +64,7 @@
     "restoringbeam": "common",
     "interactive": false,
     "usemask": "user",
-    "mask_image": "/Volumes/GLENDENNING/casa-rs-vlass/issue-446/masks/vlass-single-field-peak-box-4096.mask",
+    "mask_image": "masks/vlass-single-field-peak-box-4096.mask",
     "mask_sha256": "24607e668794b0aa9aaa402e1d9a1f52fa269ca46b78e36ca50c8481a61110bf",
     "restart": false,
     "savemodel": "none",
@@ -77,7 +77,6 @@
     "imaging_read_ahead_blocks": 1,
     "imaging_fft_precision": "f64",
     "imaging_memory_target_mb": 16384,
-    "cfcache": "/Volumes/GLENDENNING/casa-rs-vlass/issue-446/cf-cache/6.7.5.18/single-field-4096-full-16-spw",
     "cf_resident_mb": 256
   },
   "run": {
@@ -86,17 +85,17 @@
     "profile_repeats": 1,
     "stream_log": true,
     "run_label": "vlass-single-field-clean-4096-full-16-spw",
-    "storage_label": "laptop-glendenning-external-ssd",
+    "storage_label": "vlass-archive",
     "ms_staging": "direct",
     "skip_casa": "1",
     "skip_profile": "1",
-    "reuse_casa_prefix": "/Volumes/GLENDENNING/casa-rs-vlass/issue-446/casa-reduced-clean/4096-full-16-spw/casa",
+    "reuse_casa_prefix": "casa-reduced-clean/4096-full-16-spw/casa",
     "cf_cache_role": "warm",
     "preverified_warm_cache": true,
     "evidence_role": "reduced_turnaround_only"
   },
   "review": {
-    "required_reviewer": "Brian",
+    "required_reviewer": "owner",
     "requires_human_acceptance_before_done": false,
     "required_evidence_roles": [
       "reduced_turnaround_only"

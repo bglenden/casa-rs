@@ -10,7 +10,7 @@ use casa_core::{ArrayValue, Complex32, Complex64, RecordValue, ScalarValue, Valu
 use casa_ms::MeasurementSet;
 use casa_ms::SubTable;
 use casa_tables::Table;
-use casa_test_support::{CasaTestDataTier, casatestdata_path_for_tier, discover_casa_python};
+use casa_test_support::{casatestdata_path, discover_casa_python};
 use casa_vla::{ImportVlaOptions, import_archive_files_to_measurement_set_from_options};
 use tempfile::TempDir;
 
@@ -25,10 +25,9 @@ struct ImportedMeasurementSets {
 }
 
 fn locate_shared_archive(candidates: &[&'static str]) -> Option<PathBuf> {
-    candidates.iter().find_map(|relative| {
-        casatestdata_path_for_tier(CasaTestDataTier::SlowParity, relative)
-            .filter(|path| path.exists())
-    })
+    candidates
+        .iter()
+        .find_map(|relative| casatestdata_path(relative).filter(|path| path.exists()))
 }
 
 fn xp1_path() -> Option<PathBuf> {

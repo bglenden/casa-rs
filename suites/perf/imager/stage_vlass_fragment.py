@@ -21,11 +21,17 @@ import uuid
 from typing import Any, Iterable
 
 from perf_harness import atomic_write_json
+from perf_harness.evidence_storage import (
+    VLASS_FORBIDDEN_PATH_PARTS,
+    VLASS_MINIMUM_FREE_BYTES,
+    VLASS_ROOT_ENV,
+)
 from perf_harness.tree_identity import (
     TreeIdentityError,
     sha256_file as shared_sha256_file,
     tree_identity as shared_tree_identity,
 )
+from perf_paths import configured_root
 
 
 ARCHIVE_SHA256 = "b80d5e87487ab8ab01faa064c4cd48db6d93446fd0add208c051dd574e0d353a"
@@ -34,9 +40,6 @@ MS_MEMBER = (
     "VLASS1.2.sb36484946.eb36542800.58574.4235612037_ptgfix_split_bright_source.ms"
 )
 RECIPE_MEMBER = "tclean.last"
-DEFAULT_ARCHIVE = pathlib.Path("/Volumes/GLENDENNING/vlass_test.tgz")
-DEFAULT_ROOT = pathlib.Path("/Volumes/GLENDENNING/casa-rs-vlass/issue-446")
-MINIMUM_FREE_BYTES = 1 << 40
 READ_BLOCK_BYTES = 8 * 1024 * 1024
 DATASET_RECEIPT_KIND = "frozen_archive_dataset_receipt"
 
@@ -47,12 +50,16 @@ class StagingError(ValueError):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=pathlib.Path, default=DEFAULT_ARCHIVE)
-    parser.add_argument("--root", type=pathlib.Path, default=DEFAULT_ROOT)
+    parser.add_argument("--archive", type=pathlib.Path, required=True)
+    parser.add_argument(
+        "--root",
+        type=pathlib.Path,
+        help=f"staging root, defaulting to {VLASS_ROOT_ENV}",
+    )
     parser.add_argument(
         "--minimum-free-bytes",
         type=int,
-        default=MINIMUM_FREE_BYTES,
+        default=VLASS_MINIMUM_FREE_BYTES,
         help="stop before extraction when the destination has less free space",
     )
     return parser
@@ -63,10 +70,10 @@ def main() -> None:
     try:
         receipt_path = stage_archive(
             archive=args.archive,
-            root=args.root,
+            root=configured_root(VLASS_ROOT_ENV, args.root),
             minimum_free_bytes=args.minimum_free_bytes,
         )
-    except (OSError, StagingError, tarfile.TarError) as error:
+    except (OSError, ValueError, tarfile.TarError) as error:
         print(f"error: {error}", file=sys.stderr)
         raise SystemExit(2) from None
     print(receipt_path)
@@ -80,7 +87,7 @@ def stage_archive(
     root = root.expanduser().resolve()
     if not archive.is_file():
         raise StagingError(f"archive does not exist: {archive}")
-    _require_external_issue_root(root)
+    _require_durable_root(root)
     root.mkdir(parents=True, exist_ok=True)
     _require_same_device(archive, root)
     free_bytes = shutil.disk_usage(root).free
@@ -169,9 +176,9 @@ def stage_archive(
 def validated_minimum_free_bytes(value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise StagingError("minimum free bytes must be an integer")
-    if value < MINIMUM_FREE_BYTES:
+    if value < VLASS_MINIMUM_FREE_BYTES:
         raise StagingError(
-            f"minimum free bytes cannot be lower than {MINIMUM_FREE_BYTES}"
+            f"minimum free bytes cannot be lower than {VLASS_MINIMUM_FREE_BYTES}"
         )
     return value
 
@@ -227,12 +234,9 @@ def tree_identity(root: pathlib.Path) -> dict[str, Any]:
     }
 
 
-def _require_external_issue_root(root: pathlib.Path) -> None:
-    allowed = pathlib.Path("/Volumes/GLENDENNING/casa-rs-vlass/issue-446")
-    if root != allowed and allowed not in root.parents:
-        raise StagingError(
-            f"destination must be {allowed} or one of its children: {root}"
-        )
+def _require_durable_root(root: pathlib.Path) -> None:
+    if any(part in root.parts for part in VLASS_FORBIDDEN_PATH_PARTS):
+        raise StagingError(f"destination is disposable: {root}")
 
 
 def _require_same_device(archive: pathlib.Path, root: pathlib.Path) -> None:

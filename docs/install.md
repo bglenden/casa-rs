@@ -1,191 +1,114 @@
 # Install
 
-`casa-rs` supports an installer-driven suite install on macOS `arm64` and
-Linux `x86_64`.
-
-The installer published with each release:
-
-1. downloads the matching suite bundle
-2. installs it into a versioned suite root
-3. creates a suite-local Python environment from the bundled wheel
-4. updates the stable/rc channel links, and links the suite's task
-   executables into `~/.local/bin`
-
-The wheel and the standalone task executables come from the same release.
-Python task calls run in process through the wheel's native extension.
-
-## macOS prerequisites
-
-Install the Apple command-line tools and a supported Python:
-
-```bash
-xcode-select --install
-python3 --version
-```
-
-Release wheels are built for Python 3.10, 3.11 and 3.12.
-
-## Linux prerequisites
-
-Linux suites from 1.0.0-rc1 are built for `x86_64` with glibc 2.17 or newer.
-The bundled release wheels support CPython 3.10, 3.11 and 3.12. The installer
-also needs that interpreter's `venv` support.
+Choose a bundle and interpreter from the
+[release assets](https://github.com/bglenden/casa-rs/releases). The suite
+includes the standalone commands and a virtual environment for its wheel.
+The [release workflow](https://github.com/bglenden/casa-rs/blob/main/.github/workflows/python-release.yml)
+builds wheels for CPython 3.10–3.12 on macOS arm64 and Linux x86_64. Linux
+release bundles from 1.0.0-rc1 use glibc 2.17 as their baseline. Use a native
+interpreter with `venv` support.
 
 ## Install a stable release
 
-Choose a published stable version from the
-[releases page](https://github.com/bglenden/casa-rs/releases) and set `version`
-to its tag without the leading `v`.
+Set `version` to a published release tag without its leading `v`:
 
 ```bash
-: "${version:?Set version to a published stable version without the leading v}"
+: "${version:?Set version to a published release number without the leading v}"
 curl -fsSL "https://github.com/bglenden/casa-rs/releases/download/v${version}/install-casa-rs.sh" \
   -o install-casa-rs.sh &&
   bash install-casa-rs.sh --version "$version" --python python3.12
 ```
 
-That creates:
-
-- `~/.local/opt/casa-rs/<version>`
-- `~/.local/opt/casa-rs/stable`
-- `~/.local/opt/casa-rs/current`
-- for each task executable in the suite's `bin/`, such as `calibrate`,
-  `msexplore`, `imexplore`, `mstransform` and `casars-imager`:
-  `~/.local/bin/<command>` and `~/.local/bin/<command>-stable`
-
-`feather`, `immath` and `impv` are not linked into `~/.local/bin`, and there
-is no `split` command: they are CASA names that are also system commands
-(`split` is a coreutil) or generic words. Run split as `mstransform split`;
-Python starts all of them from the suite's `bin/`. A link in `~/.local/bin`
-that points into the install root but no longer resolves, such as one to a
-command a newer suite does not have, is removed. A file of your own, or a
-link elsewhere, already at one of these names is left in place, and the
-installer says so.
-
-## Install a release candidate side by side
-
-Choose an available prerelease from the
-[releases page](https://github.com/bglenden/casa-rs/releases) and set `version`
-to its tag without the leading `v`. The installer updates the `rc` channel
-links and preserves `current` by default.
-
-```bash
-: "${version:?Set version to a published release candidate without the leading v}"
-curl -fsSL "https://github.com/bglenden/casa-rs/releases/download/v${version}/install-casa-rs.sh" \
-  -o install-casa-rs.sh &&
-  bash install-casa-rs.sh --version "$version" --python python3.12
-```
-
-That creates:
-
-- `~/.local/opt/casa-rs/<version>`
-- `~/.local/opt/casa-rs/rc`
-- `~/.local/bin/<command>-rc` for each command, such as
-  `~/.local/bin/calibrate-rc`
-
-If you want the RC install to become the default suite immediately, add
-`--activate`.
-
-## Put the suite on PATH
-
-The installer links the suite's commands into `~/.local/bin`. Add that
-directory to your shell startup file such as `~/.zshrc`:
+Add `~/.local/bin` to your shell's `PATH` and activate the installed Python
+environment. The following commands print the executable and package versions:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
-```
-
-Reload the shell:
-
-```bash
-source ~/.zshrc
-```
-
-## Use Python from the suite
-
-Activate the suite-local virtual environment:
-
-```bash
 source "$HOME/.local/opt/casa-rs/current/python/bin/activate"
-python -c "import casars; print(casars.__version__)"
+msexplore --protocol-info
+python -c 'import casars; print(casars.__version__)'
 ```
 
-The Python environment runs tasks through its installed `casars._core`
-extension. A wheel installed with pip provides the same `casars.tasks` and
-`casars.tools` APIs. When installing a downloaded wheel directly on an older
-Linux system, use `python -m pip install --prefer-binary <wheel>` to prefer
-a compatible NumPy wheel. The standalone CLI executables are available in the
-suite bundle.
+The installer keeps existing files and links that point outside its suite.
+Use `mstransform split` for the CASA split task. Run the standalone
+`feather`, `immath` and `impv` executables from the suite's `bin/`
+directory when you need their CLI.
 
-## Stable and RC installs
+## Install a release candidate side by side
 
-Stable releases and release candidates can live on the same machine at the same
-time. The installed layout is:
+Use the same command with the published prerelease tag. Stable installs
+normally select `current`; RC installs collect under `rc`. Both keep version
+directories under `~/.local/opt/casa-rs/`. Pass `--activate` at install time
+to select the RC as the default, or try it explicitly:
 
-```text
-~/.local/opt/casa-rs/<version>/
-  bin/                  (every task executable of the catalog)
-  python/               (the suite's virtual environment)
-  wheels/
-  bundle-manifest.json
-~/.local/opt/casa-rs/stable -> ~/.local/opt/casa-rs/<stable-version>
-~/.local/opt/casa-rs/rc -> ~/.local/opt/casa-rs/<rc-version>
-~/.local/opt/casa-rs/current -> ~/.local/opt/casa-rs/<version>
-~/.local/bin/
-  calibrate -> ~/.local/opt/casa-rs/current/bin/calibrate
-  calibrate-stable -> ~/.local/opt/casa-rs/stable/bin/calibrate
-  calibrate-rc -> ~/.local/opt/casa-rs/rc/bin/calibrate
-  ...                   (the same links for each executable in bin/,
-                         except feather, immath and impv)
+```bash
+msexplore-rc --protocol-info
+source "$HOME/.local/opt/casa-rs/rc/python/bin/activate"
+python -c 'import casars; print(casars.__version__)'
 ```
 
-Switch the default suite by repointing `~/.local/opt/casa-rs/current`,
-re-running the installer with `--activate`, or keep multiple installs in place
-and select one by activating that suite's Python virtual environment or
-running its versioned command links.
+Use `msexplore-stable` and the `stable/python/bin/activate` script to use the
+stable channel. To roll back the default commands, point `current` to an
+already installed version and activate its Python environment again:
+
+```bash
+suite_root="$HOME/.local/opt/casa-rs"
+: "${previous_version:?Set previous_version to an installed suite version}"
+test -x "$suite_root/$previous_version/bin/msexplore" &&
+  ln -sfn "$suite_root/$previous_version" "$suite_root/current" &&
+  . "$suite_root/current/python/bin/activate"
+```
+
+## Python wheel only
+
+For Python tasks and tools, you can install the matching downloaded wheel in
+an existing virtual environment. The Python package runs tasks in process.
+For the standalone commands, install the suite.
+
+```bash
+python -m pip install --prefer-binary /path/to/casa_rs_python.whl
+```
+
+Use the wheel's actual filename from the release assets. See the
+[Python guide](python/index.md) for plotting extras and examples.
 
 ## Build from source
 
-If you are working from a checkout instead of a published release asset, install
-Rust and build locally:
+Install [Rust](https://rustup.rs/) at least as recent as the workspace
+[`rust-version`](https://github.com/bglenden/casa-rs/blob/main/Cargo.toml),
+a C/C++ toolchain, `pkg-config`, the single- and double-precision FFTW
+development libraries with thread support, and `just`. On macOS,
+`xcode-select --install` supplies the toolchain and
+`brew install fftw pkg-config just` supplies the libraries and tools.
+On Debian or Ubuntu, use `build-essential libfftw3-dev pkg-config` plus
+`python3-dev python3-venv` for the Python package.
 
-```bash
-curl https://sh.rustup.rs -sSf | sh
-source "$HOME/.cargo/env"
-cargo build --release --workspace --bins
-```
-
-Use `pip install -e frontends/casars-python` to build and install the native
-Python extension from a working checkout.
-
-To package a local release-style bundle, run:
-
-```bash
-scripts/build-python-dist.sh dist/python
-scripts/package-suite-bundle.sh \
-  --version "$(sed -n 's/^version = \"\\(.*\\)\"/\\1/p' Cargo.toml | head -n 1)" \
-  --platform "$(scripts/install-suite.sh --print-platform)" \
-  --bin-dir target/release \
-  --wheel-dir dist/python \
-  --out-dir dist/python
-```
-
-To build, bundle, and install the current checkout in one step, run:
+From the checkout root:
 
 ```bash
 just install-local
 ```
 
-`just install-local` runs `just install-local-suite`. Use `--force` for an
-ad-hoc reinstall of the same checkout version:
+For an editable Python build in an activated virtual environment, run
+`python -m pip install -e 'frontends/casars-python[plot]'`. Maintainers use the
+[release workflow](https://github.com/bglenden/casa-rs/blob/main/.github/workflows/python-release.yml)
+and its SIMD FFTW recipe for packaged artifacts and comparable performance runs.
+
+## Measures data and antenna configurations
+
+Tasks that perform astronomical conversions use a CASA measures data tree.
+Set `CASA_RS_MEASURESPATH` to its root, or install the data under
+`~/.casa/data`. The code opens an existing runtime. From a source checkout,
+the updater can fetch or refresh the tree:
 
 ```bash
-just install-local -- --force
+cargo run -p casa-measures --features update --example update_measures -- \
+  --data-dir /path/to/measures-data
+export CASA_RS_MEASURESPATH=/path/to/measures-data
 ```
 
-To install a published release suite without rebuilding the checkout or
-rerunning release verification gates, run:
-
-```bash
-just install-release 0.17.0
-```
+For simulation, pass an explicit antenna configuration path or put the
+`alma/simmos` directory from the
+[CASA runtime data archives](https://casa.nrao.edu/download/casaconfig/data/)
+under the measures data root. The compact measures snapshot omits those
+files.

@@ -12,7 +12,9 @@ use casa_vla::{CdaId, CorrelatorMode, DirectionEpoch, FrequencyFrame, VlaDiskRea
 fn inventory_real_archives() {
     let archives = configured_archives();
     if archives.is_empty() {
-        eprintln!("skipping: no candidate VLA export archives found");
+        eprintln!(
+            "skipping: set CASA_RS_IMPORTVLA_ARCHIVES or CASA_RS_TESTDATA_ROOT to locate VLA archives"
+        );
         return;
     }
 
@@ -177,15 +179,13 @@ fn configured_archives() -> Vec<PathBuf> {
         return existing_paths(from_env);
     }
 
-    let mut candidates = Vec::new();
-    for root in [
-        Path::new("/Volumes/home/casatestdata/unittest/importvla"),
-        Path::new("/Volumes/home/casatestdata/other"),
-        Path::new("/Users/brianglendenning/SoftwareProjects/casatestdata/unittest/importvla"),
-        Path::new("/Users/brianglendenning/SoftwareProjects/casatestdata/other"),
-    ] {
-        candidates.extend(archives_in_dir(root));
-    }
+    let Some(root) = std::env::var_os("CASA_RS_TESTDATA_ROOT").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let mut candidates = ["unittest/importvla", "other"]
+        .into_iter()
+        .flat_map(|directory| archives_in_dir(&root.join(directory)))
+        .collect::<Vec<_>>();
     candidates.sort();
     candidates.dedup();
     candidates

@@ -10,7 +10,7 @@
     "recipe_path": "suites/perf/imager/recipes/vlass-fragment-tclean.last",
     "recipe_sha256": "a64e6213d66436fee6d602eb5bbda3ac8667b8df2491ea7310557748bbbf15b5",
     "runtime_identity_path": "suites/perf/imager/recipes/vlass-casa-runtime-identity.json",
-    "runtime_identity_sha256": "7f1d97745f17c770b615b9fbd0ebfe9915b0333e4e9ce6bfb7099de7de721a0b"
+    "runtime_identity_sha256": "d0da2d269a078c3418b6ee024d1bfbef967691771c238e36e83b0650616eeb97"
   },
   "dataset": {
     "key": "vlass-fragment-b80d5e87487a",
@@ -73,7 +73,7 @@
     "restoringbeam": "common",
     "interactive": false,
     "usemask": "user",
-    "mask_image": "/Volumes/GLENDENNING/casa-rs-vlass/issue-446/masks/vlass-single-field-peak-box.mask",
+    "mask_image": "masks/vlass-single-field-peak-box.mask",
     "mask_sha256": "fabf361e6609a4d66c251458c2ed31bc80978d936e78a39a8f449bd1a63dc322",
     "restart": false,
     "savemodel": "none",
@@ -86,7 +86,7 @@
     "repeats": 1,
     "warmups": 0,
     "run_label": "vlass-all-fields-casa-deterministic-clean-v2-fiducial",
-    "storage_label": "GLENDENNING-vlass-archive",
+    "storage_label": "vlass-archive",
     "ms_staging": "direct",
     "skip_rust": "1",
     "skip_profile": "1",
@@ -95,7 +95,7 @@
     "evidence_role": "casa_deterministic_clean_v2_fiducial"
   },
   "review": {
-    "required_reviewer": "Brian",
+    "required_reviewer": "owner",
     "requires_human_acceptance_before_done": true,
     "required_evidence_roles": ["casa_deterministic_clean_v2_fiducial"]
   },

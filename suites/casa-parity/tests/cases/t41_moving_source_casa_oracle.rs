@@ -13,7 +13,7 @@ use casa_core::Correlation;
 use casa_core::measures::frequency::FrequencyRef;
 use casa_images::PagedImage;
 use casa_imaging::execute;
-use casa_test_support::{CasaTestDataTier, casatestdata_path_for_tier};
+use casa_test_support::casatestdata_path;
 use serde_json::json;
 
 use super::imaging;
@@ -30,8 +30,8 @@ const PLACED_SAMPLES: u64 = 1_080 * 1_007;
 #[test]
 #[ignore = "requires slow-parity casatestdata and matching frozen CASA T41 products"]
 fn t41_tracked_cubesource_matches_casa_geometry_and_dirty_products() -> Result<(), Box<dyn Error>> {
-    let source = casatestdata_path_for_tier(CasaTestDataTier::SlowParity, DATASET)
-        .ok_or("slow-parity casatestdata root is unavailable")?;
+    let source =
+        casatestdata_path(DATASET).ok_or("slow-parity casatestdata root is unavailable")?;
     let casa_prefix = PathBuf::from(
         std::env::var_os(CASA_PREFIX_ENV).ok_or("CASA_RS_T41_CASA_PREFIX is not set")?,
     );
@@ -123,7 +123,7 @@ fn t41_tracked_cubesource_matches_casa_geometry_and_dirty_products() -> Result<(
 #[ignore = "requires the slow-parity ALMA ephemeris MeasurementSet"]
 fn moving_field_mfs_envelope_matches_casa_field_origin_direction() -> Result<(), Box<dyn Error>> {
     const CASA_INCREMENT_HZ: f64 = 125_020_996.111_328_12;
-    let source = casatestdata_path_for_tier(CasaTestDataTier::SlowParity, DATASET)
+    let source = casatestdata_path(DATASET)
         .ok_or("the slow-parity ALMA ephemeris MeasurementSet is unavailable")?;
     let staging = tempfile::tempdir()?;
     let measurement_set = staging.path().join("alma_ephemobj_icrs.ms");
@@ -544,8 +544,8 @@ fn assert_weak_taylor_weight_gate(
 #[test]
 #[ignore = "requires CASA 6.7.6.14 and slow-parity alma_ephemobj_icrs.ms"]
 fn t41_tracked_mosaic_mtmfs_narrow_and_wide_match_casa() -> Result<(), Box<dyn Error>> {
-    let source = casatestdata_path_for_tier(CasaTestDataTier::SlowParity, DATASET)
-        .ok_or("slow-parity alma_ephemobj_icrs.ms is unavailable")?;
+    let source =
+        casatestdata_path(DATASET).ok_or("slow-parity alma_ephemobj_icrs.ms is unavailable")?;
     let root = tempfile::tempdir()?;
 
     let (wide_r, wide_c) =
@@ -628,11 +628,8 @@ fn t41_tracked_mosaic_mtmfs_narrow_and_wide_match_casa() -> Result<(), Box<dyn E
 #[ignore = "requires CASA 6.7.6.14 and slow-parity venus_ephem_test.ms"]
 fn t41_tracked_mosaic_mtmfs_single_channel_venus_zeroth_term_matches_casa()
 -> Result<(), Box<dyn Error>> {
-    let source = casatestdata_path_for_tier(
-        CasaTestDataTier::SlowParity,
-        "measurementset/alma/venus_ephem_test.ms",
-    )
-    .ok_or("slow-parity venus_ephem_test.ms is unavailable")?;
+    let source = casatestdata_path("measurementset/alma/venus_ephem_test.ms")
+        .ok_or("slow-parity venus_ephem_test.ms is unavailable")?;
     let ms = casa_ms::MeasurementSet::open_retained_read(&source)?;
     assert_eq!(ms.spectral_window()?.chan_freq(0)?.len(), 1);
     drop(ms);

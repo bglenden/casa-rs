@@ -212,11 +212,9 @@ fn casa_reads_the_model_data_casa_rs_writes_under_source() {
         eprintln!("scratch-column parity skipped: no CASA Python");
         return;
     };
-    let Some(source) = casa_test_support::casatestdata_path_for_tier(
-        casa_test_support::CasaTestDataTier::SlowParity,
-        "measurementset/vla/ngc5921.ms",
-    )
-    .filter(|path| path.exists()) else {
+    let Some(source) = casa_test_support::casatestdata_path("measurementset/vla/ngc5921.ms")
+        .filter(|path| path.exists())
+    else {
         eprintln!("scratch-column parity skipped: no ngc5921.ms");
         return;
     };

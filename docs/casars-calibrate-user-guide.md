@@ -5,24 +5,11 @@ This guide shows how to run the casa-rs calibration tasks from the
 
 ## The calibration surfaces
 
-The `calibrate` executable and the in-process Python wrappers share the
-same native calibration providers. The application catalog exposes these
-task surfaces:
-
-- `calibrate`: the general surface; `--mode` selects `apply`,
-  `export_corrected_data`, `fluxscale`, `gencal`, `solve_bandpass`,
-  `solve_gain`, `stats`, or `summary`
-- `gaincal`, `bandpass`, `applycal`, `fluxscale`, `gencal`, `clearcal`,
-  `delmod`, `uvsub`: CASA's tasks, with CASA 6.7.6's parameters and defaults
-
-Every surface is a one-shot task. Run it as `calibrate <surface>`
-(`calibrate bandpass --ms ...`; `calibrate` alone is the general surface),
-which resolves a parameter profile (Defaults, Last, Last Successful, or a
-TOML file), applies overrides, saves Last state in the workspace, and runs
-the task. See
-[Task Parameter Profiles](task-parameters.md) for sources and managed Last
-files, and the [generated parameter reference](https://bglenden.github.io/casa-rs/reference/task-parameters/)
-for every parameter and its CLI flag.
+Run a named calibration task as `calibrate <task>` or call it from
+`casars.tasks`. Use the [task parameter reference](https://bglenden.github.io/casa-rs/reference/task-parameters/)
+for signatures and CLI flags, and the
+[MeasurementSet format matrix](python/measurement-sets.md#python-format-support)
+for MSv4 modes and limitations.
 
 Use a writable copy of the dataset when you intend to apply calibration,
 because `applycal` (and `calibrate --mode apply`) writes `CORRECTED_DATA` in
@@ -109,15 +96,10 @@ subsequent solve as a prior calibration table.
 
 ## Python
 
-The generated `casars.tasks` functions run in process through
-`casars._core`, stream logs to `sys.stderr`, and leave Last profiles
-untouched. `gaincal` and `bandpass` return CASA-shaped dictionaries with
-`apply_tables`, `solve_tables`, `selectvis` and `solvestats`. `fluxscale`
-returns flux densities per field and window. `applycal` and `gencal`
-return `None`. Use `tasks.calibrate(...)` or `tasks.run("gaincal", ...)`
-for a `TaskCompletion`. Parameter refusals raise `TaskParameterError`,
-and a task that starts and fails raises `TaskExecutionError`. See the
-[API reference](python/api.md) for the exceptions and their completions.
+Use the named wrappers to read the CASA-shaped result. Use
+`tasks.run("gaincal", ...)` for the completion with run logs and products.
+The [API reference](python/api.md) documents task failures and their
+completions.
 
 ```python
 from casars import tasks
@@ -176,7 +158,3 @@ reads a field's virtual model, its scratch model, or the default unit model
 in that order. Set `reverse=True` to add the model. The `casars.tools.ms`
 tool exposes the same operation through `uvsub(reverse=False)` on a
 MeasurementSet opened with `nomodify=False`.
-
-## Current limitations
-
-- there is not yet a dedicated `setjy` task

@@ -2,12 +2,8 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Sustained MAIN-table write rate against the volume's ceiling (#841).
 
-The simulation plan's §5 I/O target: on a dataset at least twice the size of
-RAM, casa-rs's sustained MAIN-table rate is at least 70% of the volume's raw
-sequential-write ceiling for the write-only case, and at least 50% end to
-end with Metal prediction. Run it on the host whose volume is measured
-(GLENDENNING, the 1 TB NVMe drive), with any Python 3 (standard library
-only), when nothing else is running:
+Run on an idle macOS host with `--out` on the volume being measured. The
+manifest inputs describe the write-only and Metal prediction cases.
 
 1. **The ceiling.** `dd` writes `--ceiling-gib` of zeros (default: twice RAM
    plus 8 GiB) in 8 MiB blocks to the volume, then `sync`; the ceiling is the
@@ -28,7 +24,7 @@ A rest precedes every timed step. The page cache cannot be purged without
 `sudo purge`, which is the owner's to run: `--purged` records that it was.
 Without it, the dataset's size (at least twice RAM, checked after each case)
 keeps the cache from holding more than part of it. `results.json` and
-`results.md` go to `--out` and, with `--nas-dir`, to the NAS.
+`results.md` go to `--out` and, with `--nas-dir`, to the configured archive.
 """
 
 from __future__ import annotations

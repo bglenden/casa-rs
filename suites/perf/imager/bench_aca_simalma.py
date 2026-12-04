@@ -397,12 +397,7 @@ def resolve_testdata_root(configured: pathlib.Path | None) -> pathlib.Path | Non
     env = os.environ.get("CASA_RS_TESTDATA_ROOT")
     if env:
         candidates.append(pathlib.Path(env))
-    candidates.extend(
-        [
-            REPO_ROOT.parent / "casatestdata",
-            pathlib.Path.home() / "SoftwareProjects" / "casatestdata",
-        ]
-    )
+    candidates.append(REPO_ROOT.parent / "casatestdata")
     for candidate in candidates:
         root = candidate.expanduser()
         if root.exists():

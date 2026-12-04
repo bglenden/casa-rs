@@ -236,13 +236,19 @@ class EvidenceStateTests(unittest.TestCase):
 
 class DecisionRecordTests(unittest.TestCase):
     def test_a_record_links_to_its_heading_in_the_deviations_document(self):
-        # The document's own index links its headings this way.
-        text = (ROOT / semantics.DEVIATIONS).read_text(encoding="utf-8")
-        self.assertIn("(#smpredict-phases-a-moved-observemany-pointing-on-its-field)", text)
-        self.assertEqual(semantics.heading_anchor("`sm.predict` phases a moved `observemany` pointing on its field"),
-                         "smpredict-phases-a-moved-observemany-pointing-on-its-field")
-        self.assertEqual(semantics.blob("0" * 40, semantics.DEVIATIONS),
-                         f"https://github.com/bglenden/casa-rs/blob/{'0' * 40}/docs/CASA%20%28C%2B%2B%29%20bugs.md")
+        review = ROOT / "resources/casa-compat/semantics/tools/simulator.json"
+        data = json.loads(review.read_text(encoding="utf-8"))
+        heading = "`sm.predict` phases a moved `observemany` pointing on its field"
+        destination = (
+            f"https://github.com/bglenden/casa-rs/blob/{data['audit_revision']}/"
+            "docs/CASA%20%28C%2B%2B%29%20bugs.md"
+            "#smpredict-phases-a-moved-observemany-pointing-on-its-field"
+        )
+        record = f"- Record: [{heading}]({destination})"
+        self.assertTrue(
+            record in semantics.render_records(data, "simulator", "tool"),
+            f"missing pinned decision link: {record}",
+        )
 
     def test_a_record_must_name_a_heading_at_the_audit_revision(self):
         data, _ = quanta_review()

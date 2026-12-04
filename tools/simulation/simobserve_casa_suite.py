@@ -5,9 +5,9 @@
 Run with CASA 6.7.6.14's Python (not `-I`: the suite's plugin is found on
 `PYTHONPATH`), from the repository root:
 
-    CASAPY tools/simulation/simobserve_casa_suite.py \\
-        --test-file CASA6/casatasks/tests/tasks/test_task_simobserve.py \\
-        --casatestdata /Volumes/home/casatestdata \\
+    "$CASA_RS_CASA_PYTHON" tools/simulation/simobserve_casa_suite.py \\
+        --test-file "$CASA_RS_CASA_ROOT/casatasks/tests/tasks/test_task_simobserve.py" \\
+        --casatestdata "$CASA_RS_TESTDATA_ROOT" \\
         --casars-bin TARGET/release/simobserve --out OUT
 
 CASA's `test_task_simobserve.py` checks each product's image and
@@ -22,7 +22,7 @@ own process, so a crash ends only its own test:
 
 As in `simobserve_parity.py`, the stand-in asks for an hour angle later by
 TAI − UTC at the reference date: CASA stores TAI under a UTC label and
-casa-rs the requested UTC (simulation plan decision 5), so the two observe
+casa-rs the requested UTC, so the two observe
 the same sky at equal stored TIME. The receipt (`OUT/receipt.json`) records
 each test's outcome under both, with the revision and CASA's version.
 """

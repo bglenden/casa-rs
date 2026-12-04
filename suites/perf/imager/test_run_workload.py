@@ -1335,7 +1335,7 @@ real 1.145408
         self.assertEqual(
             "pending", run_workload.human_review_gate(plan, None)["status"]
         )
-        self.assertEqual("Brian", plan["review"]["required_reviewer"])
+        self.assertEqual("owner", plan["review"]["required_reviewer"])
         self.assertEqual(
             128 * 128 * 3, plan["benchmark_features"]["image"]["image_work"]
         )
@@ -1564,10 +1564,11 @@ real 1.145408
             str(result_dir),
             plan["command"]["env"]["IMAGER_BENCH_KEEP_OUTPUT_ROOT"],
         )
-        self.assertIn(
-            "_tmp_safe_to_delete",
-            str(run_workload.perf_paths.DEFAULT_EXTERNAL_ARTIFACT_ROOT),
-        )
+        with mock.patch.dict(
+            os.environ,
+            {run_workload.perf_paths.ARTIFACT_ROOT_ENV: str(artifact_root)},
+        ):
+            self.assertEqual(artifact_root, run_workload.perf_paths.default_artifact_root())
 
     def test_generic_comparison_uses_a_bound_absolute_structure_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1652,6 +1653,7 @@ real 1.145408
                 result,
             )
 
+    @mock.patch.dict(os.environ, {"CASA_RS_VLASS_EVIDENCE_ROOT": "/archive/vlass"})
     def test_vlass_recipe_plan_preserves_real_aw_and_reports_rust_runnable(
         self,
     ) -> None:
@@ -1660,7 +1662,7 @@ real 1.145408
         with mock.patch.dict(
             os.environ,
             {
-                "CASA_RS_VLASS_DATA_ROOT": "/Volumes/GLENDENNING/test-data",
+                "CASA_RS_VLASS_DATA_ROOT": "/archive/vlass/data",
                 "CASA_RS_CASA_PYTHON": sys.executable,
                 "CASA_RS_BENCH_PREPARED_AW_CASA_CACHE": "/validated/cfs",
                 "CASA_RS_BENCH_PREPARED_AW_OUTPUT_PREFIX": "/shared/aw/dirty",
@@ -1678,8 +1680,8 @@ real 1.145408
         run_workload.attach_output_paths(
             plan,
             Path("/tmp/vlass-results"),
-            Path("/Volumes/GLENDENNING/casa-rs-vlass/issue-446/artifacts"),
-            cf_cache_root=Path("/Volumes/GLENDENNING/casa-rs-vlass/issue-446/cf-cache"),
+            Path("/archive/vlass/artifacts"),
+            cf_cache_root=Path("/archive/vlass/cf-cache"),
             dry_run=True,
         )
 
@@ -1720,7 +1722,7 @@ real 1.145408
         self.assertEqual("", aw_env["IMAGER_BENCH_VPTABLE"])
         self.assertEqual("/shared/aw/dirty", plan["products"]["rust_prefix"])
         self.assertEqual(
-            "/Volumes/GLENDENNING/casa-rs-vlass/issue-446",
+            "/archive/vlass",
             plan["command"]["evidence_storage"]["required_root"],
         )
         self.assertEqual(
@@ -1755,6 +1757,40 @@ real 1.145408
             support["targets"]["rust"]["reason"],
         )
 
+    def test_vlass_recipe_rebases_mask_and_reused_products_to_configured_root(self) -> None:
+        manifest_path = run_workload.WORKLOAD_DIR / (
+            "vlass-fragment-single-field-clean-4096-full-16-spw.json"
+        )
+        manifest = run_workload.load_manifest(manifest_path)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        mask = root / manifest["imaging"]["mask_image"]
+        mask.parent.mkdir()
+        mask.write_bytes(b"mask fixture")
+        manifest["imaging"]["mask_sha256"] = hashlib.sha256(mask.read_bytes()).hexdigest()
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CASA_RS_VLASS_DATA_ROOT": str(root / "data"),
+                "CASA_RS_VLASS_EVIDENCE_ROOT": str(root),
+                "CASA_RS_BENCH_PREPARED_AW_CASA_CACHE": str(root / "cf-cache"),
+            },
+            clear=True,
+        ):
+            plan = run_workload.build_plan(
+                manifest_path=manifest_path,
+                manifest=manifest,
+                repeats_override=None,
+                run_label_override=None,
+                storage_label_override=None,
+                dry_run=True,
+            )
+        self.assertEqual(str(mask), plan["command"]["env"]["IMAGER_BENCH_MASK_IMAGE"])
+        self.assertEqual("256", plan["command"]["env"]["IMAGER_BENCH_AW_CF_RESIDENT_MB"])
+        self.assertEqual(
+            str(root / manifest["run"]["reuse_casa_prefix"]),
+            plan["command"]["env"]["IMAGER_BENCH_REUSE_CASA_PREFIX"],
+        )
+
     def test_vlass_recipe_rejects_wrong_or_omitted_w_and_pa_controls(self) -> None:
         manifest_path = run_workload.WORKLOAD_DIR / "vlass-fragment-smoke-cold.json"
         baseline = run_workload.load_manifest(manifest_path)
@@ -1784,6 +1820,7 @@ real 1.145408
                 self.assertEqual("casa_only", support["status"])
                 self.assertEqual("unavailable", support["targets"]["rust"]["status"])
 
+    @mock.patch.dict(os.environ, {"CASA_RS_VLASS_EVIDENCE_ROOT": "/archive/vlass"})
     def test_vlass_cold_and_warm_smokes_share_one_complete_cf_plan(self) -> None:
         plan_hashes = []
         for workload in ("vlass-fragment-smoke-cold", "vlass-fragment-smoke-warm"):
@@ -1791,7 +1828,7 @@ real 1.145408
             manifest = run_workload.load_manifest(manifest_path)
             with mock.patch.dict(
                 os.environ,
-                {"CASA_RS_VLASS_DATA_ROOT": "/Volumes/GLENDENNING/test-data"},
+                {"CASA_RS_VLASS_DATA_ROOT": "/archive/vlass/data"},
                 clear=False,
             ):
                 plan = run_workload.build_plan(
@@ -1805,9 +1842,9 @@ real 1.145408
             run_workload.attach_output_paths(
                 plan,
                 Path("/tmp/vlass-results"),
-                Path("/Volumes/GLENDENNING/casa-rs-vlass/issue-446/artifacts"),
+                Path("/archive/vlass/artifacts"),
                 cf_cache_root=Path(
-                    "/Volumes/GLENDENNING/casa-rs-vlass/issue-446/cf-cache"
+                    "/archive/vlass/cf-cache"
                 ),
                 dry_run=True,
             )
@@ -1815,6 +1852,7 @@ real 1.145408
 
         self.assertEqual(plan_hashes[0], plan_hashes[1])
 
+    @mock.patch.dict(os.environ, {"CASA_RS_VLASS_EVIDENCE_ROOT": "/archive/vlass"})
     def test_storage_label_override_cannot_disable_manifest_storage_policy(
         self,
     ) -> None:
@@ -1822,7 +1860,7 @@ real 1.145408
         manifest = run_workload.load_manifest(manifest_path)
         with mock.patch.dict(
             os.environ,
-            {"CASA_RS_VLASS_DATA_ROOT": "/Volumes/GLENDENNING/test-data"},
+            {"CASA_RS_VLASS_DATA_ROOT": "/archive/vlass/data"},
             clear=False,
         ):
             plan = run_workload.build_plan(
@@ -1836,22 +1874,23 @@ real 1.145408
 
         self.assertEqual("display-label-only", plan["run"]["storage_label"])
         self.assertEqual(
-            "GLENDENNING-vlass-archive",
+            "vlass-archive",
             plan["command"]["evidence_storage"]["policy_id"],
         )
 
+    @mock.patch.dict(os.environ, {"CASA_RS_VLASS_EVIDENCE_ROOT": "/archive/vlass"})
     def test_vlass_real_run_rejects_internal_evidence_paths(self) -> None:
         plan = {
             "command": {
                 "kind": "casa_tclean_protocol",
                 "evidence_storage": run_workload.casa_tclean_workflow.storage_requirement(
-                    {"storage_label": "GLENDENNING-vlass-archive"},
+                    {"storage_label": "vlass-archive"},
                     {"key": "vlass-fragment-b80d5e87487a"},
                 ),
             },
             "dataset": {
                 "key": "vlass-fragment-b80d5e87487a",
-                "path": "/Volumes/GLENDENNING/data/input.ms",
+                "path": "/archive/vlass/data/input.ms",
             },
         }
         with tempfile.TemporaryDirectory() as tempdir:
@@ -2065,7 +2104,7 @@ real 1.145408
         with (
             mock.patch.dict(
                 os.environ,
-                {"CASA_RS_VLASS_DATA_ROOT": "/Volumes/GLENDENNING/test-data"},
+                {"CASA_RS_VLASS_DATA_ROOT": "/archive/vlass/data"},
                 clear=False,
             ),
             self.assertRaisesRegex(run_workload.HarnessError, "run.env is unsupported"),

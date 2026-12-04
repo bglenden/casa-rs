@@ -4,10 +4,6 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-if [[ -z "${CASA_RS_TESTDATA_ROOT:-}" && -d "$HOME/SoftwareProjects/casatestdata" ]]; then
-  export CASA_RS_TESTDATA_ROOT="$HOME/SoftwareProjects/casatestdata"
-fi
-
 if [[ -z "${CASA_RS_CASA_PYTHON:-}" && -x "/Applications/CASA.app/Contents/MacOS/python3" ]]; then
   export CASA_RS_CASA_PYTHON="/Applications/CASA.app/Contents/MacOS/python3"
 fi

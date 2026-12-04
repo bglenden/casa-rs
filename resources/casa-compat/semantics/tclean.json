@@ -1451,7 +1451,7 @@
       "revision": "ad40d127779ef75d5bfbe30475be85e61e52bf3a",
       "casa_version": "casatasks 6.7.6.14; casatools 6.7.6-14",
       "command": "CASA Python -I tools/casa-compat/tclean_lifecycle_probe.py --work <SSD>/probe-final-2 --imager target/release/casars-imager --revision ad40d127779ef75d5bfbe30475be85e61e52bf3a --stokes --out <SSD>/lifecycle-stokes-final-2.json",
-      "receipt": "resources/casa-compat/evidence/tclean-lifecycle-stokes-20261031.json; inputs/products durably archived at /Volumes/home/casa-rs/tclean/20261031/probe-final-2.tar"
+      "receipt": "resources/casa-compat/evidence/tclean-lifecycle-stokes-20261031.json; inputs/products durably archived at <evidence-root>/tclean/20261031/probe-final-2.tar"
     },
     "awp2-dirty-mfs": {
       "kind": "Frozen CASA comparison",
@@ -1497,8 +1497,8 @@
       ],
       "revision": "add245da9ba5d0bb66d0ca45a0e000fd1e27cd94",
       "casa_version": "casatasks 6.7.6.14; casatools 6.7.6-14",
-      "command": "CASA Python -I /private/tmp/probe-tclean-default-products.py (executed; recipe retained on NAS)",
-      "receipt": "resources/casa-compat/evidence/tclean-default-products-20261031.json; recipe, figure, PDF and native products durably retained at /Volumes/home/casa-rs/tclean/20261031/default-products-contract30.tar and sibling recipe files"
+      "command": "CASA Python -I <recipe-root>/probe-tclean-default-products.py (executed; recipe retained on NAS)",
+      "receipt": "resources/casa-compat/evidence/tclean-default-products-20261031.json; recipe, figure, PDF and native products durably retained at <evidence-root>/tclean/20261031/default-products-contract30.tar and sibling recipe files"
     },
     "field-selection": {
       "kind": "CASA physical-row oracle and native production selection laws",
@@ -1514,7 +1514,7 @@
       "revision": "5ad410a88eb9957e2a0de177218e766d89095d3a",
       "casa_version": "casatasks 6.7.6.14; casatools 6.7.6-14",
       "command": "CARGO_INCREMENTAL=0 cargo nextest run -p casa-ms --test field_selection_oracle; production T1 selection::field_names_patterns_and_mixed_lists_image_the_same_rows_as_ids",
-      "receipt": "resources/casa-compat/evidence/tclean-selection{,-metadata}-casa-20261031.json; native logs in /Volumes/GLENDENNING/casa-rs-evidence/tclean-20261031/field-selection-{reviewed,restored,t1}.log. Deliberately erasing selection fails the oracle test; correct source restored."
+      "receipt": "resources/casa-compat/evidence/tclean-selection{,-metadata}-casa-20261031.json; native logs in <evidence-root>/tclean-20261031/field-selection-{reviewed,restored,t1}.log. Deliberately erasing selection fails the oracle test; correct source restored."
     },
     "accuracy-current": {
       "kind": "CASA-paired unresolved f32 accuracy diagnostic",
@@ -1527,8 +1527,8 @@
       ],
       "revision": "5ad410a88eb9957e2a0de177218e766d89095d3a",
       "casa_version": "casatasks 6.7.6.14; casatools 6.7.6-14",
-      "command": "CASA Python -I /private/tmp/probe-tclean-accuracy-991.py",
-      "receipt": "resources/casa-compat/evidence/tclean-accuracy-991-20261031.json; /Volumes/home/casa-rs/tclean/20261031/accuracy-991-20261031.tar"
+      "command": "CASA Python -I <recipe-root>/probe-tclean-accuracy-991.py",
+      "receipt": "resources/casa-compat/evidence/tclean-accuracy-991-20261031.json; <evidence-root>/tclean/20261031/accuracy-991-20261031.tar"
     },
     "accuracy-experiments": {
       "kind": "Retired native f32 correction experiments",
@@ -1543,7 +1543,7 @@
       "revision": "partial fe9303b46be3bced29d8ebd8d8de961a0547dc6d; grouped40bddd122825d758f194e48add6f0ce3540daa73; retirement ab50378368bedbf9a8eb1de23ce3cb305d646d70",
       "casa_version": "casatasks 6.7.6.14; casatools 6.7.6-14",
       "command": "CASA Python -I probe-tclean-{partial-grids,grouped-refim}.py; python3 time-grouped-spread-quiet.py; recipes archived with products",
-      "receipt": "/Volumes/home/casa-rs/tclean/20261031/{partial-grid,grouped-spread}-experiment-20261031.tar; SHA-256 reread verified."
+      "receipt": "<evidence-root>/tclean/20261031/{partial-grid,grouped-spread}-experiment-20261031.tar; SHA-256 reread verified."
     },
     "compensated-current": {
       "kind": "Native experimental precision correction and fresh task diagnostics",
@@ -1558,7 +1558,7 @@
       "revision": "75155cd47f77cbfc4c1e1d6822774b7d1516d1ee",
       "casa_version": "casatasks 6.7.6.14; casatools 6.7.6-14",
       "command": "cargo nextest run --workspace --features casa-imaging-metal/compensated-f32-prototype; pinned oracle recipes in the durable bundle",
-      "receipt": "resources/casa-compat/evidence/tclean-compensated-f32-experiment-20261031.json; /Volumes/home/casa-rs/tclean/20261031/compensated-f32-experiment-20261031.tar"
+      "receipt": "resources/casa-compat/evidence/tclean-compensated-f32-experiment-20261031.json; <evidence-root>/tclean/20261031/compensated-f32-experiment-20261031.tar"
     },
     "adopted-defaults": {
       "kind": "Normal native implementation and CASA-paired scientific products",
@@ -1573,7 +1573,7 @@
       "revision": "583cff5cc5e82ed0dc2c98499e8fc68fa6d66da4",
       "casa_version": "casatasks 6.7.6.14;casatools 6.7.6-14",
       "command": "normal quick checks with nextest--no-fail-fast; package editable/wheel+fresh sdist; CASA Python -I probe-tclean-adopted-defaults.py",
-      "receipt": "resources/casa-compat/evidence/tclean-adopted-defaults-20261031.json; /Volumes/home/casa-rs/tclean/20261031/adopted-tclean-defaults-20261031.tar; SHA9e55d997b060f172f20b1c59c3ef1a1e6c59492b79707868adf5cd6ccf031450 reread verified"
+      "receipt": "resources/casa-compat/evidence/tclean-adopted-defaults-20261031.json; <evidence-root>/tclean/20261031/adopted-tclean-defaults-20261031.tar; SHA9e55d997b060f172f20b1c59c3ef1a1e6c59492b79707868adf5cd6ccf031450 reread verified"
     },
     "taylor-pb-mfs": {
       "kind": "Executed Taylor-frequency, VLA PB and moving-MFS production comparisons",
@@ -1804,7 +1804,7 @@
       "revision": "e5eb51d73aa761bd98f9f8e4d4c785807523cde6",
       "casa_version": "casatasks 6.7.6.14; casatools 6.7.6-14",
       "command": "CASA Python -I tools/casa-compat/tclean_case_matrix.py --cases resources/casa-compat/tclean-casa-test-cases.json --data-root <casatestdata> --case-prefix test_modelvis ...; then CASA Python -I tools/casa-compat/tclean_virtual_model_verify.py <output>; cargo test -p casa-ms --features slow-tests --test virtual_model_casa",
-      "receipt": "resources/casa-compat/evidence/tclean-virtual-model-20261102.json; receipts, verify reports and logs archived at /Volumes/home/casa-rs/tclean/20261102/virtual-model-823"
+      "receipt": "resources/casa-compat/evidence/tclean-virtual-model-20261102.json; receipts, verify reports and logs archived at <evidence-root>/tclean/20261102/virtual-model-823"
     },
     "vis-list-20261102": {
       "kind": "CASA tclean test-case matrix, MODEL_DATA comparison, T1 imaging laws",

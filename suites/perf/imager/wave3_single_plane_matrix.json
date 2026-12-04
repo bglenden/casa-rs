@@ -1,7 +1,6 @@
 {
   "schema_version": 1,
   "wave_issue": 272,
-  "default_generated_root": "/Volumes/GLENDENNING/casa-rs-imperformance/wave3",
   "review_contract": {
     "required_reviewer": "Brian",
     "requires_human_acceptance_before_done": true,

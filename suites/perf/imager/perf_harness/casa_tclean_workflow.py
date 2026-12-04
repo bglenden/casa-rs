@@ -105,13 +105,14 @@ class ExecutionServices:
 
 
 def storage_requirement(
-    run: dict[str, Any], dataset: dict[str, Any]
+    run: dict[str, Any], dataset: dict[str, Any], *, dry_run: bool = False
 ) -> dict[str, Any] | None:
     """Resolve the manifest's storage label through the internal policy registry."""
 
     return requirement_for_workload(
         dataset_key=_required_str(dataset, "key"),
         storage_label=_str_value(run, "storage_label", "script-staged-tempdir"),
+        dry_run=dry_run,
     )
 
 
@@ -542,7 +543,7 @@ def frozen_runtime_identity(casa: dict[str, Any]) -> dict[str, Any] | None:
     path, document, file_digest = loaded
     try:
         validate_runtime_identity_result(
-            document, expected_casa_version=CASA_ORACLE_VERSION
+            document, expected_casa_version=CASA_ORACLE_VERSION, allow_pathless=True
         )
     except ValueError as error:
         raise HarnessError(
@@ -946,7 +947,7 @@ def attach_output_paths(
         else artifact_root.parent
     )
     scratch_root = scratch_base / "scratch" / plan["run_id"]
-    validate_requirement_paths(requirement, paths=[scratch_root])
+    validate_requirement_paths(requirement, paths=[scratch_root], dry_run=dry_run)
     execution_prefix = (
         execution_root / "casa" / f"measured-{plan['run']['repeats']:03d}" / "casa"
     )
@@ -1527,27 +1528,28 @@ def validate_storage_preconditions(
     artifact_root: pathlib.Path,
     cf_cache_root: pathlib.Path,
 ) -> None:
-    if plan.get("command", {}).get("kind") != "casa_tclean_protocol":
+    command = plan.get("command", {})
+    requirement = command.get("evidence_storage")
+    if command.get("kind") != "casa_tclean_protocol" and not requirement:
         return
     dataset_path = pathlib.Path(plan["dataset"]["path"])
     if not dataset_path.is_absolute():
         raise HarnessError(f"recipe dataset path must be absolute: {dataset_path}")
     roots = [output_dir, artifact_root, cf_cache_root]
     protected_inputs = [dataset_path]
-    mask_identity = plan.get("command", {}).get("casa", {}).get("mask_identity")
+    mask_identity = command.get("casa", {}).get("mask_identity")
     if isinstance(mask_identity, dict):
         mask_path = pathlib.Path(str(mask_identity.get("path", "")))
         if not mask_path.is_absolute():
             raise HarnessError(f"recipe mask path must be absolute: {mask_path}")
         protected_inputs.append(mask_path)
-    requirement = plan.get("command", {}).get("evidence_storage")
     validate_requirement_paths(requirement, paths=[*protected_inputs, *roots])
-    for path in roots:
-        path.mkdir(parents=True, exist_ok=True)
     resolved_inputs = [path.resolve() for path in protected_inputs]
     resolved_dataset = resolved_inputs[0]
     resolved_roots = [path.resolve() for path in roots]
     validate_requirement_paths(requirement, paths=[*resolved_inputs, *resolved_roots])
+    for path in resolved_roots:
+        path.mkdir(parents=True, exist_ok=True)
     device = os.stat(resolved_dataset).st_dev
     for path in resolved_roots:
         if os.stat(path).st_dev != device:

@@ -110,9 +110,8 @@ kept in git at the location above as a record, not a binding document.
     **definitional crates**: crates that define values, units, quanta,
     measures and coordinate systems and the pure functions on them, do no
     file, network, process or environment I/O, start no threads, use no
-    device, and depend on no workspace crate but one another. In the target
-    layout they are `casa-core` (consolidated from `casa-values` and
-    `casa-types`) and `casa-coordinates`; beyond them the model
+    device, and depend on no workspace crate but one another. The
+    definitional crates are `casa-core` and `casa-coordinates`. The model
     depends only on `casa-observation`, the observation boundary, whose
     catalogue, batches and pointing samples its batch geometry reads
     (amended 2026-10-28 on owner approval; imaging port decision 1 of

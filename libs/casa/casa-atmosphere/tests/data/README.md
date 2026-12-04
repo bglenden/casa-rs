@@ -8,7 +8,7 @@ compiled from CASA's own ATM sources with casa-rs's corrections
 applied:
 
 ```bash
-tools/atmosphere/build-atm-oracle.sh ~/SoftwareProjects/casa/casatools/src/code/atmosphere/ATM
+tools/atmosphere/build-atm-oracle.sh "$CASA_RS_CASA_ROOT/casatools/src/code/atmosphere/ATM"
 ```
 
 - **Source:** CASA at `61020062cee290f5466cffed5ec5032e0c7a3434`, ATM 1.0.0

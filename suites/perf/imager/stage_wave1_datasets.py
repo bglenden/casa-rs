@@ -33,7 +33,6 @@ except ImportError:  # pragma: no cover - exercised only in minimal Python insta
 TOOL_DIR = pathlib.Path(__file__).resolve().parent
 REGISTRY_PATH = TOOL_DIR / "wave1_dataset_registry.json"
 DEFAULT_OUTPUT_DIR = perf_paths.artifact_path("wave1", "datasets")
-EXTERNAL_PREFIX = pathlib.Path("/Volumes/GLENDENNING")
 MODEL_PHASE_CENTER_RA_DEG = 180.0
 DEFAULT_ELEVATION_LIMIT_DEG = 20.0
 OBSERVATORY_ZENITH_DEC_DEG = {
@@ -80,11 +79,6 @@ def main() -> None:
         help="write benchmark workload manifests for each planned dataset",
     )
     parser.add_argument(
-        "--allow-non-external-large-root",
-        action="store_true",
-        help="allow medium/large tiers outside /Volumes/GLENDENNING",
-    )
-    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="validate and write the staging plan without materializing files",
@@ -99,18 +93,23 @@ def main() -> None:
             tiers=args.tier,
             instruments=args.instrument,
         )
-        data_root = resolve_data_root(registry, args.data_root)
-        plan = build_plan(registry, specs, data_root, args.allow_non_external_large_root)
+        data_root = perf_paths.configured_root(required_str(registry, "root_env"), args.data_root)
+        plan = build_plan(registry, specs, data_root)
         perf_paths.mark_safe_to_delete(perf_paths.default_artifact_root())
         args.output_dir.mkdir(parents=True, exist_ok=True)
         plan_path = args.output_dir / "wave1-dataset-plan.json"
         if args.materialize_models and not args.dry_run:
+            model_bytes = sum(
+                dataset["shape"]["model_pixels"] ** 2 * dataset["shape"]["channels"] * 4
+                for dataset in plan["datasets"]
+            )
+            perf_paths.require_free_space(data_root, model_bytes)
             materialize_models(plan)
         if args.materialize_workloads and not args.dry_run:
             materialize_workloads(plan, args.output_dir / "workloads")
         atomic_write_json(plan_path, plan)
         print(plan_path)
-    except (DatasetError, ArtifactError) as error:
+    except (DatasetError, ArtifactError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         raise SystemExit(2) from None
 
@@ -150,22 +149,10 @@ def select_datasets(
     return selected
 
 
-def resolve_data_root(registry: dict[str, Any], explicit: pathlib.Path | None) -> pathlib.Path:
-    if explicit is not None:
-        return explicit.expanduser().resolve()
-    root_env = required_str(registry, "root_env")
-    value = os.environ.get(root_env)
-    if not value:
-        hint = registry.get("external_root_hint", "<set explicit data root>")
-        raise DatasetError(f"{root_env} is required; for this system use {hint}")
-    return pathlib.Path(value).expanduser().resolve()
-
-
 def build_plan(
     registry: dict[str, Any],
     specs: list[dict[str, Any]],
     data_root: pathlib.Path,
-    allow_non_external_large_root: bool,
 ) -> dict[str, Any]:
     tiers = required_object(registry, "tiers")
     instruments = required_object(registry, "instruments")
@@ -179,16 +166,6 @@ def build_plan(
         instrument = required_object(instruments, instrument_name)
         family_name = required_str(spec, "family")
         family = required_object(families, family_name)
-        if bool(tier.get("external_root_required")) and not allow_non_external_large_root:
-            try:
-                data_root.relative_to(EXTERNAL_PREFIX)
-            except ValueError as error:
-                raise DatasetError(
-                    f"{required_str(spec, 'id')} is a {tier_name} tier dataset; "
-                    f"stage it under {EXTERNAL_PREFIX} or pass "
-                    "--allow-non-external-large-root"
-                ) from error
-
         dataset_dir = data_root / "wave1" / instrument_name / family_name / tier_name
         continuum_model = dataset_dir / "models" / "structured-continuum.fits"
         spectral_profile = dataset_dir / "models" / "spectral-profile.json"
@@ -244,14 +221,13 @@ def build_plan(
         "schema_version": 1,
         "root_env": required_str(registry, "root_env"),
         "data_root": str(data_root),
-        "external_root_hint": registry.get("external_root_hint"),
         "large_tier_policy": registry.get("large_tier_policy"),
         "datasets": planned,
         "provenance": capture_provenance(
             repo_root=pathlib.Path(__file__).resolve().parents[3],
             executables={},
             datasets={"data_root": data_root, "registry": REGISTRY_PATH},
-            storage_label=str(registry.get("external_root_hint") or "unlabeled"),
+            storage_label="synthetic-dataset-staging",
         ),
     }
 

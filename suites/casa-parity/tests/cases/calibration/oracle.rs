@@ -37,12 +37,9 @@ pub fn casa_python() -> &'static Path {
 }
 
 pub fn ngc5921_source() -> PathBuf {
-    casa_test_support::casatestdata_path_for_tier(
-        casa_test_support::CasaTestDataTier::SlowParity,
-        "measurementset/vla/ngc5921.ms",
-    )
-    .filter(|path| path.exists())
-    .expect("CASA_RS_TESTDATA_ROOT must provide measurementset/vla/ngc5921.ms")
+    casa_test_support::casatestdata_path("measurementset/vla/ngc5921.ms")
+        .filter(|path| path.exists())
+        .expect("CASA_RS_TESTDATA_ROOT must provide measurementset/vla/ngc5921.ms")
 }
 
 /// CASA calibration tasks can open the MeasurementSet for writes.

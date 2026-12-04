@@ -2,7 +2,7 @@
   "schema_version": 1,
   "evidence_manifest": "evidence/imaging_performance_evidence_manifest.json",
   "wave_issues": [56, 343, 262, 352],
-  "description": "Performance-evidence ledger for the broad imaging performance wave. Fill this from GLENDENNING medium/large run_workload.py results before claiming speedup fractions.",
+  "description": "Version-pinned imaging results for the medium and large workload evidence.",
   "summary_columns": [
     "workload_id",
     "issue_slice",

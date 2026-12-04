@@ -4,10 +4,6 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-if [[ -z "${CASA_RS_TESTDATA_ROOT:-}" && -d "/Volumes/home/casatestdata" ]]; then
-  export CASA_RS_TESTDATA_ROOT="/Volumes/home/casatestdata"
-fi
-
 if [[ -z "${CASA_RS_CASA_PYTHON:-}" && -x "/Applications/CASA.app/Contents/MacOS/python3" ]]; then
   export CASA_RS_CASA_PYTHON="/Applications/CASA.app/Contents/MacOS/python3"
 fi
@@ -133,11 +129,8 @@ write_pb="${IMAGER_BENCH_WRITE_PB:-0}"
 pbcor="${IMAGER_BENCH_PBCOR:-0}"
 keep_output_root="${IMAGER_BENCH_KEEP_OUTPUT_ROOT:-}"
 ms_staging="${IMAGER_BENCH_MS_STAGING:-direct}"
-default_tmp_root="${TMPDIR:-/tmp}"
-if [[ -d "/Volumes/GLENDENNING" ]]; then
-  default_tmp_root="/Volumes/GLENDENNING/casa-rs-imperformance/_tmp_safe_to_delete/imperformance-artifacts/tmp"
-fi
-tmp_root="${IMAGER_BENCH_TMP_ROOT:-$default_tmp_root}"
+artifact_tmp_root="${CASA_RS_IMPERF_ARTIFACT_ROOT:+${CASA_RS_IMPERF_ARTIFACT_ROOT}/tmp}"
+tmp_root="${IMAGER_BENCH_TMP_ROOT:-${artifact_tmp_root:-${TMPDIR:-/tmp}}}"
 if [[ "$validate_rust_cli_only_enabled" == "1" ]]; then
   tmp_root="${TMPDIR:-/tmp}"
 fi
@@ -443,16 +436,6 @@ else
 fi
 
 mkdir -p "$tmp_root"
-if [[ "$tmp_root" == /Volumes/GLENDENNING/casa-rs-imperformance/_tmp_safe_to_delete/imperformance-artifacts* ]]; then
-  marker="/Volumes/GLENDENNING/casa-rs-imperformance/_tmp_safe_to_delete/imperformance-artifacts/README_SAFE_TO_DELETE.txt"
-  if [[ ! -e "$marker" ]]; then
-    cat >"$marker" <<'EOF'
-This directory contains generated casa-rs ImPerformance artifacts.
-It is safe to delete when no benchmark run is actively using it.
-Recreate the contents by rerunning the relevant suites/perf/imager command.
-EOF
-  fi
-fi
 
 # A dirty run is tclean's niter=0, for casars-imager as for CASA.
 if [[ "$mode" == "dirty" ]]; then

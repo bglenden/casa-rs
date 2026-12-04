@@ -23,7 +23,7 @@ class StageWave1DatasetsTest(unittest.TestCase):
         self.registry = load_json_object(
             stage.REGISTRY_PATH, description="Wave 1 dataset registry"
         )
-        self.data_root = pathlib.Path("/Volumes/GLENDENNING/casa-rs-imperformance")
+        self.data_root = pathlib.Path("/staging/casa-rs-imperformance")
 
     def test_full_plan_uses_one_mosaic_large_dataset(self) -> None:
         specs = stage.select_datasets(
@@ -37,7 +37,6 @@ class StageWave1DatasetsTest(unittest.TestCase):
             self.registry,
             specs,
             self.data_root,
-            allow_non_external_large_root=False,
         )
 
         large = [dataset for dataset in plan["datasets"] if dataset["tier"] == "large"]
@@ -72,7 +71,6 @@ class StageWave1DatasetsTest(unittest.TestCase):
             self.registry,
             spec,
             self.data_root,
-            allow_non_external_large_root=False,
         )["datasets"][0]
 
         standard = stage.build_workload_manifest(dataset, "standard-cube-line")
@@ -125,7 +123,6 @@ class StageWave1DatasetsTest(unittest.TestCase):
             self.registry,
             spec,
             self.data_root,
-            allow_non_external_large_root=False,
         )["datasets"][0]
 
         workload = stage.build_workload_manifest(dataset, "mtmfs-wideband-sentinel")
@@ -151,7 +148,6 @@ class StageWave1DatasetsTest(unittest.TestCase):
             self.registry,
             spec,
             self.data_root,
-            allow_non_external_large_root=False,
         )["datasets"][0]
 
         workload = stage.build_workload_manifest(dataset, "standard-mfs-clean-current")
@@ -174,7 +170,6 @@ class StageWave1DatasetsTest(unittest.TestCase):
             self.registry,
             spec,
             self.data_root,
-            allow_non_external_large_root=False,
         )["datasets"][0]
 
         hogbom_casa = stage.build_workload_manifest(
@@ -217,7 +212,6 @@ class StageWave1DatasetsTest(unittest.TestCase):
             self.registry,
             spec,
             self.data_root,
-            allow_non_external_large_root=False,
         )["datasets"][0]
 
         workload = stage.build_workload_manifest(dataset, "standard-mfs-clean-niter2")
@@ -247,7 +241,6 @@ class StageWave1DatasetsTest(unittest.TestCase):
                 registry,
                 specs,
                 self.data_root,
-                allow_non_external_large_root=False,
             )
 
     def test_alma_loc_conversion_matches_casa_simutil(self) -> None:
@@ -268,7 +261,6 @@ class StageWave1DatasetsTest(unittest.TestCase):
             self.registry,
             spec,
             self.data_root,
-            allow_non_external_large_root=False,
         )["datasets"][0]
 
         request = stage.build_casars_simobserve_request(dataset)["request"]

@@ -160,7 +160,10 @@ def test_imshow_draws_the_plane_across_on_its_wcs(fixtures: Path) -> None:
 
 
 def test_tutorial_image_returns_native_plane_and_wcs_metadata() -> None:
-    root = Path(os.environ.get("CASA_RS_TUTORIAL_DATA_ROOT", "~/SoftwareProjects/casa-tutorial-data")).expanduser()
+    configured_root = os.environ.get("CASA_RS_TUTORIAL_DATA_ROOT")
+    if not configured_root:
+        pytest.skip("set CASA_RS_TUTORIAL_DATA_ROOT to the staged tutorial data")
+    root = Path(configured_root).expanduser()
     image = root / "tutorial-parity/alma/first-look/twhya/twhya_cont.image"
     if not image.is_dir():
         pytest.skip("local ALMA first-look tutorial image is unavailable")

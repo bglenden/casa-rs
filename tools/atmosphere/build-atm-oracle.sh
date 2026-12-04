@@ -3,7 +3,7 @@
 # Build the ATM C++ oracle from CASA's sources and regenerate the fixtures
 # casa-atmosphere's tests compare against.
 #
-#   tools/atmosphere/build-atm-oracle.sh ~/SoftwareProjects/casa/casatools/src/code/atmosphere/ATM
+#   tools/atmosphere/build-atm-oracle.sh "$CASA_RS_CASA_ROOT/casatools/src/code/atmosphere/ATM"
 #   tools/atmosphere/build-atm-oracle.sh <ATM directory> --time 1024
 #   tools/atmosphere/build-atm-oracle.sh <ATM directory> --time-profile 2048
 #   tools/atmosphere/build-atm-oracle.sh <ATM directory> --as-shipped --out <directory>

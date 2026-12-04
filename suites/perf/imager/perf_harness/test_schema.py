@@ -33,7 +33,7 @@ VLASS_GEOMETRY_SHA256 = (
 )
 VLASS_RUNTIME = REPO_ROOT / "suites/perf/imager/recipes/vlass-casa-runtime-identity.json"
 VLASS_RUNTIME_SHA256 = (
-    "7f1d97745f17c770b615b9fbd0ebfe9915b0333e4e9ce6bfb7099de7de721a0b"
+    "d0da2d269a078c3418b6ee024d1bfbef967691771c238e36e83b0650616eeb97"
 )
 ALTERNATING_RESULT = (
     REPO_ROOT / "suites/perf/imager/evidence/artifacts/"

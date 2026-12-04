@@ -178,11 +178,7 @@ fn interoperate(python: &Path, source: &Path, specmode: &str, pointer_under_sour
 }
 
 fn fixture(relative: &str) -> Option<PathBuf> {
-    casa_test_support::casatestdata_path_for_tier(
-        casa_test_support::CasaTestDataTier::SlowParity,
-        relative,
-    )
-    .filter(|path| path.exists())
+    casa_test_support::casatestdata_path(relative).filter(|path| path.exists())
 }
 
 #[test]
