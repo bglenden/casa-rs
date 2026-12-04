@@ -696,7 +696,6 @@ def _call_plotms(values, arguments):
 
 
 def _call_plotbandpass(values, arguments):
-    from json import loads
     from ._bandpass_arguments import normalize
 
     caltable = arguments["caltable"]
