@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import parameters, tasks
 from .parameters import SurfaceParameters, TaskParameters
+
+if TYPE_CHECKING:
+    from . import data, imexplore, measures, tools
 
 try:
     __version__ = version("casa-rs-python")

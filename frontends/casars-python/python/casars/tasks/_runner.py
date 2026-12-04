@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from email.message import Message
 import errno
 import functools
 from http import HTTPStatus
@@ -21,7 +22,7 @@ from os import PathLike
 from pathlib import Path
 import sys
 import tempfile
-from typing import Any, TypeAlias
+from typing import Any, TypeAlias, cast
 from urllib.error import HTTPError, URLError
 
 from ..parameters import (
@@ -31,9 +32,14 @@ from ..parameters import (
     _native,
     contract_bundle,
 )
-from ._completion import completion_projection
+from ._completion import TaskCompletionProduct, TaskCompletionProjection, completion_projection
 
 StrPath: TypeAlias = str | PathLike[str]
+
+
+def _classinfo(*types: Any) -> tuple[type[Any], ...]:
+    """Erase NumPy 2 generic-alias scalar stubs for runtime isinstance checks."""
+    return types
 
 class TaskResultError(RuntimeError):
     """Raised when Rust rejects a successful task's result."""
@@ -86,7 +92,7 @@ class TaskCompletion:
     message: str | None
     parameter: str | None
     value: Any
-    result: object | None
+    result: TaskCompletionProjection | None
     _details: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @property
@@ -96,12 +102,12 @@ class TaskCompletion:
         return self.status == "succeeded"
 
     @property
-    def products(self) -> tuple[object, ...]:
+    def products(self) -> tuple[TaskCompletionProduct, ...]:
         """Typed contract-declared products from the Rust completion decoder."""
 
         if self.result is None:
             return ()
-        return tuple(self.result.products)  # type: ignore[attr-defined]
+        return tuple(self.result.products)
 
     def describe(self) -> str:
         """One line saying how the task ended."""
@@ -167,9 +173,10 @@ def _run_task(
     if values:
         if task == "setjy" and isinstance(fluxdict := values.get("fluxdict"), Mapping):
             names = fluxdict.get("spwName")
-            if getattr(getattr(names, "dtype", None), "kind", None) == "S":
+            tolist = getattr(names, "tolist", None)
+            if getattr(getattr(names, "dtype", None), "kind", None) == "S" and callable(tolist):
                 # Keep the byte labels printable in HISTORY. Model selection uses spwID.
-                values["fluxdict"] = dict(fluxdict, spwName=repr(names.tolist()))
+                values["fluxdict"] = dict(fluxdict, spwName=repr(tolist()))
         if task in ("split", "mstransform"):
             if "correlation" in values:
                 try:
@@ -189,7 +196,7 @@ def _run_task(
 def _run(task: str, values: Mapping[str, ParameterData]) -> TaskCompletion:
     """Run ``task`` in the current directory: the keyword wrappers' call."""
 
-    return run(task, **values)
+    return run(task, **cast(dict[str, Any], values))
 
 
 def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any:
@@ -417,7 +424,7 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
                 "Cannot sort a wavenumber list containing strings and numbers.",
                 "wrong value given for addwn/rejwn",
             ):
-                _raise_sdbaseline_wavenumber_error(arguments.get(error.completion.parameter), error)
+                _raise_sdbaseline_wavenumber_error(arguments.get(error.completion.parameter or ""), error)
             if message in (
                 "fftthresh must be float or integer or string.",
                 "fftthresh has a wrong format.",
@@ -790,8 +797,8 @@ def _coerce_flagdata_options(
 ) -> tuple[str | None, str | None]:
     import numpy as np
 
-    cfloat = (float, int, np.float32, np.float64, np.int32, np.int64)
-    cint = (int, np.int32, np.int64)
+    cfloat = _classinfo(float, int, np.float32, np.float64, np.int32, np.int64)
+    cint = _classinfo(int, np.int32, np.int64)
     errors = _flagging_choice_errors("flagdata", values)
     column_vector = _coerce_flagdata_column(values, argument_text, errors)
     _coerce_flagdata_list_options(values, errors, cfloat)
@@ -811,7 +818,7 @@ def _coerce_flagdata_options(
             errors["extendpols"] = ["null value not allowed"]
         elif not isinstance(value, (str, list, dict, np.ndarray, *cfloat)):
             errors["extendpols"] = ["must be of cVariant type"]
-        elif isinstance(value, (np.ndarray, np.int32, np.int64, np.float32, np.float64)):
+        elif isinstance(value, _classinfo(np.ndarray, np.int32, np.int64, np.float32, np.float64)):
             argument_text["extendpols"] = str(value)
     for parameter in ("timedev", "freqdev"):
         if parameter not in values:
@@ -829,7 +836,7 @@ def _coerce_flagdata_options(
             errors[parameter] = ["null value not allowed"]
         elif not isinstance(value, cint):
             errors[parameter] = ["must be of cInt type"]
-        elif isinstance(value, (np.int32, np.int64)):
+        elif isinstance(value, _classinfo(np.int32, np.int64)):
             argument_text[parameter] = str(value)
             values[parameter] = default
         elif not isinstance(value, bool):
@@ -885,7 +892,7 @@ def _coerce_flagdata_options(
             errors["observation"] = ["null value not allowed"] * 3
         elif isinstance(value, str):
             values["observation"] = str(value)
-        elif isinstance(value, (np.int32, np.int64)):
+        elif isinstance(value, _classinfo(np.int32, np.int64)):
             values["observation"] = int(value)
         elif isinstance(value, int):
             if not -(2**63) <= value < 2**63:
@@ -1193,7 +1200,7 @@ def _call_predictcomp(values: dict[str, Any], arguments: Mapping[str, Any]) -> A
     errors = {}
     for parameter, value in arguments.items():
         if parameter == "nfreqs":
-            valid = isinstance(value, (int, np.int32, np.int64))
+            valid = isinstance(value, _classinfo(int, np.int32, np.int64))
             expected = "cInt"
         elif parameter in flags:
             valid = isinstance(value, (bool, np.bool_))
@@ -1295,7 +1302,7 @@ def _call_listcal(values: dict[str, Any], arguments: Mapping[str, Any]) -> None:
     if not isinstance(pagerows, int):
         import numpy as np
 
-        if not isinstance(pagerows, (np.int32, np.int64)):
+        if not isinstance(pagerows, _classinfo(np.int32, np.int64)):
             message = "null value not allowed" if pagerows is None else "must be of cInt type"
             raise AssertionError(str({"pagerows": [message]}))
         values["pagerows"] = int(pagerows)
@@ -1444,10 +1451,10 @@ def _call_initweights(values: dict[str, Any]) -> Any:
         try:
             items = list(mapping)
         except TypeError:
-            items = [mapping] if isinstance(mapping, (int, np.int32)) else None
+            items = [mapping] if isinstance(mapping, _classinfo(int, np.int32)) else None
         if mapping is None:
             raise AssertionError("{'spwmap': ['null value not allowed']}")
-        if items is None or not all(isinstance(item, (int, np.int32, np.int64)) for item in items):
+        if items is None or not all(isinstance(item, _classinfo(int, np.int32, np.int64)) for item in items):
             raise AssertionError("{'spwmap': ['must be of cIntVec type']}")
         values["spwmap"] = [int(item) for item in items]
     if isinstance(values.get("dowtsp"), np.bool_):
@@ -1521,7 +1528,7 @@ def _coerce_ms_channel_width(task: str, values: dict[str, Any]) -> None:
     if name not in values:
         return
     value = values[name]
-    integers = (int, np.int32, np.int64)
+    integers = _classinfo(int, np.int32, np.int64)
     if isinstance(value, np.ndarray) and value.ndim == 0 and value.dtype.type in integers:
         values[name] = value.item()
         return
@@ -1572,7 +1579,7 @@ def _ms_transform_selector_variant(name: str, value: Any) -> tuple[Any, str | No
         return value, "Bool"
     if isinstance(value, int):
         return int(value), "Int"
-    if isinstance(value, (np.int32, np.int64)):
+    if isinstance(value, _classinfo(np.int32, np.int64)):
         return int(value), None
     if isinstance(value, np.ndarray):
         scalar_dtype = value.dtype.type in (np.int32, np.int64, np.str_)
@@ -1582,7 +1589,7 @@ def _ms_transform_selector_variant(name: str, value: Any) -> tuple[Any, str | No
             value = value.tolist()
     if isinstance(value, (list, tuple)) and (
         all(isinstance(item, str) for item in value)
-        or all(isinstance(item, (int, np.int32, np.int64)) for item in value)
+        or all(isinstance(item, _classinfo(int, np.int32, np.int64)) for item in value)
     ):
         return list(value), "unknown"
     types = ("cStr", "cStrVec", "cInt", "cIntVec")
@@ -1642,7 +1649,7 @@ def _call_gencal(values: dict[str, Any]) -> Any:
         import numpy as np
 
         parameter = values["parameter"]
-        numbers = (float, int, np.float32, np.float64, np.int32, np.int64)
+        numbers = _classinfo(float, int, np.float32, np.float64, np.int32, np.int64)
         # CASA applies to_list before to_floatvec. Python bools are numeric
         # inside the resulting list, whereas boolean scalars and np.bool_ are not.
         try:
@@ -1657,7 +1664,7 @@ def _call_gencal(values: dict[str, Any]) -> Any:
     try:
         return run("gencal", **values).value
     except TaskExecutionError as error:
-        parameter, message = error.completion.parameter, error.completion.message
+        parameter, message = error.completion.parameter, error.completion.message or ""
         errors = {
             "infile.missing": FileNotFoundError,
             "infile.permission": PermissionError,
@@ -1681,7 +1688,7 @@ def _call_gencal(values: dict[str, Any]) -> Any:
                 reason = HTTPStatus(status).phrase
             except ValueError:
                 reason = message
-            raise HTTPError(url, status, reason, None, None) from error
+            raise HTTPError(url, status, reason, Message(), None) from error
         raise
 
 
@@ -1697,7 +1704,7 @@ def _call_jyperk(name: str, values: dict[str, Any]) -> Any:
             "jyperk.os": OSError,
             "jyperk.no_factors": Exception,
             "jyperk.vis": FileNotFoundError,
-        }.get(error.completion.parameter, RuntimeError)
+        }.get(error.completion.parameter or "", RuntimeError)
         raise error_type(error.completion.message) from error
 
 
@@ -1714,15 +1721,16 @@ def _call_getantposalma(values: dict[str, Any]) -> Any:
         except TypeError:
             pass
     snr = values.get("snr")
-    if isinstance(snr, np.int32):
-        values["snr"] = int(snr)
-    elif isinstance(snr, (np.int64, np.float32, np.float64)):
-        values["snr"] = float(snr)
+    if snr is not None:
+        if isinstance(snr, _classinfo(np.int32)):
+            values["snr"] = int(snr)
+        elif isinstance(snr, _classinfo(np.int64, np.float32, np.float64)):
+            values["snr"] = float(snr)
     retries = values.get("nretry")
-    if isinstance(retries, (bool, np.int32, np.int64)):
+    if retries is not None and isinstance(retries, _classinfo(bool, np.int32, np.int64)):
         values["nretry"] = int(retries)
     delay = values.get("rdelay")
-    if isinstance(delay, (int, np.int32, np.int64, np.float32, np.float64)):
+    if delay is not None and isinstance(delay, _classinfo(int, np.int32, np.int64, np.float32, np.float64)):
         values["rdelay"] = float(delay)
     if isinstance(values.get("overwrite"), np.bool_):
         values["overwrite"] = bool(values["overwrite"])
@@ -1732,7 +1740,7 @@ def _call_getantposalma(values: dict[str, Any]) -> Any:
         return run("getantposalma", **values).value
     except TaskExecutionError as error:
         if error.completion.parameter == "hosts.json":
-            raise JSONDecodeError(error.completion.message, "", 0) from error
+            raise JSONDecodeError(error.completion.message or "", "", 0) from error
         if error.completion.parameter == "snr.type":
             raise TypeError(error.completion.message) from error
         raise
@@ -1748,9 +1756,9 @@ def _call_imtrans(values: dict[str, Any], arguments: Mapping[str, Any]) -> None:
     imagename, outfile, order = (arguments[name] for name in ("imagename", "outfile", "order"))
     if imagename is not None:
         _validate_required_path(values, "imagename", imagename, search_data=True)
-    if isinstance(order, np.int32):
+    if isinstance(order, _classinfo(np.int32)):
         order = values["order"] = int(order)
-    elif isinstance(order, (np.int64, np.float32, np.float64)):
+    elif isinstance(order, _classinfo(np.int64, np.float32, np.float64)):
         order = values["order"] = float(order)
 
     errors = {
@@ -1823,6 +1831,7 @@ def _call_wvrgcal(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
     if errors:
         raise AssertionError(str(errors))
 
+    assert isinstance(caltable, str)
     output = os.path.expanduser(caltable)
     if output and not output.startswith(("/", "./", "../")) and not os.path.exists(output):
         output = _resolve_relative_data_path(output)
@@ -1894,7 +1903,7 @@ def _call_pccor(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
             "selection": ValueError,
             "ff_table": Exception,
             "pccor_index": IndexError,
-        }.get(error.completion.parameter, RuntimeError)
+        }.get(error.completion.parameter or "", RuntimeError)
         raise kind(error.completion.message) from error
     except (TypeError, ValueError) as error:
         raise AssertionError(str(error)) from error
@@ -1911,7 +1920,7 @@ def _call_polfromgain(values: dict[str, Any], arguments: Mapping[str, Any]) -> A
         raise AssertionError(str({"caltable": [message]}))
     for name in ("paoffset", "minpacov"):
         value = arguments[name]
-        if not isinstance(value, (float, int, np.float32, np.float64, np.int32, np.int64)):
+        if not isinstance(value, _classinfo(float, int, np.float32, np.float64, np.int32, np.int64)):
             message = "null value not allowed" if value is None else "must be of cFloat type"
             raise AssertionError(str({name: [message]}))
         if name in values:
@@ -1995,9 +2004,9 @@ def _check_applycal_selectors(values: Mapping[str, Any], variants=("uvrange", "s
         return
     import numpy as np
 
-    if not isinstance(observation, (str, int, np.int32, np.int64)):
+    if not isinstance(observation, _classinfo(str, int, np.int32, np.int64)):
         raise AssertionError("{'observation': ['must be of cStr type', 'must be of cInt type']}")
-    accepted_variant = (*ordinary_variant, np.int32, np.int64, np.float32, np.float64, np.ndarray)
+    accepted_variant = _classinfo(*ordinary_variant, np.int32, np.int64, np.float32, np.float64, np.ndarray)
     for key, value in supplied.items():
         if not isinstance(value, accepted_variant):
             raise AssertionError(str({key: ["must be of cVariant type"]}))
@@ -2033,7 +2042,8 @@ def _require_plotting() -> None:
 
 def _simanalyze_msv4_input(resolved: SurfaceParameters, workspace: Path) -> bool:
     vis = resolved.get("vis")
-    project = workspace / resolved.get("project")
+    project_name = resolved.get("project")
+    project = workspace / (project_name if isinstance(project_name, (str, PathLike)) else str(project_name or ""))
     if vis == "default":
         return not any(project.glob("*.ms")) and any(
             marker.is_file() for marker in project.glob("*/zarr.json")
@@ -2077,9 +2087,9 @@ def _execute(
     if use_payload and task == "simanalyze" and _simanalyze_msv4_input(resolved, workspace):
         use_payload = False
     if task == "plotms":
-        path = resolved.get("plotfile") or ""
-        export = resolved.get("expformat") or Path(path).suffix.lstrip(".")
-        use_payload = resolved.get("showgui") or (bool(path) and export.lower() != "txt")
+        path = str(resolved.get("plotfile") or "")
+        export = str(resolved.get("expformat") or Path(path).suffix.lstrip("."))
+        use_payload = bool(resolved.get("showgui")) or (bool(path) and export.lower() != "txt")
     if use_payload:
         # Import the renderer before the task creates scientific products.
         _require_plotting()
@@ -2099,7 +2109,7 @@ def _execute_task(
     values, originals = resolved._task_values()
     native = _native()
     table_write = None
-    if task == "clearcal" and (vis := resolved.get("vis")):
+    if task == "clearcal" and isinstance(vis := resolved.get("vis"), (list, tuple)) and vis and isinstance(vis[0], (str, PathLike)):
         table_write = native.prepare_task_table_write(workspace / vis[0])
     try:
         reply = native.run_native_task(
@@ -2195,6 +2205,8 @@ def _render_task_plots(plots, payload: Path, workspace: Path, plotms=None) -> No
             completed = False
             try:
                 output = workspace / plot["output_file"] if plot["output_file"] is not None else None
+                encoding: str | None = None
+                dpi: int | float | None = None
                 if plotms is not None:
                     from ._plotms_plot import configure
 

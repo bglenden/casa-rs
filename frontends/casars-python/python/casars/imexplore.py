@@ -143,7 +143,7 @@ def _astropy_wcs(plane: ImagePlaneData) -> Any:
     if not _is_direction_plane(plane):
         return None
     try:
-        from astropy.wcs import WCS
+        from astropy.wcs import WCS  # type: ignore[import-not-found]
     except ImportError as error:  # pragma: no cover - environment dependent
         raise ImportError(
             "WCSAxes plotting requires `pip install casa-rs-python[plot]`"

@@ -110,16 +110,29 @@ class callibrary:
         if not isinstance(caltable, list):
             self.parsetorec(caltable, calwt=calwt, **fields, **mappings)
             return
-        fields = {key: _per_table(value) for key, value in fields.items()}
-        mappings = {key: _per_table_mapping(value) for key, value in mappings.items()}
+        per_table_fields = {key: _per_table(value) for key, value in fields.items()}
+        per_table_mappings = {key: _per_table_mapping(value) for key, value in mappings.items()}
         weights = _per_table(calwt)
         for index, table in enumerate(caltable):
             selection = {key: value[index] if index < len(value) else ''
-                         for key, value in fields.items()}
+                         for key, value in per_table_fields.items()}
             remap = {key: value[index] if index < len(value) else []
-                     for key, value in mappings.items()}
-            self.parsetorec(table, calwt=weights[min(index, len(weights) - 1)],
-                            **selection, **remap)
+                     for key, value in per_table_mappings.items()}
+            self.parsetorec(
+                table,
+                field=selection['field'],
+                intent=selection['intent'],
+                spw=selection['spw'],
+                obs=selection['obs'],
+                tinterp=selection['tinterp'],
+                finterp=selection['finterp'],
+                reach=selection['reach'],
+                calwt=weights[min(index, len(weights) - 1)],
+                obsmap=remap['obsmap'],
+                fldmap=remap['fldmap'],
+                spwmap=remap['spwmap'],
+                antmap=remap['antmap'],
+            )
 
     def parsetorec(self, caltable, field='', intent='', spw='', obs='', tinterp='linear',
                    finterp='', reach='', calwt=True, obsmap=[], fldmap=[], spwmap=[], antmap=[]):

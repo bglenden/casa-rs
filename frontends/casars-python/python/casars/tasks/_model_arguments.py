@@ -2,6 +2,7 @@
 """Argument coercion for CASA's public visibility-model task wrappers."""
 
 import os
+from typing import Any, cast
 
 import numpy as np
 
@@ -14,10 +15,12 @@ _TYPES = {
     "uvmodelfit": {"selectdata": "cBool", "uvrange": "cVariant", "niter": "cInt",
                    "sourcepar": "cFloatVec", "varypar": "cBoolVec"},
 }
-_INTS = (int, np.int32, np.int64)
-_NUMBERS = (*_INTS, float, np.float32, np.float64)
-_BOOLS = (bool, np.bool_)
-_SCALARS = {
+_NP_INT64: type[Any] = cast(type[Any], np.int64)
+_INTS: tuple[type[Any], ...] = (int, np.int32, _NP_INT64)
+_NUMBERS: tuple[type[Any], ...] = (*_INTS, float, np.float32, np.float64)
+_NP_BOOL: type[Any] = cast(type[Any], np.bool_)
+_BOOLS: tuple[type[Any], ...] = (bool, _NP_BOOL)
+_SCALARS: dict[str, tuple[type[Any], ...]] = {
     "cStr": (str,), "cInt": _INTS, "cBool": _BOOLS,
     "cVariant": (str, dict, list, np.ndarray, *_NUMBERS),
 }
@@ -72,7 +75,7 @@ def normalize(task, values, arguments):
                 values[name] = int(value)
             elif schema == "cStr":
                 values[name] = str(value)
-            elif name == "uvrange" and isinstance(value, np.int64):
+            elif name == "uvrange" and isinstance(value, _NP_INT64):
                 values[name] = float(value)
             elif name == "model" and isinstance(value, np.ndarray):
                 # The wrapper admits an array as a variant, then ft refuses
@@ -87,5 +90,5 @@ def normalize(task, values, arguments):
     # when entering the C++ method, before the requested mutation.
     if task in _TOOL_FLAGS:
         name, method, index = _TOOL_FLAGS[task]
-        if isinstance(arguments[name], np.bool_):
+        if isinstance(arguments[name], _NP_BOOL):
             raise TypeError(f"in method '{method}', argument {index} of type 'bool'")

@@ -8813,7 +8813,7 @@
           "projections": {
             "cli": {"flags": ["--threshold", "--threshold-jy"], "metavar": "FLUX"},
             "provider": {"field": "threshold", "adapter": "identity"},
-            "python": {"name": "threshold"},
+            "python": {"name": "threshold", "type_hint": "str | float"},
             "presentation": {"label": "Threshold", "group": "Stages"}
           }
         },
