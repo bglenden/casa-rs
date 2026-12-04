@@ -33,14 +33,9 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         ..MsSelection::default()
     };
     let preview = task.flag("preview")?;
+    let flag_backup = task.flag("flagbackup")?;
     if casa_ms::observation_io::is_msv4_store(&path) {
-        if !preview && task.flag("flagbackup")? {
-            return Err(super::refuse_msv4(
-                "flagbackup",
-                "MSv4 stores do not maintain .flagversions backups; pass flagbackup=False or preview=True",
-            ));
-        }
-        let result = estimate_statwt_msv4(&path, &selection, &options, preview)
+        let result = estimate_statwt_msv4(&path, &selection, &options, preview, flag_backup)
             .map_err(|error| super::observation_task_failure(&error, Some(&path), "vis"))?;
         let value = CasaValue::dict([
             ("mean", CasaValue::float(result.mean)),
@@ -57,7 +52,7 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         let mut locks = StatWtMs::write_locks(&paths).map_err(runtime_error)?;
         let mut ms = StatWtMs::open(&path, false).map_err(runtime_error)?;
         let selection = ms.select(&selection).map_err(runtime_error)?;
-        if task.flag("flagbackup")? {
+        if flag_backup {
             if paths.len() == 1 && path.canonicalize().is_ok_and(|path| paths[0] == path) {
                 let ms = MeasurementSet::open(&paths[0]).map_err(runtime_error)?;
                 save_next_flag_backup(&ms, "statwt").map_err(runtime_error)?;

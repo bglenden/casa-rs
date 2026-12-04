@@ -6,7 +6,9 @@ use std::path::Path;
 
 use casa_core::Complex32;
 use casa_core::measures::MjdHighPrec;
-use casa_ms::observation_io::{OpenOptions, open_update, with_calibration_observation};
+use casa_ms::observation_io::{
+    OpenOptions, UpdateSession, open_update, with_calibration_observation,
+};
 use casa_ms::schema::main_table::initial_model_visibility;
 use casa_ms::{MsSelection, ResolvedMsSelectionRow};
 use casa_observation::{
@@ -40,11 +42,13 @@ struct ComputedRow {
 
 /// Run CASA `statwt` on an MSv4 store, returning summary statistics and optionally
 /// persisting per-channel weights and flags when `preview` is false.
+/// With `flag_backup`, save a restorable version before persisting changes.
 pub fn estimate_statwt_msv4(
     path: &Path,
     selection: &MsSelection,
     options: &StatWtOptions,
     preview: bool,
+    flag_backup: bool,
 ) -> Result<StatWtSummary, ObservationError> {
     validate_options(options)?;
 
@@ -130,8 +134,19 @@ pub fn estimate_statwt_msv4(
     }
 
     if !preview {
+        let mut session = open_statwt_update(path)?;
+        if flag_backup {
+            session.save_flag_backup(
+                selected_partitions
+                    .iter()
+                    .map(|&id| (id, STATWT_FLAG_TARGET)),
+                "statwt",
+                "Flags before statwt",
+                batch_bytes,
+            )?;
+        }
         persist_msv4_updates(
-            path,
+            &session,
             &selected_partitions,
             &resolved,
             &channels,
@@ -412,15 +427,10 @@ fn collect_partition_records(
     Ok(())
 }
 
-fn persist_msv4_updates(
-    path: &Path,
-    selected_partitions: &[PartitionId],
-    resolved: &GainObservationSelection,
-    channels: &BTreeMap<i32, Channels>,
-    computed: &[Option<ComputedRow>],
-    batch_bytes: usize,
-    options: &StatWtOptions,
-) -> Result<(), ObservationError> {
+const STATWT_WEIGHT_TARGET: usize = 0;
+const STATWT_FLAG_TARGET: usize = 1;
+
+fn open_statwt_update(path: &Path) -> Result<UpdateSession, ObservationError> {
     let targets = [
         UpdateTarget {
             aliases: AliasScope::Accept,
@@ -431,7 +441,18 @@ fn persist_msv4_updates(
             ..UpdateTarget::new("base", WritableRole::Flags)
         },
     ];
-    let session = open_update(path, &OpenOptions::default(), &targets)?;
+    open_update(path, &OpenOptions::default(), &targets)
+}
+
+fn persist_msv4_updates(
+    session: &UpdateSession,
+    selected_partitions: &[PartitionId],
+    resolved: &GainObservationSelection,
+    channels: &BTreeMap<i32, Channels>,
+    computed: &[Option<ComputedRow>],
+    batch_bytes: usize,
+    options: &StatWtOptions,
+) -> Result<(), ObservationError> {
     let obs = session.observation();
     let catalogue = obs.catalogue();
     let mut row_cursor = 0usize;
@@ -459,7 +480,7 @@ fn persist_msv4_updates(
             batch_bytes,
         };
         let mut trav = obs.bind_read(&req)?;
-        let mut updater = session.updater(&req, &[0, 1])?;
+        let mut updater = session.updater(&req, &[STATWT_WEIGHT_TARGET, STATWT_FLAG_TARGET])?;
         let mut bufs = BatchBuffers::default();
         while let Some(ReadEvent::Batch(batch)) = trav.next(&mut bufs)? {
             let flags = batch.group.flags.expect("flags requested");

@@ -200,9 +200,6 @@ def test_initweights_and_statwt_formats(tmp_path, monkeypatch):
     assert prev_v4["mean"] == pytest.approx(prev_v2["mean"], rel=1e-5)
     assert prev_v4["variance"] == pytest.approx(prev_v2["variance"], rel=1e-5)
 
-    with pytest.raises((ValueError, RuntimeError), match="flagbackup"):
-        tasks.statwt(vis="ms_trial.ps.zarr", datacolumn="data", flagbackup=True)
-
     run_v2 = tasks.statwt(vis="ms_trial.ms", datacolumn="data", flagbackup=False)
     run_v4 = tasks.statwt(vis="ms_trial.ps.zarr", datacolumn="data", flagbackup=False)
     assert run_v4["mean"] == pytest.approx(run_v2["mean"], rel=1e-5)
