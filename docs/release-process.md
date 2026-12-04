@@ -84,8 +84,7 @@ Each tag continues to point to the commit published for that version.
 Use this sequence for an RC, final release, or patch. Keep the commit
 untagged throughout rehearsal, including in the local checkout.
 
-Use `just install-local` or `just install-local-suite` for checkout builds.
-Use `just install-release <version>` for a published version. Run
+See [Install](install.md) for checkout builds and published wheels. Run
 `scripts/release.sh --help` for the release script's gates and options.
 
 1. Select the `main` revision that supplies the release work. If the
@@ -102,12 +101,11 @@ Use `just install-release <version>` for a published version. Run
    directly for this workflow.
 2. Run the [Python Release workflow](https://github.com/bglenden/casa-rs/blob/main/.github/workflows/python-release.yml)
    manually on the candidate. GitHub Actions builds the Linux x86_64 wheels
-   and executables in a manylinux2014 container with glibc 2.17. An Apple
-   Silicon macOS runner builds the macOS wheels and executables. A separate
-   Ubuntu job builds the Python source distribution. Download the wheels,
-   source distribution, suite bundles, and standalone executable bundles
-   from Actions. Verify their versions, manifests, and licenses, and
-   confirm that publication was skipped.
+   in a manylinux2014 container with glibc 2.17. An Apple silicon runner
+   builds the macOS wheels. A separate Ubuntu job builds the source
+   distribution. Download the wheels, source distribution, and accompanying
+   FFTW source and build recipe from Actions. Verify the package versions
+   and licenses, and confirm that publication was skipped.
 3. Dispatch CI with `scope=release` for the full hosted checks, including
    smoke and coverage. Collect the required
    [release evidence](https://github.com/bglenden/casa-rs/blob/main/TESTING.md#releases-and-waivers),
@@ -122,32 +120,32 @@ workflows when qualifying a final release or patch.
 - **Install and run.** Use clean Linux x86_64 and macOS arm64 environments
   with the oldest OS versions the release claims to support. Install and
   import each shipped Python wheel and smoke-test an install from the
-  source distribution. Use the installer from the candidate commit with
-  the downloaded suite bundle. Run a CLI task and a Python task from the
-  installed suite, and smoke-test the standalone executable bundle.
+  source distribution. Run a Python task with the installed wheel and
+  exercise the documented measures data setup in a scratch directory.
   Perform these checks outside the source checkout.
-- **Upgrade and roll back.** Verify that a
-  [side-by-side RC install](install.md#install-a-release-candidate-side-by-side)
-  preserves the active stable install. Activate the RC, switch back to
-  stable, and verify the CLI and Python versions after each switch.
+- **Upgrade and roll back.** Verify that an
+  [RC install](install.md#install-a-python-wheel) preserves an existing
+  Python environment. Activate the RC environment, switch back, and verify
+  the package version in each.
 - **Check scientific results.** Run a small named set of cases through the
-  rehearsal suite for MSv2/MSv4 conversion and round-trip, flagging,
+  installed rehearsal package for MSv2/MSv4 conversion and round-trip, flagging,
   calibration, and imaging on CPU and Metal. Compare the outputs against
   the existing CASA or casacore reference and its established tolerances,
   including persisted data where applicable.
 - **Check macOS first launch.** On a fresh Mac with default Gatekeeper
-  settings, exercise the terminal installer and browser download and
-  extraction using rehearsal artifacts. Run a CLI command and import the
-  native Python extension. For the first RC, record warnings or blocks
-  and decide how to handle Developer ID signing and notarization for the
-  final release. After publication, verify any behavior that depends on
-  the public download path.
+  settings, install a rehearsal wheel with pip, import the native Python
+  extension, and run a task. Record any warnings or blocks. After publication,
+  repeat the check with the public wheel URL.
 
 ## Finalize the release before tagging
 
 1. Resolve findings from rehearsal and finish the release-facing
    documentation, including the README, install guide, limitations, and
-   upgrade and rollback instructions. Land applicable fixes on `main`.
+   upgrade and rollback instructions. For every release and release
+   candidate, update the copy-and-paste commands in the [install guide](install.md)
+   and release notes with the new GitHub tag and Python package version.
+   Before tagging, check the version pins against the rehearsal wheel
+   filenames. Land applicable fixes on `main`.
    When the updated candidate is ready, bring those fixes into any separate
    candidate branch in one preparation PR. Review the intervening changes
    and rerun the affected checks on the updated candidate using the
@@ -185,10 +183,11 @@ GitHub prerelease. PyPI publication is reserved for final tags.
 
 ## Verify publication
 
-Check the tagged workflow, the public release type, notes, installer, and
-asset versions. Install from the public download links and verify the
-suite manifest, CLI, and Python package versions. If publishing to PyPI,
-test a clean wheel-only install of the published release. Record the
+Check the tagged workflow, the public release type, notes, and
+asset versions. Run the public copy-and-paste command from the install
+guide in a clean virtual environment and verify the Python package version
+and download source. If publishing to PyPI, also test a clean wheel-only
+install of the published release. Record the
 published checks in the release PR or milestone.
 
 ## Promote the RC to final

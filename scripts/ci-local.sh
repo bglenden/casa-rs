@@ -13,10 +13,9 @@ Commands:
   lint_test       Run broad Rust lint and test commands in the container
   python_package  Run the python_package job commands in the container
   smoke           Run the smoke tag job commands in the container
-  suite_install   Run the suite_install job commands in the container (the
-                  checkout stays in place; CI moves it aside)
+  suite_install   Check the developer suite installer in the container
   coverage        Run the coverage tag job commands in the container
-  pr              Run the broad Rust, Python package and installer jobs locally
+  pr              Run the broad Rust and Python package jobs locally
   tag             Run the version-tag CI jobs locally
   all             Alias for pr
   shell           Open an interactive shell in the container
@@ -122,10 +121,10 @@ case "$command" in
     '
     ;;
   pr)
-    run_host_sequence lint_test python_package suite_install
+    run_host_sequence lint_test python_package
     ;;
   tag)
-    run_host_sequence lint_test python_package smoke suite_install coverage
+    run_host_sequence lint_test python_package smoke coverage
     ;;
   all)
     run_host_sequence pr

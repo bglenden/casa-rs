@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 class _NativeTool:
@@ -31,7 +32,7 @@ class table(_NativeTool): ...
 class tablerow(_NativeTool): ...
 class wvr(_NativeTool): ...
 
-def default_measures_path() -> str: ...
+def default_measures_path() -> Path: ...
 def update_measures(
     path: str | None = ...,
     *,

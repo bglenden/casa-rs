@@ -18,11 +18,16 @@ from casars import measures
 from casars.tools import measures as measures_tool
 
 
-def _make_tgz(entries: dict[str, bytes]) -> bytes:
+def _make_tgz(entries: dict[str, bytes], *, root: str | None = None) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        if root is not None:
+            directory = tarfile.TarInfo(name=root)
+            directory.type = tarfile.DIRTYPE
+            directory.mode = 0o755
+            tf.addfile(directory)
         for name, data in entries.items():
-            info = tarfile.TarInfo(name=name)
+            info = tarfile.TarInfo(name=f"{root}/{name}" if root is not None else name)
             info.size = len(data)
             tf.addfile(info, io.BytesIO(data))
     return buf.getvalue()
@@ -49,7 +54,8 @@ def _mock_measures_mirror() -> Iterator[tuple[str, str, str, str]]:
             "ephemerides/Sources/table.dat": b"sources",
             "ephemerides/JPL-Horizons/dummy.tab": b"horizons",
             "alma/simmos/alma.cycle10.1.cfg": b"# alma cfg\n",
-        }
+        },
+        root=rundata_name.removesuffix(".tar.gz"),
     )
     measures_bytes = _make_tgz(
         {
@@ -140,12 +146,10 @@ def test_default_measures_path_prefers_nonempty_env(
     assert measures.default_measures_path() == tmp_path / ".casa" / "data"
 
 
-def test_update_measures_downloads_overwrites_and_falls_back(
+def test_update_measures_installs_versioned_archive_and_retains_previous_tree(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     dest = tmp_path / "measures-root"
-    dest.mkdir()
-    (dest / "obsolete.txt").write_text("old")
     monkeypatch.setenv("CASA_RS_MEASURESPATH", str(dest))
 
     with _mock_measures_mirror() as (
@@ -158,16 +162,28 @@ def test_update_measures_downloads_overwrites_and_falls_back(
             casarundata_site=rundata_site,
             measures_sites=[broken_measures_site, measures_site],
         )
+        custom_path = Path("alma/simmos/custom.cfg")
+        (dest / custom_path).write_bytes(b"locally configured array")
+        (dest / "geodetic/Observatories/table.dat").write_bytes(b"local observatory edits")
+        refreshed = casars.measures.update_measures(
+            casarundata_site=rundata_site,
+            measures_sites=[measures_site],
+        )
 
     assert isinstance(result, measures.MeasuresUpdateResult)
     assert result.path == dest
+    assert result.previous_path is None
     assert result.casarundata_version == "casarundata-2026.10.27-1.tar.gz"
     assert result.measures_version == "WSRT_Measures_20261204-151505.ztar"
     assert result.measures_site == resolved_measures_site
 
-    assert not (dest / "obsolete.txt").exists()
+    assert refreshed.path == dest
+    assert refreshed.previous_path is not None
+    assert (refreshed.previous_path / custom_path).read_bytes() == b"locally configured array"
+    assert (refreshed.previous_path / "geodetic/Observatories/table.dat").read_bytes() == b"local observatory edits"
     assert (dest / "geodetic/Observatories/table.dat").read_bytes() == b"rundata-obs"
     assert (dest / "geodetic/TAI_UTC/table.dat").read_bytes() == b"fresh-tai"
+    assert (dest / "ephemerides/JPL-Horizons/dummy.tab").read_bytes() == b"horizons"
     assert (dest / "alma/simmos/alma.cycle10.1.cfg").read_bytes() == b"# alma cfg\n"
 
     public_text = (dest / "casa-rs-measures-provenance.json").read_text()

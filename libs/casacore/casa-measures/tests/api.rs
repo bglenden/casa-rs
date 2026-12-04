@@ -249,23 +249,22 @@ mod update {
             spawn_test_server(mock_mirror_routes(casarundata_tar, measures_tar));
         let temp = tempfile::tempdir().unwrap();
         let dest = temp.path().join("measures-data");
+        let data_site = format!("{base_url}/go-data/");
+        let measures_site = format!("{base_url}/go-iers/");
 
-        // Pre-populate dest to exercise overwriting an existing directory.
+        // A caller may have created the empty destination in advance.
         std::fs::create_dir_all(&dest).unwrap();
-        std::fs::write(dest.join("stale.txt"), b"remove-me").unwrap();
 
         // First measures site returns 404; second succeeds via redirect.
         let result = refresh_measures_path_with_sites(
             &dest,
-            &format!("{base_url}/go-data/"),
-            &[
-                &format!("{base_url}/broken-iers/"),
-                &format!("{base_url}/go-iers/"),
-            ],
+            &data_site,
+            &[&format!("{base_url}/broken-iers/"), &measures_site],
         )
         .unwrap();
 
         assert_eq!(result.path, dest);
+        assert_eq!(result.previous_path, None);
         assert_eq!(
             result.casarundata_version,
             "casarundata-2026.10.27-1.tar.gz"
@@ -276,7 +275,6 @@ mod update {
         );
         assert_eq!(result.measures_site, format!("{base_url}/iers/"));
 
-        assert!(!dest.join("stale.txt").exists());
         assert_eq!(
             std::fs::read(dest.join("geodetic/IERSeop97/table.dat")).unwrap(),
             b"updated-eop"
@@ -319,11 +317,28 @@ mod update {
             prov.generated_at_utc
         );
 
-        let entries: Vec<_> = std::fs::read_dir(temp.path())
+        let mut entries: Vec<_> = std::fs::read_dir(temp.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(entries, vec!["measures-data"]);
+        entries.sort();
+        assert_eq!(
+            entries,
+            vec![".measures-data.casa-rs-measures.lock", "measures-data"]
+        );
+
+        std::fs::write(dest.join("alma/simmos/custom.cfg"), b"custom-array").unwrap();
+        let refreshed =
+            refresh_measures_path_with_sites(&dest, &data_site, &[&measures_site]).unwrap();
+        let previous = refreshed.previous_path.unwrap();
+        assert_eq!(
+            std::fs::read(previous.join("alma/simmos/custom.cfg")).unwrap(),
+            b"custom-array"
+        );
+        assert_eq!(
+            std::fs::read(dest.join("alma/simmos/alma.cycle1.1.cfg")).unwrap(),
+            b"simmos-cfg"
+        );
     }
 
     #[test]
@@ -381,7 +396,6 @@ mod update {
         let temp = tempfile::tempdir().unwrap();
         let dest = temp.path().join("measures-data");
         std::fs::create_dir_all(&dest).unwrap();
-        std::fs::write(dest.join("sentinel.txt"), b"keep-me").unwrap();
 
         let error = refresh_measures_path_with_sites(
             &dest,
@@ -390,10 +404,7 @@ mod update {
         )
         .unwrap_err();
         assert!(error.to_string().contains("downloading"));
-        assert_eq!(
-            std::fs::read(dest.join("sentinel.txt")).unwrap(),
-            b"keep-me"
-        );
+        assert!(std::fs::read_dir(&dest).unwrap().next().is_none());
 
         // 2. Incomplete archive fails validation without modifying dest or leaving staging.
         let incomplete_tar = build_tar_gz(
@@ -413,10 +424,7 @@ mod update {
         )
         .unwrap_err();
         assert!(incomplete_err.to_string().contains("missing required"));
-        assert_eq!(
-            std::fs::read(dest.join("sentinel.txt")).unwrap(),
-            b"keep-me"
-        );
+        assert!(std::fs::read_dir(&dest).unwrap().next().is_none());
 
         // 3. Archive containing a symlink entry is rejected.
         let encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -443,10 +451,7 @@ mod update {
         )
         .unwrap_err();
         assert!(symlink_err.to_string().contains("non-regular tar entry"));
-        assert_eq!(
-            std::fs::read(dest.join("sentinel.txt")).unwrap(),
-            b"keep-me"
-        );
+        assert!(std::fs::read_dir(&dest).unwrap().next().is_none());
 
         // 4. Existing file destination is rejected before network I/O.
         let file_dest = temp.path().join("regular-file");
@@ -465,5 +470,35 @@ mod update {
             .collect();
         entries.sort();
         assert_eq!(entries, vec!["measures-data", "regular-file"]);
+    }
+
+    #[test]
+    fn refresh_refuses_unmanaged_casa_data_before_contacting_mirrors() {
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("casa-data");
+        let custom_config = dest.join("alma/simmos/custom.cfg");
+        std::fs::create_dir_all(custom_config.parent().unwrap()).unwrap();
+        std::fs::write(&custom_config, b"custom-array").unwrap();
+        std::fs::write(
+            dest.join("readme.txt"),
+            b"# casarundata populated by casaconfig.pull_data",
+        )
+        .unwrap();
+        // Packaged snapshots also have provenance. It does not confer ownership.
+        std::fs::write(dest.join(".casa-rs-measures-provenance.json"), b"{}").unwrap();
+
+        let error = refresh_measures_path_with_sites(
+            &dest,
+            "http://127.0.0.1:1/unreachable/",
+            &["http://127.0.0.1:1/unreachable/"],
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("not managed by the casa-rs updater")
+        );
+        assert_eq!(std::fs::read(custom_config).unwrap(), b"custom-array");
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 }

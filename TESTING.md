@@ -80,9 +80,9 @@ Verification: just docs-check (policy); applicable domain gates below (code)
 
 Use `just --list` for maintained entry points. `just quick` runs the broad
 local gate and `just verify` adds the Python package suite. Select the
-affected domain gates below for a PR. The installer test with
-`--hide-checkout` verifies an installed task and Python call while the source
-checkout and suite executables are hidden.
+affected domain gates below for a PR. The release workflow exercises the
+built wheels outside the source checkout. For the local developer suite,
+`scripts/test-install-suite.sh --hide-checkout` checks the installer.
 
 `scripts/check-casa-inventory.py` validates the pinned CASA task and tool
 inventory without CASA. Use `--report` for Markdown and `--write` to
@@ -142,9 +142,8 @@ and `scripts/test-python-package.sh`, which runs the Python tests against an
 editable checkout, then installs the built wheel and sdist into fresh
 environments and checks them away from the source tree. The wheel smoke test
 runs `flagdata` and `flagmanager` in-process with an empty command search path and an empty
-Cargo target directory. The install-suite smoke test first exercises the
-standalone commands, then hides the suite's binaries before invoking Python
-from the installed suite. The package script runs the `casars.tools` tests
+Cargo target directory. The release workflow tests each shipped wheel with
+its matching Python interpreter. The package script runs the `casars.tools` tests
 against the bundled measures snapshot unless
 `CASA_RS_MEASURESPATH` names a runtime. The editable build enables
 `transform-test-hooks`, `flagdata-test-hooks`, `imstat-test-hooks`,

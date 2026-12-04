@@ -33,6 +33,9 @@ fn main() {
         match casa_measures::update::refresh_measures_path(&data_dir) {
             Ok(result) => {
                 println!("Installed: {}", result.path.display());
+                if let Some(previous) = result.previous_path {
+                    println!("Previous data retained at: {}", previous.display());
+                }
                 println!("casarundata: {}", result.casarundata_version);
                 println!("measures: {}", result.measures_version);
                 println!("site: {}", result.measures_site);
