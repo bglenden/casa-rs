@@ -10,15 +10,11 @@ use casa_ms::MeasurementSet;
 use casa_ms::columns::main_ids;
 use casa_ms::columns::time_columns::TimeColumn;
 use casa_ms::derived::engine::MsCalEngine;
+use casa_test_support::casatestdata_path;
 use casa_test_support::measures_interop::MeasuresOracle;
-use casa_test_support::{CasaTestDataTier, casatestdata_path_for_tier};
 
 fn refim_cband_g37line_ms_path() -> Option<std::path::PathBuf> {
-    casatestdata_path_for_tier(
-        CasaTestDataTier::SlowParity,
-        "measurementset/evla/refim_Cband.G37line.ms",
-    )
-    .filter(|path| path.exists())
+    casatestdata_path("measurementset/evla/refim_Cband.G37line.ms").filter(|path| path.exists())
 }
 
 #[test]

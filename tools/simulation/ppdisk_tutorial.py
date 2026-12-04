@@ -73,13 +73,13 @@ def run(engine: str, root: Path, model: Path, config: Path, repeats: int):
         from casars.tasks import importfits, simobserve, simanalyze, imhead, _runner
         render = _runner._render_task_plots
 
-        def retain(plots, payload, workspace):
+        def retain(plots, payload, workspace, plotms=None):
             name = 'observe' if any('observe' in str(p['output_file']) for p in plots) else 'analyze'
             directory = root / 'plots' / name
             directory.mkdir(parents=True, exist_ok=True)
             (directory / 'plots.json').write_text(json.dumps(plots))
             shutil.copy2(payload, directory / 'arrays.bin')
-            return render(plots, payload, workspace)
+            return render(plots, payload, workspace, plotms)
 
         _runner._render_task_plots = retain
     header = imhead(model.name)

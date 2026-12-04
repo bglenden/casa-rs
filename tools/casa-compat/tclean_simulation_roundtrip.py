@@ -7,13 +7,13 @@ call CASA's `simanalyze` makes, and the matrix driver compares them.
 Evidence tooling, not a runtime dependency. Run under CASA 6.7.6.14's
 Python:
 
-    CASA_PYTHON -I tools/casa-compat/tclean_simulation_roundtrip.py \\
+    "$CASA_RS_CASA_PYTHON" -I tools/casa-compat/tclean_simulation_roundtrip.py \\
         --out OUT --simobserve TARGET/release/simobserve \\
-        --casatestdata /Volumes/home/casatestdata \\
+        --casatestdata "$CASA_RS_TESTDATA_ROOT" \\
         --casars-python VENV/bin/python
 
-Each scenario of `SCENARIOS` runs casa-rs's `simobserve` task binary
-(`crates/casars-simulation`, through `--json-run`) noise-free on a sky
+Each scenario runs casa-rs's `simobserve` binary with `--json-run`
+noise-free on a sky
 model from casatestdata, with an antenna configuration from CASA's data
 directory (by path, through CASA's `ctsys.resolve`), in
 `OUT/sim/<scenario>`. The tclean call is CASA's own:

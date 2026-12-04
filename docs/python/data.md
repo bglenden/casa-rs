@@ -5,14 +5,11 @@ Use `casars.tools` to work with image and table files in process.
 
 ## Object protocol
 
-- `protocol_info()` returns the stable object protocol descriptor.
-- `schema_bundle()` returns the canonical schema bundle for the
-  `casars.tools` classes.
-
-The descriptor names `casars_data_objects`, version `1`, with surface
-kind `object`. Each tool's projection supplies its module, class and
-argument order. The bundle describes the Python binding's supported
-methods and records its shared components.
+Call `casars.data.protocol_info()` to identify the object protocol and
+`casars.data.schema_bundle()` for the tool classes, supported methods and
+shared component schemas. See the
+[provider contracts](../provider-contracts.md#object-surfaces) for the shape
+of a tool's Python projection.
 
 ## Images
 
@@ -306,33 +303,14 @@ Set `silent=True` to skip requested coordinate types that already exist.
 Sources with image attribute groups are tracked in
 [#1625](https://github.com/bglenden/casa-rs/issues/1625).
 
-### Migrate an existing image reader or writer
+### Read a region or plane
 
-The former `casars.data.Image` and `casars.Image` exports have been retired.
-Create an `image()` tool, call `open(path)`, and call `done()` when finished.
-
-| Previous operation | CASA image tool |
-| --- | --- |
-| `shape`, `pixel_type`, `units` | `shape()`, `pixeltype()`, `brightnessunit()` |
-| `coordinate_system`, `misc_info` | `coordsys().torecord()`, `miscinfo()` |
-| `image_info` | `torecord()["imageinfo"]`, or `restoringbeam()` for beam quantities |
-| `mask_names`, `default_mask_name` | `maskhandler("get")`, `maskhandler("default")` |
-| `get_slice(start, shape, stride=...)` | `getchunk(blc=start, trc=last, inc=stride)` |
-| `get_mask_slice(...)` | `getchunk(..., getmask=True)` |
-| `put_slice(pixels, start)` | `putchunk(pixels, blc=start)` |
-
-`blc` and `trc` are inclusive zero-based pixel coordinates.
-For each axis, calculate `last = start + (shape - 1) * stride`.
-To read a plane, give that axis the same start and end, and squeeze that
-axis from the resulting array. Use `casars.imexplore.data` for a plane with
-its native NumPy dtype, mask and WCS.
-
-Like CASA, `getchunk` returns real pixels as `float64` and complex pixels as
-`complex128`. Use the storage type from `pixeltype()` if your caller needs
-the original width. An unmasked chunk returns an all-true mask. Use
-`maskhandler("default")` if your caller distinguishes a missing default mask.
-CASA returns `[""]` for a missing default mask and `["T"]` when listing an
-unmasked image.
+In `ia.getchunk(blc=start, trc=last, inc=stride)`, both bounds are inclusive
+zero-based pixel coordinates. For each axis, use
+`last = start + (shape - 1) * stride`. Set `getmask=True` to read validity
+instead of pixels. As in CASA, real chunks use `float64` and complex chunks
+use `complex128`. For a plane with its native NumPy dtype, mask and WCS, use
+`casars.imexplore.data`.
 
 ### Stitch independently CLEANed pointings
 

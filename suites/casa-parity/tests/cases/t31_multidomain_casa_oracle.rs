@@ -11,7 +11,7 @@ use std::{
 
 use casa_images::PagedImage;
 use casa_imaging::{ImagingOutcome, ResourcePolicy, execute};
-use casa_test_support::{CasaTestDataTier, casatestdata_path_for_tier};
+use casa_test_support::casatestdata_path;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -35,8 +35,8 @@ fn t31_multidomain_geometry_matches_frozen_casa_dirty_and_hogbom() -> Result<(),
     let casa_root = PathBuf::from(
         std::env::var_os(CASA_PREFIX_ENV).ok_or("CASA_RS_T31_CASA_PREFIX is not set")?,
     );
-    let source = casatestdata_path_for_tier(CasaTestDataTier::SlowParity, DATASET)
-        .ok_or("slow-parity casatestdata root is unavailable")?;
+    let source =
+        casatestdata_path(DATASET).ok_or("slow-parity casatestdata root is unavailable")?;
     let staging = tempfile::tempdir()?;
     let measurement_set = staging.path().join("refim_twopoints_twochan.ms");
     copy_tree(&source, &measurement_set)?;

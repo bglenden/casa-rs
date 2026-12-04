@@ -158,12 +158,9 @@ fn working_copy(root: &TempDir, source: &Path) -> PathBuf {
 }
 
 fn multiobs() -> PathBuf {
-    casa_test_support::casatestdata_path_for_tier(
-        casa_test_support::CasaTestDataTier::SlowParity,
-        "measurementset/alma/multiobs.ms",
-    )
-    .filter(|path| path.exists())
-    .expect("CASA_RS_TESTDATA_ROOT must provide measurementset/alma/multiobs.ms")
+    casa_test_support::casatestdata_path("measurementset/alma/multiobs.ms")
+        .filter(|path| path.exists())
+        .expect("CASA_RS_TESTDATA_ROOT must provide measurementset/alma/multiobs.ms")
 }
 
 /// Run a writable operation on a private fixture and return CASA's logs.

@@ -85,6 +85,7 @@ IMAGING_FIELDS = {
     "casa_gridder",
     "cell_arcsec",
     "casa_pblimit",
+    "cf_resident_mb",
     "chanchunks",
     "channel_count",
     "channel_start",
@@ -4251,6 +4252,7 @@ def _allowed_fields(value: dict[str, Any], allowed: set[str], source: str) -> No
 
 def _validate_imaging_types(imaging: dict[str, Any], source: str) -> None:
     integers = {
+        "cf_resident_mb",
         "chanchunks",
         "channel_count",
         "channel_start",

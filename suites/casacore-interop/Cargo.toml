@@ -314,8 +314,8 @@ path = "tests/real_importvla_parity.rs"
 required-features = ["cpp-interop-tests"]
 
 [[test]]
-name = "spectral_conversion_xp1_debug"
-path = "tests/spectral_conversion_xp1_debug.rs"
+name = "spectral_conversion_xp1"
+path = "tests/spectral_conversion_xp1.rs"
 required-features = ["cpp-interop-tests"]
 
 [[test]]

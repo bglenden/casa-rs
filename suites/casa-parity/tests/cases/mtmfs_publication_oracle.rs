@@ -12,7 +12,7 @@ use std::{
 use casa_coordinates::{CoordinateModel, StokesType};
 use casa_images::PagedImage;
 use casa_imaging::{ImagingOutcome, ImagingRequest, ResourcePolicy, execute};
-use casa_test_support::{CasaTestDataTier, casatestdata_path_for_tier};
+use casa_test_support::casatestdata_path;
 use serde_json::json;
 
 use super::imaging;
@@ -60,8 +60,8 @@ fn t44_application_mtmfs_publishes_frozen_casa_product_contract() -> Result<(), 
     let output = PathBuf::from(
         std::env::var_os(OUTPUT_ENV).ok_or("CASA_RS_T44_APPLICATION_PREFIX is not set")?,
     );
-    let source = casatestdata_path_for_tier(CasaTestDataTier::SlowParity, DATASET)
-        .ok_or("slow-parity casatestdata root is unavailable")?;
+    let source =
+        casatestdata_path(DATASET).ok_or("slow-parity casatestdata root is unavailable")?;
     if !source.is_dir() {
         return Err(format!("T44 MeasurementSet is missing at {}", source.display()).into());
     }

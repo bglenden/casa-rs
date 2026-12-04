@@ -63,6 +63,9 @@ def stable_identity_projection(identity: dict[str, Any]) -> dict[str, Any]:
     byte-identical frozen runtime to be verified on a larger host.
     """
 
+    if isinstance(identity, dict) and "configuration" not in identity:
+        validate_identity(identity, stable=True)
+        return copy.deepcopy(identity)
     validate_identity(identity, stable=False)
     projected = copy.deepcopy(identity)
     projected.pop("configuration", None)
@@ -84,9 +87,6 @@ def stable_identity_projection(identity: dict[str, Any]) -> dict[str, Any]:
 
 
 def stable_identity_sha256(identity: dict[str, Any]) -> str:
-    if isinstance(identity, dict) and "configuration" not in identity:
-        validate_identity(identity, stable=True)
-        return canonical_sha256(identity)
     return canonical_sha256(stable_identity_projection(identity))
 
 
@@ -374,7 +374,12 @@ def capture_runtime_identity() -> dict[str, Any]:
     return identity
 
 
-def validate_result(value: Any, *, expected_casa_version: str | None = None) -> None:
+def validate_result(
+    value: Any,
+    *,
+    expected_casa_version: str | None = None,
+    allow_pathless: bool = False,
+) -> None:
     if not isinstance(value, dict):
         raise IdentityError("runtime identity result must be an object")
     if value.get("schema_version") != SCHEMA_VERSION:
@@ -389,7 +394,7 @@ def validate_result(value: Any, *, expected_casa_version: str | None = None) -> 
     identity = value.get("identity")
     if not isinstance(identity, dict):
         raise IdentityError("runtime identity result.identity must be an object")
-    validate_identity(identity, stable=False)
+    validate_identity(identity, stable=allow_pathless and "configuration" not in identity)
     digest = value.get("identity_sha256")
     if digest != stable_identity_sha256(identity):
         raise IdentityError("runtime identity digest does not match its payload")

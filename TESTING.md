@@ -1,7 +1,7 @@
 # Testing Strategy
 
 Truth class: normative
-Last reality check: 2026-11-27
+Last reality check: 2026-12-03
 Verification: just docs-check (policy); applicable domain gates below (code)
 
 ## Test categories
@@ -43,8 +43,8 @@ Verification: just docs-check (policy); applicable domain gates below (code)
   `OracleError::Unavailable` in builds without the C++ backend.
 - Set `CASA_RS_TESTDATA_ROOT` for tests and scripts that use a shared
   casatestdata checkout. The resolver also searches local checkouts such as
-  `../casatestdata`. Long gates preflight and report the selected root, and
-  choose a root containing all required paths.
+  `../casatestdata`. Long gates preflight the first existing root and report
+  any required paths missing there.
 - Tutorial parity datasets are registry-backed and staged separately under
   `CASA_RS_TUTORIAL_DATA_ROOT/tutorial-parity/...`. Select them explicitly
   for tutorial gates.
@@ -78,117 +78,48 @@ Verification: just docs-check (policy); applicable domain gates below (code)
 
 ## Commands and CI
 
-- During development, use the cheapest meaningful regression/demonstration
-  check. Before pushing a stable diff, run one affected validation batch as
-  described in `AGENTS.md`, "Checks And Merging". Docs-only changes need
-  `just docs-check`. CI supplies affected or workspace coverage; avoid
-  repeating its green results locally. `just quick` reproduces the broad
-  local gate. Use `just verify` for an explicitly required milestone or
-  release.
-- Imaging T1 end-to-end tier: `CARGO_INCREMENTAL=0 cargo test -p casars-cli --test t1`
-- Performance and evidence tool tests (`suites/perf/imager`, pytest):
-  `just perf-tools-test`. CI's `perf_tools` job enforces them; `just quick`
-  runs them when the host's `python3` has pytest, numpy, scipy and
-  matplotlib, and prints a skip notice otherwise. A tool whose casa-rs inputs
-  are deleted goes with them
-- Smoke/release gate: `just smoke`
-- Blocking C++ interop release gate: `just release-cpp-interop`
-- Informational release performance suite: `just release-perf`
-- `just arch-check` includes source lengths, module layout, and dependency
-  checks. Use `just docs-check` for documentation and generated references.
-  Run `CARGO_INCREMENTAL=0 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
-  to build the Rust API documentation. For Linux docs.rs readiness, check
-  `DOCS_RS=1 cargo doc -p casa-fft -p casa-imaging --no-deps` with FFTW installed.
-- Use `cargo package --no-verify` with all libraries selected to package the
-  unpublished dependency graph together. Inspect each `.crate` for required
-  sources, its README, and registry size before publishing. Run
-  `python3 scripts/test-rust-packages.py target/package` to build a standalone
-  consumer from the archived manifests and sources. Pass crate names after
-  the archive directory to split the build across hosts.
-- Suite install gate: `scripts/test-install-suite.sh [--hide-checkout]`
-  builds the release executables and wheel, installs the suite into a
-  temporary root, and checks its commands on `PATH`, a task run from its
-  command and from the suite's Python with the suite binaries hidden and
-  an empty `PATH`. The script's `--hide-checkout` option also moves the source
-  checkout aside during the installed checks.
-- CASA task inventory: `python3 scripts/check-casa-inventory.py`, a step of
-  `just arch-check`, needs no CASA. It checks the CASA 6.7.6.14 fixtures in
-  `resources/casa-compat/casa-6.7.6.14/` and the generated compatibility
-  reference inputs. MkDocs generates the published page at build time.
-  Use `--report` to print its Markdown or `--write` to refresh the tracked
-  runtime JSON. The reviewed semantics
-  (`resources/casa-compat/semantics/`) pin evidence to exact commits, which
-  must be on `main` or kept by the `evidence-pins` branch: a squash merge
-  leaves a pull request's own commits reachable from its branch alone (its
-  `EVIDENCE-PINS.md` says how to add one). CASA compatibility acceptance also
-  needs `scripts/test-casa-inventory.sh`, which compares the fixtures with an
-  installed CASA 6.7.6.14 (`CASA_RS_CASA_PYTHON` or `/Applications/CASA.app`)
-  and fails, rather than skips, without it
-- `just quick` includes `scripts/test-task-cli-hosts.py`, which builds and
-  runs every one-shot task binary and checks the shared task front end's
-  discovery, help, refusals, non-executing actions and exit classification
-  at the process boundary
-- Heavy parity suites: `scripts/test-slow.sh`
-- Release/tag-only CI-like coverage: `scripts/run-coverage.sh --ci-like`
-- `scripts/ci-local.sh pr` runs the broad Rust, Python package and installer
-  jobs locally. `scripts/ci-local.sh tag` adds smoke and coverage. For selected
-  Rust packages, use `scripts/test-workspace.sh -p PACKAGE` and repeat `-p`
-  for additional packages.
+Use `just --list` for maintained entry points. `just quick` runs the broad
+local gate and `just verify` adds the Python package suite. Select the
+affected domain gates below for a PR. The installer test with
+`--hide-checkout` verifies an installed task and Python call while the source
+checkout and suite executables are hidden.
+
+`scripts/check-casa-inventory.py` validates the pinned CASA task and tool
+inventory without CASA. Use `--report` for Markdown and `--write` to
+regenerate the runtime inputs. Reviewed semantics pin evidence to exact
+commits reachable from `main` or `evidence-pins`, so squash merges preserve
+every cited blob. The `evidence-pins` branch documents its workflow. For
+compatibility acceptance, `scripts/test-casa-inventory.sh` needs the actual
+CASA release, as do the independent paired tests below.
+
+For Rust package validation, package the publishable libraries together
+with `cargo package --no-verify`, inspect the archives, and build a standalone
+consumer from those archives with `scripts/test-rust-packages.py`.
 
 ### Local validation and exceptional CI
 
-Opening, pushing or marking a PR ready does not start CI. Validate the
-affected behavior locally and record the commands, results and required
-review in the PR. Use the corresponding checks for affected interfaces and
-consumers, including the CASA, casacore, performance and resource gates
-required by the change. Merge after the evidence is green.
-
-Dispatch hosted checks only when a required platform, CI workflow, toolchain,
-packaging or integration result cannot be established locally, or when the
-owner requests it. Name the missing evidence in the PR. Reuse any current
-green evidence for the same coverage.
-
-For an affected run on a PR branch in this repository, fetch its base and
-head, then use the full SHA of their merge base.
+PRs use local evidence by default. Dispatch a specific hosted job when an
+applicable platform, toolchain or workflow cannot be reproduced locally, or
+when the owner requests it. Record the reason and exact tested head in the PR.
+Fetch enough history to identify the merge base for an affected run.
 
 ```bash
 gh workflow run ci.yml --ref <pr-branch> -f scope=affected -f base_sha=<merge-base-sha>
 ```
 
-The affected run selects jobs from the diff against the supplied ancestor
-and Cargo's direct dependency graph. Unknown paths, build configuration or
-an incomplete package graph select full coverage. An invalid base fails the
-run. Use `scope=static` for formatting, SPDX, architecture and docs checks
-only, or `scope=full` when the named gap requires all jobs. Check the run's
-event, tested head SHA, selected jobs and conclusion before merging with
-`--match-head-commit`. For fork PRs that need hosted validation, use a
-same-repository branch of the reviewed revision only with authorization.
-
-Nightly CI tests `main` broadly. Version tags run that full suite plus smoke
-and coverage. Release asset publication waits for all of those checks to
-pass. The documentation site builds and publishes from `main` nightly
-and can be refreshed with a manual run on `main`.
+Use static, affected, full or release scope as required by the missing
+evidence. Verify selected jobs and their results on the revision before
+merging. A hosted branch for a fork PR requires authorization. Nightly CI
+covers `main`, and tagged release CI gates publication.
 
 ## Evidence source and turnaround
 
-A required gate needs one current green result from either a local run or a
-hosted run of the same command or documented equivalent coverage, not both.
-Once one accepted environment is green, do not wait for or repair the other
-solely to duplicate the result; use the second environment only to diagnose
-a failure, resolve genuine platform-specific uncertainty, or satisfy an
-explicit user request. A narrower hosted job cannot stand in for a broader
-required gate such as `just verify`.
-
-Follow AGENTS.md's "Continuation and Blockers" while checks run. Continue
-actionable work in the assigned queue, verify required results and handle
-reported failures. A passing local result does not waive investigating a
-reported failure.
-
-Green evidence remains valid until a code, test, build, dependency, or
-runtime-configuration change could affect that gate. Review inspects the
-commits after the tested revision and reuses the result when they contain
-only documentation, planning, or workflow-policy changes; if executable
-changes intervened, rerun only the affected gate.
+One current result in an accepted environment satisfies a gate with the
+same coverage. Use a second environment to investigate failure, cover a
+platform difference or meet an explicit request. A narrower job cannot
+stand in for a broader required gate. Reuse results across changes only
+when code, test inputs, dependencies and configuration affecting the gate
+are unchanged.
 
 ## Domain gates
 
@@ -651,19 +582,8 @@ scientific failure.
 
 ## Releases and waivers
 
-- Qualify the untagged release commit using the
-  [release process](docs/release-process.md#rehearse-and-qualify-the-candidate).
-  Run smoke, blocking C++ interop, suite installation, and slow parity. Dispatch
-  CI with `scope=release` for full hosted checks and coverage. Version-tag CI
-  runs the release checks again before publication.
-- To reproduce coverage locally, run
-  `scripts/run-coverage.sh --ci-like --casa-pairs`. Run the informational
-  performance suite with `just release-perf`.
-- Release performance evidence is informational by default and becomes
-  blocking only when `CASA_RS_ENFORCE_PERF=1`.
-- Slow CASA parity checks run when the work touches those concerns.
-
-An owner's "merge as-is" waives a pull request's review and check gates
-(`AGENTS.md`). Do not describe waived evidence as passing. The waiver changes
-process evidence only, never the accepted behavior or the
-persistent-interoperability contract.
+Use the [release process](docs/release-process.md) for the untagged candidate's
+required gates. Performance evidence is informational unless
+`CASA_RS_ENFORCE_PERF=1` is set. The owner may waive named review or check
+gates. Record a waiver as a waiver and preserve behavioral and interop
+acceptance.

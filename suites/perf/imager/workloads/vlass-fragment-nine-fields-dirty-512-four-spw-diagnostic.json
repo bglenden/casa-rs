@@ -75,14 +75,14 @@
     "repeats": 1,
     "warmups": 0,
     "run_label": "t51-reader-nine-fields-512-four-spw",
-    "storage_label": "GLENDENNING-vlass-archive",
+    "storage_label": "vlass-archive",
     "ms_staging": "direct",
     "skip_profile": "1",
     "cf_cache_role": "cold",
     "evidence_role": "diagnostic_ladder"
   },
   "review": {
-    "required_reviewer": "Brian",
+    "required_reviewer": "owner",
     "requires_human_acceptance_before_done": false,
     "required_evidence_roles": ["diagnostic_ladder"]
   },

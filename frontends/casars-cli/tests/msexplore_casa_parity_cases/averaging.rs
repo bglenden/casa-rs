@@ -199,7 +199,7 @@ fn amplitude_vs_time_avgfield_tracks_casa_plotms_xy_values() {
 fn amplitude_vs_time_avgspw_tracks_casa_plotms_xy_values() {
     if !plotms_multi_spw_dataset_available() {
         eprintln!(
-            "CASA parity skipped: missing ref_vlass_wtsp_creation.ms under CASA_RS_TESTDATA_ROOT, ../casatestdata, or ~/SoftwareProjects/casatestdata"
+            "CASA parity skipped: missing ref_vlass_wtsp_creation.ms under CASA_RS_TESTDATA_ROOT or ../casatestdata"
         );
         return;
     }

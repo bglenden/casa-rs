@@ -132,8 +132,6 @@ def resolve_testdata_root(repo: Path, explicit: Path | None) -> Path:
 
     candidates = [
         repo.parent / "casatestdata",
-        Path.home() / "SoftwareProjects" / "casatestdata",
-        Path("/Volumes/home/casatestdata"),
     ]
     for candidate in candidates:
         if (candidate / DATASET_RELATIVE).is_dir():

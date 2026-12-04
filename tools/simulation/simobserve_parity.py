@@ -4,21 +4,21 @@
 
 Run under CASA 6.7.6's Python:
 
-    /Applications/CASA.app/Contents/MacOS/python3 tools/simulation/simobserve_parity.py \\
+    "$CASA_RS_CASA_PYTHON" tools/simulation/simobserve_parity.py \\
         --out OUT --casars-bin TARGET/release/simobserve \\
-        --casatestdata /Volumes/home/casatestdata \\
+        --casatestdata "$CASA_RS_TESTDATA_ROOT" \\
         --atmosphere-model TARGET/release/examples/at_tool_quantities
 
 Each case of `CASES` runs CASA's `simobserve` in `OUT/casa` and casa-rs's
-task binary (`crates/casars-simulation`, through `--json-run`) in
+task binary with `--json-run` in
 `OUT/casars`, on the same inputs, copied from casatestdata to `OUT/inputs`.
 Both find the antenna configurations in CASA's data directory
 (`~/.casa/data/alma/simmos`). A case CASA refuses must be refused by
 casa-rs with CASA's message, leaving the same files. The comparison
 checks:
 
-- **the files** each leaves in its project directory, without the graphics
-  (`.png`, `.quick.psf`), which come in Phase 5e;
+- **the files** each leaves in its project directory, excluding plot PNGs
+  and the quick PSF;
 - **the pointing file**, `<stem>.ptg.txt`, byte for byte;
 - **the images** (`.skymodel`, `.compskymodel` and their flat images):
   shape, brightness unit, coordinate values to 1e-12, pixels to 1e-6 of

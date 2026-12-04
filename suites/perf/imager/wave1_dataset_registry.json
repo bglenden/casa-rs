@@ -1,7 +1,6 @@
 {
   "schema_version": 1,
   "root_env": "CASA_RS_IMPERF_DATA_ROOT",
-  "external_root_hint": "/Volumes/GLENDENNING/casa-rs-imperformance",
   "description": "Deterministic simulated imaging datasets for ImPerformance Wave 1.",
   "small_tier_policy": "Small-tier datasets target roughly 1 GiB while preserving full-track uv coverage for visually useful dirty/clean signoff images; they use fewer channels than medium/large tiers.",
   "large_tier_policy": {
@@ -12,18 +11,15 @@
   "tiers": {
     "small": {
       "target_size_bytes": 1073741824,
-      "storage_label": "well-below-memory",
-      "external_root_required": false
+      "storage_label": "well-below-memory"
     },
     "medium": {
       "target_size_bytes": 34359738368,
-      "storage_label": "about-memory",
-      "external_root_required": true
+      "storage_label": "about-memory"
     },
     "large": {
       "target_size_bytes": 107374182400,
-      "storage_label": "larger-than-memory",
-      "external_root_required": true
+      "storage_label": "larger-than-memory"
     }
   },
   "instruments": {

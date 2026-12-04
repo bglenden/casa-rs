@@ -6,6 +6,8 @@ in `.ps.zarr`.
 
 ## Python format support
 
+The matrix links each format claim to its workflow or acceptance test.
+
 | Public Python parameter | Operation | MSv2 | MSv4 | End-to-end tests |
 | --- | --- | --- | --- | --- |
 | `tools.simulator.open(ms=…, outformat=…)` | Create a simulated observation at `close()` | Default or `outformat="msv2"` | `outformat="msv4"` with [simulation limits](#simulate-an-observation), including single-antenna SDGrid | [CASA and XRADIO simulation checks][simulator-tests] and [SDGrid creation][simulator-tp-tests] |
@@ -91,41 +93,74 @@ in `.ps.zarr`.
 [msmetadata-format-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_tools_msmetadata_formats.py
 [format-matrix-tests]: https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py
 
+## Choose the output format
+
+The input format is detected from the store. Give both `outputvis` and
+`outformat` to choose the destination and format explicitly. With
+`outformat` omitted, `msconvert` selects the other format. Replacing an
+existing destination requires `overwrite=True`.
+
+```python
+from casars import tasks
+
+converted = tasks.msconvert(
+    vis="target.ms", outputvis="target.ps.zarr", outformat="msv4"
+)
+print(converted.value["losses"])
+```
+
+## Conversion limits
+
+Keep the original store until you have reviewed the completion's
+`value["losses"]` and the task logs. Same-format rewrites can also omit
+metadata, such as MSv2 `HISTORY` and `OBSERVATION.LOG`.
+
+- MSv4 folds MSv2 row flags into element flags. The original row flags
+  and `FLAG_CATEGORY` cannot be reconstructed from that store.
+- Conversion carries the active observation and reports omitted named MSv4
+  flag snapshots. Keep the original processing set for those snapshots.
+  The writers require shared flags, so selecting a snapshot explicitly in
+  `datagroups` raises an error.
+- MSv4 carries weights. When converting to MSv2 without source `SIGMA`,
+  the task derives it as `1 / sqrt(WEIGHT)` for positive weights.
+- Conversion uses the stated XRADIO field and antenna names. A round trip
+  can therefore change the original MSv2 names, and catalogue window IDs can
+  differ when unused windows are omitted.
+- MSv2 output fills missing time/baseline cells with flagged rows by default.
+  Set `padding="omitted"` to skip those cells.
+
 ## Summarize flags
 
-Use `tasks.flagdata(vis="target.ps.zarr", mode="summary")` to count stored flags and acquired samples in an MSv4
-processing set, or run mutating/calculating modes (`manual`, `clip`, `quack`, `shadow`, `elevation`, `tfcrop`, `rflag`, `extend`, `antint`, and `list`) directly against MSv4.
-A mutating MSv4 apply creates one snapshot by default, including a list of
-several agents. To skip it, use `flagbackup=False`. Summary and calculate
-calls leave versions untouched. `savepars=True` requires an explicit
-`outfile` path on MSv4.
-
-Combine standard MS selection parameters (`field`, `scan`, `spw` including channel ranges such as `spw="0:8~15"`, `antenna`, `timerange`, `uvrange`, `observation`, `intent`, and `correlation`); `msselect`/TaQL expressions remain MSv2-only and fail at `msselect`. For `summary`, the report uses the stored antenna and field names, numeric scan names, and the processing set's window IDs, with `array="-1"` because MSv4 omits native `ARRAY_ID`. Channel breakdowns follow the frequency order stored in the input, and rows with all nonfinite weights are treated as grid padding and omitted.
+Use `tasks.flagdata(vis="target.ps.zarr", mode="summary")` for stored flags
+and acquired samples. Combining field, scan, antenna, time, observation,
+intent, correlation, and channel-range selection is supported. Use MSv2 for
+`msselect`/TaQL expressions. The summary reports `array="-1"` for MSv4 and
+omits padding cells whose weights are all nonfinite.
+On MSv4, `savepars=True` requires an explicit `outfile`.
 
 ## Save and restore flag versions
 
-Save the current MSv4 boolean flags with
-`tasks.flagmanager(vis="target.ps.zarr", mode="save", versionname="before_clip")`.
-Each partition stores an independent flag array under the `flagversion_before_clip`
-data group, sharing the active group's visibilities, weights, UVW, and field
-and source metadata. `mode="list"` reports complete versions across all
-partitions. `mode="restore"` applies a saved mask to the active flags with
-`merge="replace"`, `"or"`, or `"and"`. Restore requires the saved and active
-flag layouts to match. If writing is interrupted, rerun the restore with the
-same version and merge mode to complete the update.
+```python
+from casars import tasks
 
-`flagdata` uses the same version storage and the next available
-`flagdata_N` name. It validates the MSv4 selection and the flag targets
-before saving, then holds the write intent through the update. An agent
-whose selected data group has separate flags outside the active
-`flagmanager` target raises a `flagbackup` error before mutating any flags.
-An active group that aliases a saved flag array cannot be updated, even
-with backups disabled. The MSv2 route retains CASA's earlier backup timing
-for failed selections.
+tasks.flagmanager(vis="target.ps.zarr", mode="save", versionname="before_clip")
+tasks.flagmanager(vis="target.ps.zarr", mode="list")
+tasks.flagmanager(vis="target.ps.zarr", mode="restore", versionname="before_clip")
+```
+
+MSv4 flag versions are independent boolean arrays in named XRADIO
+`flagversion_*` data groups. Restore requires a matching layout across
+partitions. After an interruption, rerun the restore with the same version
+and merge mode.
+
+A mutating `flagdata` apply makes one `flagdata_N` backup by default, even
+for a list of agents. Use `flagbackup=False` to skip it. Summary and
+calculate calls leave versions untouched. MSv4 validates selection and
+flag targets before saving. If selected groups have separate flags, backup
+requires a target aligned with the data that the task will change. A group
+that aliases a saved flag array refuses mutation even with backups disabled.
 
 ## Summarize an observation
-
-Use `tasks.listobs` for the CASA summary record and its text listing.
 
 ```python
 from casars import tasks
@@ -136,72 +171,21 @@ summary = tasks.listobs(
 print(summary["numrecords"])
 ```
 
-An empty `listfile` sends the listing to the task log. With `verbose=False`
-the text omits the per-scan table and the record still contains scan metadata.
-With `listunfl=True` the MSv2 listing includes effective unflagged row counts.
-`overwrite=True` permits replacing an existing listing. Set `selectdata=False`
-to include the entire observation. Combine selection terms in scalar CASA
-expressions such as `scan="1,3"`. An active nonempty `feed` selector or a
-nonempty selector list raises an error. The native reader controls its memory
-budget independently of the accepted CASA `cachesize` argument.
+On MSv4, `listobs` and `msexplore(preset="none", format="json")` summarize
+the base group. Use the field, scan, and spectral-window IDs reported for
+the same store, and a single strict UTC time comparison such as
+`timerange="<2014/09/20/10:37:40.800000"`. The time comparison excludes
+centres at the bound. Scan and window predicates take numeric IDs, lists,
+or ranges. Summary selection uses whole windows. Use an exact, unambiguous
+field name or a catalogue field ID. An XRADIO decimal suffix can be omitted
+when the alias identifies only one field.
 
-On MSv4, `listobs` uses the field, scan, time and window selection described
-below. The scan record reports `StateId=-1` and the listing uses
-`ArrayID=-1` because MSv4 lacks those MSv2 identifiers. Use the `SpwIds`
-from the same store's summary when constructing a window selection.
-MSv4 unflagged row counts and CASA's other selectors are currently
-unavailable in `listobs`.
-
-Use `tasks.msexplore(vis="target.ps.zarr", preset="none", format="json")`
-for a structured summary of an MSv4 processing set. The profile reads the
-`base` data group and requires decimal scan names that identify distinct
-scan numbers, a release date, fixed J2000 fields, and the stored integration
-interval. Occupied integrations must have finite timestamps. A named source
-referenced by a base-group acquisition needs a stored source direction.
-The catalogue must fit the CASA-style summary. When an effective
-integration time is absent, the summary uses the stored interval for the
-mean exposure.
-
-The row and scan counts use the XRADIO convention that a cell full of
-nonfinite weights is padding. A fully flagged acquisition with any finite
-weight, including zero, still counts. MSv4 has no native `ARRAY_ID` or
-`STATE_ID`. Its scan summaries use `array_id=-1`, an empty `state_ids`
-list, and the contributing partitions' scan intents. The displayed field,
-source, window, and data-description IDs belong to the base-group summary's
-namespace.
-The observation-level time range remains unset when the store does not
-declare it. Field times inferred from the acquisitions use the existing
-conversion convention. MSv4 summary supports terminal output and JSON or
-text files named by `output` with `preset="none"`. With `selectdata=True`,
-it accepts one literal `field` name or summary-catalogue field ID, a numeric `scan` or `spw` ID,
-list or inclusive range, and one strict `timerange` comparison. The filters
-intersect. A disjoint combination returns an empty selected summary.
-
-Use the `spectral_window_id` values in `spectral_windows` from an
-unselected report of the same store. For MSv2, these are the native
-SPECTRAL_WINDOW row numbers. MSv4 uses the report's base-catalogue window
-IDs, which can differ from an original MSv2's row numbers. Selection keeps
-the reported IDs and each window's full channel descriptor. MSv4 summaries
-refuse channel qualifiers such as `spw="0:8~15"`.
-
-Write the time comparison as `<YYYY/MM/DD/hh:mm:ss[.fraction]` or
-`>YYYY/MM/DD/hh:mm:ss[.fraction]` in UTC. For example,
-`timerange="<2014/09/20/10:37:40.800000"` selects integrations centred
-before that instant. Either comparison excludes a centre at the bound.
-MSv4 refuses other time expressions, including times that need a date
-or tolerance from a default row.
-
-For example, a field stored as `target_0` by XRADIO's MSv2 converter can
-be selected with `field="target", scan="1"` when `target` identifies one
-catalogue field. The report keeps the stored label. An alias removes only
-a canonical decimal suffix such as `_0` or `_12`. If more than one field
-has the alias, or the alias also matches another stored name, use an
-unambiguous stored name or catalogue ID.
-Field patterns, other selectors and edits require a different workflow on
-MSv4.
-
-For the CASA tool's per-field summary record, open the store in read-only
-mode and use `summary()` with its default report controls.
+The MSv4 summary profile requires fixed J2000 fields, decimal scan names
+and the stored integration interval. A scan reused across observing sessions
+can be ambiguous for a scan-keyed report. Padding has all nonfinite weights.
+A fully flagged cell with any finite weight, including zero, counts as an
+acquisition. MSv4 lacks native array and state IDs. `listobs` reports
+`ArrayID=-1` and `StateId=-1` and supports unflagged row counts on MSv2.
 
 ```python
 from casars import tools
@@ -214,21 +198,11 @@ finally:
     ms.close()
 ```
 
-The MSv4 `ms` tool keeps the processing set it opened. Each summary rereads the
-base metadata and uses that catalogue to interpret the stored weights.
-An exchanged directory requires a fresh open. Its scan records use
-`StateId=-1` and report
-occupied row counts and effective integration times. A scan number
-shared by distinct observing sessions is unavailable in the tool's
-scan-number-keyed record. For a read-only MSv4 attachment, `open`, `summary`,
-`metadata`, `name`, `iswritable`, `nrow(selected=...)`, `selectinit`, `select`,
-`msselect`, `selectchannel`, `selectpolarization`, `msselectedindices`,
-`getdata` (reading `"base"`, `"corrected"`, and `"model"` data groups when
-stored and returning empty arrays for absent optional groups like MSv2, without
-`ifraxis`/`average`), `reset`, `close`, and `done` are supported, along with
-standalone `msseltoindex(vis=...)`. Write operations, `selecttaql`, `split`,
-`writehistory`, `selectpolarization` Stokes conversions, `getdata(ifraxis=True)`,
-and `getdata(average=True)` raise `NotImplementedError`.
+A read-only MSv4 attachment supports selection and `getdata` on the stored
+base, corrected, and model groups. Optional absent visibility groups return
+empty arrays. Use MSv2 for writes, TaQL, Stokes conversions in
+`selectpolarization`, and the `ifraxis` and `average` data layouts. Reopen
+the tool if a path is exchanged for a different processing set.
 
 ## Export antenna declination
 
@@ -242,19 +216,17 @@ tasks.plotms(
 )
 ```
 
-This MSv4 profile uses one UTC dataset's base group, one autocorrelation,
-decimal scan names and at least four distinct J2000 beam pointing samples
-for the selected antenna. Use the exact stored antenna name. The text
-reports time in MJD seconds and declination in degrees, with the verbose
-identifiers from that store's catalogue. It includes an acquired sample
-when at least one channel/correlation is clear. For native MSv2 this
-geometry plot uses the element flags even if `FLAG_ROW` is set. A conversion
-that folds that row flag into every MSv4 element flag makes the sample
-invisible in the export.
+Use the exact stored antenna name. The MSv4 profile requires one UTC data
+set, one autocorrelation and at least four distinct J2000 beam pointing
+samples. It exports MJD seconds and degrees. A sample contributes if any
+element is clear. If a conversion folded a row flag into the element flags,
+that sample can disappear from the MSv4 plot.
 
 ## Export UV coverage
 
 ```python
+from casars import tasks
+
 tasks.msexplore(
     vis="target.ps.zarr", preset="uv_coverage",
     avgchannel=10000, avgtime=1e9, avgscan=False, avgspw=False,
@@ -262,19 +234,12 @@ tasks.msexplore(
 )
 ```
 
-This profile uses the unselected base group and reports U and V in metres.
-Choose a channel bin that covers the widest used spectral window and a
-positive time averaging interval. Each average uses one field, scan,
-observing session, spectral window and ordered baseline. The first
-occupied acquisition anchors the time bins even when flagged. Each
-acquisition with an unflagged channel–correlation pair contributes once.
-Native MSv2 also applies the stored row flag to the entire acquisition.
-The summary still counts fully flagged acquisitions. MSv4 padding with
-only nonfinite weights supplies neither an anchor nor a contribution.
-General MSv4 scatter and averaged plotting (`preset="none"` in `msexplore`,
-or `xaxis`/`yaxis` in `plotms` with `color_by`/`coloraxis`, `iteraxis`,
-`avgchannel`, `avgtime`, `avgbaseline`, `avgscan`, `avgspw`, selection, and
-PNG/SVG/PDF/TXT export) also runs directly through the observation boundary.
+Choose a channel bin covering the widest selected window. The preset
+exports U and V in metres, averaging by field, scan, observing session,
+window and ordered baseline. The first occupied cell anchors each time bin.
+Fully flagged cells supply no visibility average, and padding supplies
+neither an anchor nor a contribution. Use `preset="none"` or the CASA
+`plotms` axes for other scatter plots.
 
 ## Read the stored catalogue
 
@@ -289,130 +254,32 @@ finally:
     metadata.close()
 ```
 
-For MSv4, this also supports `nantennas`, `nfields`, `nobservations`,
-`antennastations`, `observatorynames`, and `observers`. Counts and names come
-from the catalogue read at `open()` without reading visibility or weight
-chunks. Two fields with distinct stored identities can share a displayed
-name. Antenna names are returned as stored, including any station suffix.
-`antennanames` and `antennastations` accept catalogue indices in caller
-order. Antenna-name selectors and observation filters for `antennastations`
-raise `NotImplementedError` on MSv4.
+Use stored field and antenna names and catalogue IDs from the current
+store. Field names can be ambiguous and XRADIO can suffix antenna names
+with stations. Window IDs can differ from an input MSv2's stored row
+numbers and the channel arrays follow stored order. Metadata queries
+that depend on MSv2 `STATE`, `SOURCE` or `POINTING` row identities, or
+native `ARRAY_ID`, require MSv2.
 
-`projects`, `observers`, and `observatorynames` return one entry per observing
-session. Multiple observers for a session are joined by a comma and space.
-Partitions with the same explicit session or execution identity and matching
-session metadata can share a session across constituent telescopes.
-`observatorynames` requires a consistent declared overall telescope for
-each session. `name()` returns the attachment path, including any alias.
-Reopen to see catalogue changes or to read from a replaced directory.
-
-You can also get a metadata tool from a read-only MSv4 `tools.ms`
-attachment with `ms.metadata()`. The returned tool stays attached to
-that processing set if you close or reopen the parent. If an alias now
-points at a different store, reopen the MS tool before requesting metadata
-from the new store.
-
-Use `nspw()` and `namesforspws()` to discover the stored spectral windows.
-`nchan`, `chanfreqs`, `chanwidths`, `meanfreq`, and `reffreq` take the
-catalogue window ID. Frequencies and signed widths follow the input's
-stored channel order. `wvrspws()` finds stored water-vapour radiometer
-windows by name. XRADIO conversions can omit unused MSv2 windows and
-renumber the remaining ones. `reffreq` raises `NotImplementedError` when
-the store omits the reference frequency.
-
-`nscans()`, `scannumbers()`, `intents()`, `intentsforscan()`, and
-`scansforintent()` use the stored scan names and intent declarations.
-`nscans()` counts each scan within its observing session. `scannumbers()`
-returns unique numeric scan numbers, with optional selection by catalogue
-observation ID. The intent queries use the declarations in the selected
-sessions. Scan queries that return numbers require decimal scan names.
-MSv4 stores omit native array IDs: `scannumbers()`, `spwsforscan()`,
-`scansforspw()`, `timesforscan()`, and `scansfortimes()` use the default
-`arrayid=-1`, while `spwsforscans()` and `scansforspws()` accept their
-`arrayid=0` CASA default as unselected (passing a positive array ID raises
-`NotImplementedError`).
-
-`timesforfield()`, `timesforscan()`, `timesforscans()`, and
-`timesforspws()` return unique acquired integration centres in seconds
-from MJD zero. With `perspw=True`, `timesforscan()` groups the centres
-by catalogue window ID. Empty windows return an empty array in
-`timesforspws()`. An MSv4 integration is acquired when any base-group
-weight is finite, including zero. These queries use the attached catalogue
-and read the base-group weight chunks that cover the selected integrations.
-`timesforintent()` uses one exact stored intent label.
-`fieldsfortimes()` returns fields with an acquired centre within
-`time ± tol`. `scansfortimes()` uses the span from the first to last
-acquired centre in each session, including gaps inside that scan.
-
-`fieldsforspw()`, `spwsforfield()`, `spwsforfields()`, `spwsforscan()`,
-`spwsforscans()`, `scansforspw()`, `scansforspws()`, `spwsforintent()`,
-`intentsforspw()`, `fieldsforname()`, `nbaselines()`, `baselines()`,
-`antennadiameter()`, `antennaposition()`, `antennaids(obsid=-1)`,
-`namesforfields()`, `bandwidths()`, `sourceidforfield()`, `sourcenames()`,
-`nsources()`, `fieldsforsource()`, `fieldsforsources()`, `restfreqs()`,
-`transitions()`, `timerangeforobs()`, `phasecenter()`, `refdir()`, and
-`almaspws()`/`chanavgspws()`/`fdmspws()`/`tdmspws()` read from the attached
-MSv4 catalogue and acquired-sample membership without touching visibility chunks.
-Select fields by their
-catalogue ID or exact stored name. `spwsfornames()` looks up exact
-catalogue window names, including windows with no acquired samples.
-Queries that depend on MSv2 `STATE` rows, `SOURCE`/`POINTING` row numbers, or
-native `ARRAY_ID` values raise `NotImplementedError`.
-
-`nrows()` counts acquired rows. `nrows(autoc=False)` restricts the count
-to cross-correlations. With `flagged=False`, each row contributes its
-unflagged fraction by physical bandwidth. In MSv4, those fractions use
-the stored element flags. A row with at least one finite weight,
-including zero, counts as an acquisition. A row whose weights are all
-nonfinite is padding.
-
-## Choose the output format
-
-```python
-from casars import tasks
-
-converted = tasks.msconvert(
-    vis="target.ms", outputvis="target.ps.zarr", outformat="msv4"
-)
-rewritten = tasks.msconvert(
-    vis="target.ms", outputvis="target-copy.ms", outformat="msv2"
-)
-print(converted.value["losses"])
-print(rewritten.value["losses"])
-```
-
-The input format is detected from the store. Give both `outputvis` and
-`outformat` to choose its destination and format explicitly. With
-`outformat` omitted, the task selects the other format. An existing
-destination requires `overwrite=True`.
+Catalogue reads avoid visibility chunks. Integration-time queries use
+the base weights to distinguish acquired cells from padding. With
+`nrows(flagged=False)`, each acquired row contributes its unflagged
+fraction by physical bandwidth. A tool returned by `ms.metadata()` stays
+attached to its existing store even if the parent is reopened.
 
 ## Simulate an observation
 
-```python
-from casars.tools import simulator
+Call `sm.open("simulation.ps.zarr", outformat="msv4")`, configure the
+array, feeds and scans, and call `close()` to publish. MSv2 is the
+default regardless of the destination suffix.
 
-sm = simulator()
-sm.open("simulation.ps.zarr", outformat="msv4")
-# Set array, feeds, fields, windows, and observe or predict as with MSv2.
-# sm.close() publishes a configured observation.
-```
-
-MSv2 is the default, regardless of the destination's suffix. MSv4 creation
-requires a fresh destination, at least one populated dataset, and distinct
-XRADIO antenna names for the antennas used. Both formats support different
-channel and correlation counts across spectral windows. MSv4 carries the
-field phase centres, scan intents, and sampled antenna beam pointings.
-Single-antenna SDGrid prediction creates complex autocorrelations in MSv2
-`DATA` or MSv4 `VISIBILITY`. Real-valued `FLOAT_DATA` and `SPECTRUM` are
-separate layouts. MSv4 refuses multi-antenna SDGrid prediction, corruption
-of a fresh SDGrid observation, nonzero feed offsets, multiple feed IDs, or
-generated nonfinite weights before publication.
-
-At close, MSv4 reports individual MSv2 columns it cannot carry, including
-`SIGMA`, the stated observation extent, source line metadata, and the pointing
-target and interval.
-It folds any row flags into the element flags. Use `outformat="msv2"` when the
-original row flag or those metadata are required.
+MSv4 requires a fresh destination, populated data and distinct antenna
+names. Single-antenna SDGrid prediction writes complex autocorrelations.
+Multi-antenna SDGrid prediction, corruption of a fresh SDGrid observation,
+nonzero feed offsets, multiple feed IDs and generated nonfinite weights
+are refused. The task reports unavailable metadata at close, including
+`SIGMA`, the stated observation extent, source line metadata, pointing
+targets and intervals, and independent row flags.
 
 ## Predict into an existing observation
 
@@ -426,47 +293,28 @@ sm.predict(complist="sky.cl", incremental=True)
 sm.close()
 ```
 
-`openfromms` detects the store's format. Select field and spectral window
-indices in that store. For MSv4, component-list prediction supports fixed
-J2000 fields, J2000 UVW, UTC times, and matching geometry and declared Jy
-units for every group it updates. Earlier stores with the `unkown` units
-attribute still open. Component writes refuse an unsupported unit before
-changing any group. Prediction updates the selected acquisitions, including
-flagged samples, and keeps any existing corrected and model groups in step
-with the base group. Use MSv2 for TaQL, image or beam prediction and
-single-dish sampling.
+For MSv4, use fixed J2000 fields and UVW, UTC timestamps, and matching
+geometry and Jy units in each affected group. Prediction updates selected
+acquisitions, including flagged samples, and keeps existing corrected and
+model groups aligned. Use MSv2 for image or beam prediction, single-dish
+sampling, or TaQL.
 
 ## Append to an existing observation
 
-MSv4 accepts one `observe` or `observemany` call after `openfromms`.
-The existing store must have one observing session and a base Jy group.
-Existing corrected and model groups also need Jy units and must share
-the base flag, weight, UVW and field/source datasets. The append can
-continue the current session or add one new session with
-`add_observation=True`.
+An MSv4 session accepts one `observe` or `observemany` after `openfromms`.
+The input must have one observing session and a base Jy group. Any corrected
+and model groups need matching units and shared flags, weights, UVW, and
+field/source data. Use `add_observation=True` to create a second observing
+session.
 
-With one pending incremental component-list `predict` recorded before the
-append, `close()` updates only the selected original acquisitions and leaves
-the appended visibility groups as created. The prediction can be followed by
-one `simplenoise` corruption after scheduling the append. That corruption
-can use a different field and window selection and can update the selected
-new acquisitions. MODEL is updated only where the prediction runs.
-
-One `simplenoise` corruption recorded before append affects only selected
-original acquisitions. An incremental component-list prediction after the
-append adds to that noisy DATA where the selections overlap. Selected new
-acquisitions receive the prediction alone.
-
-After scheduling those scans, a component-list `predict` or direct
-`setnoise` followed by `corrupt()` can update the selected old and new
-acquisitions. To combine them, use one incremental component-list `predict`
-and one `simplenoise` corruption with the same field and window selection.
-Both call orders are supported. With corruption first, the prediction adds
-to the already rounded noisy visibilities. Direct noise without prediction
-also supports `tsys-manual` and `tsys-atm`, which require stored effective
-integration times for the selected acquisitions. `close()` publishes the
-scans and updates together. Use MSv2 for calibration corruption and other
-prediction or corruption sequences.
+A single incremental component-list prediction or `simplenoise` call
+scheduled before append applies to the selected original acquisitions.
+A supported prediction or noise operation scheduled after append can also
+select the new acquisitions. Combining prediction and noise after append
+requires one incremental component-list prediction and one `simplenoise`
+corruption with the same field and window selection. The order changes
+when float rounding occurs. Use MSv2 for calibration corruption or
+other combinations. `close()` publishes scans and changes together.
 
 ## Add thermal noise to an existing observation
 
@@ -482,51 +330,25 @@ sm.corrupt()
 sm.close()
 ```
 
-MSv4 supports direct `simplenoise`, `tsys-manual`, and `tsys-atm` in the
-same `openfromms` session profile as component prediction. The Tsys modes
-require recorded effective integration time. Noise updates the base and
-any existing corrected visibilities, retaining the model, flags and weights.
-The same seed repeats the result within a store format. See the supported
-[prediction and simple-noise sequence after append](#append-to-an-existing-observation).
-Use MSv2 for calibration corruption, offline noise, or other mixed prediction
-and corruption sequences within one opened session.
+MSv4 supports direct `simplenoise`, `tsys-manual`, and `tsys-atm`. The Tsys
+modes require stored effective integration times. The update affects base
+and existing corrected visibilities and retains the model, flags and
+weights. A fixed seed repeats the result within a format.
 
 ## Simulate a project
 
-Set `outformat="msv4"` on `tasks.simobserve` with `obsmode="int"` and
-`leakage=0`. The task writes
-`<project>.<configuration>.ps.zarr` inside the project and returns `None`.
-It stores the sky model's spectral reference frequency separately from
-the first channel and reports the [MSv4 simulation losses](#simulate-an-observation)
-in the task log.
+Set `outformat="msv4"` and `leakage=0` for `simobserve`. Interferometric
+projects write `<project>.<configuration>.ps.zarr` and a separately named
+`.noisy.ps.zarr` sibling when thermal noise is enabled. To continue an
+existing interferometric MSv4 project, use `obsmode=""`, `sdantlist=""`,
+`graphics="none"` and a Tsys noise mode. This preserves the original store.
 
-The default atmospheric Tsys model (`thermalnoise="tsys-atm"`) and
-`thermalnoise="tsys-manual"` also write
-`<project>.<configuration>.noisy.ps.zarr` using the clean observation's
-geometry and flags. Set `thermalnoise=""` to create just the clean store.
-
-Install `casa-rs-python[plot]` to render the sky-model and observation
-figures. `graphics="file"` saves both figures as PNG files, `"screen"`
-shows them with the active Matplotlib backend, and `"both"` saves and shows
-them. The default is `"both"`. These modes also save the numerical quick
-PSF. Set `graphics="none"` to run without figures, the PSF, or Matplotlib.
-
-For a fresh single-dish project, use `obsmode="sd"`, set `sdantlist` and
-select the dish with `sdant`. With `outformat="msv4"`, set `thermalnoise=""`,
-`leakage=0`, and either `graphics="none"` or `graphics="file"`. The task
-writes `<project>.<configuration>.sd.ps.zarr`. File graphics save the sky
-model and observing elevation as two PNGs. Set `thermalnoise="tsys-atm"`
-or `"tsys-manual"` with `graphics="none"` to also write
-`<project>.<configuration>.noisy.sd.ps.zarr`. The noisy store has the
-same observation geometry and flags, with real-only noise on the
-autocorrelations. Single-dish runs have no quick PSF.
-
-To continue an existing MSv4 interferometric project, set
-`obsmode=""`, `sdantlist=""`, `graphics="none"`, and
-`thermalnoise="tsys-manual"` or `"tsys-atm"`. The task writes
-`<project>.<configuration>.noisy.ps.zarr` and preserves the original
-processing set. Use the default `outformat="msv2"` for single-dish
-continuation, leakage, or interactive single-dish graphics.
+For a fresh single-dish project, use `obsmode="sd"`, `sdantlist` and
+`sdant`. Write noise-free data with `graphics="file"` or `"none"`;
+use `"none"` with a Tsys noise model for a separate noisy store. Use
+MSv2 for single-dish continuation, leakage, or interactive single-dish
+graphics. File graphics use the Python `plot` extra, and single-dish
+runs omit the quick PSF.
 
 ## Simulate and image one ALMA array
 
@@ -544,153 +366,72 @@ tasks.simanalyze(
 )
 ```
 
-With `image=False` and `graphics="none"`, MSv4 `simalma` writes one
-`.ps.zarr` per interferometric configuration. Give the configurations distinct output names, including
-their `.noisy.ps.zarr` siblings when `pwv` is positive. A `totaltime` list
-sets one duration per configuration.
+MSv4 `simalma` writes one store per interferometric configuration and per
+total-power dish. Use distinct configuration names and separate per-array
+durations where needed. A positive `pwv` writes separate noisy products.
 
-With `tptime="60s"`, `pwv=0` and `tpnant=1`, the task also writes a separate
-`.sd.ps.zarr` for the total-power dish. For multiple dishes it writes one
-`.AntN.sd.ps.zarr` per dish, where `N` starts at zero. Each dish has its own
-pointing file, sky model and visibilities. Their stored project and field
-names stay shared across the dishes. Positive `pwv` adds atmospheric Tsys
-noise in a separate `.noisy.sd.ps.zarr` or `.AntN.noisy.sd.ps.zarr` sibling
-for each dish.
-
-The imaging input needs one fixed field and one spectral window. In an MSv4
-project, omit `vis` to discover a single `.ps.zarr` observation. If the clean
-and `.noisy.ps.zarr` products both exist, discovery selects the noisy product.
-Name the clean product explicitly to image it. Projects with discoverable
-MSv2 inputs retain the usual MSv2 selection. Use MSv2 for concatenation,
-total-power inputs, or analysis plots.
+MSv4 imaging with `simanalyze` requires one interferometric observation
+with one fixed field and one window. Discovery prefers a noisy product
+when both exist. Name the clean product explicitly to image it. Use MSv2
+for concatenation, total-power inputs, and analysis plots.
 
 ## Import ALMA ASDM and VLA SDM
-
-`importasdm` reads raw fixed-field interferometric scans in the supported
-ALMA and legacy VLA SDM layouts. The initial profile handles mixed auto- and
-cross-correlations, uncorrected products, and singleton spectral bins. The
-output stores the visibility data eagerly and can reopen independently of
-the source archive. Both formats return `None`, as CASA does.
 
 ```python
 from casars import tasks
 
-tasks.importasdm(asdm="raw.asdm", vis="scan.ms", scans="1",
-                 applyflags=True, flagbackup=False, process_syspower=False)
 tasks.importasdm(asdm="raw.asdm", vis="scan.ps.zarr", scans="1",
                  outformat="msv4", applyflags=True, flagbackup=False,
                  process_syspower=False)
 ```
 
-MSv2 preserves separate row and element flags and retains online commands
-in `FLAG_CMD` when `process_flags=True`. `applyflags=True` applies the
-commands to the imported data. MSv4 stores their effect on element flags
-and reports that command history, independent row flags and ancillary
-metadata such as `CALDEVICE` and the full `SOURCE` table were projected out.
-The initial profile requires `flagbackup=False` for both output formats.
-For MSv4, also use `process_syspower=False`. Either apply the online flags
-or set `process_flags=False`.
+The eager profile handles fixed-field ALMA and legacy VLA interferometric
+scans with mixed auto and cross-correlations. Use `flagbackup=False` for
+either output. With MSv4, use `process_syspower=False` and either apply
+online flags or disable `process_flags`. MSv2 can preserve the command
+history and separate row flags. MSv4 carries applied element flags and
+reports projection losses, including `FLAG_CMD`, `CALDEVICE` and the full
+`SOURCE` table.
 
-The task reports unsupported options before publishing a product. Deferred
-profiles include lazy storage, Multi-MS, total-power-only data, ephemerides,
-BDF binary flags, and selected scans with `SysCal` rows. The [paired acceptance suite][importasdm-tests] covers
-the published ALMA and EVLA scan-1 fixtures, including exact sample and
-row-flag checks through CASA and XRADIO.
+Lazy access, Multi-MS, total power, ephemerides, BDF binary flags and
+selected scans with `SysCal` rows are outside the current profile.
+The [independent ASDM oracle][importasdm-tests] checks the written
+visibilities and flags through CASA and XRADIO.
 
 ## Import VLA archives
 
 ```python
 from casars import tasks
 
-tasks.importvla(archivefiles=["AS758_C030425.xp1"], vis="vla.ms", outformat="msv2")
 tasks.importvla(archivefiles=["AS758_C030425.xp1"], vis="vla.ps.zarr", outformat="msv4")
 ```
 
-The output format follows `outformat` regardless of the path suffix. MSv2 is
-the default and preserves the CASA archive layout, including variable cell
-shapes, the original flags and flag-category names, and the `Original`
-flag-version snapshot. Both choices return `None`.
-
-An MSv4 import creates XRADIO datasets directly from the archive. It
-converts TAI timestamps to UTC and carries the visibility groups, weights,
-UVW and element flags. Each imported archive occurrence has a local
-`session_reference_UID` derived from its record digest and position in
-`archivefiles`. This preserves separate sessions even when the archives
-have the same project and observation metadata.
-
-The task reports information the MSv4 profile cannot carry, including
-`FLAG_CATEGORY`, `SIGMA`, field code and reference time, spectral-window
-IF chain and frequency-group metadata, and the MSv2 history and flag-version
-snapshot. It folds independent row flags into the element flags. MSv4
-requires known J2000 archive directions and UVW, with times representable
-as UNIX/UTC. A B1950_VLA, apparent or unknown archive frame, an integration
-on a leap-second day, or an antenna name whose station has two positions
-returns a typed `outformat` error before publishing a store.
-
-## Conversion limits
-
-`msconvert` writes a new store from the data its conversion path carries.
-This applies to same-format rewrites too. For example, an MSv2-to-MSv2
-rewrite can report that it dropped the `HISTORY` subtable or fields such as
-`OBSERVATION.LOG`. The completion's `value["losses"]` and task logs report
-the specific losses.
-
-- MSv4 carries element flags. During conversion from MSv2, a row flag
-  contributes to those element flags. The original row flag and flag
-  categories cannot be reconstructed from the element flags.
-- By default, conversion carries the active observation and reports each
-  omitted named MSv4 flag snapshot. Named snapshots keep their independent
-  flags in the original processing set. Explicitly selecting a snapshot in
-  `datagroups` is refused by the current writers, which need shared flags.
-- MSv4 stores weights and has no `SIGMA` column. When the source lacks
-  `SIGMA`, an MSv2 output derives it as `1 / sqrt(WEIGHT)` for positive
-  weights.
-- The conversion to MSv4 uses XRADIO names for fields and antennas. A
-  conversion back to MSv2 keeps the names stated by the MSv4 input.
-- An MSv2 output uses `padding="flagged"` by default for unfilled cells in
-  the time/baseline grid. Use `padding="omitted"` to skip those cells.
-- A feature outside the supported conversion profile can refuse the task.
-  The error identifies the feature it could not carry. Inspect the reported
-  losses before treating the converted store as a replacement for its input.
-
+MSv4 imports require J2000 directions and UVW, times representable as
+UTC/UNIX, and consistent antenna names and positions. Each archive
+occurrence retains a separate observing session. MSv4 loses independent
+row flags, `FLAG_CATEGORY`, `SIGMA`, MSv2 history and flag-version
+snapshots. Choose MSv2 when those fields are required. The
+[archive oracle][importvla-tests] verifies both outputs.
 
 ## Re-reference a calibration table
 
-For `tasks.rerefant` with an MSv4 input, `refant` selects antennas by
-name or row number in `tablein`'s `ANTENNA` subtable. The task matches them
-to the measurement set by station and position and checks that the names
-agree. The task refuses an ambiguous identity before publishing the
-output. With MSv2, `refant` selects from the MeasurementSet's `ANTENNA`
-subtable using its stored row numbers and position values.
+For MSv4, `rerefant` resolves `refant` in the calibration table's antenna
+subtable and matches physical identities in the observation by station
+and position with agreeing names.
 
 ## Smooth calibration tables
 
-For `tasks.smoothcal` with an MSv4 input, `field` selects rows of
-`tablein`'s `FIELD` subtable. The selected rows must identify unique
-observation fields by name and phase centre in the same frame. The task
-refuses field binding for ephemeris-tracking fields or polynomial calibration
-directions. The calibration `FIELD` subtable must store its own rows.
-With MSv2, `field` selects from the MeasurementSet's `FIELD`
-subtable. An empty selector smooths every calibration-table field without
-binding individual field identities across stores.
+For MSv4, `smoothcal` selects named fields from the calibration table
+and matches them by name, frame and phase centre. An empty selector
+smooths every calibration field without binding identities to the store.
 
 ## Solve time-binned gains
 
-For an MSv4 input, `tasks.gaincal` supports `gaintype="G"` with
-`calmode="ap"`, `calmode="p"` or `calmode="a"`. Give a positive duration
-such as `solint="60s"` and an explicit unpolarized point source such as
-`smodel=[1, 0, 0, 0]`. Select with `field`, numeric `scan`, and whole-window
-`spw` expressions. Use the field and spectral-window names in the input store.
-With `selectdata=False`, `field` and `spw` apply and `scan` is ignored.
-Channel sub-selections and parenthesized `spw` expressions require MSv2. Use
-defaults for the other selection controls,
-omit prior calibration tables, and keep averaging, flagging, combination,
-normalization, and robust fitting at their defaults. Each MSv4 scan name
-must map to a distinct decimal scan number,
-and each solution group must be contained in one observation partition.
-The task writes a CASA-format calibration table. MSv4 uses the processing
-set's stored weights. MSv2 uses weights derived from its stored sigmas,
-following CASA.
+For MSv4 gain calibration use `gaintype="G"`, a positive duration, and an
+explicit unpolarized point source such as `smodel=[1, 0, 0, 0]`. This route
+uses stored weights, fixed fields, decimal scan numbers, and whole windows.
+Each solution group must fit within one partition. The output is a
+CASA-format table.
 
 ## Solve time-binned bandpass
 
@@ -703,189 +444,91 @@ tasks.bandpass(
 )
 ```
 
-This MSv4 profile solves an explicit unpolarized point source in positive
-time bins. It solves each spectral window separately across its full channel
-axis, including windows with different channel counts. Select with `field`,
-numeric `scan`, and whole-window `spw` expressions; with `selectdata=False`,
-`field` and `spw` apply while `scan` is ignored. Channel sub-selections and
-parenthesized `spw` expressions require MSv2. Keep the other data-selection
-controls at their defaults, omit prior calibration tables, and keep
-normalization, parallactic-angle, and correlation-dependent flagging controls at
-their defaults. Each scan name
-must map to a distinct decimal scan number and each solution group must fit
-within one observation partition. The store must supply `TIME_CENTROID` and
-`time.integration_time` for each dataset. Fields that follow an ephemeris
-are unavailable for this solve.
-
-The task writes a CASA-format B Jones calibration table. MSv4 inputs outside
-this profile, including BPOLY, append, combined windows, frequency binning,
-channel sub-selections, and nonzero `fillgaps`, raise a typed parameter error
-before publishing an output.
+The MSv4 profile uses positive time bins for one partition at a time and
+solves each window over its full channel axis. Keep prior calibrations
+and solution-averaging controls at defaults. Use MSv2 for BPOLY, append,
+combined windows, frequency binning or gap filling.
 
 ## Prescribe calibration values
 
-`tasks.gencal` accepts MSv4 for explicit amplitude, phase, delay and opacity
-values. The task resolves antenna and spectral-window selectors in the
-input's namespace and writes a CASA-format calibration table. You can
-accumulate a phase prescription in an existing gain table as with MSv2.
-MSv4 inputs must have metadata that the CASA calibration subtables can
-represent. The task refuses moving MSv4 fields and updates whose existing
-antenna or spectral-window IDs refer to different physical entities.
-Textual scan names are accepted because these prescriptions do not name a scan.
-
-For manual antenna offsets, supply `caltype="antpos"`, an explicit `antenna`
-selection, and three offset coordinates per selected antenna in `parameter`.
-`caltype="antposvla"` rotates offsets from VLA coordinates into ITRF. Both
-modes add offsets to an existing, physically compatible calibration table.
-MSv4 uses the declared `overall_telescope_name` of each observing session.
-Manual offsets are available when those telescopes do not require the VLA
-tropospheric correction check. For observations consisting entirely of VLA
-or EVLA sessions, the task requires the stated `OBSERVATION.TIME_RANGE` that
-determines CASA's `VLATrDelCorr` keyword. MSv4 lacks that field and the task
-reports a typed `vis` error. Automatic and file-based `antpos` require MSv2.
+`gencal` resolves the antenna and window selectors in the MSv4 observation's
+namespace. With `caltype="antpos"`, supply explicit antennas and three
+offsets per antenna. `antposvla` rotates the offsets from VLA coordinates to
+ITRF. Automatic and file-based offsets, and the VLA-specific troposphere
+check that needs `OBSERVATION.TIME_RANGE`, require MSv2.
 
 ## Write a calibration listing
 
-`tasks.listcal` accepts fixed-field MSv4 observations for terminal display
-and file output. Supply `listfile` to write a report, or leave it empty to
-display the result. A positive `pagerows` sets the page size. The task resolves
-`field`, `antenna`, and `spw` against the supplied observation. Use the names
-in the MSv4 observation, which may have gained suffixes during conversion from
-MSv2. The listing retains the supplied observation path and describes the
-solutions in the CASA calibration table.
-
-The selected field and antenna IDs must agree with the physical identities at
-the same rows of that calibration table. Explicit spectral-window selections
-must agree at the selected windows and channel grids. With an empty or `"*"`
-`spw`, every window referenced by a calibration solution must agree. The task
-reports identity conflicts before printing or writing a listing.
+`listcal` resolves selectors in the MSv4 observation. Selected field, antenna
+and window IDs must identify the same physical entities in the calibration
+table, including the channel grids for selected windows. An empty window
+selector checks all windows referenced by the solutions.
 
 ## Transfer a flux density scale
 
-For `tasks.fluxscale` with an MSv4 input, `reference` and `transfer` select
-rows of `caltable`'s `FIELD` subtable. The task verifies that each selected
-reference field and each selected (or implicit non-reference) transfer field
-identifies a unique fixed MSv4 field by name (allowing XRADIO's `_N` conversion
-suffix) and phase centre in the same reference frame. It refuses missing,
-ambiguous, indirect or polynomial calibration fields and ephemeris-tracking MSv4
-fields before publishing a scaled table, and leaves the MSv4 processing set
-unchanged (without writing MSv2 `HISTORY` rows). With `incremental=True` on an
-MSv4 input, the output copies its subtables from the MSv4 observation and
-therefore also checks that every field, antenna, and spectral window referenced
-in `caltable` matches the MSv4 entity at that row index before writing. With
-MSv2, selectors resolve against the MeasurementSet's `FIELD` subtable.
+For MSv4, `fluxscale` binds the calibration table's reference and transfer
+fields to unique fixed fields by name and phase centre in the same frame.
+XRADIO decimal field suffixes are allowed for unique matches. Incremental
+output also checks physical identity at the calibration table's referenced
+field, antenna and window IDs before writing.
 
 ## Estimate fractional polarization from gains
 
-`tasks.polfromgain` accepts fixed-field MSv4 observations that supply stored
-receptor angles (`ANTENNA_RECEPTOR_ANGLE` in `antenna_xds`) for every solved antenna and
-spectral window. It returns per-field fractional Stokes dictionaries keyed by the
-observation's stored field names and optionally writes a normalized CASA
-calibration table without modifying the MSv4 store. Before solving or writing,
-it checks that every field, antenna and spectral window referenced by the input
-calibration solutions agrees physically with the MSv4 store, refusing mismatched
-or moving identities with a typed `vis` parameter error.
+MSv4 `polfromgain` needs a fixed field and stored receptor angles for
+the solved antennas and windows. It checks that the native IDs agree with
+the calibration table and returns Stokes fractions keyed by stored field
+names.
 
 ## Apply calibration tables
 
-`tasks.applycal` accepts MSv4 inputs across `calflag`, `calflagstrict`,
-`flagonly`, `flagonlystrict`, `calonly`, and `trial` modes. Corrected
-visibilities are written to the `corrected` data group (`VISIBILITY_CORRECTED`,
-created and seeded from `base` on demand without mutating `base`), calibrated
-flags are written to `FLAG`, and calibrated weights are written to `WEIGHT`.
-Because MSv4 stores do not maintain MSv2 `.flagversions` backups, modes that
-write flags require `flagbackup=False` (passing `flagbackup=True` raises a typed
-`flagbackup` error); `calonly` and `trial` accept default options without backup
-writes. Supplied calibration tables undergo physical `ANTENNA`,
-`SPECTRAL_WINDOW`, and (under default ordinal `gainfield=""`) `FIELD` identity
-checks against the MSv4 subtables before any mutation; explicit `gainfield` /
-`nearest` selectors may map across fields. Selections support `field`, `scan`,
-and whole-window `spw` selectors.
+MSv4 `applycal` writes calibrated data to `corrected`, seeded from
+`base` when needed. Modes that change flags require `flagbackup=False`;
+`calonly` and `trial` accept the default. The task checks the physical
+antenna, field and spectral-window identities before mutation. An explicit
+`gainfield` or nearest-field selection can map across fields.
 
 ## Update and initialize calibration visibilities and weights
 
-- `tasks.clearcal`: resets `corrected` visibilities to `base` (creating
-  `corrected` if absent) and resets `model` visibilities when `addmodel=True` or
-  when `model` already exists, with optional `field` and whole-window `spw`
-  selectors (`intent` requires MSv2).
-- `tasks.delmod`: with `scr=True` and `otf=False` (and no `field` filter),
-  removes the stored `model` data group cleanly; `otf=True` raises a typed
-  `otf` error because MSv4 stores have no MSv2 virtual-model keywords.
-- `tasks.uvsub`: subtracts (or adds when `reverse=True`) the `model` data group
-  (or default Stokes I point-source model) into `corrected`, creating `corrected`
-  from `base` if needed.
-- `tasks.initweights`: initializes per-channel MSv4 `WEIGHT` for `wtmode="ones"`,
-  `"nyq"`, and `"weight"` (with `dowtsp=True`); `sigma`, `delwtsp`, `delsigsp`,
-  and `tsys` modes raise a typed `wtmode` error on MSv4.
-- `tasks.statwt`: estimates statistical weights in block or sliding time/channel
-  bins over `base` (`"data"`), `corrected`, or residual visibilities and updates
-  `WEIGHT` and low-weight `FLAG` entries when `preview=False`; mutating MSv4 runs
-  require `flagbackup=False`.
-- `tasks.setjy` and `tasks.ft`: require `usescratch=True` (refusing
-  `usescratch=False` at `usescratch`) and write predicted component visibilities
-  into the `model` data group (`setjy` supports manual, catalog, and Solar2010
-  models; `ft` supports `complist` component lists).
+- `clearcal` resets `corrected` from `base` and the `model` group when
+  present or requested with `addmodel=True`.
+- `delmod(scr=True, otf=False)` removes the entire stored model group.
+  MSv4 has no MSv2 virtual model keywords.
+- `uvsub` subtracts the model from `corrected`, seeding it from `base`
+  when necessary. `reverse=True` adds the model back.
+- `initweights` uses per-channel MSv4 weights. Mutating `statwt` requires
+  `flagbackup=False`.
+- `setjy` and `ft` require `usescratch=True` to write `model`. On MSv4,
+  `ft` takes component lists.
 
 ## Fit models and solve autocorrelation gains
 
-- `tasks.uvmodelfit`: fits a single point, Gaussian, or disk component to one
-  fixed field using `corrected` (or `base` if `corrected` is absent) with `field`,
-  `scan`, and whole-window `spw` selection without mutating the store.
-- `tasks.accor`: solves time-interval `Accor Jones` autocorrelation amplitude
-  tables using `field`, `scan`, and whole-window `spw` selectors.
+MSv4 `uvmodelfit` fits a point, Gaussian or disk to one fixed field using
+`corrected` or, when absent, `base`. MSv4 `accor` writes time-interval
+autocorrelation gains. Both use whole-window selection.
 
 ## Split, transform, and concatenate observations
 
-`tasks.split`, `tasks.mstransform`, `tasks.hanningsmooth`, and `tasks.concat`
-support both MSv2 and MSv4 inputs and can emit either format
-(`outformat="msv2"` or `"msv4"`). The default is `"msv2"`, with `concat`
-matching the existing `concatvis` format on append.
+Select the output format independently of the inputs. The default is MSv2,
+except when appending to an existing `concatvis`, which uses its format.
+Multiple MSv4 data groups in a transform must share flags, weights, UVW
+and field grids.
 
-- `tasks.hanningsmooth` selects data with `spw` and limits smoothing within
-  that selection with `smooth_spw` (for example, `"0,2~4"`). Other selected
-  windows retain their spectra and flags. `datacolumn="all"` is the default.
-  With `datacolumn="corrected"`, the task uses observed visibilities when the
-  selected data have no corrected visibilities. MSv2 output preserves input
-  selection IDs on the MSv2 route. `keepmms` applies to MSv2-to-MSv2 transforms
-  of multi-MSs. MSv4 output uses MSv4 processing-set partitions.
-  With MSv4 input or output, specific `feed` and `array` selections and the
-  `FLOAT_DATA` and `LAG_DATA` columns are unsupported. Several visibility
-  data groups must share flags, weights, UVW, and field grids. With
-  `datacolumn="all"`, every selected partition must contain each requested
-  group present in the selection. DATA-only smoothing derives weights from
-  sigma on MSv2 input and uses stored weights on MSv4. MODEL-only smoothing
-  uses unit input weights.
-
-- `tasks.split` and `tasks.mstransform` stream through the observation boundary
-  with bounded batch memory for selection (`field`, `spw`, `scan`, `antenna`,
-  `correlation`, `timerange`, `uvrange`, `observation`, `intent`), `datacolumn`,
-  `keepflags`, `timeaverage`/`timebin`/`timespan`, `chanaverage`/`chanbin`/`width`,
-  `hanning`, and continuum subtraction (`fitspw`, `fitorder`, `want_cont`). `taql`, MMS creation
-  (`createmms`), `combinespws`, `reindex=False`, `ddistart > 0`, `tileshape`, `usewtspectrum=True` into `outformat="msv2"`, and `docallib` on MSv4 raise typed parameter errors without
-  publishing an output.
-- `tasks.mstransform(regridms=True)` can interpolate contiguous selected
-  channels onto one output grid of uniform channel width per input window.
-  When an input or output uses MSv4, the task can change between TOPO,
-  BARY, and LSRK for one selected spectral data partition with a fixed
-  J2000 or ICRS field in the first observing session at a known observatory.
-  The reference grid uses the first selected MSv2 row or MSv4 integration.
-  Each input integration is interpolated with its own epoch.
-  Other frame changes, an explicit `phasecenter`, multiple output windows
-  per input (`nspw>1`), and combinations with Hanning smoothing, time
-  averaging, or continuum subtraction raise typed errors before publication.
-  A regrid of several data groups requires shared flags, weights, UVW, and
-  field grids. Channel averaging before regridding supports one data group
-  at a time. For DATA-only regrids, MSv2 derives weights from sigma and MSv4
-  uses its stored weights. MODEL-only regrids use unit weights.
-- `tasks.concat` supports all four input/output format pairings (including mixed
-  MSv2 and MSv4 inputs), preserves distinct fields and spectral windows within
-  `freqtol` / `dirtol`, enforces compatible target format on in-place MSv4 append,
-  and honors `visweightscale`.
-
-Specialized MSv2-only or deferred calibration tasks (`wvrgcal`, `pccor`,
-`appendantab`, `polcal`, `blcal`, `fringefit`, `getjyperkalma`, `plotweather`,
-and single-dish calibration tasks `sdcal`, `sdgaincal`, `sdatmcor`, `sdbaseline`,
-`sdfit`, `sdsmooth`) raise a typed MSv4 parameter error without modifying the
-input store. MSv2-only low-level Python tools (`tools.agentflagger`,
-`tools.calibrater`, `tools.imager`, `tools.singledishms`, and `tools.wvr`)
-raise `NotImplementedError` on MSv4 paths.
+- **Hanning smoothing.** Use `smooth_spw` to smooth only some of the windows
+  selected by `spw`. With `datacolumn="all"`, every selected partition
+  needs every requested group present in the selection. The DATA-only route
+  uses MSv2 sigma-derived or MSv4 stored weights. MODEL-only operations use
+  unit weights.
+- **Split and transform.** MSv4 uses observation selections and groups.
+  Controls reliant on MSv2 layout or native row identities include TaQL,
+  MMS creation, `reindex=False`, `ddistart`, and `tileshape`. The
+  [transform acceptance cases][transform-format-tests] record supported
+  averaging, continuum subtraction, materialization and refusal behavior.
+- **Spectral regridding.** With MSv4 input or output, changing TOPO, BARY
+  or LSRK requires one selected partition, a fixed J2000 or ICRS field
+  and a known observatory. The first selected acquisition anchors the
+  reference grid and each acquisition uses its own epoch. Separate
+  regridding from Hanning smoothing, time averaging and continuum
+  subtraction. Pre-regrid channel averaging uses one group at a time.
+- **Concatenation.** Mixed MSv2 and MSv4 inputs are supported. The task
+  retains distinct field and window identities within `dirtol` and `freqtol`,
+  applies `visweightscale`, and checks the existing store's format on append.

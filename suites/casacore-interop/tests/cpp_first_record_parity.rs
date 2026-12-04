@@ -6,11 +6,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use casa_test_support::casa_source_root;
 use casa_vla::{CdaId, VlaDiskReader};
 use tempfile::TempDir;
-
-const CASA_VLA_SOURCE_ROOT: &str =
-    "/Users/brianglendenning/SoftwareProjects/casa/casatools/src/code";
 
 #[test]
 fn first_record_matches_cpp_when_configured() {
@@ -24,8 +22,11 @@ fn first_record_matches_cpp_when_configured() {
         return;
     }
 
-    let source_root = PathBuf::from(CASA_VLA_SOURCE_ROOT);
-    if !source_root.exists() {
+    let Some(source_root) = casa_source_root().map(|root| root.join("casatools/src/code")) else {
+        eprintln!("skipping: set CASA_RS_CASA_ROOT to the CASA source checkout");
+        return;
+    };
+    if !source_root.is_dir() {
         eprintln!(
             "skipping: CASA VLA source root not found at {}",
             source_root.display()

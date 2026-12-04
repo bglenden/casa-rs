@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """CASA's sky-model preparation on small inputs, for casa-rs's port (#841 Phase 5b).
 
-Run with CASA's Python (for example `/Applications/CASA.app/Contents/MacOS/python3 -I`):
+Run with CASA's Python:
 
-    python3 -I tools/simulation/skymodel_oracle.py \\
+    "$CASA_RS_CASA_PYTHON" -I tools/simulation/skymodel_oracle.py \\
         --out libs/casa/casa-simulation/tests/data/skymodel
 
 It writes, into `--out`:
@@ -35,10 +35,10 @@ casatestdata's ppdisk model (with tutorial-like overrides) and simobserve's
 test models and component lists, copied to `--out/inputs`.
 casa-rs's tests compare them with `CASA_RS_SKYMODEL_FIXTURE=<out>`:
 
-    python3 -I tools/simulation/skymodel_oracle.py --out EV --evidence /Volumes/home/casatestdata
+    "$CASA_RS_CASA_PYTHON" -I tools/simulation/skymodel_oracle.py --out EV --evidence "$CASA_RS_TESTDATA_ROOT"
     CASA_RS_SKYMODEL_FIXTURE=EV CASA_RS_SKYMODEL_OUT=EV/casa-rs \\
         cargo nextest run -p casa-simulation --test api -E "test(skymodel_casa::)"
-    python3 -I tools/simulation/skymodel_oracle.py --out EV --check EV/casa-rs
+    "$CASA_RS_CASA_PYTHON" -I tools/simulation/skymodel_oracle.py --out EV --check EV/casa-rs
 """
 
 from __future__ import annotations

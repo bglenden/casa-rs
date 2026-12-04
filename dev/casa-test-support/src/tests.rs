@@ -2,7 +2,6 @@
 
 use casa_aipsio::{ArrayValue, ByteOrder, ScalarValue, TypeTag, Value};
 use ndarray::{ArrayD, IxDyn};
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::*;
@@ -92,74 +91,21 @@ fn restore_decoded_shape_requires_array_when_shape_is_present() {
 }
 
 #[test]
-fn casatestdata_candidates_include_repo_sibling_and_home_workspace_fallback() {
-    let candidates = casatestdata_root_candidates();
-    assert!(
-        candidates
-            .iter()
-            .any(|path| path.ends_with("../casatestdata"))
-    );
-    if let Some(home) = std::env::var_os("HOME") {
-        let home_candidate = PathBuf::from(home)
-            .join("SoftwareProjects")
-            .join("casatestdata");
-        assert!(candidates.iter().any(|path| path == &home_candidate));
-    }
-}
+fn root_lookup_prefers_the_first_existing_candidate() {
+    let directory = tempdir().unwrap();
+    let configured = directory.path().join("configured");
+    let fallback = directory.path().join("fallback");
+    std::fs::create_dir(&configured).unwrap();
+    std::fs::create_dir(&fallback).unwrap();
 
-#[test]
-fn long_gate_candidates_include_shared_volume_without_defaulting_to_it() {
-    let default_candidates =
-        casatestdata_root_candidates_for_tier(CasaTestDataTier::DefaultFixture);
-    assert!(
-        !default_candidates
-            .iter()
-            .any(|path| path == Path::new("/Volumes/home/casatestdata"))
-    );
-
-    let slow_candidates = casatestdata_root_candidates_for_tier(CasaTestDataTier::SlowParity);
-    assert!(
-        slow_candidates
-            .iter()
-            .any(|path| path == Path::new("/Volumes/home/casatestdata"))
-    );
-}
-
-#[test]
-fn long_gate_required_path_selection_skips_incomplete_earlier_root() {
-    let dir = tempdir().unwrap();
-    let incomplete = dir.path().join("incomplete");
-    let complete = dir.path().join("complete");
-    std::fs::create_dir_all(&incomplete).unwrap();
-    std::fs::create_dir_all(complete.join("measurementset/vla")).unwrap();
-    std::fs::write(
-        complete.join("measurementset/vla/refim_point.ms"),
-        b"fixture",
-    )
-    .unwrap();
-
-    let selected = select_casatestdata_root(
-        vec![incomplete, complete.clone()],
-        &[Path::new("measurementset/vla/refim_point.ms")],
-    );
-    assert_eq!(selected, Some(normalize_existing_path(&complete)));
-}
-
-#[test]
-fn long_gate_path_lookup_falls_through_to_later_root_with_file() {
-    let dir = tempdir().unwrap();
-    let root = dir.path().join("casatestdata");
-    std::fs::create_dir_all(root.join("unittest/tclean")).unwrap();
-    std::fs::write(root.join("unittest/tclean/refim_twochan.ms"), b"fixture").unwrap();
-
-    let selected = select_casatestdata_root(
-        vec![dir.path().join("empty"), root.clone()],
-        &[Path::new("unittest/tclean/refim_twochan.ms")],
-    )
-    .expect("selected root");
     assert_eq!(
-        selected.join("unittest/tclean/refim_twochan.ms"),
-        normalize_existing_path(&root).join("unittest/tclean/refim_twochan.ms")
+        existing_path_from_candidates([Some(configured.clone()), Some(fallback.clone())]),
+        Some(normalize_existing_path(&configured))
+    );
+    std::fs::remove_dir(&configured).unwrap();
+    assert_eq!(
+        existing_path_from_candidates([Some(configured), Some(fallback.clone())]),
+        Some(normalize_existing_path(&fallback))
     );
 }
 
@@ -206,41 +152,20 @@ fn tutorial_dataset_path_uses_separate_tutorial_root() {
 }
 
 #[test]
-fn tutorial_data_root_uses_home_workspace_fallback_and_reports_missing() {
-    let dir = tempdir().unwrap();
-    let tutorial_root = dir
-        .path()
-        .join("SoftwareProjects")
-        .join("casa-tutorial-data");
-    std::fs::create_dir_all(&tutorial_root).unwrap();
-
+fn tutorial_data_root_requires_an_existing_configured_path() {
     let _guard = TEST_ENV_LOCK.lock().unwrap();
-    let old_tutorial_root = std::env::var_os("CASA_RS_TUTORIAL_DATA_ROOT");
-    let old_home = std::env::var_os("HOME");
-    unsafe {
-        std::env::remove_var("CASA_RS_TUTORIAL_DATA_ROOT");
-        std::env::set_var("HOME", dir.path());
-    }
-
-    assert_eq!(
-        casa_tutorial_data_root(),
-        Some(normalize_existing_path(&tutorial_root))
-    );
-    assert_eq!(
-        tutorial_dataset_path("simulation/vla-ppdisk/model-fits"),
-        Some(
-            normalize_existing_path(&tutorial_root)
-                .join("tutorial-parity/simulation/vla-ppdisk/ppdisk672_GHz_50pc.fits")
-        )
-    );
-
-    std::fs::remove_dir(&tutorial_root).unwrap();
+    let directory = tempdir().unwrap();
+    let old_root = std::env::var_os("CASA_RS_TUTORIAL_DATA_ROOT");
+    unsafe { std::env::remove_var("CASA_RS_TUTORIAL_DATA_ROOT") };
     assert_eq!(casa_tutorial_data_root(), None);
-
     unsafe {
-        restore_env_var("CASA_RS_TUTORIAL_DATA_ROOT", old_tutorial_root);
-        restore_env_var("HOME", old_home);
-    }
+        std::env::set_var(
+            "CASA_RS_TUTORIAL_DATA_ROOT",
+            directory.path().join("missing"),
+        )
+    };
+    assert_eq!(casa_tutorial_data_root(), None);
+    unsafe { restore_env_var("CASA_RS_TUTORIAL_DATA_ROOT", old_root) };
 }
 
 #[test]
@@ -333,7 +258,7 @@ fn tutorial_dataset_registry_contains_first_wave_candidates() {
 }
 
 #[test]
-fn source_root_discovery_prefers_existing_env_over_fallbacks() {
+fn source_root_discovery_prefers_project_variables_over_legacy_variables() {
     let dir = tempdir().unwrap();
     let casa_root = dir.path().join("casa-src");
     let casacore_root = dir.path().join("casacore-src");
@@ -366,14 +291,10 @@ fn source_root_discovery_prefers_existing_env_over_fallbacks() {
 }
 
 #[test]
-fn source_root_discovery_uses_legacy_env_home_fallback_and_deduplicates_candidates() {
+fn source_root_discovery_uses_explicit_legacy_environment() {
     let dir = tempdir().unwrap();
     let casa_root = dir.path().join("legacy-casa");
     let casacore_root = dir.path().join("legacy-casacore");
-    let home_casa = dir.path().join("SoftwareProjects").join("casa");
-    let home_casacore = dir.path().join("SoftwareProjects").join("casacore");
-    std::fs::create_dir_all(&home_casa).unwrap();
-    std::fs::create_dir_all(&home_casacore).unwrap();
     std::fs::create_dir(&casa_root).unwrap();
     std::fs::create_dir(&casacore_root).unwrap();
 
@@ -382,13 +303,11 @@ fn source_root_discovery_uses_legacy_env_home_fallback_and_deduplicates_candidat
     let old_casa_root = std::env::var_os("CASA_ROOT");
     let old_casacore_rs_root = std::env::var_os("CASA_RS_CASACORE_ROOT");
     let old_casacore_root = std::env::var_os("CASACORE_ROOT");
-    let old_home = std::env::var_os("HOME");
     unsafe {
         std::env::remove_var("CASA_RS_CASA_ROOT");
         std::env::remove_var("CASA_RS_CASACORE_ROOT");
         std::env::set_var("CASA_ROOT", &casa_root);
         std::env::set_var("CASACORE_ROOT", &casacore_root);
-        std::env::set_var("HOME", dir.path());
     }
 
     assert_eq!(
@@ -404,35 +323,14 @@ fn source_root_discovery_uses_legacy_env_home_fallback_and_deduplicates_candidat
         std::env::remove_var("CASA_ROOT");
         std::env::remove_var("CASACORE_ROOT");
     }
-    assert_eq!(
-        casa_source_root(),
-        Some(normalize_existing_path(&home_casa))
-    );
-    assert_eq!(
-        casacore_source_root(),
-        Some(normalize_existing_path(&home_casacore))
-    );
-
-    let duplicated = vec![
-        PathBuf::from("python3"),
-        PathBuf::from("python"),
-        PathBuf::from("python3"),
-    ];
-    assert_eq!(
-        dedup_paths(duplicated),
-        vec![PathBuf::from("python3"), PathBuf::from("python")]
-    );
-    assert_eq!(
-        existing_path_from_candidates([None, Some(home_casa.clone())]),
-        Some(normalize_existing_path(&home_casa))
-    );
+    assert_eq!(casa_source_root(), None);
+    assert_eq!(casacore_source_root(), None);
 
     unsafe {
         restore_env_var("CASA_RS_CASA_ROOT", old_casa_rs_root);
         restore_env_var("CASA_ROOT", old_casa_root);
         restore_env_var("CASA_RS_CASACORE_ROOT", old_casacore_rs_root);
         restore_env_var("CASACORE_ROOT", old_casacore_root);
-        restore_env_var("HOME", old_home);
     }
 }
 
@@ -456,11 +354,9 @@ fn casa_python_discovery_uses_env_candidates_and_callable_probes() {
         let _guard = TEST_ENV_LOCK.lock().unwrap();
         let old_casa_rs_python = std::env::var_os("CASA_RS_CASA_PYTHON");
         let old_casa_python = std::env::var_os("CASA_PYTHON");
-        let old_home = std::env::var_os("HOME");
         unsafe {
             std::env::set_var("CASA_RS_CASA_PYTHON", &fake_python);
             std::env::set_var("CASA_PYTHON", &fake_python);
-            std::env::set_var("HOME", dir.path());
         }
 
         let candidates = casa_python_candidates();
@@ -485,7 +381,6 @@ fn casa_python_discovery_uses_env_candidates_and_callable_probes() {
         unsafe {
             restore_env_var("CASA_RS_CASA_PYTHON", old_casa_rs_python);
             restore_env_var("CASA_PYTHON", old_casa_python);
-            restore_env_var("HOME", old_home);
         }
     }
 }

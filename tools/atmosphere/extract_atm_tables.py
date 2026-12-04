@@ -7,7 +7,7 @@ arrays inside the functions that use them. This script copies every such
 array into a Rust constant, so the tables are never transcribed by hand:
 
   python3 tools/atmosphere/extract_atm_tables.py \
-      ~/SoftwareProjects/casa/casatools/src/code/atmosphere/ATM
+      "$CASA_RS_CASA_ROOT/casatools/src/code/atmosphere/ATM"
 
 writes `libs/casa/casa-atmosphere/src/refractivity/tables/*.rs` and
 `libs/casa/casa-atmosphere/src/profile/tables.rs`, as `static` arrays. Each value is parsed with

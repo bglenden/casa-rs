@@ -12,20 +12,21 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import stage_vlass_fragment as stage
+from perf_paths import mark_safe_to_delete
 
 
 class StageVlassFragmentTests(unittest.TestCase):
     def test_minimum_free_space_override_can_only_raise_the_one_tib_floor(self) -> None:
         self.assertEqual(
-            stage.MINIMUM_FREE_BYTES,
-            stage.validated_minimum_free_bytes(stage.MINIMUM_FREE_BYTES),
+            stage.VLASS_MINIMUM_FREE_BYTES,
+            stage.validated_minimum_free_bytes(stage.VLASS_MINIMUM_FREE_BYTES),
         )
         self.assertEqual(
             2 << 40,
             stage.validated_minimum_free_bytes(2 << 40),
         )
         with self.assertRaisesRegex(stage.StagingError, "cannot be lower"):
-            stage.validated_minimum_free_bytes(stage.MINIMUM_FREE_BYTES - 1)
+            stage.validated_minimum_free_bytes(stage.VLASS_MINIMUM_FREE_BYTES - 1)
 
     def test_member_validator_accepts_only_frozen_tree(self) -> None:
         members = [
@@ -66,12 +67,24 @@ class StageVlassFragmentTests(unittest.TestCase):
                 first["tree_sha256"], stage.tree_identity(root)["tree_sha256"]
             )
 
-    def test_external_issue_root_allows_only_issue_owned_descendants(self) -> None:
-        stage._require_external_issue_root(
-            pathlib.Path("/Volumes/GLENDENNING/casa-rs-vlass/issue-446/staging")
-        )
-        with self.assertRaisesRegex(stage.StagingError, "destination must be"):
-            stage._require_external_issue_root(pathlib.Path("/tmp/vlass"))
+    def test_staging_accepts_configured_root_and_refuses_disposable_scratch(self) -> None:
+        stage._require_durable_root(pathlib.Path("/staging/vlass"))
+        with self.assertRaisesRegex(stage.StagingError, "destination is disposable"):
+            stage._require_durable_root(pathlib.Path("/staging/_tmp_safe_to_delete/vlass"))
+
+    def test_staging_refuses_marked_scratch_before_creating_the_destination(self) -> None:
+        scratch = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        mark_safe_to_delete(scratch)
+        archive = scratch / "vlass.tgz"
+        archive.touch()
+        root = scratch / "staged" / "vlass"
+
+        with self.assertRaisesRegex(stage.StagingError, "destination is disposable"):
+            stage.stage_archive(
+                archive=archive, root=root,
+                minimum_free_bytes=stage.VLASS_MINIMUM_FREE_BYTES,
+            )
+        self.assertFalse(root.exists())
 
     def test_existing_stage_accepts_matching_receipt_and_tree(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

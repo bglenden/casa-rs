@@ -684,7 +684,7 @@
    ],
    "casa_version": "casatools 6.7.6-14, casatasks 6.7.6.14",
    "revision": "49c810c57210127fc4bc4f66289cadec90f49947",
-   "command": "CASAPY -I tools/casa-compat/tool_tests_on_casa.py --tool measures (bg-mac-mini)",
+   "command": "CASAPY -I tools/casa-compat/tool_tests_on_casa.py --tool measures (macOS arm64)",
    "receipt": "resources/casa-compat/evidence/me-on-casa-20261103.json",
    "source_revision": "49c810c57210127fc4bc4f66289cadec90f49947"
   },

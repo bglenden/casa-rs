@@ -1,201 +1,14 @@
 # CASA (C++) bugs
 
-Notes on bugs or likely bugs observed while doing Rust/C++ parity work against CASA.
-
-Known imaging parity defect: [CASA Högbom `niter` off-by-one](#casa-hogbom-niter-off-by-one-bug).
-CASA behaviours casa-rs follows for parity:
-[AW-projection hand pairing](#aw-projection-pairs-the-partner-hands-visibility-with-the-conjugate-baseline-cell),
-[AW-projection prediction w](#aw-projection-predicts-with-the-unrotated-w),
-[AW MT-MFS restart weights](#aw-mt-mfs-restart-multiplies-saved-higher-taylor-weights-again),
-[MatrixCleaner's stop iteration](#matrixcleaner-counts-the-iteration-that-stops-it),
-[exact peak comparisons](#peak-searches-let-rounding-choose-between-equal-pixels),
-[multi-term weight normalization](#the-multi-term-weight-normalization-override-is-never-called),
-[a Taylor term's sum of weights per Stokes plane](#a-taylor-term-gives-every-stokes-plane-the-first-correlations-sum-of-weights),
-[a Taylor run's `'common'` beam](#restoringbeamcommon-restores-every-taylor-stokes-plane-with-the-first-planes-beam),
-[the Airy beam's blockage term](#the-airy-beams-blockage-term-uses-the-inverse-length-ratio),
-[the EVLA's 11052 MHz fit](#the-evlas-beam-table-has-no-11052-mhz-fit),
-[the simulator's and tclean's two mosaic machines](#the-simulators-mosaic-machine-is-not-tcleans),
-[a moved pointing phased on its field](#smpredict-phases-a-moved-observemany-pointing-on-its-field),
-[`datacolumn='corrected'` without `CORRECTED_DATA`](#tclean-images-data-when-corrected_data-is-missing-and-says-nothing),
-[W projection's sectioned grid edge](#w-projection-grids-a-support-the-grids-edge-cuts-and-never-its-last-row-and-column).
-CASA behaviours casa-rs does not follow:
-[signed channel widths in unflagged row counts](#msmetadata-counts-signed-channel-widths-for-partially-flagged-rows),
-[a non-finite rest frequency](#coordsyssetrestfrequency-can-store-an-infinite-frequency),
-[a whitespace-only rest-frequency string](#coordsyssetrestfrequency-can-crash-on-a-whitespace-only-string),
-[a masked coordinate reference-location edit](#coordsyssetreferencelocation-can-crash-when-an-axis-is-masked),
-[an omitted or undersized coordinate offset](#coordsys-relative-conversions-can-abort-on-missing-values),
-[empty input to the spectral velocity conversions](#coordsys-spectral-velocity-conversions-can-crash-on-missing-input),
-[spectral vectors with non-native byte order](#coordsys-doppler-conversion-can-misread-byte-swapped-arrays),
-[coordinate matrices with invalid rank or collapsed samples](#coordsys-linear-transform-input-can-abort-or-make-a-record-unreadable),
-[a statistics logfile reused by a later call](#imagestatistics-can-overwrite-a-logfile-omitted-from-the-current-call),
-[per-polarization flux on a selected channel](#image-statistics-can-use-the-wrong-beam-for-a-selected-channel),
-[renaming an image while another tool holds it open](#image-rename-can-move-an-open-table-before-failing-to-reattach),
-[removing an open table through a symbolic link](#image-removal-can-delete-an-open-table-through-a-symbolic-link),
-[reading the validity of a decisive Boolean image expression](#calcmask-can-crash-on-decisive-boolean-validity),
-[calculating an expression with a mixed-precision vector](#calc-can-crash-on-a-mixed-precision-vector),
-[publishing image-calculator output before validating its metadata source](#imagecalc-can-publish-pixels-before-rejecting-the-metadata-source),
-[reading a same-named FITS file after changing the working directory](#imagecalc-can-read-a-different-fits-operand-after-a-directory-change),
-[FITS import of an empty primary HDU](#fits-import-can-abort-on-an-empty-primary-hdu),
-[restoring-beam removal with a malformed record](#beam-removal-can-delete-metadata-before-rejecting-a-record),
-[a Gaussian beam fit to collinear PSF samples](#a-gaussian-beam-fit-to-collinear-psf-samples-is-unstable),
-[non-frequency component frequency units](#a-non-frequency-component-unit-corrupts-casas-spectrum),
-[nonconforming component flux conversion](#component-flux-conversion-can-relabel-incompatible-units-or-crash),
-[duplicate and empty component removals](#component-removal-can-lose-data-or-crash),
-[component labels containing invalid UTF-8](#casa-accepts-component-labels-it-cannot-return),
-[cyclic component-list type checks](#cyclic-component-list-type-checks-crash-casa),
-[complex quantity-array values](#casa-discards-the-values-of-bare-complex-quantity-arrays),
-[bare complex64 quantity values](#casa-discards-bare-numpy-complex64-quantity-values),
-[automatic-mask convolution on rectangular pixels](#automatic-mask-convolution-requires-square-pixels-in-casa),
-[byte order of integer quantity arrays](#casa-misreads-big-endian-integer-quantity-arrays),
-[a Taylor run with no weight on its first correlation](#with-no-weight-on-the-first-correlation-every-taylor-plane-is-zero),
-[odd-size scale convolutions](#multiscale-and-multi-term-scale-convolutions-shift-by-a-pixel-on-odd-image-sizes),
-[MatrixCleaner's step residual](#matrixcleaners-step-residual-forgets-earlier-steps),
-[MEM masks on tiled images](#mem-reuses-the-first-mask-tile-for-its-alpha-update),
-[an unplaceable PB pointing](#the-analytic-pb-ignores-a-failed-topixel),
-[an unused dish choosing the PB](#an-unused-alma-antenna-can-choose-the-standard-primary-beam),
-[the cube density's two uvw frames](#the-cube-briggs-weightor-grids-and-looks-up-its-density-in-different-uvw-frames),
-[continuum `briggsabs` at robust 0 and noise 0](#continuum-briggsabs-at-robust-0-and-noise-0-weighs-every-visibility-infinite),
-[`nsigma` with `fastnoise=False` and no mask](#tclean-cleans-nothing-with-nsigma-fastnoisefalse-and-no-mask),
-[polarized AW sensitivity from one correlation](#polarized-aw-projection-publishes-the-first-correlation-sensitivity),
-[signed Taylor moments with empty cross-hands](#mosaic-and-w-projection-drop-negative-taylor-moments-with-empty-cross-hands),
-[single-precision Taylor weights](#multitermftnew-forms-taylor-imaging-weights-in-single-precision),
-[AW baseline pointing groups](#aw-projection-can-use-another-antenna-groups-pointing),
-[a mosaic's single-precision weight image](#a-mosaics-weight-image-is-transformed-in-single-precision),
-[facets of an image size that does not divide](#facets-of-an-image-size-that-does-not-divide),
-[the standard gridder dropping the final Fourier-grid row and column](#the-standard-gridder-drops-the-final-fourier-grid-row-and-column),
-[an unflagged non-finite sample](#an-unflagged-non-finite-sample-turns-the-image-to-nan),
-[a tuned cube's frequency selection](#a-tuned-cube-selection-compares-outframe-frequencies-with-lsrk-ones),
-[a TOPO cube's cache-dependent endpoint selection](#a-topo-cube-can-gain-or-lose-an-endpoint-with-casas-aberration-cache-history),
-[an overflowing FIELD ID](#an-overflowing-field-id-can-select-field-zero),
-[a bare FIELD escape](#a-bare-field-escape-can-silently-change-the-selection),
-[direction regridding of a CLEAN mask](#roundoff-in-direction-regridding-can-enlarge-a-clean-mask),
-[expanding a CLEAN mask](#expanding-a-clean-mask-can-drop-its-direction-and-validity),
-[a cube's fine frequency grid at a whole ratio](#a-cubes-fine-frequency-grid-lets-rounding-choose-one-or-two-samples-per-plane),
-[the `.gridwt` a cube leaves](#a-cube-without-a-per-channel-density-leaves-imagenamegridwt-behind),
-[multiscale on an off-centre PSF](#multiscale-misplaces-a-component-on-a-plane-whose-psf-peaks-off-centre),
-[a cube restart grids at the saved alternate PSF direction](#a-mosaic-cube-restart-grids-at-the-saved-alternate-psf-direction),
-[a cube's beam for a plane without one](#a-cubes-beam-for-a-plane-without-one-depends-on-how-memory-splits-the-cube),
-[`tb.getcol` of an `int64` column](#tbgetcol-refuses-a-column-of-int64),
-[`tb.putkeyword` of an int beyond 32 bits](#tbputkeyword-stores-an-int-beyond-32-bits-as-0),
-[`tb` slices that abort the process](#some-tb-slice-calls-with-invalid-coordinates-abort-the-process),
-[`tb.putcell` of an int beyond 32 bits](#tbputcell-and-putcol-wrap-an-int-beyond-32-bits-in-an-int-cell),
-[`tb.putcell` with several rows](#tbputcell-with-several-rows-writes-those-before-a-missing-one),
-[`tb.addrows` with a negative count](#tbaddrows-with-a-negative-count-removes-rows),
-[`tb.removerows` and `tb.addcols` that fail part way](#tbremoverows-and-tbaddcols-do-part-of-a-call-that-fails),
-[`MSIter`'s receptor angles for a window without its own `FEED` row](#msiter-keeps-the-previous-windows-receptor-angles-for-a-window-without-its-own-feed-row),
-[a projection name with spaces](#tclean-refuses-a-projection-name-with-spaces-round-it),
-[NCP on the celestial equator](#ncp-on-the-celestial-equator-places-every-pixel-at-nan),
-[PCO coordinates on the central meridian](#pco-pixel-to-world-returns-nan-on-the-central-meridian),
-[`IncrementalStMan` bucket sizing before `fixedLength_p` initialization](#incrementalstmancreate64-sizes-buckets-before-columns-initialize-fixedlength_p),
-[`VisibilityIteratorImpl2` freezing a moving field's geocentric direction for frequency conversion](#visibilityiteratorimpl2-freezes-a-moving-fields-geocentric-direction-for-frequency-conversion).
-Simulator behaviours casa-rs does not follow:
-[TIME as TAI](#the-simulator-stores-tai-as-utc),
-[shadowing the front antenna](#the-simulator-charges-shadowing-to-the-antenna-in-front),
-[relabelled spectral-window frames](#setspwindow-relabels-every-spectral-windows-frame),
-[unconvertible coordinate systems](#setconfig-accepts-coordinate-systems-it-cannot-convert),
-[quantities in the wrong units](#the-tools-convert-quantities-whose-units-do-not-conform),
-[calls before `setconfig`](#simulator-calls-before-setconfig-abort-the-process),
-[a zero integration time](#a-zero-integration-time-adds-rows-without-bound),
-[`readantenna`'s observatory fallback](#simutilreadantenna-averages-a-stale-loop-variable),
-[`readantenna`'s names after blank lines](#simutilreadantenna-names-antennas-after-blank-lines),
-[the measures tool's default frame](#the-measures-tool-converts-with-a-frame-at-mjd-0-and-the-geocentre),
-[the model `predict` rewrites](#smpredict-rewrites-the-model-image),
-[models the simulator cannot read](#smpredict-accepts-models-the-simulator-cannot-read),
-[`setmosaicfield`'s off-centre grid](#setmosaicfield-sits-its-grid-off-the-field-centre),
-[`observemany`'s rows before an unknown field](#observemany-adds-rows-before-it-looks-up-later-fields),
-[W projection without planes](#smpredict-through-wprojectft-without-planes-crashes-the-simulator),
-[total power in cross-correlations](#sdgrid-predicts-total-power-into-cross-correlations-with-no-positive-uvw),
-[`close` after a mosaic predict](#smclose-aborts-the-process-after-a-mosaic-predict),
-[the beam on a moved pointing](#the-beam-on-a-moved-pointing-stays-where-the-fields-first-row-points),
-[scratch columns added at `predict` and `corrupt`](#predict-and-corrupt-add-scratch-columns-to-a-measurementset-without-them),
-[`tsys-manual`'s stale and borrowed system temperatures](#tsys-manual-noise-takes-stale-or-borrowed-system-temperatures),
-[`tsys-manual` scaling every noise term](#a-tsys-manual-term-scales-every-noise-term),
-[the noise term a refused `tsys-manual` leaves](#a-refused-tsys-manual-setnoise-leaves-a-unit-noise-term),
-[`tsys-atm`'s atmosphere half a band away](#tsys-atm-noise-takes-its-atmosphere-half-a-band-below-each-channel),
-[`settrop`'s dispersive delay alone](#settrop-turns-the-phase-by-the-dispersive-wet-delay-alone),
-[`settrop`'s atmosphere half a band away](#settrop-takes-its-atmosphere-half-a-band-below-each-channel),
-[`settrop`'s anisotropic screen](#settrops-screen-has-an-anisotropic-spectrum),
-[`settrop`'s solutions stamped halfway](#settrop-with-simint-stamps-a-solution-halfway-to-its-intervals-start),
-[gain screens read past their transform](#casas-gain-screens-read-past-their-transform),
-[gain screens sharing a seed](#gain-screens-of-neighbouring-antennas-share-a-seed),
-[random gains about zero](#setgainmoderandom-draws-gains-about-zero),
-[the last antenna's unit gain or leakage](#an-autocorrelation-row-resets-its-antennas-simulated-term),
-[leakage for two windows only](#setleakage-simulates-only-the-first-two-spectral-windows),
-[invalid leakage becoming one](#invalid-leakage-solutions-become-unit-leakage),
-[a simulated term's table written when it is set](#a-simulated-terms-table-is-written-when-the-term-is-set).
-Measures behaviours casa-rs follows for parity:
-[IAU 1980 sidereal time and obliquities under IAU 2000](#iau-2000-keeps-the-iau-1980-sidereal-time-and-ecliptic-obliquities).
-Measures behaviours casa-rs does not follow:
-[latitudes of unnormalized directions](#direction-latitudes-come-from-an-unnormalized-vector),
-[IAU 2000 JMEAN to J2000](#iau-2000-jmean-to-j2000-applies-bias-and-precession-in-the-wrong-order),
-[IAU 2000 GMST1](#iau-2000-gmst1-adds-the-tt-day-fraction).
-Simulator behaviours casa-rs follows:
-[`observemany`'s padded single name](#observemany-pads-one-name-with-empty-ones),
-[one leakage per window for the whole run](#setleakage-draws-one-leakage-per-window-for-the-whole-run).
-Component-list behaviours casa-rs does not follow:
-[physicality of an empty component list](#checking-all-components-of-an-empty-list-exits-casa),
-[non-finite or cyclic selection inputs](#component-selection-aborts-for-non-finite-or-cyclic-inputs),
-[a limb-darkened disk without an exponent](#writing-a-limb-darkened-disk-without-an-exponent-aborts-casa),
-[a negative component under the primary beam](#a-negative-component-turns-positive-under-the-primary-beam),
-[a single spectral index](#a-single-spectral-index-is-read-past-its-end),
-[the beam's component spectrum frame](#the-primary-beams-component-spectrum-labels-topocentric-samples-lsrk),
-[`addcomponent`'s single-precision flux](#claddcomponent-stores-the-flux-in-single-precision).
-Component-list behaviours casa-rs follows:
-[the `cl` tool's record units](#the-cl-tool-records-a-shapes-axes-in-the-units-it-was-given),
-[`addcomponent`'s polarization](#claddcomponent-stores-four-flux-values-as-stokes),
-[a shape `addcomponent` cannot make](#claddcomponent-keeps-a-point-for-a-shape-it-cannot-make).
-Concatenation behaviours casa-rs does not follow:
-[a merged source record's time](#concat-leaves-a-merged-source-rows-time-unchanged),
-[source equivalence decided by its last column](#concats-source-equivalence-lets-its-last-optional-column-decide),
-[merged sources' numbering](#concat-renumbers-merged-sources-so-that-one-can-split-and-fields-dangle),
-[observation IDs after removing duplicates](#concat-leaves-gaps-in-observation-ids-after-removing-duplicates),
-[an input without states](#concat-drops-every-state-when-one-input-has-none),
-[writing into its inputs](#concat-writes-into-the-measurementsets-it-appends).
-ATM data errors casa-rs corrects (`tools/atmosphere/atm-corrections.patch`):
-[HCN's misplaced line](#atms-hcn-catalogue-misplaces-a-line-at-106-ghz),
-[sea-level air densities](#atms-reference-air-densities-drop-a-digit-at-sea-level),
-[the H2(17)O weight](#atm-weights-h217o-by-the-18o-abundance),
-[the HDO weight](#atms-hdo-weight-divides-by-three).
-ATM behaviours casa-rs follows:
-[HCN above 100 km](#atms-hcn-profile-stops-at-100-km),
-[copied bottom pressures](#copying-an-atmprofile-copies-its-top-pressures-as-bottom-pressures),
-[unpadded ozone isotopologue layers](#atm-leaves-the-ozone-isotopologue-layers-unpadded),
-[(16)O(17)O](#atm-omits-16o17o).
-ATM behaviours casa-rs does not follow:
-[the averaged non-dispersive wet phase](#refractiveindexprofiles-averaged-non-dispersive-wet-phase-reads-a-channel-as-a-water-column).
-Calibration behaviours casa-rs follows:
-[a gain table's resolution and total bandwidth](#a-gain-tables-solved-window-records-its-frequency-as-its-resolution-and-total-bandwidth).
-Calibration behaviours casa-rs does not follow:
-[a solve that fits exactly](#viscalsolver2-fails-a-solve-whose-chi-square-is-exactly-zero),
-[GSPLINE append overwriting an earlier field](#gspline-append-overwrites-the-previous-fields-fit).
-`simutil` behaviours casa-rs does not follow:
-[the ALMA tiling's default beam](#calc_pointings2s-alma-tiling-reads-an-undefined-pbcoeff),
-[`noisetemp`'s receiver lookup](#noisetemp-reads-the-wrong-receiver-temperature-at-the-edges-of-its-tables),
-[directions without an epoch](#direction_splitter-cannot-split-a-direction-without-an-epoch),
-[`modifymodel`'s axis swaps](#modifymodel-swaps-axes-into-place-and-refuses-a-cyclic-order),
-[`modifymodel`'s Stokes labels](#modifymodel-labels-the-new-images-stokes-planes-by-their-count),
-[`incell` as two cells](#modifymodel-indexes-the-map-it-makes-of-two-cells),
-[the component-only model's unset width](#an-unset-compwidth-gives-the-component-only-model-a-meaningless-spectral-increment),
-[component spectra in another frame](#iamodify-converts-a-component-spectrum-through-the-images-default-measures-frame).
-Flagging behaviours casa-rs does not follow:
-[a re-saved version's comment](#flagmanager-gives-the-version-a-save-renames-the-new-comment),
-[re-saving a flag version through an alias](#flagmanager-can-overwrite-a-saved-version-through-an-alias),
-[an unrecognized flag merge choice](#flagmanager-replaces-working-flags-for-an-unrecognized-merge-choice),
-[the choice of samples to clip](#flagdata-can-choose-the-wrong-samples-when-float_data-is-present),
-[a summary of correlations it cannot name](#flagdatas-summary-aborts-on-a-correlation-it-cannot-name).
-Coordinate behaviours casa-rs does not follow:
-[a tabular coordinate's subimage](#a-subimage-offsets-a-tabular-coordinates-world-values-instead-of-moving-its-table),
-[a FITS date's time scale](#importfits-reads-every-fits-date-as-utc),
-[`feather` on a transposed image](#feather-fails-on-an-image-whose-direction-is-not-on-its-first-two-axes).
-MeasurementSet selection behaviours casa-rs follows:
-[later `timerange` terms' defaults](#later-timerange-terms-take-their-defaults-from-row-0),
-[`FLAG_ROW` beside other selections](#the-timerange-defaults-ignore-flag_row-when-other-selections-are-set).
-MeasurementSet selection behaviours casa-rs does not follow:
-[the state a refused bracketed range leaves](#a-refused-bracketed-timerange-makes-later-ranges-edge-inclusive).
+Independent observations of CASA and casacore behavior, with casa-rs
+decisions and reproductions. The project policy is in
+[AGENTS.md](https://github.com/bglenden/casa-rs/blob/main/AGENTS.md#casa-deviations).
+Use the heading index for individual records and the
+[generated compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
+for the current support envelope.
 
 ## AW-projection pairs the partner hand's visibility with the conjugate-baseline cell
 
-- Date noted: 2026-10-09
 - Status: likely CASA bug; casa-rs follows it for parity (#667, PR #668)
 - Affected code:
   - `casatools/src/code/synthesis/TransformMachines2/AWVisResampler.cc`
@@ -246,7 +59,6 @@ casa-rs writes the full command to the variable-length table column.
 
 ## AW-projection predicts with the unrotated w
 
-- Date noted: 2026-10-09
 - Status: CASA inconsistency between gridding and prediction; casa-rs follows it for parity (#667, PR #668)
 - Affected code: `AWVisResampler.cc` (`GridToData` reads `vbs.vb_p->uvw()(2, irow)`;
   `DataToGridImpl_p` reads the rotated `vbs.uvw_p`)
@@ -264,7 +76,6 @@ zero. casa-rs carries the unrotated uvw per row (`RowContext::original_uvw_m`,
 
 ## `importvla` stale `VLACDA` cache crash on old VLA export data
 
-- Date noted: 2026-04-15
 - Status: likely CASA `importvla` bug
 - Affected code:
   - `casatools/src/code/nrao/VLA/VLACDA.cc`
@@ -313,7 +124,6 @@ remains in `HISTORY`.
 
 ## `mstransform` channel-mode transformed-grid inconsistency
 
-- Date noted: 2026-04-10
 - Status: likely CASA `mstransform` bug or long-standing implementation quirk
 - Affected code: `casatools/src/code/mstransform/MSTransform/MSTransformRegridder.cc`
 
@@ -383,7 +193,6 @@ the native observation route.
 
 ## CASA Hogbom `niter` off-by-one bug
 
-- Date noted: 2026-04-05
 - Status: likely CASA bug / legacy interface mismatch
 - Affected code:
   - `casatools/src/code/synthesis/ImagerObjects/SynthesisDeconvolver.cc`
@@ -488,7 +297,6 @@ reproducing a result that depends on the image's storage tile layout (#1060).
 
 ## MatrixCleaner counts the iteration that stops it
 
-- Date noted: 2026-10-09
 - Status: CASA accounting quirk; casa-rs follows it for parity (IF-5, #654)
 - Affected code: `synthesis/MeasurementEquations/MatrixCleaner.cc`
   (`MatrixCleaner::clean`), read by `SDAlgorithmMSClean::takeOneStep`
@@ -504,7 +312,6 @@ casa-rs charges it (`Solver::charges_stop`).
 
 ## Multiscale and multi-term scale convolutions shift by a pixel on odd image sizes
 
-- Date noted: 2026-10-09
 - Status: likely CASA bug; casa-rs does not follow it (IF-5, #654)
 - Affected code: `synthesis/MeasurementEquations/MatrixCleaner.cc`
   (`makeScale`, `makePsfScales`, `makeDirtyScales`),
@@ -521,7 +328,6 @@ origin, which agrees with CASA on every even axis.
 
 ## MatrixCleaner's step residual forgets earlier steps
 
-- Date noted: 2026-10-09
 - Status: likely CASA bug; casa-rs does not follow it (IF-5, #654)
 - Affected code: `synthesis/ImagerObjects/SDAlgorithmMSClean.cc`
   (`takeOneStep`), `SDAlgorithmBase.cc` (`deconvolve`)
@@ -536,7 +342,6 @@ casa-rs carries each step's residual into the next.
 
 ## Peak searches let rounding choose between equal pixels
 
-- Date noted: 2026-10-09
 - Status: CASA behaviour casa-rs follows (exact comparisons); it makes
   parity rows on exactly symmetric skies rounding-dependent (IF-5, #654)
 - Affected code: `casacore/scimath_f/hclean.f`, casacore `minMax` as read by
@@ -574,7 +379,6 @@ either.
 
 ## The multi-term weight normalization override is never called
 
-- Date noted: 2026-10-11
 - Status: likely CASA bug; casa-rs follows it for parity (#704, PR #707)
 - Affected code: `synthesis/ImagerObjects/SIImageStore.h`,
   `SIImageStoreMultiTerm.h`, `SynthesisNormalizer.cc`
@@ -594,7 +398,6 @@ the raw Σ W·s^N while `.weight.tt0` is normalized. CASA 6.7.6.14 on
 
 ## AW gridding can continue after a PA cache miss
 
-- Date noted: 2026-11-12
 - Status: CASA 6.7.6.14 bug. Casa-rs reports an uncovered imported buffer (#1070).
 - Affected code: `TransformMachines2/CFStore2.cc` (`nearestPA`),
   `VB2CFBMap.cc` (`makeVBRow2CFBMap`) and `AWProjectFT.cc`
@@ -630,7 +433,6 @@ untouched (#1070).
 
 ## AW cache creation and reopening can select different PA buffers
 
-- Date noted: 2026-11-12
 - Status: CASA 6.7.6.14 cold and warm selection differs when PA coverage
   intervals overlap. Casa-rs uses the sorted cache order in both runs (#1070).
 - Affected code: `TransformMachines2/AWProjectFT.cc` (`findConvFunction`),
@@ -653,7 +455,6 @@ cells. Its cold and warm outputs agree with the CASA warm reference.
 
 ## AW aperture rotation can regrid an already rotated cell
 
-- Date noted: 2026-11-12
 - Status: CASA 6.7.6.14 rotation history affects the residual. Casa-rs
   samples the saved cell at each rotation epoch (#1070).
 - Affected code: `TransformMachines2/AWConvFunc.cc`
@@ -726,7 +527,6 @@ which uses the nearest samples and holds an endpoint under its A/W policy.
 
 ## AW pointing can reuse the origin of an earlier convolution buffer
 
-- Date noted: 2026-11-12
 - Status: CASA 6.7.6.14 bug. casa-rs uses the current buffer's origin (#1070).
 - Affected code: `TransformMachines2/VB2CFBMap.cc`, `PhaseGrad.cc`
   (`needsNewPhaseGrad`, `ComputeFieldPointingGrad`) and the resampler's
@@ -751,7 +551,6 @@ Prediction uses the conjugate of the imaging phase.
 
 ## AW MT-MFS restart multiplies saved higher Taylor weights again
 
-- Date noted: 2026-11-12
 - Status: CASA 6.7.6.14 bug. casa-rs recomputes the weights with the PSF (#1070).
 - Affected code: `TransformMachines2/CFCache.cc` (`loadWtImage`),
   `AWProjectFT.cc` (`getWeightImage`) and
@@ -784,7 +583,6 @@ control.
 
 ## A Taylor term gives every Stokes plane the first correlation's sum of weights
 
-- Date noted: 2026-11-03
 - Status: deliberate CASA shortcut; casa-rs follows it for parity (#1065)
 - Affected code: `synthesis/TransformMachines2/MultiTermFTNew.cc`
   (`finalizeToSkyNew`, `finalizeToWeightImage`),
@@ -806,7 +604,6 @@ the same way.
 
 ## With no weight on the first correlation, every Taylor plane is zero
 
-- Date noted: 2026-11-03
 - Status: CASA writes blank products; casa-rs refuses with a diagnostic (#1109)
 - Affected code: `synthesis/ImagerObjects/SIImageStore.cc`
   (`divideImageByWeightVal`)
@@ -828,7 +625,6 @@ the same data. The complete-correlation control still agrees with CASA.
 
 ## `restoringbeam='common'` restores every Taylor Stokes plane with the first plane's beam
 
-- Date noted: 2026-11-03
 - Status: CASA behaviour; casa-rs's result is the same (#1065)
 - Affected code: `synthesis/ImagerObjects/SDAlgorithmBase.cc` (`restore`),
   `SDAlgorithmMSMFS.cc` (`restore`), `SIImageStore.cc` (`restore`),
@@ -848,7 +644,6 @@ gives is recorded once in the same way.
 
 ## A Gaussian beam fit to collinear PSF samples is unstable
 
-- Date noted: 2026-11-11
 - Status: CASA 6.7.6.14 instability, with a deterministic failed-fit treatment in casa-rs ([#1140](https://github.com/bglenden/casa-rs/issues/1140#issuecomment-6802113024)).
 - Affected code: `synthesis/TransformMachines/StokesImageUtil.cc` (`FitGaussianPSF`),
   `synthesis/ImagerObjects/SIImageStore.cc` (`makeImageBeamSet`, `getPSFSidelobeLevel`).
@@ -892,7 +687,6 @@ iterations and three major cycles and stop at the iteration limit.
 
 ## The analytic PB ignores a failed `toPixel`
 
-- Date noted: 2026-10-11
 - Status: likely CASA bug; casa-rs does not follow it (#702, PR #707)
 - Affected code: `synthesis/TransformMachines/PBMath1D.cc` (`apply`)
 
@@ -984,7 +778,6 @@ that needed guard from a channel the user excludes.
 
 ## The cube Briggs weightor grids and looks up its density in different uvw frames
 
-- Date noted: 2026-10-15
 - Status: likely CASA bug; casa-rs does not follow it (#712 review by Fable
   and Astra)
 - Affected code (CASA 6.7.5.18 and 6.7.6.14):
@@ -1145,7 +938,6 @@ pixels affected by the dropped weights (#789).
 
 ## Continuum `briggsabs` at robust 0 and noise 0 weighs every visibility infinite
 
-- Date noted: 2026-11-02
 - Status: CASA bug; casa-rs does not follow it (#980)
 - Affected code (CASA 6.7.6.14):
   - `casatools/src/code/synthesis/ImagerObjects/SynthesisImagerVi2.cc`
@@ -1193,7 +985,6 @@ confirms the same mechanism there and in the odd-moment weight images.
 
 ## Facets of an image size that does not divide
 
-- Date noted: 2026-10-15
 - Status: CASA behaviour casa-rs does not follow (#664)
 - Affected code: `synthesis/ImagerObjects/SIImageStore.cc` (`makeSubImage`)
 
@@ -1204,7 +995,6 @@ there, silently. casa-rs refuses such a layout (`NonDivisibleFacetLayout`).
 
 ## An unflagged non-finite sample turns the image to NaN
 
-- Date noted: 2026-11-02
 - Status: CASA behaviour casa-rs does not follow (a NaN image loses the
   product, so casa-rs corrects it)
 - Affected code: CASA's gridding path, which accumulates unflagged samples
@@ -1221,7 +1011,6 @@ review of #792; it has not been rerun against CASA for this entry.
 
 ## `tclean` images DATA when CORRECTED_DATA is missing, and says nothing
 
-- Date noted: 2026-10-29
 - Status: CASA behaviour casa-rs follows, with a warning (simulation plan
   §3, decision 6)
 - Affected code: `synthesis/ImagerObjects/SIMapperCollection.cc` (`grid`),
@@ -1253,7 +1042,6 @@ reproduce the per-chunk rule.
 
 ## The Airy beam's blockage term uses the inverse length ratio
 
-- Date noted: 2026-10-21
 - Status: likely CASA bug; casa-rs follows it (#841, PR #843)
 - Affected code: `synthesis/TransformMachines/PBMath1DAiry.cc` (`fillPBArray`)
 
@@ -1278,7 +1066,6 @@ CASA's formula rather than the physical one.
 
 ## The simulator stores TAI as UTC
 
-- Date noted: 2026-10-20
 - Status: CASA behaviour casa-rs does not follow (#841, plan decision 5)
 - Affected code: `ms/MSOper/NewMSSimulator.cc` (`observe`, lines 1262-1280)
 
@@ -1305,7 +1092,6 @@ true UTC and are not affected.
 
 ## The simulator charges shadowing to the antenna in front
 
-- Date noted: 2026-10-21
 - Status: likely CASA bug; casa-rs does not follow it (#841)
 - Affected code: `ms/MSOper/NewMSSimulator.cc` (`blockage`, lines 1780-1815)
 
@@ -1325,7 +1111,6 @@ Calling the tool avoids adding unrelated task HISTORY to the reference.
 
 ## `setspwindow` relabels every spectral window's frame
 
-- Date noted: 2026-10-21
 - Status: CASA bug; casa-rs does not follow it (#841)
 - Affected code: `ms/MSOper/NewMSSimulator.cc` (`initSpWindows`, line 750)
 
@@ -1337,7 +1122,6 @@ casa-rs writes each window's own frame.
 
 ## `setconfig` accepts coordinate systems it cannot convert
 
-- Date noted: 2026-10-21
 - Status: CASA bug; casa-rs does not follow it (#841)
 - Affected code: `ms/MSOper/NewMSSimulator.cc` (`initAnt`, lines 452-456;
   `longlat2global`, lines 566-575)
@@ -1351,7 +1135,6 @@ unknown name logs CASA's message and returns False; neither adds antennas.
 
 ## The tools convert quantities whose units do not conform
 
-- Date noted: 2026-10-21
 - Status: CASA bug; casa-rs does not follow it (#841)
 - Affected code: casatools' argument conversion (`casaQuantity`,
   `casaMDirection`) used by `simulator_cmpt.cc` and the other tools
@@ -1369,7 +1152,6 @@ time at 360° a day, and a length is a frequency through c.
 
 ## Simulator calls before `setconfig` abort the process
 
-- Date noted: 2026-10-21
 - Status: CASA bug; casa-rs does not follow it (#841)
 - Affected code: `ms/MSOper/NewMSSimulator.cc` (`initFeeds`, `observe`)
 
@@ -1381,7 +1163,6 @@ False with "Antenna information not yet defined".
 
 ## A zero integration time adds rows without bound
 
-- Date noted: 2026-10-21
 - Status: CASA bug; casa-rs does not follow it (#841)
 - Affected code: `simulator_cmpt.cc` (`settimes`, line 221);
   `ms/MSOper/NewMSSimulator.cc` (`observe`)
@@ -1395,7 +1176,6 @@ positive").
 
 ## `simutil.readantenna` averages a stale loop variable
 
-- Date noted: 2026-10-21
 - Status: CASA bug; casa-rs does not follow it (#841)
 - Affected code: `casatasks/src/private/simutil.py` (`readantenna`, lines
   1783-1791)
@@ -1413,7 +1193,6 @@ casa-rs converts the mean antenna position, as the comment intends
 
 ## `simutil.readantenna` names antennas after blank lines
 
-- Date noted: 2026-10-21
 - Status: CASA bug; casa-rs does not follow it (#841)
 - Affected code: `casatasks/src/private/simutil.py` (`readantenna`)
 
@@ -1427,7 +1206,6 @@ lines entirely.
 
 ## The measures tool converts with a frame at MJD 0 and the geocentre
 
-- Date noted: 2026-10-21
 - Status: CASA behaviour; casa-rs does not follow it (#841)
 - Affected code: `casatools/src/tools/measures/measures_cmpt.cc` (the
   `measures` constructor)
@@ -1445,7 +1223,6 @@ conversion always fails with that message until `doframe` sets the element.
 
 ## `sm.predict` rewrites the model image
 
-- Date noted: 2026-10-21
 - Status: CASA behaviour casa-rs does not follow (#841)
 - Affected code: `synthesis/MeasurementEquations/Simulator.cc`
   (`createSkyEquation`, lines 2319-2344)
@@ -1461,7 +1238,6 @@ spectral axis to Hz in memory and never writes the model.
 
 ## `sm.predict` accepts models the simulator cannot read
 
-- Date noted: 2026-10-21
 - Status: CASA behaviour casa-rs does not follow (#841)
 - Affected code: `casatools/src/tools/simulator/simulator_cmpt.cc`
   (`predict`, lines 620-629); `synthesis/MeasurementEquations/Simulator.cc`
@@ -1481,7 +1257,6 @@ at the call.
 
 ## IAU 2000 keeps the IAU 1980 sidereal time and ecliptic obliquities
 
-- Date noted: 2026-10-22
 - Status: casacore behaviour; casa-rs follows it for parity (#850)
 - Affected code: `measures/Measures/MCEpoch.cc` (`initConvert`, `UT1_GAST`),
   `measures/Measures/MeasMath.cc` (`applyMECLIPtoJMEAN`,
@@ -1500,7 +1275,6 @@ step alone.
 
 ## Direction latitudes come from an unnormalized vector
 
-- Date noted: 2026-10-22
 - Status: casacore numerical defect; casa-rs does not follow it (#850)
 - Affected code: `measures/Measures/MeasData.cc` (`GALtoJ2000`,
   `GALtoB1950`, `MToB1950`, `MToJ2000`), `measures/Measures/MCDirection.cc`
@@ -1519,7 +1293,6 @@ and by 1.6 mas for J2000→B1950 at b = −89.77°, where tan(b) is 250
 
 ## IAU 2000 JMEAN to J2000 applies bias and precession in the wrong order
 
-- Date noted: 2026-10-22
 - Status: casacore bug; casa-rs does not follow it (#850)
 - Affected code: `measures/Measures/MeasMath.cc` (`deapplyPrecession`)
 
@@ -1534,7 +1307,6 @@ equator of date.
 
 ## IAU 2000 GMST1 adds the TT day fraction
 
-- Date noted: 2026-10-22
 - Status: casacore bug; casa-rs does not follow it (#850)
 - Affected code: `measures/Measures/MCEpoch.cc` (`UT1_GMST1`,
   `GMST1_UT1`), `measures/Measures/MeasTable.cc` (`GMST00`)
@@ -1551,7 +1323,6 @@ each other and, under IAU 1976, with casacore.
 
 ## Checking all components of an empty list exits CASA
 
-- Date noted: 2026-11-05
 - Status: CASA exits; casa-rs raises a catchable error (owner approved, #1158)
 - Affected code: `componentlist::_checkIndices` and `componentlist::isphysical`
 
@@ -1564,7 +1335,6 @@ returns `True`, as in CASA. The owner approved a catchable error on 2026-11-05.
 
 ## Component selection aborts for non-finite or cyclic inputs
 
-- Date noted: 2026-11-05
 - Status: CASA crash casa-rs corrects (#1176)
 - Affected code: CASA `componentlist.select` Python binding
 
@@ -1583,7 +1353,6 @@ process crash: scripts can catch the exception and retain their session.
 
 ## Writing a limb-darkened disk without an exponent aborts CASA
 
-- Date noted: 2026-10-23
 - Status: CASA behaviour casa-rs does not follow (#841)
 - Affected code: `casatools/src/code/components/ComponentModels/ComponentList.cc`
   (`writeTable`, lines 1016-1022; `readTable`, lines 1155-1161)
@@ -1601,7 +1370,6 @@ it reads every other row the column does not describe.
 
 ## A negative component turns positive under the primary beam
 
-- Date noted: 2026-10-23
 - Status: CASA bug casa-rs does not follow (#841)
 - Affected code: `casatools/src/code/synthesis/TransformMachines/BeamSkyJones.cc`
   (`apply(SkyComponent&, …)`, lines 488-511)
@@ -1648,7 +1416,6 @@ This is a data-loss defect casa-rs corrects under SIM-10 (#1297).
 
 ## Saved Jones-image beams lose or reverse image polarization
 
-- Date noted: 2026-11-14
 - Status: CASA bug casa-rs does not follow (#1297, SIM-10)
 - Affected code: `synthesis/TransformMachines/PBMath2DImage.cc`,
   `applyJonesFastX` and `apply(SkyComponent&, ...)` in CASA 6.7.6.14.
@@ -1705,7 +1472,6 @@ offsets and its angle-refresh behavior are implemented separately.
 
 ## A single spectral index is read past its end
 
-- Date noted: 2026-10-23
 - Status: CASA bug casa-rs does not follow (#841)
 - Affected code: `casatools/src/code/components/ComponentModels/SpectralIndex.cc`
   (`sampleStokes`, lines 138-146 and 213-237);
@@ -1724,7 +1490,6 @@ polarisation is constant, as the matrix sampler's comments describe;
 
 ## The primary beam's component spectrum labels topocentric samples LSRK
 
-- Date noted: 2026-10-23
 - Status: CASA behaviour casa-rs does not follow (#841)
 - Affected code: `casatools/src/code/synthesis/TransformMachines/BeamSkyJones.cc`
   (`apply(SkyComponent&, …)`, lines 494-529);
@@ -1743,7 +1508,6 @@ shift, though the shift was not isolated.
 
 ## `cl.addcomponent` stores four flux values as Stokes
 
-- Date noted: 2026-10-23
 - Status: CASA bug; casa-rs follows it (#841, owner decision 2026-10-23)
 - Affected code: `casatools/src/tools/componentlist/componentlist_cmpt.cc`
   (`setflux`, lines 831-930); `components/ComponentModels/Flux.tcc`
@@ -1761,7 +1525,6 @@ does the same, so a script gets the list CASA would give it.
 
 ## `cl.addcomponent` stores the flux in single precision
 
-- Date noted: 2026-10-23
 - Status: CASA behaviour casa-rs does not follow (#841)
 - Affected code: `casatools/src/tools/componentlist/componentlist_cmpt.cc`
   (`setflux`, lines 858-870)
@@ -1773,7 +1536,6 @@ CASA's by at most one single-precision rounding, 6e-8 relative.
 
 ## The `cl` tool records a shape's axes in the units it was given
 
-- Date noted: 2026-10-23
 - Status: CASA behaviour casa-rs follows (#1187)
 - Affected code: `components/ComponentModels/TwoSidedShape.cc` (`toRecord`,
   lines 265-330)
@@ -1790,7 +1552,6 @@ CASA's in-memory units on 2026-11-05.
 
 ## `cl.addcomponent` keeps a point for a shape it cannot make
 
-- Date noted: 2026-10-23
 - Status: CASA behaviour casa-rs follows (#841)
 - Affected code: `casatools/src/tools/componentlist/componentlist_cmpt.cc`
   (`addcomponent`, lines 453-526; `setshape`, lines 1285-1386)
@@ -1817,7 +1578,6 @@ nothing.
 
 ## `setmosaicfield` sits its grid off the field centre
 
-- Date noted: 2026-10-23
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 2, plan §4
   "Diverged and recorded")
 - Affected code: `synthesis/MeasurementEquations/Simulator.cc`
@@ -1846,7 +1606,6 @@ column and then across.
 
 ## `observemany` pads one name with empty ones
 
-- Date noted: 2026-10-23
 - Status: CASA bug; casa-rs follows its outcome (#841 Phase 2)
 - Affected code: `casatools/src/tools/simulator/simulator_cmpt.cc`
   (`observemany`, lines 318-326)
@@ -1866,7 +1625,6 @@ before refusing (next entry).
 
 ## `observemany` adds rows before it looks up later fields
 
-- Date noted: 2026-10-23
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 2)
 - Affected code: `ms/MSOper/NewMSSimulator.cc` (`observe`, the vector
   form)
@@ -1881,7 +1639,6 @@ same message and leaves no rows.
 
 ## `sm.predict` through `WProjectFT` without planes crashes the simulator
 
-- Date noted: 2026-10-23
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 2)
 - Affected code: `synthesis/MeasurementEquations/Simulator.cc`
   (`createSkyEquation`, line 2465); `synthesis/TransformMachines/WPConvFunc.cc`
@@ -1909,7 +1666,6 @@ What casa-rs follows of the same machine:
 
 ## Mixed image/component prediction doubles components at flagged samples
 
-- Date noted: 2026-11-12
 - Status: CASA bug; casa-rs corrects it (#1053, standing deviation policy)
 - Affected code: `synthesis/MeasurementEquations/SkyEquation.cc` (`get` of
   an image model) and `synthesis/TransformMachines/GridFT.cc` (`get`)
@@ -1929,13 +1685,12 @@ contributes once regardless of flags. Incremental prediction then adds the
 stored DATA once, and corruption still reaches flagged samples. This follows
 the intended sum of sky models without making flagged results depend on whether
 an image was supplied. The raw joint results and independent controls are in
-`crates/casa-simulation/tests/data/sm_flagged_samples_casa.json.gz`, generated by
+`libs/casa/casa-simulation/tests/data/sm_flagged_samples_casa.json.gz`, generated by
 `tools/simulation/sm_flagged_samples_oracle.py`; `tests/flagged_samples.rs`
 checks both CASA's excess and the corrected independent sum.
 
 ## `SDGrid` predicts total power into cross-correlations with no positive uvw
 
-- Date noted: 2026-10-23
 - Status: CASA behaviour casa-rs does not follow (#841)
 - Affected code: `synthesis/MeasurementComponents/SDGrid.cc` (`get`, the
   `rowFlags` loop)
@@ -1969,7 +1724,6 @@ calculation are retained in the same fixture.
 
 ## The EVLA's beam table has no 11052 MHz fit
 
-- Date noted: 2026-10-23
 - Status: likely CASA bug; casa-rs follows it for parity (#841 Phase 2)
 - Affected code: `synthesis/TransformMachines/PBMath1DEVLA.cc` (`init`,
   line 320)
@@ -1986,7 +1740,6 @@ simulator and imaging) is CASA's map as built.
 
 ## `sm.close()` aborts the process after a mosaic predict
 
-- Date noted: 2026-10-23
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 2)
 - Affected code: `synthesis/MeasurementEquations/Simulator.cc` (`close`,
   after `createSkyEquation` built `MosaicFTNew` with `HetArrayConvFunc`)
@@ -2058,7 +1811,6 @@ the virtual prediction against a readable pinned GridFT reference.
 
 ## Mosaic multi-image prediction depends on image order
 
-- Date noted: 2026-11-11
 - Status: CASA bug; casa-rs corrects it under the standing CASA deviations
   rule (#1053)
 - Affected code: `synthesis/TransformMachines/SimplePBConvFunc.cc`
@@ -2131,7 +1883,6 @@ and readers against a CASA virtual prediction over both fields.
 
 ## The simulator's mosaic machine is not tclean's
 
-- Date noted: 2026-10-23
 - Status: CASA behaviour casa-rs follows for parity, per machine (#841
   Phase 2, #875)
 - Affected code: `synthesis/TransformMachines/HetArrayConvFunc.cc`,
@@ -2180,7 +1931,6 @@ mosaic's ten offsets a cell, such a sample moved by up to 10% (#841: 33 of
 
 ## tclean's mosaic beams for a MeasurementSet know only the dishes met before it
 
-- Date noted: 2026-11-02
 - Status: casa-rs diverges (#980); one beam set over every MeasurementSet's
   dishes for every pass
 - Affected code: `synthesis/TransformMachines2/HetArrayConvFunc.cc`
@@ -2208,7 +1958,6 @@ agrees to 7e-7.
 
 ## A mosaic's weight image is transformed in single precision
 
-- Date noted: 2026-11-03
 - Status: casa-rs diverges (#980); its weight image is transformed in
   double precision, so a `.pb` pixel within single-precision rounding of
   `pblimit` can fall on the other side of CASA's mask
@@ -2249,7 +1998,6 @@ support, with exact sum weights and matching WCS and beams.
 
 ## `sm.predict` phases a moved `observemany` pointing on its field
 
-- Date noted: 2026-10-23
 - Status: CASA behaviour casa-rs follows for parity (#884, which corrected
   the session's own phasing of #861)
 - Affected code: casacore `ms/MSOper/NewMSSimulator.cc` (`observe`, the
@@ -2285,7 +2033,6 @@ A primary beam follows POINTING independently of FIELD's phase centre
 
 ## The beam on a moved pointing stays where the field's first row points
 
-- Date noted: 2026-10-24
 - Status: CASA bug; fresh and resumed interferometric simulations centre
   each integration's beam and mosaic kernels on POINTING (#884, #1294,
   #1297). Fresh total-power beam offsets remain on #1299.
@@ -2338,7 +2085,6 @@ not reach this cache defect.
 
 ## `predict` and `corrupt` add scratch columns to a MeasurementSet without them
 
-- Date noted: 2026-10-23
 - Status: CASA behaviour casa-rs does not follow (plan decision 6)
 - Affected code: `synthesis/MeasurementEquations/Simulator.cc` (`predict`
   and `corrupt` build a `VisSet`) and `msvis/MSVis/VisSet.cc` (its
@@ -2355,7 +2101,6 @@ them without them.
 
 ## CASA's gain screens read past their transform
 
-- Date noted: 2026-10-24
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 3)
 - Affected code: `synthesis/MeasurementComponents/CalCorruptor.cc`
   (`fBM::initialize`, `GJonesCorruptor::initialize`)
@@ -2397,7 +2142,6 @@ short a track rather than add no turbulence.
 
 ## Gain screens of neighbouring antennas share a seed
 
-- Date noted: 2026-10-24
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 3)
 - Affected code: `synthesis/MeasurementComponents/CalCorruptor.cc`
   (`GJonesCorruptor::initialize`)
@@ -2410,7 +2154,6 @@ antenna's and receptor's screens apart.
 
 ## `setgain(mode='random')` draws gains about zero
 
-- Date noted: 2026-10-24
 - Status: CASA bug; casa-rs does not follow it (owner, 2026-10-24: follow
   CASA only if there is a good reason for its behaviour, which there is
   not; #841 Phase 3)
@@ -2436,7 +2179,6 @@ Imaging Workshop 2024, slide 22). Nothing in CASA adds the one back for
 
 ## An autocorrelation row resets its antenna's simulated term
 
-- Date noted: 2026-10-24
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 3)
 - Affected code: `synthesis/MeasurementComponents/SolvableVisCal.cc`
   (`setSimulate`)
@@ -2455,7 +2197,6 @@ simulates every antenna's there too (#841 Phase 4d).
 
 ## `setleakage` simulates only the first two spectral windows
 
-- Date noted: 2026-10-24
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 3)
 - Affected code: `synthesis/MeasurementComponents/SolvableVisCal.cc`
   (`setSimulate`, `sizeUpSim`); the cause was not traced
@@ -2471,7 +2212,6 @@ comparison, `corrupt-leakage`, observes two windows.
 
 ## `setleakage` draws one leakage per window for the whole run
 
-- Date noted: 2026-10-24
 - Status: CASA behaviour casa-rs follows (#841 Phase 3)
 - Affected code: `synthesis/MeasurementEquations/Simulator.cc`
   (`setleakage`), `synthesis/MeasurementComponents/SolvableVisCal.cc`
@@ -2488,7 +2228,6 @@ is not used: CASA's gains are solved per integration.
 
 ## A simulated term's table is written when the term is set
 
-- Date noted: 2026-10-24
 - Status: CASA behaviour casa-rs does not follow (#841 Phase 3)
 - Affected code: `synthesis/MeasurementComponents/SolvableVisCal.cc`
   (`setSimulate`, `storeNCT`) and `NewCalTable::writeToDisk`
@@ -2506,7 +2245,6 @@ anything else there is refused.
 
 ## `tsys-manual` noise takes stale or borrowed system temperatures
 
-- Date noted: 2026-10-24
 - Status: CASA bugs; casa-rs does not follow them (#841 Phase 3)
 - Affected code: `synthesis/MeasurementComponents/CalCorruptor.cc`
   (`AtmosCorruptor::setCurrTime` and `simPar`),
@@ -2563,7 +2301,6 @@ precision below the horizon, airmass 1000): that antenna scales by 1.
 
 ## A `tsys-manual` term scales every noise term
 
-- Date noted: 2026-10-24
 - Status: CASA bug; casa-rs does not follow it (owner, 2026-10-24: follow
   CASA only if its product is the better simulation, which it is not; #841
   Phase 3)
@@ -2592,7 +2329,6 @@ Multiplying one term's σ by another's gives Jy², not a noise in Jy.
 
 ## A refused `tsys-manual` `setnoise` leaves a unit noise term
 
-- Date noted: 2026-10-24
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 3)
 - Affected code: `synthesis/MeasurementEquations/Simulator.cc` (`setnoise`)
 
@@ -2608,7 +2344,6 @@ same way.
 
 ## `tsys-atm` noise takes its atmosphere half a band below each channel
 
-- Date noted: 2026-10-24
 - Status: CASA bugs; casa-rs does not follow them (#841 Phase 4c)
 - Affected code: `synthesis/MeasurementComponents/CalCorruptor.cc`
   (`AtmosCorruptor::initAtm`, `tsys`, `opac`) and
@@ -2664,7 +2399,6 @@ is not a number, which CASA's check (> 10⁶ K or ≤ 0) lets through.
 
 ## `settrop` turns the phase by the dispersive wet delay alone
 
-- Date noted: 2026-10-24
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 4d)
 - Affected code: `synthesis/MeasurementComponents/CalCorruptor.cc`
   (`AtmosCorruptor::cphase`)
@@ -2703,7 +2437,6 @@ them by about 60° rms at 230 GHz.
 
 ## `settrop` takes its atmosphere half a band below each channel
 
-- Date noted: 2026-10-24
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 4d)
 - Affected code: `synthesis/MeasurementComponents/CalCorruptor.cc`
   (`AtmosCorruptor::initAtm`, `cphase`)
@@ -2722,7 +2455,6 @@ channel's CHAN_FREQ.
 
 ## `settrop`'s screen has an anisotropic spectrum
 
-- Date noted: 2026-10-24
 - Status: CASA bugs; casa-rs does not follow them (#841 Phase 4d)
 - Affected code: `synthesis/MeasurementComponents/CalCorruptor.cc`
   (`fBM::initialize`, two dimensions)
@@ -2765,7 +2497,6 @@ power (`corrupt::troposphere`'s unit tests).
 
 ## `settrop` with `simint` stamps a solution halfway to its interval's start
 
-- Date noted: 2026-10-24
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 4d)
 - Affected code: `synthesis/MeasurementComponents/SolvableVisCal.cc`
   (`setSimulate`)
@@ -2784,7 +2515,6 @@ its integration's time and takes the slot nearest it, as CASA does when
 
 ## ATM's HCN catalogue misplaces a line at 106 GHz
 
-- Date noted: 2026-10-24
 - Status: ATM data error; casa-rs corrects it (#841 Phase 4,
   `casa-atmosphere`; owner decision, 2026-10-24)
 - Affected code: `atmosphere/ATM/ATMRefractiveIndex.cc:796`
@@ -2818,7 +2548,6 @@ corrections alone.
 
 ## ATM's reference air densities drop a digit at sea level
 
-- Date noted: 2026-10-24
 - Status: ATM data error; casa-rs corrects it (#841 Phase 4; owner
   decision, 2026-10-24)
 - Affected code: `atmosphere/ATM/ATMProfile.cc:1360`, `:1367`, `:1374`,
@@ -2852,7 +2581,6 @@ at most 1.2·10⁻⁵. Sites at 1 km and above do not change.
 
 ## ATM weights H2(17)O by the (18)O abundance
 
-- Date noted: 2026-10-24
 - Status: ATM bug; casa-rs corrects it (#841 Phase 4; owner decision,
   2026-10-24)
 - Affected code: `atmosphere/ATM/ATMRefractiveIndex.cc:449`
@@ -2869,7 +2597,6 @@ opacity at 230 GHz moves by 2·10⁻⁴.
 
 ## ATM's HDO weight divides by three
 
-- Date noted: 2026-10-24
 - Status: ATM typo; casa-rs corrects it (#841 Phase 4; owner decision,
   2026-10-24)
 - Affected code: `atmosphere/ATM/ATMRefractiveIndex.cc:450`
@@ -2887,7 +2614,6 @@ the wet opacity rises by up to 1.8 % and Tebb by up to 0.47 % (both at
 
 ## ATM's HCN profile stops at 100 km
 
-- Date noted: 2026-10-24
 - Status: ATM data gap; casa-rs follows it (#841 Phase 4): there are no
   values to restore, and the air above 90 km (below 0.002 hPa) is about
   2·10⁻⁶ of the column
@@ -2903,7 +2629,6 @@ reports it whenever it regenerates the tables.
 
 ## Copying an AtmProfile copies its top pressures as bottom pressures
 
-- Date noted: 2026-10-24
 - Status: ATM bug; no effect on what casa-rs ports
 - Affected code: `atmosphere/ATM/ATMProfile.cc:567` (copy constructor)
 
@@ -2916,7 +2641,6 @@ profile and never copies it through such a path.
 
 ## ATM leaves the ozone isotopologue layers unpadded
 
-- Date noted: 2026-10-24
 - Status: latent ATM bug; does not arise with ATM's own profiles
 - Affected code: `atmosphere/ATM/ATMRefractiveIndexProfile.cc:723–725`
   (`mkRefractiveIndexProfile`)
@@ -2929,7 +2653,6 @@ this needs a user profile with zero ozone.
 
 ## ATM omits (16)O(17)O
 
-- Date noted: 2026-10-24
 - Status: deliberate in ATM; casa-rs follows it
 - Affected code: `atmosphere/ATM/ATMRefractiveIndex.cc:3252`
   (`mkSpecificRefractivity_16o17o`)
@@ -2941,7 +2664,6 @@ catalogue in its tables for the record.
 
 ## RefractiveIndexProfile's averaged non-dispersive wet phase reads a channel as a water column
 
-- Date noted: 2026-10-24
 - Status: ATM bug; casa-rs does not follow it (#841 Phase 4b)
 - Affected code: `atmosphere/ATM/ATMRefractiveIndexProfile.cc:2466`
   (`getAverageNonDispersiveH2OPhaseDelay(const Length &, unsigned int)`)
@@ -2959,7 +2681,6 @@ function: its averages go through `SkyStatus`, whose override is correct.
 
 ## VisCalSolver2 fails a solve whose chi-square is exactly zero
 
-- Date noted: 2026-10-24
 - Status: CASA behaviour casa-rs does not follow (#903, #905)
 - Affected code: `synthesis/MeasurementComponents/VisCalSolver2.cc:180–185`
   (and `:353–358`, the other `solve` overload), CASA 6.7.5.18
@@ -2978,7 +2699,6 @@ CASA's 50-iteration limit and fail as CASA's would.
 
 ## `calc_pointings2`'s ALMA tiling reads an undefined `pbcoeff`
 
-- Date noted: 2026-10-26
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 5a)
 - Affected code: `casatasks/src/private/simutil.py:611` (`calc_pointings2`)
 
@@ -2994,7 +2714,6 @@ pointings are then those of the beam `spacing × 1.13 × √3`.
 
 ## `noisetemp` reads the wrong receiver temperature at the edges of its tables
 
-- Date noted: 2026-10-26
 - Status: CASA bugs; casa-rs does not follow them (#841 Phase 5a)
 - Affected code: `casatasks/src/private/simutil.py:1124–1134` (`noisetemp`)
 
@@ -3021,7 +2740,6 @@ there.
 
 ## `simutil.xyz2long` subtracts the x offset from y
 
-- Date noted: 2026-11-03
 - Status: CASA bug; casa-rs does not follow it (#1053)
 - Affected code: `casatasks/src/private/simutil.py` (`xyz2long`,
   `lon = pl.arctan2(y-dx, x-dx)`)
@@ -3038,7 +2756,6 @@ the two agree.
 
 ## `simutil.xyz2long_old` subtracts the x offset from z
 
-- Date noted: 2026-11-03
 - Status: CASA bug; casa-rs does not follow it (#1053)
 - Affected code: `casatasks/src/private/simutil.py` (`xyz2long_old`,
   `c = (z-dx)**2 / er**2`)
@@ -3052,7 +2769,6 @@ and, for WGS 84, its latitude are CASA's.
 
 ## Ten ITRF observatories' tabulated positions disagree with themselves
 
-- Date noted: 2026-11-03
 - Status: measures data defect; casa-rs reads the table as casacore does
   (#1106)
 - Affected data: the `geodetic/Observatories` table of the measures data
@@ -3088,7 +2804,6 @@ correction belongs in the table.
 
 ## `simutil.msg` posts a verbose message twice, in colour
 
-- Date noted: 2026-11-03
 - Status: casa-rs posts it once (#1053)
 - Affected code: `casatasks/src/private/simutil.py` (`msg`)
 
@@ -3101,7 +2816,6 @@ does. Without `verbose` the two log alike (CASA 6.7.6.14,
 
 ## `simutil.is4d` leaves the image tool open
 
-- Date noted: 2026-11-03
 - Status: CASA defect; casa-rs does not follow it (#1053)
 - Affected code: `casatasks/src/private/simutil.py` (`is4d`)
 
@@ -3112,7 +2826,6 @@ opens nothing that outlives the call.
 
 ## `MDirection::from_source_name` trims a source name
 
-- Date noted: 2026-11-03
 - Status: casa-rs is more lenient (#1110)
 - Affected code: casacore `MeasTable::Source`; casa-types
   `measures/direction.rs` (`parse_named_direction`)
@@ -3130,7 +2843,6 @@ source that casacore's `MeasTable::Source` would not.
 
 ## `direction_splitter` cannot split a direction without an epoch
 
-- Date noted: 2026-10-26
 - Status: CASA bug; casa-rs refuses the input (#841 Phase 5a)
 - Affected code: `casatasks/src/private/simutil.py:876–894`
   (`direction_splitter`)
@@ -3148,7 +2860,6 @@ fields 1 and 2).
 
 ## `modifymodel` swaps axes into place and refuses a cyclic order
 
-- Date noted: 2026-10-27
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 5b)
 - Affected code: `casatasks/src/private/simutil.py:2951–2971`
   (`modifymodel`)
@@ -3168,7 +2879,6 @@ cyclic case pixel by pixel.
 
 ## `modifymodel` labels the new image's Stokes planes by their count
 
-- Date noted: 2026-10-27
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 5b)
 - Affected code: `casatasks/src/private/simutil.py:2838–2912`
   (`modifymodel`)
@@ -3193,7 +2903,6 @@ model is a brightness in Stokes parameters.
 
 ## `modifymodel` indexes the map it makes of two cells
 
-- Date noted: 2026-10-27
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 5b)
 - Affected code: `casatasks/src/private/simutil.py:2631–2632`, `2720`
   (`modifymodel`)
@@ -3208,7 +2917,6 @@ the code did under Python 2. A single cell is unaffected: it becomes
 
 ## An unset `compwidth` gives the component-only model a meaningless spectral increment
 
-- Date noted: 2026-10-27
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 5b)
 - Affected code: `casatasks/src/private/task_simobserve.py:506`
 
@@ -3224,7 +2932,6 @@ reference frequency, since the model has one channel.
 
 ## `ia.modify` converts a component spectrum through the image's default measures frame
 
-- Date noted: 2026-10-27
 - Status: CASA behaviour; casa-rs does not follow it (#841 Phase 5b)
 - Affected code: `casatools/src/code/imageanalysis/Images/ComponentListImage.cc`
   (`_cacheCoordinateInfo`), `components/ComponentModels/SpectralModel.cc:100–116`
@@ -3258,7 +2965,6 @@ in the other frame and only the placeholder differs by 1.1e-4.
 
 ## simobserve's calibrator: the last pass, its scans and two component lists
 
-- Date noted: 2026-10-27
 - Status: CASA bugs; casa-rs does not follow them (#841 Phase 5c)
 - Affected code: `casatasks/src/private/task_simobserve.py` (CASA 6.7.6:
   the observing loop, `sm.setdata(fieldid=range(0,nfld))`, and the
@@ -3304,7 +3010,6 @@ flux; direction and frequency tolerances stay unchanged.
 
 ## simobserve ignores failed frequency-frame predictions
 
-- Date noted: 2026-11-14
 - Status: CASA error-propagation defect; casa-rs corrects it under the standing deviation policy (#1301).
 - Affected code: `casatasks/src/private/task_simobserve.py`, the unchecked `sm.predict` calls.
 
@@ -3328,7 +3033,6 @@ that CASA's task itself raises that error.
 
 ## simobserve leaves `<stem>.noisier.T.cal`
 
-- Date noted: 2026-10-27
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 5c)
 - Affected code: `casatasks/src/private/task_simobserve.py` (CASA 6.7.6,
   `setnoise(..., table=noisymsroot)` and the clean-up)
@@ -3342,7 +3046,6 @@ any of the three.
 
 ## simobserve's observing loop never ends for pointings of no length
 
-- Date noted: 2026-10-27
 - Status: CASA bug; casa-rs refuses the input (#841 Phase 5c)
 - Affected code: `casatasks/src/private/task_simobserve.py` (CASA 6.7.6,
   the `while (sttime-scanstart) < totalsec` loop)
@@ -3355,7 +3058,6 @@ message.
 
 ## `simutil.ismstp` takes any zero UVW value for total power
 
-- Date noted: 2026-10-27
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 5c)
 - Affected code: `casatasks/src/private/simutil.py` (`ismstp`)
 
@@ -3369,7 +3071,6 @@ sensitivity constant. casa-rs tests whether every value is zero.
 
 ## simobserve deletes a sky model that is the model it writes
 
-- Date noted: 2026-10-27
 - Status: CASA bug; casa-rs refuses the input (#841 Phase 5c)
 - Affected code: `casatasks/src/private/task_simobserve.py` (CASA 6.7.6,
   the `newmodel` set-up)
@@ -3383,7 +3084,6 @@ left in place.
 
 ## simobserve nests a project path inside itself
 
-- Date noted: 2026-10-27
 - Status: CASA limitation; casa-rs departs (#841 Phase 5c)
 - Affected code: `casatasks/src/private/task_simobserve.py` (CASA 6.7.6,
   `fileroot + "/" + project`)
@@ -3397,7 +3097,6 @@ name the two are the same.
 
 ## simobserve writes through a symbolic link in the project
 
-- Date noted: 2026-10-27
 - Status: CASA limitation; casa-rs departs (#841 Phase 5c, #920 review)
 - Affected code: `casatasks/src/private/task_simobserve.py` (CASA 6.7.6,
   `shutil.copyfile(ptgfile, ...ptg.txt)`, `util.write_pointings` after
@@ -3424,7 +3123,6 @@ with the provider contracts' overwrite exception).
 
 ## simobserve rounds a `direction` list of one to its mean
 
-- Date noted: 2026-10-27
 - Status: CASA artefact; casa-rs simobserve departs (#841 Phase 5c, after
   the #913 review)
 - Affected code: `casatasks/src/private/task_simobserve.py` (CASA 6.7.6,
@@ -3446,7 +3144,6 @@ carries no information, so the exact direction is the better answer.
 
 ## A gain table's solved window records its frequency as its resolution and total bandwidth
 
-- Date noted: 2026-10-27
 - Status: CASA behaviour casa-rs follows, for CASA's append (#917)
 - Affected code: `synthesis/MeasurementComponents/SolvableVisCal.cc`,
   `SolvableVisCal::setCTFrequencies`, CASA 6.7.5.18
@@ -3491,7 +3188,6 @@ B tables in both directions and compares every SPW column.
 
 ## `imregrid` refuses a one-channel template in another spectral frame
 
-- Date noted: 2026-10-27
 - Status: CASA behaviour casa-rs does not follow (#841 Phase 6a)
 - Affected code: CASA 6.7.6's `imregrid` (casacore `ImageRegrid` through
   `ImageRegridder`)
@@ -3519,7 +3215,6 @@ unchanged spectral axis and keeps the image's original grid and samples.
 
 ## `tsdimaging`'s theoretical beam models the kernels, not the gridder's
 
-- Date noted: 2026-10-28
 - Status: CASA behaviour casa-rs does not follow (#938 part 1, #841 Phase 6c)
 - Affected code: `casatasks/src/private/sdbeamutil.py`
   (`TheoreticalBeam.get_kernel` and the kernel functions it calls)
@@ -3567,7 +3262,6 @@ acceptance. Phases 6g and 6h measure it.
 
 ## `getPointingSamplingRaster` measures the row spacing in raw longitude
 
-- Date noted: 2026-10-28
 - Status: CASA bug; casa-rs does not follow it (#938 part 1, #841 Phase 6c)
 - Affected code: `casatools/src/code/synthesis/Utilities/SingleDishBeamUtil.cc`
   (`getPointingSamplingRaster`)
@@ -3587,7 +3281,6 @@ oracle's maps to 1e-15.
 
 ## `tsdimaging` writes the weight mask's threshold to six decimal places
 
-- Date noted: 2026-10-28
 - Status: CASA bug; casa-rs does not follow it (#938 part 1, #841 Phase 6c)
 - Affected code: `casatasks/src/private/task_tsdimaging.py` (CASA 6.7.6,
   `do_weight_mask`: `ia.calcmask("'%s'>%f" % (weightimage, weight_threshold))`)
@@ -3604,7 +3297,6 @@ the threshold itself (`casa_imaging_singledish::weight_mask_threshold`;
 
 ## `SDGrid` grids nothing with an `SF` kernel of no support
 
-- Date noted: 2026-10-28
 - Status: CASA behaviour casa-rs refuses (#938 part 1, #841 Phase 6c)
 - Affected code: `casatools/src/code/synthesis/TransformMachines2/SDGrid.cc`
   (`SDGrid::init`)
@@ -3617,7 +3309,6 @@ default of 3 (`casa_imaging_singledish::GridFunction::from_casa`).
 
 ## `simanalyze` retains missing or shadowed Python task bindings
 
-- Date noted: 2026-11-15
 - Status: corrected by native Rust composition (#841 Phase 6g)
 - Affected code: CASA 6.7.6.14 `task_simanalyze.get_concatweights` and its
   `from .simutil import *` import
@@ -3657,7 +3348,6 @@ defined pixels are finite. The raw obsolete-path assertion remains unchanged.
 
 ## `simanalyze` changes a caller's seed-image unit in place
 
-- Date noted: 2026-11-15
 - Status: caller data preserved (#841 Phase 6g, accepted Phase 6 decision)
 - Affected code: CASA 6.7.6.14 `task_simanalyze`, before `simutil.imtclean`
 
@@ -3670,7 +3360,6 @@ seed case compares the synthesis results and verifies the source label.
 
 ## Repeated `simanalyze` concatenation can duplicate observations
 
-- Date noted: 2026-11-15
 - Status: new native simulation concatenations replace prior results (#841 Phase 6g)
 - Affected code: CASA 6.7.6.14 `task_simanalyze`, multiple interferometric MS branch
 
@@ -3683,7 +3372,6 @@ remain read-only.
 
 ## `simanalyze` writes the fidelity's floor to six decimal places
 
-- Date noted: 2026-10-27
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 6f)
 - Affected code: `casatasks/src/private/task_simanalyze.py` (CASA 6.7.6,
   `"max(abs('%s'), %f)" % (difference, maxdiff/pl.sqrt(2.0))`)
@@ -3699,7 +3387,6 @@ uses the floor itself (`casa_simulation::simutil::analysis::fidelity`).
 
 ## `simanalyze`'s fidelity image is labelled Jy/beam
 
-- Date noted: 2026-10-27
 - Status: CASA artefact; casa-rs departs (#841 Phase 6f)
 - Affected code: `casatasks/src/private/task_simanalyze.py` (CASA 6.7.6,
   `ia.imagecalc(fidelityim, "abs('%s') / '%s'" % (convolved, absdiff))`)
@@ -3710,7 +3397,6 @@ Jy/beam. casa-rs writes it without a unit.
 
 ## `simanalyze` deletes previous products before imaging preparation succeeds
 
-- Date noted: 2026-11-15
 - Status: CASA data-loss bug; casa-rs preserves inputs and previous products (#180)
 - Affected code: `casatasks/private/task_simanalyze.py` (CASA 6.7.6.14,
   deletion of `<imagename>.image` and `<imagename>.model` before `imtclean`)
@@ -3725,7 +3411,6 @@ start model, then verifies the previous image and model are unchanged.
 
 ## `statim` scales a Jy/beam image without a beam by the pixel area
 
-- Date noted: 2026-10-28
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 6f)
 - Affected code: `casatasks/src/private/simutil.py` (CASA 6.7.6, `statim`:
   `toJyarcsec=1.` when `ia.restoringbeam()` is empty, then
@@ -3745,7 +3430,6 @@ reads the image's beam first, and fails without one.
 
 ## Image expressions containing "pa" are labelled as position angles
 
-- Date noted: 2026-10-27
 - Status: CASA bug; casa-rs does not follow it (#841 Phase 6f)
 - Affected code: casatools
   `imageanalysis/ImageAnalysis/ImageExprCalculator.tcc`
@@ -3793,7 +3477,6 @@ and the regression checks the corrected cells against that variance law.
 
 ## `concat` leaves a merged SOURCE row's TIME unchanged
 
-- Date noted: 2026-10-29
 - Status: CASA bug; casa-rs does not follow it (#937 PR B, #939)
 - Affected code: casacore `ms/MSOper/MSConcat.cc` (`updateSource`:
   `sourceCol.interval().put(j, newTime)` before
@@ -3809,7 +3492,6 @@ casa-rs centres the record on the union
 
 ## `concat`'s source equivalence lets its last optional column decide
 
-- Date noted: 2026-10-29
 - Status: CASA bug; casa-rs does not follow it (#937 PR B, #939)
 - Affected code: casacore `ms/MSOper/MSConcat.cc`
   (`sourceRowsEquivalent`)
@@ -3824,7 +3506,6 @@ by neither).
 
 ## `concat` renumbers merged sources so that one can split and fields dangle
 
-- Date noted: 2026-10-29
 - Status: CASA bug; casa-rs does not follow it (#937 PR B, #939)
 - Affected code: casacore `ms/MSOper/MSConcat.cc` (`updateSource`, "renumber
   consecutively"; `copyField`, `newSourceIndex2_p`)
@@ -3841,7 +3522,6 @@ source keeping its number, and maps every field
 
 ## `concat` leaves gaps in observation IDs after removing duplicates
 
-- Date noted: 2026-10-29
 - Status: CASA bug; casa-rs does not follow it (#937 PR B, #939)
 - Affected code: casacore `ms/MSOper/MSConcat.cc` (`copyObservation`)
 
@@ -3856,7 +3536,6 @@ observations alike (`casa_observation::merge`, `distinct`).
 
 ## `concat` drops every state when one input has none
 
-- Date noted: 2026-10-29
 - Status: CASA behaviour; casa-rs does not follow it (#937 PR B, #939)
 - Affected code: casacore `ms/MSOper/MSConcat.cc` (`concatenate`, "merge
   STATE")
@@ -3870,7 +3549,6 @@ lost. casa-rs keeps them: the rows of an input without states have
 
 ## `concat` writes into the MeasurementSets it appends
 
-- Date noted: 2026-10-29
 - Status: CASA behaviour; casa-rs does not follow it (#937 PR B, #939)
 - Affected code: casatools `src/tools/ms/ms_cmpt.cc` (`ms::concatenate`,
   line 6497)
@@ -3885,7 +3563,6 @@ leave them as they were. casa-rs never writes an input: the output's
 
 ## `tclean` reads a `uvtaper` with no unit as radians
 
-- Date noted: 2026-10-28
 - Status: CASA bug; casa-rs refuses the value (#841 Phase 6b)
 - Affected code: casatools `synthesisimager_cmpt.cc` (`setweighting`) and
   `msvis/MSVis/VisImagingWeight.cc` (`setFilter`)
@@ -3904,7 +3581,6 @@ or for wavelengths (`casa_imaging_application::ImagingRequest::uvtaper`).
 
 ## `tclean` corrupts an absolute directory when numbering a restart
 
-- Date noted: 2026-10-31
 - Status: CASA bug; owner approved preserving the correct directory (#944).
   Native numbering keeps absolute paths for both the main image and outliers.
 - Affected build/code: CASA 6.7.6.14, casatasks
@@ -3922,7 +3598,6 @@ uses the same suffix across the main and outlier prefixes.
 
 ## `tclean` cleans nothing with `nsigma`, `fastnoise=False` and no mask
 
-- Date noted: 2026-11-02
 - Status: CASA bug; casa-rs cleans the whole image, as CASA does with
   `fastnoise=True` (#980)
 - Affected build/code: CASA 6.7.6.14, casatools
@@ -3944,7 +3619,6 @@ CASA's would be once the full mask existed.
 
 ## A faceted `tclean` image carries no primary-beam mask
 
-- Date noted: 2026-11-02
 - Status: CASA bug; casa-rs masks a faceted residual and restored image
   where the primary beam is under `pblimit`, including every Taylor
   coefficient (#980, #1063)
@@ -3999,7 +3673,6 @@ whose empty PSF cannot guide deconvolution in the populated facets.
 
 ## `tclean` seeds a Stokes I image from a Stokes Q start model
 
-- Date noted: 2026-10-28
 - Status: CASA behavior retained with a warning (owner decision #980,
   2026-10-31; supersedes #970's refusal)
 - Affected code: casatools `synthesis/ImagerObjects/SIImageStore.cc`
@@ -4024,7 +3697,6 @@ model must have the cube's spectral axis.
 
 ## `flagmanager` gives the version a save renames the new comment
 
-- Date noted: 2026-10-29
 - Status: CASA bug; casa-rs does not follow it (#931, #997 review)
 - Affected code: casatasks `private/task_flagmanager.py` (mode `save`,
   lines 51–83)
@@ -4473,7 +4145,6 @@ Python-Boolean product and the stored antenna pairs.
 
 ## `flagdata`'s summary aborts on a correlation it cannot name
 
-- Date noted: 2026-10-29
 - Status: CASA bug; casa-rs does not follow it (#931, #997 review)
 - Affected code: casatools `flagging/Flagging/FlagMSHandler.cc` (`open`) and
   `FlagDataHandler.cc` (`generatePolarizationsMap`)
@@ -4488,7 +4159,6 @@ correlations `RX`, `RY`, `LX` and `LY` (`listobs::stokes_name`).
 
 ## A subimage offsets a tabular coordinate's world values instead of moving its table
 
-- Date noted: 2026-10-29
 - Status: CASA bug; casa-rs does not follow it (#1001, PR #1005 review)
 - Affected code: casacore `coordinates/Coordinates/CoordinateSystem.cc`
   (`subImageInSitu`) and `TabularCoordinate.cc` (`toWorld`,
@@ -4532,7 +4202,6 @@ coordinate system.
 
 ## `tb.getcol` refuses a column of `int64`
 
-- Date noted: 2026-10-30
 - Status: CASA bug; casa-rs does not follow it (#1025, the `table` tool)
 - Affected code: casatools `src/code/stdcasa/StdCasa/CasacSupport.cc`
   (`fromValueHolder`)
@@ -4552,7 +4221,6 @@ returns the count. See `taql_count_int64` in that recording (#1028).
 
 ## `tb.putkeyword` stores an int beyond 32 bits as 0
 
-- Date noted: 2026-10-30
 - Status: CASA bug; casa-rs does not follow it (#1025, the `table` tool)
 - Affected code: casatools `ValueHolder` conversion for table keywords
 
@@ -4574,7 +4242,6 @@ replacement of a 32-bit keyword, so neither call silently loses the value
 
 ## Some `tb` slice calls with invalid coordinates abort the process
 
-- Date noted: 2026-10-30
 - Status: CASA bug; casa-rs does not follow it (#1025, the `table` tool)
 - Affected code: casatools slice calls that pass coordinates directly to
   casacore's `Slicer`
@@ -4596,7 +4263,6 @@ the last element of that axis. casa-rs follows both conventions.
 
 ## `tb.putcell` and `putcol` wrap an int beyond 32 bits in an int cell
 
-- Date noted: 2026-10-30
 - Status: CASA bug; casa-rs does not follow it (#1025, the `table` tool)
 - Affected code: casatools `ValueHolder` conversion to a column's type
 
@@ -4612,7 +4278,6 @@ noted the departure.
 
 ## `tb.putcell` with several rows writes those before a missing one
 
-- Date noted: 2026-10-30
 - Status: CASA behaviour that casa-rs does not follow (#1025, the `table` tool)
 - Affected code: casacore `TableProxy::putCell`
 
@@ -4625,7 +4290,6 @@ row 0 back, so that its later reads agree.
 
 ## `tb.addrows` with a negative count removes rows
 
-- Date noted: 2026-10-31
 - Status: CASA bug; casa-rs does not follow it (#1025, the `table` tool)
 - Affected code: casacore `TableProxy::addRow` (the count is an `Int` handed
   to `Table::addRow(rownr_t)`)
@@ -4638,7 +4302,6 @@ of rows must not be negative") and changes nothing.
 
 ## `tb.removerows` and `tb.addcols` do part of a call that fails
 
-- Date noted: 2026-10-31
 - Status: CASA behaviour that casa-rs does not follow (#1025, the `table`
   tool; Astra's review of #1036)
 - Affected code: casacore `BaseTable::removeRow(Vector)` and
@@ -4659,7 +4322,6 @@ removes two rows), are CASA's.
 
 ## `importfits` reads every FITS date as UTC
 
-- Date noted: 2026-10-30
 - Status: CASA bug; casa-rs does not follow it (#1017)
 - Affected code: casacore `coordinates/Coordinates/FITSCoordinateUtil.cc`
   (`getObsInfo`, which reads `TIMESYS` from the header record, and the WCS
@@ -4699,7 +4361,6 @@ existing readable coordinates if the context is missing (#977).
 
 ## `feather` fails on an image whose direction is not on its first two axes
 
-- Date noted: 2026-10-30
 - Status: CASA limitation; casa-rs does not follow it (#1002, PR #1022
   review)
 - Affected code: casatools `synthesis/MeasurementEquations/Feather.cc`
@@ -4773,7 +4434,6 @@ coordinate layer can still open and transform both input grids (#977).
 
 ## `tb.copyrows` adds the rows before it finds a cell it cannot convert, and wraps integers
 
-- Date noted: 2026-10-31
 - Status: CASA behaviour that casa-rs does not follow (#1025, the `table`
   tool; Astra's review of #1039)
 - Affected code: casacore `TableCopy::copyRows` and `ROTableRow`/`TableRow::put`
@@ -4800,7 +4460,6 @@ number.
 
 ## Later `timerange` terms take their defaults from row 0
 
-- Date noted: 2026-11-02
 - Status: CASA quirk casa-rs follows for parity (#980,
   `casa-ms` `selection::time_expr`)
 - Affected code: casacore `ms/MSSel/MSTimeParse.cc` (`getDefaults`)
@@ -4820,7 +4479,6 @@ casa-rs resolves the terms the same way (`TimeSelectorDefaults`).
 
 ## The `timerange` defaults ignore `FLAG_ROW` when other selections are set
 
-- Date noted: 2026-11-02
 - Status: CASA quirk casa-rs follows for parity (#980)
 - Affected code: casacore `ms/MSSel/MSTimeParse.cc` (`getDefaults`)
 
@@ -4833,7 +4491,6 @@ row is the first row they select, flagged or not. casa-rs follows both
 
 ## A refused bracketed `timerange` makes later ranges edge-inclusive
 
-- Date noted: 2026-11-02
 - Status: CASA bug casa-rs does not follow (#980)
 - Affected code: casacore `ms/MSSel/MSTimeGram.yy` (`brangetimeexpr`)
 
@@ -4852,7 +4509,6 @@ no state between parses.
 
 ## `MSIter` keeps the previous window's receptor angles for a window without its own `FEED` row
 
-- Date noted: 2026-11-02
 - Status: casacore behaviour that casa-rs does not follow (MSv2 adapter,
   `Feeds::receptors`)
 - Affected code: casacore `ms/MeasurementSets/MSIter.cc` (`setFeedInfo`,
@@ -4877,7 +4533,6 @@ and casa-rs's MSv2 writer write it, the receptors are the same.
 
 ## PlotMS refuses valid parallel antenna direction controls
 
-- Date noted: 2026-11-25
 - Status: casa-rs applies each requested frame and interpolation to both axes of its layer (#1032)
 
 On the four-epoch ALMA POINTING fixture, CASA 6.7.6.14 with casaplotms
@@ -4898,7 +4553,6 @@ and mismatched parallel Y lengths remain validation errors.
 
 ## PlotMS reuses antenna angles when fields share a timestamp
 
-- Date noted: 2026-11-24
 - Status: casa-rs evaluates each buffer at its selected field's phase centre (#1032)
 - Affected code: CASA `VisibilityIteratorImpl2::configureNewChunk`,
   `azel` and `feed_pa`, called by the PlotMS MeasurementSet cache
@@ -4915,7 +4569,6 @@ The same joint-cache issue was observed for Ant-Azimuth and Ant-ParAngle.
 
 ## PlotMS can refuse a second ephemeris export in one session
 
-- Date noted: 2026-11-24
 - Status: casa-rs uses the current static request for each export (#1032)
 - Affected code: the pinned casaplotms 2.9.1 public task and application
 
@@ -4928,7 +4581,6 @@ for each export so each comparison uses the requested data and axes.
 
 ## `spw` "no match" warnings refuse the expression
 
-- Date noted: 2026-11-02
 - Status: CASA behaviour casa-rs follows for parity (#980, `casa-ms`
   `selection::spw_expr`)
 - Affected code: casacore `ms/MSSel/MSSSpwErrorHandler.h`,
@@ -4944,7 +4596,6 @@ casa-rs refuses it too.
 
 ## A `spw` frequency range with a negative step can loop forever
 
-- Date noted: 2026-11-02
 - Status: CASA bug casa-rs does not follow (#980)
 - Affected code: casacore `ms/MSSel/MSSpwIndex.cc` (`matchFrequencyRange`)
 
@@ -4957,7 +4608,6 @@ return for `4GHz~5GHz^-1MHz` on a MeasurementSet with a descending window
 
 ## `spw` channel quirks casa-rs follows
 
-- Date noted: 2026-11-02
 - Status: CASA quirks casa-rs follows for parity (#980)
 - Affected code: casacore `ms/MSSel/MSSpwIndex.cc`, `MSSpwParse.cc`,
   `MSSpwGram.yy`
@@ -4978,7 +4628,6 @@ imaging in CASA is not established.
 
 ## A tuned cube selection compares `outframe` frequencies with LSRK ones
 
-- Date noted: 2026-11-03
 - Status: CASA bug casa-rs does not follow (#980,
   `casa-imaging-application` `compile::frequency_bands`)
 - Affected code: casatools `synthesis/ImagerObjects/SynthesisImagerVi2.cc`
@@ -5096,7 +4745,6 @@ cache-dependent. [Measurements and regression in #823](https://github.com/bglend
 
 ## A cube's fine frequency grid lets rounding choose one or two samples per plane
 
-- Date noted: 2026-11-03
 - Status: CASA rounding casa-rs does not follow (#980;
   `test_cube.test_cube_5` differs by it)
 - Affected code: casatools `synthesis/TransformMachines2/FTMachine.cc`
@@ -5142,7 +4790,6 @@ CASA, and the width-one control still agrees.
 
 ## A cube without a per-channel density leaves `<imagename>.gridwt` behind
 
-- Date noted: 2026-11-03
 - Status: CASA behaviour casa-rs does not follow (#980;
   `test_onefield.test_onefield_pcwdT_and_pcwdF.2`'s inventory differs by it)
 - Affected code: casatools `synthesis/ImagerObjects/SynthesisImagerVi2.cc`
@@ -5169,7 +4816,6 @@ no such file; CASA 6.7.6.14 writes `tst2.gridwt` in
 
 ## W projection grids a support the grid's edge cuts, and never its last row and column
 
-- Date noted: 2026-11-03
 - Status: CASA behaviour casa-rs follows for parity (#980,
   `casa-imaging-operator` `GridEdge::Sectioned`)
 - Affected code: casatools `synthesis/TransformMachines2/WProjectFT.cc`
@@ -5202,7 +4848,6 @@ increment for the start it returns.)
 
 ## The standard gridder drops the final Fourier-grid row and column
 
-- Date noted: 2026-11-12
 - Status: CASA 6.7.6.14 bug. Casa-rs keeps the full support of samples that fit the standard grid. [MVC comparison](https://github.com/bglenden/casa-rs/issues/1069#issuecomment-6801927969)
 - Affected code: `synthesis/TransformMachines2/GridFT.cc` (`put`),
   `FTMachine.cc` (`findGridSector`) and `synthesis/fortran/fgridft.f`
@@ -5229,7 +4874,6 @@ weight on both boundaries.
 
 ## A CRTF spectral range rounds each end to a channel, toward zero
 
-- Date noted: 2026-11-03
 - Status: CASA quirk casa-rs follows for parity (#980)
 - Affected code: casatools `imageanalysis/Annotations/AnnRegion.cc`
   (`_extend`), casacore `images/Regions/WCBox.cc` (`doToLCRegion`),
@@ -5257,7 +4901,6 @@ Casa-rs selects channel zero for the explicitly unit-bearing range.
 
 ## A mask string of several lines is an empty mask in `tclean`
 
-- Date noted: 2026-11-03
 - Status: CASA bug casa-rs corrects (#980)
 - Affected code: casatools `synthesis/ImagerObjects/SDMaskHandler.cc`
   (reading `mask` text)
@@ -5270,7 +4913,6 @@ read.
 
 ## `tclean` checks a `vis` list for repeats of its first entry only
 
-- Date noted: 2026-11-03
 - Status: CASA bug casa-rs corrects (#980)
 - Affected code: casatasks `private/mslisthelper.py` (`check_mslist`), called
   by `ImagerParameters.checkAndFixSelectionPars`
@@ -5287,7 +4929,6 @@ refim_point.ms]` on the oracle host, 2026-11-03, and the T1 law
 
 ## A common beam's circular case is the reciprocal of its axis
 
-- Date noted: 2026-11-03
 - Status: CASA bug casa-rs corrects (#980)
 - Affected code: casatools `imageanalysis/ImageAnalysis/CasaImageBeamSet.cc`
   (`_transformEllipseByScaling`, used by `getCommonBeam`)
@@ -5309,7 +4950,6 @@ equal channel beams (axis ratio 1.17, the simulation round trip's cube,
 
 ## `tclean` refuses a projection name with spaces round it
 
-- Date noted: 2026-11-03
 - Status: a casa-rs choice (#1064)
 - Affected code: casatools `synthesis/ImagerObjects/SynthesisUtilMethods.cc`
   (`SynthesisParamsImage::fromRecord`, reading `projection`)
@@ -5322,13 +4962,12 @@ is `trim`), so casa-rs images `' TAN'` in TAN. A name of the wrong case or
 one casacore does not know is refused as CASA refuses it. No result of
 CASA's depends on the refusal, and following it would make `projection` the
 one string parameter the catalog does not trim. Evidence: CASA's refusals in
-`crates/casa-imaging-application/tests/data/projections-casa-6.7.6.14.json`,
+`libs/imaging/casa-imaging/tests/data/projections-casa-6.7.6.14.json`,
 and the `tclean_tests` rows `casa_values_become_the_request_casa_rs_runs`
 and `values_casa_rs_cannot_honour_are_refused`.
 
 ## NCP on the celestial equator places every pixel at NaN
 
-- Date noted: 2026-11-03
 - Status: CASA defect casa-rs corrects by refusing (#1064)
 - Affected code: casatools `synthesis/ImagerObjects/SynthesisUtilMethods.cc`
   (`SynthesisParamsImage::buildCoordinateSystem`)
@@ -5344,7 +4983,6 @@ close to 0, is imaged as CASA images it.
 
 ## Cubic spectral interpolation reads past a short axis and fits flagged values
 
-- Date noted: 2026-11-03
 - Status: CASA bug casa-rs corrects (#1066)
 - Affected code: casacore `scimath/Mathematics/InterpolateArray1D.tcc`
   (`interpolatePtr`'s `cubic` case and `polynomialInterpolation`), called by
@@ -5373,7 +5011,6 @@ casa-rs follows. Evidence: the operator laws in
 
 ## A one-channel start model is regridded onto a cube by reading past its axis
 
-- Date noted: 2026-11-03
 - Status: CASA bug casa-rs corrects, by refusing (#1067)
 - Affected code: casatools `synthesis/ImagerObjects/SIImageStore.cc`
   (`regridToModelImage`), casacore `images/Images/ImageRegrid.tcc`
@@ -5399,7 +5036,6 @@ start-model axis laws, and CASA's `test_modelvis_7` and
 
 ## A restarted AW cube's weight image grows with the other channels' sums
 
-- Date noted: 2026-11-03
 - Status: CASA bug casa-rs does not follow (#719)
 - Affected code: casatools `synthesis/TransformMachines2/CFCache.cc`
   (`CFCache::loadWtImage`), `synthesis/ImagerObjects/SIImageStore.cc`
@@ -5430,7 +5066,6 @@ call, so they differ from casa-rs on the channels the reload scales. Evidence:
 
 ## A one-channel AW cube's restart writes its images with no default mask
 
-- Date noted: 2026-11-03
 - Status: a CASA inconsistency casa-rs does not follow (#719)
 - Affected code: not traced
 
@@ -5444,7 +5079,6 @@ mask alone.
 
 ## A one-channel mosaic cube can lose its residual mask during a major cycle
 
-- Date noted: 2026-11-14
 - Status: CASA cache-dependent defect. The corresponding one-channel
   restart check remains on [#944](https://github.com/bglenden/casa-rs/issues/944).
 - Affected code: `SynthesisImagerVi2::runCubeGridding`,
@@ -5471,7 +5105,6 @@ verified two-channel saved-product behavior.
 
 ## A cube's beam for a plane without one depends on how memory splits the cube
 
-- Date noted: 2026-11-04
 - Status: CASA behaviour; casa-rs does not follow it (#1130)
 - Affected code: `CubeMajorCycleAlgorithm.cc` (`dividePSFByWeight`, `makeImageBeamSet`
   per chunk)
@@ -5493,7 +5126,6 @@ for one sub-cube, and doesn't depend on the machine.
 
 ## Multiscale misplaces a component on a plane whose PSF peaks off-centre
 
-- Date noted: 2026-11-04
 - Status: CASA bug; casa-rs does not follow it (#1130)
 - Affected code: `MatrixCleaner::clean`, `MatrixCleaner.cc` (`modelSub`, `scaleSub`)
 
@@ -5533,7 +5165,6 @@ scales at the image's centre, so a one-term mtmfs placed it correctly when tried
 
 ## A flat-noise cube predicts its start model without dividing it by the PB
 
-- Date noted: 2026-11-04
 - Status: CASA bug; casa-rs does not follow it (#1127)
 - Affected code: `CubeMajorCycleAlgorithm::subImageStore` (by reading; not
   instrumented)
@@ -5565,7 +5196,6 @@ differ for this reason.
 
 ## Automatic-mask convolution requires square pixels in CASA
 
-- Date noted: 2026-11-05
 - Status: CASA 6.7.6.14 limitation; casa-rs keeps supporting rectangular pixels (#1140)
 - Affected code: `SDMaskHandler::autoMaskByMultiThreshold` and
   `Image2DConvolver::convolve`
@@ -5584,7 +5214,6 @@ The CASA failure was observed directly; there is no CASA mask to compare.
 
 ## CASA misreads big-endian integer quantity arrays
 
-- Date noted: 2026-11-05
 - Status: CASA bug; casa-rs does not follow it (#1183).
 - Evidence: `tools/casa-compat/quantity_record_endian_oracle.py`, CASA 6.7.6.14 on a little-endian Mac.
 
@@ -5592,7 +5221,6 @@ A quantity record containing `np.array([1], dtype=">i4")` returns 16777216 m in 
 
 ## CASA drops NumPy scalars from mixed quantity-record sequences
 
-- Date noted: 2026-11-19
 - Status: CASA loses input values; casa-rs rejects the record (#1170).
 - Owner decision: Correct CASA data loss under the standing rule in `AGENTS.md`.
 - Evidence: `tools/casa-compat/quantity_record_sequence_edges_oracle.py` and its CASA 6.7.6.14 fixture.
@@ -5612,7 +5240,6 @@ as well, so a timedelta's storage unit cannot turn it into a measurement.
 
 ## CASA masks quantity-record integer overflow with a wrapper error
 
-- Date noted: 2026-11-19
 - Status: The CASA Python wrapper returns with a pending exception; casa-rs reports the underlying overflow (#1170).
 - Evidence: `tools/casa-compat/quantity_record_sequence_edges_oracle.py` and its CASA 6.7.6.14 fixture.
 
@@ -5639,7 +5266,6 @@ value. casa-rs converts the byte order and stores `20.0` days.
 
 ## CASA discards the values of bare complex quantity arrays
 
-- Date noted: 2026-11-05
 - Status: CASA silently loses input values; casa-rs raises an error (#1170).
 - Evidence: `tools/casa-compat/quantity_record_complex_array_oracle.py`, CASA 6.7.6-14 on the Mac mini.
 
@@ -5652,7 +5278,6 @@ their values and shape.
 
 ## CASA discards bare NumPy complex64 quantity values
 
-- Date noted: 2026-11-05
 - Status: CASA silently loses input values; casa-rs raises an error (#1170).
 - Evidence: `tools/casa-compat/quantity_bare_complex_scalar_oracle.py`, CASA 6.7.6-14 on the Mac mini.
 
@@ -5664,7 +5289,6 @@ asQuantumDouble` rather than silently discarding them.
 
 ## A non-frequency component unit corrupts CASA's spectrum
 
-- Date noted: 2026-11-06
 - Status: CASA changes the spectrum before raising and later aborts; casa-rs refuses the unit without changing the spectrum (#1053).
 - Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/casa-compat/componentlist_convertfrequnit_oracle.py` and `tools/casa-compat/componentlist_setfreq_oracle.py`, CASA 6.7.6-14 on the Mac mini, with failing cases isolated and core dumps disabled.
@@ -5687,7 +5311,6 @@ retaining a readable record and allowing an attached table to be saved.
 
 ## Component flux conversion can relabel incompatible units or crash
 
-- Date noted: 2026-11-06
 - Status: CASA silently changes the dimensions of a flux and crashes on an empty list; casa-rs refuses both without changing components (#1053).
 - Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/casa-compat/componentlist_convertfluxunit_oracle.py`, CASA 6.7.6-14 on the Mac mini; the empty-list call runs in an isolated process with core dumps disabled.
@@ -5704,7 +5327,6 @@ CASA does, before it examines the indices.
 
 ## Component removal can lose data or crash
 
-- Date noted: 2026-11-05
 - Status: CASA loses a component on duplicate indices and crashes on an empty list; casa-rs preserves values and reports a catchable error (#1053).
 - Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/casa-compat/componentlist_removal_oracle.py`, CASA 6.7.6-14 on the Mac mini; empty-list calls run in isolated processes with core dumps disabled.
@@ -5718,7 +5340,6 @@ casa-rs raises a catchable `RuntimeError` without changing the list.
 
 ## CASA accepts component labels it cannot return
 
-- Date noted: 2026-11-05
 - Status: CASA accepts an unreadable label; casa-rs rejects the input and preserves the previous label (#1053).
 - Owner decision: Correct CASA data corruption as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/casa-compat/componentlist_setlabel_oracle.py`, CASA 6.7.6-14 on the Mac mini.
@@ -5731,7 +5352,6 @@ and text are accepted, and both implementations stop at the first NUL byte.
 
 ## Cyclic component-list type checks crash CASA
 
-- Date noted: 2026-11-05
 - Status: CASA crashes; casa-rs returns the placeholder result (#1053).
 - Owner decision: Correct CASA crashes as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_iscomponentlist_oracle.py`, CASA 6.7.6-14 on the Mac mini, in an isolated process with core dumps disabled.
@@ -5748,7 +5368,6 @@ isolated crash. casa-rs returns the placeholder's empty float array instead.
 
 ## `componentlist.replace` crashes while converting ignored arguments
 
-- Date noted: 2026-11-06
 - Status: CASA crashes; casa-rs handles the inputs safely (#1053).
 - Owner decision: Correct CASA crashes as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_replace_crashes_oracle.py` and `frontends/casars-python/python/tests/data/casa_componentlist_replace_crashes.json`, CASA 6.7.6-14 on the Mac mini, with isolated processes and core dumps disabled.
@@ -5769,7 +5388,6 @@ zero and warning without reading a file or changing the list.
 
 ## Invalid component direction frames use an uninitialized reference
 
-- Date noted: 2026-11-06
 - Status: CASA uses an uninitialized frame after a parse failure; casa-rs rejects it before mutation (#1053).
 - Owner decision: Correct CASA crashes and corruption as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_setrefdirframe_invalid_oracle.py` and `frontends/casars-python/python/tests/data/casa_componentlist_setrefdirframe_invalid.json`, CASA 6.7.6-14 on the Mac mini.
@@ -5785,7 +5403,6 @@ component. The error text differs from the observed CASA assertion.
 
 ## AW projection chooses frequency cells from averaged channel widths
 
-- Date noted: 2026-11-05
 - Status: CASA 6.7.6.14 divergence; casa-rs uses the actual channel frequency (#1121).
 - Affected code: `MSSelection::getChanFreqList`, `CFBuffer::initMaps` and
   `AWVisResampler`.
@@ -5815,7 +5432,6 @@ for UV placement. Rounding near an exact cell tie remains permitted.
 
 ## AW cube interpolation restores the native channel map
 
-- Date noted: 2026-11-11
 - Status: verified CASA 6.7.6.14 bug ([#1121](https://github.com/bglenden/casa-rs/issues/1121#issuecomment-6698483927)).
 - Affected code: `FTMachine::interpolateFrequencyTogrid`,
   `AWProjectFT::put` and `setupVBStore`, and `AWVisResampler::DataToGridImpl_p`
@@ -6055,7 +5671,6 @@ and MODEL_DATA below 1.73e-6 (#1121).
 
 ## CASA discards zero-dimensional floating quantity-record values
 
-- Date noted: 2026-11-05
 - Status: CASA silently loses input values; casa-rs preserves them (#1170).
 - Owner decision: Correct CASA data corruption as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/casa-compat/quantity_record_zero_dim_oracle.py`, CASA 6.7.6-14 on the Mac mini.
@@ -6069,7 +5684,6 @@ still report CASA's wrong-holder error for the record.
 
 ## Unsafe component reference-direction inputs
 
-- Date noted: 2026-11-06
 - Status: CASA crashes or corrupts component directions; casa-rs rejects the inputs before mutation (#1053).
 - Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_setrefdir_oracle.py`, `tools/simulation/componentlist_setrefdir_crashes_oracle.py`, and their recorded CASA 6.7.6-14 fixtures. Crash cases run in isolated processes with core dumps disabled.
@@ -6083,7 +5697,6 @@ changing any components, and reports the crashes as catchable errors.
 
 ## Component-list concatenation copies the wrong components
 
-- Date noted: 2026-11-06
 - Status: CASA copies unintended rows; casa-rs copies the requested rows (#1053).
 - Owner decision: Correct CASA data loss and contradictions of evident intent as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_concatenate_oracle.py` and `frontends/casars-python/python/tests/data/casa_componentlist_concatenate.json`, CASA 6.7.6-14 on the Mac mini.
@@ -6101,7 +5714,6 @@ the index-vector conversion leaves a Python exception pending (for example
 
 ## Unsafe component flux-polarisation conversion
 
-- Date noted: 2026-11-06
 - Status: CASA crashes on an empty list and mutates values before reporting failed index conversion; casa-rs rejects both inputs without mutation (#1053).
 - Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_convertfluxpol_oracle.py` and its CASA 6.7.6-14 fixture; the crash probe runs in an isolated process with core dumps disabled.
@@ -6114,7 +5726,6 @@ all component values unchanged.
 
 ## Unsafe component flux updates
 
-- Date noted: 2026-11-06
 - Status: CASA aborts, crashes, or loses input values; casa-rs preserves the input or rejects it before mutation (#1053).
 - Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_setflux_oracle.py` and its CASA 6.7.6-14 fixture. Crash cases run in isolated processes with core dumps disabled.
@@ -6136,7 +5747,6 @@ retains finite double-precision values, consistent with the existing
 
 ## Component shape changes discard direction errors
 
-- Date noted: 2026-11-06
 - Status: CASA loses direction errors and can modify a component before reporting an argument error; casa-rs preserves them (#1053).
 - Owner decision: Correct CASA data corruption as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_setshape_oracle.py` and its CASA 6.7.6-14 fixture.
@@ -6375,7 +5985,6 @@ display and uses direct TDB and TT conversions as independent controls
 
 ## Component spectrum changes can discard data
 
-- Date noted: 2026-11-06
 - Status: CASA clears a frequency error or leaves a partial update after an error; casa-rs preserves existing data (#1053).
 - Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_setspectrum_oracle.py` and its CASA 6.7.6-14 fixture; the cyclic-input probe runs in an isolated process with core dumps disabled.
@@ -6394,7 +6003,6 @@ spectrum before raising `SystemError`; casa-rs preserves the original.
 
 ## Simulating more than the signed loop range
 
-- Date noted: 2026-11-06
 - Status: CASA's component counter overflows for requests above `INT_MAX`; casa-rs rejects them (#1053).
 - Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `componentlist::simulate` in CASA's `componentlist_cmpt.cc` uses an `int` loop counter against a `long` request; `test_componentlist_simulate.py` checks refusal without allocating billions of components.
@@ -6406,7 +6014,6 @@ outside the loop's valid range before changing the component list.
 
 ## Stokes spectrum errors can alter existing components
 
-- Date noted: 2026-11-06
 - Status: CASA can discard an error or leave a partial spectrum update; casa-rs preserves existing data (#1053).
 - Owner decision: Correct CASA crashes, out-of-bounds reads and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_setstokesspectrum_oracle.py` and `casa_componentlist_setstokesspectrum.json`; CASA's `componentlist::setstokesspectrum` reads `index[0]` without checking its length.
@@ -6422,7 +6029,6 @@ preserves an existing frequency error instead of resetting it to zero.
 
 ## Measure-offset inspection can corrupt integers or crash
 
-- Date noted: 2026-11-06
 - Status: CASA truncates large integers in offset metadata and crashes on a cyclic Python record; casa-rs preserves the value or rejects the cycle (#1053).
 - Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/measures_getoffset_oracle.py` and its CASA 6.7.6-14 fixture; the cyclic-input probe runs in an isolated process with core dumps disabled.
@@ -6435,7 +6041,6 @@ nested measure offsets remain explicitly unimplemented in casa-rs (#1053).
 
 ## Extra-measure value inspection can crash on cyclic input
 
-- Date noted: 2026-11-06
 - Status: CASA crashes; casa-rs rejects the cyclic record (#1053).
 - Owner decision: Correct CASA crashes as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/measures_addxvalue_oracle.py` and its CASA 6.7.6-14 fixture; the cyclic-input probe runs in an isolated process with core dumps disabled.
@@ -6448,7 +6053,6 @@ explicitly unimplemented (#1053).
 
 ## An unused ALMA antenna can choose the standard primary beam
 
-- Date noted: 2026-11-11
 - Status: casa-rs chooses the one dish class used by the selected
   cross-correlations for this single-MeasurementSet standard continuum
   case (#1274).
@@ -6475,7 +6079,6 @@ requires both classes.
 
 ## Invalid leakage solutions become unit leakage
 
-- Date noted: 2026-11-12
 - Status: CASA defect corrected under the standing data-corruption rule (#1053)
 - Affected code: `JonesGenLin::setMatByOk` in
   `code/synthesis/MeasurementComponents/Jones.cc`, called by
@@ -6510,7 +6113,6 @@ become a relaxed numerical tolerance.
 
 ## Natural-spline interpolation skips the first interior back-substitution
 
-- Date noted: 2026-11-12
 - Status: corrected under the standing evident-intent rule (#1053)
 - Affected code: `InterpolateArray1D<Double,Float>::interpolatePtr`, natural
   spline back-substitution, called by `CTPatchedInterp::resampleInFreq`.
@@ -6543,7 +6145,6 @@ CASA result. This exception changes no numerical tolerance.
 
 ## Simulator time-spline setup uses an uninitialized interpolator
 
-- Date noted: 2026-11-12
 - Status: corrected under the standing crash/evident-intent rule (#1053)
 - Affected code: CASA 6.7.6.14 `CTTimeInterp1` constructor and
   `interpolate`, with casacore `Interpolate1D<Float,Array<Float>>`.
@@ -6583,7 +6184,6 @@ the same-input CASA comparisons; it does not relax their tolerance.
 
 ## Applycal per-scan setup crashes with scans in multiple observations
 
-- Date noted: 2026-11-17
 - Status: corrected under the standing crash/evident-intent rule (#1518)
 - Affected code: CASA 6.7.6.14 `CTPatchedInterp` MS constructor and scan lookup.
 
@@ -6601,7 +6201,6 @@ separately from same-input comparisons.
 
 ## Nearest-field ambiguity guard is disabled by sort options
 
-- Date noted: 2026-11-17
 - Status: corrected under the standing evident-intent rule (#1518)
 - Affected code: `CTPatchedInterp::setFldMap`, casacore `Sort`/`genSort`.
 
@@ -6623,7 +6222,6 @@ its matching MAIN/API/state cases. No numerical tolerance changes.
 
 ## Applycal nearest-field mapping fails for legacy BPOLY
 
-- Date noted: 2026-11-17
 - Status: corrected under the standing crash rule (#1518)
 - Affected code: CASA 6.7.6.14 `BJonesPoly::loadMemCalTable` and the
   subsequent nearest-field mapping of the converted B table.
@@ -6638,7 +6236,6 @@ the same polynomial table and default gainfield.
 
 ## BPOLY writes nonfinite coefficients when every channel is masked
 
-- Date noted: 2026-11-18
 - Status: corrected in the native polynomial solve (#31)
 - Affected code: CASA 6.7.6.14 `BJonesPoly::selfSolveOne` and the CLIC
   `POLYANT` normal equations.
@@ -6660,7 +6257,6 @@ table is gone. Casa-rs keeps that table until a new solution replaces it.
 
 ## BPOLY reads a second channel from a singleton selection
 
-- Date noted: 2026-11-18
 - Status: corrected in the native polynomial grid (#31)
 - Affected code: CASA 6.7.6.14 `BJonesPoly::selfSolveOne`.
 
@@ -6674,7 +6270,6 @@ equations for the two selected channels.
 
 ## Simulator short cubic time axes can alter DATA before failing
 
-- Date noted: 2026-11-12
 - Status: corrected under the standing data-loss rule (#1053, #1054)
 - Affected code: CASA 6.7.6.14 `CTTimeInterp1::interpolate` and simulator
   corruption writes.
@@ -6696,7 +6291,6 @@ failures. This preserves the simulator's existing fail-closed write contract.
 
 ## Simulator per-scan calibration does not synchronize its scan number
 
-- Date noted: 2026-11-12
 - Status: corrected under the standing crash rule (#1291)
 - Affected code: CASA 6.7.6.14 `VisCal::syncMeta(const VisBuffer&)`,
   called by simulator corruption, and `CTPatchedInterp` per-scan lookup.
@@ -6741,7 +6335,7 @@ This corrects an initialization-order failure that contradicts the defined
 mode, under AGENTS.md's standing CASA-bug rule. Evidence:
 `tools/simulation/sm_trop_test_oracle.py` records the actual failure and evaluates
 the formula through independent CASA ATM;
-`crates/casa-simulation/tests/trop_test_ramp.rs` compares native Tf parameters
+`libs/casa/casa-simulation/tests/trop_test_ramp.rs` compares native Tf parameters
 and DATA to that reference, including repeated corruption and reopened data.
 The existing wet-delay and channel-frequency corrections still apply.
 
@@ -6760,7 +6354,7 @@ casa-rs gates the noise term to the windows present when it was created,
 preserving the new window's DATA and predictions. This corrects the crash
 under the standing crash rule. `tools/simulation/sm_later_noise_oracle.py`
 records each control in a separate CASA process; the native regression is
-`crates/casa-simulation/tests/later_noise.rs`, with actual Metal coverage in
+`libs/casa/casa-simulation/tests/later_noise.rs`, with actual Metal coverage in
 `tests/backends/offline_noise.rs`.
 
 ### Multi-feed observations accumulate the previous feed rotation
@@ -6801,7 +6395,7 @@ results remain in `sm_data_descriptions_casa.json.gz`; the native and C++
 readback checks explicitly validate the corrected appended label against
 the input mapping. All other row cells and observation metadata still
 compare to CASA. Evidence: `tools/simulation/sm_data_descriptions_oracle.py`
-and `crates/casa-simulation/tests/data_descriptions.rs`.
+and `libs/casa/casa-simulation/tests/data_descriptions.rs`.
 
 ### Simulator gain application ignores a reversed correlation order
 
@@ -6838,7 +6432,7 @@ display conversion. Native and C++ readback comparisons require that
 control's science while retaining the raw case's metadata and quality
 checks. Evidence: `frame_conversion_b1950` in
 `tools/simulation/sm_image_layouts_oracle.py` and
-`crates/casa-simulation/tests/image_layouts.rs`.
+`libs/casa/casa-simulation/tests/image_layouts.rs`.
 
 ## Simulator field selection drops the configured focus distance
 
@@ -7012,7 +6606,6 @@ above. No CASA tolerance is relaxed.
 
 ## Zero observer radius creates spurious diurnal aberration
 
-- Date noted: 2026-11-13
 - Status: CASA defect; casa-rs uses the zero-radius limit (#1295).
 - Affected code: casacore `MeasMath::applyTOPOtoHADEC` and
   `MVPosition::readjust`; CASA `FTMachine`'s default reference position.
@@ -7036,7 +6629,6 @@ end-to-end controls keep the existing 1e-3 tolerance.
 
 ## GridFT's visibility phase uses a single-precision pi constant
 
-- Date noted: 2026-11-13
 - Status: CASA defect; casa-rs retains double-precision phase arithmetic (#1295).
 - Affected code: `synthesis/fortran/fgridft.f`, `locuvw`.
 
@@ -7056,7 +6648,6 @@ CASA's phase-constant error to the direction conversion.
 
 ## The simulator mosaic beam axis mislabels irregular frequencies
 
-- Date noted: 2026-11-13
 - Status: CASA defect; casa-rs evaluates beams at the actual frequencies (#1295).
 - Affected code: `synthesis/TransformMachines/HetArrayConvFunc.cc`,
   `findConvFunction`.
@@ -7129,7 +6720,6 @@ The uniform-disk and projected-sphere analytic limits are checked separately.
 
 ## Simulation numerical diagnostics fail before returning their calculations
 
-- Date noted: 2026-11-14
 - Status: CASA defects; casa-rs corrects these simulation diagnostics (#1303).
 - Affected code: CASA 6.7.6.14 `casatasks/private/simutil.py`, `sfBeam1d` and `sensitivity`.
 
@@ -7184,7 +6774,6 @@ intent; ordinary successful configurations and scientific tolerances are retaine
 
 ## Public simutil ephemeris compares a quantity record with an integer
 
-- Date noted: 2026-11-11
 - Status: CASA 6.7.6.14 raises with its default duration; casa-rs accepts the quantity (#1304).
 - Owner decision: Correct behavior that contradicts documented or evident intent under the standing AGENTS.md CASA deviations rule (owner #1054).
 - Evidence: `tools/simulation/simutil_graphics_oracle.py`, `casa_simutil_graphics.json.gz` and `test_simutil_graphics.py`.
@@ -7206,7 +6795,6 @@ the intended quantity input without changing the elevation calculation.
 
 ## `tsdimaging` crashes after gridding an empty POINTING table
 
-- Date noted: 2026-11-15
 - Status: corrected in the native task (#938 part 2)
 - Affected code: CASA 6.7.6.14 `task_tsdimaging.set_beam_size`
 
@@ -7222,7 +6810,6 @@ and weight agree with that control to 2.1e-7 normalized RMS.
 
 ## `tsdimaging`'s empty antenna selector can include cross-correlations
 
-- Date noted: 2026-11-15
 - Status: the accepted simulation core selects autocorrelations (#938)
 - Affected code: CASA 6.7.6.14 `task_tsdimaging` data selection
 
@@ -7498,7 +7085,6 @@ contribute there. [Imaging issue #1515](https://github.com/bglenden/casa-rs/issu
 
 ## `bandpass` suppresses its runtime exceptions
 
-- Date noted: 2026-11-16
 - CASA version: 6.7.6.14
 - Affected code: `casatasks/private/task_bandpass.py`, `bandpass`
 
@@ -7513,7 +7099,6 @@ execution error so a failed calibration is visible to a calling script.
 
 ## `gaincal` can append rows without storing their gain parameters
 
-- Date noted: 2026-11-16
 - CASA version: 6.7.6.14
 - Affected code: `SolvableVisCal::storeNCT`, `TableCopy::copyRows`
 
@@ -7527,7 +7112,6 @@ outcomes; `output_lifecycle` checks the native refusal and preservation.
 
 ## Appending a first gain or B table tries to open nonexistent spectral metadata
 
-- Date noted: 2026-11-16
 - CASA version: 6.7.6.14
 - Affected code: `SolvableVisCal::discernAndSetSolnFrequencies`
 
@@ -7557,7 +7141,6 @@ and order statistics on `NaN` inputs. [Table tool issue #1028](https://github.co
 
 ## Calibration append accepts NumPy booleans in validation but rejects them in C++
 
-- Date noted: 2026-11-17
 - CASA version: 6.7.6.14
 
 `gaincal(..., append=numpy.bool_(True))` passes the generated `cBool`
@@ -7876,7 +7459,6 @@ records and reports the line using the malformed-library error path.
 
 ## Callibrary joint scan maps mark other observations unavailable
 
-- Date noted: 2026-11-17
 - Status: corrected under the standing evident-intent rule (#1518)
 - Affected code: CASA 6.7.6.14 `CLPatchPanel` MS constructor, missing-scan catch.
 
@@ -7915,7 +7497,6 @@ an external ephemeris table and moving-field parallactic angles. See #30.
 
 ## Empty or ragged nested sequences in quantity records crash or corrupt values
 
-- Date noted: 2026-11-18
 - Status: CASA crashes or truncates/zero-pads data; casa-rs refuses the inputs (#1170).
 - Affected code: `casatools` Python-to-`Variant` / `QuantumHolder` record conversion.
 
@@ -7968,7 +7549,6 @@ receipts are in
 regenerated by `tools/simulation/componentlist_record_validation_oracle.py`.
 ## Duplicated `imstat` axes crash CASA
 
-- Date noted: 2026-11-18
 - Status: CASA aborts; casa-rs refuses the request (#977).
 - Affected code: `casatools` image statistics, `ImageStatsCalculator::statistics`.
 
@@ -8032,7 +7612,6 @@ checks both outcomes (#1524).
 
 ## `immath(mode="pola")` crashes with `UnboundLocalError` on unitless `polithresh`
 
-- Date noted: 2026-11-18
 - Status: CASA crashes with an uncaught Python `UnboundLocalError`; casa-rs accepts unitless thresholds in image brightness units (#977).
 - Affected code: `casatasks/private/task_immath.py`, `_immath_new_pola`.
 
@@ -8049,7 +7628,6 @@ brightness unit, and thresholds linear polarized intensity normally (#977).
 
 ## `immath` polarization debiasing ignores non-conforming `sigma` units
 
-- Date noted: 2026-11-18
 - Status: CASA silently corrupts/masks output; casa-rs rejects non-conforming or missing units when the image carries a brightness unit (#977).
 - Affected code: `casatools/casacore` quantity conversion in `task_immath.py`, `_immath_new_poli`.
 
@@ -8262,7 +7840,6 @@ and nonempty directories that are not native images (#977, #1625).
 
 ## `exportfits` drops characters when wrapping long `HISTORY` cards
 
-- Date noted: 2026-11-19
 - Status: CASA silently loses history text; casa-rs wraps losslessly (#977).
 - Affected code: casacore `ImageFITSConverter` FITS `HISTORY` card continuation writer.
 
@@ -11336,7 +10913,6 @@ to check the corrected native values and point IDs (#1032).
 
 ## PlotMS can stall during a transformed spectral text export
 
-- Date noted: 2026-11-25
 - Status: casa-rs exports the selected reporting grid in both products (#1032)
 
 On the two-window VLA fixture with `xaxis='frequency'`, `yaxis='amp'`,
@@ -12825,7 +12401,6 @@ readable on disk.
 
 ## `VisibilityIteratorImpl2` freezes a moving field's geocentric direction for frequency conversion
 
-- Date noted: 2026-12-01
 - Status: CASA quirk casa-rs does not follow (#1512)
 - Affected code: `casatools/src/code/msvis/MSVis/VisibilityIteratorImpl2.cc` / `casacore::MSIter` (`phaseDirMeas` during `TOPO` → `LSRK` frequency setup)
 

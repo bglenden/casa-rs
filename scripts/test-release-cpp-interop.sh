@@ -48,7 +48,7 @@ run_timed_step \
     --test cpp_import_ms_parity \
     --test cpp_import_ms_parity_matrix \
     --test real_importvla_parity \
-    --test spectral_conversion_xp1_debug
+    --test spectral_conversion_xp1
 run_timed_step \
   "Running casacore-interop C++ interop suite" \
   cargo test -p casacore-interop --features cpp-interop-tests --tests

@@ -1251,7 +1251,7 @@
    ],
    "casa_version": "casatools 6.7.6-14, casatasks 6.7.6.14",
    "revision": "49c810c57210127fc4bc4f66289cadec90f49947",
-   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT observe (bg-mac-mini, CPU backend), then sm_parity_receipt.py",
+   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT observe (macOS arm64, CPU backend), then sm_parity_receipt.py",
    "receipt": "resources/casa-compat/evidence/sm-parity-20261103.json",
    "source_revision": "49c810c57210127fc4bc4f66289cadec90f49947"
   },
@@ -1267,7 +1267,7 @@
    ],
    "casa_version": "casatools 6.7.6-14, casatasks 6.7.6.14",
    "revision": "49c810c57210127fc4bc4f66289cadec90f49947",
-   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT predict (bg-mac-mini, CPU backend), then sm_parity_receipt.py",
+   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT predict (macOS arm64, CPU backend), then sm_parity_receipt.py",
    "receipt": "resources/casa-compat/evidence/sm-parity-20261103.json",
    "source_revision": "49c810c57210127fc4bc4f66289cadec90f49947"
   },
@@ -1283,7 +1283,7 @@
    ],
    "casa_version": "casatools 6.7.6-14, casatasks 6.7.6.14",
    "revision": "49c810c57210127fc4bc4f66289cadec90f49947",
-   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT components (bg-mac-mini, CPU backend), then sm_parity_receipt.py",
+   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT components (macOS arm64, CPU backend), then sm_parity_receipt.py",
    "receipt": "resources/casa-compat/evidence/sm-parity-20261103.json",
    "source_revision": "49c810c57210127fc4bc4f66289cadec90f49947"
   },
@@ -1299,7 +1299,7 @@
    ],
    "casa_version": "casatools 6.7.6-14, casatasks 6.7.6.14",
    "revision": "49c810c57210127fc4bc4f66289cadec90f49947",
-   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT sd (bg-mac-mini, CPU backend), then sm_parity_receipt.py",
+   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT sd (macOS arm64, CPU backend), then sm_parity_receipt.py",
    "receipt": "resources/casa-compat/evidence/sm-parity-20261103.json",
    "source_revision": "49c810c57210127fc4bc4f66289cadec90f49947"
   },
@@ -1315,7 +1315,7 @@
    ],
    "casa_version": "casatools 6.7.6-14, casatasks 6.7.6.14",
    "revision": "49c810c57210127fc4bc4f66289cadec90f49947",
-   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT openfromms (bg-mac-mini, CPU backend), then sm_parity_receipt.py",
+   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT openfromms (macOS arm64, CPU backend), then sm_parity_receipt.py",
    "receipt": "resources/casa-compat/evidence/sm-parity-20261103.json",
    "source_revision": "49c810c57210127fc4bc4f66289cadec90f49947"
   },
@@ -1332,7 +1332,7 @@
    ],
    "casa_version": "casatools 6.7.6-14, casatasks 6.7.6.14",
    "revision": "49c810c57210127fc4bc4f66289cadec90f49947",
-   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT noise atm (bg-mac-mini, CPU backend), then sm_parity_receipt.py",
+   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT noise atm (macOS arm64, CPU backend), then sm_parity_receipt.py",
    "receipt": "resources/casa-compat/evidence/sm-parity-20261103.json",
    "source_revision": "49c810c57210127fc4bc4f66289cadec90f49947"
   },
@@ -1348,7 +1348,7 @@
    ],
    "casa_version": "casatools 6.7.6-14, casatasks 6.7.6.14",
    "revision": "49c810c57210127fc4bc4f66289cadec90f49947",
-   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT corrupt (bg-mac-mini, CPU backend), then sm_parity_receipt.py",
+   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT corrupt (macOS arm64, CPU backend), then sm_parity_receipt.py",
    "receipt": "resources/casa-compat/evidence/sm-parity-20261103.json",
    "source_revision": "49c810c57210127fc4bc4f66289cadec90f49947"
   },
@@ -1364,7 +1364,7 @@
    ],
    "casa_version": "casatools 6.7.6-14, casatasks 6.7.6.14",
    "revision": "49c810c57210127fc4bc4f66289cadec90f49947",
-   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT trop (bg-mac-mini, CPU backend), then sm_parity_receipt.py",
+   "command": "CASA_RS_CASA_PYTHON=CASAPY tools/simulation/sm_parity_campaign.sh OUT trop (macOS arm64, CPU backend), then sm_parity_receipt.py",
    "receipt": "resources/casa-compat/evidence/sm-parity-20261103.json",
    "source_revision": "49c810c57210127fc4bc4f66289cadec90f49947"
   },
@@ -1380,7 +1380,7 @@
    ],
    "casa_version": "casatools 6.7.6-14, casatasks 6.7.6.14",
    "revision": "459122e01bb25fbb57c5002a1b09726e4e791389",
-   "command": "CASAPY tools/simulation/sm_multiple_models_oracle.py --out OUT --fixture FIXTURE; cargo test -p casa-simulation --test predict_multiple_models -- --nocapture (bg-mac-mini, CPU one and three workers, Metal three workers)",
+   "command": "CASAPY tools/simulation/sm_multiple_models_oracle.py --out OUT --fixture FIXTURE; cargo test -p casa-simulation --test predict_multiple_models -- --nocapture (macOS arm64, CPU one and three workers, Metal three workers)",
    "receipt": "resources/casa-compat/evidence/sm-multiple-models-20261111.json",
    "source_revision": "459122e01bb25fbb57c5002a1b09726e4e791389"
   },

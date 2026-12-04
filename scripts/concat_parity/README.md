@@ -34,7 +34,7 @@ Then set:
 
 ```bash
 export MS_CREATE_FROM=$CARGO_TARGET_DIR/release/examples/ms_create_from
-export CASA_PYTHON=<CASA.app>/Contents/Frameworks/Python.framework/Versions/3.12/bin/python3.12
+export CASA_PYTHON=/path/to/casa/python3
 ```
 
 For `unittest/concat`:

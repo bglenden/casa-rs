@@ -39,8 +39,8 @@ built from `main`.
 - [Release process](release-process.md) for milestone triage and documentation
   cleanup
 - `adr/`: accepted architecture decisions
-- [MeasurementSet boundary](measurement-set/contracts.md): its rules and
-  the obligations for capabilities not yet offered
+- [MeasurementSet boundary](measurement-set/contracts.md): storage
+  independence, bounded ownership and scientific update rules
 - [Tutorial parity](tutorial-parity/README.md): the First Look runner
 
 At the repository root,

@@ -10,30 +10,19 @@ use casa_imageanalysis::{
     ImmomentsRequest, ImstatRequest, export_fits, imhead, immoments, import_fits, imstat,
 };
 
-const DEFAULT_CONT_IMAGE: &str = "/Users/brianglendenning/SoftwareProjects/casa-tutorial-data/tutorial-parity/alma/first-look/twhya/twhya_cont.image";
-const DEFAULT_CUBE_IMAGE: &str = "/Users/brianglendenning/SoftwareProjects/casa-tutorial-data/tutorial-parity/alma/first-look/twhya/twhya_n2hp.image";
-
 struct Measurement {
     name: &'static str,
     durations: Vec<Duration>,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let cont_image = PathBuf::from(
-        std::env::args()
-            .nth(1)
-            .unwrap_or_else(|| DEFAULT_CONT_IMAGE.to_string()),
-    );
-    let cube_image = PathBuf::from(
-        std::env::args()
-            .nth(2)
-            .unwrap_or_else(|| DEFAULT_CUBE_IMAGE.to_string()),
-    );
-    let out_dir = PathBuf::from(
-        std::env::args()
-            .nth(3)
-            .unwrap_or_else(|| "target/issue-120/inprocess-timing".to_string()),
-    );
+    let mut args = std::env::args_os().skip(1).map(PathBuf::from);
+    let usage = "usage: profile_image_analysis CONTINUUM_IMAGE CUBE_IMAGE [OUTPUT_DIR]";
+    let cont_image = args.next().ok_or(usage)?;
+    let cube_image = args.next().ok_or(usage)?;
+    let out_dir = args
+        .next()
+        .unwrap_or_else(|| PathBuf::from("target/issue-120/inprocess-timing"));
     fs::create_dir_all(&out_dir)?;
 
     let input_fits = out_dir.join("input_cont.fits");

@@ -4,7 +4,7 @@
 
 use std::{error::Error, fs, path::Path};
 
-use casa_test_support::{CasaTestDataTier, casatestdata_path_for_tier};
+use casa_test_support::casatestdata_path;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -53,8 +53,8 @@ fn t41_trackfield_phase_centre_matches_casa_at_three_row_times() -> Result<(), B
     let oracle: DirectionOracle = serde_json::from_str(TRACKFIELD_ORACLE)?;
     assert_eq!(oracle.casa_version, "6.7.6-14");
     assert_eq!(oracle.samples.len(), 3);
-    let source = casatestdata_path_for_tier(CasaTestDataTier::SlowParity, DATASET)
-        .ok_or("slow-parity casatestdata root is unavailable")?;
+    let source =
+        casatestdata_path(DATASET).ok_or("slow-parity casatestdata root is unavailable")?;
     let staging = tempfile::tempdir()?;
     let measurement_set = staging.path().join("alma_ephemobj_icrs.ms");
     copy_tree(&source, &measurement_set)?;

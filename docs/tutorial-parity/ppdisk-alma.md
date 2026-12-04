@@ -4,19 +4,16 @@ Truth class: current descriptive
 Last reality check: 2026-11-15
 Verification: just docs-check
 
-This is the `simulation/ppdisk-alma-former` outcome, work issue
-[#180](https://github.com/bglenden/casa-rs/issues/180). It implements the
-single-interferometric-MS `simanalyze` route needed by the disk tutorial.
-Multi-array, total-power and `simalma` integration remain on
-[#841](https://github.com/bglenden/casa-rs/issues/841).
+This page records the CASA comparison for the single-interferometer disk
+tutorial. See [simulation imaging and analysis](../casars-simanalyze-user-guide.md)
+for multi-array and total-power workflows.
 
 ## Source and sequence
 
 The source is [CASA Guide revision 41893](https://casaguides.nrao.edu/index.php?title=Protoplanetary_Disk_Simulation_CASA_6.6.6&oldid=41893),
 labelled CASA 6.6.6. Its four illustrations retain CASA 5.4 filenames.
-The current project oracle is CASA **6.7.6.14**, superseding the old ticket's
-6.7.5-9 baseline. Historical illustrations are shown for human comparison;
-the numerical reference comes from the installed current CASA.
+The numerical reference was generated with CASA **6.7.6.14**. The
+original illustrations provide a visual comparison.
 
 The public input is [ppdisk672_GHz_50pc.fits](https://bulk.cv.nrao.edu/almadata/public/casaguides/sim_inputs/ppdisk672_GHz_50pc.fits),
 the Wolf & D'Angelo (2005) disk model. Cite that paper for scientific use.
@@ -38,7 +35,7 @@ model as start model, and residual/convolved-model analysis panels.
 | --- | --- |
 | CASA's interactive `default/inp/go` shell | External shell convenience. Both Python routes pass the same explicit task arguments and canonical defaults. |
 | Header inspection | Both routes call their native `imhead` on the original FITS. Native FITS import now follows casacore's legacy `FREQ-LSR`, uppercase `HZ`, `RESTFREQ` and FITS brightness-unit aliases. |
-| `ia.open/shape/toworld/close` introspection | The public native image-tool methods remain deferred on [#1027](https://github.com/bglenden/casa-rs/issues/1027): expose FITS/image shape and world-coordinate conversion through that tool. This does not gate simulation: its existing Rust coordinate library computes the same model centre during task preparation. The independent CASA centre is `18:00:00.03100 -022.59.59.602830`; the Guide supplies the observing direction explicitly. |
+| Image centre | The Guide supplies the observing direction explicitly. CASA measures the model centre at `18:00:00.03100 -022.59.59.602830`. The native simulation computes the centre during task preparation. |
 | FITS start model | Literal Guide `simanalyze(modelimage='...fits')` fails in CASA 6.7.6.14 with “Model image … is not a readable Table”. Both controlled routes use their **own** lossless `importfits` first. Native execution never invokes CASA. |
 | Stored observation time | Use the existing approved `simobserve_parity.casars_params` UTC/TAI comparison rule: native `hourangle='35s'` gives exactly the same stored TIME for the Guide's 2014 default date. Production defaults are unchanged. |
 | Screen display | External interactive display. Both evidence runs use headless `graphics='file'`, preserving every tutorial PNG and panel selection. The shared renderer also handles screen/both. |
@@ -46,15 +43,6 @@ model as start model, and residual/convolved-model analysis panels.
 | Seven selected analysis panels | CASA warns about six axes, then draws fidelity over difference in the sixth panel. The native document retains both complete layers and their colour scales in that panel. |
 | `.tclean.last` | Not produced: the programme's existing task-parameter policy does not save implicit last files. Numerical products are independent of graphics. |
 | Failed rerun / selected input overlap | Native preparation preserves prior products and refuses input/output collisions, correcting CASA's deletion before preparation succeeds; recorded in the CASA bugs document. |
-
-All four workflow figures are reproduced. No Guide output table is present.
-The input's scientific interpretation, image/MS persistence and dependency
-set are unchanged. No new crate family or major algorithm is introduced.
-`simanalyze` adds a native application/catalog entry and its CASA parameters,
-reusing the simulation result and plot wire shapes. Its automatic zero/empty
-geometry has separate semantic concepts from explicit positive `tclean`
-geometry. Nondefault interactive cleaning, multi-MS, total power, feather
-integration and custom logging remain explicit refusals with owning issues.
 
 ## Numerical and figure evidence
 
@@ -85,42 +73,46 @@ of their versions; the current paired run is the scientific comparison.
 
 ## Reproduce
 
-Use separate output directories and the same model/configuration files.
-`NATIVEPY` imports the installed casa-rs Python extension and its plot extras;
-`CASAPY` is CASA 6.7.6.14's Python. Set the ordinary task binary overrides
-(or suite root) to the release build. A valid measures runtime is required.
+Use separate output directories and the same model and antenna configuration.
+Set `NATIVEPY` to a Python interpreter with the release wheel and plot
+extras, and `CASAPY` to the CASA 6.7.6.14 interpreter. Set up
+[measures data](../install.md#measures-data-and-antenna-configurations) for
+the native run.
 
 ```sh
 python tools/simulation/ppdisk_tutorial.py --engine download --out target/ppdisk-inputs
-cargo build --release -p casars-simulation --bins -p casa-images --bins -p casars-imexplore --bin imexplore
-CASAPY tools/simulation/ppdisk_tutorial.py --engine casa \
+"$CASAPY" tools/simulation/ppdisk_tutorial.py --engine casa \
   --out target/ppdisk/casa --model target/ppdisk-inputs/ppdisk672_GHz_50pc.fits \
   --config /path/to/alma/simmos/alma.out20.cfg --repeats 3
-NATIVEPY tools/simulation/ppdisk_tutorial.py --engine native \
+"$NATIVEPY" tools/simulation/ppdisk_tutorial.py --engine native \
   --out target/ppdisk/native --model target/ppdisk-inputs/ppdisk672_GHz_50pc.fits \
   --config /path/to/alma/simmos/alma.out20.cfg --repeats 3
-CASAPY tools/simulation/compare_ppdisk_tutorial.py \
+"$CASAPY" tools/simulation/compare_ppdisk_tutorial.py \
   --casa target/ppdisk/casa --native target/ppdisk/native \
   --guides target/ppdisk-inputs/guide-figures --out target/ppdisk/review
 ```
 
 The default end-to-end regression uses the same small eight-antenna inputs
 as the existing graphics oracle and compares 13 products from an actual
-CASA run, including the documented full-precision fidelity control:
+CASA run, including the documented full-precision fidelity control.
 
 ```sh
 cargo test -p casa-parity --test api legacy_simulation_fits
 cargo test -p casa-parity --test api simanalyze_task_casa::
-python frontends/casars-python/python/tests/test_ppdisk_tutorial.py
+```
+
+With the `test` and `plot` extras, check native rendering and retained plot
+data on a synthetic sky model.
+
+```sh
+"$NATIVEPY" -m pytest frontends/casars-python/python/tests/test_ppdisk_tutorial.py
 ```
 
 ## Timing
 
-The retained timing record accompanies the numerical comparison. It uses
-release native binaries, the same host and inputs, serial runs without
-concurrent compilation, and includes import, task-process startup, all
-scientific outputs and file rendering. These small end-to-end timings are
-not representative imaging benchmarks.
+The historical comparison used release builds, the same host and inputs,
+and serial runs. The times include import, startup, scientific outputs
+and file rendering.
 
 [Timing samples](ppdisk-alma/timing.json), median of three runs:
 

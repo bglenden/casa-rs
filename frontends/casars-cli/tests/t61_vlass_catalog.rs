@@ -13,7 +13,7 @@ use casa_tasks::imaging::ImagingParameters;
 use casa_tasks::{
     OpenSessionRequest, ParameterRuntime, ResolutionPatch, project_provider_invocation,
 };
-use casa_test_support::{CasaTestDataTier, casatestdata_path_for_tier};
+use casa_test_support::casatestdata_path;
 
 /// The parameters an invocation sends the imager on its `--json-run`.
 fn sent_parameters(invocation: &ProviderInvocation) -> Result<ImagingParameters, Box<dyn Error>> {
@@ -29,8 +29,8 @@ const FIXTURE_SPW_SELECTOR: &str = "0:0~15";
 #[test]
 #[ignore = "requires slow-parity casatestdata"]
 fn t61_vlass_controls_reach_the_request_and_the_real_snapshot() -> Result<(), Box<dyn Error>> {
-    let measurement_set = casatestdata_path_for_tier(CasaTestDataTier::SlowParity, DATASET)
-        .ok_or("slow-parity casatestdata root is unavailable")?;
+    let measurement_set =
+        casatestdata_path(DATASET).ok_or("slow-parity casatestdata root is unavailable")?;
     if !measurement_set.is_dir() {
         return Err(format!(
             "VLASS MeasurementSet is missing at {}",

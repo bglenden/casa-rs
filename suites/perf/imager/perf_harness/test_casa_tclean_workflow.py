@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import pathlib
 import tempfile
 import unittest
@@ -15,21 +16,25 @@ from perf_harness import casa_tclean, casa_tclean_workflow
 from perf_harness.artifacts import prepare_atomic_directory_bundle
 from perf_harness.errors import HarnessError
 from perf_harness.evidence_storage import (
+    VLASS_ROOT_ENV,
     requirement_for_workload,
     requirement_for_storage_label,
+    resolve_evidence_path,
     validate_requirement_capacity,
     validate_requirement_paths,
 )
 from perf_harness.schema import RUN_RESULT_SCHEMA_VERSION, validate_run_result
+from perf_paths import SAFE_TO_DELETE_MARKER, mark_safe_to_delete
 from test_support import canonical_test_environment
 
 
 class EvidenceStorageTests(unittest.TestCase):
     def setUp(self) -> None:
-        requirement = requirement_for_storage_label("GLENDENNING-vlass-archive")
+        self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(mock.patch.dict(os.environ, {VLASS_ROOT_ENV: str(self.root)}))
+        requirement = requirement_for_storage_label("vlass-archive")
         assert requirement is not None
         self.requirement = requirement
-        self.root = pathlib.Path(self.requirement["required_root"])
 
     def test_exact_root_and_children_preserve_the_vlass_boundary(self) -> None:
         validate_requirement_paths(
@@ -54,10 +59,30 @@ class EvidenceStorageTests(unittest.TestCase):
                 self.requirement, available_bytes=(1 << 40) - 1
             )
 
+    def test_evidence_paths_reject_disposable_ancestor_above_configured_root(self) -> None:
+        scratch = self.root / "scratch"
+        evidence_root = scratch / "vlass"
+        with mock.patch.dict(os.environ, {VLASS_ROOT_ENV: str(evidence_root)}):
+            requirement = requirement_for_storage_label("vlass-archive")
+            assert requirement is not None
+            self.assertEqual(
+                str(evidence_root / "masks" / "fixture.mask"),
+                resolve_evidence_path(requirement, "masks/fixture.mask"),
+            )
+            mark_safe_to_delete(scratch)
+            with self.assertRaisesRegex(HarnessError, SAFE_TO_DELETE_MARKER):
+                resolve_evidence_path(requirement, "masks/fixture.mask")
+
     def test_requirement_record_cannot_rebind_the_canonical_root(self) -> None:
         modified = {**self.requirement, "required_root": "/tmp/vlass"}
         with self.assertRaisesRegex(HarnessError, "was modified"):
             validate_requirement_paths(modified, paths=[pathlib.Path("/tmp/vlass")])
+
+    def test_relative_mask_cannot_follow_a_symlink_outside_the_evidence_root(self) -> None:
+        outside = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (self.root / "masks").symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(HarnessError, "must be under"):
+            resolve_evidence_path(self.requirement, "masks/fixture.mask")
 
     def test_unregistered_storage_label_has_no_specialized_policy(self) -> None:
         self.assertIsNone(requirement_for_storage_label("generic-benchmark"))
@@ -72,7 +97,7 @@ class EvidenceStorageTests(unittest.TestCase):
     def test_recipe_storage_preflight_includes_raw_and_resolved_dataset_path(
         self,
     ) -> None:
-        dataset = pathlib.Path("/Volumes/GLENDENNING/outside/input.ms")
+        dataset = self.root.parent / "outside/input.ms"
         roots = [
             self.root / "receipts" / "runs",
             self.root / "artifacts",

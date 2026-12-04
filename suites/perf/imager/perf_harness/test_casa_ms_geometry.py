@@ -223,7 +223,7 @@ def make_request(*, action: str = "plan") -> dict:
         "request_id": "vlass-fragment-geometry-001",
         "action": action,
         "expected_casa_version": CASA_VERSION,
-        "dataset": {"path": "/Volumes/GLENDENNING/casa-rs-vlass/data/input.ms"},
+        "dataset": {"path": "/archive/vlass/data/input.ms"},
         "selections": [
             {
                 "id": "single-field-1525",

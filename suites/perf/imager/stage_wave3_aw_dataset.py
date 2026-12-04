@@ -14,6 +14,7 @@ from typing import Any
 
 from perf_harness import atomic_write_json
 from perf_harness.subprocesses import run_command
+from perf_paths import DATA_ROOT_ENV, configured_root, require_free_space
 
 try:
     import numpy as np
@@ -23,7 +24,6 @@ except ImportError as exc:  # pragma: no cover - local tooling requires numpy.
 
 TOOL_DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = TOOL_DIR.parents[2]
-DEFAULT_DATA_ROOT = pathlib.Path("/Volumes/GLENDENNING/casa-rs-imperformance")
 # The native generator: casa-simulation's synthetic-ms developer binary.
 DEFAULT_BINARY = REPO_ROOT / "target" / "release" / "synthetic-ms"
 DATASET_ID = "wave3-vla-aw-widefield-medium"
@@ -51,7 +51,9 @@ class StageError(Exception):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-root", type=pathlib.Path, default=DEFAULT_DATA_ROOT)
+    parser.add_argument(
+        "--data-root", type=pathlib.Path, help=f"staging root, defaulting to {DATA_ROOT_ENV}"
+    )
     parser.add_argument("--binary", type=pathlib.Path, default=DEFAULT_BINARY)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--materialize", action="store_true")
@@ -59,13 +61,18 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        dataset_dir = args.data_root / "wave3" / "vla" / "aw-widefield" / "medium"
+        data_root = configured_root(DATA_ROOT_ENV, args.data_root)
+        dataset_dir = data_root / "wave3" / "vla" / "aw-widefield" / "medium"
         paths = dataset_paths(dataset_dir)
         manifest = build_manifest(paths)
         if args.dry_run:
             print(json.dumps(manifest, indent=2, sort_keys=True))
             return
         if args.materialize or args.run_native:
+            required_bytes = MODEL_PIXELS**2 * 4
+            if args.run_native:
+                required_bytes += manifest["shape"]["estimated_data_bytes"]
+            require_free_space(dataset_dir, required_bytes)
             materialize_inputs(paths, manifest)
         if args.run_native:
             run_native_simobserve(args.binary, paths)
@@ -74,7 +81,7 @@ def main() -> None:
         else:
             atomic_write_json(paths["manifest"], manifest)
         print(paths["manifest"])
-    except StageError as error:
+    except (StageError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         raise SystemExit(2) from None
 
