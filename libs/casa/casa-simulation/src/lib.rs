@@ -8,8 +8,7 @@
 //! CASA-compatible MeasurementSet simulation.
 //!
 //! This crate is the Rust side of CASA's `simulator` tool (`sm`) and of the
-//! `simobserve`, `simanalyze` and `simalma` tasks
-//! (`docs/simulation/simulation-plan-20261020.md`, #841). Prediction goes
+//! `simobserve`, `simanalyze` and `simalma` tasks. Prediction goes
 //! through the imaging measurement operator, so simulation and imaging share
 //! one forward model.
 //!

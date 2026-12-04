@@ -144,7 +144,7 @@ split CASA's internal phases.
 ## Imaging runtime controls and telemetry
 
 `casars-imager` takes the `tclean` catalog parameters, by name with
-`--json-run` or as command-line flags (`docs/reference/task-parameters.md`).
+`--json-run` or as command-line flags (see the [task parameter reference](https://bglenden.github.io/casa-rs/reference/task-parameters/)).
 The execution controls are `parallel`, `backend` (`auto`, `cpu` or `gpu`,
 which is Metal on macOS) and `gridprecision` (`auto`, `f32` or `f64`); a timing
 must name the backend and precision it ran with to be repeatable, and

@@ -390,7 +390,7 @@
     "bugs-record"
    ],
    "state": "Previously agreed",
-   "owner_decision": "Owner decision 5 of the simulation plan, accepted 2026-10-20 (docs/simulation/simulation-plan-20261020.md): TIME honours the requested UTC."
+   "owner_decision": "Owner decision 5 of the simulation plan, accepted 2026-10-20 ([simulation plan](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/simulation-plan-20261020.md)): TIME honours the requested UTC."
   },
   {
    "id": "shadowing-antenna-in-front",
@@ -474,7 +474,7 @@
     "bugs-record"
    ],
    "state": "Previously agreed",
-   "owner_decision": "Owner approved on 2026-11-05; see docs/simulation/owner-decisions-20261105.md."
+   "owner_decision": "Owner approved on 2026-11-05; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md)."
   },
   {
    "id": "predict-unreadable-models",
@@ -488,7 +488,7 @@
     "bugs-record"
    ],
    "state": "Previously agreed",
-   "owner_decision": "Owner approved on 2026-11-05; see docs/simulation/owner-decisions-20261105.md."
+   "owner_decision": "Owner approved on 2026-11-05; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md)."
   },
   {
    "id": "negative-component-under-beam",
@@ -516,7 +516,7 @@
     "bugs-record"
    ],
    "state": "Previously agreed",
-   "owner_decision": "Owner approved on 2026-11-05; see docs/simulation/owner-decisions-20261105.md."
+   "owner_decision": "Owner approved on 2026-11-05; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md)."
   },
   {
    "id": "setmosaicfield-grid-offset",
@@ -672,7 +672,7 @@
     "bugs-record"
    ],
    "state": "Previously agreed",
-   "owner_decision": "Owner decision 6 of the simulation plan, accepted 2026-10-20 (docs/simulation/simulation-plan-20261020.md): DATA only, unless a later step needs MODEL_DATA."
+   "owner_decision": "Owner decision 6 of the simulation plan, accepted 2026-10-20 ([simulation plan](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/simulation-plan-20261020.md)): DATA only, unless a later step needs MODEL_DATA."
   },
   {
    "id": "gain-screens-read-past-transform",
@@ -770,7 +770,7 @@
     "bugs-record"
    ],
    "state": "Previously agreed",
-   "owner_decision": "Owner approved on 2026-11-05; see docs/simulation/owner-decisions-20261105.md."
+   "owner_decision": "Owner approved on 2026-11-05; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md)."
   },
   {
    "id": "tsys-manual-stale-or-borrowed",

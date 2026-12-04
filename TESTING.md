@@ -117,9 +117,10 @@ Verification: just docs-check (policy); applicable domain gates below (code)
   checkout aside during the installed checks.
 - CASA task inventory: `python3 scripts/check-casa-inventory.py`, a step of
   `just arch-check`, needs no CASA. It checks the CASA 6.7.6.14 fixtures in
-  `resources/casa-compat/casa-6.7.6.14/` and that
-  `docs/reference/casa-compatibility.md` is current; `--write` regenerates
-  the report after a surface changes. The reviewed semantics
+  `resources/casa-compat/casa-6.7.6.14/` and the generated compatibility
+  reference inputs. MkDocs generates the published page at build time.
+  Use `--report` to print its Markdown or `--write` to refresh the tracked
+  runtime JSON. The reviewed semantics
   (`resources/casa-compat/semantics/`) pin evidence to exact commits, which
   must be on `main` or kept by the `evidence-pins` branch: a squash merge
   leaves a pull request's own commits reachable from its branch alone (its
@@ -469,6 +470,11 @@ Imaging tests run in four tiers, which do not substitute for one another: a
 law localizes a defect but proves no agreement with CASA, a green toy
 end-to-end test cannot make a T2 row representative, and resource evidence
 does not stand in for a scientific comparison.
+
+Generate the upstream `tclean` case matrix from the vendored CASA test
+before replaying its cases. The
+[inventory recipe](resources/casa-compat/upstream-plot-imaging-tests/README.md#generate-the-tclean-case-inventory)
+also produces the summary and current-contract gap report.
 
 - **T0, laws** (each under a minute; CI): adjoint, PSF, sumwt, worker
   invariance, precision and kernel-set laws on in-process synthetic

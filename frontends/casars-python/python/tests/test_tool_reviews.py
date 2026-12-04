@@ -1,9 +1,9 @@
 """The reviewed CASA-equivalence files of the tools agree with the bindings (#1053).
 
 `resources/casa-compat/semantics/tools/<tool>.json` gives each method of a
-CASA class a status, which the generated reference
-(`docs/reference/casa-compatibility.md`) publishes. `scripts/` checks a file's
-form without building casa-rs; this checks its statuses against the built
+CASA class a status. `scripts/check-casa-inventory.py` checks the files
+without building casa-rs and generates the reference. This test checks
+the statuses against the built
 classes: the object-surface bundle's method status for the CASA tools, and
 for `simutil`, which is not in the bundle, the stubs' own docstring. A
 method reviewed as not implemented raises `NotImplementedError` naming the

@@ -18,7 +18,7 @@ Situational guidance for agents: read only the section relevant to the task.
   to CASA 6.7.6.14. `scripts/test-casa-inventory.sh` compares it with the
   installed CASA and fails when CASA is missing or another version;
   `--write` re-records it and regenerates
-  `docs/reference/casa-compatibility.md`.
+  [the CASA compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/).
 
 ### plotms PNG Export
 

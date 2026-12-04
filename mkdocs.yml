@@ -4,10 +4,9 @@ theme:
   name: material
 
 docs_dir: docs
-# Working records (handoffs, proposals) link repository files outside docs/
-# as GitHub renders them; they are not site pages.
-exclude_docs: |
-  Planning/
+
+hooks:
+  - scripts/mkdocs-generated-references.py
 
 nav:
   - Home: README.md
@@ -21,8 +20,6 @@ nav:
       - Overview: python/index.md
       - Data API: python/data.md
       - MeasurementSet Formats: python/measurement-sets.md
-      - Calibrate Tasks: python/tasks-calibrate.md
-      - Compatibility: python/versioning.md
       - API Reference: python/api.md
   - Calibration Guide: casars-calibrate-user-guide.md
 

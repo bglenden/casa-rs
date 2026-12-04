@@ -44,8 +44,8 @@ one-item list). It does not run casa-rs, so refusals made later (the imaging
 compiler, the restart and start-model laws) are outside it.
 
     python3 -I tools/casa-compat/classify_tclean_test_cases.py \\
-        --cases resources/casa-compat/tclean-casa-test-cases.json \\
-        --output resources/casa-compat/tclean-casa-test-gaps.json
+        --cases target/tclean-case-inventory/tclean-casa-test-cases.json \\
+        --output target/tclean-case-inventory/tclean-casa-test-gaps.json
 """
 
 import argparse

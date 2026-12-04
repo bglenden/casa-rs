@@ -45,11 +45,9 @@ A wrapper for a CASA-named surface returns CASA's value with its original
 signature. Wrappers for `calibrate`, `msexplore`, `msconvert`, and `plotms`
 return a completion. Tasks are included in the Python wheel.
 
-`casars.data` is stateful and file-backed. It is intended for interoperability
-with the Python ecosystem through NumPy-native reads and writes. For images,
-the current object surface includes pixel-slice writes on existing persistent
-images; image creation and coordinate-system authoring remain outside the v1
-object contract.
+Use `casars.tools.image` and `casars.tools.table` for file-backed data with
+NumPy-native reads and writes. The [data guide](data.md) shows how to create
+and edit a CASA image, including its coordinate system.
 
 ## Parameter profiles
 

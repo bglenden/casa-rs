@@ -319,11 +319,6 @@ path = "tests/spectral_conversion_xp1_debug.rs"
 required-features = ["cpp-interop-tests"]
 
 [[test]]
-name = "cpp_vlafiller_spw_seed_debug"
-path = "tests/cpp_vlafiller_spw_seed_debug.rs"
-required-features = ["cpp-interop-tests"]
-
-[[test]]
 name = "simulator_cpp_interop"
 path = "tests/simulator_cpp_interop.rs"
 required-features = ["cpp-interop-tests"]

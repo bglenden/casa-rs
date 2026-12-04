@@ -19,7 +19,7 @@ simanalyze(project="m51c", image=True,
            cell="0.2arcsec", analyze=True, graphics="none")
 ```
 
-The [parameter reference](reference/task-parameters.md) gives CASA's full
+The [parameter reference](https://bglenden.github.io/casa-rs/reference/task-parameters/) gives CASA's full
 signature and defaults. The single-array ALMA disk route is described in
 [the tutorial evidence](tutorial-parity/ppdisk-alma.md). Multi-array and total-power graphics use the same native plot documents
 as the single-array route. `graphics="file"`, `"screen"`, `"both"` and

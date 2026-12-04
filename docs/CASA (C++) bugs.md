@@ -5666,7 +5666,7 @@ asQuantumDouble` rather than silently discarding them.
 
 - Date noted: 2026-11-06
 - Status: CASA changes the spectrum before raising and later aborts; casa-rs refuses the unit without changing the spectrum (#1053).
-- Owner decision: Correct CASA crashes and data corruption as classes; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/casa-compat/componentlist_convertfrequnit_oracle.py` and `tools/casa-compat/componentlist_setfreq_oracle.py`, CASA 6.7.6-14 on the Mac mini, with failing cases isolated and core dumps disabled.
 
 After adding a component with frequency `1.4GHz`,
@@ -5689,7 +5689,7 @@ retaining a readable record and allowing an attached table to be saved.
 
 - Date noted: 2026-11-06
 - Status: CASA silently changes the dimensions of a flux and crashes on an empty list; casa-rs refuses both without changing components (#1053).
-- Owner decision: Correct CASA crashes and data corruption as classes; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/casa-compat/componentlist_convertfluxunit_oracle.py`, CASA 6.7.6-14 on the Mac mini; the empty-list call runs in an isolated process with core dumps disabled.
 
 A component-list table may hold a flux in `Jy.km/s`. Given such a component,
@@ -5706,7 +5706,7 @@ CASA does, before it examines the indices.
 
 - Date noted: 2026-11-05
 - Status: CASA loses a component on duplicate indices and crashes on an empty list; casa-rs preserves values and reports a catchable error (#1053).
-- Owner decision: Correct CASA crashes and data corruption as classes; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/casa-compat/componentlist_removal_oracle.py`, CASA 6.7.6-14 on the Mac mini; empty-list calls run in isolated processes with core dumps disabled.
 
 With four components labeled `0`, `1`, `2`, `3`, CASA's
@@ -5720,7 +5720,7 @@ casa-rs raises a catchable `RuntimeError` without changing the list.
 
 - Date noted: 2026-11-05
 - Status: CASA accepts an unreadable label; casa-rs rejects the input and preserves the previous label (#1053).
-- Owner decision: Correct CASA data corruption as a class; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA data corruption as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/casa-compat/componentlist_setlabel_oracle.py`, CASA 6.7.6-14 on the Mac mini.
 
 After adding a component, `cl.setlabel(0, b'\xff')` returns `True` in CASA,
@@ -5733,7 +5733,7 @@ and text are accepted, and both implementations stop at the first NUL byte.
 
 - Date noted: 2026-11-05
 - Status: CASA crashes; casa-rs returns the placeholder result (#1053).
-- Owner decision: Correct CASA crashes as a class; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_iscomponentlist_oracle.py`, CASA 6.7.6-14 on the Mac mini, in an isolated process with core dumps disabled.
 
 Passing a list that contains itself to `componentlist.iscomponentlist`
@@ -5750,7 +5750,7 @@ isolated crash. casa-rs returns the placeholder's empty float array instead.
 
 - Date noted: 2026-11-06
 - Status: CASA crashes; casa-rs handles the inputs safely (#1053).
-- Owner decision: Correct CASA crashes as a class; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_replace_crashes_oracle.py` and `frontends/casars-python/python/tests/data/casa_componentlist_replace_crashes.json`, CASA 6.7.6-14 on the Mac mini, with isolated processes and core dumps disabled.
 
 `cl.replace(0, record)` with a record containing itself, a cyclic list of
@@ -5771,7 +5771,7 @@ zero and warning without reading a file or changing the list.
 
 - Date noted: 2026-11-06
 - Status: CASA uses an uninitialized frame after a parse failure; casa-rs rejects it before mutation (#1053).
-- Owner decision: Correct CASA crashes and corruption as a class; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes and corruption as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_setrefdirframe_invalid_oracle.py` and `frontends/casars-python/python/tests/data/casa_componentlist_setrefdirframe_invalid.json`, CASA 6.7.6-14 on the Mac mini.
 
 `componentlist.setrefdirframe(0, "bad")` logs that the direction frame was
@@ -6057,7 +6057,7 @@ and MODEL_DATA below 1.73e-6 (#1121).
 
 - Date noted: 2026-11-05
 - Status: CASA silently loses input values; casa-rs preserves them (#1170).
-- Owner decision: Correct CASA data corruption as a class; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA data corruption as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/casa-compat/quantity_record_zero_dim_oracle.py`, CASA 6.7.6-14 on the Mac mini.
 
 For `qa.quantity({'value': np.array(1.25, dtype='float64'), 'unit': 'm'})`,
@@ -6071,7 +6071,7 @@ still report CASA's wrong-holder error for the record.
 
 - Date noted: 2026-11-06
 - Status: CASA crashes or corrupts component directions; casa-rs rejects the inputs before mutation (#1053).
-- Owner decision: Correct CASA crashes and data corruption as classes; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_setrefdir_oracle.py`, `tools/simulation/componentlist_setrefdir_crashes_oracle.py`, and their recorded CASA 6.7.6-14 fixtures. Crash cases run in isolated processes with core dumps disabled.
 
 On an empty list, `cl.setrefdir(-1, '1rad', '0.5rad')` terminates CASA with
@@ -6085,7 +6085,7 @@ changing any components, and reports the crashes as catchable errors.
 
 - Date noted: 2026-11-06
 - Status: CASA copies unintended rows; casa-rs copies the requested rows (#1053).
-- Owner decision: Correct CASA data loss and contradictions of evident intent as classes; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA data loss and contradictions of evident intent as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_concatenate_oracle.py` and `frontends/casars-python/python/tests/data/casa_componentlist_concatenate.json`, CASA 6.7.6-14 on the Mac mini.
 
 For a source list labeled `source0`, `source1`, `source2`, CASA's
@@ -6103,7 +6103,7 @@ the index-vector conversion leaves a Python exception pending (for example
 
 - Date noted: 2026-11-06
 - Status: CASA crashes on an empty list and mutates values before reporting failed index conversion; casa-rs rejects both inputs without mutation (#1053).
-- Owner decision: Correct CASA crashes and data corruption as classes; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_convertfluxpol_oracle.py` and its CASA 6.7.6-14 fixture; the crash probe runs in an isolated process with core dumps disabled.
 
 `cl.convertfluxpol(-1, 'Linear')` on an empty list terminates CASA with
@@ -6116,7 +6116,7 @@ all component values unchanged.
 
 - Date noted: 2026-11-06
 - Status: CASA aborts, crashes, or loses input values; casa-rs preserves the input or rejects it before mutation (#1053).
-- Owner decision: Correct CASA crashes and data corruption as classes; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_setflux_oracle.py` and its CASA 6.7.6-14 fixture. Crash cases run in isolated processes with core dumps disabled.
 
 For a component, `cl.setflux(0, 2, error=0.2)` aborts CASA because its
@@ -6138,7 +6138,7 @@ retains finite double-precision values, consistent with the existing
 
 - Date noted: 2026-11-06
 - Status: CASA loses direction errors and can modify a component before reporting an argument error; casa-rs preserves them (#1053).
-- Owner decision: Correct CASA data corruption as a class; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA data corruption as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_setshape_oracle.py` and its CASA 6.7.6-14 fixture.
 
 Given a component with nonzero direction errors, `setshape(0, ...)` copies
@@ -6377,7 +6377,7 @@ display and uses direct TDB and TT conversions as independent controls
 
 - Date noted: 2026-11-06
 - Status: CASA clears a frequency error or leaves a partial update after an error; casa-rs preserves existing data (#1053).
-- Owner decision: Correct CASA crashes and data corruption as classes; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_setspectrum_oracle.py` and its CASA 6.7.6-14 fixture; the cyclic-input probe runs in an isolated process with core dumps disabled.
 
 Changing a component's spectral model with `setspectrum` resets its existing
@@ -6396,7 +6396,7 @@ spectrum before raising `SystemError`; casa-rs preserves the original.
 
 - Date noted: 2026-11-06
 - Status: CASA's component counter overflows for requests above `INT_MAX`; casa-rs rejects them (#1053).
-- Owner decision: Correct CASA crashes and data corruption as classes; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `componentlist::simulate` in CASA's `componentlist_cmpt.cc` uses an `int` loop counter against a `long` request; `test_componentlist_simulate.py` checks refusal without allocating billions of components.
 
 `componentlist.simulate(2147483648)` increments a signed 32-bit counter past
@@ -6408,7 +6408,7 @@ outside the loop's valid range before changing the component list.
 
 - Date noted: 2026-11-06
 - Status: CASA can discard an error or leave a partial spectrum update; casa-rs preserves existing data (#1053).
-- Owner decision: Correct CASA crashes, out-of-bounds reads and data corruption as classes; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes, out-of-bounds reads and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/componentlist_setstokesspectrum_oracle.py` and `casa_componentlist_setstokesspectrum.json`; CASA's `componentlist::setstokesspectrum` reads `index[0]` without checking its length.
 
 `setstokesspectrum` can change a reference frequency before returning false
@@ -6424,7 +6424,7 @@ preserves an existing frequency error instead of resetting it to zero.
 
 - Date noted: 2026-11-06
 - Status: CASA truncates large integers in offset metadata and crashes on a cyclic Python record; casa-rs preserves the value or rejects the cycle (#1053).
-- Owner decision: Correct CASA crashes and data corruption as classes; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes and data corruption as classes; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/measures_getoffset_oracle.py` and its CASA 6.7.6-14 fixture; the cyclic-input probe runs in an isolated process with core dumps disabled.
 
 When an otherwise valid direction offset contains an extra integer value of
@@ -6437,7 +6437,7 @@ nested measure offsets remain explicitly unimplemented in casa-rs (#1053).
 
 - Date noted: 2026-11-06
 - Status: CASA crashes; casa-rs rejects the cyclic record (#1053).
-- Owner decision: Correct CASA crashes as a class; see `docs/simulation/owner-decisions-20261105.md`.
+- Owner decision: Correct CASA crashes as a class; see [simulation review approvals](https://github.com/bglenden/casa-rs/blob/ae39dee11cbeb5abc505f9f8d09c068f425a5e07/docs/simulation/owner-decisions-20261105.md).
 - Evidence: `tools/simulation/measures_addxvalue_oracle.py` and its CASA 6.7.6-14 fixture; the cyclic-input probe runs in an isolated process with core dumps disabled.
 
 Passing a self-referential dictionary to `measures.addxvalue` terminates

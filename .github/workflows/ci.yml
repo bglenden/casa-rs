@@ -252,6 +252,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          # The generated CASA reference resolves evidence at pinned commits.
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         if: needs.ci_scope.outputs.rust == 'full'
