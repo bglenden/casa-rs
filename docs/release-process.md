@@ -55,7 +55,7 @@ Before qualifying the candidate, review the release-facing documentation.
   runtime data requirements, known limitations, and upgrade and rollback links.
 - Review `frontends/casars-python/README.md` separately. It supplies the Python
   package description used by the distribution metadata.
-- Edit `AGENTS.md` or `CLAUDE.md` when its standing contributor rules change.
+- Edit `AGENTS.md` when its standing contributor rules change.
   Record release procedures here and use the milestone or release notes for
   current release status.
 

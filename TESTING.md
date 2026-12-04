@@ -20,7 +20,7 @@ Verification: just docs-check (policy); applicable domain gates below (code)
 - Every work item defines falsifiable acceptance checks and ships verification evidence.
 - Bug fixes need a regression test that fails before the fix; new features
   need a demonstration test that runs them end to end against an
-  independent reference (`AGENTS.md`, "Review").
+  independent reference.
 - Changed behavior has matching tests or an explicit, justified exclusion.
 - Cross-crate and boundary changes need integration or contract coverage.
 - On-disk metadata or byte changes need the 2x2 interop matrix: RR, RC, CR, CC.
@@ -353,12 +353,9 @@ cases change.
 moving-field phase-centre and MFS envelope tests that use recorded CASA
 values. Product comparisons with separately frozen workstation artifacts
 remain opt-in. Use `cargo test -p casa-parity --test api -- --ignored --list`
-to list their exact names. The `imaging-t31-multidomain-geometry`,
-`imaging-t41-moving-source-casa`, `imaging-t44-mtmfs-products` and
-`imaging-t59-low-memory` recipes pass the frozen prefixes to the matching
-tests. For T34 and the representative full-Stokes and outlier comparisons,
-run the exact `casa-parity` test with `--ignored --exact` and the input
-and product paths named by that case. The default `casa-parity` test
+to list their exact names, and run the desired `casa-parity` test with
+`--ignored --exact` and the input and frozen product-prefix environment
+variables named by that case. The default `casa-parity` test
 invocation does not execute these product comparisons.
 
 **importasdm.** The paired oracle requires CASA 6.7.6.14, both public
