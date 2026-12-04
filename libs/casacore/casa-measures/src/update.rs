@@ -12,12 +12,20 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use tar::Archive;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use ureq::ResponseExt;
 
-use super::{MeasuresDataError, SnapshotProvenance};
+use super::{
+    INSTALLED_PROVENANCE_FILE, MeasuresDataError, SnapshotProvenance, configured_measures_path,
+    default_measures_path,
+};
 
 /// Default `casarundata` site used by CASA.
 pub const DEFAULT_CASARUNDATA_SITE: &str = "https://go.nrao.edu/casarundata/";
@@ -28,6 +36,11 @@ pub const DEFAULT_MEASURES_SITES: &[&str] =
 
 /// Provenance filename written into refreshed runtime trees.
 pub const PROVENANCE_FILENAME: &str = "casa-rs-measures-provenance.json";
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
+const INDEX_BODY_TIMEOUT: Duration = Duration::from_secs(60);
+const ARCHIVE_BODY_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// Result of a measures refresh operation.
 #[derive(Debug, Clone)]
@@ -42,64 +55,187 @@ pub struct RefreshResult {
     pub measures_site: String,
 }
 
+/// Resolve the default destination directory for updating measures data.
+///
+/// Uses `CASA_RS_MEASURESPATH` when set and non-empty, otherwise `~/.casa/data`.
+///
+/// # Errors
+///
+/// Returns [`MeasuresDataError::RuntimePath`] if `CASA_RS_MEASURESPATH` is unset
+/// or empty and `HOME` is unavailable.
+pub fn default_update_path() -> Result<PathBuf, MeasuresDataError> {
+    if let Some(path) = configured_measures_path() {
+        return Ok(path);
+    }
+    default_measures_path()
+}
+
 /// Download the latest CASA-compatible runtime bundles and install them at `dest_root`.
+///
+/// # Errors
+///
+/// Returns [`MeasuresDataError::Bootstrap`] if any download, extraction,
+/// completeness check, or filesystem swap fails.
 pub fn refresh_measures_path(dest_root: &Path) -> Result<RefreshResult, MeasuresDataError> {
     refresh_measures_path_with_sites(dest_root, DEFAULT_CASARUNDATA_SITE, DEFAULT_MEASURES_SITES)
 }
 
-fn refresh_measures_path_with_sites(
+/// Download runtime bundles from explicit mirror URLs and install them at `dest_root`.
+///
+/// Validates `dest_root` before making network requests, follows HTTP redirects
+/// on the directory indexes so archive filenames are resolved against the final
+/// mirror base URL, streams the compressed tarballs directly to disk, preserves
+/// the base `geodetic/Observatories` table, and atomically swaps the staged
+/// tree into place.
+///
+/// # Errors
+///
+/// Returns [`MeasuresDataError::Bootstrap`] if `dest_root` is invalid, no
+/// matching archives are found, a download or extraction fails, required
+/// measures tables are missing, or installing into `dest_root` fails.
+pub fn refresh_measures_path_with_sites(
     dest_root: &Path,
     casarundata_site: &str,
     measures_sites: &[&str],
 ) -> Result<RefreshResult, MeasuresDataError> {
-    let casarundata_version = latest_archive_name(casarundata_site, "casarundata-", ".tar.gz")?;
-    let casarundata_url = join_url(casarundata_site, &casarundata_version);
+    let parent = validate_destination(dest_root)?;
+    let index_agent = build_http_agent(INDEX_BODY_TIMEOUT);
+    let archive_agent = build_http_agent(ARCHIVE_BODY_TIMEOUT);
 
-    let (measures_site, measures_version) = measures_sites
-        .iter()
-        .find_map(|site| {
-            latest_archive_name(site, "WSRT_Measures_", ".ztar")
-                .ok()
-                .map(|version| ((*site).to_string(), version))
-        })
-        .ok_or_else(|| {
-            MeasuresDataError::Bootstrap(format!(
-                "unable to find a WSRT_Measures archive in configured sites: {}",
-                measures_sites.join(", ")
-            ))
-        })?;
+    let (resolved_data_site, casarundata_version) =
+        latest_archive_name(&index_agent, casarundata_site, "casarundata-", ".tar.gz")?;
+    let casarundata_url = join_url(&resolved_data_site, &casarundata_version);
+
+    let (measures_site, measures_version) =
+        find_latest_measures_archive(&index_agent, measures_sites)?;
     let measures_url = join_url(&measures_site, &measures_version);
 
-    let parent = dest_root.parent().ok_or_else(|| {
-        MeasuresDataError::Bootstrap(format!(
-            "destination {} has no parent directory",
-            dest_root.display()
-        ))
-    })?;
-    fs::create_dir_all(parent).map_err(|error| {
+    fs::create_dir_all(&parent).map_err(|error| {
         MeasuresDataError::Bootstrap(format!("creating {}: {error}", parent.display()))
     })?;
 
-    let staging_root = unique_sibling_path(dest_root, ".casa-rs-measures-staging");
-    let backup_root = unique_sibling_path(dest_root, ".casa-rs-measures-backup");
-    if staging_root.exists() {
-        let _ = fs::remove_dir_all(&staging_root);
+    let mut staging_guard =
+        TempDirGuard::create(unique_sibling_path(&parent, ".casa-rs-measures-staging"))?;
+    let mut observatories_guard = TempDirGuard::uncreated(unique_sibling_path(
+        &parent,
+        ".casa-rs-observatories-backup",
+    ));
+
+    download_and_extract_gzip_tar(&archive_agent, &casarundata_url, staging_guard.path())?;
+    preserve_observatories(
+        &archive_agent,
+        staging_guard.path(),
+        observatories_guard.path(),
+        &measures_url,
+    )?;
+    observatories_guard.remove_now()?;
+
+    if !super::measures_tree_complete(staging_guard.path()) {
+        return Err(MeasuresDataError::Bootstrap(format!(
+            "downloaded runtime tree at {} is missing required measures tables",
+            staging_guard.path().display()
+        )));
     }
-    fs::create_dir_all(&staging_root).map_err(|error| {
-        MeasuresDataError::Bootstrap(format!("creating {}: {error}", staging_root.display()))
-    })?;
 
-    let casarundata = download_bytes(&casarundata_url)?;
-    extract_gzip_tar(&casarundata, &staging_root)?;
+    write_provenance(
+        staging_guard.path(),
+        &casarundata_version,
+        &measures_version,
+        &measures_site,
+    )?;
 
-    let observatories_backup = unique_sibling_path(dest_root, ".casa-rs-observatories-backup");
+    swap_staged_tree(&mut staging_guard, &parent, dest_root)?;
+
+    Ok(RefreshResult {
+        path: dest_root.to_path_buf(),
+        casarundata_version,
+        measures_version,
+        measures_site,
+    })
+}
+
+fn validate_destination(dest_root: &Path) -> Result<PathBuf, MeasuresDataError> {
+    if dest_root.as_os_str().is_empty() || dest_root.file_name().is_none() {
+        return Err(MeasuresDataError::Bootstrap(format!(
+            "destination {} must name a directory path",
+            dest_root.display()
+        )));
+    }
+    let parent = match dest_root.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        Some(_) => PathBuf::from("."),
+        None => {
+            return Err(MeasuresDataError::Bootstrap(format!(
+                "destination {} has no parent directory",
+                dest_root.display()
+            )));
+        }
+    };
+    match fs::symlink_metadata(dest_root) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(MeasuresDataError::Bootstrap(format!(
+                "destination {} is a symlink; pass its target directory or remove the symlink first",
+                dest_root.display()
+            )));
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(MeasuresDataError::Bootstrap(format!(
+                "destination {} already exists and is not a directory",
+                dest_root.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(MeasuresDataError::Bootstrap(format!(
+                "inspecting {}: {error}",
+                dest_root.display()
+            )));
+        }
+    }
+    Ok(parent)
+}
+
+fn build_http_agent(body_timeout: Duration) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_resolve(Some(CONNECT_TIMEOUT))
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_send_request(Some(CONNECT_TIMEOUT))
+        .timeout_recv_response(Some(RESPONSE_TIMEOUT))
+        .timeout_recv_body(Some(body_timeout))
+        .build();
+    config.into()
+}
+
+fn find_latest_measures_archive(
+    agent: &ureq::Agent,
+    measures_sites: &[&str],
+) -> Result<(String, String), MeasuresDataError> {
+    let mut site_errors = Vec::with_capacity(measures_sites.len());
+    for site in measures_sites {
+        match latest_archive_name(agent, site, "WSRT_Measures_", ".ztar") {
+            Ok(found) => return Ok(found),
+            Err(error) => site_errors.push(format!("{site}: {error}")),
+        }
+    }
+    Err(MeasuresDataError::Bootstrap(format!(
+        "unable to find a WSRT_Measures archive in configured sites ({})",
+        site_errors.join("; ")
+    )))
+}
+
+fn preserve_observatories(
+    agent: &ureq::Agent,
+    staging_root: &Path,
+    observatories_backup: &Path,
+    measures_url: &str,
+) -> Result<(), MeasuresDataError> {
     let observatories = staging_root.join("geodetic/Observatories");
     if observatories.is_dir() {
-        copy_tree(&observatories, &observatories_backup)?;
+        copy_tree(&observatories, observatories_backup)?;
     }
 
-    let measures = download_bytes(&measures_url)?;
-    extract_gzip_tar(&measures, &staging_root)?;
+    download_and_extract_gzip_tar(agent, measures_url, staging_root)?;
 
     if observatories_backup.is_dir() {
         if observatories.exists() {
@@ -110,47 +246,58 @@ fn refresh_measures_path_with_sites(
                 ))
             })?;
         }
-        copy_tree(&observatories_backup, &observatories)?;
-        fs::remove_dir_all(&observatories_backup).map_err(|error| {
-            MeasuresDataError::Bootstrap(format!(
-                "removing {}: {error}",
-                observatories_backup.display()
-            ))
-        })?;
+        copy_tree(observatories_backup, &observatories)?;
     }
+    Ok(())
+}
 
-    if !super::measures_tree_complete(&staging_root) {
-        return Err(MeasuresDataError::Bootstrap(format!(
-            "downloaded runtime tree at {} is missing required measures tables",
-            staging_root.display()
-        )));
+fn write_provenance(
+    staging_root: &Path,
+    casarundata_version: &str,
+    measures_version: &str,
+    measures_site: &str,
+) -> Result<(), MeasuresDataError> {
+    let generated_at_utc = OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .map_err(|error| MeasuresDataError::Bootstrap(format!("formatting timestamp: {error}")))?;
+    let mut included_paths = vec![
+        "readme.txt".to_string(),
+        "geodetic".to_string(),
+        "ephemerides".to_string(),
+    ];
+    if staging_root.join("alma").is_dir() {
+        included_paths.push("alma".to_string());
     }
-
     let provenance = SnapshotProvenance {
-        generated_at_utc: format!("{:?}", std::time::SystemTime::now()),
-        casarundata_version: casarundata_version.clone(),
-        measures_version: measures_version.clone(),
-        measures_site: measures_site.clone(),
-        included_paths: vec![
-            "readme.txt".to_string(),
-            "geodetic".to_string(),
-            "ephemerides".to_string(),
-        ],
+        generated_at_utc,
+        casarundata_version: casarundata_version.to_string(),
+        measures_version: measures_version.to_string(),
+        measures_site: measures_site.to_string(),
+        included_paths,
     };
     let provenance_json = serde_json::to_string_pretty(&provenance).map_err(|error| {
         MeasuresDataError::Bootstrap(format!("serializing provenance: {error}"))
     })?;
-    fs::write(staging_root.join(PROVENANCE_FILENAME), provenance_json).map_err(|error| {
-        MeasuresDataError::Bootstrap(format!(
-            "writing {}: {error}",
-            staging_root.join(PROVENANCE_FILENAME).display()
-        ))
-    })?;
+    for filename in [PROVENANCE_FILENAME, INSTALLED_PROVENANCE_FILE] {
+        let target = staging_root.join(filename);
+        fs::write(&target, &provenance_json).map_err(|error| {
+            MeasuresDataError::Bootstrap(format!("writing {}: {error}", target.display()))
+        })?;
+    }
+    Ok(())
+}
 
+fn swap_staged_tree(
+    staging_guard: &mut TempDirGuard,
+    parent: &Path,
+    dest_root: &Path,
+) -> Result<(), MeasuresDataError> {
+    let backup_root = unique_sibling_path(parent, ".casa-rs-measures-backup");
     if backup_root.exists() {
         let _ = fs::remove_dir_all(&backup_root);
     }
-    if dest_root.exists() {
+    let had_existing = fs::symlink_metadata(dest_root).is_ok();
+    if had_existing {
         fs::rename(dest_root, &backup_root).map_err(|error| {
             MeasuresDataError::Bootstrap(format!(
                 "moving existing {} aside: {error}",
@@ -158,13 +305,17 @@ fn refresh_measures_path_with_sites(
             ))
         })?;
     }
-    fs::rename(&staging_root, dest_root).map_err(|error| {
-        MeasuresDataError::Bootstrap(format!(
+    if let Err(error) = fs::rename(staging_guard.path(), dest_root) {
+        if had_existing {
+            let _ = fs::rename(&backup_root, dest_root);
+        }
+        return Err(MeasuresDataError::Bootstrap(format!(
             "installing refreshed runtime at {}: {error}",
             dest_root.display()
-        ))
-    })?;
-    if backup_root.exists() {
+        )));
+    }
+    staging_guard.disarm();
+    if fs::symlink_metadata(&backup_root).is_ok() {
         fs::remove_dir_all(&backup_root).map_err(|error| {
             MeasuresDataError::Bootstrap(format!(
                 "removing backup {}: {error}",
@@ -172,21 +323,16 @@ fn refresh_measures_path_with_sites(
             ))
         })?;
     }
-
-    Ok(RefreshResult {
-        path: dest_root.to_path_buf(),
-        casarundata_version,
-        measures_version,
-        measures_site,
-    })
+    Ok(())
 }
 
 fn latest_archive_name(
+    agent: &ureq::Agent,
     site_url: &str,
     prefix: &str,
     suffix: &str,
-) -> Result<String, MeasuresDataError> {
-    let index = download_text(site_url)?;
+) -> Result<(String, String), MeasuresDataError> {
+    let (resolved_url, index) = download_index(agent, site_url)?;
     let mut candidates = Vec::new();
     let mut search_start = 0usize;
 
@@ -203,49 +349,93 @@ fn latest_archive_name(
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
         {
             candidates.push(candidate.to_string());
+            search_start = end;
+        } else {
+            search_start = start + prefix.len();
         }
-        search_start = end;
     }
 
     candidates.sort();
     candidates.dedup();
-    candidates.pop().ok_or_else(|| {
+    let name = candidates.pop().ok_or_else(|| {
         MeasuresDataError::Bootstrap(format!(
-            "no archive matching {prefix}*{suffix} found at {site_url}"
+            "no archive matching {prefix}*{suffix} found at {resolved_url}"
         ))
-    })
+    })?;
+    Ok((resolved_url, name))
 }
 
-fn download_text(url: &str) -> Result<String, MeasuresDataError> {
-    ureq::get(url)
+fn download_index(agent: &ureq::Agent, url: &str) -> Result<(String, String), MeasuresDataError> {
+    let response = agent
+        .get(url)
         .call()
-        .map_err(|error| MeasuresDataError::Bootstrap(format!("downloading {url}: {error}")))?
+        .map_err(|error| MeasuresDataError::Bootstrap(format!("downloading {url}: {error}")))?;
+    let resolved_url = response.get_uri().to_string();
+    let body = response
         .into_body()
         .read_to_string()
-        .map_err(|error| MeasuresDataError::Bootstrap(format!("reading {url}: {error}")))
+        .map_err(|error| MeasuresDataError::Bootstrap(format!("reading {url}: {error}")))?;
+    Ok((resolved_url, body))
 }
 
-fn download_bytes(url: &str) -> Result<Vec<u8>, MeasuresDataError> {
-    ureq::get(url)
+fn download_and_extract_gzip_tar(
+    agent: &ureq::Agent,
+    url: &str,
+    dest_root: &Path,
+) -> Result<(), MeasuresDataError> {
+    let response = agent
+        .get(url)
         .call()
-        .map_err(|error| MeasuresDataError::Bootstrap(format!("downloading {url}: {error}")))?
-        .into_body()
-        .read_to_vec()
-        .map_err(|error| MeasuresDataError::Bootstrap(format!("reading {url}: {error}")))
-}
-
-fn extract_gzip_tar(bytes: &[u8], dest_root: &Path) -> Result<(), MeasuresDataError> {
-    let decoder = GzDecoder::new(bytes);
+        .map_err(|error| MeasuresDataError::Bootstrap(format!("downloading {url}: {error}")))?;
+    let reader = response.into_body().into_reader();
+    let decoder = GzDecoder::new(reader);
     let mut archive = Archive::new(decoder);
-    archive.unpack(dest_root).map_err(|error| {
-        MeasuresDataError::Bootstrap(format!(
-            "extracting archive into {}: {error}",
-            dest_root.display()
-        ))
-    })
+    let entries = archive.entries().map_err(|error| {
+        MeasuresDataError::Bootstrap(format!("reading archive entries from {url}: {error}"))
+    })?;
+    for entry in entries {
+        let mut entry = entry.map_err(|error| {
+            MeasuresDataError::Bootstrap(format!("reading archive entry from {url}: {error}"))
+        })?;
+        let entry_type = entry.header().entry_type();
+        if !(entry_type.is_file() || entry_type.is_dir()) {
+            return Err(MeasuresDataError::Bootstrap(format!(
+                "refusing non-regular tar entry {entry_type:?} from {url}"
+            )));
+        }
+        let path = entry.path().map_err(|error| {
+            MeasuresDataError::Bootstrap(format!("reading entry path from {url}: {error}"))
+        })?;
+        if path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(MeasuresDataError::Bootstrap(format!(
+                "refusing unsafe archive path {} from {url}",
+                path.display()
+            )));
+        }
+        entry.unpack_in(dest_root).map_err(|error| {
+            MeasuresDataError::Bootstrap(format!(
+                "extracting {url} into {}: {error}",
+                dest_root.display()
+            ))
+        })?;
+    }
+    Ok(())
 }
 
 fn join_url(base: &str, name: &str) -> String {
+    let base = base.split(['?', '#']).next().unwrap_or(base);
+    let base = if base.ends_with('/') {
+        base
+    } else if let Some((prefix, last)) = base.rsplit_once('/')
+        && (last.eq_ignore_ascii_case("index.html") || last.eq_ignore_ascii_case("index.htm"))
+    {
+        prefix
+    } else {
+        base
+    };
     if base.ends_with('/') {
         format!("{base}{name}")
     } else {
@@ -253,8 +443,7 @@ fn join_url(base: &str, name: &str) -> String {
     }
 }
 
-fn unique_sibling_path(dest_root: &Path, prefix: &str) -> PathBuf {
-    let parent = dest_root.parent().unwrap_or_else(|| Path::new("."));
+fn unique_sibling_path(parent: &Path, prefix: &str) -> PathBuf {
     let mut name = OsString::from(prefix);
     name.push(format!(
         "-{}-{}",
@@ -268,7 +457,16 @@ fn unique_sibling_path(dest_root: &Path, prefix: &str) -> PathBuf {
 }
 
 fn copy_tree(src: &Path, dest: &Path) -> Result<(), MeasuresDataError> {
-    if src.is_dir() {
+    let meta = fs::symlink_metadata(src).map_err(|error| {
+        MeasuresDataError::Bootstrap(format!("inspecting {}: {error}", src.display()))
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(MeasuresDataError::Bootstrap(format!(
+            "refusing to copy symlink {}",
+            src.display()
+        )));
+    }
+    if meta.is_dir() {
         fs::create_dir_all(dest).map_err(|error| {
             MeasuresDataError::Bootstrap(format!("creating {}: {error}", dest.display()))
         })?;
@@ -295,4 +493,51 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<(), MeasuresDataError> {
         })?;
     }
     Ok(())
+}
+
+struct TempDirGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempDirGuard {
+    fn create(path: PathBuf) -> Result<Self, MeasuresDataError> {
+        if path.exists() {
+            let _ = fs::remove_dir_all(&path);
+        }
+        fs::create_dir_all(&path).map_err(|error| {
+            MeasuresDataError::Bootstrap(format!("creating {}: {error}", path.display()))
+        })?;
+        Ok(Self { path, armed: true })
+    }
+
+    fn uncreated(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    fn remove_now(&mut self) -> Result<(), MeasuresDataError> {
+        if self.armed && self.path.exists() {
+            fs::remove_dir_all(&self.path).map_err(|error| {
+                MeasuresDataError::Bootstrap(format!("removing {}: {error}", self.path.display()))
+            })?;
+        }
+        self.armed = false;
+        Ok(())
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if self.armed && self.path.exists() {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
 }

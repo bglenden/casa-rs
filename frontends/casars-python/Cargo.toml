@@ -33,7 +33,7 @@ casa-singledish.workspace = true
 casa-components.workspace = true
 casa-coordinates.workspace = true
 casa-images.workspace = true
-casa-measures.workspace = true
+casa-measures = { workspace = true, features = ["update"] }
 casa-ms.workspace = true
 casa-observation.workspace = true
 casa-contracts = { path = "../../surfaces/casa-contracts" }

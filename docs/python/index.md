@@ -1,7 +1,7 @@
 # Python Support
 
 The `casa-rs-python` package imports as `casars`. Follow
-[Install](../install.md) to select a wheel or suite.
+[Install](../install.md) to install a Python wheel and measures data.
 
 ```python
 from casars import tasks
@@ -23,6 +23,9 @@ finally:
 - `casars.tools` provides stateful image, table, and other CASA tool classes.
   Use the [data guide](data.md) for editing recipes and the
   [format matrix](measurement-sets.md#python-format-support) for MeasurementSets.
+- `casars.measures` (and the `casars-update-measures` command) downloads or
+  refreshes the CASA measures and runtime data tree used for astronomical
+  conversions and simulation.
 - `casars.parameters` loads and saves the same sparse TOML profiles used
   by the CLI. The [profile guide](../task-parameters.md) explains workspace
   resolution and Last state.

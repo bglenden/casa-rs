@@ -617,7 +617,7 @@ impl MeasuresRuntime {
             .find(|candidate| candidate.complete)
             .ok_or_else(|| {
                 MeasuresDataError::RuntimePath(format!(
-                    "no complete measures runtime found; checked {}",
+                    "no complete measures runtime found; checked {}. Run `casars-update-measures` or set CASA_RS_MEASURESPATH to an existing CASA data directory",
                     candidates
                         .iter()
                         .map(|candidate| candidate.path.display().to_string())
@@ -987,14 +987,22 @@ impl MeasuresProvider for MeasuresRuntime {
 }
 
 fn configured_measures_path() -> Option<PathBuf> {
-    std::env::var_os(DEFAULT_MEASURES_ENV).map(PathBuf::from)
+    std::env::var_os(DEFAULT_MEASURES_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 fn default_measures_path() -> Result<PathBuf, MeasuresDataError> {
-    let home = std::env::var("HOME").map_err(|error| {
-        MeasuresDataError::RuntimePath(format!(
-            "HOME is not set for default measures path: {error}"
-        ))
+    #[cfg(windows)]
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()));
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME").filter(|value| !value.is_empty());
+    let home = home.ok_or_else(|| {
+        MeasuresDataError::RuntimePath(
+            "HOME is not set or is empty for default measures path".to_string(),
+        )
     })?;
     Ok(PathBuf::from(home).join(DEFAULT_MEASURES_RELATIVE))
 }

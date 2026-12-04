@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 mod convert;
+mod measures_update;
 #[cfg(all(unix, feature = "flagdata-test-hooks"))]
 mod native_flagdata_test_hooks;
 #[cfg(all(unix, feature = "immath-test-hooks"))]
@@ -86,6 +87,11 @@ fn _core(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<tools::wvr::PyWvr>()?;
     module.add_class::<tools::singledishms::PySingleDishMs>()?;
     module.add_function(wrap_pyfunction!(linearmosaic, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        measures_update::default_measures_path,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(measures_update::update_measures, module)?)?;
     module.add_function(wrap_pyfunction!(data_protocol_info_json, module)?)?;
     module.add_function(wrap_pyfunction!(data_schema_bundle_json, module)?)?;
     module.add_function(wrap_pyfunction!(parameters::parameter_catalog, module)?)?;

@@ -9,8 +9,8 @@ Last updated: 2026-12-04
 *1,000,000 lines of code, 100,000,000,000 tokens, 0 users.*
 
 This is a hobby project by Brian Glendenning (<brian@glendenning.net>), an NRAO
-retiree. The source is almost entirely written by AI. There is no institutional
-support (but in practice I would be pretty responsive to reported issues).
+retiree. The source is almost entirely written by AI, but with a lot of steering from me and various correctness guardrails (e.g., comparisons with CASA results). There is no institutional
+support (but in practice I should be pretty responsive to reported issues).
 
 casa-rs implements CASA-style radio astronomy data reduction in Rust. It
 might be of interest if:
@@ -30,7 +30,7 @@ might be of interest if:
    Metal only, since that's what I have access to) to speed things up,
    sometimes dramatically. If something seems slow, let me know — there are a
    lot of parameters.
-4. You want another version of CASA, but able to use MSv4 or MSv2 (just about)
+4. You want another version of CASA, one able to use MSv4 or MSv2 (just about)
    interchangeably.
 5. You are interested in the set of CASA bugs my agent purports to have found;
    see [CASA (C++) bugs](docs/CASA%20%28C%2B%2B%29%20bugs.md). While I generally
@@ -76,10 +76,15 @@ might be of interest if:
 
 ## Installation
 
-Prebuilt suites and Python wheels target macOS on Apple silicon and Linux
-x86_64. See [Install](docs/install.md) for the suite, wheels, source builds,
-runtime data, and stable/RC switching. Published assets are attached to
+Prebuilt Python wheels target macOS on Apple silicon and Linux x86_64. See
+[Install](docs/install.md) for Python wheels, Rust library usage, source
+builds, and runtime data. Published wheels are attached to
 [GitHub releases](https://github.com/bglenden/casa-rs/releases).
+
+The entire casa-rs Python runtime ships as a single self-contained wheel with
+only `numpy` as a required dependency — tens of megabytes instead of CASA's
+multi-hundred-megabyte distribution, with no bundled Python, Qt, or C++/Fortran
+runtime stack.
 
 ## Using Python
 

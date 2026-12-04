@@ -26,6 +26,9 @@ dependencies = [
   "numpy>=2,<3",
 ]
 
+[project.scripts]
+casars-update-measures = "casars.measures:main"
+
 [project.urls]
 Documentation = "https://bglenden.github.io/casa-rs/"
 Repository = "https://github.com/bglenden/casa-rs"
