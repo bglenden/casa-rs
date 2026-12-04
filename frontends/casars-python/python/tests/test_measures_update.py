@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import tarfile
 import threading
 from collections.abc import Iterator
@@ -193,7 +194,14 @@ def test_update_measures_installs_versioned_archive_and_retains_previous_tree(
     assert provenance["casarundata_version"] == "casarundata-2026.10.27-1.tar.gz"
     assert provenance["measures_version"] == "WSRT_Measures_20261204-151505.ztar"
     assert "alma" in provenance["included_paths"]
-    datetime.fromisoformat(provenance["generated_at_utc"].replace("Z", "+00:00"))
+    # The Rust formatter emits up to nine fractional digits. Python 3.10's
+    # fromisoformat accepts only three or six, so validate the fraction separately.
+    timestamp = re.fullmatch(
+        r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.[0-9]{1,9})?Z",
+        provenance["generated_at_utc"],
+    )
+    assert timestamp is not None
+    datetime.fromisoformat(timestamp[1] + "+00:00")
 
 
 def test_update_measures_validates_measures_sites(tmp_path: Path) -> None:
