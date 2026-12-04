@@ -8,10 +8,11 @@ Architecture rules, cross-cutting invariants and governance policies that are
 not self-evident from the source or machine-enforced configuration. For the
 enforced workspace layout, crate tiers, ADR-0016 imaging layers and source
 restrictions, see
-[`scripts/check-workspace-arch.py`](../scripts/check-workspace-arch.py) and
-[`resources/imaging-architecture/dependency-policy.json`](../resources/imaging-architecture/dependency-policy.json)
-(`just arch-check`). Accepted design decisions live in [`docs/adr/`](adr/);
-developer and user guides are indexed in [`docs/README.md`](README.md).
+[`scripts/check-workspace-arch.py`](https://github.com/bglenden/casa-rs/blob/main/scripts/check-workspace-arch.py)
+and [`resources/imaging-architecture/dependency-policy.json`](https://github.com/bglenden/casa-rs/blob/main/resources/imaging-architecture/dependency-policy.json)
+(`just arch-check`). Accepted design decisions live in
+[`docs/adr/`](https://github.com/bglenden/casa-rs/tree/main/docs/adr).
+Developer and user guides are indexed in [`docs/README.md`](README.md).
 
 ## Architectural boundaries and invariants
 
@@ -45,7 +46,8 @@ developer and user guides are indexed in [`docs/README.md`](README.md).
   independent of staged image publication
   ([ADR-0014](adr/0014-trusted-product-generation-without-content-attestation.md),
   [MeasurementSet contracts](measurement-set/contracts.md)). Live CASA and
-  casacore oracles stay out of shipped execution ([TESTING.md](../TESTING.md)).
+  casacore oracles stay out of shipped execution
+  ([TESTING.md](https://github.com/bglenden/casa-rs/blob/main/TESTING.md)).
 
 ## Imaging code rules
 
