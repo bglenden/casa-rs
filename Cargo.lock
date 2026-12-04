@@ -219,7 +219,7 @@ checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 
 [[package]]
 name = "casa-aipsio"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-core",
  "ndarray",
@@ -228,7 +228,7 @@ dependencies = [
 
 [[package]]
 name = "casa-atmosphere"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "num-complex",
  "serde_json",
@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "casa-calibration"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-components",
  "casa-coordinates",
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "casa-components"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-core",
  "casa-measures",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "casa-contracts"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-core",
  "schemars",
@@ -304,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "casa-coordinates"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-core",
  "ndarray",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "casa-core"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "criterion",
  "ndarray",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "casa-dev-tools"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-core",
  "casa-measures",
@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "casa-fft"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "num-complex",
  "pkg-config",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "casa-flagging"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-components",
  "casa-core",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "casa-imageanalysis"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-components",
  "casa-coordinates",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "casa-images"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-coordinates",
  "casa-core",
@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "casa-imaging"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "base64",
  "casa-coordinates",
@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "casa-imaging-deconvolution"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "bytemuck",
  "casa-coordinates",
@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "casa-imaging-metal"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-core",
  "casa-imaging-model",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "casa-imaging-model"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-coordinates",
  "casa-core",
@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "casa-imaging-operator"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-coordinates",
  "casa-core",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "casa-imaging-products"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-coordinates",
  "casa-core",
@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "casa-imaging-runtime"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-core",
  "casa-imaging-deconvolution",
@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "casa-imaging-singledish"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "base64",
  "casa-imaging-operator",
@@ -569,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "casa-lattices"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-core",
  "casa-tables",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "casa-measures"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-core",
  "casa-tables",
@@ -598,7 +598,7 @@ dependencies = [
 
 [[package]]
 name = "casa-ms"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "bytemuck",
  "casa-coordinates",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "casa-mstransform"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-coordinates",
  "casa-core",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "casa-numerics"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "libm",
  "nalgebra",
@@ -673,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "casa-observation"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-core",
  "ndarray",
@@ -683,7 +683,7 @@ dependencies = [
 
 [[package]]
 name = "casa-parity"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-calibration",
  "casa-components",
@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "casa-perf-suite"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-coordinates",
  "casa-core",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "casa-plot-data"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-atmosphere",
  "casa-calibration",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "casa-simulation"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-atmosphere",
  "casa-calibration",
@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "casa-singledish"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-atmosphere",
  "casa-calibration",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "casa-tables"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-aipsio",
  "casa-core",
@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "casa-tasks"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-atmosphere",
  "casa-calibration",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "casa-test-support"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-aipsio",
  "casa-core",
@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "casa-vla"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-core",
  "casa-flagging",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "casacore-interop"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-aipsio",
  "casa-components",
@@ -945,7 +945,7 @@ dependencies = [
 
 [[package]]
 name = "casars-cli"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "base64",
  "casa-calibration",
@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "casars-python"
-version = "0.27.0"
+version = "1.0.0-rc1"
 dependencies = [
  "casa-atmosphere",
  "casa-calibration",
