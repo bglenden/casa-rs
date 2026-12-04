@@ -148,7 +148,7 @@ pub enum SampleContent {
 /// order, so repeated traversals see the same samples.
 ///
 /// The trait is a dependency boundary (imaging code rule 7 in
-/// `ARCHITECTURE.md`): the pass, here,
+/// `docs/architecture.md`): the pass, here,
 /// traverses the MeasurementSet source of `casa-imaging`, its
 /// one production implementation, which this crate cannot name.
 pub trait BoundedSource: Send {

@@ -1,7 +1,7 @@
 # Documentation Index
 
 Truth class: current descriptive
-Last reality check: 2026-11-27
+Last reality check: 2026-12-04
 Verification: just docs-check
 
 Use casa-rs from the Python package `casars` or the task executables in the
@@ -31,6 +31,8 @@ built from `main`.
 
 ## Contracts and developer reference
 
+- [Architecture](architecture.md): architectural boundaries, invariants,
+  imaging code rules and approved dependency classes
 - [Provider contracts](provider-contracts.md): the schema bundles,
   application catalog and task front end that the executables and Python
   share
@@ -44,10 +46,8 @@ built from `main`.
 - [Tutorial parity](tutorial-parity/README.md): the First Look runner
 
 At the repository root,
-[ARCHITECTURE.md](https://github.com/bglenden/casa-rs/blob/main/ARCHITECTURE.md)
-describes the crates and their boundaries,
-[TESTING.md](https://github.com/bglenden/casa-rs/blob/main/TESTING.md) the
-gates, oracle setup, and evidence rules, and
+[TESTING.md](https://github.com/bglenden/casa-rs/blob/main/TESTING.md) defines
+the gates, oracle setup, and evidence rules, and
 [GLOSSARY.md](https://github.com/bglenden/casa-rs/blob/main/GLOSSARY.md) the
 domain vocabulary.
 

@@ -8,7 +8,7 @@ cd "$repo_root"
 required_headers=(
   "README.md:Truth class: current descriptive"
   "AGENTS.md:Truth class: normative"
-  "ARCHITECTURE.md:Truth class: current descriptive"
+  "docs/architecture.md:Truth class: normative"
   "TESTING.md:Truth class: normative"
   "docs/README.md:Truth class: current descriptive"
 )

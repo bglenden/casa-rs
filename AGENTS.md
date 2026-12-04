@@ -4,7 +4,7 @@ Truth class: normative
 Last reality check: 2026-12-03
 Verification: just docs-check
 
-Use [ARCHITECTURE.md](ARCHITECTURE.md) and the ADRs for boundaries,
+Use [docs/architecture.md](docs/architecture.md) and the ADRs for boundaries,
 [TESTING.md](TESTING.md) for validation, and the
 [release process](docs/release-process.md) for releases. Use the
 [GLOSSARY.md](GLOSSARY.md) vocabulary. Code, tests and CI show current
@@ -140,7 +140,7 @@ credentials, secrets or non-public data.
 ## Imaging
 
 Follow [ADR-0016](docs/adr/0016-imaging-foundation.md) and the imaging code
-rules in ARCHITECTURE.md. Run the T0 and T1 suites and affected T1.5 rows,
+rules in [docs/architecture.md](docs/architecture.md). Run the T0 and T1 suites and affected T1.5 rows,
 clippy, the touched crate tests, and the dependency checker. A change in
 retained memory needs a counting law. Use TESTING.md's imaging evidence
 requirements for each comparison.

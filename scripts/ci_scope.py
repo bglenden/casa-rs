@@ -18,7 +18,7 @@ PYTHON_INTERFACE = {
     "casars-python",
 }
 ROOT_DOCS = {
-    "AGENTS.md", "ARCHITECTURE.md", "CLAUDE.md", "GLOSSARY.md", "README.md",
+    "AGENTS.md", "CLAUDE.md", "GLOSSARY.md", "README.md",
     "TESTING.md",
 }
 PERF_PATHS = (

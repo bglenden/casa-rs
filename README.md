@@ -1,32 +1,56 @@
 # casa-rs
 
-Truth class: current descriptive
-Last reality check: 2026-12-03
-Verification: just docs-check
+<!-- Truth class: current descriptive -->
+
+Last updated: 2026-12-04
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
-casa-rs implements radio astronomy workflows from CASA in Rust. It provides
-CASA-shaped Python tasks and tools, standalone commands, and reusable Rust
-libraries for interoperable MeasurementSets and images. CASA and casacore
-serve as independent test and benchmark references.
+*1,000,000 lines of code, 100,000,000,000 tokens, 0 users.*
 
-This is an experiment by Brian Glendenning (<brian@glendenning.net>), an
-NRAO retiree. The source is almost entirely written by AI. There is no
-institutional support.
+This is a hobby project by Brian Glendenning (<brian@glendenning.net>), an NRAO
+retiree. The source is almost entirely written by AI. There is no institutional
+support (but in practice I would be pretty responsive to reported issues).
 
-## 1.0 Release Goals
+casa-rs implements CASA-style radio astronomy data reduction in Rust. It
+might be of interest if:
+
+1. You want Rust libraries with radio astronomy data handling and processing
+   capabilities, and persistent on-disk structures interoperable with CASA
+   (MeasurementSets, tables, images, etc.).
+2. You want another version of CASA, implemented in Rust. The core CASA Python
+   task and tool APIs are replicated, so existing CASA scripts mostly work with
+   updated imports — and you can swap individual tasks or tools by importing
+   them from `casars.tasks` / `casars.tools` instead of `casatasks` /
+   `casatools` (see [Mixing CASA and casa-rs](#mixing-casa-and-casa-rs) below).
+3. You want another version of CASA, but faster. I didn't do anything
+   particularly clever, but without the constraints of 35 years of backwards
+   compatibility — and with agentic AI quick-turnaround experimentation — I was
+   able to use multiple workers (threads), more optimized I/O, and GPUs (macOS
+   Metal only, since that's what I have access to) to speed things up,
+   sometimes dramatically. If something seems slow, let me know — there are a
+   lot of parameters.
+4. You want another version of CASA, but able to use MSv4 or MSv2 (just about)
+   interchangeably.
+5. You are interested in the set of CASA bugs my agent purports to have found;
+   see [CASA (C++) bugs](docs/CASA%20%28C%2B%2B%29%20bugs.md). While I generally
+   told the agent to assume CASA was correct, sometimes a difference was
+   ascribed to a bug in CASA.
+
+## 1.0 release goals
 
 1. **CASA Python task and tool compatibility with good performance.** Match
-   the signatures and scientific behavior of CASA 6.7.6.14 and measure
-   representative end-to-end workloads. The
+   the signatures and scientific behavior of the most recent public CASA
+   release (currently 6.7.6.14) and measure representative end-to-end
+   workloads. The
    [CASA compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
    distinguishes signature coverage, supported modes, and measured behavior.
 2. **MSv2 and MSv4 across the public MeasurementSet API.** Accept either format
    where the operation and metadata permit it, let callers select the format of
    new stores, preserve the format of in-place updates, and report information
-   lost in conversion. Check the [format matrix](docs/python/measurement-sets.md#python-format-support)
-   for current task and tool limits.
+   lost in conversion. Check the
+   [format matrix](docs/python/measurement-sets.md#python-format-support) for
+   current task and tool limits.
 3. **Core casacore and CASA capabilities in Rust with interoperable files.**
    Provide idiomatic Rust APIs and verify exchange with casacore C++ and
    XRADIO. See [scientific acceptance and interoperability tests](TESTING.md).
@@ -47,11 +71,13 @@ institutional support.
 - The Rust APIs support scientific workflows through their own types.
   Specialized casacore storage managers are added for concrete datasets or
   deployments. Custom virtual column engines require their application code
-  and conversion policy. See the [storage backlog](https://github.com/bglenden/casa-rs/issues/12).
+  and conversion policy. See the
+  [storage backlog](https://github.com/bglenden/casa-rs/issues/12).
 
 ## Installation
 
-See [Install](docs/install.md) for the suite, wheels, source builds,
+Prebuilt suites and Python wheels target macOS on Apple silicon and Linux
+x86_64. See [Install](docs/install.md) for the suite, wheels, source builds,
 runtime data, and stable/RC switching. Published assets are attached to
 [GitHub releases](https://github.com/bglenden/casa-rs/releases).
 
@@ -70,21 +96,43 @@ Use [CASA tools](docs/python/data.md) for persistent file access and
 [task profiles](docs/task-parameters.md) for reusable parameters across the
 CLI and Python. The [Python guide](docs/python/index.md) has examples.
 
-## Representative performance
+### Mixing CASA and casa-rs
 
-These wall times include scientific output writes. Hardware, backend,
-inputs, and numerical comparisons are recorded with each run.
+In a Python environment with both CASA and `casa-rs-python` installed, you can
+mix task and tool calls in the same script by choosing where each symbol is
+imported from. Because both read and write interoperable MSv2, calibration
+table, and image formats on disk, you can switch calls one at a time (close any
+open tool handle before modifying the same file from the other library):
+
+```python
+from casatasks import listobs
+from casars.tasks import gaincal, tclean
+from casatools import image
+from casars.tools import table
+```
+
+## Performance
+
+These wall times include scientific output writes. Each evidence link records
+the hardware, setup, and measurement details.
 
 | Workload | casa-rs setup | CASA | casa-rs | Evidence |
-|---|---|---:|---:|---|
+| --- | --- | ---: | ---: | --- |
 | ALMA 1024² model, 256-channel visibility simulation | M2 Mac mini, Metal | 191.7 s | 11.30 s | [17.0×, simulation case 1](https://github.com/bglenden/casa-rs/pull/856) |
 | VLASS 63-field 4096² AW-projection dirty image | M4 MacBook Air, CPU, four workers | 541 s | 39.5 s | [13.7×, VLASS B2](https://github.com/bglenden/casa-rs/issues/785#issuecomment-6281109988) |
 | Cold-cache flux transfer on a 300,000-row calibration table | Linux x86_64 | 27.436 s | 0.603 s | [45.5×, fluxscale timing samples](resources/casa-compat/evidence/fluxscale-performance-large-cold-20261117.json) |
 
+These results should probably be considered more advertising than
+representative, and there are so many different parameter regimes that it's
+hard to be authoritative in any event. (I also basically only have access to
+Macs, other than low-level VMs for CI and the like.) But still, I consider any
+performance slower than CASA to be a bug, so let me know if there are any areas
+that need to be sped up.
+
 ## Rust libraries and contributing
 
 Start with the generated [Rust API](https://bglenden.github.io/casa-rs/rustdoc/)
-or the [architecture](ARCHITECTURE.md) for crate boundaries. See
+or the [architecture](docs/architecture.md) for crate boundaries. See
 [TESTING.md](TESTING.md) before interpreting an imaging comparison or
 benchmark, and the [release process](docs/release-process.md) for packaging.
 The [documentation index](docs/README.md) links to workflows and contracts.

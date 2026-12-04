@@ -7,18 +7,15 @@ cd "$repo_root"
 
 required_files=(
   "AGENTS.md"
-  "ARCHITECTURE.md"
+  "docs/architecture.md"
   "TESTING.md"
   "docs/adr/TEMPLATE.md"
 )
 
 required_sections=(
-  "## Major modules / crates / packages"
-  "## Dependency direction"
-  "## Runtime model"
-  "## Persistence / external systems"
-  "## Public interfaces"
-  "## ADR index"
+  "## Architectural boundaries and invariants"
+  "## Imaging code rules"
+  "## Approved dependency classes"
 )
 
 for path in "${required_files[@]}"; do
@@ -38,25 +35,24 @@ python3 scripts/check-workspace-arch.py
 python3 scripts/check-file-length.py
 
 for heading in "${required_sections[@]}"; do
-  grep -Fq "$heading" ARCHITECTURE.md || {
-    echo "arch-check: ARCHITECTURE.md is missing section: $heading" >&2
+  grep -Fq "$heading" docs/architecture.md || {
+    echo "arch-check: docs/architecture.md is missing section: $heading" >&2
     exit 1
   }
 done
 
-adr_ids=()
-while IFS= read -r adr_id; do
-  adr_ids+=("$adr_id")
-done < <(
-  awk -F'|' '
-    /^\| [0-9][0-9][0-9][0-9] / {
-      gsub(/ /, "", $2)
-      print $2
-    }
-  ' ARCHITECTURE.md
-)
+shopt -s nullglob
+adr_files=(docs/adr/[0-9][0-9][0-9][0-9]-*.md)
+shopt -u nullglob
 
-for adr_id in "${adr_ids[@]}"; do
+if [[ ${#adr_files[@]} -eq 0 ]]; then
+  echo "arch-check: no ADR files found under docs/adr/" >&2
+  exit 1
+fi
+
+for adr_file in "${adr_files[@]}"; do
+  base="$(basename "$adr_file")"
+  adr_id="${base%%-*}"
   shopt -s nullglob
   matches=(docs/adr/"${adr_id}"-*.md)
   shopt -u nullglob
@@ -65,8 +61,8 @@ for adr_id in "${adr_ids[@]}"; do
     exit 1
   fi
 
-  grep -Eq '^Status: (proposed|accepted|superseded|retired)$' "${matches[0]}" || {
-    echo "arch-check: ADR ${matches[0]} is missing a valid Status line" >&2
+  grep -Eq '^Status: (proposed|accepted|superseded|retired)$' "$adr_file" || {
+    echo "arch-check: ADR $adr_file is missing a valid Status line" >&2
     exit 1
   }
 done
