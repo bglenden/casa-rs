@@ -7,7 +7,7 @@ cd "$repo_root"
 
 required_files=(
   "AGENTS.md"
-  "ARCHITECTURE.md"
+  "docs/architecture.md"
   "TESTING.md"
   "docs/adr/TEMPLATE.md"
 )
@@ -35,8 +35,8 @@ python3 scripts/check-workspace-arch.py
 python3 scripts/check-file-length.py
 
 for heading in "${required_sections[@]}"; do
-  grep -Fq "$heading" ARCHITECTURE.md || {
-    echo "arch-check: ARCHITECTURE.md is missing section: $heading" >&2
+  grep -Fq "$heading" docs/architecture.md || {
+    echo "arch-check: docs/architecture.md is missing section: $heading" >&2
     exit 1
   }
 done

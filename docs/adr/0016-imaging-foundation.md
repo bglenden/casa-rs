@@ -18,7 +18,7 @@ Amended: 2026-10-28, on owner direction of 2026-10-27 (#938): single-dish
 image-plane gridding is its own operator family (decision 13).
 
 Amended: 2026-11-02, on owner approval: the foundation plan this ADR cited
-was deleted; its references now point to `ARCHITECTURE.md`, `TESTING.md` or
+was deleted; its references now point to `docs/architecture.md`, `TESTING.md` or
 git history, and the ticket and review-gate process (decision 12) is reduced
 to what still holds.
 
@@ -46,7 +46,7 @@ imaging foundation plan, which git keeps at
 CASA-RS imaging is one measurement operator, one major-cycle pass, one
 deconvolution driver and one execution model. This ADR records the binding
 decisions. The plan's review rules (its section 10) are the imaging code
-rules in `ARCHITECTURE.md`, and its test tiers (section 7) are `TESTING.md`
+rules in `docs/architecture.md`, and its test tiers (section 7) are `TESTING.md`
 "Imaging tiers and evidence"; the rest of the plan is the design as landed,
 kept in git at the location above as a record, not a binding document.
 
@@ -131,7 +131,7 @@ kept in git at the location above as a record, not a binding document.
 12. **Process.** The migration matrix, contract revisions, evidence
     registries and programme-specific closure rules are retired and are not
     restored. Every imaging change is held to the imaging code rules in
-    `ARCHITECTURE.md`; reviews follow `AGENTS.md` "Review".
+    `docs/architecture.md`; reviews follow `AGENTS.md` "Review".
 13. **Single-dish gridding.** Single-dish (total-power) imaging, CASA's
     `SDGrid`, places each spectrum at its pointing's pixel and spreads it
     with a radial kernel: no FFT, no uv coordinates and no gridding
@@ -189,6 +189,6 @@ This decision is enforced by:
   in `casa-imaging-metal`, no `std::env` or `eprintln!` in library crates, no
   content hashing in imaging crates)
 - CI checks: `just arch-check`
-- review trigger: the imaging code rules in `ARCHITECTURE.md` for every
+- review trigger: the imaging code rules in `docs/architecture.md` for every
   imaging change; adding a definitional crate (decision 10) is the owner's
   decision

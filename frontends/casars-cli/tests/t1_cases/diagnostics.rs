@@ -358,7 +358,7 @@ fn auto_grids_on_the_gpu_where_it_can_and_the_summary_says_which() {
 }
 
 /// The imaging log does not grow with the planes a cube cleans (imaging
-/// code rule 6 in `ARCHITECTURE.md`): with every diagnostic off and DEBUG logging, a
+/// code rule 6 in `docs/architecture.md`): with every diagnostic off and DEBUG logging, a
 /// four-channel cube logs as many imaging events as a one-channel cube
 /// whose run has the same phases.
 #[test]

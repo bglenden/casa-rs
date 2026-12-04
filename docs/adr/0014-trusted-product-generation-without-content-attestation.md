@@ -105,7 +105,7 @@ This decision is enforced by:
 - lint/import/dependency rules: `scripts/check-workspace-arch.py`
   refuses content hashing in the imaging and simulation crates
   (`no-content-hashing-in-imaging-crates`); imaging code rule 4 in
-  `ARCHITECTURE.md`
+  `docs/architecture.md`
 - CI checks: `just arch-check`
 - review trigger: reintroducing production attestation, a verification-only
   full-array pass or a telemetry exception needs a new ADR and the owner's

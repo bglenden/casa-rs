@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections.abc import Iterable
 import json
 import os
 from graphlib import CycleError, TopologicalSorter
@@ -467,6 +468,11 @@ def attribute_end(source: str, i: int) -> int:
     return len(source)
 
 
+def skip_space(source: str, i: int) -> int:
+    match = SPACE.match(source, i)
+    return match.end() if match is not None else i
+
+
 def module_declarations(source: str) -> list[tuple[tuple[str, ...], str, bool, str | None]]:
     """Every out-of-line `mod name;` in `source`: the inline modules that
     enclose it, its name, whether `#[cfg(test)]` gates it or one of those
@@ -505,10 +511,10 @@ def module_declarations(source: str) -> list[tuple[tuple[str, ...], str, bool, s
         i = word.end()
         if word.group() != "mod":
             continue
-        name = IDENTIFIER.match(source, SPACE.match(source, i).end())
+        name = IDENTIFIER.match(source, skip_space(source, i))
         if name is None:
             continue
-        after = SPACE.match(source, name.end()).end()
+        after = skip_space(source, name.end())
         gated = any(TEST_GATE_ATTRIBUTE.fullmatch(a) for a in attributes) or any(
             enclosing for _, _, enclosing in inline
         )
@@ -772,9 +778,13 @@ def rust_tokens(source: str):
         start = token.start()
         position = token.end()
         if token[0].startswith("/"):
-            position = comment_end(source, start)
+            end = comment_end(source, start)
+            if end is not None:
+                position = end
         elif '"' in token[0] or "'" in token[0]:
-            position = literal_end(source, start) or position
+            end = literal_end(source, start)
+            if end is not None:
+                position = end
         else:
             yield token[0].removeprefix("r#")
 
@@ -930,7 +940,7 @@ def python_dispatch_errors(source: str) -> list[str]:
     return errors
 
 
-def dual_modules(source_paths: list[Path]) -> list[Path]:
+def dual_modules(source_paths: Iterable[Path]) -> list[Path]:
     return sorted(path for path in source_paths if path.with_suffix("").is_dir())
 
 
@@ -941,7 +951,8 @@ def has_missing_docs_lint(source: str) -> bool:
     while match := re.match(r"\s*(//|/\*|#!\[)", source[position:]):
         start = position + match.start(1)
         if match[1] != "#![":
-            position = comment_end(source, start)
+            end = comment_end(source, start)
+            position = end if end is not None else start + len(match[1])
             continue
         position = attribute_end(source, start + 2)
         tokens = list(rust_tokens(source[start:position]))

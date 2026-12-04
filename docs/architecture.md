@@ -8,17 +8,17 @@ Architecture rules, cross-cutting invariants and governance policies that are
 not self-evident from the source or machine-enforced configuration. For the
 enforced workspace layout, crate tiers, ADR-0016 imaging layers and source
 restrictions, see
-[`scripts/check-workspace-arch.py`](scripts/check-workspace-arch.py) and
-[`resources/imaging-architecture/dependency-policy.json`](resources/imaging-architecture/dependency-policy.json)
-(`just arch-check`). Accepted design decisions live in [`docs/adr/`](docs/adr/);
-developer and user guides are indexed in [`docs/README.md`](docs/README.md).
+[`scripts/check-workspace-arch.py`](../scripts/check-workspace-arch.py) and
+[`resources/imaging-architecture/dependency-policy.json`](../resources/imaging-architecture/dependency-policy.json)
+(`just arch-check`). Accepted design decisions live in [`docs/adr/`](adr/);
+developer and user guides are indexed in [`docs/README.md`](README.md).
 
 ## Architectural boundaries and invariants
 
 - **Definitional crates:** `casa-core` and `casa-coordinates` sit beneath every
   layer, define values, units, quanta, measures, coordinates and pure functions
   on them, perform no I/O, threading or device access, and depend only on one
-  another ([ADR-0016](docs/adr/0016-imaging-foundation.md#decision), decision 10).
+  another ([ADR-0016](adr/0016-imaging-foundation.md#decision), decision 10).
   Adding a crate to this set widens what every layer may depend on and requires
   an owner decision.
 - **Measures injection:** `casa-core` defines the pure Measures API. An
@@ -27,12 +27,12 @@ developer and user guides are indexed in [`docs/README.md`](docs/README.md).
 - **Table state ownership:** Dirty table state stays under exclusive mutable
   ownership behind the public `casa-tables` API; storage managers choose byte
   order explicitly on `casa-aipsio`
-  ([ADR-0008](docs/adr/0008-casacore-storage-and-bounded-measurementset-writes.md)).
+  ([ADR-0008](adr/0008-casacore-storage-and-bounded-measurementset-writes.md)).
 - **Shared task boundary:** `surfaces/` holds UI-free contracts, native
   adapters and renderer-neutral plot data so CLI executables and in-process
   Python invoke the same synchronous Rust adapters
-  ([provider contracts](docs/provider-contracts.md),
-  [ADR-0017](docs/adr/0017-python-first-surface.md)). Frontends own CLI/Python
+  ([provider contracts](provider-contracts.md),
+  [ADR-0017](adr/0017-python-first-surface.md)). Frontends own CLI/Python
   presentation, workspace scoping and (in Python) direct CASA tool bindings;
   native execution owns science, implementation selection, resource admission
   and publishing. Task cancellation joins the worker before returning control.
@@ -43,9 +43,9 @@ developer and user guides are indexed in [`docs/README.md`](docs/README.md).
   selection only after a T1 CPU comparison covers the case.
 - **Persistence and live oracles:** Visibility-column updates remain
   independent of staged image publication
-  ([ADR-0014](docs/adr/0014-trusted-product-generation-without-content-attestation.md),
-  [MeasurementSet contracts](docs/measurement-set/contracts.md)). Live CASA and
-  casacore oracles stay out of shipped execution ([TESTING.md](TESTING.md)).
+  ([ADR-0014](adr/0014-trusted-product-generation-without-content-attestation.md),
+  [MeasurementSet contracts](measurement-set/contracts.md)). Live CASA and
+  casacore oracles stay out of shipped execution ([TESTING.md](../TESTING.md)).
 
 ## Imaging code rules
 
