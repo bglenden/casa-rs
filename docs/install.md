@@ -25,7 +25,7 @@ environment. The following commands print the executable and package versions:
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 source "$HOME/.local/opt/casa-rs/current/python/bin/activate"
-msexplore --protocol-info
+calibrate --protocol-info
 python -c 'import casars; print(casars.__version__)'
 ```
 
@@ -33,6 +33,9 @@ The installer keeps existing files and links that point outside its suite.
 Use `mstransform split` for the CASA split task. Run the standalone
 `feather`, `immath` and `impv` executables from the suite's `bin/`
 directory when you need their CLI.
+
+On macOS, use the terminal installer above. Gatekeeper can refuse a
+release executable extracted from a browser-downloaded archive.
 
 ## Install a release candidate side by side
 
@@ -42,7 +45,7 @@ directories under `~/.local/opt/casa-rs/`. Pass `--activate` at install time
 to select the RC as the default, or try it explicitly:
 
 ```bash
-msexplore-rc --protocol-info
+calibrate-rc --protocol-info
 source "$HOME/.local/opt/casa-rs/rc/python/bin/activate"
 python -c 'import casars; print(casars.__version__)'
 ```
