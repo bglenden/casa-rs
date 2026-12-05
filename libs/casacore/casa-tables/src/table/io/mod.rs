@@ -7,7 +7,7 @@ use casa_core::{ArrayValue, ScalarValue};
 mod full_save;
 mod persist_rows;
 
-type SparseArrayColumns<T> = Vec<Option<Vec<(usize, Option<T>)>>>;
+type SparseArrayColumns<'a> = Vec<Option<Vec<(usize, Option<&'a ArrayValue>)>>>;
 type SparseScalarRowValues = Vec<(usize, Option<ScalarValue>)>;
 type SparseScalarColumns = Vec<Option<SparseScalarRowValues>>;
 
@@ -1312,14 +1312,13 @@ fn collect_sparse_scalar_group_values_from_current_cells(
     Ok(Some(columns))
 }
 
-fn collect_sparse_array_group_values_from_current_cells<'a, T>(
+fn collect_sparse_array_group_values_from_current_cells<'a>(
     table: &'a Table,
     row_indices: &[usize],
     col_descs: &[crate::storage::table_control::ColumnDescContents],
     changed_columns: &std::collections::HashSet<&str>,
     unchanged_scalars_allowed: bool,
-    payload: impl Fn(&'a ArrayValue) -> T,
-) -> Result<Option<SparseArrayColumns<T>>, TableError> {
+) -> Result<Option<SparseArrayColumns<'a>>, TableError> {
     let mut columns = Vec::with_capacity(col_descs.len());
     for col_desc in col_descs {
         let unchanged = !changed_columns.contains(col_desc.col_name.as_str());
@@ -1347,7 +1346,7 @@ fn collect_sparse_array_group_values_from_current_cells<'a, T>(
                     slot += 1;
                 }
                 if slot < pending_values.len() && pending_values[slot].0 == row_index {
-                    values.push((row_index, Some(payload(&pending_values[slot].1))));
+                    values.push((row_index, Some(&pending_values[slot].1)));
                 }
             }
         } else {
@@ -1357,8 +1356,8 @@ fn collect_sparse_array_group_values_from_current_cells<'a, T>(
                 .map(|(row_index, value)| (*row_index, value))
                 .collect();
             for &row_index in row_indices {
-                if let Some(value) = pending_by_row.get(&row_index) {
-                    values.push((row_index, Some(payload(value))));
+                if let Some(&value) = pending_by_row.get(&row_index) {
+                    values.push((row_index, Some(value)));
                 }
             }
         }
