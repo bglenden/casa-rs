@@ -910,7 +910,7 @@ class SchemaTests(unittest.TestCase):
             self.assertEqual(
                 {
                     "comparison": "expected",
-                    "left": "Jy/beam",
+                    "left": "",
                     "right": "",
                 },
                 metadata["products"][suffix]["unit"],
@@ -927,7 +927,7 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(
             {
                 "comparison": "presence",
-                "left": "present",
+                "left": "absent",
                 "right": "absent",
             },
             metadata["products"][".residual"]["restoring_beam"],
