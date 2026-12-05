@@ -3,6 +3,18 @@
 use super::*;
 
 impl TableImpl {
+    pub(crate) fn array_batch_read_buffer_bytes(&self, column: &str) -> Result<usize, TableError> {
+        let Some(source) = &self.lazy_rows else {
+            return Ok(0);
+        };
+        let Some(metadata) = source.try_read_plain_metadata()? else {
+            return Ok(0);
+        };
+        CompositeStorage
+            .plain_array_batch_read_buffer_bytes(metadata, column)
+            .map_err(TableError::from)
+    }
+
     /// Use the retained shape map when validating writes to an existing
     /// stored array cell. A pending override or row edit owns the current shape.
     pub(crate) fn try_retained_array_shape(

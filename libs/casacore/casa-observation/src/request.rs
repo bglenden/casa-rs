@@ -625,6 +625,10 @@ pub struct PartitionEstimate {
     /// batch: what it decodes before gathering a correlation subset,
     /// converting flags or placing rows around padding.
     pub scratch_bytes_per_sample: usize,
+    /// Tiled MSv2 storage scratch while it reads a batch. Callers reserve
+    /// this beside the payload and cursor allocation governed by
+    /// [`AccessRequest::batch_bytes`]. Other readers supply zero here.
+    pub io_staging_bytes: usize,
     /// Whole times per full batch under the budget.
     pub times_per_batch: usize,
     /// Batches in the traversal.

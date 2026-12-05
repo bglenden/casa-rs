@@ -21,6 +21,19 @@ impl TableColumn<'_> {
             .map_err(TableError::from)
     }
 
+    /// Column-wide bound on fixed tiled I/O scratch for a batch of distinct
+    /// physical rows. This excludes decoded output cells, row selection
+    /// metadata and shared table caches. Reads storage headers only.
+    /// Non-tiled and in-memory columns return zero.
+    ///
+    /// # Errors
+    /// The backing column or its storage metadata could not be resolved.
+    pub fn array_batch_read_buffer_bytes(&self) -> Result<usize, TableError> {
+        self.table
+            .inner
+            .array_batch_read_buffer_bytes(&self.shape_column()?)
+    }
+
     /// Returns whether an array cell is defined without reading its payload or
     /// populating the table-level row cache.
     ///
