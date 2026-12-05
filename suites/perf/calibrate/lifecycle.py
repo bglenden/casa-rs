@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import resource
 import shutil
 import statistics
@@ -44,13 +45,12 @@ def capture_stderr():
 
 def calibration_messages(lines):
     """Yield timing messages from native diagnostics with or without log prefixes."""
-    kinds = {'calibration_phase', 'calibration_peak_rss_kib', 'calibration_workers'}
+    record = re.compile(r'^(?:DEBUG1 (?:\S+::)?casa_calibration::timing(?: \(file .*?\))? )?'
+                        r'(calibration_(?:phase|peak_rss_kib|workers) .*)$')
     for line in lines:
-        words = line.split()
-        for index, word in enumerate(words):
-            if word in kinds:
-                yield ' '.join(words[index:])
-                break
+        match = record.fullmatch(line)
+        if match:
+            yield match[1]
 
 
 def usage():

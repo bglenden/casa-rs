@@ -288,7 +288,7 @@ fn gaincal_timing_uses_the_selected_log_sink() {
     for (name, legacy, table_log) in [
         ("default", false, false),
         ("legacy", true, false),
-        ("table", false, true),
+        ("table", true, true),
     ] {
         let request = dir.path().join(format!("{name}.json"));
         let log = dir.path().join(format!("{name}.log"));
@@ -314,17 +314,15 @@ fn gaincal_timing_uses_the_selected_log_sink() {
             command.env("CASA_RS_CALIBRATION_TIMING", "1");
         }
         if table_log {
-            command.arg("--log-table").arg(&log).args([
-                "--log-table-priority",
-                "DEBUG1",
-                "--log-stderr-priority",
-                "off",
-            ]);
+            command.arg("--log-table").arg(&log).args(["--log-table-priority", "DEBUG1"]);
         }
         let output = command.output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{name}: {stderr}");
-        assert_eq!(stderr.contains(phase), legacy, "{name}: {stderr}");
+        assert_eq!(stderr.contains(phase), legacy && !table_log, "{name}: {stderr}");
+        assert!(stderr.lines().filter(|line| line.starts_with("DEBUG1 ")).all(|line| {
+            line.contains("casa_calibration::timing")
+        }), "{name}: {stderr}");
         if table_log {
             let log = Table::open(TableOptions::new(log)).unwrap();
             let has_timing = (0..log.row_count()).any(|row| {

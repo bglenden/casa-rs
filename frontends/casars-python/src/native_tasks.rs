@@ -17,7 +17,7 @@ use casa_tasks::{NativeTaskOptions, TaskCancellation, run_task_in_process};
 use pyo3::exceptions::{PyKeyboardInterrupt, PyRuntimeError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use tracing_subscriber::{Registry, layer::SubscriberExt};
+use tracing_subscriber::{Registry, filter::Targets, layer::SubscriberExt};
 
 use crate::convert::reply_value::reply_value;
 use crate::parameters::{parameter_values, reason_error, to_python};
@@ -203,6 +203,7 @@ struct TaskLogging {
     table: Option<(PathBuf, CasaPriority)>,
     stderr_priority: Option<CasaPriority>,
     default_output: bool,
+    calibration_timing: bool,
 }
 
 impl TaskLogging {
@@ -213,9 +214,6 @@ impl TaskLogging {
         let stderr_priority = match stderr.as_deref() {
             Some(value) if value.eq_ignore_ascii_case("off") => None,
             Some(value) => Some(parse_priority("CASA_RS_LOG_STDERR_PRIORITY", value)?),
-            None if path.is_none() && std::env::var_os("CASA_RS_CALIBRATION_TIMING").is_some() => {
-                Some(CasaPriority::Debug1)
-            }
             None => Some(CasaPriority::Warn),
         };
         let table_priority = match std::env::var("CASA_RS_LOG_TABLE_PRIORITY") {
@@ -226,6 +224,7 @@ impl TaskLogging {
             table: path.map(|path| (workspace.join(path), table_priority)),
             stderr_priority,
             default_output,
+            calibration_timing: default_output && std::env::var_os("CASA_RS_CALIBRATION_TIMING").is_some(),
         })
     }
 
@@ -239,12 +238,21 @@ impl TaskLogging {
             )));
         }
         if let Some(priority) = self.stderr_priority {
+            let priority = if self.calibration_timing { CasaPriority::Debug1 } else { priority };
             sinks.push(Arc::new(WriterSink::new(
                 Arc::new(Mutex::new(LogWriter(sender))),
                 priority,
             )));
         }
         Arc::new(CompositeSink::new(sinks))
+    }
+
+    fn timing_filter(&self) -> Option<Targets> {
+        self.calibration_timing.then(|| {
+            Targets::new()
+                .with_default(tracing::Level::WARN)
+                .with_target("casa_calibration::timing", tracing::Level::DEBUG)
+        })
     }
 }
 
@@ -306,8 +314,9 @@ pub(crate) fn run_native_task(
     let worker = std::thread::Builder::new()
         .name(format!("casars-{surface}"))
         .spawn(move || {
+            let timing_filter = logging.timing_filter();
             let sink = logging.sink(sender.clone());
-            let subscriber = Registry::default().with(CasaLogLayer::filtered(sink.clone()));
+            let subscriber = Registry::default().with(CasaLogLayer::filtered(sink.clone())).with(timing_filter);
             let run = || {
                 run_task_in_process(
                     &surface,
@@ -414,8 +423,9 @@ pub(crate) fn run_split_tool(
                 };
                 #[cfg(all(unix, feature = "transform-test-hooks"))]
                 let result = if let Some(logging) = logging {
+                    let timing_filter = logging.timing_filter();
                     let sink = logging.sink(sender.clone());
-                    let subscriber = Registry::default().with(CasaLogLayer::filtered(sink.clone()));
+                    let subscriber = Registry::default().with(CasaLogLayer::filtered(sink.clone())).with(timing_filter);
                     let result = tracing::subscriber::with_default(subscriber, work);
                     if let Err(error) = sink.flush() {
                         let _ = sender.send(WorkerMessage::Log(format!(
