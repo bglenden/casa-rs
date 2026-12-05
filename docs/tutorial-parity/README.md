@@ -48,6 +48,11 @@ Evidence, review records and the section's Markdown and HTML documentation are
 written atomically under the pack paths the manifest declares. The runner's
 tests run with `scripts/test-perf-tools.sh`.
 
+## VLA IRC+10216
+
+The [IRC+10216 replay](irc10216-calibration-transform.md) records
+paired prior calibration, transform and continuum residual evidence.
+
 ## VLA adaptive-scale examples
 
 The G55 standard-gridder and W-projection `deconvolver='asp'` commands are
