@@ -72,6 +72,14 @@ impl Table {
         options: TableOptions,
         preloaded_sync_row_hint: Option<u64>,
     ) -> Result<Self, TableError> {
+        Self::open_disk(options, preloaded_sync_row_hint, true)
+    }
+
+    fn open_disk(
+        options: TableOptions,
+        preloaded_sync_row_hint: Option<u64>,
+        retire_cached_tiles: bool,
+    ) -> Result<Self, TableError> {
         let profile_open = crate::storage::table_open_profile_enabled();
         let open_started_at = std::time::Instant::now();
         tracing::info!(
@@ -84,13 +92,15 @@ impl Table {
                 options.path.display()
             );
         }
-        crate::storage::tiled_stman::evict_shared_tile_cache_for_table(&options.path);
-        if profile_open {
-            tracing::debug!(target: crate::storage::TABLE_OPEN_PROFILE,
-                "table_open_profile path={} stage=invalidate_shared_tile_cache elapsed_s={:.3}",
-                options.path.display(),
-                open_started_at.elapsed().as_secs_f64(),
-            );
+        if retire_cached_tiles {
+            crate::storage::tiled_stman::evict_shared_tile_cache_for_table(&options.path);
+            if profile_open {
+                tracing::debug!(target: crate::storage::TABLE_OPEN_PROFILE,
+                    "table_open_profile path={} stage=invalidate_shared_tile_cache elapsed_s={:.3}",
+                    options.path.display(),
+                    open_started_at.elapsed().as_secs_f64(),
+                );
+            }
         }
         let storage = CompositeStorage;
         let snapshot = storage

@@ -2,6 +2,24 @@
 
 use super::*;
 
+/// Retire edited managers after publication or a partial write failure.
+struct TileManagerInvalidation<'a> {
+    table: &'a Path,
+    managers: &'a [crate::storage::DataManagerInfo],
+}
+
+impl Drop for TileManagerInvalidation<'_> {
+    fn drop(&mut self) {
+        crate::storage::tiled_stman::advance_table_cache_write_generation(self.table);
+        for manager in self.managers {
+            crate::storage::tiled_stman::invalidate_shared_tile_cache_for_manager(
+                self.table,
+                manager.seq_nr,
+            );
+        }
+    }
+}
+
 impl<'a> TableWritePlan<'a> {
     /// Use the caller's verified write guard for saves through this plan.
     /// The guard must cover the destination.
@@ -273,7 +291,9 @@ impl Table {
             return build_group_rows_from_current_cells(self, row_count, columns);
         }
 
-        let disk = Self::open_without_lock(TableOptions::new(source))?;
+        // The current write guard protects this snapshot. Read only the group
+        // being saved and leave the other managers' cached tiles available.
+        let disk = Self::open_disk(TableOptions::new(source), None, false)?;
         let mut rows = build_group_rows_from_current_cells(&disk, row_count, columns)?;
         let all_rows;
         let indices = match selected_rows {
@@ -424,10 +444,14 @@ impl Table {
             );
         }
 
+        let cache_invalidation = TileManagerInvalidation {
+            table: source_path,
+            managers: &affected_groups,
+        };
         if control.is_some() {
             self.note_persisted_write(source_path);
         }
-        for group in affected_groups {
+        for group in &affected_groups {
             let data_path = storage_path.join(format!(
                 "{}{}",
                 crate::storage::TABLE_DATA_FILE_PREFIX,
@@ -805,7 +829,7 @@ impl Table {
         if let Some(profiler) = profiler.as_mut() {
             profiler.mark("publish");
         }
-        crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(source_path);
+        drop(cache_invalidation);
         self.inner.refresh_read_metadata(table_dat)?;
         self.inner
             .note_selected_cells_saved(changed_columns, changed_rows.as_deref().unwrap_or(&[]));

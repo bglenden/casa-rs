@@ -69,6 +69,169 @@ fn tiled_selected_row_reads_reuse_shared_tile_cache() {
     reset_table_cache_budget_for_tests();
 }
 
+#[test]
+fn a_partial_save_keeps_the_unwritten_managers_cached_tiles() {
+    use crate::ColumnBinding;
+    use std::collections::HashMap;
+
+    let _guard = shared_table_cache_test_guard();
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("partial-save.table");
+    let schema = TableSchema::new(vec![
+        ColumnSchema::array_fixed("DATA", PrimitiveType::Float32, vec![2, 2]),
+        ColumnSchema::array_fixed("MODEL_DATA", PrimitiveType::Float32, vec![2, 2]),
+        ColumnSchema::scalar("ID", PrimitiveType::Int32),
+        ColumnSchema::scalar("SCAN", PrimitiveType::Int32),
+    ])
+    .unwrap();
+    let cell = |value| {
+        Value::Array(ArrayValue::Float32(ArrayD::from_elem(
+            IxDyn(&[2, 2]),
+            value,
+        )))
+    };
+    let mut table = Table::with_schema(schema);
+    for row in 0..4 {
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("DATA", cell(row as f32 + 1.0)),
+                RecordField::new("MODEL_DATA", cell(0.0)),
+                RecordField::new("ID", Value::Scalar(ScalarValue::Int32(row))),
+                RecordField::new("SCAN", Value::Scalar(ScalarValue::Int32(0))),
+            ]))
+            .unwrap();
+    }
+    let bindings = HashMap::from([
+        (
+            "DATA".to_string(),
+            ColumnBinding {
+                data_manager: DataManagerKind::TiledColumnStMan,
+                tile_shape: Some(vec![2, 2, 2]),
+            },
+        ),
+        (
+            "MODEL_DATA".to_string(),
+            ColumnBinding {
+                data_manager: DataManagerKind::TiledShapeStMan,
+                tile_shape: Some(vec![2, 2, 2]),
+            },
+        ),
+    ]);
+    table
+        .save_with_bindings(
+            TableOptions::new(&root).with_data_manager(DataManagerKind::StandardStMan),
+            &bindings,
+        )
+        .unwrap();
+    let mut table = Table::open(TableOptions::new(&root)).unwrap();
+    let reader = Table::open(TableOptions::new(
+        root.join("..").join("partial-save.table"),
+    ))
+    .unwrap();
+    let cache_path = root.canonicalize().unwrap();
+    #[cfg(unix)]
+    let header_generation = super::super::shared_cache::TableCacheGeneration::capture(&cache_path)
+        .expect("native table generation");
+    #[cfg(unix)]
+    {
+        Table::open_metadata_only(TableOptions::new(&root)).unwrap();
+        assert!(header_generation.is_current());
+        Table::open_metadata_for_construction(TableOptions::new(&root), 0).unwrap();
+        assert!(header_generation.is_current());
+    }
+    let sequence = |column| {
+        table
+            .data_manager_info()
+            .iter()
+            .find(|manager| manager.columns.iter().any(|name| name == column))
+            .unwrap()
+            .seq_nr
+    };
+    let (data_seq, model_seq) = (sequence("DATA"), sequence("MODEL_DATA"));
+    assert_ne!(data_seq, model_seq);
+    assert_eq!(sequence("ID"), sequence("SCAN"));
+    let data = reader.get_array_cells_owned_uncached("DATA", &[0]).unwrap();
+    let model = reader
+        .get_array_cells_owned_uncached("MODEL_DATA", &[0])
+        .unwrap();
+    let (data_key, data_entry, old_model_id) = {
+        let cache = SHARED_TILE_CACHE.lock().unwrap();
+        let ids = &cache.manager_ids[&cache_path];
+        let (key, entry) = cache
+            .entries
+            .iter()
+            .find(|(key, _)| key.manager_id == ids[&data_seq])
+            .unwrap();
+        assert!(
+            cache
+                .entries
+                .keys()
+                .any(|key| key.manager_id == ids[&model_seq])
+        );
+        (key.clone(), entry.clone(), ids[&model_seq])
+    };
+
+    table
+        .row_accessor_mut()
+        .set_cell(0, "MODEL_DATA", cell(4.0))
+        .unwrap();
+    table
+        .prepare_write()
+        .save_selected_rows(&["MODEL_DATA"], &[0])
+        .unwrap();
+    #[cfg(unix)]
+    assert!(!header_generation.is_current());
+    assert_eq!(
+        reader.get_array_cells_owned_uncached("DATA", &[0]).unwrap(),
+        data
+    );
+    let edited = reader
+        .get_array_cells_owned_uncached("MODEL_DATA", &[0])
+        .unwrap();
+    assert_ne!(edited, model);
+    assert_eq!(
+        edited,
+        vec![Some(ArrayValue::Float32(ArrayD::from_elem(
+            IxDyn(&[2, 2]),
+            4.0
+        )))]
+    );
+
+    let cache = SHARED_TILE_CACHE.lock().unwrap();
+    let hit = &cache.entries[&data_key];
+    assert!(Arc::ptr_eq(&hit.data, &data_entry.data));
+    assert!(hit.last_used > data_entry.last_used);
+    let new_model_id = cache.manager_ids[&cache_path][&model_seq];
+    assert_ne!(new_model_id, old_model_id);
+    assert!(
+        cache
+            .entries
+            .keys()
+            .all(|key| key.manager_id != old_model_id)
+    );
+    drop(cache);
+
+    table
+        .row_accessor_mut()
+        .set_cell(0, "SCAN", Value::Scalar(ScalarValue::Int32(7)))
+        .unwrap();
+    table
+        .prepare_write()
+        .save_selected_columns(&["SCAN"])
+        .unwrap();
+    let cache = SHARED_TILE_CACHE.lock().unwrap();
+    assert!(Arc::ptr_eq(
+        &cache.entries[&data_key].data,
+        &data_entry.data
+    ));
+    assert!(
+        cache
+            .entries
+            .keys()
+            .any(|key| key.manager_id == new_model_id)
+    );
+}
+
 /// A table handle can outlive a rewrite at its path. A stale handle's
 /// cached bytes must not be mistaken for unpacked bools by the new one.
 #[test]

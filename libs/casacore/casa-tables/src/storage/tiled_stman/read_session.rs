@@ -11,21 +11,22 @@ pub(super) struct TileReadSessionFile {
 
 #[derive(Default)]
 pub(super) struct TileReadSession {
-    pub(super) table_id: Option<u64>,
+    manager_id: Option<u64>,
     pub(super) files: std::collections::HashMap<u32, TileReadSessionFile>,
     pub(super) recent_tiles: Vec<(SharedTileKey, Arc<[u8]>)>,
 }
 
 impl TileReadSession {
-    fn table_id(&mut self, table_path: &Path) -> u64 {
-        if let Some(id) = self.table_id {
+    fn manager_id(&mut self, table_path: &Path, sequence: u32) -> u64 {
+        if let Some(id) = self.manager_id {
             return id;
         }
+        let table_path = shared_cache::tile_cache_table_path(table_path);
         let mut cache = SHARED_TILE_CACHE
             .lock()
             .expect("shared tile cache lock poisoned");
-        let id = cache.table_id(table_path);
-        self.table_id = Some(id);
+        let id = cache.manager_id(&table_path, sequence);
+        self.manager_id = Some(id);
         id
     }
 
@@ -239,11 +240,10 @@ pub(super) fn load_shared_column_tile(
     tile_index: usize,
     session: &mut TileReadSession,
 ) -> Result<Arc<[u8]>, StorageError> {
-    let table_id = session.table_id(table_path);
+    let manager_id = session.manager_id(table_path, dm_seq_nr);
     let tile_nelem: usize = cube.tile_shape.iter().product();
     let key = SharedTileKey {
-        table_id,
-        dm_seq_nr,
+        manager_id,
         cube_idx,
         target_col_idx,
         tile_index,

@@ -4,8 +4,7 @@ use super::*;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct SharedTileKey {
-    pub(super) table_id: u64,
-    pub(super) dm_seq_nr: u32,
+    pub(super) manager_id: u64,
     pub(super) cube_idx: usize,
     pub(super) target_col_idx: usize,
     pub(super) tile_index: usize,
@@ -27,8 +26,8 @@ pub(super) struct SharedTileCacheState {
     pub(super) budget_bytes: usize,
     pub(super) bytes_used: usize,
     pub(super) clock: u64,
-    pub(super) next_table_id: u64,
-    pub(super) table_ids: std::collections::HashMap<PathBuf, u64>,
+    pub(super) next_manager_id: u64,
+    pub(super) manager_ids: std::collections::HashMap<PathBuf, std::collections::HashMap<u32, u64>>,
     pub(super) entries: std::collections::HashMap<SharedTileKey, SharedTileEntry>,
 }
 
@@ -38,8 +37,8 @@ impl SharedTileCacheState {
             budget_bytes: DEFAULT_TABLE_CACHE_BYTES,
             bytes_used: 0,
             clock: 0,
-            next_table_id: 1,
-            table_ids: std::collections::HashMap::new(),
+            next_manager_id: 1,
+            manager_ids: std::collections::HashMap::new(),
             entries: std::collections::HashMap::new(),
         }
     }
@@ -63,21 +62,40 @@ impl SharedTileCacheState {
 
     fn reset_for_tests(&mut self) {
         self.entries.clear();
-        self.table_ids.clear();
+        self.manager_ids.clear();
         self.bytes_used = 0;
         self.clock = 0;
-        self.next_table_id = 1;
+        self.next_manager_id = 1;
         self.budget_bytes = DEFAULT_TABLE_CACHE_BYTES;
     }
 
-    pub(super) fn table_id(&mut self, table_path: &Path) -> u64 {
-        if let Some(id) = self.table_ids.get(table_path) {
+    pub(super) fn manager_id(&mut self, table_path: &Path, sequence: u32) -> u64 {
+        if let Some(id) = self
+            .manager_ids
+            .get(table_path)
+            .and_then(|ids| ids.get(&sequence))
+        {
             return *id;
         }
-        let id = self.next_table_id;
-        self.next_table_id = self.next_table_id.wrapping_add(1).max(1);
-        self.table_ids.insert(table_path.to_path_buf(), id);
+        let id = self.next_manager_id;
+        self.next_manager_id = self.next_manager_id.wrapping_add(1).max(1);
+        self.manager_ids
+            .entry(table_path.to_path_buf())
+            .or_default()
+            .insert(sequence, id);
         id
+    }
+
+    fn retire(&mut self, retired: impl Fn(u64) -> bool) {
+        let mut freed = 0;
+        self.entries.retain(|key, entry| {
+            let keep = !retired(key.manager_id);
+            if !keep {
+                freed += entry.bytes;
+            }
+            keep
+        });
+        self.bytes_used = self.bytes_used.saturating_sub(freed);
     }
 
     pub(super) fn insert(&mut self, key: SharedTileKey, data: Arc<[u8]>) -> Arc<[u8]> {
@@ -119,6 +137,12 @@ pub(super) static SHARED_TILE_CACHE: LazyLock<Mutex<SharedTileCacheState>> =
     LazyLock::new(|| Mutex::new(SharedTileCacheState::new()));
 pub(super) const TILE_READ_SESSION_RECENT_TILE_COUNT: usize = 8;
 
+pub(super) fn tile_cache_table_path(table_path: &Path) -> PathBuf {
+    table_path
+        .canonicalize()
+        .unwrap_or_else(|_| table_path.to_path_buf())
+}
+
 /// Returns the current process-wide shared table-read cache budget in bytes:
 /// 64 MiB until [`set_table_cache_budget_bytes`] changes it.
 pub fn table_cache_budget_bytes() -> usize {
@@ -158,16 +182,17 @@ pub(crate) fn shared_tile_cache_entry_count() -> usize {
 
 #[cfg(test)]
 pub(super) fn shared_tile_cache_entry_count_for_table(table_path: &Path) -> usize {
+    let table_path = tile_cache_table_path(table_path);
     let cache = SHARED_TILE_CACHE
         .lock()
         .expect("shared tile cache lock poisoned");
-    let Some(table_id) = cache.table_ids.get(table_path).copied() else {
+    let Some(ids) = cache.manager_ids.get(&table_path) else {
         return 0;
     };
     cache
         .entries
         .keys()
-        .filter(|key| key.table_id == table_id)
+        .filter(|key| ids.values().any(|id| *id == key.manager_id))
         .count()
 }
 
@@ -213,29 +238,44 @@ impl TableCacheGeneration {
     }
 }
 
-pub(crate) fn invalidate_shared_tile_cache_for_table(table_path: &Path) {
+pub(crate) fn advance_table_cache_write_generation(table_path: &Path) {
     if let Some(slot) = invalidation_slot(table_path) {
         INVALIDATIONS[slot].fetch_add(1, std::sync::atomic::Ordering::Release);
     }
+}
+
+pub(crate) fn invalidate_shared_tile_cache_for_table(table_path: &Path) {
+    advance_table_cache_write_generation(table_path);
     evict_shared_tile_cache_for_table(table_path);
 }
 
-/// A new handle must read current tile bytes, even if another process
-/// wrote them. Opening a handle does not advance the native write generation.
+/// A new handle reads current tile bytes without advancing the native write generation.
 pub(crate) fn evict_shared_tile_cache_for_table(table_path: &Path) {
+    let table_path = tile_cache_table_path(table_path);
     let mut cache = SHARED_TILE_CACHE
         .lock()
         .expect("shared tile cache lock poisoned");
-    let mut freed_bytes = 0usize;
-    let Some(table_id) = cache.table_ids.remove(table_path) else {
+    let Some(ids) = cache.manager_ids.remove(&table_path) else {
         return;
     };
-    cache.entries.retain(|key, entry| {
-        let keep = key.table_id != table_id;
-        if !keep {
-            freed_bytes += entry.bytes;
-        }
-        keep
-    });
-    cache.bytes_used = cache.bytes_used.saturating_sub(freed_bytes);
+    cache.retire(|generation| ids.values().any(|id| *id == generation));
+}
+
+/// Retire a single manager's generation so a reader already decoding an
+/// old tile cannot publish it under the key used by a fresh reader.
+pub(crate) fn invalidate_shared_tile_cache_for_manager(table_path: &Path, sequence: u32) {
+    let table_path = tile_cache_table_path(table_path);
+    let mut cache = SHARED_TILE_CACHE
+        .lock()
+        .expect("shared tile cache lock poisoned");
+    let Some(ids) = cache.manager_ids.get_mut(&table_path) else {
+        return;
+    };
+    let retired = ids.remove(&sequence);
+    if ids.is_empty() {
+        cache.manager_ids.remove(&table_path);
+    }
+    if let Some(retired) = retired {
+        cache.retire(|generation| generation == retired);
+    }
 }
