@@ -1008,6 +1008,7 @@ impl Msv2Observation {
             bytes_per_sample,
             bytes_per_time,
             scratch_bytes_per_sample,
+            chunk_row_cache_bytes: 0,
             io_staging_bytes,
             times_per_batch,
             batches: if times_per_batch == 0 {

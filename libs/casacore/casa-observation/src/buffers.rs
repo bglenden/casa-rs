@@ -229,26 +229,25 @@ impl Lengths {
         .fold(0, usize::saturating_add)
     }
 
-    /// Reserve exactly these lengths in the cleared `arrays`; with `trim`,
-    /// first free every array whose capacity exceeds its length.
-    fn reserve(&self, arrays: &mut BatchArrays, trim: bool) {
-        fn exact<T>(array: &mut Vec<T>, length: usize, trim: bool) {
-            if trim && array.capacity() > length {
+    /// Reserve exactly these lengths in the already cleared `arrays`.
+    fn reserve(&self, arrays: &mut BatchArrays) {
+        fn exact<T>(array: &mut Vec<T>, length: usize) {
+            if array.capacity() < length {
                 *array = Vec::new();
+                array.reserve_exact(length);
             }
-            array.reserve_exact(length);
         }
-        exact(&mut arrays.values, self.values, trim);
-        exact(&mut arrays.flags, self.flags, trim);
-        exact(&mut arrays.weights, self.weights, trim);
-        exact(&mut arrays.uvw, self.uvw, trim);
-        exact(&mut arrays.time_offsets_s, self.times, trim);
-        exact(&mut arrays.centroid_offsets_s, self.centroid, trim);
-        exact(&mut arrays.interval_s, self.interval, trim);
-        exact(&mut arrays.exposure_s, self.exposure, trim);
-        exact(&mut arrays.field, self.times, trim);
-        exact(&mut arrays.scan, self.scan, trim);
-        exact(&mut arrays.fragments, self.times, trim);
+        exact(&mut arrays.values, self.values);
+        exact(&mut arrays.flags, self.flags);
+        exact(&mut arrays.weights, self.weights);
+        exact(&mut arrays.uvw, self.uvw);
+        exact(&mut arrays.time_offsets_s, self.times);
+        exact(&mut arrays.centroid_offsets_s, self.centroid);
+        exact(&mut arrays.interval_s, self.interval);
+        exact(&mut arrays.exposure_s, self.exposure);
+        exact(&mut arrays.field, self.times);
+        exact(&mut arrays.scan, self.scan);
+        exact(&mut arrays.fragments, self.times);
     }
 }
 
@@ -305,6 +304,21 @@ impl BatchBuffers {
         header: BatchHeader,
         catalogue: &Arc<Catalogue>,
     ) -> Result<BatchFill<'_>, ObservationError> {
+        self.begin_with_limit(header, catalogue, usize::MAX)
+    }
+
+    /// Begin filling within a temporary byte limit as well as this buffer's
+    /// envelope. A partition can leave part of its budget for cursor state
+    /// even when it borrows buffers sized for a larger partition.
+    ///
+    /// # Errors
+    /// As [`Self::begin`], with either bound able to refuse the batch.
+    pub fn begin_with_limit(
+        &mut self,
+        header: BatchHeader,
+        catalogue: &Arc<Catalogue>,
+        limit: usize,
+    ) -> Result<BatchFill<'_>, ObservationError> {
         self.clear();
         let entry = context(&header, catalogue)?;
         let lengths = Lengths::of(
@@ -312,19 +326,19 @@ impl BatchBuffers {
             entry.baselines.len(),
             header.correlations.products(entry).len(),
         )?;
-        let trim = match self.envelope {
-            Some(envelope) if lengths.bytes() > envelope => {
-                return Err(ObservationError::InvalidRequest {
-                    reason: format!(
-                        "a batch of {} B exceeds its buffer's {envelope} B envelope",
-                        lengths.bytes()
-                    ),
-                });
-            }
-            Some(envelope) => lengths.retained(&self.arrays) > envelope,
-            None => false,
-        };
-        lengths.reserve(&mut self.arrays, trim);
+        let envelope = self.envelope.map_or(limit, |envelope| envelope.min(limit));
+        if lengths.bytes() > envelope {
+            return Err(ObservationError::InvalidRequest {
+                reason: format!(
+                    "a batch of {} B exceeds its buffer's {envelope} B envelope",
+                    lengths.bytes()
+                ),
+            });
+        }
+        if lengths.retained(&self.arrays) > envelope {
+            self.arrays = BatchArrays::default();
+        }
+        lengths.reserve(&mut self.arrays);
         Ok(BatchFill {
             buffers: self,
             header,
