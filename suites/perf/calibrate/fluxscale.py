@@ -9,7 +9,6 @@ the timing. Fresh Python memory/import costs are measured separately.
 from __future__ import annotations
 import argparse
 import contextlib
-import io
 import json
 import os
 from pathlib import Path
@@ -21,7 +20,7 @@ import sys
 import tempfile
 import time
 
-from lifecycle import usage, block_io, evict_files
+from lifecycle import usage, block_io, evict_files, capture_stderr
 
 
 @contextlib.contextmanager
@@ -90,7 +89,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--vis', type=Path, required=True)
     parser.add_argument('--gain', type=Path, required=True)
-    parser.add_argument('--native-bin', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--repeat-input', type=int, default=1)
     parser.add_argument('--repeats', type=int, default=5)
@@ -100,8 +98,6 @@ def main():
     vis, original = args.vis.resolve(), args.gain.resolve()
     args.out = args.out.resolve()
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    os.environ['CASARS_CALIBRATE_BIN'] = str(args.native_bin.resolve())
-    os.environ['CASARS_REQUIRE_TASK_BINARIES'] = '1'
     os.environ['CASA_RS_CALIBRATION_TIMING'] = '1'
     import casatasks as casa
     from casars import tasks as native
@@ -134,20 +130,16 @@ def main():
                 reset_history()
                 if args.cache == 'cold':
                     evict_files(vis, gain)
-                captured = io.StringIO()
-                before_io, before_cpu = block_io(), usage()
-                preload = os.environ.pop('LD_PRELOAD', None) if name == 'native' else None
-                start = time.perf_counter()
-                try:
-                    with contextlib.redirect_stderr(captured):
-                        value = (casa if name == 'casa' else native).fluxscale(**base, **extra, fluxtable=str(path))
-                finally:
-                    if preload is not None:
-                        os.environ['LD_PRELOAD'] = preload
-                wall = time.perf_counter()-start
-                after_io, after_cpu = block_io(), usage()
+                with capture_stderr() as captured:
+                    before_io, before_cpu = block_io(), usage()
+                    start = time.perf_counter()
+                    value = (casa if name == 'casa' else native).fluxscale(**base, **extra, fluxtable=str(path))
+                    wall = time.perf_counter()-start
+                    after_io, after_cpu = block_io(), usage()
+                    captured.seek(0)
+                    diagnostics = captured.read().splitlines()
                 phases, peaks = {}, []
-                for line in captured.getvalue().splitlines():
+                for line in diagnostics:
                     if line.startswith('calibration_phase '):
                         _, phase, duration = line.split()
                         phases[phase] = phases.get(phase, 0.) + float(duration)

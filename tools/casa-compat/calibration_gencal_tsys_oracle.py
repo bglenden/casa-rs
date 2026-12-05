@@ -4,7 +4,6 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 import shutil
 
@@ -73,11 +72,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', required=True, type=Path, help='One-window NGC 5921 VLA MS')
     parser.add_argument('--work', required=True, type=Path)
-    parser.add_argument('--native-bin', required=True, type=Path)
     args = parser.parse_args()
     assert casa.version_string() == '6.7.6.14'
-    os.environ['CASARS_CALIBRATE_BIN'] = str(args.native_bin.resolve())
-    os.environ['CASARS_REQUIRE_TASK_BINARIES'] = '1'
     from casars import tasks as native
 
     source = args.source.resolve()

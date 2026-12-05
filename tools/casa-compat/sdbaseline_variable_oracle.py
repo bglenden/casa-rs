@@ -111,9 +111,8 @@ def check_mixed(product, table, spectra, flags):
         np.testing.assert_allclose(main.getcell('WEIGHT', 0), weight, rtol=5e-6)
 
 
-def check_native_verbose(root, source, params):
-    binary = os.environ.get('CASARS_CALIBRATE_BIN', 'calibrate')
-    arguments = [binary, 'sdbaseline', '--infile', str(source), '--blfunc', 'variable',
+def check_native_verbose(root, source, params, native_bin):
+    arguments = [str(native_bin), 'sdbaseline', '--infile', str(source), '--blfunc', 'variable',
                  '--blparam', str(params), '--blformat=', '--no-save-last']
     env = os.environ | {'CASA_RS_LOG_STDERR_PRIORITY': 'INFO'}
     quiet = subprocess.run([*arguments, '--outfile', str(root / 'quiet.ms')],
@@ -129,6 +128,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('work', type=Path)
     parser.add_argument('--reference-only', action='store_true')
+    parser.add_argument('--native-bin', type=Path, default=Path('calibrate'),
+                        help='Built calibrate executable for the native CLI check')
     args = parser.parse_args()
     root = args.work.resolve()
     root.mkdir()
@@ -158,7 +159,7 @@ def main():
         compare_outputs(products['casa'][0], products['native'][0])
         compare_baselines(products['casa'][1], products['native'][1])
         compare_reports(root / 'mixed-casa', root / 'mixed-native')
-        check_native_verbose(root, source, mixed)
+        check_native_verbose(root, source, mixed, args.native_bin)
 
     for producer, (fit, table) in products.items():
         for reader, factory in tools.items():
