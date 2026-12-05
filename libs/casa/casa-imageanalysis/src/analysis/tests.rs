@@ -51,6 +51,68 @@ fn parse_indices_expands_casa_range() {
 }
 
 #[test]
+fn immath_preserves_the_beams_of_selected_channels_and_stokes() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("iquv.image");
+    let output = root.path().join("q.image");
+    let mut coordinates = CoordinateSystem::new();
+    coordinates.add_coordinate(DirectionCoordinate::new(
+        DirectionRef::J2000,
+        Projection::new(ProjectionType::SIN),
+        [1.2, -0.4],
+        [-2.0e-6, 2.0e-6],
+        [1.0, 0.0],
+    ));
+    coordinates.add_coordinate(StokesCoordinate::new(vec![
+        StokesType::I,
+        StokesType::Q,
+        StokesType::U,
+        StokesType::V,
+    ]));
+    coordinates.add_coordinate(SpectralCoordinate::new(
+        FrequencyRef::LSRK,
+        230.0e9,
+        2.0e6,
+        0.0,
+        230.0e9,
+    ));
+    let beams = ImageBeamSet::from_grid(
+        (0..3)
+            .map(|chan| {
+                (0..4)
+                    .map(|pol| GaussianBeam::new((2 + 4 * chan + pol) as f64 * 1e-6, 1e-6, 0.0))
+                    .collect()
+            })
+            .collect(),
+    );
+    let mut image = PagedImage::<f32>::create(vec![3, 2, 4, 3], coordinates, &source).unwrap();
+    image
+        .set_image_info(&ImageInfo {
+            beam_set: beams.clone(),
+            ..ImageInfo::default()
+        })
+        .unwrap();
+    image.save().unwrap();
+    drop(image);
+
+    let result = immath(&ImmathRequest {
+        imagename: vec![source],
+        outfile: output.clone(),
+        expr: "IM0".into(),
+        stokes: Some("Q".into()),
+        chans: Some("1~2".into()),
+        ..ImmathRequest::default()
+    })
+    .unwrap();
+    assert_eq!(result.shape, [3, 2, 1, 2]);
+    let image = PagedImage::<f32>::open(&output).unwrap();
+    let selected = image.image_info().unwrap().beam_set;
+    assert_eq!(selected.shape(), (2, 1));
+    assert_eq!(selected.beam(0, 0), beams.beam(1, 1));
+    assert_eq!(selected.beam(1, 0), beams.beam(2, 1));
+}
+
+#[test]
 fn image_analysis_task_dispatch_roundtrips_real_image_products() {
     let temp = tempfile::tempdir().unwrap();
     let source_path = temp.path().join("source.image");
