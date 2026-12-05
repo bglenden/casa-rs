@@ -175,14 +175,52 @@ with its saved model and mask, `calcpsf=False`, `calcres=False` and 322
 more iterations. All seven restored and diagnostic products agreed with
 CASA's archived 500-iteration result, with exact masks and a largest
 normalized RMS difference of `1.22e-5`. The four differences from the
-two independent 500-iteration guide replays remain visible above.
+two independent 500-iteration replays remain visible above. In the
+independent option 2 control on the same `CORRECTED_DATA`, the
+spectral-index mask disagreement is at zero-based pixel `(795, 505)`.
+The restored Taylor 0 intensity there is 30.3603 μJy/beam in CASA and
+30.2304 μJy/beam in casa-rs. These values fall on opposite sides of the
+respective 30.3462 and 30.3466 μJy/beam cutoffs. Applying each measured
+cutoff to its own image reproduces both saved masks exactly.
+The largest common-valid difference, 0.322, is at `(798, 531)`.
+For the 148 common-valid pixels with CASA Taylor 0 intensity at least
+1 mJy/beam, the largest absolute spectral-index difference is 0.00695.
+[Independent and shared-checkpoint images](artifacts/vla-imaging-follow-up.pdf)
+
+## 9,600-square widefield diagnostic
+
+CASA completed the guide's `niter=0` widefield run with 18 W-projection
+planes. The full native product plan requested 24,396,013,150 bytes, with
+19,029,457,843 bytes available to the job on the 24 GiB Mac mini.
+
+Using the same MeasurementSet, DATA column, 9,600-square grid,
+0.2 arcsecond cells, `pblimit=-0.1` and 18 W-projection planes, the
+native run completed with `restoration=False`. Mask comparisons cover
+each full product. Numerical checks use common valid pixels, including
+all 92,160,000 dirty image, PSF and residual pixels and the 12,024,717
+valid primary-beam pixels. The CASA restored dirty image and its residual
+have identical pixels and masks. The `Jy/beam` label and
+restoring beam belong to the restored image. The native residual is
+unitless and the diagnostic run does not produce a restored image.
+
+| Native product | CASA reference | Normalized RMS | Mask disagreements |
+| --- | --- | ---: | ---: |
+| PSF | PSF | `1.12e-7` | 0 |
+| Residual | Residual | `2.04e-7` | 0 |
+| Residual | Restored dirty image | `2.04e-7` | 0 |
+| Primary beam | Primary beam | 0 | 0 |
+| Sum of weights | Sum of weights | 0 | 0 |
+
+The maximum residual difference is `1.40e-9` in the stored pixel values.
+The widefield comparison shows a full-field view and a pixel-resolved
+source cutout. [Widefield images](artifacts/vla-imaging-follow-up.pdf)
 
 ## Remaining guide coverage
 
 | Guide coverage | Status |
 | --- | --- |
 | Figures 1 and 4–13 | Paired visual evidence and numeric comparisons. Figure 11 uses a static overlay rendered from the two saved gain tables. The accepted PlotMS scope covers static figures. |
-| Figures 2A and 2B | CASA completed the 9,600-square dirty image with 18 W-projection planes. On the current native build, product admission requires 24.40 GB, with 19.03 GB available to the job on the 24 GiB Mac mini. |
+| Figures 2A and 2B | The paired widefield evidence compares the CASA restored pixels with the native dirty residual. Native restored-image publication and the original screenshot comparison remain open. |
 | Figures 3A–3D | Interactive mask and residual screenshots. The archive contains the resulting mask used by the headless clean. |
 
 [PlotMS overlay context](https://github.com/bglenden/casa-rs/issues/1032)
