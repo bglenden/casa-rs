@@ -196,7 +196,61 @@ pub(super) fn shared_tile_cache_entry_count_for_table(table_path: &Path) -> usiz
         .count()
 }
 
+// A bounded invalidation token for retained readers. A hash collision can
+// cause a harmless header reopen, so there is no registry of live paths.
+const INVALIDATION_SLOTS: usize = 256;
+static INVALIDATIONS: [std::sync::atomic::AtomicU64; INVALIDATION_SLOTS] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; INVALIDATION_SLOTS];
+
+fn invalidation_slot(table_path: &Path) -> Option<usize> {
+    #[cfg(unix)]
+    {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = std::fs::metadata(table_path).ok()?;
+        let mut hash = DefaultHasher::new();
+        (metadata.dev(), metadata.ino()).hash(&mut hash);
+        Some(hash.finish() as usize % INVALIDATION_SLOTS)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = table_path;
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TableCacheGeneration {
+    slot: usize,
+    captured: u64,
+}
+
+impl TableCacheGeneration {
+    pub(super) fn capture(table_path: &Path) -> Option<Self> {
+        let slot = invalidation_slot(table_path)?;
+        let captured = INVALIDATIONS[slot].load(std::sync::atomic::Ordering::Acquire);
+        Some(Self { slot, captured })
+    }
+
+    pub(super) fn is_current(self) -> bool {
+        INVALIDATIONS[self.slot].load(std::sync::atomic::Ordering::Acquire) == self.captured
+    }
+}
+
+pub(crate) fn advance_table_cache_write_generation(table_path: &Path) {
+    if let Some(slot) = invalidation_slot(table_path) {
+        INVALIDATIONS[slot].fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
 pub(crate) fn invalidate_shared_tile_cache_for_table(table_path: &Path) {
+    advance_table_cache_write_generation(table_path);
+    evict_shared_tile_cache_for_table(table_path);
+}
+
+/// A new handle reads current tile bytes without advancing the native write generation.
+pub(crate) fn evict_shared_tile_cache_for_table(table_path: &Path) {
     let table_path = tile_cache_table_path(table_path);
     let mut cache = SHARED_TILE_CACHE
         .lock()

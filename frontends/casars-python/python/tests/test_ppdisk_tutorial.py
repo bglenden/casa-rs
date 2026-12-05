@@ -8,11 +8,12 @@ import unittest
 from pathlib import Path
 import sys
 
+import numpy as np
 import pytest
 
 SIMULATION_TOOLS = Path(__file__).resolve().parents[4] / "tools" / "simulation"
 sys.path.insert(0, str(SIMULATION_TOOLS))
-from compare_ppdisk_tutorial import compare_coordinates
+from compare_ppdisk_tutorial import compare_coordinates, compare_utc_seconds
 
 
 class CoordinateComparison(unittest.TestCase):
@@ -36,11 +37,27 @@ class CoordinateComparison(unittest.TestCase):
             compare_coordinates(actual, expected)
 
 
+def test_time_comparison_allows_one_float64_step_in_utc_seconds():
+    expected = np.array([4895221214.486427, 4895221224.486427])
+    rounded = np.nextafter(expected, -np.inf)
+    utc = dict(MEASINFO=dict(type="epoch", Ref="UTC"), QuantumUnits=["s"])
+    assert compare_utc_seconds(rounded, expected, utc, utc) == np.spacing(expected[0])
+    for invalid in (np.nextafter(rounded, -np.inf), expected - 35, expected + 86400):
+        with pytest.raises(AssertionError):
+            compare_utc_seconds(invalid, expected, utc, utc)
+    tai = {**utc, "MEASINFO": {"type": "epoch", "Ref": "TAI"}}
+    days = {**utc, "QuantumUnits": ["d"]}
+    offset = dict(utc["MEASINFO"], RefOffMsr=dict(type="epoch", refer="UTC",
+                                               m0=dict(value=1., unit="d")))
+    shifted = {**utc, "MEASINFO": offset}
+    for invalid_metadata in (tai, days, shifted):
+        with pytest.raises(AssertionError):
+            compare_utc_seconds(expected, expected, invalid_metadata, utc)
+
+
 def test_native_tutorial_renders_and_retains_both_stages(tmp_path):
     pytest.importorskip("matplotlib")
     fits = pytest.importorskip("astropy.io.fits")
-    import numpy as np
-
     model = tmp_path / "disk.fits"
     header = fits.Header()
     header.update(

@@ -129,6 +129,16 @@ fn a_partial_save_keeps_the_unwritten_managers_cached_tiles() {
     ))
     .unwrap();
     let cache_path = root.canonicalize().unwrap();
+    #[cfg(unix)]
+    let header_generation = super::super::shared_cache::TableCacheGeneration::capture(&cache_path)
+        .expect("native table generation");
+    #[cfg(unix)]
+    {
+        Table::open_metadata_only(TableOptions::new(&root)).unwrap();
+        assert!(header_generation.is_current());
+        Table::open_metadata_for_construction(TableOptions::new(&root), 0).unwrap();
+        assert!(header_generation.is_current());
+    }
     let sequence = |column| {
         table
             .data_manager_info()
@@ -169,6 +179,8 @@ fn a_partial_save_keeps_the_unwritten_managers_cached_tiles() {
         .prepare_write()
         .save_selected_rows(&["MODEL_DATA"], &[0])
         .unwrap();
+    #[cfg(unix)]
+    assert!(!header_generation.is_current());
     assert_eq!(
         reader.get_array_cells_owned_uncached("DATA", &[0]).unwrap(),
         data
@@ -297,6 +309,73 @@ fn selected_bool_reads_do_not_reuse_tiles_from_stale_metadata() {
         assert_eq!(flags, [true], "stale case {index}");
     }
     reset_table_cache_budget_for_tests();
+}
+
+#[cfg(unix)]
+#[test]
+fn concurrent_handles_observe_cache_invalidation_through_a_path_alias() {
+    let root = tempdir().expect("temporary table path");
+    let table_path = root.path().join("table");
+    std::fs::create_dir(&table_path).expect("table directory");
+    let alias = root.path().join("alias");
+    std::os::unix::fs::symlink(&table_path, &alias).expect("table alias");
+    let generation = super::super::shared_cache::TableCacheGeneration::capture(&table_path)
+        .expect("native table generation");
+    invalidate_shared_tile_cache_for_table(&alias);
+    assert!(!generation.is_current());
+}
+
+#[test]
+fn whole_cell_reads_use_the_current_layout_after_a_same_path_rewrite() {
+    let _guard = shared_table_cache_test_guard();
+    let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+        "data",
+        PrimitiveType::Float32,
+        vec![1, 1],
+    )])
+    .expect("schema");
+    let mut table = Table::with_schema(schema);
+    for row in 0..8 {
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "data",
+                Value::Array(ArrayValue::Float32(ArrayD::from_elem(
+                    IxDyn(&[1, 1]),
+                    row as f32,
+                ))),
+            )]))
+            .expect("add row");
+    }
+    let dir = tempdir().expect("tempdir");
+    let root = dir.path().join("rewritten-tile-shape.table");
+    let save = |tile_rows| {
+        table
+            .save(
+                TableOptions::new(&root)
+                    .with_data_manager(DataManagerKind::TiledShapeStMan)
+                    .with_tile_shape(vec![1, 1, tile_rows]),
+            )
+            .expect("save table");
+    };
+    save(2);
+    let old = Table::open(TableOptions::new(&root)).expect("open original table");
+    old.get_array_cells_2d_channel_range_typed_uncached("data", &[0], 0, 1)
+        .expect("retain original header");
+    save(4);
+    let current = Table::open(TableOptions::new(&root)).expect("open rewritten table");
+
+    for (handle, index) in [(&old, 0usize), (&current, 3)] {
+        let values = handle
+            .get_array_cells_owned("data", &[index])
+            .expect("read whole cell");
+        assert_eq!(
+            values,
+            vec![Some(ArrayValue::Float32(ArrayD::from_elem(
+                IxDyn(&[1, 1]),
+                index as f32,
+            )))],
+        );
+    }
 }
 
 #[test]

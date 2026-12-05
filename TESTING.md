@@ -159,7 +159,7 @@ checks public SIGINT, retry, aggregate backups and per-partition HISTORY.
 
 ```sh
 "$CASA_RS_CASA_PYTHON" tools/casa-compat/applycal_mms_oracle.py \
-    --work target/mms-applycal --native-bin target/debug/calibrate --interruptions
+    --work target/mms-applycal --interruptions
 ```
 
 The legacy solver SIGINT tests use fresh independent CASA 6.7.6.14 products.

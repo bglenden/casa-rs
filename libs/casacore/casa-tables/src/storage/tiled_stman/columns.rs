@@ -190,12 +190,21 @@ pub(crate) fn load_tiled_column_rows(
     bound_cols: &[(usize, &PlainColumnEntry)],
     target_desc_idx: usize,
     selected_rows: &[usize],
+    retained: Option<&TiledReadMetadata>,
 ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
     let header_path = table_path.join(format!("table.f{}", dm.seq_nr));
-    let (variant, header) = read_tiled_header(&header_path)?;
+    let current = retained.and_then(|metadata| metadata.current_header(dm.seq_nr, &header_path));
+    let owned_variant;
+    let (variant, header) = if let Some(metadata) = current {
+        (&metadata.variant, Cow::Borrowed(&metadata.header))
+    } else {
+        let (variant, header) = read_tiled_header(&header_path)?;
+        owned_variant = variant;
+        (&owned_variant, Cow::Owned(header))
+    };
     let (header, target_col_idx) = tile_target(
-        &variant,
-        Cow::Owned(header),
+        variant,
+        header,
         table_desc,
         bound_cols,
         target_desc_idx,
@@ -222,9 +231,9 @@ pub(crate) fn load_tiled_column_rows(
         ),
         TiledVariant::Shape {
             nr_used_row_map,
-            ref row_map,
-            ref cube_map,
-            ref pos_map,
+            row_map,
+            cube_map,
+            pos_map,
             ..
         } => load_tiled_column_rows_shape_variant(
             table_path,
@@ -236,7 +245,7 @@ pub(crate) fn load_tiled_column_rows(
             elem_size,
             selected_rows,
             &ShapeRowMapping {
-                nr_used_row_map,
+                nr_used_row_map: *nr_used_row_map,
                 row_map,
                 cube_map,
                 pos_map,
@@ -253,9 +262,9 @@ pub(crate) fn load_tiled_column_rows(
             selected_rows,
         ),
         TiledVariant::Data {
-            ref row_map,
-            ref cube_map,
-            ref pos_map,
+            row_map,
+            cube_map,
+            pos_map,
             ..
         } => load_tiled_column_rows_data_variant(
             table_path,

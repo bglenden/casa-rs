@@ -800,11 +800,16 @@ pub(crate) fn cpp_write_ssm_long_strings_by_column(
 /// Update the long-string table at `path` in C++ casacore, then reopen it
 /// there and check every cell.
 #[cfg(has_casacore_cpp)]
-pub(crate) fn cpp_update_ssm_long_strings(path: &std::path::Path) -> Result<(), String> {
+pub(crate) fn cpp_update_ssm_long_strings(
+    path: &std::path::Path,
+    repeat: bool,
+) -> Result<(), String> {
     let c_path =
         CasacoreOracleRuntime::c_path("table path", path).map_err(|error| error.to_string())?;
     let mut error: *mut std::ffi::c_char = std::ptr::null_mut();
-    let rc = unsafe { cpp_table_update_ssm_long_strings(c_path.as_ptr(), &mut error) };
+    let rc = unsafe {
+        cpp_table_update_ssm_long_strings(c_path.as_ptr(), i32::from(repeat), &mut error)
+    };
     unsafe {
         CasacoreOracleRuntime::cpp_status(
             "table.update_ssm_long_strings",
@@ -814,6 +819,25 @@ pub(crate) fn cpp_update_ssm_long_strings(path: &std::path::Path) -> Result<(), 
         )
     }
     .map_err(|error| error.to_string())
+}
+
+/// Append to the large-index fixture and independently verify it after reopening.
+#[cfg(has_casacore_cpp)]
+pub(crate) fn cpp_append_ssm_index_rows(
+    path: &std::path::Path,
+    count: u32,
+) -> Result<(), OracleError> {
+    let path = CasacoreOracleRuntime::c_path("table path", path)?;
+    let mut error = std::ptr::null_mut();
+    let rc = unsafe { cpp_table_append_ssm_index_rows(path.as_ptr(), count, &mut error) };
+    unsafe {
+        CasacoreOracleRuntime::cpp_status(
+            "table.append_ssm_index_rows",
+            rc,
+            error,
+            cpp_table_free_error,
+        )
+    }
 }
 
 /// C++ casacore's account of the StandardStMan holding column `NAME` of

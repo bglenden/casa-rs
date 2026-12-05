@@ -1,0 +1,174 @@
+{
+  "issue": 2425,
+  "date": "2026-12-04",
+  "replay": "tools/casa-compat/tclean_cloud_replay.py",
+  "archive": "IF-8 kernels, frozen CASA-import cfcaches and CASA products",
+  "oracle": {
+    "casatasks": "6.7.6.14",
+    "casatools": "6.7.6-14"
+  },
+  "native_revision": "f7b7c987991ecb083b15de9273d87d00da25e5e4",
+  "native_binary_sha256": "9ef3dd6aee4ac1201db4fd27ad45d89fc8a149b67ed706286642df391162ec91",
+  "runtime": {
+    "backend": "cpu",
+    "workers": 1,
+    "gridprecision": "f64",
+    "fftw": "3.3.11 static arm64 NEON",
+    "usepointing": false
+  },
+  "scope": "The frozen CASA request explicitly sets conjbeams=True. The old translated request inherited False. The replay now uses the saved CASA arguments and the same cache. It applies the existing scoped weak Taylor weight rule and preserves the 5e-5 sum-weight limit.",
+  "factorial": [
+    {
+      "name": "mawproject-mtmfs-dirty",
+      "datacolumn": "corrected",
+      "conjbeams": false,
+      "sumwt_metric": 0.002035272704142203,
+      "residual_tt1_nrms": 0.7194362879828987
+    },
+    {
+      "name": "mawproject-mtmfs-dirty",
+      "datacolumn": "corrected",
+      "conjbeams": true,
+      "sumwt_metric": 0.0,
+      "residual_tt1_nrms": 1.1555060745183751e-07
+    },
+    {
+      "name": "mawproject-mtmfs-dirty",
+      "datacolumn": "data",
+      "conjbeams": false,
+      "sumwt_metric": 0.002035272704142203,
+      "residual_tt1_nrms": 0.7194362879828987
+    },
+    {
+      "name": "mawproject-mtmfs-dirty",
+      "datacolumn": "data",
+      "conjbeams": true,
+      "sumwt_metric": 0.0,
+      "residual_tt1_nrms": 1.1555060745183751e-07
+    }
+  ],
+  "cases": {
+    "mawproject-mtmfs-dirty": {
+      "archived_request_sha256": "1f765ab70a69c5c97562bae9a38a37ffc4eb1061bf8136d306671af3c2c188fe",
+      "archived_reference_history": [
+        "version: 6.7.6-14 CASAtools:v1.0.0"
+      ],
+      "product_count": 18,
+      "all_product_checks_passed": true,
+      "max_non_weak_product_nrms": {
+        "product": ".alpha",
+        "nrms": 1.8799911376984302e-07
+      },
+      "sumwt": {
+        ".sumwt.tt0": [
+          26595.078125
+        ],
+        ".sumwt.tt1": [
+          11.824540138244629
+        ],
+        ".sumwt.tt2": [
+          719.037353515625
+        ]
+      },
+      "sumwt_metric": 0.0,
+      "weak_taylor_weight": {
+        "rule": "tclean-weak-taylor-weight-v1",
+        "raw_nrms": 0.0016186817655892587,
+        "matrix_l2": 2.4973208969378168e-09,
+        "peak_pb": 2.2910609551047614e-08,
+        "positive_scale_pb_cells": 70963
+      },
+      "pixel_masks_equal": true,
+      "selected_counts": {
+        "iterdone": {
+          "native": 0,
+          "casa": 0,
+          "passed": true
+        },
+        "nmajordone": {
+          "native": 1,
+          "casa": 1,
+          "passed": true
+        },
+        "stopcode": {
+          "native": 3,
+          "casa": 3,
+          "passed": true
+        }
+      },
+      "selected_scalars": {
+        "maxpsfsidelobe": {
+          "native": 0,
+          "casa": 0,
+          "passed": true
+        },
+        "cyclethreshold": {
+          "native": 0,
+          "casa": 0,
+          "passed": true
+        }
+      }
+    },
+    "mawproject-mtmfs-hogbom": {
+      "archived_request_sha256": "cebc5044087abb7d13f365640353c3914fd943f107b4b54a32f7e0c3938149e0",
+      "archived_reference_history": [
+        "version: 6.7.6-14 CASAtools:v1.0.0"
+      ],
+      "product_count": 19,
+      "all_product_checks_passed": true,
+      "max_non_weak_product_nrms": {
+        "product": ".model.tt1",
+        "nrms": 1.022183242246801e-05
+      },
+      "sumwt": {
+        ".sumwt.tt0": [
+          26595.078125
+        ],
+        ".sumwt.tt1": [
+          11.824540138244629
+        ],
+        ".sumwt.tt2": [
+          719.037353515625
+        ]
+      },
+      "sumwt_metric": 0.0,
+      "weak_taylor_weight": {
+        "rule": "tclean-weak-taylor-weight-v1",
+        "raw_nrms": 0.0016186817655892587,
+        "matrix_l2": 2.4973208969378168e-09,
+        "peak_pb": 2.2910609551047614e-08,
+        "positive_scale_pb_cells": 70963
+      },
+      "pixel_masks_equal": true,
+      "selected_counts": {
+        "iterdone": {
+          "native": 30,
+          "casa": 30,
+          "passed": true
+        },
+        "nmajordone": {
+          "native": 3,
+          "casa": 3,
+          "passed": true
+        },
+        "stopcode": {
+          "native": 1,
+          "casa": 1,
+          "passed": true
+        }
+      },
+      "selected_scalars": {
+        "maxpsfsidelobe": {
+          "native": 0.1253381073474884,
+          "casa": 0.1253381073474884,
+          "passed": true
+        },
+        "cyclethreshold": {
+          "native": 0.005233279895037413,
+          "casa": 0.005233282223343849,
+          "passed": true
+        }
+      }
+    }
+  }
+}

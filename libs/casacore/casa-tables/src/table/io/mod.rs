@@ -93,7 +93,7 @@ impl Table {
             );
         }
         if retire_cached_tiles {
-            crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(&options.path);
+            crate::storage::tiled_stman::evict_shared_tile_cache_for_table(&options.path);
             if profile_open {
                 tracing::debug!(target: crate::storage::TABLE_OPEN_PROFILE,
                     "table_open_profile path={} stage=invalidate_shared_tile_cache elapsed_s={:.3}",
@@ -187,7 +187,7 @@ impl Table {
     /// This is a Rust-specific optimization; casacore C++ does not expose a
     /// direct equivalent on `Table`.
     pub fn open_metadata_only(options: TableOptions) -> Result<Self, TableError> {
-        crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(&options.path);
+        crate::storage::tiled_stman::evict_shared_tile_cache_for_table(&options.path);
         let storage = CompositeStorage;
         let snapshot = storage.load_metadata_only(&options.path)?;
         Ok(Self {
@@ -224,7 +224,7 @@ impl Table {
         options: TableOptions,
         row_count: usize,
     ) -> Result<Self, TableError> {
-        crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(&options.path);
+        crate::storage::tiled_stman::evict_shared_tile_cache_for_table(&options.path);
         let storage = CompositeStorage;
         let snapshot = storage.load_metadata_only(&options.path)?;
         Ok(Self {

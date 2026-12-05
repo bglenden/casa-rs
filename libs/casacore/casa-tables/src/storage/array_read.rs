@@ -54,6 +54,7 @@ impl CompositeStorage {
                 column,
                 selected_rows,
                 row_hint,
+                None,
             ),
             TableDatResult::Concat(concat) => {
                 self.load_concat_rows(table_path, &concat, selected_rows, |path, local| {
@@ -401,12 +402,13 @@ impl CompositeStorage {
         column: &str,
         selected_rows: &[usize],
         row_hint: Option<u64>,
+        tiled: Option<&TiledReadMetadata>,
     ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
         if selected_rows.is_empty() {
             return Ok(Vec::new());
         }
         if let Some(values) =
-            self.load_selected_array_cells(table_path, table_dat, column, selected_rows)?
+            self.load_selected_array_cells(table_path, table_dat, column, selected_rows, tiled)?
         {
             return Ok(values);
         }
@@ -428,6 +430,7 @@ impl CompositeStorage {
         table_dat: &TableDatContents,
         column: &str,
         selected_rows: &[usize],
+        tiled: Option<&TiledReadMetadata>,
     ) -> Result<Option<Vec<Option<ArrayValue>>>, StorageError> {
         let desc_idx = table_dat
             .table_desc
@@ -476,6 +479,7 @@ impl CompositeStorage {
                 &compression,
                 col_desc.require_primitive_type()?,
                 selected_rows,
+                tiled,
             )?;
             return Ok(Some(cells));
         }
@@ -520,6 +524,7 @@ impl CompositeStorage {
                     &bound_cols,
                     desc_idx,
                     selected_rows,
+                    tiled,
                 )
                 .map(Some)
             }
@@ -567,6 +572,7 @@ impl CompositeStorage {
         compression: &ComplexCompression,
         target_type: casa_core::PrimitiveType,
         rows: &[usize],
+        tiled: Option<&TiledReadMetadata>,
     ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
         if column_is_virtual(table_dat, &compression.stored) {
             return Err(StorageError::FormatMismatch(
@@ -579,6 +585,7 @@ impl CompositeStorage {
             &compression.stored,
             rows,
             None,
+            tiled,
         )?;
         let (scales, offsets) = match &compression.scale {
             ComplexScale::Fixed { scale, offset } => {

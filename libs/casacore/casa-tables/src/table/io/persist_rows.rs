@@ -10,6 +10,7 @@ struct TileManagerInvalidation<'a> {
 
 impl Drop for TileManagerInvalidation<'_> {
     fn drop(&mut self) {
+        crate::storage::tiled_stman::advance_table_cache_write_generation(self.table);
         for manager in self.managers {
             crate::storage::tiled_stman::invalidate_shared_tile_cache_for_manager(
                 self.table,
