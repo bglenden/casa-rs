@@ -87,11 +87,19 @@ impl CasaLoggingConfig {
     /// Returns [`CliLoggingError::InvalidEnvPriority`] if an environment
     /// variable holds an unknown priority name.
     pub fn from_env() -> Result<Self, CliLoggingError> {
+        let table_path = std::env::var_os("CASA_RS_LOG_TABLE").map(PathBuf::from);
+        let fallback_priority = if table_path.is_none()
+            && std::env::var_os("CASA_RS_CALIBRATION_TIMING").is_some()
+        {
+            CasaPriority::Debug1
+        } else {
+            CasaPriority::Warn
+        };
         Ok(Self {
-            table_path: std::env::var_os("CASA_RS_LOG_TABLE").map(PathBuf::from),
+            table_path,
             table_priority: env_priority("CASA_RS_LOG_TABLE_PRIORITY")?
                 .unwrap_or(CasaPriority::Info),
-            stderr_priority: env_stderr_priority("CASA_RS_LOG_STDERR_PRIORITY")?,
+            stderr_priority: env_stderr_priority("CASA_RS_LOG_STDERR_PRIORITY", fallback_priority)?,
         })
     }
 
@@ -143,13 +151,16 @@ fn env_priority(name: &'static str) -> Result<Option<CasaPriority>, CliLoggingEr
         .transpose()
 }
 
-fn env_stderr_priority(name: &'static str) -> Result<Option<CasaPriority>, CliLoggingError> {
+fn env_stderr_priority(
+    name: &'static str,
+    fallback: CasaPriority,
+) -> Result<Option<CasaPriority>, CliLoggingError> {
     match std::env::var(name) {
         Ok(value) if priority_is_off(&value) => Ok(None),
         Ok(value) => CasaPriority::from_str(&value)
             .map(Some)
             .map_err(|_| CliLoggingError::InvalidEnvPriority { name, value }),
-        Err(_) => Ok(Some(CasaPriority::Warn)),
+        Err(_) => Ok(Some(fallback)),
     }
 }
 
@@ -382,6 +393,7 @@ mod tests {
             std::env::remove_var("CASA_RS_LOG_TABLE");
             std::env::remove_var("CASA_RS_LOG_TABLE_PRIORITY");
             std::env::remove_var("CASA_RS_LOG_STDERR_PRIORITY");
+            std::env::remove_var("CASA_RS_CALIBRATION_TIMING");
         }
     }
 

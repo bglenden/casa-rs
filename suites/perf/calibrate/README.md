@@ -60,8 +60,12 @@ before each call, outside timing. Block-I/O counters verify physical reads;
 user and system CPU are recorded separately. The local cold-read baseline
 records its own physical-read count too.
 
-The native solver phases use `CASA_RS_CALIBRATION_TIMING=1`; the input phase
-includes selection, read/decode and averaging. `solve_read_decode` and
+Native phase metrics are DEBUG1 records from `casa_calibration::timing`.
+`CASA_RS_CALIBRATION_TIMING=1` sets the default CLI and Python stderr sink
+to DEBUG1 when `CASA_RS_LOG_STDERR_PRIORITY` and `CASA_RS_LOG_TABLE` are
+unset. CLI logging flags still apply. An explicit DEBUG1 sink can receive
+the metrics directly. The input phase includes
+selection, read/decode and averaging. `solve_read_decode` and
 `solve_accumulate` split batch input from accumulation. Read/decode includes
 format conversion, so its duration alone cannot establish a disk I/O limit.
 Profile it if low throughput or CPU time warrants investigation.

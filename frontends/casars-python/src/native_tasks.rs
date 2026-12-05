@@ -213,6 +213,9 @@ impl TaskLogging {
         let stderr_priority = match stderr.as_deref() {
             Some(value) if value.eq_ignore_ascii_case("off") => None,
             Some(value) => Some(parse_priority("CASA_RS_LOG_STDERR_PRIORITY", value)?),
+            None if path.is_none() && std::env::var_os("CASA_RS_CALIBRATION_TIMING").is_some() => {
+                Some(CasaPriority::Debug1)
+            }
             None => Some(CasaPriority::Warn),
         };
         let table_priority = match std::env::var("CASA_RS_LOG_TABLE_PRIORITY") {

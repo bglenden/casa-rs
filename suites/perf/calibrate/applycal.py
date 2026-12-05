@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 
-from lifecycle import usage, block_io, evict_files, cold_imports, capture_stderr
+from lifecycle import usage, block_io, evict_files, cold_imports, capture_stderr, calibration_messages
 
 
 def fresh(module, arguments, root):
@@ -40,7 +40,7 @@ print(json.dumps(dict(import_seconds=imports,wall_seconds=wall,python_peak_kib=p
                              env=environment, cwd=root, text=True, capture_output=True, check=True)
     result = json.loads(process.stdout.splitlines()[-1])
     result['native_peak_rss_kib'] = max(
-        (int(line.split()[1]) for line in process.stderr.splitlines()
+        (int(line.split()[1]) for line in calibration_messages(process.stderr.splitlines())
          if line.startswith('calibration_peak_rss_kib ')), default=None)
     return result
 
@@ -114,7 +114,7 @@ def main():
                           user_seconds=after_cpu['user']-before_cpu['user'],
                           system_seconds=after_cpu['system']-before_cpu['system'],
                           block_io={key: after_io[key]-before_io[key] for key in before_io},
-                          native_peak_rss_kib=max((int(line.split()[1]) for line in diagnostics
+                          native_peak_rss_kib=max((int(line.split()[1]) for line in calibration_messages(diagnostics)
                                                   if line.startswith('calibration_peak_rss_kib ')), default=None))
             if name == 'native':
                 if sys.platform.startswith('linux'):

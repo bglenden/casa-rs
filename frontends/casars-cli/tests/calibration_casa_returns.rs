@@ -275,6 +275,70 @@ fn gaincal_returns_its_tables_and_selected_data() {
 }
 
 #[test]
+fn gaincal_timing_uses_the_selected_log_sink() {
+    use casa_core::ScalarValue;
+    use casa_tables::{Table, TableOptions};
+
+    let dir = TempDir::new().unwrap();
+    let ms = common::create_gain_solve_fixture_ms(
+        dir.path(),
+        common::synthetic_tables::SyntheticGainFixtureKind::G,
+    );
+    let phase = "calibration_phase gain_";
+    for (name, legacy, table_log) in [
+        ("default", false, false),
+        ("legacy", true, false),
+        ("table", false, true),
+    ] {
+        let request = dir.path().join(format!("{name}.json"));
+        let log = dir.path().join(format!("{name}.log"));
+        std::fs::write(
+            &request,
+            json!({"surface": "gaincal", "values": {
+                "vis": ms, "caltable": format!("{name}.gcal"), "refant": "0", "minblperant": 2,
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_calibrate"));
+        command
+            .args(["gaincal", "--json-run"])
+            .arg(request)
+            .current_dir(dir.path())
+            .env_remove("CASA_RS_STATE_DIR")
+            .env_remove("CASA_RS_LOG_TABLE")
+            .env_remove("CASA_RS_LOG_TABLE_PRIORITY")
+            .env_remove("CASA_RS_LOG_STDERR_PRIORITY")
+            .env_remove("CASA_RS_CALIBRATION_TIMING");
+        if legacy {
+            command.env("CASA_RS_CALIBRATION_TIMING", "1");
+        }
+        if table_log {
+            command.arg("--log-table").arg(&log).args([
+                "--log-table-priority",
+                "DEBUG1",
+                "--log-stderr-priority",
+                "off",
+            ]);
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{name}: {stderr}");
+        assert_eq!(stderr.contains(phase), legacy, "{name}: {stderr}");
+        if table_log {
+            let log = Table::open(TableOptions::new(log)).unwrap();
+            let has_timing = (0..log.row_count()).any(|row| {
+                let message = log.cell_accessor(row, "MESSAGE").unwrap().scalar().unwrap();
+                matches!(message, ScalarValue::String(text) if text.contains(phase))
+                    && log.cell_accessor(row, "PRIORITY").unwrap().scalar().unwrap()
+                        == &ScalarValue::String("DEBUG1".into())
+            });
+            assert!(has_timing, "timing record missing from the selected table sink");
+        }
+    }
+}
+
+#[test]
 fn solvestats_counts_the_reference_antenna_flex_hands_on_to() {
     // Antenna 0, the preferred reference, has no data in the first of three
     // integrations. CASA's flex mode refers that interval to an alternate
