@@ -323,7 +323,7 @@
 <a href=#323 id=323 data-nosnippet>323</a>    <span class="doccomment">/// The cycle's first components.
 <a href=#324 id=324 data-nosnippet>324</a>    </span><span class="kw">pub </span>components: Vec&lt;ImagerMinorCycleComponent&gt;,
 <a href=#325 id=325 data-nosnippet>325</a>    <span class="doccomment">/// The x-major support the components were placed in.
-<a href=#326 id=326 data-nosnippet>326</a>    </span><span class="kw">pub </span>mask_support: Vec&lt;bool&gt;,
+<a href=#326 id=326 data-nosnippet>326</a>    </span><span class="kw">pub </span>mask_support: std::sync::Arc&lt;[bool]&gt;,
 <a href=#327 id=327 data-nosnippet>327</a>    <span class="doccomment">/// The auto-multithresh update, when it ran.
 <a href=#328 id=328 data-nosnippet>328</a>    </span><span class="kw">pub </span>auto_mask: <span class="prelude-ty">Option</span>&lt;ImagerAutoMaskDiagnostic&gt;,
 <a href=#329 id=329 data-nosnippet>329</a>}

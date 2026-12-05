@@ -289,51 +289,52 @@
 <a href=#289 id=289 data-nosnippet>289</a>                source.columns(),
 <a href=#290 id=290 data-nosnippet>290</a>                source.corrected_data_present(),
 <a href=#291 id=291 data-nosnippet>291</a>            )
-<a href=#292 id=292 data-nosnippet>292</a>        })
-<a href=#293 id=293 data-nosnippet>293</a>        .collect();
-<a href=#294 id=294 data-nosnippet>294</a>    compile_observation(ObservationSnapshotInput::new(sources))
-<a href=#295 id=295 data-nosnippet>295</a>}
-<a href=#296 id=296 data-nosnippet>296</a>
-<a href=#297 id=297 data-nosnippet>297</a><span class="kw">fn </span>alternate_selection_bytes(surveyed: <span class="kw-2">&amp;</span>Surveyed&lt;<span class="lifetime">'_</span>&gt;) -&gt; u64 {
-<a href=#298 id=298 data-nosnippet>298</a>    surveyed
-<a href=#299 id=299 data-nosnippet>299</a>        .stores
-<a href=#300 id=300 data-nosnippet>300</a>        .iter()
-<a href=#301 id=301 data-nosnippet>301</a>        .map(|store| {
-<a href=#302 id=302 data-nosnippet>302</a>            <span class="kw">let </span>windows = <span class="kw-2">&amp;</span>store.survey.spectral_windows;
-<a href=#303 id=303 data-nosnippet>303</a>            <span class="kw">let </span>channels: usize = windows
-<a href=#304 id=304 data-nosnippet>304</a>                .iter()
-<a href=#305 id=305 data-nosnippet>305</a>                .map(|window| window.frequencies_hz.len())
-<a href=#306 id=306 data-nosnippet>306</a>                .sum();
-<a href=#307 id=307 data-nosnippet>307</a>            <span class="comment">// Each window holds the catalog, three indexes and up to three
-<a href=#308 id=308 data-nosnippet>308</a>            // interval lists, each bounded by the number of physical channels.
-<a href=#309 id=309 data-nosnippet>309</a>            </span><span class="kw">let </span>channel_bytes = size_of::&lt;f64&gt;() + <span class="number">3 </span>* (size_of::&lt;u32&gt;() + size_of::&lt;[f64; <span class="number">2</span>]&gt;());
-<a href=#310 id=310 data-nosnippet>310</a>            <span class="kw">let </span>partitions =
-<a href=#311 id=311 data-nosnippet>311</a>                store.survey.partitions.len() * size_of::&lt;casa_imaging_model::PartitionSelection&gt;();
-<a href=#312 id=312 data-nosnippet>312</a>            (windows.len() * size_of::&lt;SpectralWindowSelection&gt;()
-<a href=#313 id=313 data-nosnippet>313</a>                + channels * channel_bytes
-<a href=#314 id=314 data-nosnippet>314</a>                + partitions) <span class="kw">as </span>u64
-<a href=#315 id=315 data-nosnippet>315</a>        })
-<a href=#316 id=316 data-nosnippet>316</a>        .sum()
-<a href=#317 id=317 data-nosnippet>317</a>}
-<a href=#318 id=318 data-nosnippet>318</a>
-<a href=#319 id=319 data-nosnippet>319</a><span class="kw">fn </span>admit_cube_axis(
-<a href=#320 id=320 data-nosnippet>320</a>    surveyed: <span class="kw-2">&amp;</span>Surveyed&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#321 id=321 data-nosnippet>321</a>    context: <span class="kw-2">&amp;</span>RunContext,
-<a href=#322 id=322 data-nosnippet>322</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Reservation, PrepareError&gt; {
-<a href=#323 id=323 data-nosnippet>323</a>    <span class="comment">// The alternate axis builder uses the same surveyed inputs and channel
-<a href=#324 id=324 data-nosnippet>324</a>    // scratch as the main cube, while the main specification is live.
-<a href=#325 id=325 data-nosnippet>325</a>    </span><span class="kw">let </span>workspace: u64 = surveyed
-<a href=#326 id=326 data-nosnippet>326</a>        .stores
-<a href=#327 id=327 data-nosnippet>327</a>        .iter()
-<a href=#328 id=328 data-nosnippet>328</a>        .map(|store| store.survey_charge.memory())
-<a href=#329 id=329 data-nosnippet>329</a>        .sum();
-<a href=#330 id=330 data-nosnippet>330</a>    <span class="prelude-val">Ok</span>(admit(
-<a href=#331 id=331 data-nosnippet>331</a>        <span class="kw-2">&amp;</span>context.host,
-<a href=#332 id=332 data-nosnippet>332</a>        <span class="kw-2">&amp;</span>context.policy,
-<a href=#333 id=333 data-nosnippet>333</a>        <span class="kw-2">&amp;</span>Demand {
-<a href=#334 id=334 data-nosnippet>334</a>            phase: <span class="string">"separate mosaic cube spectral axis"</span>,
-<a href=#335 id=335 data-nosnippet>335</a>            memory: workspace + alternate_selection_bytes(surveyed),
-<a href=#336 id=336 data-nosnippet>336</a>        },
-<a href=#337 id=337 data-nosnippet>337</a>    )<span class="question-mark">?</span>)
-<a href=#338 id=338 data-nosnippet>338</a>}
+<a href=#292 id=292 data-nosnippet>292</a>            .with_corrected_data_creation(source.corrected_data_creatable())
+<a href=#293 id=293 data-nosnippet>293</a>        })
+<a href=#294 id=294 data-nosnippet>294</a>        .collect();
+<a href=#295 id=295 data-nosnippet>295</a>    compile_observation(ObservationSnapshotInput::new(sources))
+<a href=#296 id=296 data-nosnippet>296</a>}
+<a href=#297 id=297 data-nosnippet>297</a>
+<a href=#298 id=298 data-nosnippet>298</a><span class="kw">fn </span>alternate_selection_bytes(surveyed: <span class="kw-2">&amp;</span>Surveyed&lt;<span class="lifetime">'_</span>&gt;) -&gt; u64 {
+<a href=#299 id=299 data-nosnippet>299</a>    surveyed
+<a href=#300 id=300 data-nosnippet>300</a>        .stores
+<a href=#301 id=301 data-nosnippet>301</a>        .iter()
+<a href=#302 id=302 data-nosnippet>302</a>        .map(|store| {
+<a href=#303 id=303 data-nosnippet>303</a>            <span class="kw">let </span>windows = <span class="kw-2">&amp;</span>store.survey.spectral_windows;
+<a href=#304 id=304 data-nosnippet>304</a>            <span class="kw">let </span>channels: usize = windows
+<a href=#305 id=305 data-nosnippet>305</a>                .iter()
+<a href=#306 id=306 data-nosnippet>306</a>                .map(|window| window.frequencies_hz.len())
+<a href=#307 id=307 data-nosnippet>307</a>                .sum();
+<a href=#308 id=308 data-nosnippet>308</a>            <span class="comment">// Each window holds the catalog, three indexes and up to three
+<a href=#309 id=309 data-nosnippet>309</a>            // interval lists, each bounded by the number of physical channels.
+<a href=#310 id=310 data-nosnippet>310</a>            </span><span class="kw">let </span>channel_bytes = size_of::&lt;f64&gt;() + <span class="number">3 </span>* (size_of::&lt;u32&gt;() + size_of::&lt;[f64; <span class="number">2</span>]&gt;());
+<a href=#311 id=311 data-nosnippet>311</a>            <span class="kw">let </span>partitions =
+<a href=#312 id=312 data-nosnippet>312</a>                store.survey.partitions.len() * size_of::&lt;casa_imaging_model::PartitionSelection&gt;();
+<a href=#313 id=313 data-nosnippet>313</a>            (windows.len() * size_of::&lt;SpectralWindowSelection&gt;()
+<a href=#314 id=314 data-nosnippet>314</a>                + channels * channel_bytes
+<a href=#315 id=315 data-nosnippet>315</a>                + partitions) <span class="kw">as </span>u64
+<a href=#316 id=316 data-nosnippet>316</a>        })
+<a href=#317 id=317 data-nosnippet>317</a>        .sum()
+<a href=#318 id=318 data-nosnippet>318</a>}
+<a href=#319 id=319 data-nosnippet>319</a>
+<a href=#320 id=320 data-nosnippet>320</a><span class="kw">fn </span>admit_cube_axis(
+<a href=#321 id=321 data-nosnippet>321</a>    surveyed: <span class="kw-2">&amp;</span>Surveyed&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#322 id=322 data-nosnippet>322</a>    context: <span class="kw-2">&amp;</span>RunContext,
+<a href=#323 id=323 data-nosnippet>323</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Reservation, PrepareError&gt; {
+<a href=#324 id=324 data-nosnippet>324</a>    <span class="comment">// The alternate axis builder uses the same surveyed inputs and channel
+<a href=#325 id=325 data-nosnippet>325</a>    // scratch as the main cube, while the main specification is live.
+<a href=#326 id=326 data-nosnippet>326</a>    </span><span class="kw">let </span>workspace: u64 = surveyed
+<a href=#327 id=327 data-nosnippet>327</a>        .stores
+<a href=#328 id=328 data-nosnippet>328</a>        .iter()
+<a href=#329 id=329 data-nosnippet>329</a>        .map(|store| store.survey_charge.memory())
+<a href=#330 id=330 data-nosnippet>330</a>        .sum();
+<a href=#331 id=331 data-nosnippet>331</a>    <span class="prelude-val">Ok</span>(admit(
+<a href=#332 id=332 data-nosnippet>332</a>        <span class="kw-2">&amp;</span>context.host,
+<a href=#333 id=333 data-nosnippet>333</a>        <span class="kw-2">&amp;</span>context.policy,
+<a href=#334 id=334 data-nosnippet>334</a>        <span class="kw-2">&amp;</span>Demand {
+<a href=#335 id=335 data-nosnippet>335</a>            phase: <span class="string">"separate mosaic cube spectral axis"</span>,
+<a href=#336 id=336 data-nosnippet>336</a>            memory: workspace + alternate_selection_bytes(surveyed),
+<a href=#337 id=337 data-nosnippet>337</a>        },
+<a href=#338 id=338 data-nosnippet>338</a>    )<span class="question-mark">?</span>)
+<a href=#339 id=339 data-nosnippet>339</a>}
 </code></pre></div></section></main></body></html>

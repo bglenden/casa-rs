@@ -546,62 +546,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../../python/tasks-calibrate/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Calibrate Tasks
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../python/versioning/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Compatibility
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../../python/api/" class="md-nav__link">
         
   
@@ -957,11 +901,18 @@ behavior:</p>
 </ul>
 <p>A cube uses a channel-local Reconstruction Basis but is not defined by that
 basis and is not an application loop around a continuum imager. Sequential
-continuum fitting/subtraction is an explicit visibility transform with fit
-channels, weights, model, provenance, and output-weight semantics (ADR-0011).
+continuum subtraction fits each row and correlation on the fit channels
+using CASA's min/max frequency basis, then subtracts the fit on the
+application channels. It preserves the input flags and weights. The
+transform makes no claim about propagated fit covariance.
+<code>casa-numerics</code> owns the shared row fitter, <code>casa-imaging-operator</code> owns
+imaging channel selection, and <code>casa-mstransform</code> owns MS transform policy.
 Joint continuum-plus-line reconstruction is a different capability requiring a
 block normal operator with continuum-line cross terms and a separately accepted
 scientific decision.</p>
+<p>The <code>continuum</code> integration tests in <code>casa-imaging-operator</code> check the
+basis, selection, flag and weight preservation, and a frozen CASA
+<code>UVContSubTVI</code> row.</p>
 <h3 id="side-effects">Side effects<a class="headerlink" href="#side-effects" title="Permanent link">&para;</a></h3>
 <p>Read and write sets are explicit. Scientific products publish after the
 final complete-data reconciliation. Optional <code>MODEL_DATA</code> follows ADR-0008:

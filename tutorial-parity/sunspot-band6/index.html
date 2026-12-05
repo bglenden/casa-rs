@@ -1,0 +1,890 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Rust and Python APIs for CASA-compatible data and tasks">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>ALMA Band 6 Sunspot imaging and feathering - casa-rs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#alma-band-6-sunspot-imaging-and-feathering" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="casa-rs" class="md-header__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            casa-rs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              ALMA Band 6 Sunspot imaging and feathering
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="casa-rs" class="md-nav__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    casa-rs
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task Parameters
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Task Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/casa-compatibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../rust-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/measurement-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MeasurementSet Formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casars-calibrate-user-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibration Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#public-inputs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Public inputs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#dirty-interferometer-mosaic" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Dirty interferometer mosaic
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#feathering-and-kelvin-export" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Feathering and Kelvin export
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="alma-band-6-sunspot-imaging-and-feathering">ALMA Band 6 Sunspot imaging and feathering<a class="headerlink" href="#alma-band-6-sunspot-imaging-and-feathering" title="Permanent link">&para;</a></h1>
+<p>Truth class: current descriptive
+Last reality check: 2026-12-04
+Verification: just docs-check</p>
+<p>Two paired runs compare the production native Python tasks with CASA 6.7.6.14
+on the public ALMA AR12470 data. The first images the calibrated interferometer
+visibilities through a zero-iteration mosaic. The second combines the archived
+interferometer image and unrescaled total-power image on a common grid and
+exports the primary-beam-corrected brightness in Kelvin. The controls follow the
+published imaging and feathering recipes. <a href="https://almascience.nrao.edu/alma-data/science-verification/sunspot-imaging">ALMA imaging recipe</a> ·
+<a href="https://casaguides.nrao.edu/index.php?title=Sunspot_Band6_Feathering&amp;oldid=41508">CASA Guide revision 41508</a></p>
+<h2 id="public-inputs">Public inputs<a class="headerlink" href="#public-inputs" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Input</th>
+<th>SHA-256</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Sunspot_Band6_CalibratedData.tgz</code></td>
+<td><code>7f472ec825a9e851d6c6070a89f9df7ed0362915c421200c27fe01d35d2c6080</code></td>
+</tr>
+<tr>
+<td><code>Sunspot_Band6_Referenceimages.tgz</code></td>
+<td><code>1b9df888fe609eab511a26fd02c387b8a0a08a5884f404598b3466c0749f833e</code></td>
+</tr>
+<tr>
+<td>ALMA imaging recipe PDF</td>
+<td><code>6d3d48294d3bb05a0ba74df7d3ed14e37d3c9ec256f85319bdbdc05f98d62508</code></td>
+</tr>
+</tbody>
+</table>
+<p>The calibrated archive contains
+<code>uid___A002_Xae00c5_X2a8d.ms.split.cal</code>. The image archive contains
+<code>AR12470_B6AllSpw_I.fits</code> and <code>uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.fits</code>.
+The archive's total-power map lacks the rescaling required for scientific use.
+<a href="https://bulk.cv.nrao.edu/almadata/public/casaguides/Sunspot_Band6_6.6.6/">NRAO public data</a> · <a href="https://casaguides.nrao.edu/index.php?title=Sunspot_Band6_Feathering&amp;oldid=41508">Guide caution</a></p>
+<h2 id="dirty-interferometer-mosaic">Dirty interferometer mosaic<a class="headerlink" href="#dirty-interferometer-mosaic" title="Permanent link">&para;</a></h2>
+<p>Apply the recipe's manual flag to a scratch copy of the calibrated MS once with
+<code>flagdata(mode="manual", timerange="2015/12/18/20:02:35~20:08:20", flagbackup=False)</code>.
+Pass that same table to both <code>tclean</code> implementations, with separate output
+prefixes. Use <code>field="0,3~150"</code>, <code>spw="0,1,2,3"</code>, <code>phasecenter=0</code>,
+<code>datacolumn="data"</code>, <code>stokes="I"</code>, <code>specmode="mfs"</code>, <code>imsize=[2048,2048]</code>,
+<code>cell="0.15arcsec"</code>, <code>gridder="mosaic"</code>, <code>weighting="briggs"</code>, <code>robust=1</code>,
+<code>mosweight=True</code>, <code>pblimit=0.3</code>, <code>interactive=False</code>, <code>parallel=False</code>,
+<code>niter=0</code>, <code>deconvolver="clark"</code>, <code>pbcor=False</code>, <code>threshold="1Jy"</code>, <code>gain=0.1</code>,
+and <code>savemodel="none"</code>. CASA reached its process open-file limit
+on the first attempt and completed after its shell limit increased to 8,192.
+<a href="https://almascience.nrao.edu/alma-data/science-verification/sunspot-imaging">ALMA imaging recipe</a></p>
+<table>
+<thead>
+<tr>
+<th>Product</th>
+<th style="text-align: right;">Normalized RMS difference</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Dirty image</td>
+<td style="text-align: right;">4.09 × 10⁻⁶</td>
+</tr>
+<tr>
+<td>Residual</td>
+<td style="text-align: right;">4.09 × 10⁻⁶</td>
+</tr>
+<tr>
+<td>PSF</td>
+<td style="text-align: right;">1.26 × 10⁻⁵</td>
+</tr>
+<tr>
+<td>Sum of weights</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Primary beam</td>
+<td style="text-align: right;">9.50 × 10⁻⁸</td>
+</tr>
+<tr>
+<td>Weight</td>
+<td style="text-align: right;">4.70 × 10⁻⁷</td>
+</tr>
+</tbody>
+</table>
+<h2 id="feathering-and-kelvin-export">Feathering and Kelvin export<a class="headerlink" href="#feathering-and-kelvin-export" title="Permanent link">&para;</a></h2>
+<ol>
+<li>Import the two archived FITS files with <code>importfits</code>. Use <code>immath</code> to
+   convert the total-power map to Jy/beam with the Guide's frequency and beam
+   formula and <code>imhead</code> to set its brightness unit and direction reference to
+   RA 266.01898°, Dec −23.38648°. Regrid direction axes <code>[0,1]</code> onto the
+   archived 512² interferometer image and crop both images to
+   <code>box="100,100,400,400"</code>. The two independent preparations matched to a
+   normalized RMS difference below 4.14 × 10⁻⁸ for conversion, regrid and crop.
+   The regridded and cropped total-power tables differed in the order of
+   their coordinate codes.</li>
+<li>Regrid the CASA dirty mosaic beam in direction onto the same archived grid
+   and apply the same crop. This 301² beam had all valid pixels and ranged from
+   0.7869561 to 0.9999864. Use the prepared CASA inputs for both final runs
+   to isolate the downstream operations.</li>
+<li>CASA <code>immath</code> rejected the original combination of the 247.990 GHz
+   total-power header and 238.991 GHz interferometer beam header. Build two
+   beam images with identical dimensionless pixels, one carrying the
+   total-power operand's coordinates and one carrying the interferometer's.
+   Both providers then multiply the total-power image by the first beam,
+   <code>feather</code> with <code>sdfactor=1.0</code>, and divide by the second beam with <code>impbcor</code>.</li>
+<li>Multiply by 5.555297373385269, calculated from the interferometer reference
+   frequency (238.9906664214 GHz) and beam (2.2383003″ × 1.7234309″) using the
+   Guide's brightness conversion. Set <code>BUNIT</code> to <code>K</code> with <code>imhead</code> and write
+   the final FITS with <code>exportfits</code>. <a href="https://casaguides.nrao.edu/index.php?title=Sunspot_Band6_Feathering&amp;oldid=41508">CASA Guide revision 41508</a></li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>Product</th>
+<th style="text-align: right;">Normalized RMS difference</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Total power multiplied by the primary beam</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Feathered image</td>
+<td style="text-align: right;">3.01 × 10⁻⁷</td>
+</tr>
+<tr>
+<td>Primary-beam-corrected feathered image</td>
+<td style="text-align: right;">3.03 × 10⁻⁷</td>
+</tr>
+<tr>
+<td>Kelvin CASA image</td>
+<td style="text-align: right;">3.04 × 10⁻⁷</td>
+</tr>
+<tr>
+<td>Kelvin FITS</td>
+<td style="text-align: right;">3.04 × 10⁻⁷</td>
+</tr>
+</tbody>
+</table>
+<p>The dirty mosaic and final feathering pairs had exactly matching pixel masks
+and passed unit, coordinate and beam comparisons. The native build used main at
+<code>f7b7c987991ecb083b15de9273d87d00da25e5e4</code> with a local EVLA X-band beam change.
+The Band 6 observations exercise the ALMA beam path.</p>
+<p><img alt="CASA, native and signed difference maps for the dirty mosaic primary beam and final Kelvin image table" src="paired-images.png" /></p>
+<p>The Guide's figures 1–3 illustrate the total-power unit and coordinate change,
+regrid and crop. Figures 4–6 show the cropped primary beam, its multiplication
+into the total-power map and the interferometer crop. Figure 7 shows
+the combination and Kelvin export. The panels above show numerical controls
+with the public unrescaled reference and a measured dirty mosaic beam. Generating
+the calibration, reproducing the full interferometer deconvolution, and
+determining a science-ready total-power scaling remain open. <a href="https://casaguides.nrao.edu/index.php?title=Sunspot_Band6_Feathering&amp;oldid=41508">Published figures
+and recipes</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

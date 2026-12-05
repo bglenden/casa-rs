@@ -1027,11 +1027,11 @@
 <a href=#1027 id=1027 data-nosnippet>1027</a>        )
 <a href=#1028 id=1028 data-nosnippet>1028</a>        .expect(<span class="string">"a full input row fits in the read budget"</span>);
 <a href=#1029 id=1029 data-nosnippet>1029</a>        <span class="macro">assert_eq!</span>(rows.admitted, <span class="number">1</span>);
-<a href=#1030 id=1030 data-nosnippet>1030</a>        <span class="macro">assert_eq!</span>(rows.cancellable, <span class="number">1</span>);
+<a href=#1030 id=1030 data-nosnippet>1030</a>        <span class="macro">assert_eq!</span>(rows.visibility, <span class="number">1</span>);
 <a href=#1031 id=1031 data-nosnippet>1031</a>    }
 <a href=#1032 id=1032 data-nosnippet>1032</a>
 <a href=#1033 id=1033 data-nosnippet>1033</a>    <span class="attr">#[test]
-<a href=#1034 id=1034 data-nosnippet>1034</a>    </span><span class="kw">fn </span>transform_batch_budget_caps_cancellable_narrow_rows() {
+<a href=#1034 id=1034 data-nosnippet>1034</a>    </span><span class="kw">fn </span>transform_batch_budget_caps_narrow_rows_even_without_cancellation() {
 <a href=#1035 id=1035 data-nosnippet>1035</a>        <span class="kw">let </span>dimensions = [TransformArrayDimensions {
 <a href=#1036 id=1036 data-nosnippet>1036</a>            input_correlations: <span class="number">2</span>,
 <a href=#1037 id=1037 data-nosnippet>1037</a>            input_channels: <span class="number">4</span>,
@@ -1050,10 +1050,12 @@
 <a href=#1050 id=1050 data-nosnippet>1050</a>            transform_input_batch_rows(rows, resources, dimensions.iter(), <span class="number">0</span>, <span class="number">8</span>, <span class="number">0</span>, work)
 <a href=#1051 id=1051 data-nosnippet>1051</a>                .expect(<span class="string">"the ordinary visibility batch fits"</span>)
 <a href=#1052 id=1052 data-nosnippet>1052</a>        };
-<a href=#1053 id=1053 data-nosnippet>1053</a>        <span class="macro">assert_eq!</span>(batch(TimeWork(<span class="prelude-val">None</span>)).cancellable, rows);
-<a href=#1054 id=1054 data-nosnippet>1054</a>        <span class="kw">let </span>controlled = batch(TimeWork(<span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>cancellation)));
-<a href=#1055 id=1055 data-nosnippet>1055</a>        <span class="macro">assert_eq!</span>(controlled.admitted, rows);
-<a href=#1056 id=1056 data-nosnippet>1056</a>        <span class="macro">assert_eq!</span>(controlled.cancellable, time_work::METADATA_ROWS);
-<a href=#1057 id=1057 data-nosnippet>1057</a>    }
-<a href=#1058 id=1058 data-nosnippet>1058</a>}
+<a href=#1053 id=1053 data-nosnippet>1053</a>        <span class="kw">let </span>ordinary = batch(TimeWork(<span class="prelude-val">None</span>));
+<a href=#1054 id=1054 data-nosnippet>1054</a>        <span class="macro">assert_eq!</span>(ordinary.admitted, rows);
+<a href=#1055 id=1055 data-nosnippet>1055</a>        <span class="macro">assert!</span>(ordinary.visibility &lt; rows);
+<a href=#1056 id=1056 data-nosnippet>1056</a>        <span class="kw">let </span>controlled = batch(TimeWork(<span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>cancellation)));
+<a href=#1057 id=1057 data-nosnippet>1057</a>        <span class="macro">assert_eq!</span>(controlled.admitted, rows);
+<a href=#1058 id=1058 data-nosnippet>1058</a>        <span class="macro">assert_eq!</span>(controlled.visibility, time_work::METADATA_ROWS);
+<a href=#1059 id=1059 data-nosnippet>1059</a>    }
+<a href=#1060 id=1060 data-nosnippet>1060</a>}
 </code></pre></div></section></main></body></html>

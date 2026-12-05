@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_CASARUNDATA_SITE","DEFAULT_MEASURES_SITES","PROVENANCE_FILENAME"],"fn":["default_update_path","refresh_measures_path","refresh_measures_path_with_sites"],"struct":["RefreshResult"]};

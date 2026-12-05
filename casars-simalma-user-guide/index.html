@@ -546,62 +546,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../python/tasks-calibrate/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Calibrate Tasks
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../python/versioning/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Compatibility
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../python/api/" class="md-nav__link">
         
   
@@ -739,7 +683,7 @@ Last reality check: 2026-11-15
 Verification: <code>cargo test -p casa-parity --test api simalma_casa::</code> and <code>cargo test -p casa-simulation --test api simalma_parameters::</code></p>
 <p><code>casars.tasks.simalma</code> runs native ALMA/ACA observations, images each array,
 concatenates the interferometric data and combines them with total power.
-The <a href="../reference/task-parameters/">parameter reference</a> gives CASA's exact
+The <a href="https://bglenden.github.io/casa-rs/reference/task-parameters/">parameter reference</a> gives CASA's exact
 signature and defaults. Computation runs in Rust through the same simulator,
 concat, single-dish gridder, synthesis imager and image-analysis applications.</p>
 <div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars.tasks</span><span class="w"> </span><span class="kn">import</span> <span class="n">simalma</span>

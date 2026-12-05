@@ -1,0 +1,992 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Rust and Python APIs for CASA-compatible data and tasks">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>VLA 3C391 continuum guide replay - casa-rs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#vla-3c391-continuum-guide-replay" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="casa-rs" class="md-header__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            casa-rs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              VLA 3C391 continuum guide replay
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="casa-rs" class="md-nav__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    casa-rs
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task Parameters
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Task Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/casa-compatibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../rust-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/measurement-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MeasurementSet Formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casars-calibrate-user-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibration Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#reproduce" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reproduce
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#original-replay-result" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Original replay result
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Original replay result">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#infinite-interval-gain-solve" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Infinite-interval gain solve
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#30-second-self-calibration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        30-second self-calibration
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#common-input-long-clean" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Common-input long clean
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="vla-3c391-continuum-guide-replay">VLA 3C391 continuum guide replay<a class="headerlink" href="#vla-3c391-continuum-guide-replay" title="Permanent link">&para;</a></h1>
+<p>Truth class: current descriptive
+Last reality check: 2026-12-05
+Verification: just docs-check</p>
+<p>The <a href="https://casaguides.nrao.edu/index.php?title=VLA_Continuum_Tutorial_3C391-CASA6.7.2&amp;oldid=42338">CASA Guide, revision 42338</a>
+links the public 3C391 MeasurementSet and a noninteractive script with
+its clean mask. The script was published for CASA 6.5.4. The reference
+for this replay is CASA 6.7.6.14 on the same inputs as casa-rs.</p>
+<p>The replay runs the script's scientific task calls in order with the
+published arguments, including the supplied mask and one self-calibration
+pass. The Python import selects <code>casatasks</code> or <code>casars.tasks</code>. The runner
+skips <code>plotants</code> and <code>plotms</code> display calls and <code>clearstat</code> session lock
+cleanup. The published script starts from an existing uncalibrated
+MeasurementSet, so input unpacking is a shell step. Antenna-position
+corrections use each engine's normal <code>gencal</code> lookup.</p>
+<h2 id="reproduce">Reproduce<a class="headerlink" href="#reproduce" title="Permanent link">&para;</a></h2>
+<p>Set <code>CASAPY</code> to the CASA 6.7.6.14 Python and <code>NATIVEPY</code> to the
+Python with the casa-rs package installed. Configure
+<a href="../../install/#measures-data-and-antenna-configurations">measures data</a>
+for the native task. Store the public archives and scratch runs on a volume
+with room for the 3 GB download, two unpacked copies, and the products.
+Use fresh directories for each replay because flagging and calibration
+mutate the input copy.</p>
+<p>From the repository root:</p>
+<div class="codehilite"><pre><span></span><code><span class="nb">set</span><span class="w"> </span>-eu
+<span class="nv">repo</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">"</span>
+mkdir<span class="w"> </span>-p<span class="w"> </span><span class="s2">"</span><span class="nv">$repo</span><span class="s2">/target"</span>
+<span class="nv">stage</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/target/3c391.XXXXXXXX"</span><span class="k">)</span><span class="s2">"</span>
+<span class="nb">cd</span><span class="w"> </span><span class="s2">"</span><span class="nv">$stage</span><span class="s2">"</span>
+curl<span class="w"> </span>--fail<span class="w"> </span>--location<span class="w"> </span>--output<span class="w"> </span>3c391_ctm_mosaic_10s_spw0.ms.tgz<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>https://casa.nrao.edu/Data/EVLA/3C391/3c391_ctm_mosaic_10s_spw0.ms.tgz
+curl<span class="w"> </span>--fail<span class="w"> </span>--location<span class="w"> </span>--output<span class="w"> </span>guide-script.tgz<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>https://casa.nrao.edu/Data/EVLA/3C391/3C391_tutorial_script.tgz
+shasum<span class="w"> </span>-a<span class="w"> </span><span class="m">256</span><span class="w"> </span>-c<span class="w"> </span><span class="s">&lt;&lt;'CHECKSUMS'</span>
+<span class="s">9152b1ce8603a3b0ffd50ce3d3c57f53a82e6fde89fd6a4b5fa4f8c7d8481910  3c391_ctm_mosaic_10s_spw0.ms.tgz</span>
+<span class="s">92c9c66163b4f869f3063ad02f0de305e9ca8b9b4a24426c86692cc6de188338  guide-script.tgz</span>
+<span class="s">CHECKSUMS</span>
+mkdir<span class="w"> </span>casa<span class="w"> </span>native
+<span class="k">for</span><span class="w"> </span>run<span class="w"> </span><span class="k">in</span><span class="w"> </span>casa<span class="w"> </span>native<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span>tar<span class="w"> </span>-xzf<span class="w"> </span>3c391_ctm_mosaic_10s_spw0.ms.tgz<span class="w"> </span>-C<span class="w"> </span><span class="s2">"</span><span class="nv">$run</span><span class="s2">"</span>
+<span class="w">  </span>tar<span class="w"> </span>-xzf<span class="w"> </span>guide-script.tgz<span class="w"> </span>-C<span class="w"> </span><span class="s2">"</span><span class="nv">$run</span><span class="s2">"</span>
+<span class="k">done</span>
+<span class="nv">runner</span><span class="o">=</span><span class="s2">"</span><span class="nv">$repo</span><span class="s2">/tools/casa-compat/vla_3c391_tutorial.py"</span>
+<span class="o">(</span><span class="nb">cd</span><span class="w"> </span>casa<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="s2">"</span><span class="nv">$CASAPY</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$runner</span><span class="s2">"</span><span class="w"> </span>replay<span class="w"> </span>casa<span class="w"> </span>VLAContinuumTutorial3C391-CASA6.5.4.py<span class="o">)</span><span class="w"> </span>&gt;<span class="w"> </span>casa.log<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span>
+<span class="o">(</span><span class="nb">cd</span><span class="w"> </span>native<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="s2">"</span><span class="nv">$NATIVEPY</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$runner</span><span class="s2">"</span><span class="w"> </span>replay<span class="w"> </span>native<span class="w"> </span>VLAContinuumTutorial3C391-CASA6.5.4.py<span class="o">)</span><span class="w"> </span>&gt;<span class="w"> </span>native.log<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span>
+<span class="s2">"</span><span class="nv">$CASAPY</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$runner</span><span class="s2">"</span><span class="w"> </span>compare<span class="w"> </span>casa<span class="w"> </span>native<span class="w"> </span>&gt;<span class="w"> </span>comparison.json
+</code></pre></div>
+
+<p>The comparison reads both engines' products using C++ casatools. It checks
+MeasurementSet row identity, persisted flags, calibrated visibilities,
+and the weights used for imaging. Image products use the repository's
+tclean comparison for pixels, masks, coordinates, and restoring beam.
+The command writes its JSON report before returning a failing exit status
+for a parity gap.</p>
+<h2 id="original-replay-result">Original replay result<a class="headerlink" href="#original-replay-result" title="Permanent link">&para;</a></h2>
+<p>Both runs matched all cell and row flags in the 845,379-row input
+MeasurementSet. Across 142,217,216 common unflagged correlation/channel
+samples, corrected-data NRMS was 0.03506. Antenna-position corrections
+matched exactly. Interim gain, delay, and bandpass solutions agreed to
+within 1.32e-6 NRMS on the common unflagged solutions.</p>
+<p>The first material difference was the first amplitude-and-phase
+<code>gaincal</code> call for J1331+3030, with <code>solint='inf'</code>. CASA records two
+solution times in scan 2, while casa-rs records one. The second CASA
+solution is near the final integration, which has 8 seconds of exposure
+within its 10-second interval. CASA writes 468 antenna rows and casa-rs
+writes 442 in both the original G1 table and the <code>fluxscale</code> result.</p>
+<p>Both engines completed the published script through the final self-calibration
+image. In the 764,914-row target MeasurementSet, <code>DATA</code> NRMS was 9.91e-5
+and final <code>CORRECTED_DATA</code> NRMS was 0.00736. The target had 10,304
+cell-flag disagreements and matching row flags. <code>WEIGHT</code> and <code>SIGMA</code>
+agreed to 1.99e-4 and 9.90e-5 NRMS.</p>
+<p>All six compared image masks matched. The primary beam and the 500-iteration
+restored image before self-calibration met the numeric limit. The full comparison
+failed on calibrated visibilities, target flags, and four images.</p>
+<table>
+<thead>
+<tr>
+<th>Image</th>
+<th style="text-align: right;">NRMS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Initial restored mosaic</td>
+<td style="text-align: right;">0.001061</td>
+</tr>
+<tr>
+<td>Initial primary beam</td>
+<td style="text-align: right;">2.68e-7</td>
+</tr>
+<tr>
+<td>Initial primary-beam-corrected mosaic</td>
+<td style="text-align: right;">0.002087</td>
+</tr>
+<tr>
+<td>Initial residual</td>
+<td style="text-align: right;">0.02475</td>
+</tr>
+<tr>
+<td>500-iteration restored image before self-calibration</td>
+<td style="text-align: right;">9.94e-5</td>
+</tr>
+<tr>
+<td>Final self-calibrated restored mosaic</td>
+<td style="text-align: right;">0.001198</td>
+</tr>
+</tbody>
+</table>
+<h3 id="infinite-interval-gain-solve">Infinite-interval gain solve<a class="headerlink" href="#infinite-interval-gain-solve" title="Permanent link">&para;</a></h3>
+<p>The last integration of scan 2 and the first integration of scan 3 have
+the same <code>TIME</code> in field J1331+3030. CASA's modern solve iterator places
+an enforced time boundary 10 ms before the next scan starts. CASA writes
+the second scan-2 solution when both scans are selected. It writes a
+single scan-2 solution when selecting scan 2 alone, when combining the
+scans, or when moving scan 3 exactly 10 ms later on a scratch copy. A
+9 ms shift still produces the second solution. The integration exposure
+and centroid do not determine the split.</p>
+<p>After adopting these time boundaries for modern infinite-interval
+solves, native <code>gaincal</code> and <code>fluxscale</code> both emit all 468 antenna rows
+using the same archived MeasurementSet and CASA-produced antenna
+position, delay and bandpass tables. Solution flags match exactly. The
+largest timestamp difference is 4.77 μs. On unflagged complex gains,
+normalized RMS is <code>7.11e-7</code> for G1 and <code>7.94e-7</code> for the <code>fluxscale</code>
+output. <a href="https://github.com/bglenden/casa-rs/issues/2595">Issue #2595</a></p>
+<h3 id="30-second-self-calibration">30-second self-calibration<a class="headerlink" href="#30-second-self-calibration" title="Permanent link">&para;</a></h3>
+<p>After the infinite-interval correction, the resumed <code>applycal</code> calls
+match all 845,379 input rows and all channel and row flags. On the common
+unflagged samples, <code>CORRECTED_DATA</code> agrees at <code>1.38e-6</code> normalized RMS.
+The target <code>split</code> and <code>statwt</code> products also match flags before
+self-calibration. Their maximum error across <code>DATA</code>, <code>WEIGHT</code> and <code>SIGMA</code>
+is <code>2.63e-6</code> normalized RMS.</p>
+<p>The initial native 30-second self-calibration table contained 22,360
+rows and differed from CASA's 23,686 rows by 51 complete 26-antenna
+intervals. Scan 5 ends at the same <code>TIME</code> that scan 6 starts. In a
+two-scan CASA control, adding scan 6 splits scan 5's final interval into
+two 26-antenna solutions. On this control the corrected native solver
+matches all 572 CASA antenna rows and their flags, with solution times
+within 3.82 μs.</p>
+<p>The finite solver now applies the same enforced cuts inside an existing
+time group and anchors the next finite interval grid at the cut. The
+full guide control restores all 23,686 self-calibration rows and matches
+the solution flags exactly. The largest time difference is 6.68 μs, and
+the RMS complex-gain difference is <code>5.05e-7</code>. After applying the corrected
+gains, all channel and row flags match in the 764,914-row target.
+<code>CORRECTED_DATA</code> agrees at <code>1.16e-6</code> normalized RMS.</p>
+<p>A comparison of dirty mosaics on the same pre-selfcal target matches
+the image, residual, PSF, primary beam, weights and sum of weights.
+Their largest normalized RMS difference is <code>2.10e-6</code> with exact masks.
+The original 20,000-iteration control still shows differences in the
+restored mosaic, primary-beam correction and residual after the gain
+fix. The 500-iteration restored image agrees at <code>1.11e-6</code> normalized RMS.
+After the 30-second correction, the final self-calibrated restored image
+has an exact mask and <code>1.21e-3</code> normalized RMS difference. The long-clean
+image differences remain open.</p>
+<h3 id="common-input-long-clean">Common-input long clean<a class="headerlink" href="#common-input-long-clean" title="Permanent link">&para;</a></h3>
+<p>Both engines ran the guide's 20,000-iteration clean with the same
+pre-selfcal MeasurementSet, visibility weights and 24,046-pixel CLEAN
+mask. Both stopped at the 1 mJy threshold after 12 major cycles. They
+agreed on the first boundaries, <code>0, 519, 551</code>. CASA ended the third minor
+cycle at iteration 2,702 and casa-rs ended it at 2,674. CASA reported
+6,326 total iterations and casa-rs reported 6,313.</p>
+<table>
+<thead>
+<tr>
+<th>Product</th>
+<th style="text-align: right;">Normalized RMS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Restored mosaic</td>
+<td style="text-align: right;"><code>1.07e-3</code></td>
+</tr>
+<tr>
+<td>Residual</td>
+<td style="text-align: right;"><code>2.57e-2</code></td>
+</tr>
+<tr>
+<td>Model</td>
+<td style="text-align: right;"><code>3.21e-2</code></td>
+</tr>
+<tr>
+<td>PSF</td>
+<td style="text-align: right;"><code>8.44e-7</code></td>
+</tr>
+<tr>
+<td>Primary beam</td>
+<td style="text-align: right;"><code>2.45e-7</code></td>
+</tr>
+<tr>
+<td>Weights</td>
+<td style="text-align: right;"><code>3.63e-7</code></td>
+</tr>
+<tr>
+<td>Sum of weights</td>
+<td style="text-align: right;"><code>1.17e-7</code></td>
+</tr>
+</tbody>
+</table>
+<p>All seven pixel masks match. The largest absolute restored-pixel
+difference is <code>6.76e-5</code> Jy/beam. The brightest restored pixel is the same
+in both images, with 136.323 and 136.304 mJy/beam in CASA and casa-rs.
+Integrating the 24,046 CLEAN-mask pixels using each image's fitted beam
+gives 7.9540 and 7.9503 Jy, respectively.
+<a href="../artifacts/vla-imaging-follow-up.pdf">Image comparisons</a></p>
+<p>At iteration 551, the two archived residuals differ by <code>2.36e-6</code>
+normalized RMS. On the same archived CASA PSF and residual, both
+standalone multiscale solvers charge 2,151 iterations, and their model
+updates agree at <code>7.65e-7</code> normalized RMS. On the native checkpoint,
+both charge 2,116 iterations and agree at <code>7.95e-7</code>. These standalone
+comparisons fix the cycle threshold within each paired run.</p>
+<p>In a native trace with the same fixed threshold for both checkpoints,
+substituting the native residual into the CASA seed changes the first
+component at step 1,577. The CASA residual selects pixel <code>(260, 195)</code>
+at the 15-pixel scale. The native residual selects <code>(315, 229)</code> at the
+5-pixel scale. Substituting only the native PSF leaves all 2,150 accepted
+components' positions and scales unchanged on the CASA residual. The
+PSF substitution does change later selections on the native residual.
+The common-input public runs still exceed the image, residual and model
+limits. <a href="https://github.com/bglenden/casa-rs/issues/2595">Issue #2595</a></p>
+<p>The engines also regenerated the iteration-551 residual from each saved
+model in turn, holding visibilities, weights, PSF for the minor-cycle
+trace, and CLEAN mask fixed. On the CASA model, the regenerated residuals
+differ by <code>2.39e-6</code> normalized RMS and lead to identical positions and
+scales for all 2,150 accepted components. On the native model, the
+residuals differ by <code>2.40e-6</code> and the same step-1,577 selection changes
+again. The magnitude of the residual difference alone does not predict
+whether the component choices change.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

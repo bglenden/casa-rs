@@ -22,10 +22,10 @@
 <a href=#22 id=22 data-nosnippet>22</a>//!
 <a href=#23 id=23 data-nosnippet>23</a>//! Last has one owner on each path. A command line records Last before the
 <a href=#24 id=24 data-nosnippet>24</a>//! callback runs and Last Successful only after it succeeds, unless
-<a href=#25 id=25 data-nosnippet>25</a>//! `--no-save-last` is given. `--json-run` neither reads nor writes Last: it
-<a href=#26 id=26 data-nosnippet>26</a>//! is the path Python's task calls use, which save no Last. It resolves a [`TaskRunRequest`]'s values against the named
-<a href=#27 id=27 data-nosnippet>27</a>//! surface's contract and writes one [`TaskReply`] to stdout, whose exit
-<a href=#28 id=28 data-nosnippet>28</a>//! status agrees with it; [`classify_task_exit`] reads it back.
+<a href=#25 id=25 data-nosnippet>25</a>//! `--no-save-last` is given. `--json-run` resolves a [`TaskRunRequest`] against
+<a href=#26 id=26 data-nosnippet>26</a>//! the named surface's contract without reading or writing Last, and writes
+<a href=#27 id=27 data-nosnippet>27</a>//! one [`TaskReply`] to stdout. [`classify_task_exit`] reads the matching exit
+<a href=#28 id=28 data-nosnippet>28</a>//! status. Python tasks execute through `run_task_in_process` in `_core`.
 <a href=#29 id=29 data-nosnippet>29</a>//!
 <a href=#30 id=30 data-nosnippet>30</a>//! [`TaskRunRequest`]: casa_contracts::TaskRunRequest
 <a href=#31 id=31 data-nosnippet>31</a>//! [`TaskReply`]: casa_contracts::TaskReply

@@ -632,124 +632,128 @@
 <a href=#632 id=632 data-nosnippet>632</a>            };
 <a href=#633 id=633 data-nosnippet>633</a>            (<span class="macro">format!</span>(<span class="string">"spw-{spw_id}"</span>), spw_name)
 <a href=#634 id=634 data-nosnippet>634</a>        }
-<a href=#635 id=635 data-nosnippet>635</a>        MsColorAxis::Baseline =&gt; {
-<a href=#636 id=636 data-nosnippet>636</a>            <span class="kw">let </span>label = <span class="macro">format!</span>(<span class="string">"a{antenna1}-a{antenna2}"</span>);
-<a href=#637 id=637 data-nosnippet>637</a>            (<span class="macro">format!</span>(<span class="string">"baseline-{label}"</span>), label)
-<a href=#638 id=638 data-nosnippet>638</a>        }
-<a href=#639 id=639 data-nosnippet>639</a>        MsColorAxis::Correlation =&gt; {
-<a href=#640 id=640 data-nosnippet>640</a>            <span class="kw">let </span>label = correlation_label.unwrap_or(<span class="string">"corr"</span>).to_string();
-<a href=#641 id=641 data-nosnippet>641</a>            (<span class="macro">format!</span>(<span class="string">"corr-{label}"</span>), label)
+<a href=#635 id=635 data-nosnippet>635</a>        MsColorAxis::Antenna1 =&gt; (
+<a href=#636 id=636 data-nosnippet>636</a>            <span class="macro">format!</span>(<span class="string">"antenna1-{antenna1}"</span>),
+<a href=#637 id=637 data-nosnippet>637</a>            <span class="macro">format!</span>(<span class="string">"Antenna {antenna1}"</span>),
+<a href=#638 id=638 data-nosnippet>638</a>        ),
+<a href=#639 id=639 data-nosnippet>639</a>        MsColorAxis::Baseline =&gt; {
+<a href=#640 id=640 data-nosnippet>640</a>            <span class="kw">let </span>label = <span class="macro">format!</span>(<span class="string">"a{antenna1}-a{antenna2}"</span>);
+<a href=#641 id=641 data-nosnippet>641</a>            (<span class="macro">format!</span>(<span class="string">"baseline-{label}"</span>), label)
 <a href=#642 id=642 data-nosnippet>642</a>        }
-<a href=#643 id=643 data-nosnippet>643</a>    }
-<a href=#644 id=644 data-nosnippet>644</a>}
-<a href=#645 id=645 data-nosnippet>645</a>
-<a href=#646 id=646 data-nosnippet>646</a><span class="kw">fn </span>iterates_plotms_ordinates(spec: <span class="kw-2">&amp;</span>MsPlotSpec, input: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>PlotMsInput&lt;<span class="lifetime">'_</span>&gt;&gt;) -&gt; bool {
-<a href=#647 id=647 data-nosnippet>647</a>    input.is_some_and(|input| input.rows.is_none() || input.secondary_y_data_column.is_some())
-<a href=#648 id=648 data-nosnippet>648</a>        &amp;&amp; spec.iteration.iteraxis.is_some()
-<a href=#649 id=649 data-nosnippet>649</a>        &amp;&amp; spec.secondary_y_axis().is_some()
-<a href=#650 id=650 data-nosnippet>650</a>}
-<a href=#651 id=651 data-nosnippet>651</a>
-<a href=#652 id=652 data-nosnippet>652</a><span class="kw">fn </span>iteration_group(
-<a href=#653 id=653 data-nosnippet>653</a>    iteraxis: <span class="prelude-ty">Option</span>&lt;MsIterationAxis&gt;,
-<a href=#654 id=654 data-nosnippet>654</a>    field_id: i32,
-<a href=#655 id=655 data-nosnippet>655</a>    field: <span class="kw-2">&amp;</span>casa_ms::subtables::MsField&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#656 id=656 data-nosnippet>656</a>    spw_id: i32,
-<a href=#657 id=657 data-nosnippet>657</a>    spectral_window: <span class="kw-2">&amp;</span>casa_ms::subtables::MsSpectralWindow&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#658 id=658 data-nosnippet>658</a>    scan_number: i32,
-<a href=#659 id=659 data-nosnippet>659</a>    correlation: <span class="prelude-ty">Option</span>&lt;(<span class="kw-2">&amp;</span>str, i32)&gt;,
-<a href=#660 id=660 data-nosnippet>660</a>) -&gt; (String, String, i32) {
-<a href=#661 id=661 data-nosnippet>661</a>    <span class="kw">match </span>iteraxis {
-<a href=#662 id=662 data-nosnippet>662</a>        <span class="prelude-val">None
-<a href=#663 id=663 data-nosnippet>663</a>        </span>| <span class="prelude-val">Some</span>(MsIterationAxis::Antenna | MsIterationAxis::Baseline | MsIterationAxis::Time) =&gt; {
-<a href=#664 id=664 data-nosnippet>664</a>            (<span class="string">"all"</span>.to_string(), <span class="string">"All data"</span>.to_string(), <span class="number">0</span>)
-<a href=#665 id=665 data-nosnippet>665</a>        }
-<a href=#666 id=666 data-nosnippet>666</a>        <span class="prelude-val">Some</span>(MsIterationAxis::Field) =&gt; {
-<a href=#667 id=667 data-nosnippet>667</a>            <span class="kw">let </span>field_name = <span class="kw">if </span>field_id &gt;= <span class="number">0 </span>&amp;&amp; (field_id <span class="kw">as </span>usize) &lt; field.row_count() {
-<a href=#668 id=668 data-nosnippet>668</a>                field
-<a href=#669 id=669 data-nosnippet>669</a>                    .name(field_id <span class="kw">as </span>usize)
-<a href=#670 id=670 data-nosnippet>670</a>                    .unwrap_or_else(|<span class="kw">_</span>| <span class="macro">format!</span>(<span class="string">"Field {field_id}"</span>))
-<a href=#671 id=671 data-nosnippet>671</a>            } <span class="kw">else </span>{
-<a href=#672 id=672 data-nosnippet>672</a>                <span class="macro">format!</span>(<span class="string">"Field {field_id}"</span>)
-<a href=#673 id=673 data-nosnippet>673</a>            };
-<a href=#674 id=674 data-nosnippet>674</a>            (<span class="macro">format!</span>(<span class="string">"field-{field_id}"</span>), field_name, field_id)
-<a href=#675 id=675 data-nosnippet>675</a>        }
-<a href=#676 id=676 data-nosnippet>676</a>        <span class="prelude-val">Some</span>(MsIterationAxis::Scan) =&gt; (
-<a href=#677 id=677 data-nosnippet>677</a>            <span class="macro">format!</span>(<span class="string">"scan-{scan_number}"</span>),
-<a href=#678 id=678 data-nosnippet>678</a>            <span class="macro">format!</span>(<span class="string">"Scan {scan_number}"</span>),
-<a href=#679 id=679 data-nosnippet>679</a>            scan_number,
-<a href=#680 id=680 data-nosnippet>680</a>        ),
-<a href=#681 id=681 data-nosnippet>681</a>        <span class="prelude-val">Some</span>(MsIterationAxis::SpectralWindow) =&gt; {
-<a href=#682 id=682 data-nosnippet>682</a>            <span class="kw">let </span>spw_name = <span class="kw">if </span>spw_id &gt;= <span class="number">0 </span>&amp;&amp; (spw_id <span class="kw">as </span>usize) &lt; spectral_window.row_count() {
-<a href=#683 id=683 data-nosnippet>683</a>                spectral_window
-<a href=#684 id=684 data-nosnippet>684</a>                    .name(spw_id <span class="kw">as </span>usize)
-<a href=#685 id=685 data-nosnippet>685</a>                    .unwrap_or_else(|<span class="kw">_</span>| <span class="macro">format!</span>(<span class="string">"SPW {spw_id}"</span>))
-<a href=#686 id=686 data-nosnippet>686</a>            } <span class="kw">else </span>{
-<a href=#687 id=687 data-nosnippet>687</a>                <span class="macro">format!</span>(<span class="string">"SPW {spw_id}"</span>)
-<a href=#688 id=688 data-nosnippet>688</a>            };
-<a href=#689 id=689 data-nosnippet>689</a>            (<span class="macro">format!</span>(<span class="string">"spw-{spw_id}"</span>), spw_name, spw_id)
-<a href=#690 id=690 data-nosnippet>690</a>        }
-<a href=#691 id=691 data-nosnippet>691</a>        <span class="prelude-val">Some</span>(MsIterationAxis::Correlation) =&gt; {
-<a href=#692 id=692 data-nosnippet>692</a>            <span class="kw">let </span>(label, code) = correlation.unwrap_or((<span class="string">"corr"</span>, <span class="number">0</span>));
-<a href=#693 id=693 data-nosnippet>693</a>            (<span class="macro">format!</span>(<span class="string">"corr-{label}"</span>), label.to_string(), code)
+<a href=#643 id=643 data-nosnippet>643</a>        MsColorAxis::Correlation =&gt; {
+<a href=#644 id=644 data-nosnippet>644</a>            <span class="kw">let </span>label = correlation_label.unwrap_or(<span class="string">"corr"</span>).to_string();
+<a href=#645 id=645 data-nosnippet>645</a>            (<span class="macro">format!</span>(<span class="string">"corr-{label}"</span>), label)
+<a href=#646 id=646 data-nosnippet>646</a>        }
+<a href=#647 id=647 data-nosnippet>647</a>    }
+<a href=#648 id=648 data-nosnippet>648</a>}
+<a href=#649 id=649 data-nosnippet>649</a>
+<a href=#650 id=650 data-nosnippet>650</a><span class="kw">fn </span>iterates_plotms_ordinates(spec: <span class="kw-2">&amp;</span>MsPlotSpec, input: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>PlotMsInput&lt;<span class="lifetime">'_</span>&gt;&gt;) -&gt; bool {
+<a href=#651 id=651 data-nosnippet>651</a>    input.is_some_and(|input| input.rows.is_none() || input.secondary_y_data_column.is_some())
+<a href=#652 id=652 data-nosnippet>652</a>        &amp;&amp; spec.iteration.iteraxis.is_some()
+<a href=#653 id=653 data-nosnippet>653</a>        &amp;&amp; spec.secondary_y_axis().is_some()
+<a href=#654 id=654 data-nosnippet>654</a>}
+<a href=#655 id=655 data-nosnippet>655</a>
+<a href=#656 id=656 data-nosnippet>656</a><span class="kw">fn </span>iteration_group(
+<a href=#657 id=657 data-nosnippet>657</a>    iteraxis: <span class="prelude-ty">Option</span>&lt;MsIterationAxis&gt;,
+<a href=#658 id=658 data-nosnippet>658</a>    field_id: i32,
+<a href=#659 id=659 data-nosnippet>659</a>    field: <span class="kw-2">&amp;</span>casa_ms::subtables::MsField&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#660 id=660 data-nosnippet>660</a>    spw_id: i32,
+<a href=#661 id=661 data-nosnippet>661</a>    spectral_window: <span class="kw-2">&amp;</span>casa_ms::subtables::MsSpectralWindow&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#662 id=662 data-nosnippet>662</a>    scan_number: i32,
+<a href=#663 id=663 data-nosnippet>663</a>    correlation: <span class="prelude-ty">Option</span>&lt;(<span class="kw-2">&amp;</span>str, i32)&gt;,
+<a href=#664 id=664 data-nosnippet>664</a>) -&gt; (String, String, i32) {
+<a href=#665 id=665 data-nosnippet>665</a>    <span class="kw">match </span>iteraxis {
+<a href=#666 id=666 data-nosnippet>666</a>        <span class="prelude-val">None
+<a href=#667 id=667 data-nosnippet>667</a>        </span>| <span class="prelude-val">Some</span>(MsIterationAxis::Antenna | MsIterationAxis::Baseline | MsIterationAxis::Time) =&gt; {
+<a href=#668 id=668 data-nosnippet>668</a>            (<span class="string">"all"</span>.to_string(), <span class="string">"All data"</span>.to_string(), <span class="number">0</span>)
+<a href=#669 id=669 data-nosnippet>669</a>        }
+<a href=#670 id=670 data-nosnippet>670</a>        <span class="prelude-val">Some</span>(MsIterationAxis::Field) =&gt; {
+<a href=#671 id=671 data-nosnippet>671</a>            <span class="kw">let </span>field_name = <span class="kw">if </span>field_id &gt;= <span class="number">0 </span>&amp;&amp; (field_id <span class="kw">as </span>usize) &lt; field.row_count() {
+<a href=#672 id=672 data-nosnippet>672</a>                field
+<a href=#673 id=673 data-nosnippet>673</a>                    .name(field_id <span class="kw">as </span>usize)
+<a href=#674 id=674 data-nosnippet>674</a>                    .unwrap_or_else(|<span class="kw">_</span>| <span class="macro">format!</span>(<span class="string">"Field {field_id}"</span>))
+<a href=#675 id=675 data-nosnippet>675</a>            } <span class="kw">else </span>{
+<a href=#676 id=676 data-nosnippet>676</a>                <span class="macro">format!</span>(<span class="string">"Field {field_id}"</span>)
+<a href=#677 id=677 data-nosnippet>677</a>            };
+<a href=#678 id=678 data-nosnippet>678</a>            (<span class="macro">format!</span>(<span class="string">"field-{field_id}"</span>), field_name, field_id)
+<a href=#679 id=679 data-nosnippet>679</a>        }
+<a href=#680 id=680 data-nosnippet>680</a>        <span class="prelude-val">Some</span>(MsIterationAxis::Scan) =&gt; (
+<a href=#681 id=681 data-nosnippet>681</a>            <span class="macro">format!</span>(<span class="string">"scan-{scan_number}"</span>),
+<a href=#682 id=682 data-nosnippet>682</a>            <span class="macro">format!</span>(<span class="string">"Scan {scan_number}"</span>),
+<a href=#683 id=683 data-nosnippet>683</a>            scan_number,
+<a href=#684 id=684 data-nosnippet>684</a>        ),
+<a href=#685 id=685 data-nosnippet>685</a>        <span class="prelude-val">Some</span>(MsIterationAxis::SpectralWindow) =&gt; {
+<a href=#686 id=686 data-nosnippet>686</a>            <span class="kw">let </span>spw_name = <span class="kw">if </span>spw_id &gt;= <span class="number">0 </span>&amp;&amp; (spw_id <span class="kw">as </span>usize) &lt; spectral_window.row_count() {
+<a href=#687 id=687 data-nosnippet>687</a>                spectral_window
+<a href=#688 id=688 data-nosnippet>688</a>                    .name(spw_id <span class="kw">as </span>usize)
+<a href=#689 id=689 data-nosnippet>689</a>                    .unwrap_or_else(|<span class="kw">_</span>| <span class="macro">format!</span>(<span class="string">"SPW {spw_id}"</span>))
+<a href=#690 id=690 data-nosnippet>690</a>            } <span class="kw">else </span>{
+<a href=#691 id=691 data-nosnippet>691</a>                <span class="macro">format!</span>(<span class="string">"SPW {spw_id}"</span>)
+<a href=#692 id=692 data-nosnippet>692</a>            };
+<a href=#693 id=693 data-nosnippet>693</a>            (<span class="macro">format!</span>(<span class="string">"spw-{spw_id}"</span>), spw_name, spw_id)
 <a href=#694 id=694 data-nosnippet>694</a>        }
-<a href=#695 id=695 data-nosnippet>695</a>    }
-<a href=#696 id=696 data-nosnippet>696</a>}
-<a href=#697 id=697 data-nosnippet>697</a>
-<a href=#698 id=698 data-nosnippet>698</a><span class="kw">fn </span>scatter_series_identity(
-<a href=#699 id=699 data-nosnippet>699</a>    y_axis: MsAxis,
-<a href=#700 id=700 data-nosnippet>700</a>    multi_y: bool,
-<a href=#701 id=701 data-nosnippet>701</a>    base_key: <span class="kw-2">&amp;</span>str,
-<a href=#702 id=702 data-nosnippet>702</a>    base_label: <span class="kw-2">&amp;</span>str,
-<a href=#703 id=703 data-nosnippet>703</a>) -&gt; (String, String, String) {
-<a href=#704 id=704 data-nosnippet>704</a>    <span class="kw">if </span>!multi_y {
-<a href=#705 id=705 data-nosnippet>705</a>        <span class="kw">return </span>(
-<a href=#706 id=706 data-nosnippet>706</a>            base_key.to_string(),
-<a href=#707 id=707 data-nosnippet>707</a>            base_label.to_string(),
-<a href=#708 id=708 data-nosnippet>708</a>            base_key.to_string(),
-<a href=#709 id=709 data-nosnippet>709</a>        );
-<a href=#710 id=710 data-nosnippet>710</a>    }
-<a href=#711 id=711 data-nosnippet>711</a>    <span class="kw">let </span>series_key = <span class="macro">format!</span>(<span class="string">"{}::{base_key}"</span>, y_axis.as_str());
-<a href=#712 id=712 data-nosnippet>712</a>    <span class="kw">let </span>series_label = <span class="kw">if </span>base_key == <span class="string">"all" </span>{
-<a href=#713 id=713 data-nosnippet>713</a>        y_axis.display_name().to_string()
-<a href=#714 id=714 data-nosnippet>714</a>    } <span class="kw">else </span>{
-<a href=#715 id=715 data-nosnippet>715</a>        <span class="macro">format!</span>(<span class="string">"{} · {base_label}"</span>, y_axis.display_name())
-<a href=#716 id=716 data-nosnippet>716</a>    };
-<a href=#717 id=717 data-nosnippet>717</a>    (series_key.clone(), series_label, series_key)
-<a href=#718 id=718 data-nosnippet>718</a>}
-<a href=#719 id=719 data-nosnippet>719</a>
-<a href=#720 id=720 data-nosnippet>720</a><span class="kw">fn </span>resolve_iterated_grid(
-<a href=#721 id=721 data-nosnippet>721</a>    panel_count: usize,
-<a href=#722 id=722 data-nosnippet>722</a>    requested_rows: usize,
-<a href=#723 id=723 data-nosnippet>723</a>    requested_cols: usize,
-<a href=#724 id=724 data-nosnippet>724</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(usize, usize), String&gt; {
-<a href=#725 id=725 data-nosnippet>725</a>    <span class="kw">if </span>panel_count == <span class="number">0 </span>{
-<a href=#726 id=726 data-nosnippet>726</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="string">"msexplore iteration produced no populated panels"</span>.to_string());
-<a href=#727 id=727 data-nosnippet>727</a>    }
-<a href=#728 id=728 data-nosnippet>728</a>    <span class="kw">let </span>rows = requested_rows.max(<span class="number">1</span>);
-<a href=#729 id=729 data-nosnippet>729</a>    <span class="kw">let </span>cols = requested_cols.max(<span class="number">1</span>);
-<a href=#730 id=730 data-nosnippet>730</a>    <span class="kw">if </span>rows == <span class="number">1 </span>&amp;&amp; cols == <span class="number">1 </span>{
-<a href=#731 id=731 data-nosnippet>731</a>        <span class="kw">let </span>auto_cols = (panel_count <span class="kw">as </span>f64).sqrt().ceil().max(<span class="number">1.0</span>) <span class="kw">as </span>usize;
-<a href=#732 id=732 data-nosnippet>732</a>        <span class="kw">let </span>auto_rows = panel_count.div_ceil(auto_cols);
-<a href=#733 id=733 data-nosnippet>733</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((auto_rows, auto_cols));
-<a href=#734 id=734 data-nosnippet>734</a>    }
-<a href=#735 id=735 data-nosnippet>735</a>    <span class="kw">if </span>rows == <span class="number">1 </span>{
-<a href=#736 id=736 data-nosnippet>736</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((panel_count.div_ceil(cols), cols));
-<a href=#737 id=737 data-nosnippet>737</a>    }
-<a href=#738 id=738 data-nosnippet>738</a>    <span class="kw">if </span>cols == <span class="number">1 </span>{
-<a href=#739 id=739 data-nosnippet>739</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((rows, panel_count.div_ceil(rows)));
-<a href=#740 id=740 data-nosnippet>740</a>    }
-<a href=#741 id=741 data-nosnippet>741</a>    <span class="kw">if </span>rows * cols &lt; panel_count {
-<a href=#742 id=742 data-nosnippet>742</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="macro">format!</span>(
-<a href=#743 id=743 data-nosnippet>743</a>            <span class="string">"msexplore gridrows={rows} and gridcols={cols} cannot hold {panel_count} iterated panels"
-<a href=#744 id=744 data-nosnippet>744</a>        </span>));
-<a href=#745 id=745 data-nosnippet>745</a>    }
-<a href=#746 id=746 data-nosnippet>746</a>    <span class="prelude-val">Ok</span>((rows, cols))
-<a href=#747 id=747 data-nosnippet>747</a>}
-<a href=#748 id=748 data-nosnippet>748</a>
-<a href=#749 id=749 data-nosnippet>749</a><span class="kw">fn </span>share_axis_bounds(self_scale: bool, shared_axis: bool) -&gt; bool {
-<a href=#750 id=750 data-nosnippet>750</a>    shared_axis || !self_scale
+<a href=#695 id=695 data-nosnippet>695</a>        <span class="prelude-val">Some</span>(MsIterationAxis::Correlation) =&gt; {
+<a href=#696 id=696 data-nosnippet>696</a>            <span class="kw">let </span>(label, code) = correlation.unwrap_or((<span class="string">"corr"</span>, <span class="number">0</span>));
+<a href=#697 id=697 data-nosnippet>697</a>            (<span class="macro">format!</span>(<span class="string">"corr-{label}"</span>), label.to_string(), code)
+<a href=#698 id=698 data-nosnippet>698</a>        }
+<a href=#699 id=699 data-nosnippet>699</a>    }
+<a href=#700 id=700 data-nosnippet>700</a>}
+<a href=#701 id=701 data-nosnippet>701</a>
+<a href=#702 id=702 data-nosnippet>702</a><span class="kw">fn </span>scatter_series_identity(
+<a href=#703 id=703 data-nosnippet>703</a>    y_axis: MsAxis,
+<a href=#704 id=704 data-nosnippet>704</a>    multi_y: bool,
+<a href=#705 id=705 data-nosnippet>705</a>    base_key: <span class="kw-2">&amp;</span>str,
+<a href=#706 id=706 data-nosnippet>706</a>    base_label: <span class="kw-2">&amp;</span>str,
+<a href=#707 id=707 data-nosnippet>707</a>) -&gt; (String, String, String) {
+<a href=#708 id=708 data-nosnippet>708</a>    <span class="kw">if </span>!multi_y {
+<a href=#709 id=709 data-nosnippet>709</a>        <span class="kw">return </span>(
+<a href=#710 id=710 data-nosnippet>710</a>            base_key.to_string(),
+<a href=#711 id=711 data-nosnippet>711</a>            base_label.to_string(),
+<a href=#712 id=712 data-nosnippet>712</a>            base_key.to_string(),
+<a href=#713 id=713 data-nosnippet>713</a>        );
+<a href=#714 id=714 data-nosnippet>714</a>    }
+<a href=#715 id=715 data-nosnippet>715</a>    <span class="kw">let </span>series_key = <span class="macro">format!</span>(<span class="string">"{}::{base_key}"</span>, y_axis.as_str());
+<a href=#716 id=716 data-nosnippet>716</a>    <span class="kw">let </span>series_label = <span class="kw">if </span>base_key == <span class="string">"all" </span>{
+<a href=#717 id=717 data-nosnippet>717</a>        y_axis.display_name().to_string()
+<a href=#718 id=718 data-nosnippet>718</a>    } <span class="kw">else </span>{
+<a href=#719 id=719 data-nosnippet>719</a>        <span class="macro">format!</span>(<span class="string">"{} · {base_label}"</span>, y_axis.display_name())
+<a href=#720 id=720 data-nosnippet>720</a>    };
+<a href=#721 id=721 data-nosnippet>721</a>    (series_key.clone(), series_label, series_key)
+<a href=#722 id=722 data-nosnippet>722</a>}
+<a href=#723 id=723 data-nosnippet>723</a>
+<a href=#724 id=724 data-nosnippet>724</a><span class="kw">fn </span>resolve_iterated_grid(
+<a href=#725 id=725 data-nosnippet>725</a>    panel_count: usize,
+<a href=#726 id=726 data-nosnippet>726</a>    requested_rows: usize,
+<a href=#727 id=727 data-nosnippet>727</a>    requested_cols: usize,
+<a href=#728 id=728 data-nosnippet>728</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(usize, usize), String&gt; {
+<a href=#729 id=729 data-nosnippet>729</a>    <span class="kw">if </span>panel_count == <span class="number">0 </span>{
+<a href=#730 id=730 data-nosnippet>730</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="string">"msexplore iteration produced no populated panels"</span>.to_string());
+<a href=#731 id=731 data-nosnippet>731</a>    }
+<a href=#732 id=732 data-nosnippet>732</a>    <span class="kw">let </span>rows = requested_rows.max(<span class="number">1</span>);
+<a href=#733 id=733 data-nosnippet>733</a>    <span class="kw">let </span>cols = requested_cols.max(<span class="number">1</span>);
+<a href=#734 id=734 data-nosnippet>734</a>    <span class="kw">if </span>rows == <span class="number">1 </span>&amp;&amp; cols == <span class="number">1 </span>{
+<a href=#735 id=735 data-nosnippet>735</a>        <span class="kw">let </span>auto_cols = (panel_count <span class="kw">as </span>f64).sqrt().ceil().max(<span class="number">1.0</span>) <span class="kw">as </span>usize;
+<a href=#736 id=736 data-nosnippet>736</a>        <span class="kw">let </span>auto_rows = panel_count.div_ceil(auto_cols);
+<a href=#737 id=737 data-nosnippet>737</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((auto_rows, auto_cols));
+<a href=#738 id=738 data-nosnippet>738</a>    }
+<a href=#739 id=739 data-nosnippet>739</a>    <span class="kw">if </span>rows == <span class="number">1 </span>{
+<a href=#740 id=740 data-nosnippet>740</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((panel_count.div_ceil(cols), cols));
+<a href=#741 id=741 data-nosnippet>741</a>    }
+<a href=#742 id=742 data-nosnippet>742</a>    <span class="kw">if </span>cols == <span class="number">1 </span>{
+<a href=#743 id=743 data-nosnippet>743</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>((rows, panel_count.div_ceil(rows)));
+<a href=#744 id=744 data-nosnippet>744</a>    }
+<a href=#745 id=745 data-nosnippet>745</a>    <span class="kw">if </span>rows * cols &lt; panel_count {
+<a href=#746 id=746 data-nosnippet>746</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="macro">format!</span>(
+<a href=#747 id=747 data-nosnippet>747</a>            <span class="string">"msexplore gridrows={rows} and gridcols={cols} cannot hold {panel_count} iterated panels"
+<a href=#748 id=748 data-nosnippet>748</a>        </span>));
+<a href=#749 id=749 data-nosnippet>749</a>    }
+<a href=#750 id=750 data-nosnippet>750</a>    <span class="prelude-val">Ok</span>((rows, cols))
 <a href=#751 id=751 data-nosnippet>751</a>}
 <a href=#752 id=752 data-nosnippet>752</a>
-<a href=#753 id=753 data-nosnippet>753</a><span class="attr">#[cfg(test)]
-<a href=#754 id=754 data-nosnippet>754</a></span><span class="kw">mod </span>tests;
+<a href=#753 id=753 data-nosnippet>753</a><span class="kw">fn </span>share_axis_bounds(self_scale: bool, shared_axis: bool) -&gt; bool {
+<a href=#754 id=754 data-nosnippet>754</a>    shared_axis || !self_scale
+<a href=#755 id=755 data-nosnippet>755</a>}
+<a href=#756 id=756 data-nosnippet>756</a>
+<a href=#757 id=757 data-nosnippet>757</a><span class="attr">#[cfg(test)]
+<a href=#758 id=758 data-nosnippet>758</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

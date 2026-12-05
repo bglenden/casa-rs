@@ -1,0 +1,1108 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Rust and Python APIs for CASA-compatible data and tasks">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>VLA self-calibration - casa-rs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#vla-self-calibration" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="casa-rs" class="md-header__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            casa-rs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              VLA self-calibration
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="casa-rs" class="md-nav__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    casa-rs
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task Parameters
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Task Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/casa-compatibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../rust-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/measurement-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MeasurementSet Formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casars-calibrate-user-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibration Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#visibilities-and-gain-solutions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Visibilities and gain solutions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#standard-gridder-image-products" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Standard-gridder image products
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Standard-gridder image products">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#identical-input-test-of-the-third-minor-cycle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Identical-input test of the third minor cycle
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#9600-square-widefield-diagnostic" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9,600-square widefield diagnostic
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#remaining-guide-coverage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Remaining guide coverage
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="vla-self-calibration">VLA self-calibration<a class="headerlink" href="#vla-self-calibration" title="Permanent link">&para;</a></h1>
+<p>Truth class: current descriptive
+Last reality check: 2026-12-05
+Verification: just docs-check</p>
+<p>The original replay used revision 42559 of the VLA Self-calibration Tutorial
+and the published <code>VLASelf-calibrationTutorial.tar</code> package, including
+<code>prelim.mask</code> and <code>selfcal.mask</code>. CASA 6.7.6.14 and native Python
+<code>e83622248</code> worked on separate copies of the same inputs.
+<a href="https://casaguides.nrao.edu/index.php?oldid=42559">Guide revision</a> ·
+<a href="https://casa.nrao.edu/Data/EVLA/17B-197/VLASelf-calibrationTutorial.tar">Archive</a> ·
+<a href="https://github.com/bglenden/casa-rs/issues/176">Issue #176</a></p>
+<table>
+<thead>
+<tr>
+<th>Input</th>
+<th>SHA-256</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>VLASelf-calibrationTutorial.tar</code></td>
+<td><code>ab79834bb24c39874b445e2ebef2fe6761d35cff697cae3e3b2d901c119e36bb</code></td>
+</tr>
+<tr>
+<td>Published Python commands</td>
+<td><code>be8b5cb1817e2e09c33e7276be88d9e93af99ce6694b88e293c4f4b2f4eafe21</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="visibilities-and-gain-solutions">Visibilities and gain solutions<a class="headerlink" href="#visibilities-and-gain-solutions" title="Permanent link">&para;</a></h2>
+<p>The archived <code>listobs</code> reports match the guide's 5,290,272 records and ten
+scans, including the observed time ranges, field IDs, row counts, spectral
+windows, integration intervals and scan intents. Both place the target
+MOO_1506+5136 in scans 3, 5 and 7, with 1,050,192 records per scan.</p>
+<p>The first <code>split</code> selects corrected data for field 1 and RR/LL. Its output
+has 3,150,576 rows on both engines. Every checked time, antenna, field,
+data-description, scan, UVW, weight and sigma value matched exactly. The
+403,273,728 complex <code>DATA</code> values, 403,273,728 channel flags and all row
+flags matched exactly.</p>
+<p>The subsequent <code>gaincal</code>, <code>applycal</code> and standard-gridder <code>tclean</code> calls
+replayed the phase calibration intervals, three second-round options and
+final amplitude calibration. For options 2 and 3 the archived script uses
+a preliminary model from <code>DATA</code> with the packaged <code>prelim.mask</code>. The
+pinned wiki instead builds that model interactively from <code>CORRECTED_DATA</code>.
+All 12 gain tables matched in row counts,
+with 917,514 rows and 1,143,018 identical solution flag values in total.
+Rows were aligned by field, spectral window, antennas, scan, observation
+and time order. The largest time displacement was 11 ULP, or 10.49 μs.
+Over unflagged solutions the worst normalized RMS difference was
+<code>2.02e-6</code> for complex gains and <code>2.62e-6</code> for signal-to-noise ratios.</p>
+<p>The original guide and replay plots show the 3-second solution histogram
+and the distributions of the 6-, 12-, 24- and 48-second intervals. Each
+replay panel uses the solution table emitted by its own engine.
+<a href="https://casaguides.nrao.edu/index.php?oldid=42559">Guide Figures 10 and 12</a></p>
+<p><img alt="Figure 10 from the original guide beside the CASA and native 3-second signal-to-noise histograms" src="../artifacts/vla-selfcal-snr-3s.png" /></p>
+<p><img alt="Figure 12 from the original guide beside the CASA and native solution signal-to-noise distributions" src="../artifacts/vla-selfcal-snr-distribution.png" /></p>
+<p>Both replays give the same fraction at or below SNR 6 for each shown
+solution interval.</p>
+<table>
+<thead>
+<tr>
+<th>Interval (s)</th>
+<th style="text-align: right;">CASA median SNR</th>
+<th style="text-align: right;">Native median SNR</th>
+<th style="text-align: right;">At or below SNR 6</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>3</td>
+<td style="text-align: right;">5.69115</td>
+<td style="text-align: right;">5.69115</td>
+<td style="text-align: right;">60.069%</td>
+</tr>
+<tr>
+<td>6</td>
+<td style="text-align: right;">7.91518</td>
+<td style="text-align: right;">7.91518</td>
+<td style="text-align: right;">11.280%</td>
+</tr>
+<tr>
+<td>12</td>
+<td style="text-align: right;">11.05279</td>
+<td style="text-align: right;">11.05281</td>
+<td style="text-align: right;">1.859%</td>
+</tr>
+<tr>
+<td>24</td>
+<td style="text-align: right;">15.15688</td>
+<td style="text-align: right;">15.15691</td>
+<td style="text-align: right;">1.137%</td>
+</tr>
+<tr>
+<td>48</td>
+<td style="text-align: right;">20.15440</td>
+<td style="text-align: right;">20.15440</td>
+<td style="text-align: right;">0.514%</td>
+</tr>
+</tbody>
+</table>
+<p>The visual review places the guide figures beside the CASA and native
+panels. Figure 1 uses each engine's <code>plotms</code> export of 3C286 on baseline
+ea04–ea05 with RR and LL and channel averaging across each spectral
+window. All 1,778 samples align, with a maximum phase difference of
+0.0001°. Figures 6 through 9 and 11 use the saved calibration tables and
+preserve the original antenna pages, spectral windows 9 through 15 for
+ea15, and the 3- through 96-second solution intervals. For Figure 11, the
+guide commands select ea01, scan 7 and spectral window 3. Both replays
+contain 174 unflagged 3-second samples and six 96-second samples. Across
+the gain-phase panels, the largest paired phase displacement is 0.00728°
+and the largest time displacement is 10.49 μs. <a href="../artifacts/vla-selfcal-guide-review.pdf">Visual review (PDF)</a></p>
+<p>Figure 5 uses <code>ft</code> to predict each saved preliminary two-term model into
+separate copies of the original split. The native export uses <code>f7b7c98799</code>
+with the averaged model projection change. Both engines export <code>UVwave</code>
+and model amplitude with the guide's 64-channel and 300-second averages
+for each baseline, scan and spectral window across the full selection.
+All 67,080 plotted coordinates align. Model amplitude agrees at <code>1.14e-6</code>
+normalized RMS, with a maximum absolute difference of <code>1.0e-7</code> Jy.
+<a href="https://github.com/bglenden/casa-rs/pull/2626">Averaged model projection</a></p>
+<h2 id="standard-gridder-image-products">Standard-gridder image products<a class="headerlink" href="#standard-gridder-image-products" title="Permanent link">&para;</a></h2>
+<p>The comparison uses an independent CASA reader on both engines' image
+tables. It checks shape, coordinate metadata, restoring beam, pixel mask
+and numeric values for both restored Taylor terms, the first Taylor term
+of the residual, PSF, sum of weights and model, and the spectral index.
+A pass requires exact masks and normalized RMS at most <code>1e-3</code> on common
+valid pixels, with agreement in the metadata checks.</p>
+<table>
+<thead>
+<tr>
+<th>Imaging step</th>
+<th style="text-align: right;">Products that pass</th>
+<th style="text-align: right;">Largest normalized RMS difference</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Preliminary clean</td>
+<td style="text-align: right;">7/7</td>
+<td style="text-align: right;"><code>9.91e-6</code></td>
+</tr>
+<tr>
+<td>First phase calibration</td>
+<td style="text-align: right;">7/7</td>
+<td style="text-align: right;"><code>1.25e-5</code></td>
+</tr>
+<tr>
+<td>Preliminary clean for second-round option 1</td>
+<td style="text-align: right;">7/7</td>
+<td style="text-align: right;"><code>1.25e-5</code></td>
+</tr>
+<tr>
+<td>Second-round option 1</td>
+<td style="text-align: right;">7/7</td>
+<td style="text-align: right;"><code>1.14e-5</code></td>
+</tr>
+<tr>
+<td>Preliminary clean for second-round option 2</td>
+<td style="text-align: right;">7/7</td>
+<td style="text-align: right;"><code>1.25e-5</code></td>
+</tr>
+<tr>
+<td>Second-round option 2</td>
+<td style="text-align: right;">3/7</td>
+<td style="text-align: right;"><code>5.08e-3</code></td>
+</tr>
+<tr>
+<td>Second-round option 3</td>
+<td style="text-align: right;">7/7</td>
+<td style="text-align: right;"><code>1.08e-5</code></td>
+</tr>
+<tr>
+<td>Final amplitude calibration</td>
+<td style="text-align: right;">7/7</td>
+<td style="text-align: right;"><code>8.73e-6</code></td>
+</tr>
+</tbody>
+</table>
+<p>Figures 4 and 13 in the visual review use the archived Stokes I Taylor 0
+images and a shared linear brightness scale. Each image comparison
+includes a native-minus-CASA panel in nJy/beam. The source-free region in
+Figure 4B uses a 414 by 160 pixel box reconstructed from the guide
+screenshot. The CASA and native peaks agree at 6.7071 mJy/beam before
+and 9.0509 mJy/beam after the first phase calibration. Their RMS values
+in the same region agree at 17.916 and 8.413 μJy/beam respectively.</p>
+<p>Second-round option 2 passed the restored Taylor 0 image, PSF and
+sum-of-weights checks. Its restored Taylor 1 image, Taylor 0 residual
+and Taylor 0 model reached <code>1.34e-3</code>, <code>1.92e-3</code> and <code>1.99e-3</code>,
+respectively. Its spectral index reached <code>5.08e-3</code> and one pixel mask
+disagreed. Coordinate metadata matched for all 56 products. Both engines
+recorded matching beam parameters for 32 products and omitted the beam for
+the other 24. The option 2 image differences remain open.</p>
+<p>A second option 2 comparison ran the first-round and option 2 <code>applycal</code>
+calls in sequence on a fresh copy of <code>obj.ms</code>, using gain tables generated
+by the CASA replay. Both engines then read that single
+<code>CORRECTED_DATA</code> column and the archived <code>selfcal.mask</code>, with the same
+900-square two-term MT-MFS request. All seven products passed at
+<code>niter=0</code>, <code>1</code>, <code>20</code>, <code>100</code>, <code>250</code> and <code>350</code>, with exact masks and a largest
+normalized RMS difference of <code>1.33e-5</code>. The same four products failed
+at the <code>500</code> and <code>1000</code> iteration requests. At <code>niter=500</code>, the restored
+Taylor 1 image, Taylor 0 residual, Taylor 0 model and spectral index
+reached <code>3.07e-3</code>, <code>4.39e-3</code>, <code>1.98e-3</code> and <code>8.82e-3</code> respectively.
+The spectral-index masks differed at one pixel in each of those two runs.
+At 500 iterations, the largest absolute spectral-index difference on the
+common valid pixels was 0.322.</p>
+<p>The full summaries at 350 and 500 iterations ended on the iteration
+limit and recorded four major cycles in both engines. The major-cycle
+boundaries were <code>0, 35, 178, 350</code> and <code>0, 35, 178, 500</code>, respectively.
+Both engines used 231 mask pixels in each minor cycle. They entered the
+third minor cycle with peak residuals within <code>1.1e-10</code> Jy/beam, and the
+350-iteration images still agreed. At 500 iterations the third cycle's
+model flux was <code>0.02042944</code> Jy in CASA and <code>0.02044112</code> Jy in casa-rs.</p>
+<h3 id="identical-input-test-of-the-third-minor-cycle">Identical-input test of the third minor cycle<a class="headerlink" href="#identical-input-test-of-the-third-minor-cycle" title="Permanent link">&para;</a></h3>
+<p>A new replay stopped at iteration 178 in each engine and saved the
+three Taylor PSFs, two Taylor residuals and 231-pixel clean mask. Each
+checkpoint had major-cycle boundaries <code>0, 35, 178</code>. Both minor solvers
+ran the remaining 322 iterations on each set of shared arrays. The model
+update agreed within <code>1.10e-6</code> normalized RMS on the CASA checkpoint and
+within <code>1.02e-6</code> on the native checkpoint. The comparison used the same
+loop gain and cycle threshold in both solvers.</p>
+<p>The native component trace selected the same positions for the first
+240 iterations on the two checkpoints. At minor iteration 241, CASA's
+residual arrays led the native solver to pixel <code>(802, 521)</code>, while the
+native residual arrays led it to <code>(801, 522)</code>, using zero-based pixel
+coordinates. The selection scores differ by about four parts per million
+at that step. Changing just the residual arrays reproduced the changed
+choice and all 70 changed positions. Changing just the PSFs preserved
+all 322 positions. At entry, the residual pairs differ by at most
+<code>7.48e-6</code> normalized RMS, with a largest absolute Taylor 0 difference of
+<code>2.25e-9</code> Jy/beam.</p>
+<p>The standalone CASA minor solver refreshes the whole image-plane residual
+by convolving the model update with all three PSF terms. The native minor
+solver returns its local patch residual to the major-cycle driver.
+Applying the whole-plane convolution to the native components from the
+CASA checkpoint reproduced both CASA residual terms within <code>3.61e-7</code>
+normalized RMS. The guide's <code>tclean</code> outputs follow the visibility-domain
+major-cycle refresh. <a href="https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/code/synthesis/MeasurementEquations/MultiTermMatrixCleaner.cc?at=refs%2Ftags%2F6.7.6.14">CASA 6.7.6.14 implementation</a></p>
+<p>Both engines then regenerated the iteration-178 residual from the same
+two saved CASA model terms and the same corrected visibilities. The
+new residuals differ by at most <code>7.40e-6</code> normalized RMS. Passing each
+residual through the native minor solver with the same CASA PSFs and
+saved mask produced the same 322 positions in both traces.</p>
+<p>The native public <code>tclean</code> also resumed directly from the CASA checkpoint
+with its saved model and mask, <code>calcpsf=False</code>, <code>calcres=False</code> and 322
+more iterations. All seven restored and diagnostic products agreed with
+CASA's archived 500-iteration result, with exact masks and a largest
+normalized RMS difference of <code>1.22e-5</code>. The four differences from the
+two independent 500-iteration replays remain visible above. In the
+independent option 2 control on the same <code>CORRECTED_DATA</code>, the
+spectral-index mask disagreement is at zero-based pixel <code>(795, 505)</code>.
+The restored Taylor 0 intensity there is 30.3603 μJy/beam in CASA and
+30.2304 μJy/beam in casa-rs. These values fall on opposite sides of the
+respective 30.3462 and 30.3466 μJy/beam cutoffs. Applying each measured
+cutoff to its own image reproduces both saved masks exactly.
+The largest common-valid difference, 0.322, is at <code>(798, 531)</code>.
+For the 148 common-valid pixels with CASA Taylor 0 intensity at least
+1 mJy/beam, the largest absolute spectral-index difference is 0.00695.
+<a href="../artifacts/vla-imaging-follow-up.pdf">Independent and shared-checkpoint images</a></p>
+<h2 id="9600-square-widefield-diagnostic">9,600-square widefield diagnostic<a class="headerlink" href="#9600-square-widefield-diagnostic" title="Permanent link">&para;</a></h2>
+<p>CASA completed the guide's <code>niter=0</code> widefield run with 18 W-projection
+planes. The full native product plan requested 24,396,013,150 bytes, with
+19,029,457,843 bytes available to the job on the 24 GiB Mac mini.</p>
+<p>Using the same MeasurementSet, DATA column, 9,600-square grid,
+0.2 arcsecond cells, <code>pblimit=-0.1</code> and 18 W-projection planes, the
+native run completed with <code>restoration=False</code>. Mask comparisons cover
+each full product. Numerical checks use common valid pixels, including
+all 92,160,000 dirty image, PSF and residual pixels and the 12,024,717
+valid primary-beam pixels. The CASA restored dirty image and its residual
+have identical pixels and masks. The <code>Jy/beam</code> label and
+restoring beam belong to the restored image. The native residual is
+unitless and the diagnostic run does not produce a restored image.</p>
+<table>
+<thead>
+<tr>
+<th>Native product</th>
+<th>CASA reference</th>
+<th style="text-align: right;">Normalized RMS</th>
+<th style="text-align: right;">Mask disagreements</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PSF</td>
+<td>PSF</td>
+<td style="text-align: right;"><code>1.12e-7</code></td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Residual</td>
+<td>Residual</td>
+<td style="text-align: right;"><code>2.04e-7</code></td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Residual</td>
+<td>Restored dirty image</td>
+<td style="text-align: right;"><code>2.04e-7</code></td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Primary beam</td>
+<td>Primary beam</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Sum of weights</td>
+<td>Sum of weights</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p>The maximum residual difference is <code>1.40e-9</code> in the stored pixel values.
+Both PSF beams have the same 1.447557 by 1.245104 arcsecond axes.
+Their position angles differ by <code>3.34e-6</code> degrees.
+The guide review includes both original widefield screenshots beside the
+paired replay panels and their differences. Figure 2A marks the four
+outlying sources and displays 8 × 8 pixel averages. Figure 2B uses the
+original pixel sampling and a sky extent estimated from the screenshot
+ticks. <a href="../artifacts/vla-selfcal-guide-review.pdf">Guide visual review (PDF)</a></p>
+<h2 id="remaining-guide-coverage">Remaining guide coverage<a class="headerlink" href="#remaining-guide-coverage" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Guide coverage</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Figures 1 and 4–13</td>
+<td>Paired visual evidence and numeric comparisons. Figure 11 uses a static overlay rendered from the two saved gain tables. The accepted PlotMS scope covers static figures.</td>
+</tr>
+<tr>
+<td>Figures 2A and 2B</td>
+<td>Original screenshots and paired replay panels in the visual review. The comparison uses the numerically equivalent native dirty residual. Native restored-image publication remains open.</td>
+</tr>
+<tr>
+<td>Figures 3A–3D</td>
+<td>Interactive mask and residual screenshots. The archive contains the resulting mask used by the headless clean.</td>
+</tr>
+</tbody>
+</table>
+<p><a href="https://github.com/bglenden/casa-rs/issues/1032">PlotMS overlay context</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

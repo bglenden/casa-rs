@@ -1,0 +1,286 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `libs/casacore/casa-ms/src/asdm_import/bdf/header.rs`."><title>header.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="casa_ms" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">casa_ms/asdm_import/bdf/</div>header.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="comment">// SPDX-License-Identifier: LGPL-3.0-or-later
+<a href=#2 id=2 data-nosnippet>2</a></span><span class="kw">use </span>std::mem::size_of;
+<a href=#3 id=3 data-nosnippet>3</a>
+<a href=#4 id=4 data-nosnippet>4</a><span class="kw">use </span>casa_core::Complex32;
+<a href=#5 id=5 data-nosnippet>5</a><span class="kw">use </span>casa_tables::asdm_bdf::{BdfEncoding, ByteOrder};
+<a href=#6 id=6 data-nosnippet>6</a>
+<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span><span class="kw">super</span>::xml::Node;
+<a href=#8 id=8 data-nosnippet>8</a><span class="kw">use super</span>::{<span class="prelude-ty">Result</span>, add, invalid, mul, unsupported};
+<a href=#9 id=9 data-nosnippet>9</a>
+<a href=#10 id=10 data-nosnippet>10</a><span class="attr">#[derive(Debug, Clone, PartialEq)]
+<a href=#11 id=11 data-nosnippet>11</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>BdfWindow {
+<a href=#12 id=12 data-nosnippet>12</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) baseband: String,
+<a href=#13 id=13 data-nosnippet>13</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) baseband_index: usize,
+<a href=#14 id=14 data-nosnippet>14</a>    <span class="doccomment">/// The BDF window id is local to its baseband.
+<a href=#15 id=15 data-nosnippet>15</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) sw: usize,
+<a href=#16 id=16 data-nosnippet>16</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) channels: usize,
+<a href=#17 id=17 data-nosnippet>17</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) cross_products: Vec&lt;String&gt;,
+<a href=#18 id=18 data-nosnippet>18</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) auto_products: Vec&lt;String&gt;,
+<a href=#19 id=19 data-nosnippet>19</a>    <span class="kw">pub</span>(<span class="kw">super</span>) scale: f64,
+<a href=#20 id=20 data-nosnippet>20</a>    <span class="kw">pub</span>(<span class="kw">super</span>) auto_offset: usize,
+<a href=#21 id=21 data-nosnippet>21</a>    <span class="kw">pub</span>(<span class="kw">super</span>) cross_offset: usize,
+<a href=#22 id=22 data-nosnippet>22</a>}
+<a href=#23 id=23 data-nosnippet>23</a>
+<a href=#24 id=24 data-nosnippet>24</a><span class="attr">#[derive(Debug, Clone, PartialEq)]
+<a href=#25 id=25 data-nosnippet>25</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>BdfHeader {
+<a href=#26 id=26 data-nosnippet>26</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) uid: String,
+<a href=#27 id=27 data-nosnippet>27</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) scan: u32,
+<a href=#28 id=28 data-nosnippet>28</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) subscan: u32,
+<a href=#29 id=29 data-nosnippet>29</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) antennas: usize,
+<a href=#30 id=30 data-nosnippet>30</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) windows: Vec&lt;BdfWindow&gt;,
+<a href=#31 id=31 data-nosnippet>31</a>    <span class="kw">pub</span>(<span class="kw">super</span>) project_path: String,
+<a href=#32 id=32 data-nosnippet>32</a>    <span class="kw">pub</span>(<span class="kw">super</span>) id: String,
+<a href=#33 id=33 data-nosnippet>33</a>    <span class="kw">pub</span>(<span class="kw">super</span>) order: ByteOrder,
+<a href=#34 id=34 data-nosnippet>34</a>    sizes: [<span class="prelude-ty">Option</span>&lt;usize&gt;; <span class="number">5</span>],
+<a href=#35 id=35 data-nosnippet>35</a>    <span class="doccomment">/// Baseline stride in real float lanes (auto) or complex units (cross).
+<a href=#36 id=36 data-nosnippet>36</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) auto_stride: usize,
+<a href=#37 id=37 data-nosnippet>37</a>    <span class="kw">pub</span>(<span class="kw">super</span>) cross_stride: usize,
+<a href=#38 id=38 data-nosnippet>38</a>    <span class="kw">pub</span>(<span class="kw">super</span>) max_cell_bytes: usize,
+<a href=#39 id=39 data-nosnippet>39</a>}
+<a href=#40 id=40 data-nosnippet>40</a>
+<a href=#41 id=41 data-nosnippet>41</a><span class="kw">impl </span>BdfHeader {
+<a href=#42 id=42 data-nosnippet>42</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>parse(root: Node) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="self">Self</span>&gt; {
+<a href=#43 id=43 data-nosnippet>43</a>        <span class="kw">let </span>dims = root.child(<span class="string">"dimensionality"</span>)<span class="question-mark">?</span>;
+<a href=#44 id=44 data-nosnippet>44</a>        <span class="kw">let </span>layout = root.child(<span class="string">"dataStruct"</span>)<span class="question-mark">?</span>;
+<a href=#45 id=45 data-nosnippet>45</a>        <span class="kw">if </span>dims.text.trim() != <span class="string">"1"
+<a href=#46 id=46 data-nosnippet>46</a>            </span>|| dims.attr(<span class="string">"axes"</span>)<span class="question-mark">? </span>!= <span class="string">"TIM"
+<a href=#47 id=47 data-nosnippet>47</a>            </span>|| root.child(<span class="string">"correlationMode"</span>)<span class="question-mark">?</span>.text.trim() != <span class="string">"CROSS_AND_AUTO"
+<a href=#48 id=48 data-nosnippet>48</a>            </span>|| root.child(<span class="string">"processorType"</span>)<span class="question-mark">?</span>.text.trim() != <span class="string">"CORRELATOR"
+<a href=#49 id=49 data-nosnippet>49</a>            </span>|| layout.attr(<span class="string">"apc"</span>)<span class="question-mark">? </span>!= <span class="string">"AP_UNCORRECTED"
+<a href=#50 id=50 data-nosnippet>50</a>            </span>|| layout.attr(<span class="string">"type"</span>)<span class="question-mark">? </span>!= <span class="string">"CrossAndAutoData"
+<a href=#51 id=51 data-nosnippet>51</a>        </span>{
+<a href=#52 id=52 data-nosnippet>52</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(unsupported(
+<a href=#53 id=53 data-nosnippet>53</a>                <span class="string">"expected time subsets of uncorrected mixed auto/cross correlator data"</span>,
+<a href=#54 id=54 data-nosnippet>54</a>            ));
+<a href=#55 id=55 data-nosnippet>55</a>        }
+<a href=#56 id=56 data-nosnippet>56</a>        <span class="kw">let </span>antennas: u32 = root
+<a href=#57 id=57 data-nosnippet>57</a>            .child(<span class="string">"numAntenna"</span>)<span class="question-mark">?
+<a href=#58 id=58 data-nosnippet>58</a>            </span>.text
+<a href=#59 id=59 data-nosnippet>59</a>            .trim()
+<a href=#60 id=60 data-nosnippet>60</a>            .parse()
+<a href=#61 id=61 data-nosnippet>61</a>            .map_err(invalid)<span class="question-mark">?</span>;
+<a href=#62 id=62 data-nosnippet>62</a>        <span class="kw">if </span>antennas &lt; <span class="number">2 </span>{
+<a href=#63 id=63 data-nosnippet>63</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"too few antennas for cross-correlations"</span>));
+<a href=#64 id=64 data-nosnippet>64</a>        }
+<a href=#65 id=65 data-nosnippet>65</a>        <span class="kw">let </span>order = <span class="kw">match </span>root.attr(<span class="string">"byteOrder"</span>)<span class="question-mark">? </span>{
+<a href=#66 id=66 data-nosnippet>66</a>            <span class="string">"Little_Endian" </span>=&gt; ByteOrder::LittleEndian,
+<a href=#67 id=67 data-nosnippet>67</a>            <span class="string">"Big_Endian" </span>=&gt; ByteOrder::BigEndian,
+<a href=#68 id=68 data-nosnippet>68</a>            other =&gt; <span class="kw">return </span><span class="prelude-val">Err</span>(unsupported(<span class="macro">format!</span>(<span class="string">"byte order {other}"</span>))),
+<a href=#69 id=69 data-nosnippet>69</a>        };
+<a href=#70 id=70 data-nosnippet>70</a>        <span class="kw">let </span>project_path = root.attr(<span class="string">"projectPath"</span>)<span class="question-mark">?</span>;
+<a href=#71 id=71 data-nosnippet>71</a>        <span class="kw">let </span>components = project_path
+<a href=#72 id=72 data-nosnippet>72</a>            .strip_suffix(<span class="string">'/'</span>)
+<a href=#73 id=73 data-nosnippet>73</a>            .ok_or_else(|| invalid(<span class="string">"main project path"</span>))<span class="question-mark">?
+<a href=#74 id=74 data-nosnippet>74</a>            </span>.split(<span class="string">'/'</span>)
+<a href=#75 id=75 data-nosnippet>75</a>            .map(str::parse::&lt;u32&gt;)
+<a href=#76 id=76 data-nosnippet>76</a>            .collect::&lt;std::result::Result&lt;Vec&lt;<span class="kw">_</span>&gt;, <span class="kw">_</span>&gt;&gt;()
+<a href=#77 id=77 data-nosnippet>77</a>            .map_err(invalid)<span class="question-mark">?</span>;
+<a href=#78 id=78 data-nosnippet>78</a>        <span class="kw">let </span>[<span class="kw">_</span>, scan, subscan] = components[..] <span class="kw">else </span>{
+<a href=#79 id=79 data-nosnippet>79</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
+<a href=#80 id=80 data-nosnippet>80</a>                <span class="string">"main project path requires execution block/scan/subscan"</span>,
+<a href=#81 id=81 data-nosnippet>81</a>            ));
+<a href=#82 id=82 data-nosnippet>82</a>        };
+<a href=#83 id=83 data-nosnippet>83</a>        <span class="kw">let </span><span class="kw-2">mut </span>header = <span class="self">Self </span>{
+<a href=#84 id=84 data-nosnippet>84</a>            scan,
+<a href=#85 id=85 data-nosnippet>85</a>            subscan,
+<a href=#86 id=86 data-nosnippet>86</a>            uid: root.child(<span class="string">"dataOID"</span>)<span class="question-mark">?</span>.attr(<span class="string">"href"</span>)<span class="question-mark">?</span>.to_owned(),
+<a href=#87 id=87 data-nosnippet>87</a>            antennas: antennas <span class="kw">as </span>usize,
+<a href=#88 id=88 data-nosnippet>88</a>            id: root.attr(<span class="string">"mainHeaderId"</span>)<span class="question-mark">?</span>.to_owned(),
+<a href=#89 id=89 data-nosnippet>89</a>            project_path: project_path.to_owned(),
+<a href=#90 id=90 data-nosnippet>90</a>            order,
+<a href=#91 id=91 data-nosnippet>91</a>            sizes: [<span class="prelude-val">None</span>; <span class="number">5</span>],
+<a href=#92 id=92 data-nosnippet>92</a>            windows: <span class="macro">vec!</span>[],
+<a href=#93 id=93 data-nosnippet>93</a>            auto_stride: <span class="number">0</span>,
+<a href=#94 id=94 data-nosnippet>94</a>            cross_stride: <span class="number">0</span>,
+<a href=#95 id=95 data-nosnippet>95</a>            max_cell_bytes: <span class="number">0</span>,
+<a href=#96 id=96 data-nosnippet>96</a>        };
+<a href=#97 id=97 data-nosnippet>97</a>        <span class="kw">for </span>(band_ix, band) <span class="kw">in </span>layout
+<a href=#98 id=98 data-nosnippet>98</a>            .children
+<a href=#99 id=99 data-nosnippet>99</a>            .iter()
+<a href=#100 id=100 data-nosnippet>100</a>            .filter(|n| n.name == <span class="string">"baseband"</span>)
+<a href=#101 id=101 data-nosnippet>101</a>            .enumerate()
+<a href=#102 id=102 data-nosnippet>102</a>        {
+<a href=#103 id=103 data-nosnippet>103</a>            <span class="kw">let </span>name = band.attr(<span class="string">"name"</span>)<span class="question-mark">?</span>;
+<a href=#104 id=104 data-nosnippet>104</a>            <span class="kw">if </span>name.is_empty()
+<a href=#105 id=105 data-nosnippet>105</a>                || band.children.is_empty()
+<a href=#106 id=106 data-nosnippet>106</a>                || header.windows.iter().any(|w| w.baseband == name)
+<a href=#107 id=107 data-nosnippet>107</a>            {
+<a href=#108 id=108 data-nosnippet>108</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"empty or duplicate baseband"</span>));
+<a href=#109 id=109 data-nosnippet>109</a>            }
+<a href=#110 id=110 data-nosnippet>110</a>            <span class="kw">for </span>spw <span class="kw">in </span><span class="kw-2">&amp;</span>band.children {
+<a href=#111 id=111 data-nosnippet>111</a>                header.add_window(spw, name, band_ix)<span class="question-mark">?</span>;
+<a href=#112 id=112 data-nosnippet>112</a>            }
+<a href=#113 id=113 data-nosnippet>113</a>        }
+<a href=#114 id=114 data-nosnippet>114</a>        <span class="kw">if </span>header.windows.is_empty() {
+<a href=#115 id=115 data-nosnippet>115</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"missing baseband/window"</span>));
+<a href=#116 id=116 data-nosnippet>116</a>        }
+<a href=#117 id=117 data-nosnippet>117</a>        <span class="kw">for </span>part <span class="kw">in </span>layout.children.iter().filter(|n| n.name != <span class="string">"baseband"</span>) {
+<a href=#118 id=118 data-nosnippet>118</a>            header.add_part(part)<span class="question-mark">?</span>;
+<a href=#119 id=119 data-nosnippet>119</a>        }
+<a href=#120 id=120 data-nosnippet>120</a>        <span class="kw">if </span>header.part_size(<span class="string">"autoData"</span>).is_err() || header.part_size(<span class="string">"crossData"</span>).is_err() {
+<a href=#121 id=121 data-nosnippet>121</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"missing mixed auto/cross attachment layout"</span>));
+<a href=#122 id=122 data-nosnippet>122</a>        }
+<a href=#123 id=123 data-nosnippet>123</a>        <span class="prelude-val">Ok</span>(header)
+<a href=#124 id=124 data-nosnippet>124</a>    }
+<a href=#125 id=125 data-nosnippet>125</a>
+<a href=#126 id=126 data-nosnippet>126</a>    <span class="kw">fn </span>add_window(<span class="kw-2">&amp;mut </span><span class="self">self</span>, spw: <span class="kw-2">&amp;</span>Node, baseband: <span class="kw-2">&amp;</span>str, band_ix: usize) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#127 id=127 data-nosnippet>127</a>        <span class="kw">if </span>spw.name != <span class="string">"spectralWindow" </span>|| spw.attr(<span class="string">"swbb"</span>)<span class="question-mark">? </span>!= baseband {
+<a href=#128 id=128 data-nosnippet>128</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"spectralWindow baseband association"</span>));
+<a href=#129 id=129 data-nosnippet>129</a>        }
+<a href=#130 id=130 data-nosnippet>130</a>        <span class="kw">if </span>spw.attr(<span class="string">"numBin"</span>)<span class="question-mark">? </span>!= <span class="string">"1" </span>{
+<a href=#131 id=131 data-nosnippet>131</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(unsupported(<span class="string">"multiple spectral bins"</span>));
+<a href=#132 id=132 data-nosnippet>132</a>        }
+<a href=#133 id=133 data-nosnippet>133</a>        <span class="kw">let </span>sw: usize = spw.attr(<span class="string">"sw"</span>)<span class="question-mark">?</span>.parse().map_err(invalid)<span class="question-mark">?</span>;
+<a href=#134 id=134 data-nosnippet>134</a>        <span class="kw">if </span><span class="self">self
+<a href=#135 id=135 data-nosnippet>135</a>            </span>.windows
+<a href=#136 id=136 data-nosnippet>136</a>            .iter()
+<a href=#137 id=137 data-nosnippet>137</a>            .any(|w| w.baseband_index == band_ix &amp;&amp; w.sw == sw)
+<a href=#138 id=138 data-nosnippet>138</a>        {
+<a href=#139 id=139 data-nosnippet>139</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"duplicate spectral window within baseband"</span>));
+<a href=#140 id=140 data-nosnippet>140</a>        }
+<a href=#141 id=141 data-nosnippet>141</a>        <span class="kw">let </span>channels = spw.attr(<span class="string">"numSpectralPoint"</span>)<span class="question-mark">?</span>.parse().map_err(invalid)<span class="question-mark">?</span>;
+<a href=#142 id=142 data-nosnippet>142</a>        <span class="kw">let </span>scale: f64 = spw.attr(<span class="string">"scaleFactor"</span>)<span class="question-mark">?</span>.parse().map_err(invalid)<span class="question-mark">?</span>;
+<a href=#143 id=143 data-nosnippet>143</a>        <span class="kw">if </span>channels == <span class="number">0 </span>|| !scale.is_finite() || scale &lt;= <span class="number">0. </span>{
+<a href=#144 id=144 data-nosnippet>144</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"invalid channel count or scale factor"</span>));
+<a href=#145 id=145 data-nosnippet>145</a>        }
+<a href=#146 id=146 data-nosnippet>146</a>        <span class="kw">let </span>auto = spw
+<a href=#147 id=147 data-nosnippet>147</a>            .attr(<span class="string">"sdPolProducts"</span>)<span class="question-mark">?
+<a href=#148 id=148 data-nosnippet>148</a>            </span>.split_whitespace()
+<a href=#149 id=149 data-nosnippet>149</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#150 id=150 data-nosnippet>150</a>        <span class="kw">let </span>cross = spw
+<a href=#151 id=151 data-nosnippet>151</a>            .attr(<span class="string">"crossPolProducts"</span>)<span class="question-mark">?
+<a href=#152 id=152 data-nosnippet>152</a>            </span>.split_whitespace()
+<a href=#153 id=153 data-nosnippet>153</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#154 id=154 data-nosnippet>154</a>        <span class="kw">match </span>(cross.as_slice(), auto.as_slice()) {
+<a href=#155 id=155 data-nosnippet>155</a>            ([<span class="string">"XX"</span>, <span class="string">"YY"</span>], [<span class="string">"XX"</span>, <span class="string">"YY"</span>])
+<a href=#156 id=156 data-nosnippet>156</a>            | ([<span class="string">"RR"</span>, <span class="string">"LL"</span>], [<span class="string">"RR"</span>, <span class="string">"LL"</span>])
+<a href=#157 id=157 data-nosnippet>157</a>            | ([<span class="string">"XX"</span>, <span class="string">"XY"</span>, <span class="string">"YX"</span>, <span class="string">"YY"</span>], [<span class="string">"XX"</span>, <span class="string">"XY"</span>, <span class="string">"YY"</span>])
+<a href=#158 id=158 data-nosnippet>158</a>            | ([<span class="string">"RR"</span>, <span class="string">"RL"</span>, <span class="string">"LR"</span>, <span class="string">"LL"</span>], [<span class="string">"RR"</span>, <span class="string">"RL"</span>, <span class="string">"LL"</span>]) =&gt; {}
+<a href=#159 id=159 data-nosnippet>159</a>            <span class="kw">_ </span>=&gt; {
+<a href=#160 id=160 data-nosnippet>160</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(unsupported(<span class="macro">format!</span>(
+<a href=#161 id=161 data-nosnippet>161</a>                    <span class="string">"cross/auto product order {cross:?}/{auto:?}"
+<a href=#162 id=162 data-nosnippet>162</a>                </span>)));
+<a href=#163 id=163 data-nosnippet>163</a>            }
+<a href=#164 id=164 data-nosnippet>164</a>        }
+<a href=#165 id=165 data-nosnippet>165</a>        <span class="kw">let </span>auto_lanes = BdfEncoding::Auto.units_per_channel(auto.len()).unwrap();
+<a href=#166 id=166 data-nosnippet>166</a>        <span class="kw">let </span>samples = mul(channels, cross.len())<span class="question-mark">?</span>;
+<a href=#167 id=167 data-nosnippet>167</a>        <span class="self">self</span>.max_cell_bytes = <span class="self">self
+<a href=#168 id=168 data-nosnippet>168</a>            </span>.max_cell_bytes
+<a href=#169 id=169 data-nosnippet>169</a>            .max(mul(samples, size_of::&lt;Complex32&gt;())<span class="question-mark">?</span>);
+<a href=#170 id=170 data-nosnippet>170</a>        <span class="self">self</span>.windows.push(BdfWindow {
+<a href=#171 id=171 data-nosnippet>171</a>            baseband: baseband.to_owned(),
+<a href=#172 id=172 data-nosnippet>172</a>            baseband_index: band_ix,
+<a href=#173 id=173 data-nosnippet>173</a>            sw,
+<a href=#174 id=174 data-nosnippet>174</a>            channels,
+<a href=#175 id=175 data-nosnippet>175</a>            cross_products: cross.into_iter().map(str::to_owned).collect(),
+<a href=#176 id=176 data-nosnippet>176</a>            auto_products: auto.into_iter().map(str::to_owned).collect(),
+<a href=#177 id=177 data-nosnippet>177</a>            scale,
+<a href=#178 id=178 data-nosnippet>178</a>            auto_offset: <span class="self">self</span>.auto_stride,
+<a href=#179 id=179 data-nosnippet>179</a>            cross_offset: <span class="self">self</span>.cross_stride,
+<a href=#180 id=180 data-nosnippet>180</a>        });
+<a href=#181 id=181 data-nosnippet>181</a>        <span class="self">self</span>.cross_stride = add(<span class="self">self</span>.cross_stride, samples)<span class="question-mark">?</span>;
+<a href=#182 id=182 data-nosnippet>182</a>        <span class="self">self</span>.auto_stride = add(<span class="self">self</span>.auto_stride, mul(channels, auto_lanes)<span class="question-mark">?</span>)<span class="question-mark">?</span>;
+<a href=#183 id=183 data-nosnippet>183</a>        <span class="prelude-val">Ok</span>(())
+<a href=#184 id=184 data-nosnippet>184</a>    }
+<a href=#185 id=185 data-nosnippet>185</a>
+<a href=#186 id=186 data-nosnippet>186</a>    <span class="kw">fn </span>part_slot(name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;usize&gt; {
+<a href=#187 id=187 data-nosnippet>187</a>        [
+<a href=#188 id=188 data-nosnippet>188</a>            <span class="string">"autoData"</span>,
+<a href=#189 id=189 data-nosnippet>189</a>            <span class="string">"crossData"</span>,
+<a href=#190 id=190 data-nosnippet>190</a>            <span class="string">"actualTimes"</span>,
+<a href=#191 id=191 data-nosnippet>191</a>            <span class="string">"actualDurations"</span>,
+<a href=#192 id=192 data-nosnippet>192</a>            <span class="string">"flags"</span>,
+<a href=#193 id=193 data-nosnippet>193</a>        ]
+<a href=#194 id=194 data-nosnippet>194</a>        .iter()
+<a href=#195 id=195 data-nosnippet>195</a>        .position(|<span class="kw-2">&amp;</span>n| n == name)
+<a href=#196 id=196 data-nosnippet>196</a>        .ok_or_else(|| unsupported(<span class="macro">format!</span>(<span class="string">"attachment {name}"</span>)))
+<a href=#197 id=197 data-nosnippet>197</a>    }
+<a href=#198 id=198 data-nosnippet>198</a>
+<a href=#199 id=199 data-nosnippet>199</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>part_size(<span class="kw-2">&amp;</span><span class="self">self</span>, name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;usize&gt; {
+<a href=#200 id=200 data-nosnippet>200</a>        <span class="self">self</span>.sizes[<span class="self">Self</span>::part_slot(name)<span class="question-mark">?</span>]
+<a href=#201 id=201 data-nosnippet>201</a>            .ok_or_else(|| invalid(<span class="macro">format!</span>(<span class="string">"undeclared attachment {name}"</span>)))
+<a href=#202 id=202 data-nosnippet>202</a>    }
+<a href=#203 id=203 data-nosnippet>203</a>
+<a href=#204 id=204 data-nosnippet>204</a>    <span class="kw">fn </span>add_part(<span class="kw-2">&amp;mut </span><span class="self">self</span>, part: <span class="kw-2">&amp;</span>Node) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#205 id=205 data-nosnippet>205</a>        <span class="kw">let </span>axes = part.attr(<span class="string">"axes"</span>)<span class="question-mark">?</span>.split_whitespace().collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#206 id=206 data-nosnippet>206</a>        <span class="kw">let </span>size: usize = part.attr(<span class="string">"size"</span>)<span class="question-mark">?</span>.parse().map_err(invalid)<span class="question-mark">?</span>;
+<a href=#207 id=207 data-nosnippet>207</a>        <span class="kw">let </span>baselines = mul(<span class="self">self</span>.antennas, <span class="self">self</span>.antennas - <span class="number">1</span>)<span class="question-mark">? </span>/ <span class="number">2</span>;
+<a href=#208 id=208 data-nosnippet>208</a>        <span class="kw">let </span>singleton = <span class="self">self</span>.windows.iter().all(|w| w.channels == <span class="number">1</span>);
+<a href=#209 id=209 data-nosnippet>209</a>        <span class="kw">let </span>multi_spw = <span class="self">self
+<a href=#210 id=210 data-nosnippet>210</a>            </span>.windows
+<a href=#211 id=211 data-nosnippet>211</a>            .windows(<span class="number">2</span>)
+<a href=#212 id=212 data-nosnippet>212</a>            .any(|p| p[<span class="number">0</span>].baseband_index == p[<span class="number">1</span>].baseband_index);
+<a href=#213 id=213 data-nosnippet>213</a>        <span class="kw">let </span>expected = <span class="kw">match </span>part.name.as_str() {
+<a href=#214 id=214 data-nosnippet>214</a>            <span class="string">"crossData" </span>| <span class="string">"autoData" </span>=&gt; {
+<a href=#215 id=215 data-nosnippet>215</a>                <span class="kw">let </span>cross = part.name == <span class="string">"crossData"</span>;
+<a href=#216 id=216 data-nosnippet>216</a>                <span class="kw">if </span>!cross &amp;&amp; part.attr(<span class="string">"normalized"</span>)<span class="question-mark">? </span>!= <span class="string">"false" </span>{
+<a href=#217 id=217 data-nosnippet>217</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(unsupported(<span class="string">"normalized autocorrelation attachment"</span>));
+<a href=#218 id=218 data-nosnippet>218</a>                }
+<a href=#219 id=219 data-nosnippet>219</a>                <span class="kw">let </span>first = <span class="kw">if </span>cross { <span class="string">"BAL" </span>} <span class="kw">else </span>{ <span class="string">"ANT" </span>};
+<a href=#220 id=220 data-nosnippet>220</a>                <span class="kw">if </span>axes.first().copied() != <span class="prelude-val">Some</span>(first)
+<a href=#221 id=221 data-nosnippet>221</a>                    || !<span class="kw">match </span><span class="kw-2">&amp;</span>axes[<span class="number">1</span>..] {
+<a href=#222 id=222 data-nosnippet>222</a>                        [<span class="string">"BAB"</span>, <span class="string">"SPP"</span>, <span class="string">"POL"</span>] =&gt; !multi_spw,
+<a href=#223 id=223 data-nosnippet>223</a>                        [<span class="string">"BAB"</span>, <span class="string">"POL"</span>] =&gt; !multi_spw &amp;&amp; singleton,
+<a href=#224 id=224 data-nosnippet>224</a>                        [<span class="string">"BAB"</span>, <span class="string">"SPW"</span>, <span class="string">"BIN"</span>, <span class="string">"SPP"</span>, <span class="string">"STO"</span>] =&gt; <span class="bool-val">true</span>,
+<a href=#225 id=225 data-nosnippet>225</a>                        <span class="kw">_ </span>=&gt; <span class="bool-val">false</span>,
+<a href=#226 id=226 data-nosnippet>226</a>                    }
+<a href=#227 id=227 data-nosnippet>227</a>                {
+<a href=#228 id=228 data-nosnippet>228</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(unsupported(<span class="macro">format!</span>(<span class="string">"{} axes {axes:?}"</span>, part.name)));
+<a href=#229 id=229 data-nosnippet>229</a>                }
+<a href=#230 id=230 data-nosnippet>230</a>                <span class="kw">if </span>cross {
+<a href=#231 id=231 data-nosnippet>231</a>                    mul(mul(baselines, <span class="self">self</span>.cross_stride)<span class="question-mark">?</span>, <span class="number">2</span>)<span class="question-mark">?
+<a href=#232 id=232 data-nosnippet>232</a>                </span>} <span class="kw">else </span>{
+<a href=#233 id=233 data-nosnippet>233</a>                    mul(<span class="self">self</span>.antennas, <span class="self">self</span>.auto_stride)<span class="question-mark">?
+<a href=#234 id=234 data-nosnippet>234</a>                </span>}
+<a href=#235 id=235 data-nosnippet>235</a>            }
+<a href=#236 id=236 data-nosnippet>236</a>            <span class="string">"actualTimes" </span>| <span class="string">"actualDurations" </span>| <span class="string">"flags" </span>=&gt; {
+<a href=#237 id=237 data-nosnippet>237</a>                <span class="kw">if </span>!(axes == [<span class="string">"BAL"</span>, <span class="string">"ANT"</span>, <span class="string">"BAB"</span>, <span class="string">"POL"</span>] &amp;&amp; !multi_spw
+<a href=#238 id=238 data-nosnippet>238</a>                    || axes == [<span class="string">"BAL"</span>, <span class="string">"ANT"</span>, <span class="string">"BAB"</span>, <span class="string">"SPW"</span>, <span class="string">"BIN"</span>, <span class="string">"STO"</span>])
+<a href=#239 id=239 data-nosnippet>239</a>                {
+<a href=#240 id=240 data-nosnippet>240</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(unsupported(<span class="macro">format!</span>(<span class="string">"{} axes {axes:?}"</span>, part.name)));
+<a href=#241 id=241 data-nosnippet>241</a>                }
+<a href=#242 id=242 data-nosnippet>242</a>                <span class="comment">// Auxiliary metadata has one value per declared product, including
+<a href=#243 id=243 data-nosnippet>243</a>                // three entries (RR RL LL) for the EVLA auto instead of four floats.
+<a href=#244 id=244 data-nosnippet>244</a>                </span><span class="kw">let </span><span class="kw-2">mut </span>values = <span class="number">0</span>;
+<a href=#245 id=245 data-nosnippet>245</a>                <span class="kw">for </span>w <span class="kw">in </span><span class="kw-2">&amp;</span><span class="self">self</span>.windows {
+<a href=#246 id=246 data-nosnippet>246</a>                    values = add(
+<a href=#247 id=247 data-nosnippet>247</a>                        values,
+<a href=#248 id=248 data-nosnippet>248</a>                        add(
+<a href=#249 id=249 data-nosnippet>249</a>                            mul(baselines, w.cross_products.len())<span class="question-mark">?</span>,
+<a href=#250 id=250 data-nosnippet>250</a>                            mul(<span class="self">self</span>.antennas, w.auto_products.len())<span class="question-mark">?</span>,
+<a href=#251 id=251 data-nosnippet>251</a>                        )<span class="question-mark">?</span>,
+<a href=#252 id=252 data-nosnippet>252</a>                    )<span class="question-mark">?</span>;
+<a href=#253 id=253 data-nosnippet>253</a>                }
+<a href=#254 id=254 data-nosnippet>254</a>                values
+<a href=#255 id=255 data-nosnippet>255</a>            }
+<a href=#256 id=256 data-nosnippet>256</a>            <span class="kw">_ </span>=&gt; <span class="kw">return </span><span class="prelude-val">Err</span>(unsupported(<span class="macro">format!</span>(<span class="string">"attachment {}"</span>, part.name))),
+<a href=#257 id=257 data-nosnippet>257</a>        };
+<a href=#258 id=258 data-nosnippet>258</a>        <span class="kw">if </span>size != expected
+<a href=#259 id=259 data-nosnippet>259</a>            || <span class="self">self</span>.sizes[<span class="self">Self</span>::part_slot(<span class="kw-2">&amp;</span>part.name)<span class="question-mark">?</span>]
+<a href=#260 id=260 data-nosnippet>260</a>                .replace(size)
+<a href=#261 id=261 data-nosnippet>261</a>                .is_some()
+<a href=#262 id=262 data-nosnippet>262</a>        {
+<a href=#263 id=263 data-nosnippet>263</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="macro">format!</span>(
+<a href=#264 id=264 data-nosnippet>264</a>                <span class="string">"{} duplicate or incorrect size {size}, expected {expected}"</span>,
+<a href=#265 id=265 data-nosnippet>265</a>                part.name
+<a href=#266 id=266 data-nosnippet>266</a>            )));
+<a href=#267 id=267 data-nosnippet>267</a>        }
+<a href=#268 id=268 data-nosnippet>268</a>        <span class="prelude-val">Ok</span>(())
+<a href=#269 id=269 data-nosnippet>269</a>    }
+<a href=#270 id=270 data-nosnippet>270</a>
+<a href=#271 id=271 data-nosnippet>271</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>heap_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
+<a href=#272 id=272 data-nosnippet>272</a>        <span class="kw">let </span><span class="kw-2">mut </span>n = <span class="self">self</span>.uid.capacity()
+<a href=#273 id=273 data-nosnippet>273</a>            + <span class="self">self</span>.id.capacity()
+<a href=#274 id=274 data-nosnippet>274</a>            + <span class="self">self</span>.project_path.capacity()
+<a href=#275 id=275 data-nosnippet>275</a>            + <span class="self">self</span>.windows.capacity() * size_of::&lt;BdfWindow&gt;();
+<a href=#276 id=276 data-nosnippet>276</a>        <span class="kw">for </span>w <span class="kw">in </span><span class="kw-2">&amp;</span><span class="self">self</span>.windows {
+<a href=#277 id=277 data-nosnippet>277</a>            n += w.baseband.capacity();
+<a href=#278 id=278 data-nosnippet>278</a>            <span class="kw">for </span>p <span class="kw">in </span>[<span class="kw-2">&amp;</span>w.auto_products, <span class="kw-2">&amp;</span>w.cross_products] {
+<a href=#279 id=279 data-nosnippet>279</a>                n += p.capacity() * size_of::&lt;String&gt;()
+<a href=#280 id=280 data-nosnippet>280</a>                    + p.iter().map(String::capacity).sum::&lt;usize&gt;();
+<a href=#281 id=281 data-nosnippet>281</a>            }
+<a href=#282 id=282 data-nosnippet>282</a>        }
+<a href=#283 id=283 data-nosnippet>283</a>        n
+<a href=#284 id=284 data-nosnippet>284</a>    }
+<a href=#285 id=285 data-nosnippet>285</a>}
+</code></pre></div></section></main></body></html>

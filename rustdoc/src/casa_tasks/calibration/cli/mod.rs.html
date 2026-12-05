@@ -214,7 +214,7 @@
 <a href=#214 id=214 data-nosnippet>214</a>                    ApplyExecutionError::Interrupted =&gt; {
 <a href=#215 id=215 data-nosnippet>215</a>                        TaskFailure::interrupted(<span class="string">"applycal interrupted"</span>)
 <a href=#216 id=216 data-nosnippet>216</a>                    }
-<a href=#217 id=217 data-nosnippet>217</a>                    ApplyExecutionError::FlagBackupUnsupported { .. } =&gt; {
+<a href=#217 id=217 data-nosnippet>217</a>                    ApplyExecutionError::ObservationFlagBackup(<span class="kw">_</span>) =&gt; {
 <a href=#218 id=218 data-nosnippet>218</a>                        TaskFailure::execution(error.to_string()).at(<span class="string">"flagbackup"</span>)
 <a href=#219 id=219 data-nosnippet>219</a>                    }
 <a href=#220 id=220 data-nosnippet>220</a>                    ApplyExecutionError::Observation(<span class="kw-2">ref </span>obs) =&gt; {

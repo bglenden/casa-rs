@@ -3,7 +3,7 @@
     request: &amp;<a class="struct" href="struct.ApplyPlanRequest.html" title="struct casa_calibration::apply::ApplyPlanRequest">ApplyPlanRequest</a>,
     preparation_error: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="enum" href="enum.ApplyPreparationError.html" title="enum casa_calibration::apply::ApplyPreparationError">ApplyPreparationError</a>&lt;'_&gt;&gt;,
     scratch: &amp;mut <a class="struct" href="struct.ApplyPartitionScratch.html" title="struct casa_calibration::apply::ApplyPartitionScratch">ApplyPartitionScratch</a>,
-    cancellation: &amp;Cancellation,
+    cancellation: &amp;<a class="struct" href="../../casa_core/cancellation/struct.Cancellation.html" title="struct casa_core::cancellation::Cancellation">Cancellation</a>,
 ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="struct" href="struct.PreparedApplyPartition.html" title="struct casa_calibration::apply::PreparedApplyPartition">PreparedApplyPartition</a>, <a class="enum" href="enum.ApplyExecutionError.html" title="enum casa_calibration::apply::ApplyExecutionError">ApplyExecutionError</a>&gt;</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Calculate a physical member without persisting backup, MAIN, or HISTORY.
 The caller checks cancellation before dispatch and validates the member’s
 MAIN identity separately.

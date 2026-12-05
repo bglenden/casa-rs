@@ -20,7 +20,7 @@
 <a href=#20 id=20 data-nosnippet>20</a><span class="doccomment">/// One plane's residency operations with its element type erased, so one
 <a href=#21 id=21 data-nosnippet>21</a>/// residency table holds planes of every element type. It erases a type
 <a href=#22 id=22 data-nosnippet>22</a>/// inside this owner; it is not a polymorphic interface (imaging code
-<a href=#23 id=23 data-nosnippet>23</a>/// rule 7 in `ARCHITECTURE.md`).
+<a href=#23 id=23 data-nosnippet>23</a>/// rule 7 in `docs/architecture.md`).
 <a href=#24 id=24 data-nosnippet>24</a></span><span class="kw">trait </span>BlockIo: Send + Sync {
 <a href=#25 id=25 data-nosnippet>25</a>    <span class="doccomment">/// Return whether an existing backing was read into the live plane.
 <a href=#26 id=26 data-nosnippet>26</a>    </span><span class="kw">fn </span>prepare(<span class="kw-2">&amp;</span><span class="self">self</span>, write: bool) -&gt; io::Result&lt;bool&gt;;
@@ -32,7 +32,7 @@
 <a href=#32 id=32 data-nosnippet>32</a>
 <a href=#33 id=33 data-nosnippet>33</a><span class="doccomment">/// One paged array's file operations with its element type erased, for the
 <a href=#34 id=34 data-nosnippet>34</a>/// same residency table as [`BlockIo`] (imaging code rule 7 in
-<a href=#35 id=35 data-nosnippet>35</a>/// `ARCHITECTURE.md`: type erasure inside one owner).
+<a href=#35 id=35 data-nosnippet>35</a>/// `docs/architecture.md`: type erasure inside one owner).
 <a href=#36 id=36 data-nosnippet>36</a></span><span class="kw">trait </span>BackendIo: Send + Sync {
 <a href=#37 id=37 data-nosnippet>37</a>    <span class="kw">fn </span>reopen(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; io::Result&lt;()&gt;;
 <a href=#38 id=38 data-nosnippet>38</a>    <span class="kw">fn </span>close(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; io::Result&lt;()&gt;;

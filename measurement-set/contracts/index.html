@@ -546,62 +546,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../../python/tasks-calibrate/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Calibrate Tasks
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../python/versioning/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Compatibility
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../../python/api/" class="md-nav__link">
         
   
@@ -706,37 +650,15 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#owner-decisions-in-force" class="md-nav__link">
+  <a href="#updates-and-new-capabilities" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Owner decisions in force
+        Updates and new capabilities
       
     </span>
   </a>
   
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#windows" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Windows
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#capabilities-not-yet-offered" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Capabilities not yet offered
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Capabilities not yet offered">
+    <nav class="md-nav" aria-label="Updates and new capabilities">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -774,18 +696,11 @@
 
 <h1 id="measurementset-boundary-rules">MeasurementSet boundary: rules<a class="headerlink" href="#measurementset-boundary-rules" title="Permanent link">&para;</a></h1>
 <p>Truth class: normative
-Last reality check: 2026-11-02</p>
-<p>casa-rs reads and writes MeasurementSet v2 and XRADIO MSv4 through one
-boundary. <code>casa-observation</code> holds the shared contract: the catalogue, the
-access request and its estimate, the traversal that delivers
-<code>VisibilityBatch</code>es, scientific groups and their completion, the buffer
-pool, and update sessions. <code>casa_ms::observation_io</code> holds the adapters
-behind it: opening, the MSv2 and MSv4 stores, the converter and the MSv2
-creation plan. Their rustdoc is the contract: what each type holds, what
-each store delivers, and what it refuses. This file keeps only what the
-code does not state: the rules that bind changes to the boundary, the owner
-decisions behind it, and what each capability not yet offered must meet.
-Moving the remaining consumers onto the boundary is tracked in #1055.</p>
+Last reality check: 2026-12-03</p>
+<p><code>casa-observation</code> defines the shared observation contract.
+<code>casa_ms::observation_io</code> implements it for MSv2 and MSv4. Use their rustdoc
+for types, adapter behavior and typed refusals, and the
+<a href="../../python/measurement-sets/">format guide</a> for user-facing support.</p>
 <h2 id="rules">Rules<a class="headerlink" href="#rules" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -796,192 +711,76 @@ Moving the remaining consumers onto the boundary is tracked in #1055.</p>
 </thead>
 <tbody>
 <tr>
-<td>C1: source independence</td>
-<td>No physical row IDs, Zarr keys, storage managers or MS-version branches in numerical processing loops. Only opening, creation, capabilities and diagnostics see the store.</td>
+<td>C1. Source independence</td>
+<td>Opening, creation, capabilities and diagnostics can inspect the store. Numerical consumers use the common catalogue and batches, independent of physical rows and keys.</td>
 </tr>
 <tr>
-<td>C2: faithful values</td>
-<td>Coordinates and references are native casa-rs Measures types and views, accepted directly by its conversion APIs. Canonical units; explicit frames and precision; native flag and weight semantics; full data-group association; ordered baselines. No silent scientific transform: what the profile cannot represent is refused.</td>
+<td>C2. Faithful values</td>
+<td>Use native <code>casa-core</code> Measures, explicit units, frames and precision, native flag and weight semantics, and full data-group association. Refuse an unrepresentable request.</td>
 </tr>
 <tr>
-<td>C3: layout independence</td>
-<td>Sample topology, memory layout, scientific grouping and storage chunking stay separate.</td>
+<td>C3. Layout independence</td>
+<td>Keep sample topology, memory layout, scientific grouping and storage chunking separate.</td>
 </tr>
 <tr>
-<td>C4: bounded ownership</td>
-<td>Every live payload, index, decode buffer, cache, packed copy and queue is admitted; borrowed views cannot outlive or refill their storage. Independent work retires separately; shared storage stays live until its last use.</td>
+<td>C4. Bounded ownership</td>
+<td>Admit all live buffers, indexes, codec scratch, caches and queues with cancellable backpressure. Keep shared storage charged through its last consumer.</td>
 </tr>
 <tr>
-<td>C5: invertible updates</td>
-<td>A sample-preserving reorder or selection keeps a checked inverse map to the store; a reduction does not, and its result goes to an explicit output. Shared variables have an explicit mutation scope.</td>
+<td>C5. Invertible updates</td>
+<td>A selection or sample-preserving reorder has a checked inverse. A reduction writes an explicit output.</td>
 </tr>
 <tr>
-<td>C6: honest guarantees</td>
-<td>Unsupported profiles, layouts and native features, and non-atomic writes, are explicit typed refusals.</td>
+<td>C6. Honest guarantees</td>
+<td>Refuse unsupported requests with typed diagnostics and state actual atomicity and locking guarantees.</td>
 </tr>
 <tr>
-<td>C7: bulk execution</td>
-<td>Bind numeric kind, layout and invariant context outside scalar loops; use native array views and family-specific kernels. No per-value object allocation, virtual dispatch, coordinate reconstruction or repeated setup or provider lookup.</td>
+<td>C7. Bulk execution</td>
+<td>Bind types, layout and invariant context once. Apply family-specific kernels over array slices.</td>
 </tr>
 </tbody>
 </table>
-<p>Moving a consumer onto the boundary deletes its old route in the same
-change: no compatibility layer and no second production route kept for
-comparison (a baseline build serves that). A consumer has not moved while a
-wrapper still leaks physical rows or <code>DATA_DESC_ID</code> into its algorithm.</p>
+<p>Use MSv4's native sample shape in the common boundary and adapt MSv2 at
+opening. A migrated numerical consumer replaces its physical-store path.
+Add another persistence profile for a concrete producer or dataset with
+independent reader and writer checks.</p>
 <h2 id="msv2-row-grids">MSv2 row grids<a class="headerlink" href="#msv2-row-grids" title="Permanent link">&para;</a></h2>
-<p>The adapter separates MAIN rows by <code>PROCESSOR_ID</code> so each grid carries one
-processor. If one time within a partition holds more than one field or scan,
-the adapter splits that partition by the conflicting key before allocating
-its grids. Other partitions keep their requested scheme. The field and scan
-splits required to fit the grid share the original partition's spectral-weight
-probe. Imaging keeps its original weight extent across processor and
-field/scan splits.</p>
-<p>Two MAIN rows that still claim the same exact <code>TIME</code> and ordered baseline in
-one partition produce <code>ObservationError::InvalidStore</code> with both row numbers.
-The grid has one cell per time and baseline and no acquisition axis to hold
-both rows. Keeping one or combining the two would discard information.
-Baseline-dependent times retain their exact values. Unoccupied cells are
-padding and are charged at admission.</p>
-<h2 id="owner-decisions-in-force">Owner decisions in force<a class="headerlink" href="#owner-decisions-in-force" title="Permanent link">&para;</a></h2>
-<ul>
-<li><strong>Formats</strong> (2026-10-23): MSv2 and MSv4 (XRADIO schema 4.0.1 on local
-  Zarr v3). MSv3 is deferred until a concrete dataset or producer needs it;
-  it then comes as a named profile with its own independent producer and
-  reader checks, never inferred from a product name. Object stores, MSv4
-  image persistence and Zarr v2 are separate later work.</li>
-<li><strong>Shape</strong> (2026-10-24): the interface takes MSv4's native shape, and the
-  MSv2 adapter assembles MSv2 into it at opening.</li>
-<li><strong>Arrays</strong> (2026-10-24): numerical arrays and views are <code>ndarray</code>'s,
-  under thin domain types that carry axis meaning, Measures metadata, and
-  flag and weight meaning.</li>
-<li><strong>Measures</strong> (2026-10-24): the boundary uses <code>casa-types</code> Measures and
-  quanta types directly, with no observation-specific measure vocabulary,
-  and the Measures APIs may be reworked for bulk use (below).</li>
-</ul>
-<h2 id="windows">Windows<a class="headerlink" href="#windows" title="Permanent link">&para;</a></h2>
-<p>MSv2 has one catalogue window per <code>SPECTRAL_WINDOW</code> row. In MSv4,
-datasets with the same <code>spectral_window_name</code> share a catalogue window
-only when their channel frequencies in stored order, frequency frame,
-signed channel width and reference frequency agree exactly. Numeric
-comparisons treat positive and negative zero as equal. The reference
-frequency agrees when both datasets omit it or both state the same value
-and frame. Opening a conflicting store returns <code>InvalidStore</code>, naming the
-window and the conflicting metadata. The MSv4 writer checks the metadata
-it will emit at dataset declaration. A conflict returns <code>InvalidRequest</code>
-and prevents publication of the processing set.</p>
-<h2 id="capabilities-not-yet-offered">Capabilities not yet offered<a class="headerlink" href="#capabilities-not-yet-offered" title="Permanent link">&para;</a></h2>
-<p>Each is refused today with a typed error, or offered only in part. It is
-offered when its obligation is met.</p>
-<table>
-<thead>
-<tr>
-<th>Capability</th>
-<th>Obligation</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Units and conversions requested at binding</td>
-<td>A requested unit holds for the view's bound scope; conversions fused with the fill; identity conversions copy nothing; weights transform as <code>w / \|a\|²</code> under an amplitude scale <code>a</code>.</td>
-</tr>
-<tr>
-<td>Precision other than <code>Complex&lt;f32&gt;</code>, <code>bool</code>, <code>f32</code>, <code>f64</code></td>
-<td>Native precision, lossless widening or approved narrowing per role, charged and fused with decode; the writer checks representability.</td>
-</tr>
-<tr>
-<td>Real-valued data (<code>FLOAT_DATA</code>, MSv4 <code>SPECTRUM</code>)</td>
-<td>Its own typed variant under its own profile, never reinterpreted as visibilities.</td>
-</tr>
-<tr>
-<td>More than one data group per traversal</td>
-<td>Each group keeps its UVW and field and source context, and explicit alias relationships to the others.</td>
-</tr>
-<tr>
-<td>Unknown occupancy</td>
-<td>Representable in the batch; conversion to rows resolves it by a declared policy or reports the ambiguity, never inventing an MSv2 row; writing into holes needs an explicit fill policy.</td>
-</tr>
-<tr>
-<td>Native flags: bitmask dtypes, reason bits, <code>FLAG_CATEGORY</code>, row flags as their own view</td>
-<td>Dtype and reason bits preserved on writes; generic flagging bound to the store's actual unspecified bit; clearing an effective flag never clears unknown reasons, <code>FLAG_ROW</code> or <code>FLAG_CATEGORY</code>.</td>
-</tr>
-<tr>
-<td>Per-cell weight fallback</td>
-<td>An undefined sigma or weight cell falls back per cell, recorded per cell, instead of failing the read.</td>
-</tr>
-<tr>
-<td>Updates beyond the write-back sessions</td>
-<td>Bit flags and flag categories; structural writes (a new MSv4 data group, or rebinding a group to its own copy of a shared variable); a composition rule or refusal for conflicting queued patches; per-batch MSv2 planning; a process killed during MSv4 chunk replacement, <code>ENOSPC</code> and stray temporary files, checked by reopening selected and unselected sentinels.</td>
-</tr>
-<tr>
-<td>Creation beyond the MSv4 writer and the MSv2 creation plan</td>
-<td>An MSv4 from several observations; failure injection at publication; the writer's held chunk admitted with the producer's batches; omitting padding without a counting pass.</td>
-</tr>
-<tr>
-<td>Calibration binding in production</td>
-<td><code>gainfield</code> and nearest-field selection through bound fields; bandpass and other per-channel tables; tables solved over combined windows; <code>FEED</code> and receptor association; field binding tolerant of ephemeris fields.</td>
-</tr>
-<tr>
-<td>Ephemerides</td>
-<td>XRADIO's optional ephemeris variables carried through the boundary and the converter (#998).</td>
-</tr>
-<tr>
-<td>Baseline-dependent polarization (<code>polarization_mixed</code>)</td>
-<td>A checked per-baseline basis mapping in the catalogue.</td>
-</tr>
-<tr>
-<td><code>TIME_CENTROID_EXTRA_PRECISION</code></td>
-<td>The residual carried through the epoch view, slicing, packing and writing; adding it to a large <code>f64</code> is no substitute.</td>
-</tr>
-<tr>
-<td>Four-dimensional <code>EFFECTIVE_INTEGRATION_TIME</code></td>
-<td>Per-channel exposure in the batch's timing.</td>
-</tr>
-<tr>
-<td>Resource admission of the whole read and write path</td>
-<td>Everything a traversal or writer holds is admitted through the runtime's <code>HostResources</code> with cancellable backpressure, including zarrs codec scratch (found or conservatively bounded before work, failing with the minimum it needs) and store caches bounded in bytes.</td>
-</tr>
-<tr>
-<td>Decode on the admitted executor</td>
-<td>Executing threads and live codec buffers counted on the real decode path; no fall-through to a global pool; in-partition parallel decode (#1016).</td>
-</tr>
-<tr>
-<td>Bulk Measures conversion</td>
-<td>Below.</td>
-</tr>
-</tbody>
-</table>
-<p>Updates are addressed in the store's native domain. A patch's affected
-extent and its conflicts are resolved after expanding data-group aliases and
-broadcast aliases: setting one channel's effective weight where MSv2 holds
-one <code>WEIGHT</code> for every channel needs an explicit whole-scalar scope, a
-channel-resolved destination created under bounded memory, or refusal.
-Calibration owns any reduction of channel weights into a row <code>WEIGHT</code> and
-submits both patches; storage never invents that inverse. There is no
-default last-writer-wins.</p>
-<p>The MSv4 write guarantees (per-object atomic replacement, staging and
-publication, no cross-process lock protocol) and any change to ADR-0008's
-locking and partial-failure rules need a reviewed new ADR before they are
-advertised as persistent guarantees.</p>
+<p>The grid has room for one acquisition at each exact time and ordered
+baseline. Keep exact per-baseline timing and split conflicting processor,
+field and scan groups before building grids. Reject a remaining duplicate
+cell instead of discarding either row. Preserve the original extent used
+for imaging weights and charge unused grid cells to admission.</p>
+<h2 id="updates-and-new-capabilities">Updates and new capabilities<a class="headerlink" href="#updates-and-new-capabilities" title="Permanent link">&para;</a></h2>
+<p>Resolve a patch's affected extent and conflicts in the store's native
+domain, after expanding broadcast and data-group aliases. Compose conflicting
+patches by a defined rule or refuse them. For example, a
+single channel update to a broadcast row <code>WEIGHT</code> needs a declared
+whole-value scope, a bounded channel-resolved destination or a typed
+refusal. Calibration owns reductions from channel to row weights.</p>
+<p>New support must propagate each role faithfully. Keep real spectra and
+complex visibilities as distinct variants. Preserve unknown flag reasons,
+explicit occupancy, per-cell weight fallback, timing residuals, channel
+exposures, and each group's field, UVW and polarization basis wherever the
+profile carries them. A destination that cannot represent them needs a
+declared conversion or refusal. Amplitude conversion by <code>a</code> scales weights
+by <code>1 / |a|²</code>.</p>
+<p>Keep batch, writer and decode work on the admitted resource path. Bind
+calibration to the correct fields, windows, feeds and receptors.
+Exercise publication failures, including interrupted chunk replacement and
+disk exhaustion, by reopening both affected and unaffected data.
+Changes to write, locking or partial-failure guarantees require a reviewed
+ADR. Current casacore guarantees are in
+<a href="../../adr/0008-casacore-storage-and-bounded-measurementset-writes/">ADR-0008</a>.</p>
 <h3 id="bulk-measures-conversion">Bulk Measures conversion<a class="headerlink" href="#bulk-measures-conversion" title="Permanent link">&para;</a></h3>
-<p>Every supported Measures and quanta family offers bulk operation, present
-and future: directions, epochs and time scales, positions, baselines and
-UVW, frequencies, radial velocities and Doppler conventions, magnetic and
-other vector measures, and unit conversions. LSRK↔TOPO is one example, not
-the acceptance. The shape is prepare, then apply:
-- bind the route, units and policy once per conversion request;
-- prepare context-dependent terms (matrices, factors, interpolation state)
-  at their valid scope, in bounded groups where the context varies;
-- apply to numeric slices into reusable buffers, keeping the per-value
-  nonlinear or iterative work each family needs, with no per-value object,
-  allocation, lock or route search.</p>
-<p>A prepared transform is tied to every input that affects it, so a context
-change invalidates it; equal reference enums with different contexts are not
-an identity. CASA-compatible ordered interpolation keeps its sequence across
-batches and workers. Acceptance for each family: consumers use it directly;
-scalar, bulk and CASA agree to that family's tolerances; and timings, with
-binding and preparation reported apart from apply, are compared against
-both the scalar path and any already-prepared production path.</p>
+<p>Bulk conversion must cover every supported Measures and quanta family.
+Prepare a route, units and contextual terms once at their valid scope.
+Apply the prepared transform to slices into reusable buffers, retaining
+any required nonlinear or iterative work. A prepared transform depends on
+all context that affects it, even when its reference enum stays the same.
+Keep the ordering required by CASA-compatible interpolation across
+batches. Verify scalar, bulk and CASA agreement for each family's production
+consumer. Time binding and preparation separately from application and
+compare with both the scalar path and any existing prepared production path.</p>
 
 
 

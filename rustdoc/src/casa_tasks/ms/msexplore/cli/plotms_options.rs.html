@@ -840,139 +840,140 @@
 <a href=#840 id=840 data-nosnippet>840</a>        .map_err(TaskFailure::validation)<span class="question-mark">?</span>;
 <a href=#841 id=841 data-nosnippet>841</a>    <span class="kw">let </span>document_axes = x_axis.is_visibility_math()
 <a href=#842 id=842 data-nosnippet>842</a>        || y_axis.is_visibility_math()
-<a href=#843 id=843 data-nosnippet>843</a>        || (avgtime.is_some_and(|interval| interval != <span class="number">0.0</span>)
-<a href=#844 id=844 data-nosnippet>844</a>            &amp;&amp; [x_axis, y_axis].contains(<span class="kw-2">&amp;</span>MsAxis::WeightSpectrum))
-<a href=#845 id=845 data-nosnippet>845</a>        || plotms_row_axes::array_horizontal_pair(x_axis, y_axis)
-<a href=#846 id=846 data-nosnippet>846</a>        || plotms_row_axes::metadata_coordinate_pair(x_axis, y_axis).is_some()
-<a href=#847 id=847 data-nosnippet>847</a>        || y_axis.is_antenna_horizontal()
-<a href=#848 id=848 data-nosnippet>848</a>        || x_axis.is_ephemeris()
-<a href=#849 id=849 data-nosnippet>849</a>        || y_axis.is_ephemeris()
-<a href=#850 id=850 data-nosnippet>850</a>        <span class="comment">// PlotMS falls back to scalar SIGMA for undefined spectral cells;
-<a href=#851 id=851 data-nosnippet>851</a>        // the raw explorer deliberately requires the requested stored cell.
-<a href=#852 id=852 data-nosnippet>852</a>        </span>|| x_axis == MsAxis::SigmaSpectrum
-<a href=#853 id=853 data-nosnippet>853</a>        || y_axis == MsAxis::SigmaSpectrum
-<a href=#854 id=854 data-nosnippet>854</a>        || y_axis2.is_some()
-<a href=#855 id=855 data-nosnippet>855</a>        || x_axis.is_row_identifier()
-<a href=#856 id=856 data-nosnippet>856</a>        || y_axis.is_row_identifier()
-<a href=#857 id=857 data-nosnippet>857</a>        || x_axis.is_pointing()
-<a href=#858 id=858 data-nosnippet>858</a>        || y_axis.is_pointing();
-<a href=#859 id=859 data-nosnippet>859</a>    <span class="kw">let </span>visibility_document = visibility_document || document_axes;
-<a href=#860 id=860 data-nosnippet>860</a>    <span class="kw">let </span>plot_format = <span class="kw">if </span>visibility_document {
-<a href=#861 id=861 data-nosnippet>861</a>        MsExportFormat::Txt
-<a href=#862 id=862 data-nosnippet>862</a>    } <span class="kw">else </span>{
-<a href=#863 id=863 data-nosnippet>863</a>        export_format
-<a href=#864 id=864 data-nosnippet>864</a>            .as_deref()
-<a href=#865 id=865 data-nosnippet>865</a>            .map(MsExportFormat::parse)
-<a href=#866 id=866 data-nosnippet>866</a>            .transpose()
-<a href=#867 id=867 data-nosnippet>867</a>            .map_err(|<span class="kw">_</span>| TaskFailure::validation(<span class="string">"MeasurementSet figure export is pending #1032"</span>))<span class="question-mark">?
-<a href=#868 id=868 data-nosnippet>868</a>            </span>.unwrap_or(MsExportFormat::Txt)
-<a href=#869 id=869 data-nosnippet>869</a>    };
-<a href=#870 id=870 data-nosnippet>870</a>    <span class="kw">let </span>color_by = text(<span class="string">"coloraxis"</span>)<span class="question-mark">?
-<a href=#871 id=871 data-nosnippet>871</a>        </span>.map_or(<span class="prelude-val">Ok</span>(MsColorAxis::None), |axis| {
-<a href=#872 id=872 data-nosnippet>872</a>            MsColorAxis::parse(<span class="kw-2">&amp;</span>axis.to_ascii_lowercase())
-<a href=#873 id=873 data-nosnippet>873</a>        })
-<a href=#874 id=874 data-nosnippet>874</a>        .map_err(TaskFailure::validation)<span class="question-mark">?</span>;
-<a href=#875 id=875 data-nosnippet>875</a>    <span class="kw">let </span>correlation = text(<span class="string">"correlation"</span>)<span class="question-mark">?</span>.or(text(<span class="string">"polarization"</span>)<span class="question-mark">?</span>);
-<a href=#876 id=876 data-nosnippet>876</a>    <span class="kw">let </span>transform = task.flag(<span class="string">"transform"</span>)<span class="question-mark">?</span>;
-<a href=#877 id=877 data-nosnippet>877</a>    <span class="kw">let </span>options = CliOptions {
-<a href=#878 id=878 data-nosnippet>878</a>        ms_path: task.path(<span class="string">"vis"</span>)<span class="question-mark">?</span>,
-<a href=#879 id=879 data-nosnippet>879</a>        summary_format: MeasurementSetSummaryOutputFormat::Text,
-<a href=#880 id=880 data-nosnippet>880</a>        summary_output: <span class="prelude-val">None</span>,
-<a href=#881 id=881 data-nosnippet>881</a>        overwrite: task.flag(<span class="string">"overwrite"</span>)<span class="question-mark">?</span>,
-<a href=#882 id=882 data-nosnippet>882</a>        selection: MsSelection {
-<a href=#883 id=883 data-nosnippet>883</a>            selectdata: task.flag(<span class="string">"selectdata"</span>)<span class="question-mark">?</span>,
-<a href=#884 id=884 data-nosnippet>884</a>            field: text(<span class="string">"field"</span>)<span class="question-mark">?</span>,
-<a href=#885 id=885 data-nosnippet>885</a>            spw: text(<span class="string">"spw"</span>)<span class="question-mark">?</span>,
-<a href=#886 id=886 data-nosnippet>886</a>            timerange: text(<span class="string">"timerange"</span>)<span class="question-mark">?</span>,
-<a href=#887 id=887 data-nosnippet>887</a>            uvrange: text(<span class="string">"uvrange"</span>)<span class="question-mark">?</span>,
-<a href=#888 id=888 data-nosnippet>888</a>            antenna: text(<span class="string">"antenna"</span>)<span class="question-mark">?</span>,
-<a href=#889 id=889 data-nosnippet>889</a>            scan: text(<span class="string">"scan"</span>)<span class="question-mark">?</span>,
-<a href=#890 id=890 data-nosnippet>890</a>            correlation,
-<a href=#891 id=891 data-nosnippet>891</a>            observation: text(<span class="string">"observation"</span>)<span class="question-mark">?</span>,
-<a href=#892 id=892 data-nosnippet>892</a>            array: text(<span class="string">"array"</span>)<span class="question-mark">?</span>,
-<a href=#893 id=893 data-nosnippet>893</a>            intent: text(<span class="string">"intent"</span>)<span class="question-mark">?</span>,
-<a href=#894 id=894 data-nosnippet>894</a>            feed: text(<span class="string">"feed"</span>)<span class="question-mark">?</span>,
-<a href=#895 id=895 data-nosnippet>895</a>            msselect: text(<span class="string">"msselect"</span>)<span class="question-mark">?</span>,
-<a href=#896 id=896 data-nosnippet>896</a>            ..MsSelection::default()
-<a href=#897 id=897 data-nosnippet>897</a>        },
-<a href=#898 id=898 data-nosnippet>898</a>        page_spec: <span class="prelude-val">None</span>,
-<a href=#899 id=899 data-nosnippet>899</a>        preset: <span class="prelude-val">None</span>,
-<a href=#900 id=900 data-nosnippet>900</a>        x_axis: <span class="prelude-val">Some</span>(x_axis),
-<a href=#901 id=901 data-nosnippet>901</a>        y_axis: <span class="prelude-val">Some</span>(y_axis),
-<a href=#902 id=902 data-nosnippet>902</a>        y_axis2,
-<a href=#903 id=903 data-nosnippet>903</a>        data_column,
-<a href=#904 id=904 data-nosnippet>904</a>        x_data_column,
-<a href=#905 id=905 data-nosnippet>905</a>        secondary_y_data_column,
-<a href=#906 id=906 data-nosnippet>906</a>        additional_ordinates,
-<a href=#907 id=907 data-nosnippet>907</a>        right_ordinates: right_ordinates(task)<span class="question-mark">?</span>,
-<a href=#908 id=908 data-nosnippet>908</a>        weight_axis_columns,
-<a href=#909 id=909 data-nosnippet>909</a>        color_by,
-<a href=#910 id=910 data-nosnippet>910</a>        avgchannel: average_text(<span class="string">"avgchannel"</span>)<span class="question-mark">?
-<a href=#911 id=911 data-nosnippet>911</a>            </span>.map(|value| number::&lt;usize&gt;(<span class="kw-2">&amp;</span>value))
-<a href=#912 id=912 data-nosnippet>912</a>            .transpose()
-<a href=#913 id=913 data-nosnippet>913</a>            .map_err(TaskFailure::validation)<span class="question-mark">?
-<a href=#914 id=914 data-nosnippet>914</a>            </span>.filter(|<span class="kw-2">&amp;</span>width| !document_axes || width != <span class="number">0</span>),
-<a href=#915 id=915 data-nosnippet>915</a>        avgtime: avgtime.filter(|<span class="kw-2">&amp;</span>interval| !document_axes || interval != <span class="number">0.0</span>),
-<a href=#916 id=916 data-nosnippet>916</a>        avgscan: average(<span class="string">"avgscan"</span>)<span class="question-mark">?</span>,
-<a href=#917 id=917 data-nosnippet>917</a>        avgfield: average(<span class="string">"avgfield"</span>)<span class="question-mark">?</span>,
-<a href=#918 id=918 data-nosnippet>918</a>        avgbaseline: average(<span class="string">"avgbaseline"</span>)<span class="question-mark">?</span>,
-<a href=#919 id=919 data-nosnippet>919</a>        avgantenna: average(<span class="string">"avgantenna"</span>)<span class="question-mark">?</span>,
-<a href=#920 id=920 data-nosnippet>920</a>        avgspw: average(<span class="string">"avgspw"</span>)<span class="question-mark">?</span>,
-<a href=#921 id=921 data-nosnippet>921</a>        scalar: average(<span class="string">"scalar"</span>)<span class="question-mark">?</span>,
-<a href=#922 id=922 data-nosnippet>922</a>        freqframe: <span class="kw">if </span>transform { text(<span class="string">"freqframe"</span>)<span class="question-mark">? </span>} <span class="kw">else </span>{ <span class="prelude-val">None </span>},
-<a href=#923 id=923 data-nosnippet>923</a>        restfreq: <span class="kw">if </span>transform { text(<span class="string">"restfreq"</span>)<span class="question-mark">? </span>} <span class="kw">else </span>{ <span class="prelude-val">None </span>},
-<a href=#924 id=924 data-nosnippet>924</a>        veldef: <span class="kw">if </span>transform {
-<a href=#925 id=925 data-nosnippet>925</a>            task.required_text(<span class="string">"veldef"</span>)<span class="question-mark">?
-<a href=#926 id=926 data-nosnippet>926</a>        </span>} <span class="kw">else </span>{
-<a href=#927 id=927 data-nosnippet>927</a>            <span class="string">"RADIO"</span>.into()
-<a href=#928 id=928 data-nosnippet>928</a>        },
-<a href=#929 id=929 data-nosnippet>929</a>        iteraxis: text(<span class="string">"iteraxis"</span>)<span class="question-mark">?
-<a href=#930 id=930 data-nosnippet>930</a>            </span>.map(|value| MsIterationAxis::parse(<span class="kw-2">&amp;</span>value.to_ascii_lowercase()))
-<a href=#931 id=931 data-nosnippet>931</a>            .transpose()
-<a href=#932 id=932 data-nosnippet>932</a>            .map_err(TaskFailure::validation)<span class="question-mark">?</span>,
-<a href=#933 id=933 data-nosnippet>933</a>        gridrows: count(task, <span class="string">"gridrows"</span>)<span class="question-mark">?</span>.max(<span class="number">1</span>),
-<a href=#934 id=934 data-nosnippet>934</a>        gridcols: count(task, <span class="string">"gridcols"</span>)<span class="question-mark">?</span>.max(<span class="number">1</span>),
-<a href=#935 id=935 data-nosnippet>935</a>        xselfscale: task.flag(<span class="string">"xselfscale"</span>)<span class="question-mark">?</span>,
-<a href=#936 id=936 data-nosnippet>936</a>        yselfscale: task.flag(<span class="string">"yselfscale"</span>)<span class="question-mark">?</span>,
-<a href=#937 id=937 data-nosnippet>937</a>        xsharedaxis: task.flag(<span class="string">"xsharedaxis"</span>)<span class="question-mark">?</span>,
-<a href=#938 id=938 data-nosnippet>938</a>        ysharedaxis: task.flag(<span class="string">"ysharedaxis"</span>)<span class="question-mark">?</span>,
-<a href=#939 id=939 data-nosnippet>939</a>        title: text(<span class="string">"title"</span>)<span class="question-mark">?</span>,
-<a href=#940 id=940 data-nosnippet>940</a>        xlabel: text(<span class="string">"xlabel"</span>)<span class="question-mark">?</span>,
-<a href=#941 id=941 data-nosnippet>941</a>        ylabel: text(<span class="string">"ylabel"</span>)<span class="question-mark">?</span>,
-<a href=#942 id=942 data-nosnippet>942</a>        symbol_size: plotms_symbol_size(task)<span class="question-mark">?</span>,
-<a href=#943 id=943 data-nosnippet>943</a>        showlegend: task.flag(<span class="string">"showlegend"</span>)<span class="question-mark">?</span>,
-<a href=#944 id=944 data-nosnippet>944</a>        legendposition: text(<span class="string">"legendposition"</span>)<span class="question-mark">?
-<a href=#945 id=945 data-nosnippet>945</a>            </span>.map_or(<span class="prelude-val">Ok</span>(MsLegendPosition::UpperRight), |value| {
-<a href=#946 id=946 data-nosnippet>946</a>                legend_position(<span class="kw-2">&amp;</span>value)
-<a href=#947 id=947 data-nosnippet>947</a>            })
-<a href=#948 id=948 data-nosnippet>948</a>            .map_err(TaskFailure::validation)<span class="question-mark">?</span>,
-<a href=#949 id=949 data-nosnippet>949</a>        showmajorgrid: task.flag(<span class="string">"showmajorgrid"</span>)<span class="question-mark">?</span>,
-<a href=#950 id=950 data-nosnippet>950</a>        showminorgrid: task.flag(<span class="string">"showminorgrid"</span>)<span class="question-mark">?</span>,
-<a href=#951 id=951 data-nosnippet>951</a>        headeritems: text(<span class="string">"headeritems"</span>)<span class="question-mark">?</span>,
-<a href=#952 id=952 data-nosnippet>952</a>        max_points: usize::MAX,
-<a href=#953 id=953 data-nosnippet>953</a>        flag_action: <span class="prelude-val">None</span>,
-<a href=#954 id=954 data-nosnippet>954</a>        flag_xmin: <span class="prelude-val">None</span>,
-<a href=#955 id=955 data-nosnippet>955</a>        flag_xmax: <span class="prelude-val">None</span>,
-<a href=#956 id=956 data-nosnippet>956</a>        flag_ymin: <span class="prelude-val">None</span>,
-<a href=#957 id=957 data-nosnippet>957</a>        flag_ymax: <span class="prelude-val">None</span>,
-<a href=#958 id=958 data-nosnippet>958</a>        flag_plotindex: <span class="prelude-val">None</span>,
-<a href=#959 id=959 data-nosnippet>959</a>        flag_panel: <span class="prelude-val">None</span>,
-<a href=#960 id=960 data-nosnippet>960</a>        flag_extcorr: <span class="bool-val">false</span>,
-<a href=#961 id=961 data-nosnippet>961</a>        flag_extchannel: <span class="bool-val">false</span>,
-<a href=#962 id=962 data-nosnippet>962</a>        flag_selected: <span class="bool-val">false</span>,
-<a href=#963 id=963 data-nosnippet>963</a>        flag_apply: <span class="bool-val">false</span>,
-<a href=#964 id=964 data-nosnippet>964</a>        flag_output: <span class="prelude-val">None</span>,
-<a href=#965 id=965 data-nosnippet>965</a>        plot_output,
-<a href=#966 id=966 data-nosnippet>966</a>        plot_format,
-<a href=#967 id=967 data-nosnippet>967</a>    };
-<a href=#968 id=968 data-nosnippet>968</a>    options.validate_plotms_weight_averaging()<span class="question-mark">?</span>;
-<a href=#969 id=969 data-nosnippet>969</a>    options.validate_geometry_controls(task)<span class="question-mark">?</span>;
-<a href=#970 id=970 data-nosnippet>970</a>    <span class="prelude-val">Ok</span>((options, visibility_document))
-<a href=#971 id=971 data-nosnippet>971</a>}
-<a href=#972 id=972 data-nosnippet>972</a>
-<a href=#973 id=973 data-nosnippet>973</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>legend_position(text: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;MsLegendPosition, String&gt; {
-<a href=#974 id=974 data-nosnippet>974</a>    serde_json::from_value(serde_json::Value::String(text.to_string())).map_err(|<span class="kw">_</span>| {
-<a href=#975 id=975 data-nosnippet>975</a>        <span class="string">"unsupported value for --legendposition; expected one of: upperRight, upperLeft, lowerRight, lowerLeft, exteriorRight, exteriorLeft, exteriorTop, exteriorBottom"</span>.to_string()
-<a href=#976 id=976 data-nosnippet>976</a>    })
-<a href=#977 id=977 data-nosnippet>977</a>}
+<a href=#843 id=843 data-nosnippet>843</a>        || (y_axis2.is_none() &amp;&amp; x_axis.is_uv_weight_pair(y_axis))
+<a href=#844 id=844 data-nosnippet>844</a>        || (avgtime.is_some_and(|interval| interval != <span class="number">0.0</span>)
+<a href=#845 id=845 data-nosnippet>845</a>            &amp;&amp; [x_axis, y_axis].contains(<span class="kw-2">&amp;</span>MsAxis::WeightSpectrum))
+<a href=#846 id=846 data-nosnippet>846</a>        || plotms_row_axes::array_horizontal_pair(x_axis, y_axis)
+<a href=#847 id=847 data-nosnippet>847</a>        || plotms_row_axes::metadata_coordinate_pair(x_axis, y_axis).is_some()
+<a href=#848 id=848 data-nosnippet>848</a>        || y_axis.is_antenna_horizontal()
+<a href=#849 id=849 data-nosnippet>849</a>        || x_axis.is_ephemeris()
+<a href=#850 id=850 data-nosnippet>850</a>        || y_axis.is_ephemeris()
+<a href=#851 id=851 data-nosnippet>851</a>        <span class="comment">// PlotMS falls back to scalar SIGMA for undefined spectral cells;
+<a href=#852 id=852 data-nosnippet>852</a>        // the raw explorer deliberately requires the requested stored cell.
+<a href=#853 id=853 data-nosnippet>853</a>        </span>|| x_axis == MsAxis::SigmaSpectrum
+<a href=#854 id=854 data-nosnippet>854</a>        || y_axis == MsAxis::SigmaSpectrum
+<a href=#855 id=855 data-nosnippet>855</a>        || y_axis2.is_some()
+<a href=#856 id=856 data-nosnippet>856</a>        || x_axis.is_row_identifier()
+<a href=#857 id=857 data-nosnippet>857</a>        || y_axis.is_row_identifier()
+<a href=#858 id=858 data-nosnippet>858</a>        || x_axis.is_pointing()
+<a href=#859 id=859 data-nosnippet>859</a>        || y_axis.is_pointing();
+<a href=#860 id=860 data-nosnippet>860</a>    <span class="kw">let </span>visibility_document = visibility_document || document_axes;
+<a href=#861 id=861 data-nosnippet>861</a>    <span class="kw">let </span>plot_format = <span class="kw">if </span>visibility_document {
+<a href=#862 id=862 data-nosnippet>862</a>        MsExportFormat::Txt
+<a href=#863 id=863 data-nosnippet>863</a>    } <span class="kw">else </span>{
+<a href=#864 id=864 data-nosnippet>864</a>        export_format
+<a href=#865 id=865 data-nosnippet>865</a>            .as_deref()
+<a href=#866 id=866 data-nosnippet>866</a>            .map(MsExportFormat::parse)
+<a href=#867 id=867 data-nosnippet>867</a>            .transpose()
+<a href=#868 id=868 data-nosnippet>868</a>            .map_err(|<span class="kw">_</span>| TaskFailure::validation(<span class="string">"MeasurementSet figure export is pending #1032"</span>))<span class="question-mark">?
+<a href=#869 id=869 data-nosnippet>869</a>            </span>.unwrap_or(MsExportFormat::Txt)
+<a href=#870 id=870 data-nosnippet>870</a>    };
+<a href=#871 id=871 data-nosnippet>871</a>    <span class="kw">let </span>color_by = text(<span class="string">"coloraxis"</span>)<span class="question-mark">?
+<a href=#872 id=872 data-nosnippet>872</a>        </span>.map_or(<span class="prelude-val">Ok</span>(MsColorAxis::None), |axis| {
+<a href=#873 id=873 data-nosnippet>873</a>            MsColorAxis::parse(<span class="kw-2">&amp;</span>axis.to_ascii_lowercase())
+<a href=#874 id=874 data-nosnippet>874</a>        })
+<a href=#875 id=875 data-nosnippet>875</a>        .map_err(TaskFailure::validation)<span class="question-mark">?</span>;
+<a href=#876 id=876 data-nosnippet>876</a>    <span class="kw">let </span>correlation = text(<span class="string">"correlation"</span>)<span class="question-mark">?</span>.or(text(<span class="string">"polarization"</span>)<span class="question-mark">?</span>);
+<a href=#877 id=877 data-nosnippet>877</a>    <span class="kw">let </span>transform = task.flag(<span class="string">"transform"</span>)<span class="question-mark">?</span>;
+<a href=#878 id=878 data-nosnippet>878</a>    <span class="kw">let </span>options = CliOptions {
+<a href=#879 id=879 data-nosnippet>879</a>        ms_path: task.path(<span class="string">"vis"</span>)<span class="question-mark">?</span>,
+<a href=#880 id=880 data-nosnippet>880</a>        summary_format: MeasurementSetSummaryOutputFormat::Text,
+<a href=#881 id=881 data-nosnippet>881</a>        summary_output: <span class="prelude-val">None</span>,
+<a href=#882 id=882 data-nosnippet>882</a>        overwrite: task.flag(<span class="string">"overwrite"</span>)<span class="question-mark">?</span>,
+<a href=#883 id=883 data-nosnippet>883</a>        selection: MsSelection {
+<a href=#884 id=884 data-nosnippet>884</a>            selectdata: task.flag(<span class="string">"selectdata"</span>)<span class="question-mark">?</span>,
+<a href=#885 id=885 data-nosnippet>885</a>            field: text(<span class="string">"field"</span>)<span class="question-mark">?</span>,
+<a href=#886 id=886 data-nosnippet>886</a>            spw: text(<span class="string">"spw"</span>)<span class="question-mark">?</span>,
+<a href=#887 id=887 data-nosnippet>887</a>            timerange: text(<span class="string">"timerange"</span>)<span class="question-mark">?</span>,
+<a href=#888 id=888 data-nosnippet>888</a>            uvrange: text(<span class="string">"uvrange"</span>)<span class="question-mark">?</span>,
+<a href=#889 id=889 data-nosnippet>889</a>            antenna: text(<span class="string">"antenna"</span>)<span class="question-mark">?</span>,
+<a href=#890 id=890 data-nosnippet>890</a>            scan: text(<span class="string">"scan"</span>)<span class="question-mark">?</span>,
+<a href=#891 id=891 data-nosnippet>891</a>            correlation,
+<a href=#892 id=892 data-nosnippet>892</a>            observation: text(<span class="string">"observation"</span>)<span class="question-mark">?</span>,
+<a href=#893 id=893 data-nosnippet>893</a>            array: text(<span class="string">"array"</span>)<span class="question-mark">?</span>,
+<a href=#894 id=894 data-nosnippet>894</a>            intent: text(<span class="string">"intent"</span>)<span class="question-mark">?</span>,
+<a href=#895 id=895 data-nosnippet>895</a>            feed: text(<span class="string">"feed"</span>)<span class="question-mark">?</span>,
+<a href=#896 id=896 data-nosnippet>896</a>            msselect: text(<span class="string">"msselect"</span>)<span class="question-mark">?</span>,
+<a href=#897 id=897 data-nosnippet>897</a>            ..MsSelection::default()
+<a href=#898 id=898 data-nosnippet>898</a>        },
+<a href=#899 id=899 data-nosnippet>899</a>        page_spec: <span class="prelude-val">None</span>,
+<a href=#900 id=900 data-nosnippet>900</a>        preset: <span class="prelude-val">None</span>,
+<a href=#901 id=901 data-nosnippet>901</a>        x_axis: <span class="prelude-val">Some</span>(x_axis),
+<a href=#902 id=902 data-nosnippet>902</a>        y_axis: <span class="prelude-val">Some</span>(y_axis),
+<a href=#903 id=903 data-nosnippet>903</a>        y_axis2,
+<a href=#904 id=904 data-nosnippet>904</a>        data_column,
+<a href=#905 id=905 data-nosnippet>905</a>        x_data_column,
+<a href=#906 id=906 data-nosnippet>906</a>        secondary_y_data_column,
+<a href=#907 id=907 data-nosnippet>907</a>        additional_ordinates,
+<a href=#908 id=908 data-nosnippet>908</a>        right_ordinates: right_ordinates(task)<span class="question-mark">?</span>,
+<a href=#909 id=909 data-nosnippet>909</a>        weight_axis_columns,
+<a href=#910 id=910 data-nosnippet>910</a>        color_by,
+<a href=#911 id=911 data-nosnippet>911</a>        avgchannel: average_text(<span class="string">"avgchannel"</span>)<span class="question-mark">?
+<a href=#912 id=912 data-nosnippet>912</a>            </span>.map(|value| number::&lt;usize&gt;(<span class="kw-2">&amp;</span>value))
+<a href=#913 id=913 data-nosnippet>913</a>            .transpose()
+<a href=#914 id=914 data-nosnippet>914</a>            .map_err(TaskFailure::validation)<span class="question-mark">?
+<a href=#915 id=915 data-nosnippet>915</a>            </span>.filter(|<span class="kw-2">&amp;</span>width| !document_axes || width != <span class="number">0</span>),
+<a href=#916 id=916 data-nosnippet>916</a>        avgtime: avgtime.filter(|<span class="kw-2">&amp;</span>interval| !document_axes || interval != <span class="number">0.0</span>),
+<a href=#917 id=917 data-nosnippet>917</a>        avgscan: average(<span class="string">"avgscan"</span>)<span class="question-mark">?</span>,
+<a href=#918 id=918 data-nosnippet>918</a>        avgfield: average(<span class="string">"avgfield"</span>)<span class="question-mark">?</span>,
+<a href=#919 id=919 data-nosnippet>919</a>        avgbaseline: average(<span class="string">"avgbaseline"</span>)<span class="question-mark">?</span>,
+<a href=#920 id=920 data-nosnippet>920</a>        avgantenna: average(<span class="string">"avgantenna"</span>)<span class="question-mark">?</span>,
+<a href=#921 id=921 data-nosnippet>921</a>        avgspw: average(<span class="string">"avgspw"</span>)<span class="question-mark">?</span>,
+<a href=#922 id=922 data-nosnippet>922</a>        scalar: average(<span class="string">"scalar"</span>)<span class="question-mark">?</span>,
+<a href=#923 id=923 data-nosnippet>923</a>        freqframe: <span class="kw">if </span>transform { text(<span class="string">"freqframe"</span>)<span class="question-mark">? </span>} <span class="kw">else </span>{ <span class="prelude-val">None </span>},
+<a href=#924 id=924 data-nosnippet>924</a>        restfreq: <span class="kw">if </span>transform { text(<span class="string">"restfreq"</span>)<span class="question-mark">? </span>} <span class="kw">else </span>{ <span class="prelude-val">None </span>},
+<a href=#925 id=925 data-nosnippet>925</a>        veldef: <span class="kw">if </span>transform {
+<a href=#926 id=926 data-nosnippet>926</a>            task.required_text(<span class="string">"veldef"</span>)<span class="question-mark">?
+<a href=#927 id=927 data-nosnippet>927</a>        </span>} <span class="kw">else </span>{
+<a href=#928 id=928 data-nosnippet>928</a>            <span class="string">"RADIO"</span>.into()
+<a href=#929 id=929 data-nosnippet>929</a>        },
+<a href=#930 id=930 data-nosnippet>930</a>        iteraxis: text(<span class="string">"iteraxis"</span>)<span class="question-mark">?
+<a href=#931 id=931 data-nosnippet>931</a>            </span>.map(|value| MsIterationAxis::parse(<span class="kw-2">&amp;</span>value.to_ascii_lowercase()))
+<a href=#932 id=932 data-nosnippet>932</a>            .transpose()
+<a href=#933 id=933 data-nosnippet>933</a>            .map_err(TaskFailure::validation)<span class="question-mark">?</span>,
+<a href=#934 id=934 data-nosnippet>934</a>        gridrows: count(task, <span class="string">"gridrows"</span>)<span class="question-mark">?</span>.max(<span class="number">1</span>),
+<a href=#935 id=935 data-nosnippet>935</a>        gridcols: count(task, <span class="string">"gridcols"</span>)<span class="question-mark">?</span>.max(<span class="number">1</span>),
+<a href=#936 id=936 data-nosnippet>936</a>        xselfscale: task.flag(<span class="string">"xselfscale"</span>)<span class="question-mark">?</span>,
+<a href=#937 id=937 data-nosnippet>937</a>        yselfscale: task.flag(<span class="string">"yselfscale"</span>)<span class="question-mark">?</span>,
+<a href=#938 id=938 data-nosnippet>938</a>        xsharedaxis: task.flag(<span class="string">"xsharedaxis"</span>)<span class="question-mark">?</span>,
+<a href=#939 id=939 data-nosnippet>939</a>        ysharedaxis: task.flag(<span class="string">"ysharedaxis"</span>)<span class="question-mark">?</span>,
+<a href=#940 id=940 data-nosnippet>940</a>        title: text(<span class="string">"title"</span>)<span class="question-mark">?</span>,
+<a href=#941 id=941 data-nosnippet>941</a>        xlabel: text(<span class="string">"xlabel"</span>)<span class="question-mark">?</span>,
+<a href=#942 id=942 data-nosnippet>942</a>        ylabel: text(<span class="string">"ylabel"</span>)<span class="question-mark">?</span>,
+<a href=#943 id=943 data-nosnippet>943</a>        symbol_size: plotms_symbol_size(task)<span class="question-mark">?</span>,
+<a href=#944 id=944 data-nosnippet>944</a>        showlegend: task.flag(<span class="string">"showlegend"</span>)<span class="question-mark">?</span>,
+<a href=#945 id=945 data-nosnippet>945</a>        legendposition: text(<span class="string">"legendposition"</span>)<span class="question-mark">?
+<a href=#946 id=946 data-nosnippet>946</a>            </span>.map_or(<span class="prelude-val">Ok</span>(MsLegendPosition::UpperRight), |value| {
+<a href=#947 id=947 data-nosnippet>947</a>                legend_position(<span class="kw-2">&amp;</span>value)
+<a href=#948 id=948 data-nosnippet>948</a>            })
+<a href=#949 id=949 data-nosnippet>949</a>            .map_err(TaskFailure::validation)<span class="question-mark">?</span>,
+<a href=#950 id=950 data-nosnippet>950</a>        showmajorgrid: task.flag(<span class="string">"showmajorgrid"</span>)<span class="question-mark">?</span>,
+<a href=#951 id=951 data-nosnippet>951</a>        showminorgrid: task.flag(<span class="string">"showminorgrid"</span>)<span class="question-mark">?</span>,
+<a href=#952 id=952 data-nosnippet>952</a>        headeritems: text(<span class="string">"headeritems"</span>)<span class="question-mark">?</span>,
+<a href=#953 id=953 data-nosnippet>953</a>        max_points: usize::MAX,
+<a href=#954 id=954 data-nosnippet>954</a>        flag_action: <span class="prelude-val">None</span>,
+<a href=#955 id=955 data-nosnippet>955</a>        flag_xmin: <span class="prelude-val">None</span>,
+<a href=#956 id=956 data-nosnippet>956</a>        flag_xmax: <span class="prelude-val">None</span>,
+<a href=#957 id=957 data-nosnippet>957</a>        flag_ymin: <span class="prelude-val">None</span>,
+<a href=#958 id=958 data-nosnippet>958</a>        flag_ymax: <span class="prelude-val">None</span>,
+<a href=#959 id=959 data-nosnippet>959</a>        flag_plotindex: <span class="prelude-val">None</span>,
+<a href=#960 id=960 data-nosnippet>960</a>        flag_panel: <span class="prelude-val">None</span>,
+<a href=#961 id=961 data-nosnippet>961</a>        flag_extcorr: <span class="bool-val">false</span>,
+<a href=#962 id=962 data-nosnippet>962</a>        flag_extchannel: <span class="bool-val">false</span>,
+<a href=#963 id=963 data-nosnippet>963</a>        flag_selected: <span class="bool-val">false</span>,
+<a href=#964 id=964 data-nosnippet>964</a>        flag_apply: <span class="bool-val">false</span>,
+<a href=#965 id=965 data-nosnippet>965</a>        flag_output: <span class="prelude-val">None</span>,
+<a href=#966 id=966 data-nosnippet>966</a>        plot_output,
+<a href=#967 id=967 data-nosnippet>967</a>        plot_format,
+<a href=#968 id=968 data-nosnippet>968</a>    };
+<a href=#969 id=969 data-nosnippet>969</a>    options.validate_plotms_weight_averaging()<span class="question-mark">?</span>;
+<a href=#970 id=970 data-nosnippet>970</a>    options.validate_geometry_controls(task)<span class="question-mark">?</span>;
+<a href=#971 id=971 data-nosnippet>971</a>    <span class="prelude-val">Ok</span>((options, visibility_document))
+<a href=#972 id=972 data-nosnippet>972</a>}
+<a href=#973 id=973 data-nosnippet>973</a>
+<a href=#974 id=974 data-nosnippet>974</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>legend_position(text: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;MsLegendPosition, String&gt; {
+<a href=#975 id=975 data-nosnippet>975</a>    serde_json::from_value(serde_json::Value::String(text.to_string())).map_err(|<span class="kw">_</span>| {
+<a href=#976 id=976 data-nosnippet>976</a>        <span class="string">"unsupported value for --legendposition; expected one of: upperRight, upperLeft, lowerRight, lowerLeft, exteriorRight, exteriorLeft, exteriorTop, exteriorBottom"</span>.to_string()
+<a href=#977 id=977 data-nosnippet>977</a>    })
+<a href=#978 id=978 data-nosnippet>978</a>}
 </code></pre></div></section></main></body></html>

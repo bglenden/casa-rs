@@ -277,220 +277,279 @@
 <a href=#277 id=277 data-nosnippet>277</a><span class="kw">impl </span><span class="kw">super</span>::SolveGroupOptions {
 <a href=#278 id=278 data-nosnippet>278</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>legacy_intervals(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
 <a href=#279 id=279 data-nosnippet>279</a>        <span class="self">self</span>.legacy_chan_selection()
-<a href=#280 id=280 data-nosnippet>280</a>            || <span class="macro">matches!</span>(
-<a href=#281 id=281 data-nosnippet>281</a>                <span class="self">self</span>.input_rows,
-<a href=#282 id=282 data-nosnippet>282</a>                SolveInputRows::LegacyAccor
-<a href=#283 id=283 data-nosnippet>283</a>                    | SolveInputRows::LegacyDelay
-<a href=#284 id=284 data-nosnippet>284</a>                    | SolveInputRows::GatherOnlyTool { legacy: <span class="bool-val">true </span>}
-<a href=#285 id=285 data-nosnippet>285</a>            )
-<a href=#286 id=286 data-nosnippet>286</a>    }
-<a href=#287 id=287 data-nosnippet>287</a>
-<a href=#288 id=288 data-nosnippet>288</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>legacy_chan_selection(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#289 id=289 data-nosnippet>289</a>        <span class="self">self</span>.polynomial_bandpass
-<a href=#290 id=290 data-nosnippet>290</a>            || <span class="macro">matches!</span>(
-<a href=#291 id=291 data-nosnippet>291</a>                <span class="self">self</span>.input_rows,
-<a href=#292 id=292 data-nosnippet>292</a>                SolveInputRows::LegacyBaseline
-<a href=#293 id=293 data-nosnippet>293</a>                    | SolveInputRows::LegacyAdditivePolynomial
-<a href=#294 id=294 data-nosnippet>294</a>                    | SolveInputRows::FringeTool { legacy: <span class="bool-val">true </span>}
-<a href=#295 id=295 data-nosnippet>295</a>            )
-<a href=#296 id=296 data-nosnippet>296</a>    }
-<a href=#297 id=297 data-nosnippet>297</a>}
-<a href=#298 id=298 data-nosnippet>298</a>
-<a href=#299 id=299 data-nosnippet>299</a><span class="doccomment">/// Each selected row of `rows`, in solve order, with the group and
-<a href=#300 id=300 data-nosnippet>300</a>/// interval it is solved in.
-<a href=#301 id=301 data-nosnippet>301</a>///
-<a href=#302 id=302 data-nosnippet>302</a>/// CASA's iteration sorts by the axes `combine` keeps apart and then by
-<a href=#303 id=303 data-nosnippet>303</a>/// time, so the rows of a group come in time order whatever their fields
-<a href=#304 id=304 data-nosnippet>304</a>/// and scans, and a `solint` interval starts at its group's earliest time.
-<a href=#305 id=305 data-nosnippet>305</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>bucketed_rows(
-<a href=#306 id=306 data-nosnippet>306</a>    rows: <span class="kw-2">&amp;</span>[SelectedSolveRow],
-<a href=#307 id=307 data-nosnippet>307</a>    solve_interval: GainSolveInterval,
-<a href=#308 id=308 data-nosnippet>308</a>    combine: GainSolveCombine,
-<a href=#309 id=309 data-nosnippet>309</a>    include_autocorrelations: bool,
-<a href=#310 id=310 data-nosnippet>310</a>    legacy_intervals: bool,
-<a href=#311 id=311 data-nosnippet>311</a>    baseline_solve: bool,
-<a href=#312 id=312 data-nosnippet>312</a>) -&gt; Vec&lt;BucketedRow&lt;<span class="lifetime">'_</span>&gt;&gt; {
-<a href=#313 id=313 data-nosnippet>313</a>    <span class="kw">let </span><span class="kw-2">mut </span>keyed = rows
-<a href=#314 id=314 data-nosnippet>314</a>        .iter()
-<a href=#315 id=315 data-nosnippet>315</a>        .filter(|row| include_autocorrelations || row.antenna1 != row.antenna2)
-<a href=#316 id=316 data-nosnippet>316</a>        .map(|row| (row, SolveBaseKey::for_row(row, combine)))
-<a href=#317 id=317 data-nosnippet>317</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#318 id=318 data-nosnippet>318</a>    <span class="kw">if </span>baseline_solve &amp;&amp; combine.scans &amp;&amp; !combine.fields {
-<a href=#319 id=319 data-nosnippet>319</a>        assign_field_visits(<span class="kw-2">&amp;mut </span>keyed);
-<a href=#320 id=320 data-nosnippet>320</a>    }
-<a href=#321 id=321 data-nosnippet>321</a>    keyed.sort_by(|(a, a_key), (b, b_key)| {
-<a href=#322 id=322 data-nosnippet>322</a>        a_key
-<a href=#323 id=323 data-nosnippet>323</a>            .cmp(b_key)
-<a href=#324 id=324 data-nosnippet>324</a>            .then(a.time_seconds.total_cmp(<span class="kw-2">&amp;</span>b.time_seconds))
-<a href=#325 id=325 data-nosnippet>325</a>            .then(a.interval_seconds.total_cmp(<span class="kw-2">&amp;</span>b.interval_seconds))
-<a href=#326 id=326 data-nosnippet>326</a>            .then(a.row_index.cmp(<span class="kw-2">&amp;</span>b.row_index))
-<a href=#327 id=327 data-nosnippet>327</a>    });
-<a href=#328 id=328 data-nosnippet>328</a>
-<a href=#329 id=329 data-nosnippet>329</a>    <span class="kw">let </span><span class="kw-2">mut </span>bucket_starts = BTreeMap::&lt;SolveBaseKey, (f64, u64)&gt;::new();
-<a href=#330 id=330 data-nosnippet>330</a>    keyed
-<a href=#331 id=331 data-nosnippet>331</a>        .into_iter()
-<a href=#332 id=332 data-nosnippet>332</a>        .map(|(row, base_key)| {
-<a href=#333 id=333 data-nosnippet>333</a>            <span class="kw">let </span>bucket_key = <span class="kw">match </span>solve_interval {
-<a href=#334 id=334 data-nosnippet>334</a>                GainSolveInterval::Infinite =&gt; SolveBucketKey::Infinite,
-<a href=#335 id=335 data-nosnippet>335</a>                GainSolveInterval::Integration =&gt; SolveBucketKey::Integration {
-<a href=#336 id=336 data-nosnippet>336</a>                    time_bits: row.time_seconds.to_bits(),
-<a href=#337 id=337 data-nosnippet>337</a>                    interval_bits: <span class="kw">if </span>combine.spectral_windows {
-<a href=#338 id=338 data-nosnippet>338</a>                        <span class="number">0
-<a href=#339 id=339 data-nosnippet>339</a>                    </span>} <span class="kw">else </span>{
-<a href=#340 id=340 data-nosnippet>340</a>                        row.interval_seconds.to_bits()
-<a href=#341 id=341 data-nosnippet>341</a>                    },
-<a href=#342 id=342 data-nosnippet>342</a>                },
-<a href=#343 id=343 data-nosnippet>343</a>                GainSolveInterval::Seconds(seconds) =&gt; {
-<a href=#344 id=344 data-nosnippet>344</a>                    <span class="kw">let </span>(start, number) = bucket_starts.entry(base_key).or_insert((
-<a href=#345 id=345 data-nosnippet>345</a>                        <span class="kw">if </span>legacy_intervals {
-<a href=#346 id=346 data-nosnippet>346</a>                            row.time_seconds
-<a href=#347 id=347 data-nosnippet>347</a>                        } <span class="kw">else </span>{
-<a href=#348 id=348 data-nosnippet>348</a>                            time_bin_origin(row.time_seconds)
-<a href=#349 id=349 data-nosnippet>349</a>                        },
-<a href=#350 id=350 data-nosnippet>350</a>                        <span class="number">0</span>,
-<a href=#351 id=351 data-nosnippet>351</a>                    ));
-<a href=#352 id=352 data-nosnippet>352</a>                    <span class="kw">let </span>interval = f64::from(seconds <span class="kw">as </span>f32);
-<a href=#353 id=353 data-nosnippet>353</a>                    <span class="kw">let </span>elapsed = row.time_seconds - <span class="kw-2">*</span>start;
-<a href=#354 id=354 data-nosnippet>354</a>                    <span class="kw">if </span>legacy_intervals {
-<a href=#355 id=355 data-nosnippet>355</a>                        <span class="comment">// Old MSIter restarts its interval at the first row
-<a href=#356 id=356 data-nosnippet>356</a>                        // after the previous interval's time limit.
-<a href=#357 id=357 data-nosnippet>357</a>                        </span><span class="kw">if </span>elapsed &gt;= interval {
-<a href=#358 id=358 data-nosnippet>358</a>                            <span class="kw-2">*</span>start = row.time_seconds;
-<a href=#359 id=359 data-nosnippet>359</a>                            <span class="kw-2">*</span>number += <span class="number">1</span>;
-<a href=#360 id=360 data-nosnippet>360</a>                        }
-<a href=#361 id=361 data-nosnippet>361</a>                        SolveBucketKey::Seconds(<span class="kw-2">*</span>number)
-<a href=#362 id=362 data-nosnippet>362</a>                    } <span class="kw">else </span>{
-<a href=#363 id=363 data-nosnippet>363</a>                        <span class="comment">// MSIter2 uses a fixed grid whose origin is 10 ms
-<a href=#364 id=364 data-nosnippet>364</a>                        // before the first timestamp.
-<a href=#365 id=365 data-nosnippet>365</a>                        </span>SolveBucketKey::Seconds(time_bin(row.time_seconds, <span class="kw-2">*</span>start, seconds))
-<a href=#366 id=366 data-nosnippet>366</a>                    }
-<a href=#367 id=367 data-nosnippet>367</a>                }
-<a href=#368 id=368 data-nosnippet>368</a>            };
-<a href=#369 id=369 data-nosnippet>369</a>            (row, base_key, bucket_key)
-<a href=#370 id=370 data-nosnippet>370</a>        })
-<a href=#371 id=371 data-nosnippet>371</a>        .collect()
-<a href=#372 id=372 data-nosnippet>372</a>}
-<a href=#373 id=373 data-nosnippet>373</a>
-<a href=#374 id=374 data-nosnippet>374</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>time_bin_origin(first_time: f64) -&gt; f64 {
-<a href=#375 id=375 data-nosnippet>375</a>    first_time - <span class="number">0.01
-<a href=#376 id=376 data-nosnippet>376</a></span>}
-<a href=#377 id=377 data-nosnippet>377</a>
-<a href=#378 id=378 data-nosnippet>378</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>time_bin(time: f64, origin: f64, seconds: f64) -&gt; u64 {
-<a href=#379 id=379 data-nosnippet>379</a>    ((time - origin) / f64::from(seconds <span class="kw">as </span>f32))
-<a href=#380 id=380 data-nosnippet>380</a>        .floor()
-<a href=#381 id=381 data-nosnippet>381</a>        .max(<span class="number">0.0</span>) <span class="kw">as </span>u64
-<a href=#382 id=382 data-nosnippet>382</a>}
-<a href=#383 id=383 data-nosnippet>383</a>
-<a href=#384 id=384 data-nosnippet>384</a><span class="doccomment">/// CASA's time-averaging iterator starts a new baseline solution when a
-<a href=#385 id=385 data-nosnippet>385</a>/// scan-combined sequence changes field. The next visit to the same field
-<a href=#386 id=386 data-nosnippet>386</a>/// starts its own time interval, even with `solint='inf'`.
-<a href=#387 id=387 data-nosnippet>387</a></span><span class="kw">fn </span>assign_field_visits(rows: <span class="kw-2">&amp;mut </span>[(<span class="kw-2">&amp;</span>SelectedSolveRow, SolveBaseKey)]) {
-<a href=#388 id=388 data-nosnippet>388</a>    <span class="kw">let </span><span class="prelude-val">Some</span>((first, <span class="kw">_</span>)) = rows.first() <span class="kw">else </span>{
-<a href=#389 id=389 data-nosnippet>389</a>        <span class="kw">return</span>;
-<a href=#390 id=390 data-nosnippet>390</a>    };
-<a href=#391 id=391 data-nosnippet>391</a>    <span class="kw">if </span>rows.iter().all(|(row, <span class="kw">_</span>)| row.field_id == first.field_id) {
-<a href=#392 id=392 data-nosnippet>392</a>        <span class="kw">return</span>;
-<a href=#393 id=393 data-nosnippet>393</a>    }
-<a href=#394 id=394 data-nosnippet>394</a>    <span class="kw">let </span>scope = |key: <span class="kw-2">&amp;</span>SolveBaseKey| {
-<a href=#395 id=395 data-nosnippet>395</a>        (
-<a href=#396 id=396 data-nosnippet>396</a>            key.array_id,
-<a href=#397 id=397 data-nosnippet>397</a>            key.observation_id,
-<a href=#398 id=398 data-nosnippet>398</a>            key.spw_id,
-<a href=#399 id=399 data-nosnippet>399</a>            key.data_desc_id,
-<a href=#400 id=400 data-nosnippet>400</a>        )
-<a href=#401 id=401 data-nosnippet>401</a>    };
-<a href=#402 id=402 data-nosnippet>402</a>    rows.sort_by(|(left, left_key), (right, right_key)| {
-<a href=#403 id=403 data-nosnippet>403</a>        scope(left_key)
-<a href=#404 id=404 data-nosnippet>404</a>            .cmp(<span class="kw-2">&amp;</span>scope(right_key))
-<a href=#405 id=405 data-nosnippet>405</a>            .then(left.time_seconds.total_cmp(<span class="kw-2">&amp;</span>right.time_seconds))
-<a href=#406 id=406 data-nosnippet>406</a>            .then(left.field_id.cmp(<span class="kw-2">&amp;</span>right.field_id))
-<a href=#407 id=407 data-nosnippet>407</a>            .then(left.row_index.cmp(<span class="kw-2">&amp;</span>right.row_index))
-<a href=#408 id=408 data-nosnippet>408</a>    });
-<a href=#409 id=409 data-nosnippet>409</a>    <span class="kw">let </span><span class="kw-2">mut </span>visit = <span class="number">0</span>;
-<a href=#410 id=410 data-nosnippet>410</a>    <span class="kw">let </span><span class="kw-2">mut </span>previous = <span class="prelude-val">None</span>;
-<a href=#411 id=411 data-nosnippet>411</a>    <span class="kw">for </span>(row, key) <span class="kw">in </span>rows {
-<a href=#412 id=412 data-nosnippet>412</a>        <span class="kw">let </span>current = (scope(key), row.field_id);
-<a href=#413 id=413 data-nosnippet>413</a>        <span class="kw">if </span>previous.is_some_and(|previous| previous != current) {
-<a href=#414 id=414 data-nosnippet>414</a>            visit += <span class="number">1</span>;
+<a href=#280 id=280 data-nosnippet>280</a>            || <span class="self">self</span>.gain_type == <span class="kw">super</span>::GainType::GSpline
+<a href=#281 id=281 data-nosnippet>281</a>            || <span class="macro">matches!</span>(
+<a href=#282 id=282 data-nosnippet>282</a>                <span class="self">self</span>.input_rows,
+<a href=#283 id=283 data-nosnippet>283</a>                SolveInputRows::LegacyAccor
+<a href=#284 id=284 data-nosnippet>284</a>                    | SolveInputRows::LegacyDelay
+<a href=#285 id=285 data-nosnippet>285</a>                    | SolveInputRows::GatherOnlyTool { legacy: <span class="bool-val">true </span>}
+<a href=#286 id=286 data-nosnippet>286</a>            )
+<a href=#287 id=287 data-nosnippet>287</a>    }
+<a href=#288 id=288 data-nosnippet>288</a>
+<a href=#289 id=289 data-nosnippet>289</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>legacy_chan_selection(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#290 id=290 data-nosnippet>290</a>        <span class="self">self</span>.polynomial_bandpass
+<a href=#291 id=291 data-nosnippet>291</a>            || <span class="macro">matches!</span>(
+<a href=#292 id=292 data-nosnippet>292</a>                <span class="self">self</span>.input_rows,
+<a href=#293 id=293 data-nosnippet>293</a>                SolveInputRows::LegacyBaseline
+<a href=#294 id=294 data-nosnippet>294</a>                    | SolveInputRows::LegacyAdditivePolynomial
+<a href=#295 id=295 data-nosnippet>295</a>                    | SolveInputRows::FringeTool { legacy: <span class="bool-val">true </span>}
+<a href=#296 id=296 data-nosnippet>296</a>            )
+<a href=#297 id=297 data-nosnippet>297</a>    }
+<a href=#298 id=298 data-nosnippet>298</a>}
+<a href=#299 id=299 data-nosnippet>299</a>
+<a href=#300 id=300 data-nosnippet>300</a><span class="doccomment">/// Each selected row of `rows`, in solve order, with the group and
+<a href=#301 id=301 data-nosnippet>301</a>/// interval it is solved in.
+<a href=#302 id=302 data-nosnippet>302</a>///
+<a href=#303 id=303 data-nosnippet>303</a>/// CASA's iteration sorts by the axes `combine` keeps apart and then by
+<a href=#304 id=304 data-nosnippet>304</a>/// time, so the rows of a group come in time order whatever their fields
+<a href=#305 id=305 data-nosnippet>305</a>/// and scans. The modern iterator can also split a group's times at an
+<a href=#306 id=306 data-nosnippet>306</a>/// enforced scan or field time boundary.
+<a href=#307 id=307 data-nosnippet>307</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>bucketed_rows(
+<a href=#308 id=308 data-nosnippet>308</a>    rows: <span class="kw-2">&amp;</span>[SelectedSolveRow],
+<a href=#309 id=309 data-nosnippet>309</a>    solve_interval: GainSolveInterval,
+<a href=#310 id=310 data-nosnippet>310</a>    combine: GainSolveCombine,
+<a href=#311 id=311 data-nosnippet>311</a>    include_autocorrelations: bool,
+<a href=#312 id=312 data-nosnippet>312</a>    legacy_intervals: bool,
+<a href=#313 id=313 data-nosnippet>313</a>    baseline_solve: bool,
+<a href=#314 id=314 data-nosnippet>314</a>) -&gt; Vec&lt;BucketedRow&lt;<span class="lifetime">'_</span>&gt;&gt; {
+<a href=#315 id=315 data-nosnippet>315</a>    <span class="kw">let </span>boundaries = <span class="kw">if </span>legacy_intervals || solve_interval == GainSolveInterval::Integration {
+<a href=#316 id=316 data-nosnippet>316</a>        Vec::new()
+<a href=#317 id=317 data-nosnippet>317</a>    } <span class="kw">else </span>{
+<a href=#318 id=318 data-nosnippet>318</a>        enforced_time_boundaries(rows, combine)
+<a href=#319 id=319 data-nosnippet>319</a>    };
+<a href=#320 id=320 data-nosnippet>320</a>    <span class="kw">let </span><span class="kw-2">mut </span>keyed = rows
+<a href=#321 id=321 data-nosnippet>321</a>        .iter()
+<a href=#322 id=322 data-nosnippet>322</a>        .filter(|row| include_autocorrelations || row.antenna1 != row.antenna2)
+<a href=#323 id=323 data-nosnippet>323</a>        .map(|row| (row, SolveBaseKey::for_row(row, combine)))
+<a href=#324 id=324 data-nosnippet>324</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#325 id=325 data-nosnippet>325</a>    <span class="kw">if </span>baseline_solve &amp;&amp; combine.scans &amp;&amp; !combine.fields {
+<a href=#326 id=326 data-nosnippet>326</a>        assign_field_visits(<span class="kw-2">&amp;mut </span>keyed);
+<a href=#327 id=327 data-nosnippet>327</a>    }
+<a href=#328 id=328 data-nosnippet>328</a>    keyed.sort_by(|(a, a_key), (b, b_key)| {
+<a href=#329 id=329 data-nosnippet>329</a>        a_key
+<a href=#330 id=330 data-nosnippet>330</a>            .cmp(b_key)
+<a href=#331 id=331 data-nosnippet>331</a>            .then(a.time_seconds.total_cmp(<span class="kw-2">&amp;</span>b.time_seconds))
+<a href=#332 id=332 data-nosnippet>332</a>            .then(a.interval_seconds.total_cmp(<span class="kw-2">&amp;</span>b.interval_seconds))
+<a href=#333 id=333 data-nosnippet>333</a>            .then(a.row_index.cmp(<span class="kw-2">&amp;</span>b.row_index))
+<a href=#334 id=334 data-nosnippet>334</a>    });
+<a href=#335 id=335 data-nosnippet>335</a>
+<a href=#336 id=336 data-nosnippet>336</a>    <span class="kw">let </span><span class="kw-2">mut </span>bucket_starts = BTreeMap::&lt;SolveBaseKey, (f64, u64)&gt;::new();
+<a href=#337 id=337 data-nosnippet>337</a>    <span class="kw">let </span><span class="kw-2">mut </span>current_base = <span class="prelude-val">None</span>;
+<a href=#338 id=338 data-nosnippet>338</a>    <span class="kw">let </span><span class="kw-2">mut </span>first_boundary = <span class="number">0</span>;
+<a href=#339 id=339 data-nosnippet>339</a>    <span class="kw">let </span><span class="kw-2">mut </span>next_boundary = <span class="number">0</span>;
+<a href=#340 id=340 data-nosnippet>340</a>    keyed
+<a href=#341 id=341 data-nosnippet>341</a>        .into_iter()
+<a href=#342 id=342 data-nosnippet>342</a>        .map(|(row, base_key)| {
+<a href=#343 id=343 data-nosnippet>343</a>            <span class="kw">if </span>!boundaries.is_empty() {
+<a href=#344 id=344 data-nosnippet>344</a>                <span class="kw">let </span>past_boundary = |<span class="kw-2">&amp;</span>boundary: <span class="kw-2">&amp;</span>f64| boundary &lt; row.time_seconds;
+<a href=#345 id=345 data-nosnippet>345</a>                <span class="kw">if </span>current_base != <span class="prelude-val">Some</span>(base_key) {
+<a href=#346 id=346 data-nosnippet>346</a>                    current_base = <span class="prelude-val">Some</span>(base_key);
+<a href=#347 id=347 data-nosnippet>347</a>                    next_boundary = boundaries.partition_point(past_boundary);
+<a href=#348 id=348 data-nosnippet>348</a>                    first_boundary = next_boundary;
+<a href=#349 id=349 data-nosnippet>349</a>                } <span class="kw">else if </span>boundaries.get(next_boundary).is_some_and(past_boundary) {
+<a href=#350 id=350 data-nosnippet>350</a>                    next_boundary += boundaries[next_boundary..].partition_point(past_boundary);
+<a href=#351 id=351 data-nosnippet>351</a>                }
+<a href=#352 id=352 data-nosnippet>352</a>            }
+<a href=#353 id=353 data-nosnippet>353</a>            <span class="kw">let </span>region = next_boundary - first_boundary;
+<a href=#354 id=354 data-nosnippet>354</a>            <span class="kw">let </span>bucket_key = <span class="kw">match </span>solve_interval {
+<a href=#355 id=355 data-nosnippet>355</a>                GainSolveInterval::Infinite =&gt; SolveBucketKey::Infinite(region),
+<a href=#356 id=356 data-nosnippet>356</a>                GainSolveInterval::Integration =&gt; SolveBucketKey::Integration {
+<a href=#357 id=357 data-nosnippet>357</a>                    time_bits: row.time_seconds.to_bits(),
+<a href=#358 id=358 data-nosnippet>358</a>                    interval_bits: <span class="kw">if </span>combine.spectral_windows {
+<a href=#359 id=359 data-nosnippet>359</a>                        <span class="number">0
+<a href=#360 id=360 data-nosnippet>360</a>                    </span>} <span class="kw">else </span>{
+<a href=#361 id=361 data-nosnippet>361</a>                        row.interval_seconds.to_bits()
+<a href=#362 id=362 data-nosnippet>362</a>                    },
+<a href=#363 id=363 data-nosnippet>363</a>                },
+<a href=#364 id=364 data-nosnippet>364</a>                GainSolveInterval::Seconds(seconds) =&gt; {
+<a href=#365 id=365 data-nosnippet>365</a>                    <span class="kw">let </span>(start, number) = bucket_starts.entry(base_key).or_insert((
+<a href=#366 id=366 data-nosnippet>366</a>                        <span class="kw">if </span>legacy_intervals {
+<a href=#367 id=367 data-nosnippet>367</a>                            row.time_seconds
+<a href=#368 id=368 data-nosnippet>368</a>                        } <span class="kw">else </span>{
+<a href=#369 id=369 data-nosnippet>369</a>                            time_bin_origin(row.time_seconds)
+<a href=#370 id=370 data-nosnippet>370</a>                        },
+<a href=#371 id=371 data-nosnippet>371</a>                        <span class="number">0</span>,
+<a href=#372 id=372 data-nosnippet>372</a>                    ));
+<a href=#373 id=373 data-nosnippet>373</a>                    <span class="kw">let </span>interval = f64::from(seconds <span class="kw">as </span>f32);
+<a href=#374 id=374 data-nosnippet>374</a>                    <span class="kw">let </span>elapsed = row.time_seconds - <span class="kw-2">*</span>start;
+<a href=#375 id=375 data-nosnippet>375</a>                    <span class="kw">if </span>legacy_intervals {
+<a href=#376 id=376 data-nosnippet>376</a>                        <span class="comment">// Old MSIter restarts its interval at the first row
+<a href=#377 id=377 data-nosnippet>377</a>                        // after the previous interval's time limit.
+<a href=#378 id=378 data-nosnippet>378</a>                        </span><span class="kw">if </span>elapsed &gt;= interval {
+<a href=#379 id=379 data-nosnippet>379</a>                            <span class="kw-2">*</span>start = row.time_seconds;
+<a href=#380 id=380 data-nosnippet>380</a>                            <span class="kw-2">*</span>number += <span class="number">1</span>;
+<a href=#381 id=381 data-nosnippet>381</a>                        }
+<a href=#382 id=382 data-nosnippet>382</a>                        SolveBucketKey::Seconds(<span class="kw-2">*</span>number)
+<a href=#383 id=383 data-nosnippet>383</a>                    } <span class="kw">else if </span>region == <span class="number">0 </span>{
+<a href=#384 id=384 data-nosnippet>384</a>                        <span class="comment">// MSIter2 uses a fixed grid whose origin is 10 ms
+<a href=#385 id=385 data-nosnippet>385</a>                        // before the first timestamp.
+<a href=#386 id=386 data-nosnippet>386</a>                        </span>SolveBucketKey::Seconds(time_bin(row.time_seconds, <span class="kw-2">*</span>start, seconds))
+<a href=#387 id=387 data-nosnippet>387</a>                    } <span class="kw">else </span>{
+<a href=#388 id=388 data-nosnippet>388</a>                        <span class="kw">let </span>origin = boundaries[next_boundary - <span class="number">1</span>];
+<a href=#389 id=389 data-nosnippet>389</a>                        SolveBucketKey::SecondsAfterBoundary {
+<a href=#390 id=390 data-nosnippet>390</a>                            region,
+<a href=#391 id=391 data-nosnippet>391</a>                            index: time_bin(row.time_seconds, origin, seconds),
+<a href=#392 id=392 data-nosnippet>392</a>                        }
+<a href=#393 id=393 data-nosnippet>393</a>                    }
+<a href=#394 id=394 data-nosnippet>394</a>                }
+<a href=#395 id=395 data-nosnippet>395</a>            };
+<a href=#396 id=396 data-nosnippet>396</a>            (row, base_key, bucket_key)
+<a href=#397 id=397 data-nosnippet>397</a>        })
+<a href=#398 id=398 data-nosnippet>398</a>        .collect()
+<a href=#399 id=399 data-nosnippet>399</a>}
+<a href=#400 id=400 data-nosnippet>400</a>
+<a href=#401 id=401 data-nosnippet>401</a><span class="doccomment">/// The forced scan and field cuts in MSIter2. The first selected row of
+<a href=#402 id=402 data-nosnippet>402</a>/// each scan/field group supplies TIME, even if that row is later excluded
+<a href=#403 id=403 data-nosnippet>403</a>/// from the solve. These cuts can split one base group when the scans or
+<a href=#404 id=404 data-nosnippet>404</a>/// fields have overlapping times.
+<a href=#405 id=405 data-nosnippet>405</a></span><span class="kw">fn </span>enforced_time_boundaries(rows: <span class="kw-2">&amp;</span>[SelectedSolveRow], combine: GainSolveCombine) -&gt; Vec&lt;f64&gt; {
+<a href=#406 id=406 data-nosnippet>406</a>    <span class="kw">if </span>combine.scans &amp;&amp; combine.fields {
+<a href=#407 id=407 data-nosnippet>407</a>        <span class="kw">return </span>Vec::new();
+<a href=#408 id=408 data-nosnippet>408</a>    }
+<a href=#409 id=409 data-nosnippet>409</a>    <span class="kw">let </span><span class="kw-2">mut </span>first_rows = BTreeMap::&lt;(i32, i32), <span class="kw-2">&amp;</span>SelectedSolveRow&gt;::new();
+<a href=#410 id=410 data-nosnippet>410</a>    <span class="kw">for </span>row <span class="kw">in </span>rows {
+<a href=#411 id=411 data-nosnippet>411</a>        <span class="kw">let </span>field = <span class="kw">if </span>combine.fields { <span class="number">0 </span>} <span class="kw">else </span>{ row.field_id };
+<a href=#412 id=412 data-nosnippet>412</a>        <span class="kw">let </span>first = first_rows.entry((row.scan_number, field)).or_insert(row);
+<a href=#413 id=413 data-nosnippet>413</a>        <span class="kw">if </span>row.row_index &lt; first.row_index {
+<a href=#414 id=414 data-nosnippet>414</a>            <span class="kw-2">*</span>first = row;
 <a href=#415 id=415 data-nosnippet>415</a>        }
-<a href=#416 id=416 data-nosnippet>416</a>        key.field_visit = visit;
-<a href=#417 id=417 data-nosnippet>417</a>        previous = <span class="prelude-val">Some</span>(current);
-<a href=#418 id=418 data-nosnippet>418</a>    }
-<a href=#419 id=419 data-nosnippet>419</a>}
-<a href=#420 id=420 data-nosnippet>420</a>
-<a href=#421 id=421 data-nosnippet>421</a><span class="attr">#[derive(Debug, Clone, Copy)]
-<a href=#422 id=422 data-nosnippet>422</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">struct </span>FirstTBuffer {
-<a href=#423 id=423 data-nosnippet>423</a>    <span class="kw">pub</span>(<span class="kw">super</span>) field: i32,
-<a href=#424 id=424 data-nosnippet>424</a>    <span class="kw">pub</span>(<span class="kw">super</span>) data_desc_id: i32,
-<a href=#425 id=425 data-nosnippet>425</a>    <span class="kw">pub</span>(<span class="kw">super</span>) spw_id: i32,
-<a href=#426 id=426 data-nosnippet>426</a>    <span class="kw">pub</span>(<span class="kw">super</span>) observation_id: i32,
-<a href=#427 id=427 data-nosnippet>427</a>    <span class="kw">pub</span>(<span class="kw">super</span>) scan_number: i32,
-<a href=#428 id=428 data-nosnippet>428</a>    <span class="kw">pub</span>(<span class="kw">super</span>) time: f64,
-<a href=#429 id=429 data-nosnippet>429</a>    <span class="kw">pub</span>(<span class="kw">super</span>) max_span: <span class="prelude-ty">Option</span>&lt;f64&gt;,
-<a href=#430 id=430 data-nosnippet>430</a>    <span class="kw">pub</span>(<span class="kw">super</span>) skipped_baseline: (i32, i32),
+<a href=#416 id=416 data-nosnippet>416</a>    }
+<a href=#417 id=417 data-nosnippet>417</a>    <span class="kw">let </span><span class="kw-2">mut </span>boundaries = Vec::new();
+<a href=#418 id=418 data-nosnippet>418</a>    <span class="kw">let </span><span class="kw-2">mut </span>prior_key = <span class="prelude-val">None</span>;
+<a href=#419 id=419 data-nosnippet>419</a>    <span class="kw">for </span>((scan, field), row) <span class="kw">in </span>first_rows {
+<a href=#420 id=420 data-nosnippet>420</a>        <span class="kw">if </span>prior_key.is_some_and(|(prior_scan, prior_field)| {
+<a href=#421 id=421 data-nosnippet>421</a>            (!combine.scans &amp;&amp; scan != prior_scan) || field != prior_field
+<a href=#422 id=422 data-nosnippet>422</a>        }) &amp;&amp; row.time_seconds.is_finite()
+<a href=#423 id=423 data-nosnippet>423</a>        {
+<a href=#424 id=424 data-nosnippet>424</a>            boundaries.push(time_bin_origin(row.time_seconds));
+<a href=#425 id=425 data-nosnippet>425</a>        }
+<a href=#426 id=426 data-nosnippet>426</a>        prior_key = <span class="prelude-val">Some</span>((scan, field));
+<a href=#427 id=427 data-nosnippet>427</a>    }
+<a href=#428 id=428 data-nosnippet>428</a>    boundaries.sort_unstable_by(f64::total_cmp);
+<a href=#429 id=429 data-nosnippet>429</a>    boundaries.dedup();
+<a href=#430 id=430 data-nosnippet>430</a>    boundaries
 <a href=#431 id=431 data-nosnippet>431</a>}
 <a href=#432 id=432 data-nosnippet>432</a>
-<a href=#433 id=433 data-nosnippet>433</a><span class="kw">impl </span>FirstTBuffer {
-<a href=#434 id=434 data-nosnippet>434</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>contains(<span class="self">self</span>, baseline: AveragedBaseline) -&gt; bool {
-<a href=#435 id=435 data-nosnippet>435</a>        <span class="self">self</span>.contains_start(
-<a href=#436 id=436 data-nosnippet>436</a>            baseline.field_id,
-<a href=#437 id=437 data-nosnippet>437</a>            baseline.data_desc_id,
-<a href=#438 id=438 data-nosnippet>438</a>            baseline.start_bits,
-<a href=#439 id=439 data-nosnippet>439</a>        )
-<a href=#440 id=440 data-nosnippet>440</a>    }
-<a href=#441 id=441 data-nosnippet>441</a>
-<a href=#442 id=442 data-nosnippet>442</a>    <span class="kw">fn </span>contains_start(<span class="self">self</span>, field: i32, ddid: i32, start: u64) -&gt; bool {
-<a href=#443 id=443 data-nosnippet>443</a>        field == <span class="self">self</span>.field
-<a href=#444 id=444 data-nosnippet>444</a>            &amp;&amp; ddid == <span class="self">self</span>.data_desc_id
-<a href=#445 id=445 data-nosnippet>445</a>            &amp;&amp; <span class="self">self
-<a href=#446 id=446 data-nosnippet>446</a>                </span>.max_span
-<a href=#447 id=447 data-nosnippet>447</a>                .is_none_or(|span| f64::from_bits(start) - <span class="self">self</span>.time &lt;= span)
-<a href=#448 id=448 data-nosnippet>448</a>    }
-<a href=#449 id=449 data-nosnippet>449</a>}
-<a href=#450 id=450 data-nosnippet>450</a>
-<a href=#451 id=451 data-nosnippet>451</a><span class="doccomment">/// First buffer seen by `TJones::guessPar`. The CASA
-<a href=#452 id=452 data-nosnippet>452</a>/// initializer starts at row 1. The skipped row can have zero weight or be
-<a href=#453 id=453 data-nosnippet>453</a>/// an autocorrelation, so decide this using row metadata before reading DATA.
-<a href=#454 id=454 data-nosnippet>454</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>first_t_buffers(
-<a href=#455 id=455 data-nosnippet>455</a>    rows: <span class="kw-2">&amp;</span>[BucketedRow&lt;<span class="lifetime">'_</span>&gt;],
-<a href=#456 id=456 data-nosnippet>456</a>    max_span: <span class="prelude-ty">Option</span>&lt;f64&gt;,
-<a href=#457 id=457 data-nosnippet>457</a>) -&gt; BTreeMap&lt;(SolveBaseKey, SolveBucketKey), FirstTBuffer&gt; {
-<a href=#458 id=458 data-nosnippet>458</a>    <span class="kw">let </span><span class="kw-2">mut </span>first = BTreeMap::new();
-<a href=#459 id=459 data-nosnippet>459</a>    <span class="kw">for </span><span class="kw-2">&amp;</span>(row, base, bucket) <span class="kw">in </span>rows {
-<a href=#460 id=460 data-nosnippet>460</a>        <span class="kw">let </span>seed = first.entry((base, bucket)).or_insert(row);
-<a href=#461 id=461 data-nosnippet>461</a>        <span class="comment">// BaselineIndex::configure uses the row order of the first input
-<a href=#462 id=462 data-nosnippet>462</a>        // buffer, including rows later ignored by the solver.
-<a href=#463 id=463 data-nosnippet>463</a>        </span><span class="kw">if </span>(
-<a href=#464 id=464 data-nosnippet>464</a>            row.field_id,
-<a href=#465 id=465 data-nosnippet>465</a>            row.data_desc_id,
-<a href=#466 id=466 data-nosnippet>466</a>            row.time_seconds,
-<a href=#467 id=467 data-nosnippet>467</a>            row.row_index,
-<a href=#468 id=468 data-nosnippet>468</a>        ) &lt; (
-<a href=#469 id=469 data-nosnippet>469</a>            seed.field_id,
-<a href=#470 id=470 data-nosnippet>470</a>            seed.data_desc_id,
-<a href=#471 id=471 data-nosnippet>471</a>            seed.time_seconds,
-<a href=#472 id=472 data-nosnippet>472</a>            seed.row_index,
-<a href=#473 id=473 data-nosnippet>473</a>        ) {
-<a href=#474 id=474 data-nosnippet>474</a>            <span class="kw-2">*</span>seed = row;
-<a href=#475 id=475 data-nosnippet>475</a>        }
-<a href=#476 id=476 data-nosnippet>476</a>    }
-<a href=#477 id=477 data-nosnippet>477</a>    first
-<a href=#478 id=478 data-nosnippet>478</a>        .into_iter()
-<a href=#479 id=479 data-nosnippet>479</a>        .map(|(key, row)| {
-<a href=#480 id=480 data-nosnippet>480</a>            (
-<a href=#481 id=481 data-nosnippet>481</a>                key,
-<a href=#482 id=482 data-nosnippet>482</a>                FirstTBuffer {
-<a href=#483 id=483 data-nosnippet>483</a>                    field: row.field_id,
-<a href=#484 id=484 data-nosnippet>484</a>                    data_desc_id: row.data_desc_id,
-<a href=#485 id=485 data-nosnippet>485</a>                    spw_id: row.data_spw_id,
-<a href=#486 id=486 data-nosnippet>486</a>                    observation_id: row.observation_id,
-<a href=#487 id=487 data-nosnippet>487</a>                    scan_number: row.scan_number,
-<a href=#488 id=488 data-nosnippet>488</a>                    time: row.time_seconds,
-<a href=#489 id=489 data-nosnippet>489</a>                    max_span,
-<a href=#490 id=490 data-nosnippet>490</a>                    skipped_baseline: (row.antenna1, row.antenna2),
-<a href=#491 id=491 data-nosnippet>491</a>                },
-<a href=#492 id=492 data-nosnippet>492</a>            )
-<a href=#493 id=493 data-nosnippet>493</a>        })
-<a href=#494 id=494 data-nosnippet>494</a>        .collect()
-<a href=#495 id=495 data-nosnippet>495</a>}
+<a href=#433 id=433 data-nosnippet>433</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>time_bin_origin(first_time: f64) -&gt; f64 {
+<a href=#434 id=434 data-nosnippet>434</a>    first_time - <span class="number">0.01
+<a href=#435 id=435 data-nosnippet>435</a></span>}
+<a href=#436 id=436 data-nosnippet>436</a>
+<a href=#437 id=437 data-nosnippet>437</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>time_bin(time: f64, origin: f64, seconds: f64) -&gt; u64 {
+<a href=#438 id=438 data-nosnippet>438</a>    ((time - origin) / f64::from(seconds <span class="kw">as </span>f32))
+<a href=#439 id=439 data-nosnippet>439</a>        .floor()
+<a href=#440 id=440 data-nosnippet>440</a>        .max(<span class="number">0.0</span>) <span class="kw">as </span>u64
+<a href=#441 id=441 data-nosnippet>441</a>}
+<a href=#442 id=442 data-nosnippet>442</a>
+<a href=#443 id=443 data-nosnippet>443</a><span class="doccomment">/// CASA's time-averaging iterator starts a new baseline solution when a
+<a href=#444 id=444 data-nosnippet>444</a>/// scan-combined sequence changes field. The next visit to the same field
+<a href=#445 id=445 data-nosnippet>445</a>/// starts its own time interval, even with `solint='inf'`.
+<a href=#446 id=446 data-nosnippet>446</a></span><span class="kw">fn </span>assign_field_visits(rows: <span class="kw-2">&amp;mut </span>[(<span class="kw-2">&amp;</span>SelectedSolveRow, SolveBaseKey)]) {
+<a href=#447 id=447 data-nosnippet>447</a>    <span class="kw">let </span><span class="prelude-val">Some</span>((first, <span class="kw">_</span>)) = rows.first() <span class="kw">else </span>{
+<a href=#448 id=448 data-nosnippet>448</a>        <span class="kw">return</span>;
+<a href=#449 id=449 data-nosnippet>449</a>    };
+<a href=#450 id=450 data-nosnippet>450</a>    <span class="kw">if </span>rows.iter().all(|(row, <span class="kw">_</span>)| row.field_id == first.field_id) {
+<a href=#451 id=451 data-nosnippet>451</a>        <span class="kw">return</span>;
+<a href=#452 id=452 data-nosnippet>452</a>    }
+<a href=#453 id=453 data-nosnippet>453</a>    <span class="kw">let </span>scope = |key: <span class="kw-2">&amp;</span>SolveBaseKey| {
+<a href=#454 id=454 data-nosnippet>454</a>        (
+<a href=#455 id=455 data-nosnippet>455</a>            key.array_id,
+<a href=#456 id=456 data-nosnippet>456</a>            key.observation_id,
+<a href=#457 id=457 data-nosnippet>457</a>            key.spw_id,
+<a href=#458 id=458 data-nosnippet>458</a>            key.data_desc_id,
+<a href=#459 id=459 data-nosnippet>459</a>        )
+<a href=#460 id=460 data-nosnippet>460</a>    };
+<a href=#461 id=461 data-nosnippet>461</a>    rows.sort_by(|(left, left_key), (right, right_key)| {
+<a href=#462 id=462 data-nosnippet>462</a>        scope(left_key)
+<a href=#463 id=463 data-nosnippet>463</a>            .cmp(<span class="kw-2">&amp;</span>scope(right_key))
+<a href=#464 id=464 data-nosnippet>464</a>            .then(left.time_seconds.total_cmp(<span class="kw-2">&amp;</span>right.time_seconds))
+<a href=#465 id=465 data-nosnippet>465</a>            .then(left.field_id.cmp(<span class="kw-2">&amp;</span>right.field_id))
+<a href=#466 id=466 data-nosnippet>466</a>            .then(left.row_index.cmp(<span class="kw-2">&amp;</span>right.row_index))
+<a href=#467 id=467 data-nosnippet>467</a>    });
+<a href=#468 id=468 data-nosnippet>468</a>    <span class="kw">let </span><span class="kw-2">mut </span>visit = <span class="number">0</span>;
+<a href=#469 id=469 data-nosnippet>469</a>    <span class="kw">let </span><span class="kw-2">mut </span>previous = <span class="prelude-val">None</span>;
+<a href=#470 id=470 data-nosnippet>470</a>    <span class="kw">for </span>(row, key) <span class="kw">in </span>rows {
+<a href=#471 id=471 data-nosnippet>471</a>        <span class="kw">let </span>current = (scope(key), row.field_id);
+<a href=#472 id=472 data-nosnippet>472</a>        <span class="kw">if </span>previous.is_some_and(|previous| previous != current) {
+<a href=#473 id=473 data-nosnippet>473</a>            visit += <span class="number">1</span>;
+<a href=#474 id=474 data-nosnippet>474</a>        }
+<a href=#475 id=475 data-nosnippet>475</a>        key.field_visit = visit;
+<a href=#476 id=476 data-nosnippet>476</a>        previous = <span class="prelude-val">Some</span>(current);
+<a href=#477 id=477 data-nosnippet>477</a>    }
+<a href=#478 id=478 data-nosnippet>478</a>}
+<a href=#479 id=479 data-nosnippet>479</a>
+<a href=#480 id=480 data-nosnippet>480</a><span class="attr">#[derive(Debug, Clone, Copy)]
+<a href=#481 id=481 data-nosnippet>481</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">struct </span>FirstTBuffer {
+<a href=#482 id=482 data-nosnippet>482</a>    <span class="kw">pub</span>(<span class="kw">super</span>) field: i32,
+<a href=#483 id=483 data-nosnippet>483</a>    <span class="kw">pub</span>(<span class="kw">super</span>) data_desc_id: i32,
+<a href=#484 id=484 data-nosnippet>484</a>    <span class="kw">pub</span>(<span class="kw">super</span>) spw_id: i32,
+<a href=#485 id=485 data-nosnippet>485</a>    <span class="kw">pub</span>(<span class="kw">super</span>) observation_id: i32,
+<a href=#486 id=486 data-nosnippet>486</a>    <span class="kw">pub</span>(<span class="kw">super</span>) scan_number: i32,
+<a href=#487 id=487 data-nosnippet>487</a>    <span class="kw">pub</span>(<span class="kw">super</span>) time: f64,
+<a href=#488 id=488 data-nosnippet>488</a>    <span class="kw">pub</span>(<span class="kw">super</span>) max_span: <span class="prelude-ty">Option</span>&lt;f64&gt;,
+<a href=#489 id=489 data-nosnippet>489</a>    <span class="kw">pub</span>(<span class="kw">super</span>) skipped_baseline: (i32, i32),
+<a href=#490 id=490 data-nosnippet>490</a>}
+<a href=#491 id=491 data-nosnippet>491</a>
+<a href=#492 id=492 data-nosnippet>492</a><span class="kw">impl </span>FirstTBuffer {
+<a href=#493 id=493 data-nosnippet>493</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>contains(<span class="self">self</span>, baseline: AveragedBaseline) -&gt; bool {
+<a href=#494 id=494 data-nosnippet>494</a>        <span class="self">self</span>.contains_start(
+<a href=#495 id=495 data-nosnippet>495</a>            baseline.field_id,
+<a href=#496 id=496 data-nosnippet>496</a>            baseline.data_desc_id,
+<a href=#497 id=497 data-nosnippet>497</a>            baseline.start_bits,
+<a href=#498 id=498 data-nosnippet>498</a>        )
+<a href=#499 id=499 data-nosnippet>499</a>    }
+<a href=#500 id=500 data-nosnippet>500</a>
+<a href=#501 id=501 data-nosnippet>501</a>    <span class="kw">fn </span>contains_start(<span class="self">self</span>, field: i32, ddid: i32, start: u64) -&gt; bool {
+<a href=#502 id=502 data-nosnippet>502</a>        field == <span class="self">self</span>.field
+<a href=#503 id=503 data-nosnippet>503</a>            &amp;&amp; ddid == <span class="self">self</span>.data_desc_id
+<a href=#504 id=504 data-nosnippet>504</a>            &amp;&amp; <span class="self">self
+<a href=#505 id=505 data-nosnippet>505</a>                </span>.max_span
+<a href=#506 id=506 data-nosnippet>506</a>                .is_none_or(|span| f64::from_bits(start) - <span class="self">self</span>.time &lt;= span)
+<a href=#507 id=507 data-nosnippet>507</a>    }
+<a href=#508 id=508 data-nosnippet>508</a>}
+<a href=#509 id=509 data-nosnippet>509</a>
+<a href=#510 id=510 data-nosnippet>510</a><span class="doccomment">/// First buffer seen by `TJones::guessPar`. The CASA
+<a href=#511 id=511 data-nosnippet>511</a>/// initializer starts at row 1. The skipped row can have zero weight or be
+<a href=#512 id=512 data-nosnippet>512</a>/// an autocorrelation, so decide this using row metadata before reading DATA.
+<a href=#513 id=513 data-nosnippet>513</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>first_t_buffers(
+<a href=#514 id=514 data-nosnippet>514</a>    rows: <span class="kw-2">&amp;</span>[BucketedRow&lt;<span class="lifetime">'_</span>&gt;],
+<a href=#515 id=515 data-nosnippet>515</a>    max_span: <span class="prelude-ty">Option</span>&lt;f64&gt;,
+<a href=#516 id=516 data-nosnippet>516</a>) -&gt; BTreeMap&lt;(SolveBaseKey, SolveBucketKey), FirstTBuffer&gt; {
+<a href=#517 id=517 data-nosnippet>517</a>    <span class="kw">let </span><span class="kw-2">mut </span>first = BTreeMap::new();
+<a href=#518 id=518 data-nosnippet>518</a>    <span class="kw">for </span><span class="kw-2">&amp;</span>(row, base, bucket) <span class="kw">in </span>rows {
+<a href=#519 id=519 data-nosnippet>519</a>        <span class="kw">let </span>seed = first.entry((base, bucket)).or_insert(row);
+<a href=#520 id=520 data-nosnippet>520</a>        <span class="comment">// BaselineIndex::configure uses the row order of the first input
+<a href=#521 id=521 data-nosnippet>521</a>        // buffer, including rows later ignored by the solver.
+<a href=#522 id=522 data-nosnippet>522</a>        </span><span class="kw">if </span>(
+<a href=#523 id=523 data-nosnippet>523</a>            row.field_id,
+<a href=#524 id=524 data-nosnippet>524</a>            row.data_desc_id,
+<a href=#525 id=525 data-nosnippet>525</a>            row.time_seconds,
+<a href=#526 id=526 data-nosnippet>526</a>            row.row_index,
+<a href=#527 id=527 data-nosnippet>527</a>        ) &lt; (
+<a href=#528 id=528 data-nosnippet>528</a>            seed.field_id,
+<a href=#529 id=529 data-nosnippet>529</a>            seed.data_desc_id,
+<a href=#530 id=530 data-nosnippet>530</a>            seed.time_seconds,
+<a href=#531 id=531 data-nosnippet>531</a>            seed.row_index,
+<a href=#532 id=532 data-nosnippet>532</a>        ) {
+<a href=#533 id=533 data-nosnippet>533</a>            <span class="kw-2">*</span>seed = row;
+<a href=#534 id=534 data-nosnippet>534</a>        }
+<a href=#535 id=535 data-nosnippet>535</a>    }
+<a href=#536 id=536 data-nosnippet>536</a>    first
+<a href=#537 id=537 data-nosnippet>537</a>        .into_iter()
+<a href=#538 id=538 data-nosnippet>538</a>        .map(|(key, row)| {
+<a href=#539 id=539 data-nosnippet>539</a>            (
+<a href=#540 id=540 data-nosnippet>540</a>                key,
+<a href=#541 id=541 data-nosnippet>541</a>                FirstTBuffer {
+<a href=#542 id=542 data-nosnippet>542</a>                    field: row.field_id,
+<a href=#543 id=543 data-nosnippet>543</a>                    data_desc_id: row.data_desc_id,
+<a href=#544 id=544 data-nosnippet>544</a>                    spw_id: row.data_spw_id,
+<a href=#545 id=545 data-nosnippet>545</a>                    observation_id: row.observation_id,
+<a href=#546 id=546 data-nosnippet>546</a>                    scan_number: row.scan_number,
+<a href=#547 id=547 data-nosnippet>547</a>                    time: row.time_seconds,
+<a href=#548 id=548 data-nosnippet>548</a>                    max_span,
+<a href=#549 id=549 data-nosnippet>549</a>                    skipped_baseline: (row.antenna1, row.antenna2),
+<a href=#550 id=550 data-nosnippet>550</a>                },
+<a href=#551 id=551 data-nosnippet>551</a>            )
+<a href=#552 id=552 data-nosnippet>552</a>        })
+<a href=#553 id=553 data-nosnippet>553</a>        .collect()
+<a href=#554 id=554 data-nosnippet>554</a>}
 </code></pre></div></section></main></body></html>

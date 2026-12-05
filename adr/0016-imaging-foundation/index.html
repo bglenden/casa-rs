@@ -546,62 +546,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../../python/tasks-calibrate/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Calibrate Tasks
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../python/versioning/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Compatibility
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../../python/api/" class="md-nav__link">
         
   
@@ -708,7 +652,7 @@ may also depend on <code>casa-observation</code> (decision 10; imaging port deci
 <p>Amended: 2026-10-28, on owner direction of 2026-10-27 (#938): single-dish
 image-plane gridding is its own operator family (decision 13).</p>
 <p>Amended: 2026-11-02, on owner approval: the foundation plan this ADR cited
-was deleted; its references now point to <code>ARCHITECTURE.md</code>, <code>TESTING.md</code> or
+was deleted; its references now point to <code>docs/architecture.md</code>, <code>TESTING.md</code> or
 git history, and the ticket and review-gate process (decision 12) is reduced
 to what still holds.</p>
 <p>Amended: 2026-11-25, on clean-sheet module reorganization: update Decision 10
@@ -731,7 +675,7 @@ imaging foundation plan, which git keeps at
 <p>CASA-RS imaging is one measurement operator, one major-cycle pass, one
 deconvolution driver and one execution model. This ADR records the binding
 decisions. The plan's review rules (its section 10) are the imaging code
-rules in <code>ARCHITECTURE.md</code>, and its test tiers (section 7) are <code>TESTING.md</code>
+rules in <code>docs/architecture.md</code>, and its test tiers (section 7) are <code>TESTING.md</code>
 "Imaging tiers and evidence"; the rest of the plan is the design as landed,
 kept in git at the location above as a record, not a binding document.</p>
 <ol>
@@ -795,9 +739,8 @@ kept in git at the location above as a record, not a binding document.</p>
     <strong>definitional crates</strong>: crates that define values, units, quanta,
     measures and coordinate systems and the pure functions on them, do no
     file, network, process or environment I/O, start no threads, use no
-    device, and depend on no workspace crate but one another. In the target
-    layout they are <code>casa-core</code> (consolidated from <code>casa-values</code> and
-    <code>casa-types</code>) and <code>casa-coordinates</code>; beyond them the model
+    device, and depend on no workspace crate but one another. The
+    definitional crates are <code>casa-core</code> and <code>casa-coordinates</code>. The model
     depends only on <code>casa-observation</code>, the observation boundary, whose
     catalogue, batches and pointing samples its batch geometry reads
     (amended 2026-10-28 on owner approval; imaging port decision 1 of
@@ -811,13 +754,13 @@ kept in git at the location above as a record, not a binding document.</p>
     private copies of it, such as <code>CorrelationType</code>, <code>DirectionFrame</code>,
     <code>FrequencyFrame</code> and <code>Epoch</code>.)</li>
 <li><strong>Joint continuum-plus-line reconstruction</strong> is removed from the code.
-    ADR-0011's sequential continuum subtraction remains; its joint-basis
-    decision is superseded and may be re-proposed as a separate ADR with its
-    own scientific contract.</li>
+    <a href="../0009-mathematical-imaging-architecture/#spectral-semantics">Sequential continuum subtraction</a>
+    remains a visibility transform. A joint solver requires a separate ADR
+    with its own scientific contract.</li>
 <li><strong>Process.</strong> The migration matrix, contract revisions, evidence
     registries and programme-specific closure rules are retired and are not
     restored. Every imaging change is held to the imaging code rules in
-    <code>ARCHITECTURE.md</code>; reviews follow <code>AGENTS.md</code> "Review".</li>
+    <code>docs/architecture.md</code>; reviews follow <code>AGENTS.md</code> "Review".</li>
 <li><strong>Single-dish gridding.</strong> Single-dish (total-power) imaging, CASA's
     <code>SDGrid</code>, places each spectrum at its pointing's pixel and spreads it
     with a radial kernel: no FFT, no uv coordinates and no gridding
@@ -870,7 +813,7 @@ kept in git at the location above as a record, not a binding document.</p>
   in <code>casa-imaging-metal</code>, no <code>std::env</code> or <code>eprintln!</code> in library crates, no
   content hashing in imaging crates)
 - CI checks: <code>just arch-check</code>
-- review trigger: the imaging code rules in <code>ARCHITECTURE.md</code> for every
+- review trigger: the imaging code rules in <code>docs/architecture.md</code> for every
   imaging change; adding a definitional crate (decision 10) is the owner's
   decision</p>
 

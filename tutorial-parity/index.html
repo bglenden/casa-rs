@@ -546,62 +546,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../python/tasks-calibrate/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Calibrate Tasks
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../python/versioning/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Compatibility
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../python/api/" class="md-nav__link">
         
   
@@ -706,10 +650,54 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#alma-iras-16293-band-9" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ALMA IRAS 16293 Band 9
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#vla-irc10216" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        VLA IRC+10216
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#vla-adaptive-scale-examples" class="md-nav__link">
     <span class="md-ellipsis">
       
         VLA adaptive-scale examples
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#alma-band-6-sunspot" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ALMA Band 6 Sunspot
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#vla-3c75-polarization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        VLA 3C75 polarization
       
     </span>
   </a>
@@ -755,6 +743,8 @@ Analysis (<code>imhead</code>, <code>imstat</code>, <code>immoments</code>, <cod
 Imaging (from <code>listobs</code> and the uv-coverage plots through cleaning and
 primary-beam correction). Each section runs on three surfaces, CASA, the
 command line and Python, and compares their products.</p>
+<p>The <a href="m100-data-weights/">M100 replay</a> compares reweighting and visibility
+weight plots on the public full-resolution 12 m and 7 m archives.</p>
 <h2 id="runtime-contract">Runtime contract<a class="headerlink" href="#runtime-contract" title="Permanent link">&para;</a></h2>
 <ul>
 <li><code>CASA_RS_TUTORIAL_DATA_ROOT</code> is the only tutorial-data root; it holds the
@@ -770,6 +760,8 @@ command line and Python, and compares their products.</p>
 <li>Plot sections compare text point manifests; casa-rs does not render PNG
   plots.</li>
 </ul>
+<p>The <a href="vla-self-calibration/">VLA self-calibration replay</a> records the
+visibility split, gain solutions and MT-MFS images from both calibration chains.</p>
 <h2 id="commands">Commands<a class="headerlink" href="#commands" title="Permanent link">&para;</a></h2>
 <p>Validate the manifests and list the sections, without external resources:</p>
 <div class="codehilite"><pre><span></span><code>python3<span class="w"> </span>scripts/tutorial_parity/runner.py<span class="w"> </span>validate<span class="w"> </span>--all
@@ -785,6 +777,14 @@ python3<span class="w"> </span>scripts/tutorial_parity/runner.py<span class="w">
 <p>Evidence, review records and the section's Markdown and HTML documentation are
 written atomically under the pack paths the manifest declares. The runner's
 tests run with <code>scripts/test-perf-tools.sh</code>.</p>
+<p>The <a href="vla-3c391/">VLA 3C391 continuum replay</a> compares the published
+headless calibration and imaging script on real data.</p>
+<h2 id="alma-iras-16293-band-9">ALMA IRAS 16293 Band 9<a class="headerlink" href="#alma-iras-16293-band-9" title="Permanent link">&para;</a></h2>
+<p>The <a href="iras16293-band9/">Band 9 replay</a> records the visibility preparation and
+matched H13CN moment products from NRAO’s frozen cube.</p>
+<h2 id="vla-irc10216">VLA IRC+10216<a class="headerlink" href="#vla-irc10216" title="Permanent link">&para;</a></h2>
+<p>The <a href="irc10216-calibration-transform/">IRC+10216 replay</a> records
+paired prior calibration, transform and continuum residual evidence.</p>
 <h2 id="vla-adaptive-scale-examples">VLA adaptive-scale examples<a class="headerlink" href="#vla-adaptive-scale-examples" title="Permanent link">&para;</a></h2>
 <p>The G55 standard-gridder and W-projection <code>deconvolver='asp'</code> commands are
 experimental CASA references. Native <code>tclean</code> rejects them before imaging with
@@ -793,6 +793,14 @@ to the tutorial's <code>fusedthreshold</code> and <code>largestscale</code> comb
 the requests that save model visibilities.
 <a href="https://casaguides.nrao.edu/index.php?oldid=36701">VLA guide, revision 36701</a> ·
 <a href="https://casadocs.readthedocs.io/en/v6.7.6/notebooks/introduction.html#tclean">CASA 6.7.6 release notes</a></p>
+<h2 id="alma-band-6-sunspot">ALMA Band 6 Sunspot<a class="headerlink" href="#alma-band-6-sunspot" title="Permanent link">&para;</a></h2>
+<p>The <a href="sunspot-band6-images/">image-domain comparison</a> records paired FITS imports,
+solar-coordinate shifts, regridding, crops and a feathering control.</p>
+<p>The <a href="sunspot-band6/">Sunspot comparison</a> records paired dirty mosaics and the
+image-domain feathering through Kelvin FITS export on the public data.</p>
+<h2 id="vla-3c75-polarization">VLA 3C75 polarization<a class="headerlink" href="#vla-3c75-polarization" title="Permanent link">&para;</a></h2>
+<p>The <a href="vla-3c75-polarization/">3C75 replay</a> compares the calibration tables
+and calibrated target visibilities from the published starting dataset.</p>
 <h2 id="source-pages">Source pages<a class="headerlink" href="#source-pages" title="Permanent link">&para;</a></h2>
 <ul>
 <li>CASA Guides: <a href="https://casaguides.nrao.edu/index.php/Main_Page">https://casaguides.nrao.edu/index.php/Main_Page</a></li>

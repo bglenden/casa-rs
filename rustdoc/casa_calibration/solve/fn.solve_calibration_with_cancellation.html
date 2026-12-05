@@ -2,7 +2,7 @@
     dataset: <a class="enum" href="enum.CalibrationDataset.html" title="enum casa_calibration::solve::CalibrationDataset">CalibrationDataset</a>&lt;'_&gt;,
     request: <a class="enum" href="enum.CalibrationSolveRequest.html" title="enum casa_calibration::solve::CalibrationSolveRequest">CalibrationSolveRequest</a>,
     mode: <a class="enum" href="../output/enum.CalibrationOutputMode.html" title="enum casa_calibration::output::CalibrationOutputMode">CalibrationOutputMode</a>,
-    cancellation: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;&amp;Cancellation&gt;,
+    cancellation: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;&amp;<a class="struct" href="../../casa_core/cancellation/struct.Cancellation.html" title="struct casa_core::cancellation::Cancellation">Cancellation</a>&gt;,
 ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="enum.CalibrationSolveResult.html" title="enum casa_calibration::solve::CalibrationSolveResult">CalibrationSolveResult</a>, <a class="enum" href="enum.CalibrationError.html" title="enum casa_calibration::solve::CalibrationError">CalibrationError</a>&gt;</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Execute a gain or bandpass solve with cooperative cancellation.</p>
 <p>The optional token can stop calculation or discard a privately staged
 product. A publication accepted by the final check runs to completion.</p>

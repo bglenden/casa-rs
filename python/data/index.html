@@ -556,6 +556,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#object-protocol" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Object protocol
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#images" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -601,10 +612,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#migrate-an-existing-image-reader-or-writer" class="md-nav__link">
+  <a href="#read-a-region-or-plane" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Migrate an existing image reader or writer
+        Read a region or plane
       
     </span>
   </a>
@@ -662,62 +673,6 @@
     
   
     MeasurementSet Formats
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../tasks-calibrate/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Calibrate Tasks
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../versioning/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Compatibility
   
 
     
@@ -820,6 +775,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#object-protocol" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Object protocol
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#images" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -865,10 +831,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#migrate-an-existing-image-reader-or-writer" class="md-nav__link">
+  <a href="#read-a-region-or-plane" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Migrate an existing image reader or writer
+        Read a region or plane
       
     </span>
   </a>
@@ -922,11 +888,12 @@
 <h1 id="data-api">Data API<a class="headerlink" href="#data-api" title="Permanent link">&para;</a></h1>
 <p>Use <code>casars.tools</code> to work with image and table files in process.
 <code>casars.data</code> provides data helpers and publishes the native object protocol.</p>
-<ul>
-<li><code>protocol_info()</code> returns the stable object protocol descriptor.</li>
-<li><code>schema_bundle()</code> returns the canonical schema bundle for the
-  <code>casars.tools</code> classes.</li>
-</ul>
+<h2 id="object-protocol">Object protocol<a class="headerlink" href="#object-protocol" title="Permanent link">&para;</a></h2>
+<p>Call <code>casars.data.protocol_info()</code> to identify the object protocol and
+<code>casars.data.schema_bundle()</code> for the tool classes, supported methods and
+shared component schemas. See the
+<a href="../../provider-contracts/#object-surfaces">provider contracts</a> for the shape
+of a tool's Python projection.</p>
 <h2 id="images">Images<a class="headerlink" href="#images" title="Permanent link">&para;</a></h2>
 <h3 id="transpose-a-casa-image">Transpose a CASA image<a class="headerlink" href="#transpose-a-casa-image" title="Permanent link">&para;</a></h3>
 <div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars.tasks</span><span class="w"> </span><span class="kn">import</span> <span class="n">imtrans</span>
@@ -1184,58 +1151,13 @@ preserves the source pixels, existing coordinates, named masks and history.
 Set <code>silent=True</code> to skip requested coordinate types that already exist.
 Sources with image attribute groups are tracked in
 <a href="https://github.com/bglenden/casa-rs/issues/1625">#1625</a>.</p>
-<h3 id="migrate-an-existing-image-reader-or-writer">Migrate an existing image reader or writer<a class="headerlink" href="#migrate-an-existing-image-reader-or-writer" title="Permanent link">&para;</a></h3>
-<p>The former <code>casars.data.Image</code> and <code>casars.Image</code> exports have been retired.
-Create an <code>image()</code> tool, call <code>open(path)</code>, and call <code>done()</code> when finished.</p>
-<table>
-<thead>
-<tr>
-<th>Previous operation</th>
-<th>CASA image tool</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>shape</code>, <code>pixel_type</code>, <code>units</code></td>
-<td><code>shape()</code>, <code>pixeltype()</code>, <code>brightnessunit()</code></td>
-</tr>
-<tr>
-<td><code>coordinate_system</code>, <code>misc_info</code></td>
-<td><code>coordsys().torecord()</code>, <code>miscinfo()</code></td>
-</tr>
-<tr>
-<td><code>image_info</code></td>
-<td><code>torecord()["imageinfo"]</code>, or <code>restoringbeam()</code> for beam quantities</td>
-</tr>
-<tr>
-<td><code>mask_names</code>, <code>default_mask_name</code></td>
-<td><code>maskhandler("get")</code>, <code>maskhandler("default")</code></td>
-</tr>
-<tr>
-<td><code>get_slice(start, shape, stride=...)</code></td>
-<td><code>getchunk(blc=start, trc=last, inc=stride)</code></td>
-</tr>
-<tr>
-<td><code>get_mask_slice(...)</code></td>
-<td><code>getchunk(..., getmask=True)</code></td>
-</tr>
-<tr>
-<td><code>put_slice(pixels, start)</code></td>
-<td><code>putchunk(pixels, blc=start)</code></td>
-</tr>
-</tbody>
-</table>
-<p><code>blc</code> and <code>trc</code> are inclusive zero-based pixel coordinates.
-For each axis, calculate <code>last = start + (shape - 1) * stride</code>.
-To read a plane, give that axis the same start and end, and squeeze that
-axis from the resulting array. Use <code>casars.imexplore.data</code> for a plane with
-its native NumPy dtype, mask and WCS.</p>
-<p>Like CASA, <code>getchunk</code> returns real pixels as <code>float64</code> and complex pixels as
-<code>complex128</code>. Use the storage type from <code>pixeltype()</code> if your caller needs
-the original width. An unmasked chunk returns an all-true mask. Use
-<code>maskhandler("default")</code> if your caller distinguishes a missing default mask.
-CASA returns <code>[""]</code> for a missing default mask and <code>["T"]</code> when listing an
-unmasked image.</p>
+<h3 id="read-a-region-or-plane">Read a region or plane<a class="headerlink" href="#read-a-region-or-plane" title="Permanent link">&para;</a></h3>
+<p>In <code>ia.getchunk(blc=start, trc=last, inc=stride)</code>, both bounds are inclusive
+zero-based pixel coordinates. For each axis, use
+<code>last = start + (shape - 1) * stride</code>. Set <code>getmask=True</code> to read validity
+instead of pixels. As in CASA, real chunks use <code>float64</code> and complex chunks
+use <code>complex128</code>. For a plane with its native NumPy dtype, mask and WCS, use
+<code>casars.imexplore.data</code>.</p>
 <h3 id="stitch-independently-cleaned-pointings">Stitch independently CLEANed pointings<a class="headerlink" href="#stitch-independently-cleaned-pointings" title="Permanent link">&para;</a></h3>
 <p>Run <code>tclean</code> for each field with the same spectral selection, reference
 frequency and restoring beam. Pass each restored <code>.image</code> and its <code>.pb</code> to

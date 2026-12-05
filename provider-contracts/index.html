@@ -546,62 +546,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../python/tasks-calibrate/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Calibrate Tasks
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../python/versioning/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Compatibility
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../python/api/" class="md-nav__link">
         
   
@@ -684,93 +628,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#core-rule" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Core Rule
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#surface-kinds" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Surface Kinds
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Surface Kinds">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#task-surfaces" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Task Surfaces
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#object-surfaces" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Object Surfaces
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#bundle-shape" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Bundle Shape
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#application-catalog" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Application Catalog
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#parameter-catalog-and-surface-definitions" class="md-nav__link">
     <span class="md-ellipsis">
       
         Parameter Catalog and Surface Definitions
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#sparse-parameter-documents" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Sparse Parameter Documents
       
     </span>
   </a>
@@ -789,82 +650,21 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#object-surfaces" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Object Surfaces
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#the-shared-task-front-end-and-typed-replies" class="md-nav__link">
     <span class="md-ellipsis">
       
         The shared task front end and typed replies
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#shared-versioned-component-schemas" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Shared Versioned Component Schemas
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#projection-rules" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Projection Rules
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Projection Rules">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#cli" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        CLI
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#python" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Python
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#surface-inventory" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Surface inventory
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#implementation-guidance" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Implementation Guidance
       
     </span>
   </a>
@@ -889,368 +689,61 @@
 
 
 <h1 id="provider-contracts-and-schema-bundles">Provider Contracts and Schema Bundles<a class="headerlink" href="#provider-contracts-and-schema-bundles" title="Permanent link">&para;</a></h1>
-<p>This document defines the contract model between functionality providers and
-their consumers:</p>
-<ul>
-<li>the Python package <code>casars</code></li>
-<li>the task executables of the application catalog, run directly from the
-  command line</li>
-</ul>
-<p>ADR-0017 makes these the product surfaces; casa-rs has no separate launcher,
-terminal UI, native GUI, or interactive browser sessions.</p>
-<p>The goal is to keep one source of truth for each provider surface while still
-allowing different transports.</p>
-<h2 id="core-rule">Core Rule<a class="headerlink" href="#core-rule" title="Permanent link">&para;</a></h2>
-<p>The canonical boundary contract is a versioned, typed provider bundle.</p>
-<ul>
-<li>Providers own request/result, object, and private adapter semantics. The
-  shared catalog owns reusable public parameter concepts.</li>
-<li>Rust types implement that contract inside the provider.</li>
-<li>Generated machine artifacts publish that contract to the CLI, Python parity
-  checks, and test fixtures.</li>
-<li>Presentation hints belong in the same schema bundle as annotations. They do
-  not replace the semantic contract.</li>
-</ul>
-<p>JSON and JSON Schema remain valid machine transports and projections. They are
-not the semantic model itself, and the user-editable parameter profile format
-is sparse TOML.</p>
-<p>The source of truth is therefore not:</p>
-<ul>
-<li>raw CLI flags</li>
-<li>hand-maintained Python wrappers</li>
-<li>an app-local default or alias table</li>
-</ul>
-<p>It is the checked catalog plus the self-contained provider schema bundle that
-embeds the concepts referenced by its surface definition.</p>
-<h2 id="surface-kinds">Surface Kinds<a class="headerlink" href="#surface-kinds" title="Permanent link">&para;</a></h2>
-<p>A provider bundle advertises one of two surface kinds (<code>ProviderSurfaceKind</code>).
-Every parameter surface is a task; the profile <code>SurfaceKind</code> has the single
-variant <code>task</code>.</p>
-<h3 id="task-surfaces">Task Surfaces<a class="headerlink" href="#task-surfaces" title="Permanent link">&para;</a></h3>
-<p>Task surfaces are one-shot operations with a request and a result.</p>
-<p>Examples:</p>
-<ul>
-<li><code>calibrate</code></li>
-<li><code>casars-imager</code></li>
-</ul>
-<p>Machine-facing shape:</p>
-<ul>
-<li><code>--protocol-info</code></li>
-<li><code>--json-schema</code></li>
-<li><code>--json-run &lt;SOURCE&gt;</code></li>
-</ul>
-<p>The protocol is request/result oriented. CLI flags and Python wrappers are
-projections of the same task contract.</p>
-<p>A task <code>SurfaceDefinition</code> also binds its public parameter names to the shared
-<code>ParameterCatalog</code> and adapts the resolved set into the provider's private,
-idiomatic Rust request.</p>
-<h3 id="object-surfaces">Object Surfaces<a class="headerlink" href="#object-surfaces" title="Permanent link">&para;</a></h3>
-<p>Object surfaces expose stateful handles with constructors, properties, methods,
-and lifecycle operations.</p>
-<p>The object surfaces are the CASA tool classes of <code>casars.tools</code> (ADR-0017).
-They include <code>simulator</code> (CASA's <code>sm</code>), <code>measures</code> (<code>me</code>), <code>quanta</code> (<code>qa</code>),
-<code>componentlist</code> (<code>cl</code>), <code>image</code> (<code>ia</code>), <code>coordsys</code> (<code>cs</code>), <code>table</code> (<code>tb</code>),
-<code>msmetadata</code> (<code>msmd</code>) and <code>ms</code>. The classes use CASA's method names,
-parameter order and effective defaults. Python uses them in process through
-the native extension. One bundle,
-<code>casars_data_objects</code> (<code>casars.data.schema_bundle()</code>, protocol version 1),
-describes them all; its tool entries all come from one list of the
-<code>casars.tools</code> classes, and each names its own module in its projection
-entry (<a href="../python/versioning/">Compatibility</a>).
-<code>casars.simutil</code>, a port of CASA's <code>simutil</code> helper class rather than a CASA
-tool, is not an object surface and is not in the bundle.</p>
-<p>A CASA tool's entry carries:</p>
-<ul>
-<li>each method's parameters as a JSON Schema object whose properties give the
-  value kind and the installed CASA binding's default (a parameter without a
-  default is <code>required</code>); CASA's <code>any</code> parameters refer to the shared
-  <code>CasaQuantityArgument</code> and <code>CasaMeasureArgument</code> components, and its
-  <code>record</code> parameters are JSON objects;</li>
-<li>each method's result kind (a boolean, string, record, list of strings or
-  array of numbers);</li>
-<li>in <code>projections.python</code>, the tool's module and class and the parameter
-  order of its constructor (keyword-only casa-rs controls) and of each
-  method, which JSON Schema's properties do not keep;</li>
-<li>in <code>annotations.python</code>, whether casa-rs implements each method.</li>
-</ul>
-<p>The Python tests compare each tool's entry with <code>inspect.signature</code> of the
-class and with the installed CASA binding.</p>
-<p>Machine-facing shape:</p>
-<ul>
-<li>a versioned schema bundle describing constructors, properties, methods, and
-  common value types</li>
-<li>no standalone executable required</li>
-</ul>
-<h2 id="bundle-shape">Bundle Shape<a class="headerlink" href="#bundle-shape" title="Permanent link">&para;</a></h2>
-<p>Each provider surface exposes one canonical schema bundle. The bundle contains
-at least:</p>
-<ol>
-<li><code>protocol</code></li>
-<li>protocol name</li>
-<li>protocol version</li>
-<li>surface kind: <code>task</code> or <code>object</code></li>
-<li>semantic contract</li>
-<li>tasks: operations with request/result schemas</li>
-<li>objects: constructors, properties, methods, lifecycle operations</li>
-<li>parameter contract where the surface is parameterized</li>
-<li>shared <code>ParameterCatalog</code> concepts</li>
-<li>the task <code>SurfaceDefinition</code></li>
-<li>parameter bindings, defaults, roles and validation</li>
-<li>shared component schemas</li>
-<li>reusable logical value definitions referenced across operations</li>
-<li>annotations</li>
-<li>labels, descriptions, ordering, groupings, examples, advanced/basic and
-     hidden flags, units, and other presentation metadata</li>
-<li>projection metadata where needed</li>
-<li>CLI flag names and positional rules</li>
-<li>Python parameter names</li>
-</ol>
-<p>The semantic layer is authoritative. Annotations and projections may add
-presentation or mapping metadata, but they must not change semantic meaning.</p>
-<p>Task providers use the shared
-<code>ProviderContractEnvelope&lt;Semantic, Schemas&gt;</code> implementation in
-<code>casa-provider-contracts</code>. The envelope owns protocol identity, semantic
-operations, reusable components, annotations, projections, and embedded
-parameter surfaces. Provider crates supply only their typed domain schemas and
-operations. The common validator rejects wrong surface kinds, missing
-parameter surfaces, noncanonical actions, duplicate operations, protocol
-metadata errors, and semantic/flattened schema drift.</p>
-<h2 id="application-catalog">Application Catalog<a class="headerlink" href="#application-catalog" title="Permanent link">&para;</a></h2>
-<p><code>casa-contracts</code> owns the CLI and suite's <code>ApplicationCatalog</code>. Each entry
-references one task surface by stable ID and describes its executable, Cargo
-package, dataset kinds, and suite inclusion. Display name, category, and
-protocol family come from the referenced surface. A CLI command can host
-multiple tasks: <code>imexplore</code> hosts <code>imhead</code> and <code>imstat</code>, and <code>calibrate</code> hosts
-<code>gaincal</code>, <code>bandpass</code>, <code>applycal</code>, <code>fluxscale</code>, and <code>gencal</code> alongside its own
-default surface.</p>
-<p>Both the CLI and the Python extension call the task adapters in <code>casa-tasks</code>.</p>
+<p>CLI tasks and Python use the same Rust contract
+(<a href="../adr/0006-unified-parameter-catalog-and-sparse-profiles/">ADR-0006</a>,
+<a href="../adr/0017-python-first-surface/">ADR-0017</a>). The
+<a href="https://github.com/bglenden/casa-rs/tree/main/surfaces/casa-contracts">casa-contracts crate</a>
+owns its types and catalogs. The
+<a href="https://github.com/bglenden/casa-rs/tree/main/surfaces/casa-tasks">casa-tasks crate</a>
+owns resolution, validation and the native adapters.</p>
 <h2 id="parameter-catalog-and-surface-definitions">Parameter Catalog and Surface Definitions<a class="headerlink" href="#parameter-catalog-and-surface-definitions" title="Permanent link">&para;</a></h2>
-<p>ADR-0006 defines the common parameter model and current-only profiles.</p>
-<p><code>ParameterCatalog</code> entries describe reusable concepts:</p>
-<ul>
-<li>stable semantic ID and canonical CASA-facing name</li>
-<li>value type, normalization, base constraints, semantic equality, and, where
-  applicable, unit dimension</li>
-<li>semantic role and persistence class</li>
-<li>meaning and public documentation</li>
-</ul>
-<p>A canonical name has one meaning across surfaces. Reuse is by semantic concept,
-not by matching strings. Two parameters with different meanings must not share
-a catalog concept even when a legacy CLI happens to spell them alike.</p>
-<p><code>ParameterBinding</code> describes one concept's use on one surface:</p>
-<ul>
-<li>absent, literal, or pure conditional default</li>
-<li>required and activation predicates</li>
-<li>provably narrowing refinements and projection metadata</li>
-<li>an optional context role consistent with the concept's semantic role</li>
-</ul>
-<p>Concept roles are part of the contract. A path that is safe as an input does not become
-an output merely because both serialize as strings. Runtime-only controls such
-as executable overrides, progress paths, telemetry, and Last controls are
-explicitly non-persistable. There are no run-time confirmations: CASA's own
-parameters, such as <code>overwrite</code>, are the consent to replace or change data.</p>
-<p>A task <code>SurfaceDefinition</code> maps the resolved CASA-named parameter set into a
-one-shot provider invocation.</p>
-<p>Every optional parameter has an explicit default. Conditional defaults depend
-only on other parameters and form an acyclic graph. Dataset-derived context is
-an explicit suggestion or override, never an undeclared default.</p>
-<h2 id="sparse-parameter-documents">Sparse Parameter Documents<a class="headerlink" href="#sparse-parameter-documents" title="Permanent link">&para;</a></h2>
-<p>The human interchange format is versioned sparse TOML. The <code>[casars]</code> table
-identifies format version, surface ID, surface kind (always <code>task</code>), and
-contract version. The <code>[parameters]</code> table contains required values and
-normalized semantic differences from current defaults.
-Values containing non-finite floats, complex or NumPy scalars, explicitly typed
-empty arrays, or zero-dimensional arrays are instead stored in an optional
-<code>[typed_parameters]</code> table, as JSON strings containing recursively tagged
-parameter values. This keeps complex values distinct from ordinary records
-and allows profiles to round-trip them without reserving any record key.</p>
-<p>A saved profile must match the current task, format, and profile version.
-Recreate stale profiles using the current parameters. Adding an optional
-parameter can leave the version alone: a saved file uses its current default.
-Change the marker when a file can no longer be read with its intended meaning.</p>
-<p>Parameter documents do not support includes, environment or shell expansion,
-remote URLs, or executable expressions. Relative task paths resolve against the
-selected workspace or process current directory, not the profile file's parent.
-See <a href="../task-parameters/">Task Parameter Profiles</a> for the user contract and
-managed-state lifecycle.</p>
+<p>Reuse a parameter concept when its meaning, normalization, units, role and
+persistence agree. Matching spellings can still represent different concepts.
+Each surface binding provides defaults and constraints for its own use of the
+concept. Conditional defaults depend only on explicit parameter values and
+form an acyclic graph. Dataset-derived suggestions are explicit inputs.</p>
+<p>The application catalog chooses which tasks an executable exposes. It does
+not affect the logic a task runs. Resolve through the common catalog and
+adapter before starting scientific work.</p>
+<p>Use the <a href="https://bglenden.github.io/casa-rs/reference/task-parameters/">parameter reference</a>
+for the current catalog. The <a href="../task-parameters/">profile guide</a> owns the
+sparse TOML format and saved-version policy.</p>
 <h2 id="canonical-schema-discovery">Canonical schema discovery<a class="headerlink" href="#canonical-schema-discovery" title="Permanent link">&para;</a></h2>
-<p><code>--json-schema</code> emits a machine representation of the
-canonical provider bundle, including the parameter catalog and applicable
-surface definition.</p>
-<p>Consumers project from the embedded canonical surface in-process. Providers
-expose no second schema-discovery action or cached presentation payload.</p>
-<p>Every one-shot task binary answers <code>--json-schema</code>, <code>--protocol-info</code> and
-<code>--json-run &lt;SOURCE&gt;</code> through the shared task front end below, which owns
-stdin and file ingestion, JSON decoding and encoding, and the typed reply.
-A binary keeps only its typed execution callback.</p>
+<p>For a CLI task, use <code>--protocol-info</code> and <code>--json-schema</code>. The schema
+includes the surface definitions, parameter concepts and common request
+and reply shapes. Use the schema at the executable's revision. A frontend
+may add presentation metadata, drawing or input conversion around the
+canonical meanings.</p>
+<p>Keep changes additive within a protocol version. Bump the version for a
+breaking wire-shape change.</p>
+<h2 id="object-surfaces">Object Surfaces<a class="headerlink" href="#object-surfaces" title="Permanent link">&para;</a></h2>
+<p>For Python tools, use
+<a href="../python/data/#object-protocol"><code>casars.data.schema_bundle()</code></a>. Python
+projections give ordered method parameters and defaults, since JSON Schema
+object properties do not convey call order. Interpret implementation
+annotations as available native routes. Behavioral evidence comes from
+the <a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/">CASA compatibility reference</a>.</p>
 <h2 id="the-shared-task-front-end-and-typed-replies">The shared task front end and typed replies<a class="headerlink" href="#the-shared-task-front-end-and-typed-replies" title="Permanent link">&para;</a></h2>
-<p><code>casa-task-runtime::TaskFrontEnd</code> is the one entry every task binary's <code>main</code>
-calls, including the family binaries that host several surfaces. A
-surface's choices take their canonical names (<code>--preset amplitude_vs_time</code>),
-and every flag it declares, short ones such as msexplore's <code>-o</code> included,
-reaches its parameter. The front end is generic over the
-binary's execution callback and owns the surface's declared flags, the base
-sources, <code>--workspace</code>, <code>--unset</code>, <code>--save-params</code>, <code>--no-save-last</code>, the
-non-executing <code>--show</code>, <code>--template</code> (also <code>--profile-template</code>), <code>--describe</code>
-and <code>--validate</code>, and the machine actions. A spelling the surface declares is
-always its parameter, so imregrid's <code>--template</code> names its template image and
-<code>--profile-template</code> gives its profile. A family binary's first word names the
-surface it runs, such as <code>imexplore imstat</code>, <code>mstransform split</code> or
-<code>calibrate gaincal</code>; the first hosted surface runs otherwise. A
-<code>--json-run</code> request names its surface itself; the <code>fixed_args</code> that imhead,
-imstat and the calibration surfaces carry repeat it as the first word, while
-split and plotms carry none. The callback reads the resolved values
-into the binary's typed request through <code>TaskInvocation</code>'s typed reads, and
-<code>TaskInvocation::is_set</code> tells a value the run sets from a default. What a
-command line prints is the callback's text (msexplore's summary in the
-user's <code>format</code>), with notes such as msexplore's flag-edit line on stderr;
-<code>--json-run</code> carries the value and result instead.</p>
-<p>The binary's <code>main</code> owns the process. It reads the logging configuration from
-the environment (<code>CasaLoggingConfig::from_env</code>) and passes it, with its
-arguments, how the process enters a directory (<code>std::env::set_current_dir</code>)
-and its standard output and error, to <code>TaskFrontEnd::main</code>. The front end
-reads no environment variable and changes no process state itself
-(ADR-0016): it applies the logging flags, and for a run installs logging that
-writes to the stderr it was handed and to a log table only when one is named.
-An action that runs nothing installs no logging, so a bad <code>CASA_RS_LOG_*</code>
-setting refuses only a run.</p>
-<p>A command-line run enters its workspace (<code>--workspace</code>, the current directory
-otherwise) before the task starts, as a Python task call starts the
-executable in its workspace.
-Every relative path the run names then resolves in the workspace: inputs,
-products, and paths inside a parameter's text, such as <code>imstat</code>'s region file
-or the image in <code>immoments</code>' mask expression. The files the controls name
-(<code>--params</code>, <code>--save-params</code>, a log table) are read and written from where the
-command was run, before it enters. A <code>--json-run</code> runs where its caller
-started it.</p>
-<p><code>--json-run SOURCE</code> takes a <code>TaskRunRequest</code>, <code>{"surface": ..., "values":
-{...}}</code> with the CASA-named values the caller set, and resolves it against the
-surface's contract inside the binary. For values JSON cannot express directly,
-the request may also contain a
-<code>typed_values</code> map of recursively tagged parameter values. A parameter may
-occur in only one of <code>values</code> and <code>typed_values</code>; typed inputs are accepted
-only for variant parameters and pass the same validation as plain inputs.
-The binary writes one <code>TaskReply</code> to stdout:</p>
-<ul>
-<li><code>{"status": "succeeded", "surface", "value", "result"}</code>, where <code>value</code> is
-  what CASA's task returns (<code>null</code> for <code>None</code>), kept ahead of the provider's
-  full <code>result</code>, from which products are projected;</li>
-<li><code>{"status": "failed", "surface", "kind", "message", "parameter"?}</code>, where
-  <code>kind</code> is <code>validation</code> (refused before anything changed), <code>execution</code>, or
-  <code>interrupted</code>: the task caught an interrupt, stopped at its next safe point
-  and published nothing, as <code>casars-imager</code> does on SIGINT.</li>
-</ul>
-<p>The exit status agrees with the reply: 0 for success, 2 for a validation
-failure, 1 for an execution failure and 130 for an interrupted run.
-<code>classify_task_exit</code> reads a finished process from its exit status and stdout
-alone, never stderr, and keeps a launch failure, a signal and a malformed reply
-distinct from the task's own failures. A provider contract carries both
-schemas under <code>semantic.front_end</code>.</p>
-<p>A surface with a <code>managed_output</code> contract names the decoder that reads its
-provider result (<code>calibration-report-v1</code>, <code>imager-run-v1</code>,
-<code>simobserve-run-v1</code>): the reply's <code>result</code> is that result, from which the
-completion decoder projects products and the summary. Nothing is injected
-into the binary's arguments to ask for it.</p>
-<p>A command-line run records Last before the callback and Last Successful
-after success, unless <code>--no-save-last</code> is set. Both <code>--json-run</code> and in-process
-Python tasks leave managed profiles alone. Python resolves the task with
-<code>casars._core</code>, executes it in the supplied workspace, and relays task logs
-as they arrive. A success returns a <code>TaskCompletion</code> carrying CASA's value,
-logs and declared products. A refusal raises <code>TaskParameterError</code> with a
-<code>refused</code> completion. An execution failure raises <code>TaskExecutionError</code>.
-Ctrl-C requests cancellation and raises <code>KeyboardInterrupt</code> after cleanup.</p>
-<p>A succeeded reply's <code>value</code> is CASA's return value as a tagged <code>CasaValue</code>
-(<code>casa-provider-contracts</code>): <code>none</code>, <code>bool</code>, <code>int</code>, <code>float</code> (non-finite
-values as <code>"nan"</code>, <code>"-nan"</code>, <code>"inf"</code> and <code>"-inf"</code>), <code>complex</code> (with real and imaginary
-components in the same float representation), <code>string</code>, <code>list</code>, an ordered
-<code>dict</code> whose keys are strings or integers, and typed arrays (<code>bool_array</code>,
-<code>int_array</code> with dtype <code>int32</code> or <code>int64</code>, <code>uint64_array</code>, <code>float_array</code> with <code>float32</code> or
-<code>float64</code>, <code>complex_array</code>, <code>str_array</code>) that carry their shape and their
-data in column-major (Fortran) order. <code>casars._core</code> rebuilds Python's
-types and NumPy arrays from it, so a CASA-signature wrapper returns what
-CASA returns. <code>tools/casa-compat/record_casa_returns.py</code> records the
-structure of CASA's own return values
-(<code>resources/casa-compat/casa-6.7.6.14/returns.json</code>), which the image,
-MeasurementSet and calibration task tests compare against.</p>
-<h2 id="shared-versioned-component-schemas">Shared Versioned Component Schemas<a class="headerlink" href="#shared-versioned-component-schemas" title="Permanent link">&para;</a></h2>
-<p>Protocol-independent basic types have versioned shared schemas, reused across
-task and object surfaces rather than redefined per provider. Component
-families include:</p>
-<ul>
-<li>scalar values</li>
-<li>bool</li>
-<li>integer and floating-point values</li>
-<li>complex values</li>
-<li>strings</li>
-<li>array values</li>
-<li>dtype / primitive type</li>
-<li>shape</li>
-<li>axis-order semantics</li>
-<li>fixed-shape and variable-shape array forms</li>
-<li>record values</li>
-<li>named fields with nested values</li>
-<li>keyword maps</li>
-<li>table keywords</li>
-<li>column keywords</li>
-<li>image misc/info-like nested metadata maps</li>
-<li>error envelopes</li>
-<li>stable error code</li>
-<li>message</li>
-<li>optional structured details</li>
-<li>file/path references</li>
-<li>file path</li>
-<li>directory path</li>
-<li>path role hints for validation</li>
-</ul>
-<p>These shared schemas are versioned explicitly:</p>
-<ul>
-<li>a versioned family name for the logical type set</li>
-<li>stable <code>$defs</code> / component identifiers within that family</li>
-<li>additive extension within a compatible protocol version</li>
-<li>explicit protocol-version bumps for breaking shape changes</li>
-</ul>
-<p>The logical schema describes semantics, not one transport encoding. For
-example, Python maps image planes directly to NumPy arrays in-process.</p>
-<h2 id="projection-rules">Projection Rules<a class="headerlink" href="#projection-rules" title="Permanent link">&para;</a></h2>
-<p>All consumers project from the same canonical schema bundle.</p>
-<h3 id="cli">CLI<a class="headerlink" href="#cli" title="Permanent link">&para;</a></h3>
-<p>CLI parsing is a projection from the semantic contract plus CLI annotation
-metadata such as flag names and positional rules.</p>
-<p>CLI flags are not the source of truth.</p>
-<p>Each task executable's command line, through the shared task front end, also
-projects the common Defaults, Last, Last Successful, explicit profile, reset
-(<code>--unset</code>), save (<code>--save-params</code>), and no-save (<code>--no-save-last</code>) source
-operations, and the non-executing <code>--show</code>, <code>--template</code>, <code>--describe</code> and
-<code>--validate</code>. Invocation starts from Defaults unless a source is explicit.</p>
-<h3 id="python">Python<a class="headerlink" href="#python" title="Permanent link">&para;</a></h3>
-<p>Python stays ergonomic and typed, but its wrappers and docs are checked against
-the canonical schema bundle so signatures and enums cannot drift.</p>
-<p>For task surfaces, generated Python callables start the task's executable
-with the canonical <code>--json-run -</code> transport; Python does not host a second
-provider protocol engine. For object surfaces, Python binds directly
-in-process.</p>
-<p><code>casars.parameters</code> exposes the common typed task profile, while generated
-task-specific wrappers delegate through the same runtime. Python must not keep
-a second implementation of defaults.</p>
-<h2 id="surface-inventory">Surface inventory<a class="headerlink" href="#surface-inventory" title="Permanent link">&para;</a></h2>
-<p>Every catalog surface is a task surface; the
-<a href="../reference/task-parameters/">generated parameter reference</a> lists them.
-The object surfaces above are not parameter-profile surfaces.</p>
-<h2 id="implementation-guidance">Implementation Guidance<a class="headerlink" href="#implementation-guidance" title="Permanent link">&para;</a></h2>
-<ul>
-<li>Define typed Rust structs and enums that serialize exactly to the canonical
-  schema bundle shapes.</li>
-<li>Define reusable catalog concepts once and bind them explicitly on every
-  parameterized task surface.</li>
-<li>Generate schema output from those types rather than hand-maintaining schema
-  JSON.</li>
-<li>Keep presentation hints in the schema bundle as annotations.</li>
-<li>Keep protocol names and protocol versions explicit and machine-checkable.</li>
-<li>Add CI parity tests so catalog coverage, wrappers, docs, sparse profiles, and
-  projections cannot drift from the canonical schema bundle.</li>
-</ul>
-<p>This preserves one source of truth while supporting direct Rust APIs, the
-Python package, and the task executables.</p>
+<p><code>TaskFrontEnd</code> and in-process Python invoke the same typed adapters.
+Using a family executable selects a surface through the application
+catalog. The CLI owns process arguments and output formatting. Python
+passes the workspace and performs CASA-shaped argument, return and exception
+conversion. Python calls and machine requests leave managed Last state
+untouched.</p>
+<p>Use <code>--json-run SOURCE</code> for a machine request. Its stdout is one typed
+reply. Use the <code>TaskRunRequest</code>, <code>TaskReply</code>, and <code>CasaValue</code> schemas
+advertised by the task for input, success and refusal shapes. Stderr
+carries diagnostics. A tagged parameter and its plain JSON spelling
+cannot both set the same parameter. The resolver validates both with the
+same surface contract.</p>
+<p>An executable enters the selected workspace for task paths. Its CLI
+control paths, such as the profile it loads, are relative to the invocation
+directory. The Python adapter carries the workspace with the request so
+independent calls can share the interpreter.</p>
+<p>The reply separates a task's CASA-shaped value from the provider result used
+for products and completion metadata. Distinguish invalid inputs, interrupted
+runs, execution failures, and an invalid subprocess reply. A client can use
+exit status and structured stdout without parsing human-readable logs.</p>
 
 
 

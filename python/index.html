@@ -528,17 +528,6 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#parameter-profiles" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Parameter profiles
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#plotting-and-image-inspection" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -601,62 +590,6 @@
     
   
     MeasurementSet Formats
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="tasks-calibrate/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Calibrate Tasks
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="versioning/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Compatibility
   
 
     
@@ -759,17 +692,6 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#parameter-profiles" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Parameter profiles
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#plotting-and-image-inspection" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -798,101 +720,42 @@
 
 
 <h1 id="python-support">Python Support<a class="headerlink" href="#python-support" title="Permanent link">&para;</a></h1>
-<p><code>casa-rs-python</code> installs as <code>casars</code> and separates four public concerns:</p>
-<ul>
-<li><code>casars.data</code> provides in-process access to persistent CASA-style images and
-  tables.</li>
-<li><code>casars.tasks</code> provides higher-level task wrappers that run in process.</li>
-<li><code>casars.tools</code> provides CASA's tools as classes under CASA's names, with
-  CASA's methods, parameter order and defaults, so a CASA script changes only
-  its imports (ADR-0017): <code>simulator</code> (CASA's <code>sm</code>), <code>measures</code> (<code>me</code>),
-  <code>quanta</code> (<code>qa</code>), <code>componentlist</code> (<code>cl</code>), <code>image</code> (<code>ia</code>), <code>coordsys</code>
-  (<code>cs</code>), <code>table</code> (<code>tb</code>), <code>msmetadata</code> (<code>msmd</code>) and <code>ms</code>. Each has every
-  method of CASA 6.7.6.14's binding; a method casa-rs does not implement yet
-  raises <code>NotImplementedError</code> naming the issue that records it. A tool's
-  constructor takes only casa-rs's controls,
-  keyword-only: <code>simulator(*, memory_budget=None, backend='auto',
-  workers=None)</code> caps the memory <code>close</code> holds (bytes), names the device to
-  predict on (<code>'auto'</code>, <code>'cpu'</code> or <code>'metal'</code>) and the threads to keep busy;
-  <code>None</code> takes the machine's balanced share, and the MeasurementSet written
-  is the same whatever the controls. <code>casars.simutil</code> provides the parts of
-  CASA's <code>simutil</code> helper class (<code>casatasks.private.simutil</code>, not a tool)
-  that <code>sm</code> scripts and <code>simobserve</code> use: <code>readantenna</code>, the mosaic
-  pointings (<code>calc_pointings2</code>, pointing files), the direction helpers,
-  <code>noisetemp</code>, <code>bandname</code>, <code>polsettings</code>, the baseline helpers, and the
-  sky-model helpers <code>modifymodel</code> and <code>flatimage</code>, and the analysis helpers
-  <code>ismstp</code>, <code>cellsize</code>, <code>statim</code> and <code>convimage</code>, the geodesy helpers, and
-  <code>msg</code>, the report helpers, <code>dir_s2m</code>, <code>is4d</code>, <code>spectral</code> and <code>setcfg</code>.
-  Its plotting methods <code>newfig</code>, <code>nextfig</code>, <code>endfig</code>, <code>plotants</code>,
-  <code>ephemeris</code> and the default <code>statim(plot=True)</code> use the <code>plot</code> extra.
-  Rust prepares all scientific arrays; Matplotlib draws onto the current
-  figure and panel, so scripts can annotate and save them as in CASA.
-  Its other methods have
-  CASA's signatures and raise <code>NotImplementedError</code> naming the issue that
-  records them. <code>from casars import simutil</code> is its public import.</li>
-<li><code>casars.parameters</code> is the accepted common API for typed task profiles
-  described by ADR-0006.</li>
-</ul>
-<p>The generic <code>casars.tasks.run()</code> entry point accepts every catalog task. Every
-task is also exposed exactly once as <code>casars.tasks.&lt;task&gt;</code> through a generated
-CASA-named function that takes CASA's parameters. These functions share the
-Rust-owned parameter and result contracts. Native execution releases the GIL
-and relays log lines to <code>sys.stderr</code>. The generic runner returns those lines
-in <code>TaskCompletion.logs</code> alongside status, CASA return value, and products.
-A wrapper for a CASA-named surface returns CASA's value with its original
-signature. Wrappers for <code>calibrate</code>, <code>msexplore</code>, <code>msconvert</code>, and <code>plotms</code>
-return a completion. Tasks are included in the Python wheel.</p>
-<p><code>casars.data</code> is stateful and file-backed. It is intended for interoperability
-with the Python ecosystem through NumPy-native reads and writes. For images,
-the current object surface includes pixel-slice writes on existing persistent
-images; image creation and coordinate-system authoring remain outside the v1
-object contract.</p>
-<h2 id="parameter-profiles">Parameter profiles<a class="headerlink" href="#parameter-profiles" title="Permanent link">&para;</a></h2>
-<p>The accepted profile API is shared with the task executables' command lines:</p>
-<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars</span><span class="w"> </span><span class="kn">import</span> <span class="n">parameters</span><span class="p">,</span> <span class="n">tasks</span>
+<p>The <code>casa-rs-python</code> package imports as <code>casars</code>. Follow
+<a href="../install/">Install</a> to install a Python wheel and measures data.</p>
+<div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars</span><span class="w"> </span><span class="kn">import</span> <span class="n">tasks</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">casars.tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">table</span>
 
-<span class="n">p</span> <span class="o">=</span> <span class="n">parameters</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="s2">"profiles/target-imaging.toml"</span><span class="p">,</span> <span class="n">workspace</span><span class="o">=</span><span class="s2">"project"</span><span class="p">)</span>
-<span class="n">p</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">niter</span><span class="o">=</span><span class="mi">20000</span><span class="p">,</span> <span class="n">threshold</span><span class="o">=</span><span class="s2">"1mJy"</span><span class="p">)</span>
+<span class="n">stats</span> <span class="o">=</span> <span class="n">tasks</span><span class="o">.</span><span class="n">imstat</span><span class="p">(</span><span class="s2">"target.image"</span><span class="p">)</span>
 
-<span class="n">result</span> <span class="o">=</span> <span class="n">tasks</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="s2">"tclean"</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span>   <span class="c1"># runs in the draft's workspace, project/</span>
+<span class="n">tb</span> <span class="o">=</span> <span class="n">table</span><span class="p">()</span>
+<span class="n">tb</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="s2">"observation.ms"</span><span class="p">)</span>
+<span class="k">try</span><span class="p">:</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">tb</span><span class="o">.</span><span class="n">nrows</span><span class="p">(),</span> <span class="n">tb</span><span class="o">.</span><span class="n">colnames</span><span class="p">())</span>
+<span class="k">finally</span><span class="p">:</span>
+    <span class="n">tb</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
 </code></pre></div>
 
-<p>A loaded profile also runs through a CASA-named wrapper, in the current
-directory: <code>tasks.tclean(**parameters.load("profiles/target-imaging.toml"))</code>.</p>
-<p>The call saves no Last profile. <code>parameters.last(...)</code> reads the Last that a
-command-line run saved.</p>
-<p><code>parameters.defaults(surface, ...)</code> and <code>parameters.last(surface, ...)</code> create
-the other common source types. The resulting <code>TaskParameters</code> supports mapping
-updates, reset, reload, sparse TOML save, and run. Rust remains the sole parser,
-normalizer, validator, and sparse renderer.</p>
-<p><code>casars.tasks</code> is generated from the catalog's task definitions and supplies
-one CASA-named wrapper and typing stub per task. A task that mimics CASA's
-has CASA 6.7.6.14's signature, defaults and return value; the casa-rs tasks
-(<code>calibrate</code>, <code>msexplore</code>, <code>msconvert</code>) and <code>plotms</code> take keywords with an
-unset sentinel instead of copying catalog defaults into Python.</p>
-<p>Python binds Rust through PyO3 alone, in one native module, <code>casars._core</code>.
-It carries task parameters, task results, MeasurementSet plot documents, the
-classes in <code>casars.tools</code>, and <code>casars.simutil</code>. Use <code>casars.tools.image</code>
-for NumPy pixel access and native image editing.</p>
+<ul>
+<li><code>casars.tasks</code> runs CASA-shaped tasks in process. Use the
+  <a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/">compatibility reference</a>
+  to check supported options before moving a script from CASA.</li>
+<li><code>casars.tools</code> provides stateful image, table, and other CASA tool classes.
+  Use the <a href="data/">data guide</a> for editing recipes and the
+  <a href="measurement-sets/#python-format-support">format matrix</a> for MeasurementSets.</li>
+<li><code>casars.measures</code> (and the <code>casars-update-measures</code> command) downloads or
+  refreshes the CASA measures and runtime data tree used for astronomical
+  conversions and simulation.</li>
+<li><code>casars.parameters</code> loads and saves the same sparse TOML profiles used
+  by the CLI. The <a href="../task-parameters/">profile guide</a> explains workspace
+  resolution and Last state.</li>
+<li>Use <a href="api/">the API reference</a> for task return types, errors, and
+  individual tool methods.</li>
+</ul>
 <h2 id="plotting-and-image-inspection">Plotting and image inspection<a class="headerlink" href="#plotting-and-image-inspection" title="Permanent link">&para;</a></h2>
-<p>casa-rs does not rasterise plots. Numeric MeasurementSet plot documents are
-available as <code>casars.data.measurement_set_plot(...)</code> and are drawn with
-Matplotlib by <code>casars.data.plot_matplotlib(...)</code>. <code>casars.imexplore</code> reads
-image planes as NumPy arrays (<code>casars.imexplore.data(...)</code>) and draws them with
-Matplotlib (<code>casars.imexplore.imshow(...)</code>).</p>
-<p>Install <code>casa-rs-python[plot]</code> for simulation graphics. <code>tasks.simobserve</code>
-honours <code>graphics='file'</code>, <code>'screen'</code>, <code>'both'</code> and <code>'none'</code>: it saves the
-model/pointing and observation figures, displays them, does both, or skips
-graphics. Figures include the complete model and UV samples. The
-interferometric quick PSF is a CASA image beside the MeasurementSet.
-The generic <code>tasks.run('simobserve', ...)</code> completion lists PNG files after
-they have been rendered. Displaying figures uses the Python session's
-Matplotlib backend.</p>
-<p>See <a href="../task-parameters/">Task Parameter Profiles</a> for sparse TOML,
-managed Last paths, source precedence, and examples.</p>
-<p>Tagged releases build Python artifacts for Linux <code>x86_64</code> and macOS <code>arm64</code>,
-plus a source distribution for environments that need to build from source.
-For suite installation and shell <code>PATH</code> setup, see <a href="../install/">Install</a>.</p>
+<p>Install the <code>plot</code> extra to render with Matplotlib. Use
+<code>casars.data.measurement_set_plot</code> and <code>casars.data.plot_matplotlib</code> for
+plot data, or <code>casars.imexplore.imshow</code> for image planes. See the
+<a href="measurement-sets/#export-uv-coverage">MS plotting examples</a>.</p>
 
 
 

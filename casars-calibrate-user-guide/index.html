@@ -548,62 +548,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../python/tasks-calibrate/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Calibrate Tasks
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../python/versioning/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Compatibility
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../python/api/" class="md-nav__link">
         
   
@@ -742,17 +686,6 @@
   
 </li>
       
-        <li class="md-nav__item">
-  <a href="#current-limitations" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Current limitations
-      
-    </span>
-  </a>
-  
-</li>
-      
     </ul>
   
 </nav>
@@ -831,17 +764,6 @@
   
 </li>
       
-        <li class="md-nav__item">
-  <a href="#current-limitations" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Current limitations
-      
-    </span>
-  </a>
-  
-</li>
-      
     </ul>
   
 </nav>
@@ -863,23 +785,11 @@
 <p>This guide shows how to run the casa-rs calibration tasks from the
 <code>calibrate</code> command line and from Python.</p>
 <h2 id="the-calibration-surfaces">The calibration surfaces<a class="headerlink" href="#the-calibration-surfaces" title="Permanent link">&para;</a></h2>
-<p>All calibration work runs through one provider executable, <code>calibrate</code>. The
-application catalog exposes it as these task surfaces:</p>
-<ul>
-<li><code>calibrate</code>: the general surface; <code>--mode</code> selects <code>apply</code>,
-  <code>export_corrected_data</code>, <code>fluxscale</code>, <code>gencal</code>, <code>solve_bandpass</code>,
-  <code>solve_gain</code>, <code>stats</code>, or <code>summary</code></li>
-<li><code>gaincal</code>, <code>bandpass</code>, <code>applycal</code>, <code>fluxscale</code>, <code>gencal</code>, <code>clearcal</code>,
-  <code>delmod</code>, <code>uvsub</code>: CASA's tasks, with CASA 6.7.6's parameters and defaults</li>
-</ul>
-<p>Every surface is a one-shot task. Run it as <code>calibrate &lt;surface&gt;</code>
-(<code>calibrate bandpass --ms ...</code>; <code>calibrate</code> alone is the general surface),
-which resolves a parameter profile (Defaults, Last, Last Successful, or a
-TOML file), applies overrides, saves Last state in the workspace, and runs
-the task. See
-<a href="../task-parameters/">Task Parameter Profiles</a> for sources and managed Last
-files, and the <a href="../reference/task-parameters/">generated parameter reference</a>
-for every parameter and its CLI flag.</p>
+<p>Run a named calibration task as <code>calibrate &lt;task&gt;</code> or call it from
+<code>casars.tasks</code>. Use the <a href="https://bglenden.github.io/casa-rs/reference/task-parameters/">task parameter reference</a>
+for signatures and CLI flags, and the
+<a href="../python/measurement-sets/#python-format-support">MeasurementSet format matrix</a>
+for MSv4 modes and limitations.</p>
 <p>Use a writable copy of the dataset when you intend to apply calibration,
 because <code>applycal</code> (and <code>calibrate --mode apply</code>) writes <code>CORRECTED_DATA</code> in
 place, as CASA's does. As in CASA, a <code>calflag</code> run first saves the flags to the
@@ -940,7 +850,7 @@ when the selected data has a stored model. A CASA parameter casa-rs does
 not implement yet is taken only at its default, and a
 CASA value such as <code>gaintype='GSPLINE'</code> is refused until implemented. These
 errors name <a href="https://github.com/bglenden/casa-rs/issues/979">#979</a>.
-<code>docs/reference/casa-compatibility.md</code> lists them.</p>
+The <a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/">CASA compatibility reference</a> lists them.</p>
 <p>Channelized bandpass can average selected channels before solving. Use
 <code>solint='inf,4ch'</code> for four channels per solution or <code>solint='25s,3MHz'</code>
 to set a 25-second time interval and a 3 MHz frequency interval.</p>
@@ -953,14 +863,10 @@ two frequency channels. KCROSS needs four correlations. The output stores
 delays in nanoseconds as <code>FPARAM</code> and can be supplied to <code>applycal</code> or to a
 subsequent solve as a prior calibration table.</p>
 <h2 id="python">Python<a class="headerlink" href="#python" title="Permanent link">&para;</a></h2>
-<p>The same surfaces are generated functions under <code>casars.tasks</code> with CASA's
-signatures (<code>casars.tasks.gaincal(...)</code>, <code>casars.tasks.applycal(...)</code>, and so
-on), returning what CASA's tasks return, and <code>casars.tasks.run("gaincal",
-...)</code> accepts the same parameters and returns the run's <code>TaskCompletion</code>.
-Each call starts the <code>calibrate</code> executable in the current directory (or in
-<code>tasks.run</code>'s <code>workspace</code>), passes its log to <code>sys.stderr</code>, and saves no
-Last. CASA's parameters are the consent; there are no separate
-confirmations.</p>
+<p>Use the named wrappers to read the CASA-shaped result. Use
+<code>tasks.run("gaincal", ...)</code> for the completion with run logs and products.
+The <a href="../python/api/">API reference</a> documents task failures and their
+completions.</p>
 <div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars</span><span class="w"> </span><span class="kn">import</span> <span class="n">tasks</span>
 
 <span class="n">solved</span> <span class="o">=</span> <span class="n">tasks</span><span class="o">.</span><span class="n">gaincal</span><span class="p">(</span><span class="n">vis</span><span class="o">=</span><span class="s2">"ngc5921.ms"</span><span class="p">,</span> <span class="n">caltable</span><span class="o">=</span><span class="s2">"ngc5921.G0"</span><span class="p">,</span> <span class="n">refant</span><span class="o">=</span><span class="s2">"VA15"</span><span class="p">,</span>
@@ -969,12 +875,9 @@ confirmations.</p>
 <span class="n">solved</span><span class="p">[</span><span class="s2">"selectvis"</span><span class="p">][</span><span class="s2">"antennas"</span><span class="p">]</span>   <span class="c1"># the antennas the solve selected</span>
 </code></pre></div>
 
-<p>Profiles saved before these surfaces took CASA's names load as the runs they
-meant: <code>out_table</code> becomes <code>caltable</code>, <code>gain_type='g'</code> becomes
-<code>gaintype='G'</code>, the <code>;</code>-separated per-table lists become CASA's positional
-lists, and so on. Where CASA's default differs (<code>applycal</code>'s <code>calwt</code>,
-<code>gaincal</code>'s <code>calmode</code> and <code>smodel</code>, <code>bandpass</code>'s <code>combine</code> and <code>smodel</code>), a
-profile that left the value out adopts CASA's default with a warning.</p>
+<p>Re-create older saved profiles from the current template. On the CASA-named
+surfaces, <code>gainfield</code>, <code>interp</code>, <code>spwmap</code> and per-table <code>calwt</code> values
+follow <code>gaintable</code> order. Use <code>docallib=True</code> for a CASA calibration library.</p>
 <p>Scientific products follow each CASA task's lifecycle: <code>gaincal</code> and
 <code>bandpass</code> replace an existing calibration table unless <code>append=True</code>;
 <code>fluxscale</code> refuses an existing flux table unless <code>append=True</code>; <code>gencal</code>
@@ -1012,10 +915,6 @@ reads a field's virtual model, its scratch model, or the default unit model
 in that order. Set <code>reverse=True</code> to add the model. The <code>casars.tools.ms</code>
 tool exposes the same operation through <code>uvsub(reverse=False)</code> on a
 MeasurementSet opened with <code>nomodify=False</code>.</p>
-<h2 id="current-limitations">Current limitations<a class="headerlink" href="#current-limitations" title="Permanent link">&para;</a></h2>
-<ul>
-<li>there is not yet a dedicated <code>setjy</code> task</li>
-</ul>
 
 
 

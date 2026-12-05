@@ -4,7 +4,7 @@
     path: &amp;<a class="struct" href="https://doc.rust-lang.org/1.100.1/std/path/struct.Path.html" title="struct std::path::Path">Path</a>,
     frequencies: &amp;<a class="struct" href="struct.ImageFrequencies.html" title="struct casa_calibration::ft::setjy::image::ImageFrequencies">ImageFrequencies</a>,
     flux: <a class="enum" href="enum.ImageFlux.html" title="enum casa_calibration::ft::setjy::image::ImageFlux">ImageFlux</a>,
-    frame: &amp;MeasFrame,
+    frame: &amp;<a class="struct" href="../../../../casa_core/measures/frame/struct.MeasFrame.html" title="struct casa_core::measures::frame::MeasFrame">MeasFrame</a>,
     scratch: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>,
 ) -&gt; <a class="type" href="../../../../casa_ms/error/type.MsResult.html" title="type casa_ms::error::MsResult">MsResult</a>&lt;(<a class="struct" href="https://doc.rust-lang.org/1.100.1/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="struct" href="../../image/struct.ImageModel.html" title="struct casa_calibration::ft::image::ImageModel">ImageModel</a>&gt;, <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.f64.html">f64</a>&gt;)&gt;</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Prepares image models for the selected MeasurementSet rows, with flux normalization in janskys.
 The input must have two leading direction axes plus Stokes and spectral axes.</p>

@@ -22,7 +22,7 @@ Call for every constituent with its write lock held before updating any.</p>
     ms: &amp;mut <a class="struct" href="../../casa_ms/ms/struct.MeasurementSet.html" title="struct casa_ms::ms::MeasurementSet">MeasurementSet</a>,
     rows: &amp;<a class="struct" href="https://doc.rust-lang.org/1.100.1/alloc/collections/btree/map/struct.BTreeMap.html" title="struct alloc::collections::btree::map::BTreeMap">BTreeMap</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.usize.html">usize</a>, <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.usize.html">usize</a>&gt;,
     [corrected, model]: [&amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>; <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.array.html">2</a>],
-    lock: &amp;mut TableWriteLock,
+    lock: &amp;mut <a class="struct" href="../../casa_tables/lock/write_lock/struct.TableWriteLock.html" title="struct casa_tables::lock::write_lock::TableWriteLock">TableWriteLock</a>,
 ) -&gt; <a class="type" href="../../casa_ms/error/type.MsResult.html" title="type casa_ms::error::MsResult">MsResult</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>&gt;</h4></section></summary><div class="docblock"><p>Apply the model to one physical table. The row map pairs physical row
 numbers with positions in <a href="struct.ContinuumScratchFit.html#method.row_indices" title="method casa_calibration::continuum::ContinuumScratchFit::row_indices"><code>Self::row_indices</code></a>.</p>
 <h5 id="errors-2"><a class="doc-anchor" href="#errors-2">§</a>Errors</h5>

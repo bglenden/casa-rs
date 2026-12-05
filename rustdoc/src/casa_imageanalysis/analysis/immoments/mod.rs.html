@@ -65,7 +65,7 @@
 <a href=#65 id=65 data-nosnippet>65</a>    </span>T: ImagePixel + Into&lt;f64&gt; + From&lt;f32&gt; + Copy,
 <a href=#66 id=66 data-nosnippet>66</a>{
 <a href=#67 id=67 data-nosnippet>67</a>    check_cancelled(cancellation)<span class="question-mark">?</span>;
-<a href=#68 id=68 data-nosnippet>68</a>    <span class="kw">let </span>clip = PixelClip::from_request(request)<span class="question-mark">?</span>;
+<a href=#68 id=68 data-nosnippet>68</a>    <span class="kw">let </span>clip = PixelClip::from_request::&lt;T&gt;(request)<span class="question-mark">?</span>;
 <a href=#69 id=69 data-nosnippet>69</a>    <span class="kw">let </span>destinations = output::destinations(request, clip)<span class="question-mark">?</span>;
 <a href=#70 id=70 data-nosnippet>70</a>    <span class="kw">let </span>selection = SubimageSelection::resolve(
 <a href=#71 id=71 data-nosnippet>71</a>        image,

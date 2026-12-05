@@ -602,9 +602,9 @@
 <a href=#602 id=602 data-nosnippet>602</a>                .execute_apply()
 <a href=#603 id=603 data-nosnippet>603</a>                .map(CalibrationTaskResult::Apply)
 <a href=#604 id=604 data-nosnippet>604</a>                .map_err(|error| <span class="kw">match </span>error.as_ref() {
-<a href=#605 id=605 data-nosnippet>605</a>                    casa_calibration::apply::ApplyExecutionError::FlagBackupUnsupported {
-<a href=#606 id=606 data-nosnippet>606</a>                        ..
-<a href=#607 id=607 data-nosnippet>607</a>                    } =&gt; TaskFailure::execution(error.to_string()).at(<span class="string">"flagbackup"</span>),
+<a href=#605 id=605 data-nosnippet>605</a>                    casa_calibration::apply::ApplyExecutionError::ObservationFlagBackup(<span class="kw">_</span>) =&gt; {
+<a href=#606 id=606 data-nosnippet>606</a>                        TaskFailure::execution(error.to_string()).at(<span class="string">"flagbackup"</span>)
+<a href=#607 id=607 data-nosnippet>607</a>                    }
 <a href=#608 id=608 data-nosnippet>608</a>                    casa_calibration::apply::ApplyExecutionError::Observation(obs) =&gt; {
 <a href=#609 id=609 data-nosnippet>609</a>                        <span class="kw">super</span>::cli::observation_task_failure(
 <a href=#610 id=610 data-nosnippet>610</a>                            obs,

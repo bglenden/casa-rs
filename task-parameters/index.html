@@ -676,62 +676,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../python/tasks-calibrate/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Calibrate Tasks
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../python/versioning/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Compatibility
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../python/api/" class="md-nav__link">
         
   
@@ -920,7 +864,7 @@ task (ADR-0017).</p>
 current-only surface evolution. Provider JSON requests, results, and
 progress remain machine transports; TOML is the sole human-authored
 parameter-profile format.</p>
-<p>The <a href="../reference/task-parameters/">generated parameter reference</a> lists every
+<p>The <a href="https://bglenden.github.io/casa-rs/reference/task-parameters/">generated parameter reference</a> lists every
 cataloged task surface, its parameters, and their canonical concept revisions,
 types, units, defaults, groups, and summaries.</p>
 <h2 id="sparse-toml-format">Sparse TOML format<a class="headerlink" href="#sparse-toml-format" title="Permanent link">&para;</a></h2>
@@ -1046,8 +990,9 @@ parameters.</p>
 <li><code>SURFACE</code> is the first word of a family executable, which hosts several
   surfaces: <code>calibrate</code> (<code>calibrate</code>, <code>applycal</code>, <code>gaincal</code>, <code>bandpass</code>,
   <code>fluxscale</code>, <code>gencal</code>), <code>imexplore</code> (<code>imhead</code>, <code>imstat</code>), <code>msexplore</code>
-  (<code>msexplore</code>, <code>plotms</code>) and <code>mstransform</code> (<code>mstransform</code>, <code>split</code>). Without
-  it the first hosted surface runs. Other executables host one surface.</li>
+  (<code>msexplore</code>, <code>plotms</code>) and <code>mstransform</code> (<code>mstransform</code>, <code>split</code>,
+  <code>hanningsmooth</code>, <code>importasdm</code>). Without it the first hosted surface runs.
+  Other executables host one surface.</li>
 <li><code>SOURCE</code> is exactly one of <code>--defaults</code> (the default), <code>--last</code>,
   <code>--last-successful</code> or <code>--params FILE</code>.</li>
 <li><code>OVERRIDES</code> are the flags the surface declares, or <code>--unset NAME</code>, which
@@ -1151,7 +1096,7 @@ only at CASA's
 default and refused at any other value, naming its issue; the wrapper's
 docstring lists them. The other wrappers take keyword arguments and return
 the <code>TaskCompletion</code>.
-<a href="../reference/casa-compatibility/">CASA compatibility</a> compares each surface
+<a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/">CASA compatibility</a> compares each surface
 with its CASA task.</p>
 <h2 id="what-profiles-intentionally-exclude">What profiles intentionally exclude<a class="headerlink" href="#what-profiles-intentionally-exclude" title="Permanent link">&para;</a></h2>
 <ul>

@@ -430,7 +430,7 @@
 <a href=#430 id=430 data-nosnippet>430</a>        <span class="kw">let </span>optional: Vec&lt;OptionalMainColumn&gt; =
 <a href=#431 id=431 data-nosnippet>431</a>            <span class="self">self</span>.columns.iter().map(|(column, <span class="kw">_</span>)| <span class="kw-2">*</span>column).collect();
 <a href=#432 id=432 data-nosnippet>432</a>        <span class="kw">let </span>builder = msv2_tables::builder(catalogue, <span class="kw-2">&amp;</span>optional);
-<a href=#433 id=433 data-nosnippet>433</a>        <span class="kw">let </span>(<span class="kw-2">mut </span>ms, writer) = <span class="kw">super</span>::Msv2MainWriter::create(staging, builder, <span class="self">self</span>.main.clone())<span class="question-mark">?</span>;
+<a href=#433 id=433 data-nosnippet>433</a>        <span class="kw">let </span><span class="kw-2">mut </span>ms = MeasurementSet::create(staging, builder).map_err(storage)<span class="question-mark">?</span>;
 <a href=#434 id=434 data-nosnippet>434</a>        <span class="kw">for </span>(column, unit) <span class="kw">in </span><span class="kw-2">&amp;</span><span class="self">self</span>.columns {
 <a href=#435 id=435 data-nosnippet>435</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(unit) = unit {
 <a href=#436 id=436 data-nosnippet>436</a>                TableQuantumDesc::with_unit(column.name(), unit)
@@ -458,7 +458,7 @@
 <a href=#458 id=458 data-nosnippet>458</a>                antennas: <span class="kw-2">&amp;</span>map.antennas,
 <a href=#459 id=459 data-nosnippet>459</a>            })
 <a href=#460 id=460 data-nosnippet>460</a>            .collect();
-<a href=#461 id=461 data-nosnippet>461</a>        msv2_pointing::write(<span class="kw-2">&amp;mut </span>ms, <span class="kw-2">&amp;</span>pointed)<span class="question-mark">?</span>;
+<a href=#461 id=461 data-nosnippet>461</a>        <span class="kw">let </span>generated_subtables = msv2_pointing::write(<span class="kw-2">&amp;mut </span>ms, <span class="kw-2">&amp;</span>pointed)<span class="question-mark">?</span>;
 <a href=#462 id=462 data-nosnippet>462</a>        <span class="comment">// CASA starts from the first input's SOURCE, including its virtual
 <a href=#463 id=463 data-nosnippet>463</a>        // model pointers. The retained records are carried by SourceRecord.
 <a href=#464 id=464 data-nosnippet>464</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(source) = <span class="self">self
@@ -481,283 +481,285 @@
 <a href=#481 id=481 data-nosnippet>481</a>            .iter()
 <a href=#482 id=482 data-nosnippet>482</a>            .map(|column| column.name())
 <a href=#483 id=483 data-nosnippet>483</a>            .partition(|name| name.ends_with(<span class="string">"_SPECTRUM"</span>));
-<a href=#484 id=484 data-nosnippet>484</a>        <span class="kw">let </span><span class="kw-2">mut </span>main = MainRows::start(
-<a href=#485 id=485 data-nosnippet>485</a>            writer,
-<a href=#486 id=486 data-nosnippet>486</a>            catalogue,
-<a href=#487 id=487 data-nosnippet>487</a>            (data, spectra),
-<a href=#488 id=488 data-nosnippet>488</a>            <span class="kw-2">&amp;</span><span class="self">self</span>.occupancy,
-<a href=#489 id=489 data-nosnippet>489</a>            layout,
-<a href=#490 id=490 data-nosnippet>490</a>            <span class="self">self</span>.padding,
-<a href=#491 id=491 data-nosnippet>491</a>        )<span class="question-mark">?</span>;
-<a href=#492 id=492 data-nosnippet>492</a>        <span class="kw">let </span><span class="kw-2">mut </span>report = CreationReport::default();
-<a href=#493 id=493 data-nosnippet>493</a>        <span class="kw">let </span><span class="kw-2">mut </span>row_states = RowStates::default();
-<a href=#494 id=494 data-nosnippet>494</a>        <span class="kw">let </span><span class="kw-2">mut </span>stored = <span class="kw">super</span>::stored_weights::StoredWeights::default();
-<a href=#495 id=495 data-nosnippet>495</a>        <span class="kw">for </span>(input, map) <span class="kw">in </span><span class="self">self</span>.inputs.iter().zip(<span class="kw-2">&amp;</span><span class="self">self</span>.combined.rows) {
-<a href=#496 id=496 data-nosnippet>496</a>            <span class="kw">let </span>observation = input.observation();
-<a href=#497 id=497 data-nosnippet>497</a>            <span class="kw">let </span><span class="kw-2">mut </span>ids = observation.catalogue().partition_ids();
-<a href=#498 id=498 data-nosnippet>498</a>            ids.sort_by_key(|id| map.partitions[id.<span class="number">0 </span><span class="kw">as </span>usize].output);
-<a href=#499 id=499 data-nosnippet>499</a>            <span class="kw">for </span>id <span class="kw">in </span>ids {
-<a href=#500 id=500 data-nosnippet>500</a>                <span class="kw">let </span>placement = <span class="kw-2">&amp;</span>map.partitions[id.<span class="number">0 </span><span class="kw">as </span>usize];
-<a href=#501 id=501 data-nosnippet>501</a>                <span class="kw">let </span>per_row = <span class="kw">match </span>(<span class="kw-2">&amp;</span>placement.state, input.msv2()) {
-<a href=#502 id=502 data-nosnippet>502</a>                    (StateIds::PerRow(<span class="kw">_</span>), <span class="prelude-val">Some</span>(msv2)) =&gt; <span class="prelude-val">Some</span>(msv2),
-<a href=#503 id=503 data-nosnippet>503</a>                    <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
-<a href=#504 id=504 data-nosnippet>504</a>                };
-<a href=#505 id=505 data-nosnippet>505</a>                row_states.restart();
-<a href=#506 id=506 data-nosnippet>506</a>                <span class="kw">let </span>read = lockstep::read(
-<a href=#507 id=507 data-nosnippet>507</a>                    observation,
-<a href=#508 id=508 data-nosnippet>508</a>                    id,
-<a href=#509 id=509 data-nosnippet>509</a>                    <span class="kw-2">&amp;</span>placement.groups,
-<a href=#510 id=510 data-nosnippet>510</a>                    Roles::ALL,
-<a href=#511 id=511 data-nosnippet>511</a>                    (<span class="self">self</span>.batch_bytes, <span class="prelude-val">None</span>),
-<a href=#512 id=512 data-nosnippet>512</a>                    |batches| {
-<a href=#513 id=513 data-nosnippet>513</a>                        <span class="kw">let </span>states = per_row
-<a href=#514 id=514 data-nosnippet>514</a>                            .map(|msv2| row_states.of(msv2, id, <span class="kw-2">&amp;</span>batches[<span class="number">0</span>]))
-<a href=#515 id=515 data-nosnippet>515</a>                            .transpose()<span class="question-mark">?</span>;
-<a href=#516 id=516 data-nosnippet>516</a>                        <span class="kw">let </span>original = <span class="kw">if let </span><span class="prelude-val">Some</span>(source) = input.msv2() {
-<a href=#517 id=517 data-nosnippet>517</a>                            stored.read(source, <span class="kw-2">&amp;</span>batches[<span class="number">0</span>])<span class="question-mark">?</span>;
-<a href=#518 id=518 data-nosnippet>518</a>                            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>stored)
-<a href=#519 id=519 data-nosnippet>519</a>                        } <span class="kw">else </span>{
-<a href=#520 id=520 data-nosnippet>520</a>                            <span class="prelude-val">None
-<a href=#521 id=521 data-nosnippet>521</a>                        </span>};
-<a href=#522 id=522 data-nosnippet>522</a>                        main.push(map, batches, states, original)
-<a href=#523 id=523 data-nosnippet>523</a>                    },
-<a href=#524 id=524 data-nosnippet>524</a>                )<span class="question-mark">?</span>;
-<a href=#525 id=525 data-nosnippet>525</a>                report.partitions += <span class="number">1</span>;
-<a href=#526 id=526 data-nosnippet>526</a>                report.batches += read.batches;
-<a href=#527 id=527 data-nosnippet>527</a>                report.samples += read.samples;
-<a href=#528 id=528 data-nosnippet>528</a>            }
-<a href=#529 id=529 data-nosnippet>529</a>        }
-<a href=#530 id=530 data-nosnippet>530</a>        report.rows = main.finish(<span class="kw-2">&amp;mut </span>ms)<span class="question-mark">?</span>;
-<a href=#531 id=531 data-nosnippet>531</a>        msv2_ephemeris::write_tables(staging, catalogue, <span class="kw-2">&amp;</span><span class="self">self</span>.creation_date)<span class="question-mark">?</span>;
-<a href=#532 id=532 data-nosnippet>532</a>        <span class="prelude-val">Ok</span>(report)
-<a href=#533 id=533 data-nosnippet>533</a>    }
-<a href=#534 id=534 data-nosnippet>534</a>}
-<a href=#535 id=535 data-nosnippet>535</a>
-<a href=#536 id=536 data-nosnippet>536</a><span class="doccomment">/// The data groups to write: `requested`, or each input's active groups,
-<a href=#537 id=537 data-nosnippet>537</a>/// `base` first.
-<a href=#538 id=538 data-nosnippet>538</a></span><span class="kw">fn </span>selected_groups(
-<a href=#539 id=539 data-nosnippet>539</a>    inputs: <span class="kw-2">&amp;</span>[Input],
-<a href=#540 id=540 data-nosnippet>540</a>    requested: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>[String]&gt;,
-<a href=#541 id=541 data-nosnippet>541</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;String&gt;, ObservationError&gt; {
-<a href=#542 id=542 data-nosnippet>542</a>    <span class="kw">let </span>groups: Vec&lt;String&gt; = <span class="kw">match </span>requested {
-<a href=#543 id=543 data-nosnippet>543</a>        <span class="prelude-val">Some</span>(requested) =&gt; requested.to_vec(),
-<a href=#544 id=544 data-nosnippet>544</a>        <span class="prelude-val">None </span>=&gt; losses::default_groups(
-<a href=#545 id=545 data-nosnippet>545</a>            inputs
-<a href=#546 id=546 data-nosnippet>546</a>                .iter()
-<a href=#547 id=547 data-nosnippet>547</a>                .map(|input| input.observation().catalogue().as_ref()),
-<a href=#548 id=548 data-nosnippet>548</a>        ),
-<a href=#549 id=549 data-nosnippet>549</a>    };
-<a href=#550 id=550 data-nosnippet>550</a>    <span class="kw">if </span>groups.first().map(String::as_str) != <span class="prelude-val">Some</span>(<span class="string">"base"</span>) {
-<a href=#551 id=551 data-nosnippet>551</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(request_error(
-<a href=#552 id=552 data-nosnippet>552</a>            <span class="string">"a MeasurementSet is written with the base data group first"</span>,
-<a href=#553 id=553 data-nosnippet>553</a>        ));
-<a href=#554 id=554 data-nosnippet>554</a>    }
-<a href=#555 id=555 data-nosnippet>555</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(group) = groups
-<a href=#556 id=556 data-nosnippet>556</a>        .iter()
-<a href=#557 id=557 data-nosnippet>557</a>        .enumerate()
-<a href=#558 id=558 data-nosnippet>558</a>        .find_map(|(index, group)| groups[..index].contains(group).then_some(group))
-<a href=#559 id=559 data-nosnippet>559</a>    {
-<a href=#560 id=560 data-nosnippet>560</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(request_error(<span class="macro">format!</span>(
-<a href=#561 id=561 data-nosnippet>561</a>            <span class="string">"data group {group} is selected twice"
-<a href=#562 id=562 data-nosnippet>562</a>        </span>)));
-<a href=#563 id=563 data-nosnippet>563</a>    }
-<a href=#564 id=564 data-nosnippet>564</a>    <span class="prelude-val">Ok</span>(groups)
-<a href=#565 id=565 data-nosnippet>565</a>}
-<a href=#566 id=566 data-nosnippet>566</a>
-<a href=#567 id=567 data-nosnippet>567</a><span class="doccomment">/// The MSv2 column of a data group, as XRADIO's converter names them.
-<a href=#568 id=568 data-nosnippet>568</a></span><span class="kw">fn </span>column(group: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;OptionalMainColumn, ObservationError&gt; {
-<a href=#569 id=569 data-nosnippet>569</a>    <span class="kw">match </span>group {
-<a href=#570 id=570 data-nosnippet>570</a>        <span class="string">"base" </span>=&gt; <span class="prelude-val">Ok</span>(OptionalMainColumn::Data),
-<a href=#571 id=571 data-nosnippet>571</a>        <span class="string">"corrected" </span>=&gt; <span class="prelude-val">Ok</span>(OptionalMainColumn::CorrectedData),
-<a href=#572 id=572 data-nosnippet>572</a>        <span class="string">"model" </span>=&gt; <span class="prelude-val">Ok</span>(OptionalMainColumn::ModelData),
-<a href=#573 id=573 data-nosnippet>573</a>        other =&gt; <span class="prelude-val">Err</span>(request_error(<span class="macro">format!</span>(
-<a href=#574 id=574 data-nosnippet>574</a>            <span class="string">"data group {other} has no MSv2 column: base (DATA), corrected \
-<a href=#575 id=575 data-nosnippet>575</a>             (CORRECTED_DATA) and model (MODEL_DATA) have"
-<a href=#576 id=576 data-nosnippet>576</a>        </span>))),
-<a href=#577 id=577 data-nosnippet>577</a>    }
-<a href=#578 id=578 data-nosnippet>578</a>}
-<a href=#579 id=579 data-nosnippet>579</a>
-<a href=#580 id=580 data-nosnippet>580</a><span class="doccomment">/// The `QuantumUnits` a column of `units` declares: none for undeclared
-<a href=#581 id=581 data-nosnippet>581</a>/// units, as CASA's `DATA` declares none.
-<a href=#582 id=582 data-nosnippet>582</a></span><span class="kw">fn </span>unit(units: <span class="kw-2">&amp;</span>VisibilityUnits) -&gt; <span class="prelude-ty">Option</span>&lt;String&gt; {
-<a href=#583 id=583 data-nosnippet>583</a>    <span class="kw">match </span>units {
-<a href=#584 id=584 data-nosnippet>584</a>        VisibilityUnits::Undeclared =&gt; <span class="prelude-val">None</span>,
-<a href=#585 id=585 data-nosnippet>585</a>        VisibilityUnits::Jansky =&gt; <span class="prelude-val">Some</span>(<span class="string">"Jy"</span>.to_string()),
-<a href=#586 id=586 data-nosnippet>586</a>        VisibilityUnits::Declared(unit) =&gt; <span class="prelude-val">Some</span>(unit.clone()),
-<a href=#587 id=587 data-nosnippet>587</a>    }
-<a href=#588 id=588 data-nosnippet>588</a>}
-<a href=#589 id=589 data-nosnippet>589</a>
-<a href=#590 id=590 data-nosnippet>590</a><span class="doccomment">/// Refuse what the MSv2 written cannot say: another time scale than UTC
-<a href=#591 id=591 data-nosnippet>591</a>/// (`TIME` is written with the MeasurementSet's default reference), a feed
-<a href=#592 id=592 data-nosnippet>592</a>/// other than the one `FEED` row per antenna the writer writes, a window
-<a href=#593 id=593 data-nosnippet>593</a>/// without channels, a field in another frame than J2000, what its
-<a href=#594 id=594 data-nosnippet>594</a>/// subtables cannot say ([`msv2_tables::refuse_unwritable`]) and an
-<a href=#595 id=595 data-nosnippet>595</a>/// ephemeris its table cannot hold ([`msv2_ephemeris::refuse_unwritable`]).
-<a href=#596 id=596 data-nosnippet>596</a></span><span class="kw">fn </span>refuse_unwritable(catalogue: <span class="kw-2">&amp;</span>Catalogue, preserve_scans: bool) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
-<a href=#597 id=597 data-nosnippet>597</a>    <span class="kw">if </span>catalogue
-<a href=#598 id=598 data-nosnippet>598</a>        .fields
-<a href=#599 id=599 data-nosnippet>599</a>        .iter()
-<a href=#600 id=600 data-nosnippet>600</a>        .any(|field| field.phase_centre.refer() != DirectionRef::J2000)
-<a href=#601 id=601 data-nosnippet>601</a>    {
-<a href=#602 id=602 data-nosnippet>602</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::Unsupported {
-<a href=#603 id=603 data-nosnippet>603</a>            what: <span class="string">"writing MSv2 fields in another frame than J2000"</span>,
-<a href=#604 id=604 data-nosnippet>604</a>        });
-<a href=#605 id=605 data-nosnippet>605</a>    }
-<a href=#606 id=606 data-nosnippet>606</a>    <span class="kw">for </span>entry <span class="kw">in </span><span class="kw-2">&amp;</span>catalogue.partitions {
-<a href=#607 id=607 data-nosnippet>607</a>        <span class="kw">if </span>entry.frequencies_hz.is_empty() {
-<a href=#608 id=608 data-nosnippet>608</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::Unsupported {
-<a href=#609 id=609 data-nosnippet>609</a>                what: <span class="string">"writing an MSv2 spectral window without channels"</span>,
-<a href=#610 id=610 data-nosnippet>610</a>            });
-<a href=#611 id=611 data-nosnippet>611</a>        }
-<a href=#612 id=612 data-nosnippet>612</a>        <span class="kw">if </span>entry.time_scale != EpochRef::UTC {
-<a href=#613 id=613 data-nosnippet>613</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::Unsupported {
-<a href=#614 id=614 data-nosnippet>614</a>                what: <span class="string">"writing MSv2 times in another scale than UTC"</span>,
-<a href=#615 id=615 data-nosnippet>615</a>            });
-<a href=#616 id=616 data-nosnippet>616</a>        }
-<a href=#617 id=617 data-nosnippet>617</a>        <span class="kw">if </span>entry.feeds.is_some_and(|feeds| feeds != [<span class="number">0</span>, <span class="number">0</span>]) {
-<a href=#618 id=618 data-nosnippet>618</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::Unsupported {
-<a href=#619 id=619 data-nosnippet>619</a>                what: <span class="string">"writing MSv2 rows of feeds other than 0"</span>,
-<a href=#620 id=620 data-nosnippet>620</a>            });
-<a href=#621 id=621 data-nosnippet>621</a>        }
-<a href=#622 id=622 data-nosnippet>622</a>    }
-<a href=#623 id=623 data-nosnippet>623</a>    msv2_tables::refuse_unwritable(catalogue, preserve_scans)<span class="question-mark">?</span>;
-<a href=#624 id=624 data-nosnippet>624</a>    msv2_ephemeris::refuse_unwritable(catalogue)
-<a href=#625 id=625 data-nosnippet>625</a>}
-<a href=#626 id=626 data-nosnippet>626</a>
-<a href=#627 id=627 data-nosnippet>627</a><span class="doccomment">/// What reopening the written MeasurementSet gives of `combined`, whose
-<a href=#628 id=628 data-nosnippet>628</a>/// subtables `layout` places and read back as `subtables` with MAIN's
-<a href=#629 id=629 data-nosnippet>629</a>/// `uvw_frame`: every entity as the adapter reads it from the subtables
-<a href=#630 id=630 data-nosnippet>630</a>/// written (the members written as MSv2's defaults, and the states written
-<a href=#631 id=631 data-nosnippet>631</a>/// for intents, included); each partition naming the `SPECTRAL_WINDOW` row
-<a href=#632 id=632 data-nosnippet>632</a>/// and the states and feeds its rows are written with, its data groups' UVW
-<a href=#633 id=633 data-nosnippet>633</a>/// in the frame MAIN's keywords give, in the order the MSv2 reader keys
-<a href=#634 id=634 data-nosnippet>634</a>/// them (data description, `OBS_MODE`, observation).
-<a href=#635 id=635 data-nosnippet>635</a></span><span class="kw">fn </span>written(
-<a href=#636 id=636 data-nosnippet>636</a>    combined: <span class="kw-2">&amp;</span>Combined,
-<a href=#637 id=637 data-nosnippet>637</a>    layout: <span class="kw-2">&amp;</span>msv2_tables::Layout,
-<a href=#638 id=638 data-nosnippet>638</a>    (subtables, uvw_frame): (Catalogue, casa_observation::UvwFrame),
-<a href=#639 id=639 data-nosnippet>639</a>) -&gt; Catalogue {
-<a href=#640 id=640 data-nosnippet>640</a>    <span class="kw">let </span><span class="kw-2">mut </span>catalogue = Catalogue {
-<a href=#641 id=641 data-nosnippet>641</a>        scans: combined.catalogue.scans.clone(),
-<a href=#642 id=642 data-nosnippet>642</a>        partitions: combined.catalogue.partitions.clone(),
-<a href=#643 id=643 data-nosnippet>643</a>        ..subtables
-<a href=#644 id=644 data-nosnippet>644</a>    };
-<a href=#645 id=645 data-nosnippet>645</a>    <span class="comment">// The ephemerides fields follow are written as tables of their own
-<a href=#646 id=646 data-nosnippet>646</a>    // beside the subtables rehearsed (`msv2_ephemeris`).
-<a href=#647 id=647 data-nosnippet>647</a>    </span><span class="kw">for </span>(field, merged) <span class="kw">in </span>catalogue.fields.iter_mut().zip(<span class="kw-2">&amp;</span>combined.catalogue.fields) {
-<a href=#648 id=648 data-nosnippet>648</a>        field.ephemeris.clone_from(<span class="kw-2">&amp;</span>merged.ephemeris);
-<a href=#649 id=649 data-nosnippet>649</a>    }
-<a href=#650 id=650 data-nosnippet>650</a>    <span class="kw">for </span>(output, entry) <span class="kw">in </span>catalogue.partitions.iter_mut().enumerate() {
-<a href=#651 id=651 data-nosnippet>651</a>        entry.window = casa_observation::WindowId(
-<a href=#652 id=652 data-nosnippet>652</a>            u32::try_from(layout.spectral_window[output]).expect(<span class="string">"a written window row"</span>),
-<a href=#653 id=653 data-nosnippet>653</a>        );
-<a href=#654 id=654 data-nosnippet>654</a>        <span class="comment">// Every row is written with feeds 0, which `refuse_unwritable` has
-<a href=#655 id=655 data-nosnippet>655</a>        // checked an MSv2 input states.
-<a href=#656 id=656 data-nosnippet>656</a>        </span>entry.feeds = <span class="prelude-val">Some</span>([<span class="number">0</span>, <span class="number">0</span>]);
-<a href=#657 id=657 data-nosnippet>657</a>        <span class="kw">for </span>group <span class="kw">in </span><span class="kw-2">&amp;mut </span>entry.data_groups {
-<a href=#658 id=658 data-nosnippet>658</a>            group.uvw_frame = uvw_frame;
-<a href=#659 id=659 data-nosnippet>659</a>        }
-<a href=#660 id=660 data-nosnippet>660</a>        <span class="kw">let </span><span class="kw-2">mut </span>states: Vec&lt;casa_observation::StateId&gt; = combined.contributors[output]
-<a href=#661 id=661 data-nosnippet>661</a>            .iter()
-<a href=#662 id=662 data-nosnippet>662</a>            .flat_map(
-<a href=#663 id=663 data-nosnippet>663</a>                |(input, id)| <span class="kw">match </span><span class="kw-2">&amp;</span>combined.rows[<span class="kw-2">*</span>input].partitions[id.<span class="number">0 </span><span class="kw">as </span>usize].state {
-<a href=#664 id=664 data-nosnippet>664</a>                    StateIds::One(state) =&gt; <span class="macro">vec!</span>[<span class="kw-2">*</span>state],
-<a href=#665 id=665 data-nosnippet>665</a>                    StateIds::Intents =&gt; layout.intent_states[output].into_iter().collect(),
-<a href=#666 id=666 data-nosnippet>666</a>                    StateIds::PerRow(states) =&gt; states.clone(),
-<a href=#667 id=667 data-nosnippet>667</a>                },
-<a href=#668 id=668 data-nosnippet>668</a>            )
-<a href=#669 id=669 data-nosnippet>669</a>            .filter_map(|state| u32::try_from(state).ok().map(casa_observation::StateId))
-<a href=#670 id=670 data-nosnippet>670</a>            .collect();
-<a href=#671 id=671 data-nosnippet>671</a>        states.sort_unstable();
-<a href=#672 id=672 data-nosnippet>672</a>        states.dedup();
-<a href=#673 id=673 data-nosnippet>673</a>        entry.states = states;
-<a href=#674 id=674 data-nosnippet>674</a>    }
-<a href=#675 id=675 data-nosnippet>675</a>    <span class="kw">let </span><span class="kw-2">mut </span>order: Vec&lt;usize&gt; = (<span class="number">0</span>..catalogue.partitions.len()).collect();
-<a href=#676 id=676 data-nosnippet>676</a>    order.sort_by(|a, b| {
-<a href=#677 id=677 data-nosnippet>677</a>        (
-<a href=#678 id=678 data-nosnippet>678</a>            layout.data_description[<span class="kw-2">*</span>a],
-<a href=#679 id=679 data-nosnippet>679</a>            <span class="kw-2">&amp;</span>combined.modes[<span class="kw-2">*</span>a],
-<a href=#680 id=680 data-nosnippet>680</a>            catalogue.partitions[<span class="kw-2">*</span>a].observation,
-<a href=#681 id=681 data-nosnippet>681</a>        )
-<a href=#682 id=682 data-nosnippet>682</a>            .cmp(<span class="kw-2">&amp;</span>(
-<a href=#683 id=683 data-nosnippet>683</a>                layout.data_description[<span class="kw-2">*</span>b],
-<a href=#684 id=684 data-nosnippet>684</a>                <span class="kw-2">&amp;</span>combined.modes[<span class="kw-2">*</span>b],
-<a href=#685 id=685 data-nosnippet>685</a>                catalogue.partitions[<span class="kw-2">*</span>b].observation,
-<a href=#686 id=686 data-nosnippet>686</a>            ))
-<a href=#687 id=687 data-nosnippet>687</a>    });
-<a href=#688 id=688 data-nosnippet>688</a>    <span class="kw">let </span>partitions = std::mem::take(<span class="kw-2">&amp;mut </span>catalogue.partitions);
-<a href=#689 id=689 data-nosnippet>689</a>    catalogue.partitions = order
-<a href=#690 id=690 data-nosnippet>690</a>        .into_iter()
-<a href=#691 id=691 data-nosnippet>691</a>        .map(|index| partitions[index].clone())
-<a href=#692 id=692 data-nosnippet>692</a>        .collect();
-<a href=#693 id=693 data-nosnippet>693</a>    catalogue
-<a href=#694 id=694 data-nosnippet>694</a>}
-<a href=#695 id=695 data-nosnippet>695</a>
-<a href=#696 id=696 data-nosnippet>696</a><span class="doccomment">/// An in-memory MeasurementSet holding no rows and the subtables an MSv2
-<a href=#697 id=697 data-nosnippet>697</a>/// converted from `observation` would hold, and the `SPECTRAL_WINDOW` and
-<a href=#698 id=698 data-nosnippet>698</a>/// `DATA_DESCRIPTION` rows of each partition: the namespace a calibration
-<a href=#699 id=699 data-nosnippet>699</a>/// table solved on an MSv4 store persists. Antennas, fields and sessions
-<a href=#700 id=700 data-nosnippet>700</a>/// keep their catalogue order.
-<a href=#701 id=701 data-nosnippet>701</a>///
-<a href=#702 id=702 data-nosnippet>702</a>/// # Errors
+<a href=#484 id=484 data-nosnippet>484</a>        <span class="kw">let </span>writer = <span class="kw">super</span>::Msv2MainWriter::start(staging, <span class="self">self</span>.main.clone())<span class="question-mark">?</span>;
+<a href=#485 id=485 data-nosnippet>485</a>        <span class="kw">let </span><span class="kw-2">mut </span>main = MainRows::start(
+<a href=#486 id=486 data-nosnippet>486</a>            writer,
+<a href=#487 id=487 data-nosnippet>487</a>            catalogue,
+<a href=#488 id=488 data-nosnippet>488</a>            (data, spectra),
+<a href=#489 id=489 data-nosnippet>489</a>            <span class="kw-2">&amp;</span><span class="self">self</span>.occupancy,
+<a href=#490 id=490 data-nosnippet>490</a>            layout,
+<a href=#491 id=491 data-nosnippet>491</a>            <span class="self">self</span>.padding,
+<a href=#492 id=492 data-nosnippet>492</a>        )<span class="question-mark">?</span>;
+<a href=#493 id=493 data-nosnippet>493</a>        <span class="kw">let </span><span class="kw-2">mut </span>report = CreationReport::default();
+<a href=#494 id=494 data-nosnippet>494</a>        <span class="kw">let </span><span class="kw-2">mut </span>row_states = RowStates::default();
+<a href=#495 id=495 data-nosnippet>495</a>        <span class="kw">let </span><span class="kw-2">mut </span>stored = <span class="kw">super</span>::stored_weights::StoredWeights::default();
+<a href=#496 id=496 data-nosnippet>496</a>        <span class="kw">for </span>(input, map) <span class="kw">in </span><span class="self">self</span>.inputs.iter().zip(<span class="kw-2">&amp;</span><span class="self">self</span>.combined.rows) {
+<a href=#497 id=497 data-nosnippet>497</a>            <span class="kw">let </span>observation = input.observation();
+<a href=#498 id=498 data-nosnippet>498</a>            <span class="kw">let </span><span class="kw-2">mut </span>ids = observation.catalogue().partition_ids();
+<a href=#499 id=499 data-nosnippet>499</a>            ids.sort_by_key(|id| map.partitions[id.<span class="number">0 </span><span class="kw">as </span>usize].output);
+<a href=#500 id=500 data-nosnippet>500</a>            <span class="kw">for </span>id <span class="kw">in </span>ids {
+<a href=#501 id=501 data-nosnippet>501</a>                <span class="kw">let </span>placement = <span class="kw-2">&amp;</span>map.partitions[id.<span class="number">0 </span><span class="kw">as </span>usize];
+<a href=#502 id=502 data-nosnippet>502</a>                <span class="kw">let </span>per_row = <span class="kw">match </span>(<span class="kw-2">&amp;</span>placement.state, input.msv2()) {
+<a href=#503 id=503 data-nosnippet>503</a>                    (StateIds::PerRow(<span class="kw">_</span>), <span class="prelude-val">Some</span>(msv2)) =&gt; <span class="prelude-val">Some</span>(msv2),
+<a href=#504 id=504 data-nosnippet>504</a>                    <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#505 id=505 data-nosnippet>505</a>                };
+<a href=#506 id=506 data-nosnippet>506</a>                row_states.restart();
+<a href=#507 id=507 data-nosnippet>507</a>                <span class="kw">let </span>read = lockstep::read(
+<a href=#508 id=508 data-nosnippet>508</a>                    observation,
+<a href=#509 id=509 data-nosnippet>509</a>                    id,
+<a href=#510 id=510 data-nosnippet>510</a>                    <span class="kw-2">&amp;</span>placement.groups,
+<a href=#511 id=511 data-nosnippet>511</a>                    Roles::ALL,
+<a href=#512 id=512 data-nosnippet>512</a>                    (<span class="self">self</span>.batch_bytes, <span class="prelude-val">None</span>),
+<a href=#513 id=513 data-nosnippet>513</a>                    |batches| {
+<a href=#514 id=514 data-nosnippet>514</a>                        <span class="kw">let </span>states = per_row
+<a href=#515 id=515 data-nosnippet>515</a>                            .map(|msv2| row_states.of(msv2, id, <span class="kw-2">&amp;</span>batches[<span class="number">0</span>]))
+<a href=#516 id=516 data-nosnippet>516</a>                            .transpose()<span class="question-mark">?</span>;
+<a href=#517 id=517 data-nosnippet>517</a>                        <span class="kw">let </span>original = <span class="kw">if let </span><span class="prelude-val">Some</span>(source) = input.msv2() {
+<a href=#518 id=518 data-nosnippet>518</a>                            stored.read(source, <span class="kw-2">&amp;</span>batches[<span class="number">0</span>])<span class="question-mark">?</span>;
+<a href=#519 id=519 data-nosnippet>519</a>                            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>stored)
+<a href=#520 id=520 data-nosnippet>520</a>                        } <span class="kw">else </span>{
+<a href=#521 id=521 data-nosnippet>521</a>                            <span class="prelude-val">None
+<a href=#522 id=522 data-nosnippet>522</a>                        </span>};
+<a href=#523 id=523 data-nosnippet>523</a>                        main.push(map, batches, states, original)
+<a href=#524 id=524 data-nosnippet>524</a>                    },
+<a href=#525 id=525 data-nosnippet>525</a>                )<span class="question-mark">?</span>;
+<a href=#526 id=526 data-nosnippet>526</a>                report.partitions += <span class="number">1</span>;
+<a href=#527 id=527 data-nosnippet>527</a>                report.batches += read.batches;
+<a href=#528 id=528 data-nosnippet>528</a>                report.samples += read.samples;
+<a href=#529 id=529 data-nosnippet>529</a>            }
+<a href=#530 id=530 data-nosnippet>530</a>        }
+<a href=#531 id=531 data-nosnippet>531</a>        report.rows = main.finish(<span class="kw-2">&amp;mut </span>ms, <span class="kw-2">&amp;</span>generated_subtables)<span class="question-mark">?</span>;
+<a href=#532 id=532 data-nosnippet>532</a>        drop(generated_subtables);
+<a href=#533 id=533 data-nosnippet>533</a>        msv2_ephemeris::write_tables(staging, catalogue, <span class="kw-2">&amp;</span><span class="self">self</span>.creation_date)<span class="question-mark">?</span>;
+<a href=#534 id=534 data-nosnippet>534</a>        <span class="prelude-val">Ok</span>(report)
+<a href=#535 id=535 data-nosnippet>535</a>    }
+<a href=#536 id=536 data-nosnippet>536</a>}
+<a href=#537 id=537 data-nosnippet>537</a>
+<a href=#538 id=538 data-nosnippet>538</a><span class="doccomment">/// The data groups to write: `requested`, or each input's active groups,
+<a href=#539 id=539 data-nosnippet>539</a>/// `base` first.
+<a href=#540 id=540 data-nosnippet>540</a></span><span class="kw">fn </span>selected_groups(
+<a href=#541 id=541 data-nosnippet>541</a>    inputs: <span class="kw-2">&amp;</span>[Input],
+<a href=#542 id=542 data-nosnippet>542</a>    requested: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>[String]&gt;,
+<a href=#543 id=543 data-nosnippet>543</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;String&gt;, ObservationError&gt; {
+<a href=#544 id=544 data-nosnippet>544</a>    <span class="kw">let </span>groups: Vec&lt;String&gt; = <span class="kw">match </span>requested {
+<a href=#545 id=545 data-nosnippet>545</a>        <span class="prelude-val">Some</span>(requested) =&gt; requested.to_vec(),
+<a href=#546 id=546 data-nosnippet>546</a>        <span class="prelude-val">None </span>=&gt; losses::default_groups(
+<a href=#547 id=547 data-nosnippet>547</a>            inputs
+<a href=#548 id=548 data-nosnippet>548</a>                .iter()
+<a href=#549 id=549 data-nosnippet>549</a>                .map(|input| input.observation().catalogue().as_ref()),
+<a href=#550 id=550 data-nosnippet>550</a>        ),
+<a href=#551 id=551 data-nosnippet>551</a>    };
+<a href=#552 id=552 data-nosnippet>552</a>    <span class="kw">if </span>groups.first().map(String::as_str) != <span class="prelude-val">Some</span>(<span class="string">"base"</span>) {
+<a href=#553 id=553 data-nosnippet>553</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(request_error(
+<a href=#554 id=554 data-nosnippet>554</a>            <span class="string">"a MeasurementSet is written with the base data group first"</span>,
+<a href=#555 id=555 data-nosnippet>555</a>        ));
+<a href=#556 id=556 data-nosnippet>556</a>    }
+<a href=#557 id=557 data-nosnippet>557</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(group) = groups
+<a href=#558 id=558 data-nosnippet>558</a>        .iter()
+<a href=#559 id=559 data-nosnippet>559</a>        .enumerate()
+<a href=#560 id=560 data-nosnippet>560</a>        .find_map(|(index, group)| groups[..index].contains(group).then_some(group))
+<a href=#561 id=561 data-nosnippet>561</a>    {
+<a href=#562 id=562 data-nosnippet>562</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(request_error(<span class="macro">format!</span>(
+<a href=#563 id=563 data-nosnippet>563</a>            <span class="string">"data group {group} is selected twice"
+<a href=#564 id=564 data-nosnippet>564</a>        </span>)));
+<a href=#565 id=565 data-nosnippet>565</a>    }
+<a href=#566 id=566 data-nosnippet>566</a>    <span class="prelude-val">Ok</span>(groups)
+<a href=#567 id=567 data-nosnippet>567</a>}
+<a href=#568 id=568 data-nosnippet>568</a>
+<a href=#569 id=569 data-nosnippet>569</a><span class="doccomment">/// The MSv2 column of a data group, as XRADIO's converter names them.
+<a href=#570 id=570 data-nosnippet>570</a></span><span class="kw">fn </span>column(group: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;OptionalMainColumn, ObservationError&gt; {
+<a href=#571 id=571 data-nosnippet>571</a>    <span class="kw">match </span>group {
+<a href=#572 id=572 data-nosnippet>572</a>        <span class="string">"base" </span>=&gt; <span class="prelude-val">Ok</span>(OptionalMainColumn::Data),
+<a href=#573 id=573 data-nosnippet>573</a>        <span class="string">"corrected" </span>=&gt; <span class="prelude-val">Ok</span>(OptionalMainColumn::CorrectedData),
+<a href=#574 id=574 data-nosnippet>574</a>        <span class="string">"model" </span>=&gt; <span class="prelude-val">Ok</span>(OptionalMainColumn::ModelData),
+<a href=#575 id=575 data-nosnippet>575</a>        other =&gt; <span class="prelude-val">Err</span>(request_error(<span class="macro">format!</span>(
+<a href=#576 id=576 data-nosnippet>576</a>            <span class="string">"data group {other} has no MSv2 column: base (DATA), corrected \
+<a href=#577 id=577 data-nosnippet>577</a>             (CORRECTED_DATA) and model (MODEL_DATA) have"
+<a href=#578 id=578 data-nosnippet>578</a>        </span>))),
+<a href=#579 id=579 data-nosnippet>579</a>    }
+<a href=#580 id=580 data-nosnippet>580</a>}
+<a href=#581 id=581 data-nosnippet>581</a>
+<a href=#582 id=582 data-nosnippet>582</a><span class="doccomment">/// The `QuantumUnits` a column of `units` declares: none for undeclared
+<a href=#583 id=583 data-nosnippet>583</a>/// units, as CASA's `DATA` declares none.
+<a href=#584 id=584 data-nosnippet>584</a></span><span class="kw">fn </span>unit(units: <span class="kw-2">&amp;</span>VisibilityUnits) -&gt; <span class="prelude-ty">Option</span>&lt;String&gt; {
+<a href=#585 id=585 data-nosnippet>585</a>    <span class="kw">match </span>units {
+<a href=#586 id=586 data-nosnippet>586</a>        VisibilityUnits::Undeclared =&gt; <span class="prelude-val">None</span>,
+<a href=#587 id=587 data-nosnippet>587</a>        VisibilityUnits::Jansky =&gt; <span class="prelude-val">Some</span>(<span class="string">"Jy"</span>.to_string()),
+<a href=#588 id=588 data-nosnippet>588</a>        VisibilityUnits::Declared(unit) =&gt; <span class="prelude-val">Some</span>(unit.clone()),
+<a href=#589 id=589 data-nosnippet>589</a>    }
+<a href=#590 id=590 data-nosnippet>590</a>}
+<a href=#591 id=591 data-nosnippet>591</a>
+<a href=#592 id=592 data-nosnippet>592</a><span class="doccomment">/// Refuse what the MSv2 written cannot say: another time scale than UTC
+<a href=#593 id=593 data-nosnippet>593</a>/// (`TIME` is written with the MeasurementSet's default reference), a feed
+<a href=#594 id=594 data-nosnippet>594</a>/// other than the one `FEED` row per antenna the writer writes, a window
+<a href=#595 id=595 data-nosnippet>595</a>/// without channels, a field in another frame than J2000, what its
+<a href=#596 id=596 data-nosnippet>596</a>/// subtables cannot say ([`msv2_tables::refuse_unwritable`]) and an
+<a href=#597 id=597 data-nosnippet>597</a>/// ephemeris its table cannot hold ([`msv2_ephemeris::refuse_unwritable`]).
+<a href=#598 id=598 data-nosnippet>598</a></span><span class="kw">fn </span>refuse_unwritable(catalogue: <span class="kw-2">&amp;</span>Catalogue, preserve_scans: bool) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
+<a href=#599 id=599 data-nosnippet>599</a>    <span class="kw">if </span>catalogue
+<a href=#600 id=600 data-nosnippet>600</a>        .fields
+<a href=#601 id=601 data-nosnippet>601</a>        .iter()
+<a href=#602 id=602 data-nosnippet>602</a>        .any(|field| field.phase_centre.refer() != DirectionRef::J2000)
+<a href=#603 id=603 data-nosnippet>603</a>    {
+<a href=#604 id=604 data-nosnippet>604</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::Unsupported {
+<a href=#605 id=605 data-nosnippet>605</a>            what: <span class="string">"writing MSv2 fields in another frame than J2000"</span>,
+<a href=#606 id=606 data-nosnippet>606</a>        });
+<a href=#607 id=607 data-nosnippet>607</a>    }
+<a href=#608 id=608 data-nosnippet>608</a>    <span class="kw">for </span>entry <span class="kw">in </span><span class="kw-2">&amp;</span>catalogue.partitions {
+<a href=#609 id=609 data-nosnippet>609</a>        <span class="kw">if </span>entry.frequencies_hz.is_empty() {
+<a href=#610 id=610 data-nosnippet>610</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::Unsupported {
+<a href=#611 id=611 data-nosnippet>611</a>                what: <span class="string">"writing an MSv2 spectral window without channels"</span>,
+<a href=#612 id=612 data-nosnippet>612</a>            });
+<a href=#613 id=613 data-nosnippet>613</a>        }
+<a href=#614 id=614 data-nosnippet>614</a>        <span class="kw">if </span>entry.time_scale != EpochRef::UTC {
+<a href=#615 id=615 data-nosnippet>615</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::Unsupported {
+<a href=#616 id=616 data-nosnippet>616</a>                what: <span class="string">"writing MSv2 times in another scale than UTC"</span>,
+<a href=#617 id=617 data-nosnippet>617</a>            });
+<a href=#618 id=618 data-nosnippet>618</a>        }
+<a href=#619 id=619 data-nosnippet>619</a>        <span class="kw">if </span>entry.feeds.is_some_and(|feeds| feeds != [<span class="number">0</span>, <span class="number">0</span>]) {
+<a href=#620 id=620 data-nosnippet>620</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::Unsupported {
+<a href=#621 id=621 data-nosnippet>621</a>                what: <span class="string">"writing MSv2 rows of feeds other than 0"</span>,
+<a href=#622 id=622 data-nosnippet>622</a>            });
+<a href=#623 id=623 data-nosnippet>623</a>        }
+<a href=#624 id=624 data-nosnippet>624</a>    }
+<a href=#625 id=625 data-nosnippet>625</a>    msv2_tables::refuse_unwritable(catalogue, preserve_scans)<span class="question-mark">?</span>;
+<a href=#626 id=626 data-nosnippet>626</a>    msv2_ephemeris::refuse_unwritable(catalogue)
+<a href=#627 id=627 data-nosnippet>627</a>}
+<a href=#628 id=628 data-nosnippet>628</a>
+<a href=#629 id=629 data-nosnippet>629</a><span class="doccomment">/// What reopening the written MeasurementSet gives of `combined`, whose
+<a href=#630 id=630 data-nosnippet>630</a>/// subtables `layout` places and read back as `subtables` with MAIN's
+<a href=#631 id=631 data-nosnippet>631</a>/// `uvw_frame`: every entity as the adapter reads it from the subtables
+<a href=#632 id=632 data-nosnippet>632</a>/// written (the members written as MSv2's defaults, and the states written
+<a href=#633 id=633 data-nosnippet>633</a>/// for intents, included); each partition naming the `SPECTRAL_WINDOW` row
+<a href=#634 id=634 data-nosnippet>634</a>/// and the states and feeds its rows are written with, its data groups' UVW
+<a href=#635 id=635 data-nosnippet>635</a>/// in the frame MAIN's keywords give, in the order the MSv2 reader keys
+<a href=#636 id=636 data-nosnippet>636</a>/// them (data description, `OBS_MODE`, observation).
+<a href=#637 id=637 data-nosnippet>637</a></span><span class="kw">fn </span>written(
+<a href=#638 id=638 data-nosnippet>638</a>    combined: <span class="kw-2">&amp;</span>Combined,
+<a href=#639 id=639 data-nosnippet>639</a>    layout: <span class="kw-2">&amp;</span>msv2_tables::Layout,
+<a href=#640 id=640 data-nosnippet>640</a>    (subtables, uvw_frame): (Catalogue, casa_observation::UvwFrame),
+<a href=#641 id=641 data-nosnippet>641</a>) -&gt; Catalogue {
+<a href=#642 id=642 data-nosnippet>642</a>    <span class="kw">let </span><span class="kw-2">mut </span>catalogue = Catalogue {
+<a href=#643 id=643 data-nosnippet>643</a>        scans: combined.catalogue.scans.clone(),
+<a href=#644 id=644 data-nosnippet>644</a>        partitions: combined.catalogue.partitions.clone(),
+<a href=#645 id=645 data-nosnippet>645</a>        ..subtables
+<a href=#646 id=646 data-nosnippet>646</a>    };
+<a href=#647 id=647 data-nosnippet>647</a>    <span class="comment">// The ephemerides fields follow are written as tables of their own
+<a href=#648 id=648 data-nosnippet>648</a>    // beside the subtables rehearsed (`msv2_ephemeris`).
+<a href=#649 id=649 data-nosnippet>649</a>    </span><span class="kw">for </span>(field, merged) <span class="kw">in </span>catalogue.fields.iter_mut().zip(<span class="kw-2">&amp;</span>combined.catalogue.fields) {
+<a href=#650 id=650 data-nosnippet>650</a>        field.ephemeris.clone_from(<span class="kw-2">&amp;</span>merged.ephemeris);
+<a href=#651 id=651 data-nosnippet>651</a>    }
+<a href=#652 id=652 data-nosnippet>652</a>    <span class="kw">for </span>(output, entry) <span class="kw">in </span>catalogue.partitions.iter_mut().enumerate() {
+<a href=#653 id=653 data-nosnippet>653</a>        entry.window = casa_observation::WindowId(
+<a href=#654 id=654 data-nosnippet>654</a>            u32::try_from(layout.spectral_window[output]).expect(<span class="string">"a written window row"</span>),
+<a href=#655 id=655 data-nosnippet>655</a>        );
+<a href=#656 id=656 data-nosnippet>656</a>        <span class="comment">// Every row is written with feeds 0, which `refuse_unwritable` has
+<a href=#657 id=657 data-nosnippet>657</a>        // checked an MSv2 input states.
+<a href=#658 id=658 data-nosnippet>658</a>        </span>entry.feeds = <span class="prelude-val">Some</span>([<span class="number">0</span>, <span class="number">0</span>]);
+<a href=#659 id=659 data-nosnippet>659</a>        <span class="kw">for </span>group <span class="kw">in </span><span class="kw-2">&amp;mut </span>entry.data_groups {
+<a href=#660 id=660 data-nosnippet>660</a>            group.uvw_frame = uvw_frame;
+<a href=#661 id=661 data-nosnippet>661</a>        }
+<a href=#662 id=662 data-nosnippet>662</a>        <span class="kw">let </span><span class="kw-2">mut </span>states: Vec&lt;casa_observation::StateId&gt; = combined.contributors[output]
+<a href=#663 id=663 data-nosnippet>663</a>            .iter()
+<a href=#664 id=664 data-nosnippet>664</a>            .flat_map(
+<a href=#665 id=665 data-nosnippet>665</a>                |(input, id)| <span class="kw">match </span><span class="kw-2">&amp;</span>combined.rows[<span class="kw-2">*</span>input].partitions[id.<span class="number">0 </span><span class="kw">as </span>usize].state {
+<a href=#666 id=666 data-nosnippet>666</a>                    StateIds::One(state) =&gt; <span class="macro">vec!</span>[<span class="kw-2">*</span>state],
+<a href=#667 id=667 data-nosnippet>667</a>                    StateIds::Intents =&gt; layout.intent_states[output].into_iter().collect(),
+<a href=#668 id=668 data-nosnippet>668</a>                    StateIds::PerRow(states) =&gt; states.clone(),
+<a href=#669 id=669 data-nosnippet>669</a>                },
+<a href=#670 id=670 data-nosnippet>670</a>            )
+<a href=#671 id=671 data-nosnippet>671</a>            .filter_map(|state| u32::try_from(state).ok().map(casa_observation::StateId))
+<a href=#672 id=672 data-nosnippet>672</a>            .collect();
+<a href=#673 id=673 data-nosnippet>673</a>        states.sort_unstable();
+<a href=#674 id=674 data-nosnippet>674</a>        states.dedup();
+<a href=#675 id=675 data-nosnippet>675</a>        entry.states = states;
+<a href=#676 id=676 data-nosnippet>676</a>    }
+<a href=#677 id=677 data-nosnippet>677</a>    <span class="kw">let </span><span class="kw-2">mut </span>order: Vec&lt;usize&gt; = (<span class="number">0</span>..catalogue.partitions.len()).collect();
+<a href=#678 id=678 data-nosnippet>678</a>    order.sort_by(|a, b| {
+<a href=#679 id=679 data-nosnippet>679</a>        (
+<a href=#680 id=680 data-nosnippet>680</a>            layout.data_description[<span class="kw-2">*</span>a],
+<a href=#681 id=681 data-nosnippet>681</a>            <span class="kw-2">&amp;</span>combined.modes[<span class="kw-2">*</span>a],
+<a href=#682 id=682 data-nosnippet>682</a>            catalogue.partitions[<span class="kw-2">*</span>a].observation,
+<a href=#683 id=683 data-nosnippet>683</a>        )
+<a href=#684 id=684 data-nosnippet>684</a>            .cmp(<span class="kw-2">&amp;</span>(
+<a href=#685 id=685 data-nosnippet>685</a>                layout.data_description[<span class="kw-2">*</span>b],
+<a href=#686 id=686 data-nosnippet>686</a>                <span class="kw-2">&amp;</span>combined.modes[<span class="kw-2">*</span>b],
+<a href=#687 id=687 data-nosnippet>687</a>                catalogue.partitions[<span class="kw-2">*</span>b].observation,
+<a href=#688 id=688 data-nosnippet>688</a>            ))
+<a href=#689 id=689 data-nosnippet>689</a>    });
+<a href=#690 id=690 data-nosnippet>690</a>    <span class="kw">let </span>partitions = std::mem::take(<span class="kw-2">&amp;mut </span>catalogue.partitions);
+<a href=#691 id=691 data-nosnippet>691</a>    catalogue.partitions = order
+<a href=#692 id=692 data-nosnippet>692</a>        .into_iter()
+<a href=#693 id=693 data-nosnippet>693</a>        .map(|index| partitions[index].clone())
+<a href=#694 id=694 data-nosnippet>694</a>        .collect();
+<a href=#695 id=695 data-nosnippet>695</a>    catalogue
+<a href=#696 id=696 data-nosnippet>696</a>}
+<a href=#697 id=697 data-nosnippet>697</a>
+<a href=#698 id=698 data-nosnippet>698</a><span class="doccomment">/// An in-memory MeasurementSet holding no rows and the subtables an MSv2
+<a href=#699 id=699 data-nosnippet>699</a>/// converted from `observation` would hold, and the `SPECTRAL_WINDOW` and
+<a href=#700 id=700 data-nosnippet>700</a>/// `DATA_DESCRIPTION` rows of each partition: the namespace a calibration
+<a href=#701 id=701 data-nosnippet>701</a>/// table solved on an MSv4 store persists. Antennas, fields and sessions
+<a href=#702 id=702 data-nosnippet>702</a>/// keep their catalogue order.
 <a href=#703 id=703 data-nosnippet>703</a>///
-<a href=#704 id=704 data-nosnippet>704</a>/// As [`CreationPlan::new`] for what an MSv2's subtables cannot say.
-<a href=#705 id=705 data-nosnippet>705</a></span><span class="attr">#[cfg(feature = <span class="string">"msv4"</span>)]
-<a href=#706 id=706 data-nosnippet>706</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>catalogue_subtables(
-<a href=#707 id=707 data-nosnippet>707</a>    observation: <span class="kw-2">&amp;</span><span class="kw">dyn </span>casa_observation::Observation,
-<a href=#708 id=708 data-nosnippet>708</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(MeasurementSet, Vec&lt;(i32, i32)&gt;), ObservationError&gt; {
-<a href=#709 id=709 data-nosnippet>709</a>    build_catalogue_subtables(observation, <span class="bool-val">true</span>)
-<a href=#710 id=710 data-nosnippet>710</a>}
-<a href=#711 id=711 data-nosnippet>711</a>
-<a href=#712 id=712 data-nosnippet>712</a><span class="doccomment">/// A prescribed caltable has no scan identity. Its direction columns need
-<a href=#713 id=713 data-nosnippet>713</a>/// physical directions; the persisted table carries no moving-field link.
-<a href=#714 id=714 data-nosnippet>714</a></span><span class="attr">#[cfg(feature = <span class="string">"msv4"</span>)]
-<a href=#715 id=715 data-nosnippet>715</a></span><span class="kw">pub</span>(<span class="kw">in </span><span class="kw">crate</span>::observation_io) <span class="kw">fn </span>prescribed_calibration_subtables(
-<a href=#716 id=716 data-nosnippet>716</a>    observation: <span class="kw-2">&amp;</span><span class="kw">dyn </span>casa_observation::Observation,
-<a href=#717 id=717 data-nosnippet>717</a>) -&gt; <span class="prelude-ty">Result</span>&lt;MeasurementSet, ObservationError&gt; {
-<a href=#718 id=718 data-nosnippet>718</a>    <span class="kw">if </span>observation
-<a href=#719 id=719 data-nosnippet>719</a>        .catalogue()
-<a href=#720 id=720 data-nosnippet>720</a>        .fields
-<a href=#721 id=721 data-nosnippet>721</a>        .iter()
-<a href=#722 id=722 data-nosnippet>722</a>        .any(|field| field.ephemeris.is_some())
-<a href=#723 id=723 data-nosnippet>723</a>    {
-<a href=#724 id=724 data-nosnippet>724</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::Unsupported {
-<a href=#725 id=725 data-nosnippet>725</a>            what: <span class="string">"a moving FIELD in an MSv4 calibration prescription"</span>,
-<a href=#726 id=726 data-nosnippet>726</a>        });
-<a href=#727 id=727 data-nosnippet>727</a>    }
-<a href=#728 id=728 data-nosnippet>728</a>    build_catalogue_subtables(observation, <span class="bool-val">false</span>).map(|(ms, <span class="kw">_</span>)| ms)
-<a href=#729 id=729 data-nosnippet>729</a>}
-<a href=#730 id=730 data-nosnippet>730</a>
-<a href=#731 id=731 data-nosnippet>731</a><span class="attr">#[cfg(feature = <span class="string">"msv4"</span>)]
-<a href=#732 id=732 data-nosnippet>732</a></span><span class="kw">fn </span>build_catalogue_subtables(
-<a href=#733 id=733 data-nosnippet>733</a>    observation: <span class="kw-2">&amp;</span><span class="kw">dyn </span>casa_observation::Observation,
-<a href=#734 id=734 data-nosnippet>734</a>    preserve_scans: bool,
-<a href=#735 id=735 data-nosnippet>735</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(MeasurementSet, Vec&lt;(i32, i32)&gt;), ObservationError&gt; {
-<a href=#736 id=736 data-nosnippet>736</a>    <span class="kw">let </span>catalogue = observation.catalogue();
-<a href=#737 id=737 data-nosnippet>737</a>    refuse_unwritable(catalogue, preserve_scans)<span class="question-mark">?</span>;
-<a href=#738 id=738 data-nosnippet>738</a>    <span class="kw">let </span>spans = <span class="kw">match </span>catalogue
-<a href=#739 id=739 data-nosnippet>739</a>        .partitions
-<a href=#740 id=740 data-nosnippet>740</a>        .first()
-<a href=#741 id=741 data-nosnippet>741</a>        .and_then(|entry| entry.data_groups.first())
-<a href=#742 id=742 data-nosnippet>742</a>    {
-<a href=#743 id=743 data-nosnippet>743</a>        <span class="prelude-val">Some</span>(group) =&gt; occupancy::spans(observation, <span class="kw-2">&amp;</span>group.name)<span class="question-mark">?</span>,
-<a href=#744 id=744 data-nosnippet>744</a>        <span class="prelude-val">None </span>=&gt; <span class="kw">super</span>::msv2_rows::Spans {
-<a href=#745 id=745 data-nosnippet>745</a>            time_range: [<span class="number">0.0</span>, <span class="number">0.0</span>],
-<a href=#746 id=746 data-nosnippet>746</a>            observation_ranges: <span class="macro">vec!</span>[[<span class="number">0.0</span>, <span class="number">0.0</span>]; catalogue.observations.len()],
-<a href=#747 id=747 data-nosnippet>747</a>            field_first: <span class="macro">vec!</span>[<span class="prelude-val">None</span>; catalogue.fields.len()],
-<a href=#748 id=748 data-nosnippet>748</a>        },
-<a href=#749 id=749 data-nosnippet>749</a>    };
-<a href=#750 id=750 data-nosnippet>750</a>    <span class="kw">let </span><span class="kw-2">mut </span>ms =
-<a href=#751 id=751 data-nosnippet>751</a>        MeasurementSet::create_memory(msv2_tables::builder(catalogue, <span class="kw-2">&amp;</span>[])).map_err(storage)<span class="question-mark">?</span>;
-<a href=#752 id=752 data-nosnippet>752</a>    <span class="kw">let </span>intents = <span class="kw">super</span>::msv2_identity::intent_partitions(catalogue);
-<a href=#753 id=753 data-nosnippet>753</a>    <span class="kw">let </span>(layout, <span class="kw">_</span>) = msv2_tables::populate(<span class="kw-2">&amp;mut </span>ms, catalogue, <span class="kw-2">&amp;</span>spans, <span class="kw-2">&amp;</span>intents)<span class="question-mark">?</span>;
-<a href=#754 id=754 data-nosnippet>754</a>    <span class="prelude-val">Ok</span>((
-<a href=#755 id=755 data-nosnippet>755</a>        ms,
-<a href=#756 id=756 data-nosnippet>756</a>        layout
-<a href=#757 id=757 data-nosnippet>757</a>            .spectral_window
-<a href=#758 id=758 data-nosnippet>758</a>            .into_iter()
-<a href=#759 id=759 data-nosnippet>759</a>            .zip(layout.data_description)
-<a href=#760 id=760 data-nosnippet>760</a>            .collect(),
-<a href=#761 id=761 data-nosnippet>761</a>    ))
-<a href=#762 id=762 data-nosnippet>762</a>}
+<a href=#704 id=704 data-nosnippet>704</a>/// # Errors
+<a href=#705 id=705 data-nosnippet>705</a>///
+<a href=#706 id=706 data-nosnippet>706</a>/// As [`CreationPlan::new`] for what an MSv2's subtables cannot say.
+<a href=#707 id=707 data-nosnippet>707</a></span><span class="attr">#[cfg(feature = <span class="string">"msv4"</span>)]
+<a href=#708 id=708 data-nosnippet>708</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>catalogue_subtables(
+<a href=#709 id=709 data-nosnippet>709</a>    observation: <span class="kw-2">&amp;</span><span class="kw">dyn </span>casa_observation::Observation,
+<a href=#710 id=710 data-nosnippet>710</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(MeasurementSet, Vec&lt;(i32, i32)&gt;), ObservationError&gt; {
+<a href=#711 id=711 data-nosnippet>711</a>    build_catalogue_subtables(observation, <span class="bool-val">true</span>)
+<a href=#712 id=712 data-nosnippet>712</a>}
+<a href=#713 id=713 data-nosnippet>713</a>
+<a href=#714 id=714 data-nosnippet>714</a><span class="doccomment">/// A prescribed caltable has no scan identity. Its direction columns need
+<a href=#715 id=715 data-nosnippet>715</a>/// physical directions; the persisted table carries no moving-field link.
+<a href=#716 id=716 data-nosnippet>716</a></span><span class="attr">#[cfg(feature = <span class="string">"msv4"</span>)]
+<a href=#717 id=717 data-nosnippet>717</a></span><span class="kw">pub</span>(<span class="kw">in </span><span class="kw">crate</span>::observation_io) <span class="kw">fn </span>prescribed_calibration_subtables(
+<a href=#718 id=718 data-nosnippet>718</a>    observation: <span class="kw-2">&amp;</span><span class="kw">dyn </span>casa_observation::Observation,
+<a href=#719 id=719 data-nosnippet>719</a>) -&gt; <span class="prelude-ty">Result</span>&lt;MeasurementSet, ObservationError&gt; {
+<a href=#720 id=720 data-nosnippet>720</a>    <span class="kw">if </span>observation
+<a href=#721 id=721 data-nosnippet>721</a>        .catalogue()
+<a href=#722 id=722 data-nosnippet>722</a>        .fields
+<a href=#723 id=723 data-nosnippet>723</a>        .iter()
+<a href=#724 id=724 data-nosnippet>724</a>        .any(|field| field.ephemeris.is_some())
+<a href=#725 id=725 data-nosnippet>725</a>    {
+<a href=#726 id=726 data-nosnippet>726</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(ObservationError::Unsupported {
+<a href=#727 id=727 data-nosnippet>727</a>            what: <span class="string">"a moving FIELD in an MSv4 calibration prescription"</span>,
+<a href=#728 id=728 data-nosnippet>728</a>        });
+<a href=#729 id=729 data-nosnippet>729</a>    }
+<a href=#730 id=730 data-nosnippet>730</a>    build_catalogue_subtables(observation, <span class="bool-val">false</span>).map(|(ms, <span class="kw">_</span>)| ms)
+<a href=#731 id=731 data-nosnippet>731</a>}
+<a href=#732 id=732 data-nosnippet>732</a>
+<a href=#733 id=733 data-nosnippet>733</a><span class="attr">#[cfg(feature = <span class="string">"msv4"</span>)]
+<a href=#734 id=734 data-nosnippet>734</a></span><span class="kw">fn </span>build_catalogue_subtables(
+<a href=#735 id=735 data-nosnippet>735</a>    observation: <span class="kw-2">&amp;</span><span class="kw">dyn </span>casa_observation::Observation,
+<a href=#736 id=736 data-nosnippet>736</a>    preserve_scans: bool,
+<a href=#737 id=737 data-nosnippet>737</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(MeasurementSet, Vec&lt;(i32, i32)&gt;), ObservationError&gt; {
+<a href=#738 id=738 data-nosnippet>738</a>    <span class="kw">let </span>catalogue = observation.catalogue();
+<a href=#739 id=739 data-nosnippet>739</a>    refuse_unwritable(catalogue, preserve_scans)<span class="question-mark">?</span>;
+<a href=#740 id=740 data-nosnippet>740</a>    <span class="kw">let </span>spans = <span class="kw">match </span>catalogue
+<a href=#741 id=741 data-nosnippet>741</a>        .partitions
+<a href=#742 id=742 data-nosnippet>742</a>        .first()
+<a href=#743 id=743 data-nosnippet>743</a>        .and_then(|entry| entry.data_groups.first())
+<a href=#744 id=744 data-nosnippet>744</a>    {
+<a href=#745 id=745 data-nosnippet>745</a>        <span class="prelude-val">Some</span>(group) =&gt; occupancy::spans(observation, <span class="kw-2">&amp;</span>group.name)<span class="question-mark">?</span>,
+<a href=#746 id=746 data-nosnippet>746</a>        <span class="prelude-val">None </span>=&gt; <span class="kw">super</span>::msv2_rows::Spans {
+<a href=#747 id=747 data-nosnippet>747</a>            time_range: [<span class="number">0.0</span>, <span class="number">0.0</span>],
+<a href=#748 id=748 data-nosnippet>748</a>            observation_ranges: <span class="macro">vec!</span>[[<span class="number">0.0</span>, <span class="number">0.0</span>]; catalogue.observations.len()],
+<a href=#749 id=749 data-nosnippet>749</a>            field_first: <span class="macro">vec!</span>[<span class="prelude-val">None</span>; catalogue.fields.len()],
+<a href=#750 id=750 data-nosnippet>750</a>        },
+<a href=#751 id=751 data-nosnippet>751</a>    };
+<a href=#752 id=752 data-nosnippet>752</a>    <span class="kw">let </span><span class="kw-2">mut </span>ms =
+<a href=#753 id=753 data-nosnippet>753</a>        MeasurementSet::create_memory(msv2_tables::builder(catalogue, <span class="kw-2">&amp;</span>[])).map_err(storage)<span class="question-mark">?</span>;
+<a href=#754 id=754 data-nosnippet>754</a>    <span class="kw">let </span>intents = <span class="kw">super</span>::msv2_identity::intent_partitions(catalogue);
+<a href=#755 id=755 data-nosnippet>755</a>    <span class="kw">let </span>(layout, <span class="kw">_</span>) = msv2_tables::populate(<span class="kw-2">&amp;mut </span>ms, catalogue, <span class="kw-2">&amp;</span>spans, <span class="kw-2">&amp;</span>intents)<span class="question-mark">?</span>;
+<a href=#756 id=756 data-nosnippet>756</a>    <span class="prelude-val">Ok</span>((
+<a href=#757 id=757 data-nosnippet>757</a>        ms,
+<a href=#758 id=758 data-nosnippet>758</a>        layout
+<a href=#759 id=759 data-nosnippet>759</a>            .spectral_window
+<a href=#760 id=760 data-nosnippet>760</a>            .into_iter()
+<a href=#761 id=761 data-nosnippet>761</a>            .zip(layout.data_description)
+<a href=#762 id=762 data-nosnippet>762</a>            .collect(),
+<a href=#763 id=763 data-nosnippet>763</a>    ))
+<a href=#764 id=764 data-nosnippet>764</a>}
 </code></pre></div></section></main></body></html>
