@@ -95,6 +95,7 @@ impl WholeCellRead<'_> {
                 self.table_dat,
                 self.column,
                 self.selected_rows,
+                None,
             )?
             .ok_or_else(|| {
                 StorageError::FormatMismatch(format!(
@@ -125,6 +126,7 @@ impl WholeCellRead<'_> {
             self.table_dat,
             self.column,
             self.selected_rows,
+            None,
         )?
         else {
             return Ok(None);

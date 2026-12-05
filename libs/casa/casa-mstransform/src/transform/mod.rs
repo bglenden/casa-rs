@@ -1027,11 +1027,11 @@ mod array_budget_tests {
         )
         .expect("a full input row fits in the read budget");
         assert_eq!(rows.admitted, 1);
-        assert_eq!(rows.cancellable, 1);
+        assert_eq!(rows.visibility, 1);
     }
 
     #[test]
-    fn transform_batch_budget_caps_cancellable_narrow_rows() {
+    fn transform_batch_budget_caps_narrow_rows_even_without_cancellation() {
         let dimensions = [TransformArrayDimensions {
             input_correlations: 2,
             input_channels: 4,
@@ -1050,9 +1050,11 @@ mod array_budget_tests {
             transform_input_batch_rows(rows, resources, dimensions.iter(), 0, 8, 0, work)
                 .expect("the ordinary visibility batch fits")
         };
-        assert_eq!(batch(TimeWork(None)).cancellable, rows);
+        let ordinary = batch(TimeWork(None));
+        assert_eq!(ordinary.admitted, rows);
+        assert!(ordinary.visibility < rows);
         let controlled = batch(TimeWork(Some(&cancellation)));
         assert_eq!(controlled.admitted, rows);
-        assert_eq!(controlled.cancellable, time_work::METADATA_ROWS);
+        assert_eq!(controlled.visibility, time_work::METADATA_ROWS);
     }
 }
