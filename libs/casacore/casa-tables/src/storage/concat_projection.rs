@@ -118,7 +118,7 @@ impl CompositeStorage {
             .map(Some)
     }
 
-    fn load_array_shapes_in_layout(
+    pub(super) fn load_array_shapes_in_layout(
         &self,
         table_path: &Path,
         layout: TableDatResult,

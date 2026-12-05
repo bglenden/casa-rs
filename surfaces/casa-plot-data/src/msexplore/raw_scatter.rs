@@ -17,6 +17,7 @@ pub(super) fn build_generic_visibility_scatter(
     let pointing = calibration.and_then(|input| input.pointing);
     let raw_symbols = calibration.and_then(|input| input.raw_symbols);
     let show_flagged = raw_symbols.is_some_and(|symbols| symbols.flagged);
+    let uv_weight = spec.y_axes.len() == 1 && spec.x_axis.is_uv_weight_pair(spec.y_axis());
     if needs_row_axes && calibration.is_none() {
         return Err("MeasurementSet row identifier axes require the public plotms task".into());
     }
@@ -190,6 +191,7 @@ pub(super) fn build_generic_visibility_scatter(
             .copied()
             .any(MsAxis::uses_spectral_coordinates);
     let needs_flag_grid = needs_visibility_grid
+        || uv_weight
         || metadata_pair.is_some()
         || matches!(spec.x_axis, MsAxis::Flag)
         || spec.y_axes.iter().copied().any(|axis| {
@@ -892,6 +894,7 @@ pub(super) fn build_generic_visibility_scatter(
                     };
                 if !displayed_flagged
                     && (zero_primary_weight
+                        || (uv_weight && fully_flagged())
                         || raw_symbols.is_some_and(|symbols| !symbols.unflagged))
                 {
                     continue;
@@ -1044,7 +1047,9 @@ pub(super) fn build_generic_visibility_scatter(
                         != (row_slot, *corr_index)
                         && matches!(
                             spec.color_by,
-                            MsColorAxis::Baseline | MsColorAxis::Correlation
+                            MsColorAxis::Antenna1
+                                | MsColorAxis::Baseline
+                                | MsColorAxis::Correlation
                         ))
                     .then(|| {
                         let correlation = selected_correlations

@@ -335,8 +335,8 @@ fn metal_needs_a_device_and_single_precision() {
 }
 
 /// `backend = auto` takes the GPU for what it runs and the T1 Metal laws
-/// compare with the CPU (one image domain, any basis, facets or not), and
-/// the CPU otherwise; `cpu` and `gpu` are taken as asked, and a `gpu`
+/// compare with the CPU, and the CPU otherwise. `cpu` and `gpu` are
+/// taken as asked, and a `gpu`
 /// request the GPU cannot run is refused by the gate.
 #[test]
 fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
@@ -380,8 +380,8 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
     }
     .compile();
     assert_eq!(resolve(&outliers, BackendRequest::Auto, None, true), Cpu);
-    // No Metal law covers another polarization or a visibility write yet:
-    // `auto` keeps them on the CPU, `gpu` still takes the GPU.
+    // The additional automatic Metal cases cover dedicated Högbom MFS
+    // laws. These dirty cases keep their explicit backend controls.
     for coordinate in [
         PolarizationCoordinate::StokesQ,
         PolarizationCoordinate::CircularRl,
@@ -407,6 +407,19 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
             .is_empty()
     );
     assert_eq!(resolve(&model_write, BackendRequest::Auto, None, true), Cpu);
+    let combined = ProblemFixture {
+        algorithm: ReconstructionAlgorithm::Hogbom,
+        polarizations: vec![
+            PolarizationCoordinate::StokesI,
+            PolarizationCoordinate::StokesQ,
+            PolarizationCoordinate::StokesU,
+            PolarizationCoordinate::StokesV,
+        ],
+        model_column_write: ModelColumnWrite::SelectedSamples,
+        ..ProblemFixture::standard()
+    }
+    .compile();
+    assert_eq!(resolve(&combined, BackendRequest::Auto, None, true), Cpu);
     let mut w = ProblemFixture::standard();
     w.measurement_equation = w
         .measurement_equation

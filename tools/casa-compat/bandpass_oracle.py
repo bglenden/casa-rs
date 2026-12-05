@@ -4,7 +4,6 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 
 import casatasks as casa
@@ -570,11 +569,8 @@ def fluxscale_workflow(root, source, native):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
-    parser.add_argument('--native-bin', type=Path, required=True)
     args = parser.parse_args()
     assert casa.version_string() == '6.7.6.14'
-    os.environ['CASARS_CALIBRATE_BIN'] = str(args.native_bin.resolve())
-    os.environ['CASARS_REQUIRE_TASK_BINARIES'] = '1'
     from casars import tasks as native
 
     root = args.work.resolve()

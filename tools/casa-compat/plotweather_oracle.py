@@ -6,7 +6,6 @@ import argparse
 from contextlib import chdir
 import inspect
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -219,8 +218,6 @@ def main():
         (root / "reference.json").write_text(json.dumps(results))
     if args.engine in {"both", "native"}:
         assert args.native_bin
-        os.environ["CASARS_CALIBRATE_BIN"] = str(args.native_bin.resolve())
-        os.environ["CASARS_REQUIRE_TASK_BINARIES"] = "1"
         from casars.tasks import plotweather
         assert list(inspect.signature(casa.plotweather).parameters.values()) == [
             p.replace(annotation=inspect.Parameter.empty) for p in inspect.signature(plotweather).parameters.values()

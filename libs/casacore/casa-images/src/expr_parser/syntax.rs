@@ -470,8 +470,31 @@ where
                 self.advance()?;
                 self.parse_unary_expr()
             }
-            _ => self.parse_call_expr(),
+            _ => self.parse_masked_expr(),
         }
+    }
+
+    fn parse_masked_expr(&mut self) -> Result<ExprNode<'a, T>, ExprParseError> {
+        let mut value = self.parse_call_expr()?;
+        while self.current == Token::LBracket {
+            let position = self.current_pos;
+            self.advance()?;
+            let condition = self.parse_expression()?;
+            self.expect(&Token::RBracket)?;
+            self.validate_lattice_operands(
+                &value,
+                &condition,
+                position,
+                Operator::ConditionalMask,
+            )?;
+            let single = value.single_precision();
+            let masked = value
+                .into_numeric_or_constant(position)?
+                .masked(condition.into_mask(position)?)
+                .map_err(array_error(position))?;
+            value = ExprNode::numeric(masked, single);
+        }
+        Ok(value)
     }
 
     fn parse_call_expr(&mut self) -> Result<ExprNode<'a, T>, ExprParseError> {

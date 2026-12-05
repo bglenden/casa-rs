@@ -100,6 +100,7 @@ impl TableImpl {
                 column,
                 row_indices,
                 Some(source.row_count_hint as u64),
+                Some(&metadata.tiled),
             ),
             None => storage.load_array_column_rows_with_row_hint(
                 &source.path,

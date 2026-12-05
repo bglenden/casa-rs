@@ -20,10 +20,188 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use casa_aipsio::{AipsIo, ByteOrder};
 
-use super::{StorageError, bucket_offset, last_string_bucket, serialize_ssm_header};
+use super::{
+    DataFile, DataRead, SSM_HEADER_SIZE, SsmHeader, StorageError, bucket_offset,
+    last_string_bucket, serialize_ssm_header,
+};
+use crate::storage::index_blocks::IndexBlock;
 
 /// Bytes of an index bucket's chain header.
 const CHAIN_BYTES: usize = 8;
+
+/// Find the data bucket for a single row using the encoded index in place.
+pub(super) fn single_row_bucket(
+    file: DataFile,
+    header: &SsmHeader,
+    index: usize,
+    row: u64,
+) -> Result<(DataFile, u32, u64), StorageError> {
+    if index >= header.nr_indices as usize || header.first_idx_bucket < 0 {
+        return Err(StorageError::FormatMismatch(
+            "SSM index number out of range".into(),
+        ));
+    }
+    let mut io =
+        AipsIo::new_read_only_with_order(IndexBucketReader::new(file, header)?, header.io_order);
+    for _ in 0..index {
+        io.getstart("SSMIndex")?;
+        skip_index_object(&mut io)?;
+    }
+    let version = io.getstart("SSMIndex")?;
+    io.get_u32()?; // Active entries.
+    io.get_u32()?; // Rows per bucket.
+    io.get_i32()?; // Number of columns.
+    io.getstart("SimpleOrderedMap")?;
+    skip_index_object(&mut io)?;
+    let last_rows = IndexBlock::read(&mut io, if version == 1 { 4 } else { 8 })?;
+    let bucket_numbers = IndexBlock::read(&mut io, 4)?;
+    io.getend()?;
+    let mut stream = io.into_inner_typed::<IndexBucketReader>()?;
+    let slot = last_rows.partition_point(&mut stream, |end| end < row)?;
+    let number = bucket_numbers.entry(&mut stream, slot)? as u32;
+    let start = if slot == 0 {
+        0
+    } else {
+        last_rows
+            .entry(&mut stream, slot - 1)?
+            .checked_add(1)
+            .ok_or_else(|| StorageError::FormatMismatch("SSM index row number overflow".into()))?
+    };
+    Ok((stream.file, number, start))
+}
+
+fn skip_index_object(io: &mut AipsIo) -> Result<(), StorageError> {
+    let remaining = io.remaining_object_bytes()?.ok_or_else(|| {
+        StorageError::FormatMismatch("SSM index object has no declared length".into())
+    })?;
+    io.skip_bytes(remaining)?;
+    io.getend()?;
+    Ok(())
+}
+
+/// Address an SSM index as one stream without assembling chained buckets.
+struct IndexBucketReader {
+    file: DataFile,
+    bucket_size: u64,
+    count: u32,
+    first: u32,
+    offset: u64,
+    stride: u64,
+    len: u64,
+    pos: u64,
+    current: (u32, u32),
+}
+
+impl IndexBucketReader {
+    fn new(file: DataFile, header: &SsmHeader) -> Result<Self, StorageError> {
+        let bucket_size = u64::from(header.bucket_size);
+        let length = u64::from(header.index_length);
+        let first = header.first_idx_bucket as u32;
+        let inline = header.nr_idx_buckets <= 1 && header.idx_bucket_offset > 0;
+        let offset = if inline {
+            u64::from(header.idx_bucket_offset)
+        } else {
+            CHAIN_BYTES as u64
+        };
+        let count = if inline { 1 } else { header.nr_idx_buckets };
+        let stride = bucket_size.saturating_sub(offset);
+        if stride == 0
+            || length > stride.saturating_mul(u64::from(count))
+            || length > file.data_len()?
+        {
+            return Err(StorageError::FormatMismatch(
+                "invalid SSM index bucket layout".into(),
+            ));
+        }
+        Ok(Self {
+            file,
+            bucket_size,
+            count,
+            first,
+            offset,
+            stride,
+            len: length,
+            pos: 0,
+            current: (0, first),
+        })
+    }
+
+    fn file_offset(&self, bucket: u32) -> io::Result<u64> {
+        let physical = SSM_HEADER_SIZE + u64::from(bucket) * self.bucket_size;
+        if physical + self.bucket_size > self.file.data_len()? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SSM index bucket outside data file",
+            ));
+        }
+        Ok(physical)
+    }
+
+    fn locate(&mut self, slot: u32) -> io::Result<u64> {
+        if slot >= self.count {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SSM index bucket chain is incomplete",
+            ));
+        }
+        if slot < self.current.0 {
+            self.current = (0, self.first);
+        }
+        while self.current.0 < slot {
+            let physical = self.file_offset(self.current.1)?;
+            let mut next = [0; 4];
+            self.file.seek(SeekFrom::Start(physical + 4))?;
+            self.file.read_exact(&mut next)?;
+            self.current = (self.current.0 + 1, u32::from_be_bytes(next));
+        }
+        self.file_offset(self.current.1)
+    }
+}
+
+impl Read for IndexBucketReader {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.len || bytes.is_empty() {
+            return Ok(0);
+        }
+        let within_bucket = self.pos % self.stride;
+        let size = (self.len - self.pos)
+            .min(self.stride - within_bucket)
+            .min(bytes.len() as u64) as usize;
+        let physical = self.locate((self.pos / self.stride) as u32)?;
+        self.file
+            .seek(SeekFrom::Start(physical + self.offset + within_bucket))?;
+        let read = self.file.read(&mut bytes[..size])?;
+        self.pos += read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for IndexBucketReader {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let pos = match from {
+            SeekFrom::Start(pos) => Some(pos),
+            SeekFrom::Current(delta) => self.pos.checked_add_signed(delta),
+            SeekFrom::End(delta) => self.len.checked_add_signed(delta),
+        };
+        self.pos = pos
+            .filter(|&pos| pos <= self.len)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek outside SSM index"))?;
+        Ok(self.pos)
+    }
+}
+
+impl Write for IndexBucketReader {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "SSM index reader is read-only",
+        ))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 /// The header's index bucket offset for an index of `index_length` bytes in
 /// buckets of `bucket_bytes` (`SSMBase::itsIdxBucketOffset`): the chain
@@ -380,6 +558,41 @@ mod tests {
         // 97-byte buckets: 89 bytes of index, of which half is 44.
         assert_eq!(index_bucket_offset(44, 97), 8);
         assert_eq!(index_bucket_offset(45, 97), 0);
+    }
+
+    #[test]
+    fn a_single_row_lookup_reads_inline_and_chained_indexes_in_both_byte_orders() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("index");
+        for big_endian in [false, true] {
+            for bucket_size in [128, 4096] {
+                let nr_data_buckets = 120;
+                let rows_per_bucket = 7;
+                write_index_and_header(
+                    &mut File::create(&path).unwrap(),
+                    IndexLayout {
+                        nrrow: nr_data_buckets * rows_per_bucket as usize,
+                        ncol: 1,
+                        rows_per_bucket,
+                        bucket_size,
+                        nr_data_buckets,
+                        nr_string_buckets: 0,
+                        cache_size: 1,
+                    },
+                    big_endian,
+                )
+                .unwrap();
+                let header =
+                    super::super::parse_ssm_header(&mut DataFile::open(&path).unwrap()).unwrap();
+                assert_eq!(header.nr_idx_buckets > 1, bucket_size == 128);
+                for row in [0, 6, 7, 42, 483, 839] {
+                    let (_, bucket, first) =
+                        single_row_bucket(DataFile::open(&path).unwrap(), &header, 0, row).unwrap();
+                    assert_eq!(u64::from(bucket), row / 7);
+                    assert_eq!(first, row / 7 * 7);
+                }
+            }
+        }
     }
 
     #[test]

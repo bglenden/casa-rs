@@ -13,18 +13,21 @@
 //! writers without a separate target write it.
 
 use std::mem::size_of;
+use std::sync::Arc;
 
 use casa_core::measures::direction::DirectionRef;
 use casa_core::measures::{EpochView, MjdHighPrec};
+use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_measures::table_measures::{MeasureType, TableMeasDesc};
 use casa_observation::{AntennaId, Observation, ObservationError, PointingSeries};
-use ndarray::ArrayView1;
+use casa_tables::{ColumnOverrides, GeneratedArrayColumn, GeneratedScalarColumn, Table};
+use ndarray::{ArrayD, ArrayView1};
 
 use super::pointing_plan::PointingPlan;
-use crate::MeasurementSet;
 use crate::observation_io::update::storage;
 use crate::schema::{self, SubtableId};
-use crate::subtable_rows::{b, f, f64_array, i, row_from_defs, s, subtable_mut};
+use crate::subtable_rows::{b, f, i, row_from_defs, s, subtable_mut};
+use crate::{MeasurementSet, SubtableColumnOverrides};
 
 /// One gathered `POINTING` row, its times in MJD seconds; its coefficients,
 /// `[axis][term]`, are `terms` per axis from `start` in the gathered
@@ -45,6 +48,9 @@ struct Row {
 /// About the bytes a `POINTING` row holds in the created MeasurementSet's
 /// table until it is saved (#950), as the counting laws measure it.
 pub(super) const TABLE_ROW_BYTES: usize = 2_560;
+
+/// StandardStMan's buckets and metadata when generating the POINTING cells.
+pub(super) const GENERATED_TABLE_WORKSPACE_BYTES: usize = 64 << 10;
 
 /// The bytes the writer holds for `samples` gathered samples of
 /// `coefficients` coefficients in all: it reserves exactly that and
@@ -70,6 +76,23 @@ struct Gathered {
     coefficients: Vec<f64>,
 }
 
+impl Gathered {
+    fn terms(&self) -> usize {
+        self.rows.iter().map(|row| row.terms).max().unwrap_or(1)
+    }
+
+    fn direction(&self, row: &Row, terms: usize) -> ArrayValue {
+        // Each axis is padded to the largest polynomial in this input.
+        let mut direction = Vec::with_capacity(2 * terms);
+        for axis in 0..2 {
+            let start = row.start + axis * row.terms;
+            direction.extend_from_slice(&self.coefficients[start..start + row.terms]);
+            direction.extend(std::iter::repeat_n(0.0, terms - row.terms));
+        }
+        ArrayValue::Float64(ArrayD::from_shape_vec(vec![2, terms], direction).expect("two axes"))
+    }
+}
+
 /// Write `inputs`' pointing, as their plans carry it, into `ms`'s
 /// `POINTING`, input after input, each input's antennas as the output
 /// numbers them. Reads of one input that hold the same sample (an MSv4's
@@ -80,7 +103,12 @@ struct Gathered {
 pub(super) fn write(
     ms: &mut MeasurementSet,
     inputs: &[Pointed<'_>],
-) -> Result<(), ObservationError> {
+) -> Result<SubtableColumnOverrides, ObservationError> {
+    if let [input] = inputs
+        && !input.plan.preserved()
+    {
+        return generated(ms, input);
+    }
     // Preserving MSv2 storage decorations belongs here, inside its adapter's
     // writer; no task reads or reconstructs pointing payload itself.
     for input in inputs {
@@ -88,6 +116,73 @@ pub(super) fn write(
             copy_msv2(ms, input)?;
         } else {
             write_series(ms, std::slice::from_ref(input))?;
+        }
+    }
+    Ok(SubtableColumnOverrides::new())
+}
+
+/// Move the compact MSv4 rows and coefficients into the subtable's column
+/// generators. The existing StandardStMan writer requests cells as it writes
+/// each column, so neither the rows nor the encoded array cells accumulate.
+fn generated(
+    ms: &mut MeasurementSet,
+    input: &Pointed<'_>,
+) -> Result<SubtableColumnOverrides, ObservationError> {
+    let mut subtables = SubtableColumnOverrides::new();
+    let (gathered, frame) = gather_input(input)?;
+    let Some(frame) = frame else {
+        return Ok(subtables);
+    };
+    write_frame(
+        subtable_mut(ms, SubtableId::Pointing).map_err(storage)?,
+        frame,
+    )?;
+    let row_count = gathered.rows.len();
+    let terms = gathered.terms();
+    let gathered = Arc::new(gathered);
+    let mut columns = ColumnOverrides::for_row_count(row_count);
+    for (name, value) in [
+        ("NAME", ScalarValue::String(String::new())),
+        ("NUM_POLY", ScalarValue::Int32(terms as i32 - 1)),
+        ("TRACKING", ScalarValue::Bool(true)),
+    ] {
+        columns.insert_generated_scalar(
+            name,
+            GeneratedScalarColumn::constant(row_count, Some(value)),
+        );
+    }
+    let mut scalar = |name, extract: fn(&Row) -> ScalarValue| {
+        let gathered = Arc::clone(&gathered);
+        columns.insert_generated_scalar(
+            name,
+            GeneratedScalarColumn::new(row_count, move |row| Some(extract(&gathered.rows[row]))),
+        );
+    };
+    scalar("ANTENNA_ID", |row| ScalarValue::Int32(row.antenna.0 as i32));
+    scalar("TIME", |row| {
+        ScalarValue::Float64(f64::from_bits(row.time_bits))
+    });
+    scalar("INTERVAL", |row| ScalarValue::Float64(row.interval_s));
+    scalar("TIME_ORIGIN", |row| ScalarValue::Float64(row.origin_s));
+    for column in ["DIRECTION", "TARGET"] {
+        let gathered = Arc::clone(&gathered);
+        columns.insert_generated_array(
+            column,
+            GeneratedArrayColumn::new(row_count, move |row| {
+                Some(gathered.direction(&gathered.rows[row], terms))
+            }),
+        );
+    }
+    subtables.insert(SubtableId::Pointing, columns);
+    Ok(subtables)
+}
+
+fn write_frame(table: &mut Table, frame: DirectionRef) -> Result<(), ObservationError> {
+    if frame != DirectionRef::J2000 {
+        for column in ["DIRECTION", "TARGET"] {
+            TableMeasDesc::new_fixed(column, MeasureType::Direction, frame.as_str())
+                .write(table)
+                .map_err(storage)?;
         }
     }
     Ok(())
@@ -161,23 +256,10 @@ fn write_series(ms: &mut MeasurementSet, inputs: &[Pointed<'_>]) -> Result<(), O
         .max()
         .unwrap_or(1);
     let table = subtable_mut(ms, SubtableId::Pointing).map_err(storage)?;
-    if frame != DirectionRef::J2000 {
-        for column in ["DIRECTION", "TARGET"] {
-            TableMeasDesc::new_fixed(column, MeasureType::Direction, frame.as_str())
-                .write(table)
-                .map_err(storage)?;
-        }
-    }
+    write_frame(table, frame)?;
     for own in &gathered {
         for row in &own.rows {
-            // `[2, terms]`, each axis's terms padded to the most any row has.
-            let mut direction = Vec::with_capacity(2 * terms);
-            for axis in 0..2 {
-                let start = row.start + axis * row.terms;
-                direction.extend_from_slice(&own.coefficients[start..start + row.terms]);
-                direction.extend(std::iter::repeat_n(0.0, terms - row.terms));
-            }
-            let direction = f64_array(&direction, vec![2, terms]);
+            let direction = Value::Array(own.direction(row, terms));
             let values = row_from_defs(
                 schema::pointing::REQUIRED_COLUMNS,
                 &[
@@ -221,11 +303,14 @@ fn gather_input(input: &Pointed<'_>) -> Result<(Gathered, Option<DirectionRef>),
         let entry = catalogue.partition(read.partition);
         gather(&series, entry, &mut rows, &mut coefficients);
     }
-    rows.sort_by(|a, b| {
+    rows.sort_unstable_by(|a, b| {
         f64::from_bits(a.time_bits)
             .total_cmp(&f64::from_bits(b.time_bits))
             .then(a.antenna.cmp(&b.antenna))
             .then(a.repeat.cmp(&b.repeat))
+            // Keep the first input representation when equal samples have
+            // different numbers of trailing zero coefficients.
+            .then(a.start.cmp(&b.start))
     });
     // Remove repeats in place: a sample two reads gathered is written once.
     let key = |row: &Row| (row.time_bits, row.antenna, row.repeat);

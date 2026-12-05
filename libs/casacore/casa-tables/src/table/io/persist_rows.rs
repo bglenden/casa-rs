@@ -2,6 +2,24 @@
 
 use super::*;
 
+/// Retire edited managers after publication or a partial write failure.
+struct TileManagerInvalidation<'a> {
+    table: &'a Path,
+    managers: &'a [crate::storage::DataManagerInfo],
+}
+
+impl Drop for TileManagerInvalidation<'_> {
+    fn drop(&mut self) {
+        crate::storage::tiled_stman::advance_table_cache_write_generation(self.table);
+        for manager in self.managers {
+            crate::storage::tiled_stman::invalidate_shared_tile_cache_for_manager(
+                self.table,
+                manager.seq_nr,
+            );
+        }
+    }
+}
+
 impl<'a> TableWritePlan<'a> {
     /// Use the caller's verified write guard for saves through this plan.
     /// The guard must cover the destination.
@@ -273,7 +291,9 @@ impl Table {
             return build_group_rows_from_current_cells(self, row_count, columns);
         }
 
-        let disk = Self::open_without_lock(TableOptions::new(source))?;
+        // The current write guard protects this snapshot. Read only the group
+        // being saved and leave the other managers' cached tiles available.
+        let disk = Self::open_disk(TableOptions::new(source), None, false)?;
         let mut rows = build_group_rows_from_current_cells(&disk, row_count, columns)?;
         let all_rows;
         let indices = match selected_rows {
@@ -424,10 +444,14 @@ impl Table {
             );
         }
 
+        let cache_invalidation = TileManagerInvalidation {
+            table: source_path,
+            managers: &affected_groups,
+        };
         if control.is_some() {
             self.note_persisted_write(source_path);
         }
-        for group in affected_groups {
+        for group in &affected_groups {
             let data_path = storage_path.join(format!(
                 "{}{}",
                 crate::storage::TABLE_DATA_FILE_PREFIX,
@@ -805,7 +829,7 @@ impl Table {
         if let Some(profiler) = profiler.as_mut() {
             profiler.mark("publish");
         }
-        crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(source_path);
+        drop(cache_invalidation);
         self.inner.refresh_read_metadata(table_dat)?;
         self.inner
             .note_selected_cells_saved(changed_columns, changed_rows.as_deref().unwrap_or(&[]));
@@ -1024,6 +1048,35 @@ impl Table {
         self.finish_write_operation(auto_unlock, result)
     }
 
+    /// Check whether a new standalone TiledShapeStMan column can be added
+    /// without changing the existing table's storage layout.
+    #[doc(hidden)]
+    pub fn can_add_tiled_shape_column(&self, column: &str) -> Result<bool, TableError> {
+        if self.kind != TableKind::Plain
+            || self.virtual_columns.contains(column)
+            || !self.virtual_bindings.is_empty()
+        {
+            return Ok(false);
+        }
+        if let Some(table) = self.inner.retained_plain_table_dat() {
+            return Ok(table.require_separate_storage_for_write().is_ok()
+                && !table
+                    .table_desc
+                    .columns
+                    .iter()
+                    .any(|desc| desc.col_name == column));
+        }
+        let Some(path) = self.path() else {
+            return Ok(false);
+        };
+        use crate::storage::table_control::{TableDatResult, read_table_dat_dispatch};
+        Ok(matches!(
+            read_table_dat_dispatch(&path.join(crate::storage::TABLE_CONTROL_FILE))?,
+            TableDatResult::Plain(table) if table.require_separate_storage_for_write().is_ok()
+                && !table.table_desc.columns.iter().any(|desc| desc.col_name == column)
+        ))
+    }
+
     /// Persists a newly-added variable-shape array column as a standalone
     /// `TiledShapeStMan` data manager without rewriting existing managers.
     ///
@@ -1130,13 +1183,15 @@ impl Table {
             let control = StagedTableDat::for_existing_table(&source_path)?;
             self.note_persisted_write(&source_path);
             let pending_values = self.inner.pending_array_cells(column);
-            if let Some(streamed) = streamed {
+            let staged = if let Some(streamed) = streamed {
+                let edit = crate::storage::row_changes::StagedEdit::new(&source_path)?;
                 crate::streamed_tiled::install_streamed_tiled_shape_column(
-                    &source_path,
+                    edit.stage_path(),
                     seq_nr,
                     column,
                     streamed,
                 )?;
+                Some(edit)
             } else if changed_rows.is_empty()
                 && pending_values.is_none_or(|values| values.is_empty())
             {
@@ -1149,6 +1204,7 @@ impl Table {
                     tile_shape,
                     column,
                 )?;
+                None
             } else {
                 let mut value_storage = vec![None; self.row_count()];
                 if let Some(pending_values) = pending_values {
@@ -1179,7 +1235,8 @@ impl Table {
                         dm_name: column,
                     },
                 )?;
-            }
+                None
+            };
 
             table_dat.table_desc.columns.push(desc);
             table_dat
@@ -1204,7 +1261,14 @@ impl Table {
                 .map(|dm| dm.seq_nr + 1)
                 .max()
                 .unwrap_or(1);
-            control.publish(&table_dat)?;
+            if let Some(staged) = staged {
+                let mut edit = staged.prepare_manager_replacement(control, &table_dat, &[])?;
+                if let Err(error) = edit.apply() {
+                    return Err(edit.restore_after(error).into());
+                }
+            } else {
+                control.publish(&table_dat)?;
+            }
             crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(&source_path);
             self.dm_info.push(crate::storage::DataManagerInfo {
                 dm_type: "TiledShapeStMan".to_string(),

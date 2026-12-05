@@ -22,10 +22,10 @@
 //!
 //! Last has one owner on each path. A command line records Last before the
 //! callback runs and Last Successful only after it succeeds, unless
-//! `--no-save-last` is given. `--json-run` neither reads nor writes Last: it
-//! is the path Python's task calls use, which save no Last. It resolves a [`TaskRunRequest`]'s values against the named
-//! surface's contract and writes one [`TaskReply`] to stdout, whose exit
-//! status agrees with it; [`classify_task_exit`] reads it back.
+//! `--no-save-last` is given. `--json-run` resolves a [`TaskRunRequest`] against
+//! the named surface's contract without reading or writing Last, and writes
+//! one [`TaskReply`] to stdout. [`classify_task_exit`] reads the matching exit
+//! status. Python tasks execute through `run_task_in_process` in `_core`.
 //!
 //! [`TaskRunRequest`]: casa_contracts::TaskRunRequest
 //! [`TaskReply`]: casa_contracts::TaskReply

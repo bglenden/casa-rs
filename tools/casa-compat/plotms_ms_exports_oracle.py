@@ -5,7 +5,6 @@
 import argparse
 from contextlib import chdir
 from importlib.metadata import version
-import os
 from pathlib import Path
 import subprocess
 from unittest.mock import patch
@@ -175,7 +174,6 @@ def check_publication(root, native, base):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--native-bin", type=Path, required=True)
     parser.add_argument("--app-run", type=Path)
     parser.add_argument("--only", choices=("formats", "sizes", "pages", "publication"))
     args = parser.parse_args()
@@ -185,7 +183,6 @@ def main():
 
     root = args.work.resolve()
     root.mkdir(parents=True)
-    os.environ["CASARS_MSEXPLORE_BIN"] = str(args.native_bin.resolve())
     with chdir(root), plotms_launcher(args.app_run.resolve() if args.app_run else None):
         vis, _ = data_fixture(root)
         base = request(vis) | dict(

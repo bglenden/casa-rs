@@ -422,8 +422,7 @@ fn refresh_demand(
         let supports = if dynamic { cycles } else { 1 };
         let support = layout.record_support_bytes();
         let records = layout
-            .record_detail_bytes(setup, iterations)
-            .saturating_mul(cycles)
+            .run_record_detail_bytes(setup, iterations, maximum, cycles)
             .saturating_add(support.saturating_mul(supports));
         return Some(RefreshDemand {
             masks: 2 * layout.mask_bytes(&inputs.masks) + layout.psf_cache_bytes(),

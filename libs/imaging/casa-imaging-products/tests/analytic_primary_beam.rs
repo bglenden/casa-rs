@@ -77,7 +77,7 @@ fn the_minor_cycle_and_the_products_share_one_analytic_beam() {
 }
 
 /// The minor cycle's beam refuses the cube channel planning refuses, past
-/// the EVLA's C band.
+/// the EVLA's X band.
 #[test]
 fn the_minor_cycles_beam_refuses_an_unsupported_frequency() {
     let products = [ProductKind::Psf, ProductKind::PrimaryBeam];
@@ -98,7 +98,7 @@ fn the_minor_cycles_beam_refuses_an_unsupported_frequency() {
         ReconstructionBasis::ChannelLocal { channels: 2 },
         ReconstructionAlgorithm::Dirty,
         2,
-        [7.880e9, 128.0e6],
+        [11.880e9, 128.0e6],
         vec![ImageDomainSpec::new(
             ImageDomainRole::Main,
             ImageShape::new(SHAPE[0], SHAPE[1]),
@@ -109,7 +109,7 @@ fn the_minor_cycles_beam_refuses_an_unsupported_frequency() {
     );
     let refused =
         AnalyticPrimaryBeam::new(&problem, AnalyticPrimaryBeamModel::CasaEvlaCommon, None)
-            .expect_err("past the C band");
+            .expect_err("past the X band");
     assert!(
         matches!(
             refused,
@@ -117,7 +117,7 @@ fn the_minor_cycles_beam_refuses_an_unsupported_frequency() {
                 model: AnalyticPrimaryBeamModel::CasaEvlaCommon,
                 output_channel: 1,
                 frequency_hz,
-            } if frequency_hz == 8.008e9
+            } if frequency_hz == 12.008e9
         ),
         "{refused:?}"
     );

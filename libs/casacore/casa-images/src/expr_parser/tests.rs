@@ -138,6 +138,85 @@ fn parse_power_right_associative() {
 }
 
 #[test]
+fn postfix_condition_combines_both_input_masks_and_boolean_values() {
+    let mut a = make_test_image(vec![4], 0.0);
+    let mut b = make_test_image(vec![4], 0.0);
+    let a_pixels = ndarray::arr1(&[1.0, 2.0, 3.0, 4.0]).into_dyn();
+    let b_pixels = ndarray::arr1(&[1.0, 1.0, 1.0, 0.0]).into_dyn();
+    a.put_slice(&a_pixels, &[0]).unwrap();
+    b.put_slice(&b_pixels, &[0]).unwrap();
+    for (image, mask) in [
+        (&mut a, [true, false, true, true]),
+        (&mut b, [true, true, false, true]),
+    ] {
+        image.make_mask("quality", true, true).unwrap();
+        image
+            .put_mask("quality", &ndarray::arr1(&mask).into_dyn())
+            .unwrap();
+        image.set_default_mask("quality").unwrap();
+    }
+    let resolver = make_resolver(&[("a", &a), ("b", &b)]);
+    let expression = parse_image_expr("('a' + 1)['b' > 0]^2", &resolver).unwrap();
+    assert_eq!(
+        expression.get().unwrap(),
+        ndarray::arr1(&[4.0, 9.0, 16.0, 25.0]).into_dyn()
+    );
+    assert_eq!(
+        expression.get_mask_slice(&[0], &[4]).unwrap().unwrap(),
+        ndarray::arr1(&[true, false, false, false]).into_dyn()
+    );
+    assert!(
+        parse_image_expr("'a'[T]", &resolver)
+            .unwrap_err()
+            .message
+            .contains("operands cannot be scalars")
+    );
+    assert!(
+        parse_image_expr("'a'['b']", &resolver)
+            .unwrap_err()
+            .message
+            .contains("expected boolean")
+    );
+    let indexed = parse_image_expr("'a'[indexin(0,[0,2])]", &resolver).unwrap();
+    assert_eq!(
+        indexed.get_mask_slice(&[0], &[4]).unwrap().unwrap(),
+        ndarray::arr1(&[true, false, true, false]).into_dyn()
+    );
+}
+
+#[test]
+fn postfix_condition_rejects_different_coordinate_axes_on_the_same_shape() {
+    use casa_coordinates::{DirectionCoordinate, LinearCoordinate, Projection, ProjectionType};
+    use casa_core::measures::direction::DirectionRef;
+
+    let mut a = make_test_image(vec![2, 2], 1.0);
+    let mut b = make_test_image(vec![2, 2], 1.0);
+    let mut sky_axes = CoordinateSystem::new();
+    sky_axes.add_coordinate(DirectionCoordinate::new(
+        DirectionRef::J2000,
+        Projection::new(ProjectionType::SIN),
+        [0.0, 0.0],
+        [-1e-6, 1e-6],
+        [0.0, 0.0],
+    ));
+    a.set_coordinates(sky_axes).unwrap();
+    let mut linear_axes = CoordinateSystem::new();
+    linear_axes.add_coordinate(LinearCoordinate::new(
+        2,
+        vec!["x".into(), "y".into()],
+        vec!["m".into(), "m".into()],
+    ));
+    b.set_coordinates(linear_axes).unwrap();
+    let resolver = make_resolver(&[("a", &a), ("b", &b)]);
+    assert!(
+        parse_image_expr("'a'['b' > 0]", &resolver)
+            .unwrap_err()
+            .message
+            .contains("coordinates of operands mismatch")
+    );
+}
+
+#[test]
 fn parse_unary_negate() {
     let a = make_test_image(vec![2, 2], 5.0);
     let r = make_resolver(&[("a", &a)]);

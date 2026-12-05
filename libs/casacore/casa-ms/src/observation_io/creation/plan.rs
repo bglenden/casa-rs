@@ -430,7 +430,7 @@ impl CreationPlan {
         let optional: Vec<OptionalMainColumn> =
             self.columns.iter().map(|(column, _)| *column).collect();
         let builder = msv2_tables::builder(catalogue, &optional);
-        let (mut ms, writer) = super::Msv2MainWriter::create(staging, builder, self.main.clone())?;
+        let mut ms = MeasurementSet::create(staging, builder).map_err(storage)?;
         for (column, unit) in &self.columns {
             if let Some(unit) = unit {
                 TableQuantumDesc::with_unit(column.name(), unit)
@@ -458,7 +458,7 @@ impl CreationPlan {
                 antennas: &map.antennas,
             })
             .collect();
-        msv2_pointing::write(&mut ms, &pointed)?;
+        let generated_subtables = msv2_pointing::write(&mut ms, &pointed)?;
         // CASA starts from the first input's SOURCE, including its virtual
         // model pointers. The retained records are carried by SourceRecord.
         if let Some(source) = self
@@ -481,6 +481,7 @@ impl CreationPlan {
             .iter()
             .map(|column| column.name())
             .partition(|name| name.ends_with("_SPECTRUM"));
+        let writer = super::Msv2MainWriter::start(staging, self.main.clone())?;
         let mut main = MainRows::start(
             writer,
             catalogue,
@@ -527,7 +528,8 @@ impl CreationPlan {
                 report.samples += read.samples;
             }
         }
-        report.rows = main.finish(&mut ms)?;
+        report.rows = main.finish(&mut ms, &generated_subtables)?;
+        drop(generated_subtables);
         msv2_ephemeris::write_tables(staging, catalogue, &self.creation_date)?;
         Ok(report)
     }

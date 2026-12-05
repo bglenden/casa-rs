@@ -14,6 +14,8 @@ use num_complex::Complex32;
 use super::layouts::{many_rows, relayout};
 use super::{Key, Sample, fixture, per_times, request, samples};
 
+mod standard_model;
+
 /// One target's values for one batch, owned.
 enum Owned {
     Visibilities(Array3<Complex32>),
@@ -603,10 +605,8 @@ fn a_misshapen_patch_is_refused_before_its_padding_is_checked() {
 
 /// An MSv2 column the session cannot write in place in bounded memory is
 /// refused when the session opens, before anything is cleared or written:
-/// an existing `MODEL_DATA` or
-/// `CORRECTED_DATA` in `StandardStMan` or `StManAipsIO`, and a `MODEL_DATA`
-/// to create when `DATA` is in `StandardStMan`. MAIN's description is
-/// unchanged after each refusal.
+/// an existing `MODEL_DATA` or `CORRECTED_DATA` outside tiled storage.
+/// MAIN's description is unchanged after each refusal.
 #[test]
 fn an_unbounded_destination_is_refused_before_anything_changes() {
     let root = tempfile::tempdir().expect("root");
@@ -636,14 +636,6 @@ fn an_unbounded_destination_is_refused_before_anything_changes() {
             DataManagerKind::StandardStMan,
             &corrected,
             "CORRECTED_DATA",
-        ),
-        // No MODEL_DATA, and DATA in StandardStMan: its clone would be too.
-        (
-            "standard-data",
-            &[][..],
-            DataManagerKind::StandardStMan,
-            &model,
-            "MODEL_DATA",
         ),
     ] {
         let path = many_rows(root.path(), label, 1, 10.0);

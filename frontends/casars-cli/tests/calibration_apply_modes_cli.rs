@@ -26,8 +26,14 @@ fn public_applycal_records_all_parameters_including_trial_history() {
         &["TARGET0"],
         &rows,
     );
-    for (index, mode) in ["calflag", "trial"].into_iter().enumerate() {
+    let logging_cases = [
+        ("calflag", "DEBUG1"),
+        ("calflag", "INFO"),
+        ("trial", "INFO"),
+    ];
+    for (index, (mode, threshold)) in logging_cases.into_iter().enumerate() {
         let request = dir.path().join("request.json");
+        let log = dir.path().join(format!("{mode}-{threshold}.log"));
         std::fs::write(
             &request,
             serde_json::to_vec(&serde_json::json!({"surface":"applycal","values":{
@@ -42,6 +48,14 @@ fn public_applycal_records_all_parameters_including_trial_history() {
             .as_secs_f64()
             + 40587. * 86400.;
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_calibrate"))
+            .arg("--log-table")
+            .arg(&log)
+            .args([
+                "--log-table-priority",
+                threshold,
+                "--log-stderr-priority",
+                "off",
+            ])
             .args(["--json-run", request.to_str().unwrap()])
             .current_dir(dir.path())
             .output()
@@ -51,6 +65,23 @@ fn public_applycal_records_all_parameters_including_trial_history() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let phase = "phase=execute_apply_from_path.drop";
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(phase));
+        let log = Table::open(TableOptions::new(log)).unwrap();
+        let has_apply_profile = (0..log.row_count()).any(|row| {
+            let message = log.cell_accessor(row, "MESSAGE").unwrap().scalar().unwrap();
+            if !matches!(message, ScalarValue::String(text) if text.contains(phase)) {
+                return false;
+            }
+            let priority = log
+                .cell_accessor(row, "PRIORITY")
+                .unwrap()
+                .scalar()
+                .unwrap();
+            assert_eq!(priority, &ScalarValue::String("DEBUG1".into()));
+            true
+        });
+        assert_eq!(has_apply_profile, threshold == "DEBUG1");
         let end = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

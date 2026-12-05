@@ -146,8 +146,8 @@ impl WriteBack {
     /// this write-back's columns. A MeasurementSet's `MODEL_DATA` or an
     /// MSv4's `model` data group (`VISIBILITY_MODEL` when created; an
     /// existing `model` group keeps its own variable name) is created and
-    /// seeded from the initial model when missing; `CORRECTED_DATA` /
-    /// `corrected` is written only where it exists.
+    /// seeded from the initial model when missing. MSv2 can create
+    /// `CORRECTED_DATA` from DATA. MSv4 updates its existing corrected group.
     ///
     /// # Errors
     ///
@@ -166,7 +166,10 @@ impl WriteBack {
             });
         }
         if self.corrected {
-            targets.push(UpdateTarget::new("corrected", WritableRole::Visibilities));
+            targets.push(UpdateTarget {
+                create: matches!(&observation, OpenedStore::V2(_)),
+                ..UpdateTarget::new("corrected", WritableRole::Visibilities)
+            });
         }
         match observation {
             OpenedStore::V2(observation) => UpdateSession::over_msv2(*observation, &targets),

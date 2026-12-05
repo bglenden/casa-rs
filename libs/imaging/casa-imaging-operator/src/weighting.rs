@@ -382,7 +382,8 @@ impl DensityGrid {
 
     /// Briggs factors `f² = (5·10^{−robust})² / (Σd² / Σd)` per plane, with
     /// `Σd` the density sum (standard) or twice the input weight sum (cube),
-    /// and `d² = 1` (`rmode = "norm"`).
+    /// and `d² = 1` (`rmode = "norm"`). A cube plane with no input weight
+    /// sum uses `f² = 1` and `d² = 0`, as in `BriggsCubeWeightor`.
     #[must_use]
     pub fn robust_factors(&self, robust: f64) -> RobustFactors {
         let cells = self.shape.width * self.shape.height;
@@ -396,6 +397,8 @@ impl DensityGrid {
                 };
                 if sum > 0.0 && square_sum > 0.0 {
                     (5.0 * 10_f64.powf(-robust)).powi(2) / (square_sum / sum)
+                } else if self.shape.rule == DensityCellRule::Cube && sum <= 0.0 {
+                    1.0
                 } else {
                     0.0
                 }
@@ -405,6 +408,7 @@ impl DensityGrid {
             robust,
             f2,
             d2: 1.0,
+            cube_zero_sum: self.shape.rule == DensityCellRule::Cube,
         }
     }
 
@@ -419,18 +423,20 @@ impl DensityGrid {
             robust,
             f2: vec![f2; self.shape.total_planes()],
             d2: f64::from((2.0 * (noise_jy * noise_jy)) as f32),
+            cube_zero_sum: false,
         }
     }
 }
 
-/// CASA's Briggs factors for one robustness: `f²` per density plane and the
-/// offset `d²`, so that a sample whose cell has density `D` weighs
+/// CASA's Briggs factors for one robustness, with `f²` and `d²` applied
+/// per plane so that a sample whose cell has density `D` weighs
 /// `w / (D·f² + d²)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RobustFactors {
     robust: f64,
     f2: Vec<f64>,
     d2: f64,
+    cube_zero_sum: bool,
 }
 
 impl RobustFactors {
@@ -446,10 +452,23 @@ impl RobustFactors {
         self.f2[plane]
     }
 
-    /// `d²`: 1 for normalized Briggs, `2·noise²` for absolute Briggs.
+    /// The regular `d²` offset, 1 for normalized Briggs or `2·noise²` for
+    /// absolute Briggs. Use [`Self::offset_for_weight_sum`] for a specific
+    /// density plane.
     #[must_use]
     pub const fn offset(&self) -> f64 {
         self.d2
+    }
+
+    /// The effective `d²` offset of a density plane. Pass its input weight
+    /// sum from [`DensityGrid::sum_weights`].
+    #[must_use]
+    pub fn offset_for_weight_sum(&self, sum_weight: f64) -> f64 {
+        if self.cube_zero_sum && sum_weight <= 0.0 {
+            0.0
+        } else {
+            self.offset()
+        }
     }
 }
 
@@ -671,7 +690,9 @@ impl WeightingGeneration {
                         let distance = bandwidth.map_or(1.0, |bandwidth| {
                             bandwidth.uv_distance_factor(&grid.shape, placement.u, placement.v)
                         });
-                        input / (density * factors.factor(plane) / distance + factors.offset())
+                        input
+                            / (density * factors.factor(plane) / distance
+                                + factors.offset_for_weight_sum(grid.sum_weights[plane]))
                     }
                 };
                 (weighted, *taper)

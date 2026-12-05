@@ -3,13 +3,12 @@
 //! plan cache keeps at most [`casa_fft::PLAN_CACHE_BYTES`].
 //!
 //! FFTW allocates with the C allocator, which a Rust counting allocator
-//! does not see; the law reads every malloc zone's bytes in use before and
-//! after a plan pair is made and used, for transforms up to 8192² in both
+//! does not see; the law reads C heap bytes in use before and after a
+//! plan pair is made and used, for transforms up to 8192² in both
 //! precisions, complex and real, of composite and prime sizes. Each
 //! integration test is its own process, so nothing else allocates meanwhile.
-//! Transforms past 2048² are planned by estimate, since measuring them
-//! takes a minute; measured plans of the same shapes kept at most 0.61 MB
-//! (the prime 8191² real transform) when the bound was set.
+//! The large shapes in the general law use estimated plans. Linux also
+//! measures the prime 8191² real pair with FFTW's measured planner.
 //!
 //! A threaded transform owns its plans ([`casa_fft::Fft2::with_owned_plan`])
 //! and keeps at most [`casa_fft::plan_pair_bytes`] while it lives. The prime
@@ -26,14 +25,24 @@ use num_complex::Complex;
 fn measure_alone(name: &str, measure: impl FnOnce()) {
     const CHILD: &str = "CASA_RS_FFT_PLAN_HEAP_CHILD";
     const MEASURED: &str = "measured FFTW plan heap";
+    static MEASUREMENTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(target_os = "linux")]
+    if mallinfo2().is_none() {
+        eprintln!("skipping {name}: this glibc does not expose mallinfo2");
+        return;
+    }
     if std::env::var_os(CHILD).is_some() {
         measure();
         println!("{MEASURED}");
         return;
     }
+    let _measurement = MEASUREMENTS
+        .lock()
+        .expect("serialize the large FFT memory laws");
     let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args(["--exact", name, "--nocapture"])
         .env(CHILD, "1")
+        .env("MALLOC_ARENA_MAX", "1")
         .output()
         .expect("run isolated FFTW heap measurement");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -47,6 +56,7 @@ fn measure_alone(name: &str, measure: impl FnOnce()) {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[repr(C)]
 struct Statistics {
     blocks_in_use: u32,
@@ -55,11 +65,13 @@ struct Statistics {
     size_allocated: usize,
 }
 
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn malloc_zone_statistics(zone: *mut std::ffi::c_void, stats: *mut Statistics);
 }
 
 /// Bytes in use in every malloc zone.
+#[cfg(target_os = "macos")]
 fn in_use() -> usize {
     let mut stats = Statistics {
         blocks_in_use: 0,
@@ -70,6 +82,54 @@ fn in_use() -> usize {
     // SAFETY: a null zone sums every zone into `stats`.
     unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
     stats.size_in_use
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct MallInfo2 {
+    arena: usize,
+    ordblks: usize,
+    smblks: usize,
+    hblks: usize,
+    hblkhd: usize,
+    usmblks: usize,
+    fsmblks: usize,
+    uordblks: usize,
+    fordblks: usize,
+    keepcost: usize,
+}
+
+#[cfg(target_os = "linux")]
+#[link(name = "dl")]
+unsafe extern "C" {
+    fn dlsym(
+        handle: *mut std::ffi::c_void,
+        symbol: *const std::ffi::c_char,
+    ) -> *mut std::ffi::c_void;
+}
+
+#[cfg(target_os = "linux")]
+type ReadHeap = unsafe extern "C" fn() -> MallInfo2;
+
+#[cfg(target_os = "linux")]
+fn mallinfo2() -> Option<ReadHeap> {
+    static READ: std::sync::OnceLock<Option<ReadHeap>> = std::sync::OnceLock::new();
+    *READ.get_or_init(|| {
+        // SAFETY: glibc's RTLD_DEFAULT is null. The symbol string has static
+        // storage and the returned function uses the MallInfo2 C ABI above.
+        let symbol = unsafe { dlsym(std::ptr::null_mut(), c"mallinfo2".as_ptr()) };
+        (!symbol.is_null())
+            .then(|| unsafe { std::mem::transmute::<*mut std::ffi::c_void, ReadHeap>(symbol) })
+    })
+}
+
+/// Allocated bytes, including malloc's separately mapped allocations.
+#[cfg(target_os = "linux")]
+fn in_use() -> usize {
+    // SAFETY: MallInfo2 has glibc's C layout and the function takes no inputs.
+    let read = mallinfo2().expect("the heap law checked for mallinfo2");
+    let stats = unsafe { read() };
+    stats.uordblks + stats.hblkhd
 }
 
 /// Bytes the C heap gains when `transform` makes and uses a plan pair.
@@ -143,6 +203,7 @@ fn check_a_plan_pair_keeps_at_most_its_bytes() {
         ("real f32 8191²", real32([8191, 8191])),
         ("real f32 8192²", real32([8192, 8192])),
         ("real f64 4097²", real64([4097, 4097])),
+        ("real f64 8191²", real64([8191, 8191])),
     ];
     for (label, bytes) in pairs {
         eprintln!("{label}: {bytes} bytes");
@@ -151,6 +212,25 @@ fn check_a_plan_pair_keeps_at_most_its_bytes() {
             "the {label} plan pair keeps {bytes} bytes, more than {PLAN_PAIR_BYTES}"
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_measured_prime_pair_fits_the_linux_cache_charge() {
+    measure_alone(
+        "plan_memory::a_measured_prime_pair_fits_the_linux_cache_charge",
+        || {
+            let bytes = kept(|| {
+                let mut fft = RealFft2::<f64>::with_threads([8191, 8191], 1).expect("plan");
+                let mut data = vec![Complex::<f64>::default(); fft.storage_len()];
+                fft.forward(&mut data).expect("forward");
+            });
+            assert!(
+                bytes <= PLAN_PAIR_BYTES,
+                "the measured prime pair keeps {bytes} bytes, above {PLAN_PAIR_BYTES}"
+            );
+        },
+    );
 }
 
 /// The C heap the transform `make` builds gains while it lives, once it
