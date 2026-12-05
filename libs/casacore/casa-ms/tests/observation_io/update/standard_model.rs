@@ -128,8 +128,9 @@ fn standardstman_data_seeds_corrected_values_alongside_a_new_model() {
 #[test]
 fn standardstman_scratch_seeding_keeps_interleaved_visibility_shapes() {
     use casa_core::{ArrayValue, ScalarValue, Value};
-    use casa_simulation::synthetic::{ObservationRequest, generate_unflagged, tutorial_vla_a_antennas};
-    use ndarray::{ArrayD, IxDyn};
+    use casa_ms::SubtableId;
+    use casa_simulation::synthetic::{ObservationRequest, PolarizationBasis, generate_unflagged, tutorial_vla_a_antennas};
+    use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
     let root = tempfile::tempdir().expect("root");
     let path = root.path().join("mixed-standard.ms");
@@ -140,6 +141,7 @@ fn standardstman_scratch_seeding_keeps_interleaved_visibility_shapes() {
     spec.integration_seconds = 2.0;
     spec.predict_model = false;
     spec.polarization_setup.correlation_count = 4;
+    spec.polarization_setup.basis = PolarizationBasis::Circular;
     spec.spectral_windows[0].channel_count = 3;
     let mut wide = spec.spectral_windows[0].clone();
     wide.name = "wide".into();
@@ -148,6 +150,24 @@ fn standardstman_scratch_seeding_keeps_interleaved_visibility_shapes() {
     generate_unflagged(&spec).expect("two-window source");
 
     let mut ms = MeasurementSet::open(&path).expect("open");
+    let polarizations = ms.subtable_mut(SubtableId::Polarization).unwrap();
+    let alternate_id = polarizations.row_count() as i32;
+    let mut alternate = polarizations.row_accessor().row(0).unwrap().clone();
+    alternate.upsert(
+        "CORR_TYPE".to_string(),
+        Value::Array(ArrayValue::Int32(ArrayD::from_shape_vec(IxDyn(&[4]), vec![6, 5, 7, 8]).unwrap())),
+    );
+    alternate.upsert(
+        "CORR_PRODUCT".to_string(),
+        Value::Array(ArrayValue::Int32(ArrayD::from_shape_vec(IxDyn(&[2, 4]).f(), vec![0, 1, 0, 0, 1, 0, 1, 1]).unwrap())),
+    );
+    polarizations.add_row(alternate).unwrap();
+    ms.subtable_mut(SubtableId::DataDescription)
+        .unwrap()
+        .column_accessor_mut("POLARIZATION_ID")
+        .unwrap()
+        .set(1, Value::Scalar(ScalarValue::Int32(alternate_id)))
+        .unwrap();
     let rows: Vec<_> = (0..ms.row_count()).collect();
     let mut descriptions = Vec::new();
     for &row in &rows {
@@ -185,7 +205,11 @@ fn standardstman_scratch_seeding_keeps_interleaved_visibility_shapes() {
         ]
     })
     .expect("seed both shapes and patch one channel of the first window");
-    let correlations = session.observation().catalogue().partitions[0].correlations.clone();
+    let correlations: Vec<_> = session.observation().catalogue().partitions
+        .iter()
+        .map(|entry| entry.correlations.clone())
+        .collect();
+    assert_ne!(correlations[0], correlations[1]);
     drop(session);
 
     let ms = MeasurementSet::open(&path).unwrap();
@@ -205,7 +229,7 @@ fn standardstman_scratch_seeding_keeps_interleaved_visibility_shapes() {
                 if description == 0 && index[1] == 1 {
                     patch
                 } else {
-                    casa_ms::schema::main_table::initial_model_visibility(correlations[index[0]].casacore_code())
+                    casa_ms::schema::main_table::initial_model_visibility(correlations[description as usize][index[0]].casacore_code())
                 }
             })),
         ] {

@@ -192,7 +192,12 @@ impl<'a> StandardScratch<'a> {
         observation: &Msv2Observation,
         column: &str,
     ) -> Result<usize, ObservationError> {
-        if !matches!(column, "MODEL_DATA" | "CORRECTED_DATA") {
+        if !matches!(column, "MODEL_DATA" | "CORRECTED_DATA")
+            || !table.data_manager_info().iter().any(|manager| {
+                manager.dm_type == "StandardStMan"
+                    && manager.columns.iter().any(|name| name == "DATA")
+            })
+        {
             return Ok(0);
         }
         let entries = &observation.catalogue().partitions;
@@ -209,7 +214,13 @@ impl<'a> StandardScratch<'a> {
         // The header file holds all run maps and cube records. Account for
         // the open copies and decode workspace, independent of batch size.
         let header = path.join(format!("table.f{}", manager.seq_nr));
-        let bytes = std::fs::metadata(header).map_err(storage)?.len();
+        let bytes = match std::fs::metadata(header) {
+            Ok(metadata) => metadata.len(),
+            // Independent scratch columns are installed only with separate
+            // manager files. Existing packed tables keep their own handling.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(storage(error)),
+        };
         Ok(usize::try_from(bytes).unwrap_or(usize::MAX).saturating_mul(8))
     }
 
@@ -264,6 +275,8 @@ impl<'a> StandardScratch<'a> {
         if !self.mixed {
             return Ok(None);
         }
+        // Msv2Observation retains read locks on MAIN and its subtables.
+        // Scratch writes under the session's MAIN lock keep those row keys.
         let mut order = vec![u32::MAX; self.rows];
         for (index, partition) in self.observation.partitions.iter().enumerate() {
             let index = u32::try_from(index)
