@@ -48,6 +48,11 @@ Evidence, review records and the section's Markdown and HTML documentation are
 written atomically under the pack paths the manifest declares. The runner's
 tests run with `scripts/test-perf-tools.sh`.
 
+## Image-domain comparisons
+
+- [Sunspot Band 6](sunspot-band6-images.md) records paired FITS imports,
+  solar-coordinate shifts, regridding, crops and a feathering control.
+
 ## VLA adaptive-scale examples
 
 The G55 standard-gridder and W-projection `deconvolver='asp'` commands are
