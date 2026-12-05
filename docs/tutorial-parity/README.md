@@ -61,6 +61,11 @@ the requests that save model visibilities.
 [VLA guide, revision 36701](https://casaguides.nrao.edu/index.php?oldid=36701) ·
 [CASA 6.7.6 release notes](https://casadocs.readthedocs.io/en/v6.7.6/notebooks/introduction.html#tclean)
 
+## ALMA Band 6 Sunspot
+
+The [Sunspot comparison](sunspot-band6.md) records paired dirty mosaics and the
+image-domain feathering through Kelvin FITS export on the public data.
+
 ## Source pages
 
 - CASA Guides: <https://casaguides.nrao.edu/index.php/Main_Page>
