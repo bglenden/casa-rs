@@ -872,12 +872,12 @@ impl MsPlotSpec {
             );
         }
         if (self.averaging.avgbaseline || self.averaging.avgantenna)
-            && self.color_by == MsColorAxis::Baseline
+            && matches!(self.color_by, MsColorAxis::Antenna1 | MsColorAxis::Baseline)
         {
-            return Err(
-                "msexplore cannot color by baseline while averaging across baselines or antennas"
-                    .to_string(),
-            );
+            return Err(format!(
+                "msexplore cannot color by {} while averaging across baselines or antennas",
+                self.color_by.as_str()
+            ));
         }
         if self.transforms.phasecenter.is_some()
             || self.transforms.xframe.is_some()
@@ -1044,7 +1044,8 @@ impl MsPlotSpec {
         }
         if self.y_axes.iter().copied().any(|y| {
             let uvw_pair = self.x_axis.uses_uvw() && y.uses_uvw();
-            !uvw_pair
+            let weight_pair = self.y_axes.len() == 1 && self.x_axis.is_uv_weight_pair(y);
+            !(uvw_pair || weight_pair)
                 && ((self.x_axis.is_interval_or_wavelength() && !y.is_visibility_math())
                     || (y.is_interval_or_wavelength() && !self.x_axis.is_visibility_math()))
         }) {

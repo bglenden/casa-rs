@@ -632,6 +632,10 @@ fn visibility_group(
             };
             (format!("spw-{spw_id}"), spw_name)
         }
+        MsColorAxis::Antenna1 => (
+            format!("antenna1-{antenna1}"),
+            format!("Antenna {antenna1}"),
+        ),
         MsColorAxis::Baseline => {
             let label = format!("a{antenna1}-a{antenna2}");
             (format!("baseline-{label}"), label)
