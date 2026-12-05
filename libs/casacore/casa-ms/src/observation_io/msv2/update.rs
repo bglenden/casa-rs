@@ -332,14 +332,24 @@ impl Msv2Update {
         let mut per_row = 6 * size_of::<usize>();
         let mut tiles = 0;
         let mut seeding = 0;
+        let mut corrected_seeding = 0usize;
+        let mut retained_corrected = 0usize;
+        let mut model_seeding = 0usize;
+        let mut headers = 0usize;
         for target in targets {
             let cell = column_plan(target, &entries, main).bytes_per_row;
             per_row += CELL_COPIES * (cell + size_of::<ArrayValue>());
-            if let Some(model) =
+            if let Some(scratch) =
                 StandardScratch::for_target(main, &self.observation, target, creates(main, target))?
             {
-                tiles += 2 * model.tile_bytes();
-                seeding = seeding.max(model.seeding_bytes());
+                tiles += 2 * scratch.tile_bytes();
+                headers = headers.saturating_add(scratch.installed_header_bytes());
+                if target.variable == "CORRECTED_DATA" {
+                    corrected_seeding = scratch.seeding_bytes();
+                    retained_corrected = scratch.retained_output_bytes();
+                } else {
+                    model_seeding = scratch.seeding_bytes();
+                }
                 continue;
             }
             // A column the session creates is cloned from DATA's storage.
@@ -348,6 +358,9 @@ impl Msv2Update {
             } else {
                 "DATA"
             };
+            headers = headers.saturating_add(StandardScratch::stored_header_bytes(
+                main, &self.observation, &target.variable,
+            )?);
             let staged = 2 * main
                 .array_column_tile_bytes(stored)
                 .map_err(|error| super::storage(crate::MsError::from(error)))?
@@ -368,10 +381,15 @@ impl Msv2Update {
                 seeding = seed_bytes(request).max(seed_row_bytes(cell)) + staged;
             }
         }
+        // The corrected reader and scratch writer release their working
+        // buffers before the model is seeded. The completed corrected
+        // payload and any installed headers may remain live.
+        let independent_seeding = corrected_seeding.max(model_seeding.saturating_add(retained_corrected));
         Ok(rows
             .saturating_mul(per_row)
             .saturating_add(tiles)
-            .max(seeding)
+            .max(seeding.max(independent_seeding))
+            .saturating_add(headers)
             .saturating_add(WRITE_STAGING_BYTES))
     }
 
@@ -538,7 +556,7 @@ fn seeds_model(main: &casa_tables::Table, targets: &[ResolvedTarget]) -> bool {
 }
 
 /// Refuse a target whose column cannot be written in place in bounded
-/// memory. A uniform StandardStMan-backed input can create and seed an
+/// memory. A StandardStMan-backed input can create and seed an
 /// independently tiled model. Other destinations follow the usual tiled
 /// update and storage-clone rule.
 fn refuse_unbounded(

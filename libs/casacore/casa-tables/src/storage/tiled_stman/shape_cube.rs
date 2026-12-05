@@ -16,8 +16,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use super::{
-    StreamedPrimitiveTilePlan, StreamedTiledShapeCubeLayout, StreamedTiledShapeValueType,
-    StreamingTiledShapeWriter, compute_tile_layout, copy_cube_to_tile, linear_to_nd,
+    DirectShapeCubePayload, StreamedPrimitiveTilePlan, StreamedTiledShapeCubeLayout,
+    StreamedTiledShapeValueType, StreamingTiledShapeWriter, compute_tile_layout, copy_cube_to_tile,
+    linear_to_nd,
 };
 use crate::storage::StorageError;
 use crate::storage::canonical::write_bool_bits_from_bytes;
@@ -182,6 +183,36 @@ pub(super) fn buffered_bytes(working: usize, bands: usize, rows: usize) -> usize
 }
 
 impl StreamingTiledShapeWriter {
+    /// Heap for the retained cube layouts, address plans and file paths,
+    /// in addition to the row buffers and maps counted by [`Self::resident_bytes`].
+    /// `path_bytes` bounds the length of a temporary cube's full path.
+    pub fn layout_workspace_bytes(
+        value_type: StreamedTiledShapeValueType,
+        layouts: &[StreamedTiledShapeCubeLayout],
+        path_bytes: usize,
+    ) -> Result<usize, StorageError> {
+        const SHAPE_LOOKUP_BYTES: usize = 3 * (size_of::<(Vec<usize>, usize)>() + 1);
+        let mut bytes = 16;
+        for layout in layouts {
+            let geometry = Geometry::of(layout, value_type)?;
+            let rank = layout.cell_shape.len();
+            let tile_plan = size_of::<StreamedPrimitiveTilePlan>() + 2 * rank * size_of::<usize>();
+            // Finishing allocates the output descriptors while the input cube
+            // vector still owns its slots. The paths and extents move with them.
+            let cube = size_of::<DirectShapeCubeWriter>()
+                + size_of::<DirectShapeCubePayload>()
+                + 2 * size_of::<StreamedTiledShapeCubeLayout>()
+                + SHAPE_LOOKUP_BYTES
+                + (5 * rank + 3) * size_of::<usize>()
+                + size_of::<u32>();
+            bytes = bytes
+                .saturating_add(cube)
+                .saturating_add(path_bytes)
+                .saturating_add(geometry.non_row_tile_count().saturating_mul(tile_plan));
+        }
+        Ok(bytes)
+    }
+
     /// The bytes a writer of `value_type` cells in `layouts` works in: the
     /// least budget it writes its rows in, when they come as at most `runs`
     /// runs of consecutive rows of one cell shape (undefined rows one more
