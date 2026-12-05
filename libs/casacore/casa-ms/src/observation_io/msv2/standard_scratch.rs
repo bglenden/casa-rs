@@ -208,7 +208,10 @@ impl<'a> StandardScratch<'a> {
         let mut bytes = 0usize;
         for manager in table.data_manager_info().iter().filter(|manager| {
             manager.dm_type == "TiledShapeStMan"
-                && manager.columns.iter().any(|name| matches!(name.as_str(), "MODEL_DATA" | "CORRECTED_DATA"))
+                && manager
+                    .columns
+                    .iter()
+                    .any(|name| matches!(name.as_str(), "MODEL_DATA" | "CORRECTED_DATA"))
         }) {
             // MAIN reopen refreshes its headers even when the current batch
             // writes another column. Keep the open and decoded copies charged.
@@ -359,8 +362,15 @@ fn mixed_shapes(
         });
         shape.row_count += partition.grid.rows;
     }
-    if by_shape.values().map(|shape| shape.row_count).sum::<usize>() != rows {
-        return Err(request_error("not every MAIN row has a scratch column shape"));
+    if by_shape
+        .values()
+        .map(|shape| shape.row_count)
+        .sum::<usize>()
+        != rows
+    {
+        return Err(request_error(
+            "not every MAIN row has a scratch column shape",
+        ));
     }
     Ok(by_shape.into_values().collect())
 }
