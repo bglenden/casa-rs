@@ -174,8 +174,14 @@ pub(super) fn gather_selected_main_column_overrides(
         eager.push(column);
     }
 
-    // Keep each row batch current while reading sibling scalar columns. An
-    // incremental manager can decode their values together for that batch.
+    // An incremental manager can cache sibling values for the entire batch.
+    // Target the size of that cache, the returned column, and row bookkeeping.
+    let input_columns = table.schema().map_or(0, |schema| schema.columns().len());
+    let bytes_per_row = input_columns
+        .saturating_add(1)
+        .saturating_mul(size_of::<Option<ScalarValue>>())
+        .saturating_add(3 * size_of::<usize>());
+    let batch_rows = batch_rows.min(casa_ms::TARGET_BATCH_BYTES / bytes_per_row);
     for rows in selected_rows.chunks(batch_rows.max(1)) {
         for (name, elapsed) in &mut streamed {
             options.check_cancelled()?;
