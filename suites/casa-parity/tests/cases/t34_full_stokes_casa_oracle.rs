@@ -39,18 +39,13 @@ fn t34_full_stokes_hogbom_matches_casa_products() -> Result<(), Box<dyn Error>> 
     MeasurementSet::open(&source)?.save_as(&measurement_set)?;
     let rust_prefix = staging.path().join("rust-full-stokes");
 
-    let result = run(&measurement_set, &rust_prefix, json!({}))?;
-    assert_eq!(result.total_minor_iterations, 20);
+    let result = run(&measurement_set, &rust_prefix, json!({ "write_pb": true }))?;
+    // CASA's aggregate counts five Stokes-V iterations in the final cycle.
+    assert_eq!(result.total_minor_iterations, 25);
     assert!(result.major_cycle_count >= 2);
-    // The pass counts the (row, channel) samples it placed on the grid, and
-    // this run images one channel: at most one sample a row
-    // (`selected.sample_count` counts every row's four correlations).
-    let placed = result.scientific().normal_state().sample_count();
-    assert!(
-        placed > 0 && placed <= selected.sample_count / 4,
-        "{placed} placed samples for {} rows",
-        selected.sample_count / 4,
-    );
+    let expected = super::placed_samples::count(&source, 0..1, 0..1, (80, 8.))?;
+    assert!(expected > 0);
+    assert_eq!(result.scientific().normal_state().sample_count(), expected);
 
     compare_products(&rust_prefix, &casa_prefix, &selected)?;
     Ok(())
@@ -312,14 +307,9 @@ fn issue607_representative_full_stokes_matches_casa_products() -> Result<(), Box
     let result = run(&measurement_set, &rust_prefix, representative(25))?;
     assert_eq!(result.total_minor_iterations, 25);
     assert!(result.major_cycle_count >= 2);
-    // The pass counts the samples it placed on the grid: of the 334,080
-    // selected (row, channel) samples, those inside the 512² 1″ grid's uv
-    // extent. CASA reports no placed count; its `.sumwt` is compared below.
-    let placed = result.scientific().normal_state().sample_count();
-    assert!(
-        placed > 0 && placed <= 334_080,
-        "{placed} placed of 334,080 selected samples"
-    );
+    let expected = super::placed_samples::count(&source, 0..4, 0..8, (640, 1.))?;
+    assert!(expected > 0);
+    assert_eq!(result.scientific().normal_state().sample_count(), expected);
     compare_products(&rust_prefix, &casa_prefix, &selected)?;
 
     let dirty_rust_prefix = staging.path().join("rust-full-stokes-dirty-representative");

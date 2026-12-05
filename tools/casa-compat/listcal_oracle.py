@@ -6,7 +6,6 @@ import argparse
 from contextlib import chdir
 import difflib
 import inspect
-import os
 from pathlib import Path
 import select
 import subprocess
@@ -306,12 +305,9 @@ listcal(sys.argv[1], sys.argv[2], listfile=sys.argv[3])
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
-    parser.add_argument('--native-bin', type=Path, required=True)
     args = parser.parse_args()
     root = args.work.resolve()
     root.mkdir()
-    os.environ['CASARS_CALIBRATE_BIN'] = str(args.native_bin.resolve())
-    os.environ['CASARS_REQUIRE_TASK_BINARIES'] = '1'
     from casars import tasks as native
 
     assert casa.version_string() == '6.7.6.14'

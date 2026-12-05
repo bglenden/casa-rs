@@ -8,8 +8,6 @@ MAIN products are validated against CASA; API/HISTORY acceptance is separate.
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
 import json
 import os
 from pathlib import Path
@@ -21,7 +19,7 @@ import sys
 import tempfile
 import time
 
-from lifecycle import usage, block_io, evict_files, cold_imports
+from lifecycle import usage, block_io, evict_files, cold_imports, capture_stderr
 
 
 def fresh(module, arguments, root):
@@ -33,7 +31,7 @@ scale=1024 if sys.platform=='darwin' else 1
 peak=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/scale
 if sys.platform.startswith('linux'):
  peak=next(int(s.split()[1]) for s in Path('/proc/self/status').read_text().splitlines() if s.startswith('VmHWM:'))
-print(json.dumps(dict(import_seconds=imports,wall_seconds=wall,python_peak_kib=peak,child_peak_kib=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss/scale)))
+print(json.dumps(dict(import_seconds=imports,wall_seconds=wall,python_peak_kib=peak)))
 '''
     environment = os.environ.copy()
     if module.startswith('casars'):
@@ -51,7 +49,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--vis', type=Path, required=True)
     parser.add_argument('--gain', type=Path, required=True)
-    parser.add_argument('--native-bin', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--repeats', type=int, default=5)
     parser.add_argument('--cache', choices=['warm', 'cold'], default='warm')
@@ -61,8 +58,6 @@ def main():
     vis, gain, args.out = args.vis.resolve(), args.gain.resolve(), args.out.resolve()
     assert args.repeats > 0
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    os.environ['CASARS_CALIBRATE_BIN'] = str(args.native_bin.resolve())
-    os.environ['CASARS_REQUIRE_TASK_BINARIES'] = '1'
     os.environ['CASA_RS_CALIBRATION_TIMING'] = '1'
     os.environ['CASA_RS_CALIBRATION_PERF'] = '1'
     import casatasks as casa
@@ -105,31 +100,30 @@ def main():
             prepare(path)
             if args.cache == 'cold':
                 evict_files(path, gain)
-            before_profiles = set(profiles.glob('*.jsonl'))
-            before_io, before_cpu = block_io(), usage()
-            preload = os.environ.pop('LD_PRELOAD', None) if name == 'native' else None
-            captured = io.StringIO()
-            start = time.perf_counter()
-            try:
-                with contextlib.redirect_stderr(captured):
-                    value = (casa if name == 'casa' else native).applycal(**base, vis=str(path))
-            finally:
-                if preload is not None:
-                    os.environ['LD_PRELOAD'] = preload
-            wall = time.perf_counter()-start
-            after_io, after_cpu = block_io(), usage()
+            before_profiles = {file: file.stat().st_size for file in profiles.glob('*.jsonl')}
+            with capture_stderr() as captured:
+                before_io, before_cpu = block_io(), usage()
+                start = time.perf_counter()
+                value = (casa if name == 'casa' else native).applycal(**base, vis=str(path))
+                wall = time.perf_counter()-start
+                after_io, after_cpu = block_io(), usage()
+                captured.seek(0)
+                diagnostics = captured.read().splitlines()
             assert value is None
             record = dict(wall_seconds=wall, cpu_seconds=sum(after_cpu.values())-sum(before_cpu.values()),
                           user_seconds=after_cpu['user']-before_cpu['user'],
                           system_seconds=after_cpu['system']-before_cpu['system'],
                           block_io={key: after_io[key]-before_io[key] for key in before_io},
-                          native_peak_rss_kib=max((int(line.split()[1]) for line in captured.getvalue().splitlines()
+                          native_peak_rss_kib=max((int(line.split()[1]) for line in diagnostics
                                                   if line.startswith('calibration_peak_rss_kib ')), default=None))
             if name == 'native':
                 if sys.platform.startswith('linux'):
                     assert record['native_peak_rss_kib'], 'native memory instrumentation missing'
-                traces = [json.loads(line) for file in set(profiles.glob('*.jsonl'))-before_profiles
-                          for line in file.read_text().splitlines()]
+                traces = []
+                for file in profiles.glob('*.jsonl'):
+                    with file.open('rb') as events:
+                        events.seek(before_profiles.get(file, 0))
+                        traces.extend(json.loads(line) for line in events)
                 completed = [event for event in traces if event['kind'] == 'apply_completed']
                 assert len(completed) == 1, traces
                 record['native_trace'] = completed[0]

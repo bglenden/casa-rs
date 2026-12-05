@@ -135,7 +135,6 @@ def compare_disabled_paths(root, native, base, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--native-bin", type=Path, required=True)
     parser.add_argument("--app-run", type=Path)
     args = parser.parse_args()
     assert casa.version_string() == "6.7.6.14"
@@ -144,7 +143,6 @@ def main():
 
     root = args.work.resolve()
     root.mkdir(parents=True)
-    os.environ["CASARS_MSEXPLORE_BIN"] = str(args.native_bin.resolve())
     with chdir(root), plotms_launcher(args.app_run.resolve() if args.app_run else None):
         vis, inputs = fixture(root)
         base = request(vis) | dict(xaxis="channel", xdatacolumn="", yaxis="amp", ydatacolumn="data")

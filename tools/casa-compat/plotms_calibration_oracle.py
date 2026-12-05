@@ -5,7 +5,6 @@
 import argparse
 from contextlib import contextmanager
 import inspect
-import os
 from pathlib import Path
 import subprocess
 from time import perf_counter
@@ -285,12 +284,10 @@ def rejected_calibration_selections(root, products, native):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--native-bin", type=Path, required=True)
     parser.add_argument("--app-run", type=Path)
     args = parser.parse_args()
     root = args.work.resolve()
     root.mkdir()
-    os.environ["CASARS_MSEXPLORE_BIN"] = str(args.native_bin.resolve())
     from casars.tasks import plotms as native
 
     expected = inspect.signature(reference)

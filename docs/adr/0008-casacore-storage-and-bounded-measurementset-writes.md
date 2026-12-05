@@ -74,11 +74,14 @@ wrote the table under its write lock, even if it reloaded the table
 afterwards, and publishes nothing when nothing reached the disk, as
 casacore's `PlainTable::putFile` announces each write it makes.
 A conflicting handle in the same process is refused at once, because it may
-belong to the waiting thread. casa-rs does not yet release a lock it holds
-when another process requests it
-([#694](https://github.com/bglenden/casa-rs/issues/694)); a waiter, CASA's or
-casa-rs's, waits until a casa-rs holder, such as an imaging run with its
-retained read locks, finishes. On a file system
+belong to the waiting thread. An imaging observation retains the read locks
+on MAIN and its source subtables while it uses their catalogue, row index and
+visibility samples. Releasing one of those locks during a run would let
+another process change the data or metadata between passes. The current run
+has no mechanism to rebuild its catalogue and discard all results derived
+from the preceding contents. A CASA or casa-rs writer therefore waits until
+the observation releases its locks, normally when imaging finishes
+([#694](https://github.com/bglenden/casa-rs/issues/694)). On a file system
 without lock support (`fcntl` refused with `ENOLCK`, or `ENOTSUP` as on macOS
 SMB mounts) the table is used unlocked, with a warning, as casacore does for
 `ENOLCK`; there is then no cross-process exclusion. casa-rs adds nothing of its

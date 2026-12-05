@@ -148,7 +148,6 @@ pub(crate) use save_columns::SingleColumnTiledSaveOptions;
 pub(crate) use save_columns::save_empty_tiled_shape_column;
 pub(crate) use save_columns::save_tiled_columns;
 pub(crate) use save_columns::save_tiled_single_column_values;
-pub(crate) use shared_cache::invalidate_shared_tile_cache_for_table;
 #[cfg(test)]
 pub(crate) use shared_cache::reset_table_cache_budget_for_tests;
 pub use shared_cache::set_table_cache_budget_bytes;
@@ -156,6 +155,9 @@ pub use shared_cache::set_table_cache_budget_bytes;
 pub(crate) use shared_cache::shared_tile_cache_entry_count;
 pub use shared_cache::table_cache_budget_bytes;
 use shared_cache::*;
+pub(crate) use shared_cache::{
+    evict_shared_tile_cache_for_table, invalidate_shared_tile_cache_for_table,
+};
 pub(crate) use sparse_rows::save_tiled_columns_sparse_rows_in_place;
 pub(crate) use sparse_rows::save_tiled_single_column_rows_in_place;
 use sparse_rows::*;
