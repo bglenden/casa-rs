@@ -48,6 +48,11 @@ Evidence, review records and the section's Markdown and HTML documentation are
 written atomically under the pack paths the manifest declares. The runner's
 tests run with `scripts/test-perf-tools.sh`.
 
+## ALMA IRAS 16293 Band 9
+
+The [Band 9 replay](iras16293-band9.md) records the visibility preparation and
+matched H13CN moment products from NRAO’s frozen cube.
+
 ## VLA adaptive-scale examples
 
 The G55 standard-gridder and W-projection `deconvolver='asp'` commands are
