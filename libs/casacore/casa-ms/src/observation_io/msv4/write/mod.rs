@@ -48,7 +48,7 @@ use casa_core::measures::{EpochView, MjdHighPrec};
 use casa_core::quanta::{Quantity, Unit};
 use casa_observation::{
     AntennaEntry, AntennaId, Catalogue, Correlation, DataGroupEntry, ObservationError,
-    PartitionEntry, PartitionId, Receptors, ScanId, TimeBaselineGrid, VisibilityUnits,
+    PartitionEntry, PartitionId, Receptors, TimeBaselineGrid, VisibilityUnits,
 };
 use ndarray::ArrayView1;
 use serde_json::{Value, json};
@@ -693,19 +693,10 @@ impl Msv4Writer {
             &["time"],
             &scans,
         )?;
-        // The scan intents are the scan coordinate's attribute: the
-        // partition's, then any further intent of a scan written, in order
-        // of first use.
-        let mut intents = entry.intents.clone();
-        for ScanId(id) in &grid.scan_per_time {
-            for intent in &catalogue.scans[*id as usize].intents {
-                if !intents.contains(intent) {
-                    intents.push(intent.clone());
-                }
-            }
-        }
+        // XRADIO writes the partition's OBS_MODE intents here. A scan can
+        // span several partitions; the reader unions their intents by scan.
         scan.attributes_mut()
-            .insert("scan_intents".into(), json!(intents));
+            .insert("scan_intents".into(), json!(entry.intents));
         scan.store_metadata_opt(&metadata_options())
             .map_err(storage)
     }

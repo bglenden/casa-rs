@@ -379,6 +379,39 @@ fn read_bucket(
     header: &SsmHeader,
     bucket_nr: u32,
 ) -> Result<Vec<u8>, StorageError> {
+    let offset = validated_bucket_offset(file, header, bucket_nr)?;
+    let mut buffer = vec![0u8; header.bucket_size as usize];
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(&mut buffer)?;
+    Ok(buffer)
+}
+
+fn read_bucket_range(
+    file: &mut impl DataRead,
+    header: &SsmHeader,
+    bucket_nr: u32,
+    start: usize,
+    buffer: &mut [u8],
+) -> Result<(), StorageError> {
+    let offset = validated_bucket_offset(file, header, bucket_nr)?;
+    if start
+        .checked_add(buffer.len())
+        .is_none_or(|end| end > header.bucket_size as usize)
+    {
+        return Err(StorageError::FormatMismatch(
+            "SSM data exceeds bucket bounds".to_string(),
+        ));
+    }
+    file.seek(SeekFrom::Start(offset + start as u64))?;
+    file.read_exact(buffer)?;
+    Ok(())
+}
+
+fn validated_bucket_offset(
+    file: &mut impl DataRead,
+    header: &SsmHeader,
+    bucket_nr: u32,
+) -> Result<u64, StorageError> {
     let offset = SSM_HEADER_SIZE + (bucket_nr as u64) * (header.bucket_size as u64);
     let file_len = file.data_len()?;
     if offset + header.bucket_size as u64 > file_len {
@@ -387,10 +420,7 @@ fn read_bucket(
             header.bucket_size
         )));
     }
-    file.seek(SeekFrom::Start(offset))?;
-    let mut buf = vec![0u8; header.bucket_size as usize];
-    file.read_exact(&mut buf)?;
-    Ok(buf)
+    Ok(offset)
 }
 
 fn parse_ssm_indices(

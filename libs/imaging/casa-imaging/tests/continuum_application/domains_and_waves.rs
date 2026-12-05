@@ -108,7 +108,10 @@ fn dirty_cubes_in_waves_equal_the_resident_cube() {
         assert_eq!(resident_waves, None, "{label}: every plane fits 4 GiB");
         // Each wave binds its channels per partition, from the conversion
         // factors its times span (#932 step 4).
-        let (waved, waves) = cube("waved", WAVED_MEMORY_BYTES);
+        let (waved, waves) = cube(
+            "waved",
+            WAVED_MEMORY_BYTES + source_tile_staging(&measurement_set),
+        );
         assert!(
             waves.is_some_and(|planes| planes < 30),
             "{label}: the capped cube runs in waves: {waves:?}"
@@ -150,7 +153,7 @@ fn cubedata_wide_planes_use_the_untuned_first_pair() {
         (result.planes_per_wave, read_product(&image, ".sumwt").1)
     };
     let (resident, full) = cube("resident", 4 << 30);
-    let (waves, bounded) = cube("waves", 10 << 20);
+    let (waves, bounded) = cube("waves", (10 << 20) + source_tile_staging(&measurement_set));
     assert_eq!(resident, None);
     assert!(waves.is_some_and(|planes| planes < 7), "waves {waves:?}");
     // CASA 6.7.6.14 grids three fine samples per row in each output plane.
@@ -187,7 +190,7 @@ fn lsrk_gapped_waves_keep_the_pairs_selected_at_each_epoch() {
         (result.planes_per_wave, read_product(&image, ".sumwt").1)
     };
     let (resident, full) = cube("resident", 4 << 30);
-    let (waves, bounded) = cube("waves", 10 << 20);
+    let (waves, bounded) = cube("waves", (10 << 20) + source_tile_staging(&measurement_set));
     assert_eq!(resident, None);
     assert!(waves.is_some_and(|planes| planes < 8), "waves {waves:?}");
     // The selected channels are [0,1,2,20,21,22,23] and [0,1,19,20,21,22]
@@ -221,7 +224,10 @@ fn alternate_mosaic_cube_psf_is_the_same_in_waves() {
         (path, outcome.planes_per_wave)
     };
     let (resident, resident_waves) = cube("resident-alternate", 4 << 30);
-    let (waved, waves) = cube("waved-alternate", 16 << 20);
+    let (waved, waves) = cube(
+        "waved-alternate",
+        (16 << 20) + source_tile_staging(&measurement_set),
+    );
     assert_eq!(resident_waves, None);
     assert!(waves.is_some_and(|planes| planes < 30), "waves: {waves:?}");
     for suffix in [".psf", ".sumwt", ".pb", ".weight", ".residual"] {
@@ -424,7 +430,10 @@ fn source_lsrk_cube_waves_equal_the_resident_cube() {
             .iter()
             .any(|value| *value > 0.0)
     );
-    let (waved, waves) = cube("source-lsrk-waved", WAVED_MEMORY_BYTES);
+    let (waved, waves) = cube(
+        "source-lsrk-waved",
+        WAVED_MEMORY_BYTES + source_tile_staging(&measurement_set),
+    );
     assert!(waves.is_some_and(|planes| planes < 32), "waves: {waves:?}");
     for suffix in DIRTY_PRODUCT_SUFFIXES {
         let nrms = casa_test_support::image_nrms(
@@ -507,8 +516,8 @@ fn flag_channels(measurement_set: &Path, channels: &[usize]) {
     ms.save().expect("save fixture");
 }
 
-/// Host memory for which the 128 × 128, 30-channel line cube's passes need
-/// waves but the selection and one plane fit.
+/// Host memory beside the MAIN tile read staging for which the 128 × 128,
+/// 30-channel line cube's passes need waves but the selection and one plane fit.
 const WAVED_MEMORY_BYTES: u64 = 8 << 20;
 
 /// Admission: a memory ceiling that cannot hold the cube is refused, typed,
@@ -680,7 +689,8 @@ fn a_large_source_leaves_room_for_the_cube_cache_and_the_pass() {
     let root = tempfile::tempdir().expect("test root");
     let measurement_set = thirty_two_channel_many_row_measurement_set(root.path());
     let imaging = line_cube(&measurement_set, &root.path().join("rows"), json!({}));
-    let outcome = casa_imaging::execute(&imaging, context_with(memory_policy(8 << 20)))
+    let memory = (8 << 20) + source_tile_staging(&measurement_set);
+    let outcome = casa_imaging::execute(&imaging, context_with(memory_policy(memory)))
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(outcome.major_cycle_count, 1);
 }

@@ -103,6 +103,283 @@ fn a_window_another_store_reverses_holds_the_store_law() {
     );
 }
 
+const SCAN_MODES: [&str; 3] = [
+    "CALIBRATE_ATMOSPHERE#AMBIENT",
+    "CALIBRATE_ATMOSPHERE#HOT",
+    "CALIBRATE_ATMOSPHERE#OFF_SOURCE",
+];
+
+fn convert_flagged_scan(root: &Path, coincident_hot: bool) -> (PathBuf, PathBuf) {
+    use casa_core::{RecordValue, ScalarValue, Value};
+    use casa_ms::observation_io::Msv4Codec;
+    use casa_ms::{MeasurementSet, SubtableId};
+    use casa_mstransform::convert::{ConversionOptions, LossKind, PaddingRows, to_msv4};
+    use casa_tables::RowRange;
+
+    let path = unpack(root, "ms_trial/ms_trial.ms.tgz", "ms_trial.ms");
+    let mut ms = MeasurementSet::open(&path).expect("MSv2");
+    let state = ms.subtable_mut(SubtableId::State).expect("STATE");
+    assert_eq!(state.row_count(), 1);
+    let fields = state
+        .row_accessor()
+        .row(0)
+        .expect("state template")
+        .fields()
+        .to_vec();
+    for mode in SCAN_MODES {
+        let mut fields = fields.clone();
+        let obs_mode = fields
+            .iter_mut()
+            .find(|field| field.name == "OBS_MODE")
+            .expect("OBS_MODE");
+        obs_mode.value = Value::Scalar(ScalarValue::String(mode.to_string()));
+        state.add_row(RecordValue::new(fields)).expect("add state");
+    }
+    let main = ms.main_table_mut();
+    let rows = main.row_count();
+    assert_eq!(rows, 120);
+    main.fill_column_range(
+        "SCAN_NUMBER",
+        RowRange::new(0, rows),
+        Value::Scalar(ScalarValue::Int32(1)),
+    )
+    .expect("one scan");
+    main.fill_column_range(
+        "FLAG_ROW",
+        RowRange::new(0, rows),
+        Value::Scalar(ScalarValue::Bool(true)),
+    )
+    .expect("flag every row");
+    for state in 0..3 {
+        main.fill_column_range(
+            "STATE_ID",
+            RowRange::new(40 * state, 40 * (state + 1)),
+            Value::Scalar(ScalarValue::Int32(state as i32 + 1)),
+        )
+        .expect("state per run");
+    }
+    if coincident_hot {
+        for row in 0..40 {
+            let mut fields = main.row_accessor().row(row).unwrap().fields().to_vec();
+            fields
+                .iter_mut()
+                .find(|field| field.name == "STATE_ID")
+                .unwrap()
+                .value = Value::Scalar(ScalarValue::Int32(2));
+            main.add_row(RecordValue::new(fields))
+                .expect("coincident HOT sample");
+        }
+    }
+    ms.save().expect("save flagged scan");
+    drop(ms);
+
+    let converted = root.join("scans.ps.zarr");
+    to_msv4(
+        &path,
+        &converted,
+        &ConversionOptions {
+            data_groups: None,
+            accept: LossKind::ALL.to_vec(),
+            batch_bytes: 64 << 20,
+            workers: 1,
+            chunks: [0, 0, 0, 0],
+            codec: Msv4Codec::Zstd,
+            padding: PaddingRows::Flagged,
+            creator: "casa-imaging t1".to_string(),
+            creation_date: "2026-12-05T00:00:00Z".to_string(),
+        },
+    )
+    .expect("convert flagged scan");
+    (path, converted)
+}
+
+#[test]
+fn a_flagged_scan_with_multiple_states_holds_the_store_law() {
+    use casa_ms::observation_io::Msv4Observation;
+
+    let root = tempfile::tempdir().expect("root");
+    let (path, converted) = convert_flagged_scan(root.path(), false);
+    let store = Msv4Observation::open(&converted).expect("MSv4");
+    let catalogue = store.catalogue();
+    assert_eq!(catalogue.partitions.len(), SCAN_MODES.len());
+    for (index, mode) in SCAN_MODES.iter().enumerate() {
+        let selected = catalogue
+            .partitions_with_intent(mode)
+            .expect("select intent");
+        assert_eq!(selected.len(), 1, "{mode}");
+        assert_eq!(store.dataset_name(selected[0]), format!("ms_trial_{index}"));
+    }
+    assert_eq!(catalogue.scans.len(), 1);
+    let mut scan_intents = catalogue.scans[0].intents.clone();
+    scan_intents.sort();
+    assert_eq!(scan_intents, SCAN_MODES);
+
+    let request = crate::request::tests::request(json!({
+        "vis": path, "imagename": root.path().join("flagged-scan-law"),
+        "imsize": [64, 64], "cell": "2arcsec", "backend": "cpu",
+    }));
+    let comparison = compare_stores(
+        &request,
+        &crate::counting_heap::context(request.resource_policy()),
+        &converted,
+    )
+    .expect("both stores' geometry");
+    assert_eq!(comparison.rows, 120, "{comparison:?}");
+    assert!(comparison.holds(), "{comparison:?}");
+}
+
+#[test]
+fn another_intent_cannot_supply_a_missing_selected_sample() {
+    use casa_ms::observation_io::Msv4Observation;
+
+    let root = tempfile::tempdir().expect("root");
+    let (path, converted) = convert_flagged_scan(root.path(), true);
+    let mut request = crate::request::tests::request(json!({
+        "vis": path, "imagename": root.path().join("intent-law"),
+        "imsize": [64, 64], "cell": "2arcsec", "backend": "cpu",
+    }));
+    request.vis[0].intent = Some(SCAN_MODES[0].to_string());
+    let context = crate::counting_heap::context(request.resource_policy());
+    let comparison = compare_stores(&request, &context, &converted).expect("both stores' geometry");
+    assert_eq!(comparison.rows, 40, "{comparison:?}");
+    assert!(comparison.holds(), "{comparison:?}");
+
+    let store = Msv4Observation::open(&converted).expect("MSv4");
+    let selected = store
+        .catalogue()
+        .partitions_with_intent(SCAN_MODES[0])
+        .expect("select AMBIENT");
+    assert_eq!(selected.len(), 1);
+    let dataset = converted.join(store.dataset_name(selected[0]));
+    drop(store);
+    std::fs::rename(dataset, root.path().join("removed-ambient"))
+        .expect("remove AMBIENT dataset from the comparison");
+
+    let comparison = compare_stores(&request, &context, &converted).expect("both stores' geometry");
+    assert_eq!(comparison.rows, 40, "{comparison:?}");
+    assert_eq!(comparison.unmatched, 40, "{comparison:?}");
+    assert_eq!(comparison.duplicates, 0, "{comparison:?}");
+}
+
+#[test]
+fn a_field_renumbered_by_another_store_holds_only_at_the_same_phase_centre() {
+    use casa_core::{ArrayValue, ScalarValue, Value};
+    use casa_ms::{MeasurementSet, SubtableId};
+
+    let root = tempfile::tempdir().expect("root");
+    let measurement_set = unpack(
+        root.path(),
+        "mssel_test_small.ms.tgz",
+        "mssel_test_small.ms",
+    );
+    let converted = unpack(
+        root.path(),
+        "ms_trial/mssel_test_small.ps.zarr.tgz",
+        "mssel_test_small.ps.zarr",
+    );
+
+    let mut ms = MeasurementSet::open(&measurement_set).expect("reference fixture");
+    let field_ids: Vec<i32> = (0..ms.row_count())
+        .map(|row| {
+            let ScalarValue::Int32(id) = ms
+                .main_table()
+                .cell_accessor(row, "FIELD_ID")
+                .and_then(|cell| cell.scalar())
+                .expect("MAIN field ID")
+            else {
+                panic!("FIELD_ID must be int32");
+            };
+            *id
+        })
+        .collect();
+    let fields = ms.subtable_mut(SubtableId::Field).expect("FIELD");
+    let offset = fields.row_count();
+    assert!(offset > 0);
+    for id in 0..offset {
+        let field = fields
+            .row_accessor()
+            .row(id)
+            .expect("field definition")
+            .clone();
+        fields.add_row(field).expect("renumbered field definition");
+    }
+    for (row, id) in field_ids.iter().copied().enumerate() {
+        ms.main_table_mut()
+            .row_accessor_mut()
+            .set_cell(
+                row,
+                "FIELD_ID",
+                Value::Scalar(ScalarValue::Int32(id + offset as i32)),
+            )
+            .expect("renumber the MAIN field");
+    }
+    ms.save().expect("save reference fixture");
+    drop(ms);
+
+    let request = crate::request::tests::request(json!({
+        "vis": measurement_set,
+        "imagename": root.path().join("field-law"),
+        "imsize": [64, 64],
+        "cell": "2arcsec",
+        "backend": "cpu",
+    }));
+    let context = RunContext {
+        host: HostResources::detect().expect("host resources"),
+        policy: request.resource_policy(),
+        cancel: Cancel::default(),
+        summary: None,
+    };
+    let comparison = compare_stores(&request, &context, &converted).expect("renumbered stores");
+    assert!(comparison.holds(), "{comparison:?}");
+    assert_eq!(comparison.compared.get("field"), Some(&field_ids.len()));
+
+    let mut ms = MeasurementSet::open(&measurement_set).expect("renumbered fixture");
+    let fields = ms.subtable_mut(SubtableId::Field).expect("FIELD");
+    let observed = field_ids[0] as usize;
+    let ArrayValue::Float64(direction) = fields
+        .cell_accessor(observed, "PHASE_DIR")
+        .and_then(|cell| cell.array())
+        .expect("observed phase centre")
+    else {
+        panic!("the observed field needs a phase centre");
+    };
+    let mut moved = direction.clone();
+    moved[[0, 0]] += 1.0e-5;
+    fields
+        .row_accessor_mut()
+        .set_cell(
+            observed,
+            "PHASE_DIR",
+            Value::Array(ArrayValue::Float64(moved)),
+        )
+        .expect("move the observed phase centre");
+    for (row, id) in field_ids.iter().copied().enumerate() {
+        ms.main_table_mut()
+            .row_accessor_mut()
+            .set_cell(row, "FIELD_ID", Value::Scalar(ScalarValue::Int32(id)))
+            .expect("restore the original MAIN field number");
+    }
+    ms.save().expect("save the changed field");
+    drop(ms);
+
+    let comparison = compare_stores(&request, &context, &converted).expect("different fields");
+    assert_eq!(comparison.unmatched, 0, "{comparison:?}");
+    assert!(!comparison.holds(), "{comparison:?}");
+    assert!(
+        comparison.differences["field"].0 > super::TOLERANCE,
+        "{comparison:?}"
+    );
+}
+
+#[test]
+fn a_field_without_a_phase_centre_match_fails_the_comparison() {
+    use casa_core::measures::direction::{DirectionRef, MDirection};
+
+    let centre = MDirection::from_angles(0.0, 0.0, DirectionRef::J2000);
+    assert_eq!(super::field_difference(Some(&centre), None), f64::INFINITY);
+    assert_eq!(super::field_difference(None, Some(&centre)), f64::INFINITY);
+}
+
 #[test]
 fn a_moving_field_keeps_its_geometry_in_msv4() {
     use casa_core::{ArrayValue, PrimitiveType, ScalarValue, Value};

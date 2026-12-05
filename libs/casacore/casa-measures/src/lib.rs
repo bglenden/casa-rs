@@ -992,6 +992,21 @@ fn configured_measures_path() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Locate the optional VLA GainCurves table in the CASA data installation.
+/// The dedicated `CASA_RS_VLA_GAINCURVES` path takes precedence over
+/// `CASA_RS_MEASURESPATH` and the conventional runtime directory. The caller
+/// opens the table and reports any missing or invalid files.
+pub fn discover_vla_gaincurve_table() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("CASA_RS_VLA_GAINCURVES") {
+        return Some(PathBuf::from(path));
+    }
+    let root = std::env::var(DEFAULT_MEASURES_ENV)
+        .map(PathBuf::from)
+        .ok()
+        .or_else(|| default_measures_path().ok())?;
+    Some(root.join("nrao/VLA/GainCurves"))
+}
+
 fn default_measures_path() -> Result<PathBuf, MeasuresDataError> {
     #[cfg(windows)]
     let home = std::env::var_os("HOME")

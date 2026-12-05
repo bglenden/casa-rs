@@ -35,6 +35,7 @@ use ndarray::{ArrayD, ArrayView3, Axis, IxDyn, ShapeBuilder};
 use num_complex::Complex32;
 
 use super::index::NO_ROW;
+use super::standard_model::StandardModel;
 use super::{Msv2Observation, OpenOptions};
 use crate::column_def::build_table_schema;
 use crate::observation_io::update::{Claim, Unit, request_error, storage};
@@ -194,7 +195,7 @@ impl Msv2Update {
     ) -> Result<(), ObservationError> {
         let writer = self.writer();
         let main = writer.ms.main_table();
-        refuse_unbounded(main, targets)?;
+        refuse_unbounded(main, &self.observation, targets)?;
         if seeds_model(main, targets) {
             require_placed(&writer.ms, &self.observation)?;
         }
@@ -227,7 +228,7 @@ impl Msv2Update {
             writer.reopen(&self.path, self.rows)?;
             // A column another writer has made unbounded since the session
             // opened is refused before the clear, as under the lock below.
-            refuse_unbounded(writer.ms.main_table(), targets)?;
+            refuse_unbounded(writer.ms.main_table(), &self.observation, targets)?;
             for target in targets {
                 clear(&mut writer.ms, target, None)?;
             }
@@ -237,11 +238,19 @@ impl Msv2Update {
         // Again under MAIN's lock: another writer may have added a column
         // since the session opened. Its rows are those it opened with
         // (`hold`), which its grids place (`preflight`).
-        refuse_unbounded(ms.main_table(), targets)?;
+        refuse_unbounded(ms.main_table(), &self.observation, targets)?;
         let seeding = seeds_model(ms.main_table(), targets);
+        let mut seeded = 0;
         for target in targets {
+            let main = ms.main_table();
+            let independent =
+                StandardModel::for_target(main, &self.observation, target, creates(main, target))?;
             clear(ms, target, lock.as_mut())?;
             add_column(ms, target)?;
+            if let Some(model) = independent {
+                seeded =
+                    model.install(ms.main_table_mut(), lock.as_mut().expect("MAIN is locked"))?;
+            }
         }
         // Install the columns the session creates, their storage and
         // values cloned from DATA, with a session of no rows; a MODEL_DATA
@@ -255,8 +264,8 @@ impl Msv2Update {
             &[],
             |_, _| Ok(()),
         )?;
-        if !seeding {
-            return Ok(0);
+        if !seeding || seeded != 0 {
+            return Ok(seeded);
         }
         seed_model(ms, lock, &self.observation, seed_bytes(request))
     }
@@ -295,6 +304,13 @@ impl Msv2Update {
         for target in targets {
             let cell = column_plan(target, &entries, main).bytes_per_row;
             per_row += CELL_COPIES * (cell + size_of::<ArrayValue>());
+            if let Some(model) =
+                StandardModel::for_target(main, &self.observation, target, creates(main, target))?
+            {
+                tiles += 2 * model.tile_bytes();
+                seeding = seeding.max(model.seeding_bytes());
+                continue;
+            }
             // A column the session creates is cloned from DATA's storage.
             let stored = if persisted(main, &target.variable) {
                 target.variable.as_str()
@@ -487,16 +503,19 @@ fn seeds_model(main: &casa_tables::Table, targets: &[ResolvedTarget]) -> bool {
 }
 
 /// Refuse a target whose column cannot be written in place in bounded
-/// memory ([`crate::scratch_columns::unbounded_destination`]): the column must be
-/// in a tiled manager, and a column the session creates clones `DATA`'s,
-/// which must be one and hold `DATA` alone. A column in any other manager
-/// is saved by rewriting every row of its storage group, once a batch.
+/// memory. A uniform StandardStMan-backed input can create and seed an
+/// independently tiled model. Other destinations follow the usual tiled
+/// update and storage-clone rule.
 fn refuse_unbounded(
     main: &casa_tables::Table,
+    observation: &Msv2Observation,
     targets: &[ResolvedTarget],
 ) -> Result<(), ObservationError> {
     for target in targets {
         let created = creates(main, target);
+        if StandardModel::for_target(main, observation, target, created)?.is_some() {
+            continue;
+        }
         if let Some(reason) =
             crate::scratch_columns::unbounded_destination(main, &target.variable, created)
         {

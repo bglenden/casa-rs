@@ -5,7 +5,6 @@
 import argparse
 import inspect
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -253,11 +252,8 @@ tasks.delmod(sys.argv[1], field=field, otf=bool(field), scr=not field)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
-    parser.add_argument('--native-bin', type=Path, required=True)
     options = parser.parse_args()
     assert casa.version_string() == '6.7.6.14'
-    os.environ['CASARS_CALIBRATE_BIN'] = str(options.native_bin.resolve())
-    os.environ['CASARS_REQUIRE_TASK_BINARIES'] = '1'
     from casars import tasks as native
 
     for name in ('clearcal', 'delmod'):

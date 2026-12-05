@@ -128,6 +128,9 @@ fn issue607_representative_main_and_outlier_match_casa() -> Result<(), Box<dyn E
     let measurement_set = staging.path().join("input.ms");
     copy_tree(&source, &measurement_set)?;
 
+    let expected = super::placed_samples::count(&source, 0..1, 0..24, (640, 0.35))?;
+    assert!(expected > 0);
+
     for (label, iterations) in [("dirty", 0), ("clean", 25)] {
         let rust_case = rust_root.join(label);
         fs::create_dir_all(&rust_case)?;
@@ -157,15 +160,7 @@ fn issue607_representative_main_and_outlier_match_casa() -> Result<(), Box<dyn E
             }),
         )?;
         assert_eq!(result.scientific().normal_state().domain_count(), 2);
-        // The pass counts the samples it placed on the main domain's grid:
-        // of the 3,142,152 selected (row, channel) samples, those inside its
-        // 512² 0.35″ grid's uv extent. CASA reports no placed count; its
-        // products, `.sumwt` included, are compared below.
-        let placed = result.scientific().normal_state().sample_count();
-        assert!(
-            placed > 0 && placed <= 3_142_152,
-            "{placed} placed of 3,142,152 selected samples"
-        );
+        assert_eq!(result.scientific().normal_state().sample_count(), expected);
 
         for (role, rust_prefix) in [("main", &rust_main), ("outlier", &rust_outlier)] {
             let casa_prefix = casa_root.join(label).join(role);
