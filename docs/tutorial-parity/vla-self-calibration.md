@@ -74,6 +74,17 @@ disagreed. Coordinate metadata matched for all 56 products. Both engines
 recorded matching beam parameters for 32 products and omitted the beam for
 the other 24. The option 2 image differences remain open.
 
+A second option 2 comparison ran the first-round and option 2 `applycal`
+calls in sequence on a fresh copy of `obj.ms`, using gain tables generated
+by the CASA replay. Both engines then read that single
+`CORRECTED_DATA` column and the archived `selfcal.mask`, with the same
+900-square two-term MT-MFS request. At `niter=0` all seven products
+passed, with the largest normalized RMS difference below `1.12e-5`.
+At `niter=1000` the same four products failed. The residual and model
+differences were `1.92e-3` and `1.99e-3`, and the spectral index reached
+`5.08e-3` with one mask pixel different. This reproduces the option 2
+difference from a shared calibrated visibility store after cleaning.
+
 ## Remaining guide coverage
 
 CASA completed the guide's 9,600-square widefield diagnostic with 18
