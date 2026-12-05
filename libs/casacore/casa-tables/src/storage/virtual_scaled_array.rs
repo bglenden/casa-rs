@@ -413,6 +413,13 @@ fn get_complex64_from_row(row: &RecordValue, col_name: &str) -> Option<Complex64
 }
 
 /// Extract a string keyword value.
+pub(super) fn scaled_array_stored_column(
+    keywords: &RecordValue,
+    column: &str,
+) -> Result<String, StorageError> {
+    get_string_keyword(keywords, KW_STORED_COL, column)
+}
+
 fn get_string_keyword(kw: &RecordValue, key: &str, col_name: &str) -> Result<String, StorageError> {
     match kw.get(key) {
         Some(Value::Scalar(ScalarValue::String(s))) => Ok(s.clone()),

@@ -206,7 +206,7 @@ def stale_control(source, destination, swap_fields=False):
     tool.close()
 
 
-def run(root, native_bin):
+def run(root):
     from casars import tasks as native
     assert casa.version_string() == '6.7.6.14'
     reference_signature = inspect.signature(casa.fluxscale)
@@ -217,8 +217,6 @@ def run(root, native_bin):
     for name, parameter in reference_signature.parameters.items():
         assert public[name].kind == parameter.kind, name
         assert public[name].default == parameter.default, name
-    os.environ['CASARS_CALIBRATE_BIN'] = str(native_bin.resolve())
-    os.environ['CASARS_REQUIRE_TASK_BINARIES'] = '1'
     os.chdir(root)
     vis, gain = root/'original.ms', root/'original.gcal'
     make_cal_ms(str(vis))
@@ -483,12 +481,11 @@ def run(root, native_bin):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
-    parser.add_argument('--native-bin', type=Path, required=True)
     args = parser.parse_args()
     root = args.work.resolve()
     root.mkdir(parents=True, exist_ok=True)
     assert not any(root.iterdir()), f'work directory must be empty: {root}'
-    results = run(root, args.native_bin.resolve())
+    results = run(root)
     (root/'results.json').write_text(json.dumps(results, indent=2)+'\n')
     assert not results['comparison_failures'], [(item['case'], item['message'][:300]) for item in results['comparison_failures']]
 

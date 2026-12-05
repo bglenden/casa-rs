@@ -229,6 +229,12 @@ impl PlannedContinuumGeneration {
     ) -> Result<ContinuumGenerationDemand, ProductsError> {
         let bounds = self.member_bounds(storage_plan)?;
         let maximum_windows = bounds.windows;
+        let restores = self.members().iter().any(|member| {
+            matches!(
+                member.role(),
+                ProductRole::RestoredImage(_) | ProductRole::PbCorrectedImage(_)
+            )
+        });
         let beam_jobs = if self.requires_beam() {
             shapes
                 .domains
@@ -242,24 +248,24 @@ impl PlannedContinuumGeneration {
         };
         let workers = match shapes.basis {
             NormalBasis::Taylor => 1,
-            _ if cfg!(unix)
-                && maximum_windows == 1
-                && self.members().iter().any(|member| {
-                    matches!(
-                        member.role(),
-                        ProductRole::RestoredImage(_) | ProductRole::PbCorrectedImage(_)
-                    )
-                }) =>
-            {
-                storage_plan.maximum_workers()
-            }
+            _ if cfg!(unix) && maximum_windows == 1 && restores => storage_plan.maximum_workers(),
             _ => storage_plan
                 .maximum_workers()
                 .min(maximum_windows.max(beam_jobs)),
         };
         let storage_plan = ProductStoragePlan::new(storage_plan.maximum_channels(), workers)?;
-        let algorithm_scratch_bytes =
-            self.algorithm_scratch_bytes(shapes, &bounds, workers.min(maximum_windows))?;
+        let windows = shapes.channels.div_ceil(storage_plan.maximum_channels());
+        let fft_threads = storage_plan.fft_threads(windows);
+        let restoration_plan_bytes = if restores && fft_threads > 1 {
+            casa_fft::plan_pair_bytes(fft_threads) as u64
+        } else {
+            0
+        };
+        let algorithm_scratch_bytes = checked_add(
+            self.algorithm_scratch_bytes(shapes, &bounds, workers.min(maximum_windows))?,
+            restoration_plan_bytes,
+            "threaded restoration FFT plan",
+        )?;
         let (retained_metadata_bytes, member_beam_bytes, beam_scratch_bytes) =
             self.metadata_demand(shapes, workers.min(beam_jobs))?;
         let writer_bytes =

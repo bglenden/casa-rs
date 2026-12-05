@@ -73,6 +73,7 @@ impl<T: ImageExprValue> CompiledNumericExprNode<T> {
             }
             | Self::MaskCount { .. }
             | Self::StripMask { .. } => false,
+            Self::Masked { .. } => true,
             Self::UnaryOp { child, .. }
             | Self::CustomUnary { child, .. }
             | Self::Reduction { child, .. }
@@ -122,6 +123,7 @@ impl<T: ImageExprValue> CompiledNumericExprNode<T> {
             }
             Self::UnaryOp { child, .. }
             | Self::CustomUnary { child, .. }
+            | Self::Masked { child, .. }
             | Self::StripMask { child }
             | Self::Reduction { child, .. }
             | Self::Fractile { child, .. }
@@ -216,6 +218,16 @@ impl<T: ImageExprValue> CompiledNumericExprNode<T> {
             }
             Self::UnaryOp { child, .. } | Self::CustomUnary { child, .. } => {
                 child.eval_mask_slice(arena, ctx, start, shape, stride)
+            }
+            Self::Masked { child, condition } => {
+                let selected = condition.eval_slice(arena, ctx, start, shape, stride)?;
+                let condition_mask =
+                    condition.eval_validity_slice(arena, ctx, start, shape, stride)?;
+                let child_mask = child.eval_mask_slice(arena, ctx, start, shape, stride)?;
+                Ok(combine_slice_masks(
+                    combine_slice_masks(Some(selected), condition_mask),
+                    child_mask,
+                ))
             }
             Self::BinaryOp {
                 lhs,
@@ -384,7 +396,9 @@ impl<T: ImageExprValue> CompiledNumericExprNode<T> {
                 data.mapv_inplace(|value| apply_unary(*op, value));
                 Ok(data)
             }
-            Self::StripMask { child } => child.eval_slice(arena, ctx, start, shape, stride),
+            Self::StripMask { child } | Self::Masked { child, .. } => {
+                child.eval_slice(arena, ctx, start, shape, stride)
+            }
             Self::BinaryOp {
                 op,
                 lhs,

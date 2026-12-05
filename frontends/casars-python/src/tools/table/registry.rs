@@ -20,8 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError, Wea
 
 use super::state::{Fail, State};
 
-/// Yield a named table's automatic locks before the Python caller waits for
-/// its task provider subprocess to write the table.
+/// Yield a named table's automatic locks while an in-process task writes it.
 #[cfg(unix)]
 pub(crate) fn prepare_provider_write(
     targets: &[PathBuf],

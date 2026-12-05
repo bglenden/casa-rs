@@ -27,7 +27,7 @@ pub const INCREMENT_RAD: [f64; 2] = [-2.0e-5, 2.0e-5];
 pub const CHANNELS: usize = 6;
 pub const FIRST_HZ: f64 = 1.0e9;
 pub const WIDTH_HZ: f64 = 4.0e6;
-const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+pub const SPEED_OF_LIGHT: f64 = 299_792_458.0;
 
 pub struct Rng(pub u64);
 

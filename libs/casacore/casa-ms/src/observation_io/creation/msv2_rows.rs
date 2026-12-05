@@ -23,7 +23,7 @@ use crate::write_session::{
     MeasurementSetArrayColumnPlan, MeasurementSetWritePlan, ScalarColumnId,
     standard_main_scalar_column_plans,
 };
-use crate::{MeasurementSet, initial_model_visibility};
+use crate::{MeasurementSet, SubtableColumnOverrides, initial_model_visibility};
 
 /// The rows each output partition will hold, from its inputs' grids.
 pub(super) struct Occupancy {
@@ -669,14 +669,18 @@ impl MainRows {
     ///
     /// Fewer rows than planned (an input changed between the passes), or
     /// a write failure.
-    pub(super) fn finish(self, ms: &mut MeasurementSet) -> Result<usize, ObservationError> {
+    pub(super) fn finish(
+        self,
+        ms: &mut MeasurementSet,
+        generated: &SubtableColumnOverrides,
+    ) -> Result<usize, ObservationError> {
         if self.rows != self.planned {
             return Err(request_error(format!(
                 "{} rows written of the {} the occupancy pass counted",
                 self.rows, self.planned
             )));
         }
-        self.writer.finish(ms)?;
+        self.writer.finish_with_subtables(ms, generated)?;
         Ok(self.rows)
     }
 }

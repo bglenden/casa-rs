@@ -219,11 +219,16 @@ def read_blocks(path):
     windows = cell_table(path / "SPECTRAL_WINDOW", CATALOGUE["SPECTRAL_WINDOW"])
     pol = cell_table(path / "POLARIZATION", ("CORR_TYPE",))
     descriptions = cell_table(path / "DATA_DESCRIPTION", ("SPECTRAL_WINDOW_ID", "POLARIZATION_ID"))
+    states = cell_table(path / "STATE", ("OBS_MODE",))
     with table(path) as tab:
         assert "AsdmStMan" not in repr(tab.getdminfo()), path
         assert {"CORRECTED_DATA", "MODEL_DATA"}.isdisjoint(tab.colnames()), path
         assert tab.getcolkeyword("TIME", "MEASINFO")["Ref"] == "UTC"
         assert tab.getcolkeyword("UVW", "MEASINFO")["Ref"] == "ITRF"
+        intents = sorted({
+            intent for state in np.unique(tab.getcol("STATE_ID")) if state >= 0
+            for intent in states[state]["OBS_MODE"].split(",") if intent
+        })
         dd_index = tab.getcol("DATA_DESC_ID")
         blocks = {}
         for dd in np.unique(dd_index):
@@ -267,6 +272,7 @@ def read_blocks(path):
         "positions": positions, "diameters": diameters,
         "field_names": np.asarray([field["NAME"] for field in fields]),
         "field_directions": np.asarray([np.ravel(field["PHASE_DIR"])[:2] for field in fields]),
+        "scan_intents": np.asarray(intents, dtype=str),
     }
     if (path / "POINTING").is_dir():
         with table(path / "POINTING") as tab:
@@ -539,6 +545,8 @@ def compare_xradio_dataset(node, blocks, seen, metadata, antenna_ids):
     compare_column("EXPOSURE", block["EXPOSURE"][rows], dataset.EFFECTIVE_INTEGRATION_TIME.values[t, b], label)
     compare_column("INTERVAL", block["INTERVAL"][rows], dataset.time.attrs["integration_time"]["data"], label)
     compare_column("SCAN_NUMBER", block["SCAN_NUMBER"][rows], dataset.scan_name.values[t].astype(int), label)
+    # The archive controls above select just scan 1.
+    assert sorted(dataset.scan_name.attrs["scan_intents"]) == metadata["scan_intents"].tolist(), label
     compare_column("POLARIZATION", block["POLARIZATION"], dataset.polarization.values, label)
     compare_column("CHAN_FREQ", block["FREQUENCIES"], dataset.frequency.values, label)
     compare_column("CHAN_WIDTH", block["WIDTHS"], dataset.frequency.attrs["channel_width"]["data"], label)

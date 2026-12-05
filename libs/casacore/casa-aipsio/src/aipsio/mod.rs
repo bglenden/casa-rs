@@ -741,6 +741,20 @@ impl AipsIo {
         Ok(Some(remaining))
     }
 
+    /// Advance past encoded data in the current object without allocating a buffer.
+    /// The underlying stream must support seeking.
+    pub fn skip_bytes(&mut self, bytes: u32) -> AipsIoObjectResult<()> {
+        if self
+            .remaining_object_bytes()?
+            .is_some_and(|remaining| bytes > remaining)
+        {
+            return Err(AipsIoObjectError::ReadBeyondEndOfObject);
+        }
+        self.inner_mut()?
+            .seek(SeekFrom::Current(i64::from(bytes)))?;
+        self.add_objlen(bytes as usize)
+    }
+
     /// Finish reading the current object, validating full consumption.
     pub fn getend(&mut self) -> AipsIoObjectResult<u32> {
         if self.level == 0 {

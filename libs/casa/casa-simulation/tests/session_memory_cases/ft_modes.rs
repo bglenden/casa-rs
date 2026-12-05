@@ -33,3 +33,33 @@ fn new_ft_modes_hold_their_preparation_and_retained_charges() {
         }
     }
 }
+
+#[test]
+fn interferometer_prediction_charges_a_spectral_cubes_tile_cache() {
+    if !alone("ft_modes::interferometer_prediction_charges_a_spectral_cubes_tile_cache") {
+        return;
+    }
+    let budget = 512 << 20;
+    let policy = resources(budget);
+    charge_process_caches(policy.host(), policy.policy()).unwrap();
+    let measures = casa_test_support::deterministic_measures_provider();
+    let directory = tempfile::tempdir().unwrap();
+    let model = directory.path().join("cube.image");
+    single_dish_model::write_model(&model, 32);
+    let ms = directory.path().join("cube.ms");
+    for options in [
+        PredictionOptions::default(),
+        PredictionOptions {
+            ftmachine: "wproject".into(),
+            w_planes: 4,
+            ..PredictionOptions::default()
+        },
+    ] {
+        predict_through(&options, (&ms, &model, &measures), budget, &[12.]);
+        let result = predict_through(&options, (&ms, &model, &measures), budget, &[12.]);
+        println!("{} 32-plane model: {result:?}", options.ftmachine);
+        assert!(result.beyond <= ALLOWANCE_BYTES as i64, "{result:?}");
+        assert!(result.during.heap <= result.during.admitted + ALLOWANCE_BYTES);
+        assert!(result.kept.unadmitted().unsigned_abs() <= ALLOWANCE_BYTES);
+    }
+}

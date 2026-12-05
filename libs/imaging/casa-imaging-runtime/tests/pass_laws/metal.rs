@@ -5,12 +5,15 @@
 //! nearest-mapped cube and the native-channel residual of a linearly
 //! interpolated one.
 
-use casa_imaging_operator::{Basis, GridPrecision, ModeSet, PlaneRange, SpectralResampler};
+use casa_imaging_operator::{
+    AiryDish, Basis, CellHold, GridPrecision, ModeSet, MosaicPb, MosaicRules, MosaicWindow,
+    PlaneRange, SpectralResampler,
+};
 use casa_imaging_runtime::pass::{BackendChoice, Partition, PassDomain, PassError, Residency};
 
 use super::fixture::{
-    IMAGE, Rows, Run, TestKernels, nearest_cube, offset_linear_cube, operator, operator_with,
-    planes, run, sparse_model, window_of, worst_relative,
+    IMAGE, Rows, Run, SPEED_OF_LIGHT, TestKernels, context, nearest_cube, offset_linear_cube,
+    operator, operator_with, planes, run, sparse_model, try_run, window_of, worst_relative,
 };
 
 const TOLERANCE: f64 = 1.0e-4;
@@ -168,5 +171,175 @@ fn metal_region_tiles_equal_the_cpu_for_the_initial_and_residual_passes() {
         let metal = pass(BackendChoice::Metal);
         let worst = worst_relative(&metal[0], &cpu[0]);
         assert!(worst <= TOLERANCE, "{modes:?}: {worst}");
+    }
+}
+
+/// Exercise the production row placement filter with native baselines on
+/// every edge of the padded grid. Spheroidal drops an overrun. MosaicFT
+/// clips a partially overlapping kernel and drops it once no tap can reach.
+#[test]
+fn metal_edge_rows_match_the_cpu_through_the_pass_placement_filter() {
+    if !available() {
+        return;
+    }
+
+    let frequency_hz = 1.0e11;
+    let mosaic = operator_with(
+        IMAGE,
+        GridPrecision::F32,
+        Basis::Constant,
+        |geometry, polarization| {
+            let dishes = [AiryDish::casa_alma(12.0, geometry).into()];
+            let windows = [MosaicWindow {
+                spectral_window: 0,
+                window_frequencies_hz: vec![frequency_hz],
+                channel_width_hz: 1.0e6,
+                selected_frequencies_hz: vec![frequency_hz],
+                buffer_band: None,
+            }];
+            Box::new(
+                MosaicPb::new(
+                    MosaicRules::Tclean,
+                    geometry,
+                    polarization,
+                    frequency_hz,
+                    &dishes,
+                    &windows,
+                )
+                .expect("mosaic kernels"),
+            )
+        },
+    );
+    let standard = operator(GridPrecision::F32, Basis::Constant);
+    let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
+
+    for (label, operator, clips, modes) in [
+        ("standard", &standard, false, ModeSet::DATA_PSF),
+        ("mosaic", &mosaic, true, ModeSet::ALL),
+    ] {
+        let geometry = operator.geometry();
+        let cf = operator.cf();
+        let key = cf.key(&context(0), frequency_hz, 0.0);
+        let half_support = cf
+            .placement_half_support(key, &mut CellHold::new())
+            .map(i64::from);
+        let size = geometry.grid_shape().map(|n| n as i64);
+        let center = size.map(|n| n / 2);
+        let scale = geometry.scale().map(|s| s * frequency_hz / SPEED_OF_LIGHT);
+        assert!(
+            half_support
+                .iter()
+                .zip(center)
+                .all(|(&half, middle)| half > 0 && half < middle)
+        );
+        let mut cases = vec![
+            ("touch", [0; 2], true, true),
+            ("overrun", [1; 2], clips, clips),
+        ];
+        if clips {
+            cases.extend([
+                ("last tap", half_support.map(|half| 2 * half), true, false),
+                (
+                    "no overlap",
+                    half_support.map(|half| 2 * half + 1),
+                    false,
+                    false,
+                ),
+            ]);
+        }
+
+        for (edge, overrun, admitted, data_weight) in cases {
+            let mut rows = Rows::at(4, 67, geometry, vec![frequency_hz]);
+            for (index, row) in rows.rows.iter_mut().enumerate() {
+                let axis = index / 2;
+                let mut anchor = center;
+                anchor[axis] = if index % 2 == 0 {
+                    half_support[axis] - overrun[axis]
+                } else {
+                    size[axis] - 1 - half_support[axis] + overrun[axis]
+                };
+                row.projections[0].uvw_m = [
+                    (anchor[0] - center[0]) as f64 / scale[0],
+                    (anchor[1] - center[1]) as f64 / scale[1],
+                    0.0,
+                ];
+                row.projections[0].phase_shift_m = 0.0;
+                row.flags.fill(false);
+                row.weights.fill(1.0);
+            }
+
+            let mut plane_owners = None;
+            for (partition_label, domain) in [
+                ("plane", planes(operator, &resampler, 3)),
+                (
+                    "regions",
+                    PassDomain {
+                        operator,
+                        resampler: &resampler,
+                        partition: Partition::regions(operator, 3),
+                    },
+                ),
+            ] {
+                let mut pass = |backend| {
+                    let (images, receipt) = try_run(
+                        std::slice::from_ref(&domain),
+                        &mut rows,
+                        &Run {
+                            backend,
+                            workers: 3,
+                            modes,
+                            ..Run::initial()
+                        },
+                    )
+                    .expect("edge rows through the production pass");
+                    let plane = &images[0].planes[0];
+                    assert_eq!(
+                        receipt.samples,
+                        if admitted { 4 } else { 0 },
+                        "{label}, {partition_label}, {edge}, {backend:?}",
+                    );
+                    assert!(
+                        plane
+                            .data
+                            .iter()
+                            .chain(&plane.psf)
+                            .chain(&plane.weight)
+                            .all(|image| image.iter().all(|value| value.is_finite()))
+                    );
+                    let sumwt = images[0].data_sumwt(0, 0, 0);
+                    assert!(sumwt.is_finite() && sumwt >= 0.0);
+                    assert_eq!(
+                        sumwt > 0.0,
+                        data_weight,
+                        "{label}, {partition_label}, {edge}"
+                    );
+                    if clips {
+                        let weight_sum = images[0].weight_sumwt(0, 0, 0);
+                        assert_eq!(
+                            weight_sum,
+                            if admitted { 8.0 } else { 0.0 },
+                            "{partition_label}, {edge}"
+                        );
+                    }
+                    images
+                };
+                let cpu = pass(BackendChoice::Cpu);
+                let metal = pass(BackendChoice::Metal);
+                let worst = worst_relative(&metal[0], &cpu[0]);
+                assert!(
+                    worst <= TOLERANCE,
+                    "{label}, {partition_label}, {edge}: {worst}"
+                );
+                if let Some(plane_owners) = &plane_owners {
+                    let worst = worst_relative(&cpu[0], plane_owners);
+                    assert!(
+                        worst <= TOLERANCE,
+                        "{label}, regions versus plane, {edge}: {worst}"
+                    );
+                } else {
+                    plane_owners = cpu.into_iter().next();
+                }
+            }
+        }
     }
 }

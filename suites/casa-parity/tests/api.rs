@@ -17,6 +17,8 @@ mod imsubimage_casa;
 mod legacy_simulation_fits;
 #[path = "cases/mtmfs_publication_oracle.rs"]
 mod mtmfs_publication_oracle;
+#[path = "cases/placed_samples.rs"]
+mod placed_samples;
 #[path = "cases/t31_multidomain_casa_oracle.rs"]
 mod t31_multidomain_casa_oracle;
 #[path = "cases/t34_full_stokes_casa_oracle.rs"]

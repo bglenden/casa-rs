@@ -16,5 +16,5 @@ fn complex_fft_maps_an_origin_impulse_to_a_constant_spectrum() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
 mod plan_memory;

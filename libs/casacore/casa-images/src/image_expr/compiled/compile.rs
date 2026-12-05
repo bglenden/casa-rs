@@ -257,6 +257,10 @@ impl<T: ImageExprValue> CompileCtx<T> {
                     false_shape,
                 }
             }
+            NumericExprNode::Masked { child, condition } => CompiledNumericExprNode::Masked {
+                child: Box::new(self.compile_numeric(child, node_shape)?),
+                condition: Box::new(self.compile_mask(condition, node_shape)?),
+            },
             NumericExprNode::MaskCount {
                 count_true,
                 mask,

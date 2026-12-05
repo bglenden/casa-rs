@@ -19,6 +19,78 @@ use crate::table::{ColumnBinding, DataManagerKind, Table, TableError, TableOptio
 
 const ROWS: usize = 3;
 
+#[test]
+fn streamed_column_publication_cleans_new_manager_files_on_failure() {
+    use crate::storage::row_changes::FAIL_AFTER_UPDATES;
+    use crate::streamed_tiled::{
+        StreamedTiledShapeCubeLayout, StreamedTiledShapeValueType, StreamingTiledShapeWriter,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("table");
+    let options = TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan);
+    let schema = TableSchema::new(vec![ColumnSchema::scalar("id", PrimitiveType::Int32)]).unwrap();
+    let mut original = Table::with_schema(schema);
+    original
+        .add_row(RecordValue::new(vec![RecordField::new(
+            "id",
+            Value::Scalar(ScalarValue::Int32(7)),
+        )]))
+        .unwrap();
+    original.save(options.clone()).unwrap();
+    let mut opened = Table::open(options.clone()).unwrap();
+    opened
+        .add_column(
+            ColumnSchema::array_variable("model", PrimitiveType::Complex32, Some(2)),
+            None,
+        )
+        .unwrap();
+    let before = std::fs::read(path.join("table.dat")).unwrap();
+    let values = [casa_core::Complex32::new(4., -2.)];
+    let big_endian = opened
+        .stored_endian_format()
+        .unwrap()
+        .unwrap()
+        .is_big_endian();
+    let stream = || {
+        let mut writer = StreamingTiledShapeWriter::create(
+            root.path().join("new-manager"),
+            StreamedTiledShapeValueType::Complex32,
+            vec![StreamedTiledShapeCubeLayout::new(
+                vec![1, 1],
+                1,
+                vec![1, 1, 1],
+            )],
+            1 << 20,
+            big_endian,
+        )
+        .unwrap();
+        writer.push_complex32_row(&[1, 1], &values).unwrap();
+        writer.finish().unwrap()
+    };
+    let staged = stream();
+    FAIL_AFTER_UPDATES.set(Some(2));
+    let result = opened
+        .prepare_write()
+        .add_streamed_tiled_shape_column("model", staged);
+    FAIL_AFTER_UPDATES.set(None);
+    assert!(result.unwrap_err().to_string().contains("injected failure"));
+    assert_eq!(std::fs::read(path.join("table.dat")).unwrap(), before);
+    assert!(!path.join("table.f1").exists());
+    assert!(!path.join("table.f1_TSM0").exists());
+
+    let staged = stream();
+    opened
+        .prepare_write()
+        .add_streamed_tiled_shape_column("model", staged)
+        .unwrap();
+    let table = Table::open(options).unwrap();
+    let Some(Value::Array(ArrayValue::Complex32(actual))) = table.cell(0, "model").unwrap() else {
+        panic!("a published model cell");
+    };
+    assert_eq!(actual[[0, 0]], values[0]);
+}
+
 /// A table of three managers on disk, and its directory.
 fn layered_table(prefix: &str) -> PathBuf {
     let schema = TableSchema::new(vec![

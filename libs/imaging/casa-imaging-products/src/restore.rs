@@ -58,8 +58,7 @@ pub(crate) fn restore_model_plane(
     shape: [usize; 2],
     beam: &RestoringBeam,
     cell_size_rad: [f64; 2],
-    total_channels: usize,
-    fft_threads: usize,
+    fft: &mut Fft2<f64>,
 ) -> Vec<f32> {
     // FFT zero signs cannot affect addition except when the residual is -0.
     if model.iter().all(|value| *value == 0.0)
@@ -70,19 +69,19 @@ pub(crate) fn restore_model_plane(
         return residual;
     }
     let kernel = gaussian_beam_image(shape, beam, cell_size_rad);
-    let mut restored = fft_convolve_with_plan(
-        model,
-        kernel.as_slice().expect("contiguous"),
-        shape,
-        restoration_fft(shape, total_channels, fft_threads),
-    );
+    let mut restored =
+        fft_convolve_with_plan(model, kernel.as_slice().expect("contiguous"), shape, fft);
     for (restored, residual) in restored.iter_mut().zip(residual) {
         *restored += residual;
     }
     restored
 }
 
-fn restoration_fft(shape: [usize; 2], total_channels: usize, threads: usize) -> Fft2<f64> {
+pub(crate) fn restoration_fft(
+    shape: [usize; 2],
+    total_channels: usize,
+    threads: usize,
+) -> Fft2<f64> {
     let fft = Fft2::with_threads(shape, threads).expect("valid restoration FFT shape");
     // One output channel cannot amortize measured planning across cube planes.
     if total_channels == 1 {
@@ -225,7 +224,7 @@ pub fn fft_convolve(plane: &[f32], kernel: &[f32], shape: [usize; 2]) -> Vec<f32
         plane,
         kernel,
         shape,
-        Fft2::with_threads(shape, 1).expect("valid restoration FFT shape"),
+        &mut Fft2::with_threads(shape, 1).expect("valid restoration FFT shape"),
     )
 }
 
@@ -233,7 +232,7 @@ fn fft_convolve_with_plan(
     plane: &[f32],
     kernel: &[f32],
     shape: [usize; 2],
-    mut fft: Fft2<f64>,
+    fft: &mut Fft2<f64>,
 ) -> Vec<f32> {
     let cells = shape[0] * shape[1];
     let mut signal = Array2::<Complex64>::from_shape_vec(
@@ -343,8 +342,7 @@ mod tests {
                             shape,
                             &beam,
                             [1.0e-6; 2],
-                            total_channels,
-                            threads,
+                            &mut restoration_fft(shape, total_channels, threads),
                         );
                         for (actual, expected) in actual.iter().zip(&expected) {
                             assert!(

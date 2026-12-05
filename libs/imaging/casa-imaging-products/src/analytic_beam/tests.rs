@@ -4,16 +4,17 @@
 //! rounding at radial bin edges and the values its `.pb` holds.
 
 #[test]
-fn evla_common_beams_cover_the_l_s_and_c_bands_only() {
+fn evla_common_beams_cover_the_l_s_c_and_x_bands_only() {
     // casa-numerics holds CASA's fits and their nearest-frequency rule;
-    // imaging fails closed outside L, S and C.
+    // imaging fails closed outside L, S, C and X.
     for (frequency_hz, supported) in [
         (850.0e6, false),
         (1.4e9, true),
         (2.0e9, true),
         (3.0e9, true),
         (6.0e9, true),
-        (8.4e9, false),
+        (8.4e9, true),
+        (12.001e9, false),
         (0.3e9, false),
     ] {
         assert_eq!(
@@ -59,7 +60,9 @@ fn beam_coverage_includes_vla_nvss_and_keeps_evla_band_limits() {
         (CasaEvlaCommon, 1.4e9, true),
         (CasaEvlaCommon, 3.0e9, true),
         (CasaEvlaCommon, 6.0e9, true),
-        (CasaEvlaCommon, 8.001e9, false),
+        (CasaEvlaCommon, 8.001e9, true),
+        (CasaEvlaCommon, 8.43475521036566e9, true),
+        (CasaEvlaCommon, 12.001e9, false),
         (CasaEvlaCommon, 44.0e9, false),
     ] {
         assert_eq!(

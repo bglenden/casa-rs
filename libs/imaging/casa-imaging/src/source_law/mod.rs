@@ -42,8 +42,8 @@ pub struct SourceDrive {
 /// own state (its storage managers' column caches, which the run's law
 /// bounds by the MeasurementSet's size) and the process caches as a run's
 /// later passes find them, so what a caller counts from `mark` on is the
-/// source's: its batches, survey, pointing, geometry and packing, and the
-/// block it fills. The admission is held until this returns. Kernel sets do
+/// source's: its batches, I/O staging, survey, pointing, geometry and
+/// packing, and the block it fills. The admission is held until this returns. Kernel sets do
 /// not ramp to the pointing here.
 ///
 /// # Errors
