@@ -5,7 +5,6 @@
 import argparse
 from contextlib import chdir
 from importlib.metadata import version
-import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -190,13 +189,11 @@ def compare_uv_correlation_pages(root, native, base):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--native-bin", type=Path, required=True)
     parser.add_argument("--app-run", type=Path)
     parser.add_argument("--only", choices=("uv", "ephemeris"))
     args = parser.parse_args()
     work = args.work.resolve()
     work.mkdir()
-    os.environ["CASARS_MSEXPLORE_BIN"] = str(args.native_bin.resolve())
     from casars.tasks import plotms as native
 
     assert casatasks.version_string() == "6.7.6.14"

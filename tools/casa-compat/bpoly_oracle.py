@@ -5,7 +5,6 @@
 import argparse
 import inspect
 import json
-import os
 from pathlib import Path
 import time
 
@@ -281,13 +280,10 @@ def no_fit_cases(root, source, multi, native):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
-    parser.add_argument('--native-bin', type=Path, required=True)
     parser.add_argument('--ngc5921', type=Path)
     parser.add_argument('--only', nargs='*')
     args = parser.parse_args()
     assert casa.version_string() == '6.7.6.14'
-    os.environ['CASARS_CALIBRATE_BIN'] = str(args.native_bin.resolve())
-    os.environ['CASARS_REQUIRE_TASK_BINARIES'] = '1'
     from casars import tasks as native
     expected = inspect.signature(casa.bandpass).parameters
     actual = {name: param for name, param in inspect.signature(native.bandpass).parameters.items()

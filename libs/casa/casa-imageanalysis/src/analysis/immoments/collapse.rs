@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! CASA's moment calculations over valid samples of an image profile.
 
-use casa_core::ArrayD;
 use casa_core::cancellation::Cancellation;
+use casa_core::{ArrayD, PrimitiveType};
 use ndarray::{Axis, IxDyn, ShapeBuilder};
 
 use super::axis::ProfileCoordinates;
@@ -10,12 +10,16 @@ use super::window::{Method, Selection};
 use super::{CHANNEL_BATCH_SIZE, check_cancelled};
 use crate::ImmomentsRequest;
 use crate::analysis::imsubimage::fitprofile::selection::Lane;
-use casa_images::ImageError;
+use casa_images::{ImageError, ImagePixel};
 
 #[cfg(feature = "immoments-test-hooks")]
 use crate::immoments_test_hooks::{Checkpoint, observe};
 
 const PROFILE_BATCH_SIZE: usize = 32;
+
+fn float_cutoffs(range: [f64; 2]) -> [f64; 2] {
+    range.map(|value| f64::from(value as f32))
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::analysis) enum PixelClip {
@@ -37,7 +41,7 @@ impl PixelClip {
                     ));
                 }
             };
-            Ok(Some(range.map(|value| f64::from(value as f32))))
+            Ok(Some(float_cutoffs(range)))
         }
         match (range(include)?, range(exclude)?) {
             (None, None) => Ok(Self::All),
@@ -49,11 +53,18 @@ impl PixelClip {
         }
     }
 
-    pub(super) fn from_request(request: &ImmomentsRequest) -> Result<Self, ImageError> {
+    pub(super) fn from_request<T: ImagePixel>(
+        request: &ImmomentsRequest,
+    ) -> Result<Self, ImageError> {
+        // CASA narrows the cutoffs to Float before comparing against Float pixels.
+        let storage_cutoffs = |range| match T::PRIMITIVE_TYPE {
+            PrimitiveType::Float32 => float_cutoffs(range),
+            _ => range,
+        };
         match (request.includepix, request.excludepix) {
             (None, None) => Ok(Self::All),
-            (Some(range), None) => Ok(Self::Include(range)),
-            (None, Some(range)) => Ok(Self::Exclude(range)),
+            (Some(range), None) => Ok(Self::Include(storage_cutoffs(range))),
+            (None, Some(range)) => Ok(Self::Exclude(storage_cutoffs(range))),
             _ => Err(ImageError::CasaSelection(
                 "Only one of includepix or excludepix may be specified, not both".into(),
             )),

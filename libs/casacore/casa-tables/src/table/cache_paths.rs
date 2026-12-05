@@ -347,7 +347,7 @@ impl Table {
         visit(options.path(), &mut HashSet::new(), 0, true, &mut |path| {
             record(path);
             if path != options.path() {
-                crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(path);
+                crate::storage::tiled_stman::evict_shared_tile_cache_for_table(path);
             }
             Ok(())
         })?;
