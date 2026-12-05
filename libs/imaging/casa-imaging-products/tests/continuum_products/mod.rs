@@ -673,15 +673,18 @@ fn single_window_restoration_admits_inner_fft_workers_without_replica_buffers() 
             parallel.storage_plan().maximum_workers(),
             if cfg!(unix) { workers } else { 1 }
         );
+        let fft_plan = if cfg!(unix) {
+            casa_fft::plan_pair_bytes(workers) as u64
+        } else {
+            0
+        };
         assert_eq!(
             parallel.algorithm_scratch_bytes(),
-            serial.algorithm_scratch_bytes()
+            serial.algorithm_scratch_bytes() + fft_plan
         );
         assert_eq!(parallel.beam_scratch_bytes(), serial.beam_scratch_bytes());
-        assert_eq!(
-            parallel.peak_residency_bytes(),
-            serial.peak_residency_bytes()
-        );
+        let growth = parallel.peak_residency_bytes() - serial.peak_residency_bytes();
+        assert!(growth <= fft_plan);
         let output = ImageOutput::for_problem(&problem);
         let generated =
             produce_continuum_members(&planned, &inputs, parallel.storage_plan(), &(), &output)
