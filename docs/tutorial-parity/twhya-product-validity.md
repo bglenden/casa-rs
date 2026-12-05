@@ -42,8 +42,8 @@ copies the residual mask to the restored image. [CASA primary-beam source](https
 
 Native products use the analytic beam's support at the same cutoff. The
 paired comparison reads each product's CASA table pixel mask and compares
-every pixel. [Native beam support](../../libs/imaging/casa-imaging-products/src/analytic_beam/mod.rs) ·
-[Comparison code](../../tools/casa-compat/tclean_compare.py)
+every pixel. [Native beam support](https://github.com/bglenden/casa-rs/blob/f7b7c987991ecb083b15de9273d87d00da25e5e4/libs/imaging/casa-imaging-products/src/analytic_beam/mod.rs) ·
+[Comparison code](https://github.com/bglenden/casa-rs/blob/f7b7c987991ecb083b15de9273d87d00da25e5e4/tools/casa-compat/tclean_compare.py)
 
 | Run | Product | CASA valid | casa-rs valid | Validity differences |
 | --- | --- | ---: | ---: | ---: |
