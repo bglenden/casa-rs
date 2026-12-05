@@ -806,8 +806,10 @@ fn taylor_generation_demand_charges_retained_families_and_algorithm_scratch() {
     assert_eq!(demand.maximum_window_validity_bytes(), maximum);
     // Two-term 8x8 fixture: retained families, residual/PB planes, normal solve.
     let taylor_workspace = 5_516 + 768 + 128;
-    let restoration_workspace = maximum * (4 + 2 * 16 + 4)
-        + (maximum + 64) * 16
+    let spectrum = (SHAPE[0] * (SHAPE[1] / 2 + 1)) as u64;
+    let restoration_workspace = maximum * (4 + 4)
+        + spectrum * 2 * 16
+        + (spectrum + 64) * 16
         + maximum * std::mem::size_of::<usize>() as u64;
     assert_eq!(
         demand.algorithm_scratch_bytes(),
@@ -877,7 +879,7 @@ fn taylor_algorithm_scratch(
 /// the given beam plus its principal residual rescaled from the PSF's
 /// fitted beam (`rescaleResolution`). The images and the spectral index
 /// record the given beam, the residuals and PSF the fitted one; the
-/// rescaled residual costs one plane more than a common beam's restoration.
+/// rescaling retains a real plane and the cached restoring spectrum.
 #[test]
 fn t44_a_given_beam_restores_every_term_with_rescaled_principal_residuals() {
     let common = taylor_problem(213, &TAYLOR_PRODUCTS, InstrumentResponse::Scalar);
@@ -942,9 +944,11 @@ fn t44_a_given_beam_restores_every_term_with_rescaled_principal_residuals() {
         }
     }
     let plane = (SHAPE[0] * SHAPE[1] * std::mem::size_of::<f32>()) as u64;
+    let spectrum =
+        (SHAPE[0] * (SHAPE[1] / 2 + 1) * std::mem::size_of::<num_complex::Complex64>()) as u64;
     assert_eq!(
         taylor_algorithm_scratch(&problem, &join),
-        taylor_algorithm_scratch(&common, &common_join) + plane
+        taylor_algorithm_scratch(&common, &common_join) + plane + spectrum
     );
 }
 

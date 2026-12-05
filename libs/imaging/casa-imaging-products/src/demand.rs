@@ -551,10 +551,16 @@ fn generic_scratch_bytes(
         .members()
         .iter()
         .any(|member| member.validity() != ProductValidityRule::All);
-    let requires_restoration = planned
-        .members()
-        .iter()
-        .any(|member| matches!(member.role(), ProductRole::RestoredImage(_)));
+    let requires_restoration = planned.members().iter().any(|member| {
+        matches!(
+            member.role(),
+            ProductRole::RestoredImage(_) | ProductRole::PbCorrectedImage(_)
+        )
+    });
+    let rescale_residual = matches!(
+        shapes.problem.products().restoring_beam(),
+        RestoringBeamPolicy::Fixed(_) | RestoringBeamPolicy::Common
+    );
     let mut maximum = 0;
     let mut normal_window = 0;
     for &shape in &shapes.model_planes {
@@ -577,11 +583,11 @@ fn generic_scratch_bytes(
         // Normalization overlaps one converted source plane with its result.
         scratch = scratch.max(checked_mul(plane, 2, "generic converted plane pair")?);
         if requires_restoration {
-            // Restoration retains its restored result and normalized residual while
-            // a Gaussian kernel and one FFTW convolution workspace live.
+            // Keep the model, normalized residual and one additional real
+            // plane beside the convolution workspace.
             scratch = scratch.max(checked_add(
                 checked_mul(plane, 3, "generic restoration planes")?,
-                fft_convolution_workspace_bytes(shape)?,
+                fft_convolution_workspace_bytes(shape, rescale_residual)?,
                 "generic restoration scratch",
             )?);
         }
@@ -751,25 +757,12 @@ impl TaylorParts {
             "Taylor solve bytes",
         )?;
         let plane = checked_mul(cells, size_of::<f32>() as u64, "Taylor plane bytes")?;
-        let restoration = match shapes.problem.products().restoring_beam() {
-            RestoringBeamPolicy::None => None,
-            policy => {
-                // A given beam first brings each term's residual to its
-                // resolution: the smoothing kernel, then the rescaled
-                // residual, lives beside the restoring kernel and one
-                // convolution's workspace.
-                let kernels = if matches!(policy, RestoringBeamPolicy::Fixed(_)) {
-                    2
-                } else {
-                    1
-                };
-                Some(checked_add(
-                    checked_mul(plane, kernels, "Taylor restoring kernels")?,
-                    fft_convolution_workspace_bytes(shape)?,
-                    "Taylor convolution scratch",
-                )?)
-            }
-        };
+        let restoration = taylor_restoration_workspace_bytes(
+            shape,
+            plane,
+            shapes.problem.products().restoring_beam(),
+            shapes.polarizations,
+        )?;
         Ok(Self {
             plane,
             terms,
@@ -788,22 +781,52 @@ impl TaylorParts {
     }
 }
 
-fn fft_convolution_workspace_bytes(shape: [usize; 2]) -> Result<u64, ProductsError> {
+fn taylor_restoration_workspace_bytes(
+    shape: [usize; 2],
+    plane: u64,
+    policy: RestoringBeamPolicy,
+    polarizations: usize,
+) -> Result<Option<u64>, ProductsError> {
+    if policy == RestoringBeamPolicy::None {
+        return Ok(None);
+    }
+    // A fixed beam, or a common beam across multiple polarizations, can
+    // smooth a residual while the last term's restoring spectrum is live.
+    let rescale_residual = matches!(policy, RestoringBeamPolicy::Fixed(_))
+        || (policy == RestoringBeamPolicy::Common && polarizations > 1);
+    let real_planes = if rescale_residual { 2 } else { 1 };
+    checked_add(
+        checked_mul(plane, real_planes, "Taylor restoration planes")?,
+        fft_convolution_workspace_bytes(shape, rescale_residual)?,
+        "Taylor convolution scratch",
+    )
+    .map(Some)
+}
+
+fn fft_convolution_workspace_bytes(
+    shape: [usize; 2],
+    rescale_residual: bool,
+) -> Result<u64, ProductsError> {
     let cells = checked_shape_values([shape[0], shape[1], 1, 1])?;
-    let complex_planes = bytes_for::<Complex64>(
-        cells
-            .checked_mul(2)
-            .ok_or(ProductsError::ResourceDemandOverflow("FFT complex planes"))?,
-        "FFT complex planes",
+    let spectrum = casa_fft::RealFft2::<f64>::spectrum_len(shape)
+        .ok_or(ProductsError::ResourceDemandOverflow("FFT spectrum"))?;
+    // The normalized smoothing convolution owns two transient half-spectra.
+    // The previous model convolution can also leave one restoring spectrum.
+    let spectra = if rescale_residual { 3 } else { 2 };
+    let spectral_bytes = bytes_for::<Complex64>(
+        spectrum
+            .checked_mul(spectra)
+            .ok_or(ProductsError::ResourceDemandOverflow("FFT spectra"))?,
+        "FFT spectra",
     )?;
     let output = bytes_for::<f32>(cells, "FFT output plane")?;
-    let planning = cells
+    let planning = spectrum
         .checked_add(64)
         .and_then(|values| values.checked_mul(size_of::<Complex64>()))
         .and_then(|bytes| bytes.checked_add(cells.checked_mul(size_of::<usize>())?))
         .ok_or(ProductsError::ResourceDemandOverflow("FFTW planning"))?;
     checked_add(
-        checked_add(complex_planes, output, "FFT planes and output")?,
+        checked_add(spectral_bytes, output, "FFT spectra and output")?,
         u64::try_from(planning)
             .map_err(|_| ProductsError::ResourceDemandOverflow("FFTW planning"))?,
         "FFT convolution workspace",
@@ -835,6 +858,27 @@ fn checked_mul(left: u64, right: u64, what: &'static str) -> Result<u64, Product
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn multiple_polarizations_charge_taylor_common_beam_residual_smoothing() {
+        use super::{RestoringBeamPolicy, size_of, taylor_restoration_workspace_bytes};
+
+        let shape = [8, 16];
+        let plane = (8 * 16 * size_of::<f32>()) as u64;
+        let spectrum = (8 * 9 * size_of::<num_complex::Complex64>()) as u64;
+        let workspace = |policy, polarizations| {
+            taylor_restoration_workspace_bytes(shape, plane, policy, polarizations)
+                .unwrap()
+                .unwrap()
+        };
+
+        let single = workspace(RestoringBeamPolicy::Common, 1);
+        assert_eq!(workspace(RestoringBeamPolicy::PerPlane, 2), single);
+        assert_eq!(
+            workspace(RestoringBeamPolicy::Common, 2),
+            single + plane + spectrum
+        );
+    }
+
     #[test]
     fn demand_arithmetic_fails_closed() {
         assert!(matches!(

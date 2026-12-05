@@ -535,7 +535,7 @@ impl<'a, 'inputs> MemberWindows<'a, 'inputs> {
         (channel, polarization, local_channel): (usize, usize, usize),
         saved_mask: Option<Option<&[bool]>>,
         saved_model: Option<&ndarray::ArrayD<f32>>,
-        restore_fft: &mut Option<casa_fft::Fft2<f64>>,
+        restore_fft: &mut Option<crate::restore::RestorationFft>,
     ) -> Result<(), ProductsError> {
         let plane =
             self.inputs

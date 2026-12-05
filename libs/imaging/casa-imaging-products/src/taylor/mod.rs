@@ -15,7 +15,7 @@ use crate::error::ProductsError;
 use crate::normalization::{
     MosaicSensitivity, ResidualFamily, normalize_plane, normalized_psf_value, psf_peak,
 };
-use crate::restore::{fft_convolve, gaussian_beam_image, rescale_residual_to_beam};
+use crate::restore::{RestorationFft, rescale_residual_to_beam};
 use crate::source::ContinuumProductInputs;
 
 mod blank;
@@ -319,7 +319,7 @@ fn restored_terms(
     shape: [usize; 2],
     cell_size_rad: [f64; 2],
 ) -> Result<Vec<Vec<f32>>, ProductsError> {
-    let kernel = gaussian_beam_image(shape, &beam, cell_size_rad);
+    let mut fft = RestorationFft::for_taylor(shape);
     model
         .iter()
         .zip(principal_residual)
@@ -332,7 +332,7 @@ fn restored_terms(
                     .into_values();
                 rescaled.as_slice()
             };
-            let mut image = fft_convolve(model, kernel.as_slice().expect("contiguous"), shape);
+            let mut image = fft.convolve_beam(model, beam, cell_size_rad);
             image
                 .iter_mut()
                 .zip(residual)
