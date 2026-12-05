@@ -96,23 +96,45 @@ def compare_images(casa, native):
     return results
 
 
+def compare_utc_seconds(actual, expected, actual_keywords, expected_keywords):
+    for keywords in (actual_keywords, expected_keywords):
+        assert keywords["MEASINFO"] == {"type": "epoch", "Ref": "UTC"}
+        assert list(keywords["QuantumUnits"]) == ["s"]
+    assert actual.shape == expected.shape
+    assert actual.dtype == expected.dtype == np.dtype("float64")
+    assert np.all(np.isfinite(actual)) and np.all(np.isfinite(expected))
+    # The guide compensates for CASA's UTC/TAI convention before comparing.
+    # The J2000-to-HADEC conversion can place a midpoint on either side of
+    # the same binary64 rounding boundary when stored in MJD seconds.
+    np.testing.assert_array_max_ulp(actual, expected, maxulp=1)
+    return float(np.max(np.abs(actual - expected), initial=0.))
+
+
 def compare_ms(casa, native):
     from casatools import table
     sets = []
+    time_columns = ['TIME', 'TIME_CENTROID']
     for root in [casa, native]:
         tool = table()
         assert tool.open(str(root / STEM)+'.ms')
-        sets.append({key: tool.getcol(key) for key in ['DATA', 'UVW', 'TIME', 'FLAG', 'WEIGHT', 'SIGMA']})
+        columns = {key: tool.getcol(key)
+                   for key in ['DATA', 'UVW', 'FLAG', 'WEIGHT', 'SIGMA', *time_columns]}
+        keywords = {key: tool.getcolkeywords(key) for key in time_columns}
+        sets.append((columns, keywords))
         tool.done()
-    truth, actual = sets
+    (truth, truth_keywords), (actual, actual_keywords) = sets
     error = nrms(actual['DATA'], truth['DATA'])
     assert error <= 1e-3
     uvw = float(np.max(np.abs(actual['UVW']-truth['UVW'])))
     assert uvw <= 1e-3
-    for key in ['TIME', 'FLAG', 'WEIGHT', 'SIGMA']:
+    for key in ['FLAG', 'WEIGHT', 'SIGMA']:
         assert np.array_equal(actual[key], truth[key]), key
+    time_max_abs_s = {key: compare_utc_seconds(
+        actual[key], truth[key], actual_keywords[key], truth_keywords[key],
+    ) for key in time_columns}
     return dict(rows=len(truth['TIME']), data_nrms=error, uvw_max_m=uvw,
-                time_flags_weights_sigma='exact')
+                flags_weights_sigma='exact', time_reference='UTC',
+                time_max_abs_s=time_max_abs_s)
 
 
 def compare_artists(actual, expected):

@@ -88,8 +88,8 @@ def run(engine: str, root: Path, model: Path, config: Path, repeats: int):
                    obsmode='int', totaltime='1200s', antennalist=str(config),
                    thermalnoise='', graphics='file', overwrite=True)
     if engine == 'native':
-        # Existing owner-approved UTC comparison procedure: equal stored TIME,
-        # not a production task default change (simobserve_parity.casars_params).
+        # Offset this replay by the 2014 leap-second difference to compare
+        # CASA's stored TAI seconds with the native UTC schedule.
         observe['hourangle'] = '35s'
     analyze = dict(project='psim2', image=True, modelimage=model.stem + '.image',
                    vis='psim2.alma.out20.ms', imsize=[192, 192], niter=10000,

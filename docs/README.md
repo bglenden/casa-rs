@@ -44,6 +44,7 @@ built from `main`.
 - [MeasurementSet boundary](measurement-set/contracts.md): storage
   independence, bounded ownership and scientific update rules
 - [Tutorial parity](tutorial-parity/README.md): the First Look runner
+- [Pure Rust FITS evaluation](fits-library-evaluation.md)
 
 At the repository root,
 [TESTING.md](https://github.com/bglenden/casa-rs/blob/main/TESTING.md) defines
