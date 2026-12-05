@@ -48,6 +48,9 @@ Evidence, review records and the section's Markdown and HTML documentation are
 written atomically under the pack paths the manifest declares. The runner's
 tests run with `scripts/test-perf-tools.sh`.
 
+The [VLA 3C391 continuum replay](vla-3c391.md) compares the published
+headless calibration and imaging script on real data.
+
 ## VLA adaptive-scale examples
 
 The G55 standard-gridder and W-projection `deconvolver='asp'` commands are
