@@ -57,6 +57,11 @@ tests run with `scripts/test-perf-tools.sh`.
 The [VLA 3C391 continuum replay](vla-3c391.md) compares the published
 headless calibration and imaging script on real data.
 
+## ALMA IRAS 16293 Band 9
+
+The [Band 9 replay](iras16293-band9.md) records the visibility preparation and
+matched H13CN moment products from NRAO’s frozen cube.
+
 ## VLA IRC+10216
 
 The [IRC+10216 replay](irc10216-calibration-transform.md) records
