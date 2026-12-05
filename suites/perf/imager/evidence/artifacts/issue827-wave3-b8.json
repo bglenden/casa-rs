@@ -1,0 +1,204 @@
+{
+  "issue": 827,
+  "host": "Apple M2",
+  "storage": "direct input on external SSD",
+  "casa_version": "6.7.6.14",
+  "native_revision": "f7b7c987991ecb083b15de9273d87d00da25e5e4",
+  "native_extension_sha256": "cc265e707eeee8b80657565204c3842522509f604eb56358ceef23ba4e225d3d",
+  "native_local_change": "EVLA X-band primary beam",
+  "dataset": {
+    "name": "wave3-vla-aw-widefield-medium.ms",
+    "rows": 4212000,
+    "correlations": 2,
+    "input_channels": 512,
+    "selected_channels": 64
+  },
+  "measurements": {
+    "casa": {
+      "engine": "casa",
+      "wall_seconds": 1078.0003247910063,
+      "summary": {
+        "iterdone": 10000,
+        "nmajordone": 4,
+        "stopcode": 1
+      },
+      "request": {
+        "field": "0",
+        "spw": "0:0~63",
+        "phasecenter": 0,
+        "datacolumn": "data",
+        "specmode": "mfs",
+        "gridder": "standard",
+        "imsize": 4096,
+        "cell": "0.8arcsec",
+        "stokes": "I",
+        "weighting": "uniform",
+        "deconvolver": "clark",
+        "niter": 10000,
+        "cycleniter": 10000,
+        "nmajor": 15,
+        "threshold": "5mJy",
+        "gain": 0.1,
+        "parallel": false,
+        "interactive": false,
+        "savemodel": "none"
+      },
+      "peak_rss_bytes": 2507030528
+    },
+    "cpu-serial": {
+      "engine": "cpu-serial",
+      "wall_seconds": 308.0723267499998,
+      "summary": {
+        "iterdone": 10000,
+        "nmajordone": 4,
+        "stopcode": 1
+      },
+      "request": {
+        "field": "0",
+        "spw": "0:0~63",
+        "phasecenter": 0,
+        "datacolumn": "data",
+        "specmode": "mfs",
+        "gridder": "standard",
+        "imsize": 4096,
+        "cell": "0.8arcsec",
+        "stokes": "I",
+        "weighting": "uniform",
+        "deconvolver": "clark",
+        "niter": 10000,
+        "cycleniter": 10000,
+        "nmajor": 4,
+        "threshold": "5mJy",
+        "gain": 0.1,
+        "parallel": false,
+        "interactive": false,
+        "savemodel": "none",
+        "backend": "cpu",
+        "gridprecision": "f64",
+        "stage_timing": true
+      },
+      "peak_rss_bytes": 8141537280
+    },
+    "metal": {
+      "engine": "metal",
+      "wall_seconds": 299.0409585000016,
+      "summary": {
+        "iterdone": 10000,
+        "nmajordone": 4,
+        "stopcode": 1
+      },
+      "request": {
+        "field": "0",
+        "spw": "0:0~63",
+        "phasecenter": 0,
+        "datacolumn": "data",
+        "specmode": "mfs",
+        "gridder": "standard",
+        "imsize": 4096,
+        "cell": "0.8arcsec",
+        "stokes": "I",
+        "weighting": "uniform",
+        "deconvolver": "clark",
+        "niter": 10000,
+        "cycleniter": 10000,
+        "nmajor": 4,
+        "threshold": "5mJy",
+        "gain": 0.1,
+        "parallel": true,
+        "interactive": false,
+        "savemodel": "none",
+        "backend": "gpu",
+        "gridprecision": "f32",
+        "stage_timing": true
+      },
+      "peak_rss_bytes": 7348895744
+    }
+  },
+  "casa_reference": {
+    "ref_sha256s": {
+      "image": "baccec7625eaacf7867a1ebd900bdd0d2520439b6d2a85351a0720a11b405373",
+      "model": "8f2950d012cf32a6f315929aad05a6baf602d04cdb9e236f99467294ff810416",
+      "residual": "87d81e46cc1b89aa53651f5fd2692d46b204b0804e1a7404399f6c4c6dbf4b8d",
+      "psf": "91ba2a752425bf9b4154ebb3582ae80247010b0f585a48968ac2ae84df4d0ab1",
+      "sumwt": "ee2a56fe552585400989adc3e585eb1ad0a1f469429b81c7d357c717899d2723",
+      "pb": "0d75cc1f9eda141bdd6eac1d32bcc4b8a2c02608ad87c13e1a5596ac0613b223",
+      "mask": "5e5e361399685e11cf776296316d1912a49b1391f57b21d33aca9fb347b0e730"
+    },
+    "comparisons": {
+      "cpu-serial": {
+        "image": {
+          "nrms": 1.6221843488929483e-07,
+          "mask_mismatch": 0,
+          "passed": true
+        },
+        "model": {
+          "nrms": 1.5524579567455505e-07,
+          "mask_mismatch": 0,
+          "passed": true
+        },
+        "residual": {
+          "nrms": 3.0043231107676667e-07,
+          "mask_mismatch": 0,
+          "passed": true
+        },
+        "psf": {
+          "nrms": 7.693107842537273e-08,
+          "mask_mismatch": 0,
+          "passed": true
+        },
+        "sumwt": {
+          "nrms": 0.0,
+          "mask_mismatch": 0,
+          "passed": true
+        },
+        "pb": {
+          "nrms": 0.0,
+          "mask_mismatch": 0,
+          "passed": true
+        },
+        "mask": {
+          "nrms": 0.0,
+          "mask_mismatch": 0,
+          "passed": true
+        }
+      },
+      "metal": {
+        "image": {
+          "nrms": 1.9406989348706213e-07,
+          "mask_mismatch": 0,
+          "passed": true
+        },
+        "model": {
+          "nrms": 1.6160341416092214e-07,
+          "mask_mismatch": 0,
+          "passed": true
+        },
+        "residual": {
+          "nrms": 3.236175511527541e-07,
+          "mask_mismatch": 0,
+          "passed": true
+        },
+        "psf": {
+          "nrms": 4.350648790609094e-06,
+          "mask_mismatch": 0,
+          "passed": true
+        },
+        "sumwt": {
+          "nrms": 0.0,
+          "mask_mismatch": 0,
+          "passed": true
+        },
+        "pb": {
+          "nrms": 0.0,
+          "mask_mismatch": 0,
+          "passed": true
+        },
+        "mask": {
+          "nrms": 0.0,
+          "mask_mismatch": 0,
+          "passed": true
+        }
+      }
+    }
+  }
+}
