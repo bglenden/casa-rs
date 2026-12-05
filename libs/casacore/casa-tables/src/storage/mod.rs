@@ -133,7 +133,7 @@ pub(crate) struct RetainedTableReadMetadata {
 impl RetainedTableReadMetadata {
     pub(crate) fn open(
         table_path: &Path,
-        table_dat: TableDatContents,
+        mut table_dat: TableDatContents,
     ) -> Result<Self, StorageError> {
         if table_dat.uses_multifile()
             && table_dat
@@ -148,6 +148,7 @@ impl RetainedTableReadMetadata {
             }
         }
         table_dat.asdm.retain_indexes()?;
+        table_dat.standard = standard_stman::StandardReadMetadata::open(table_path, &table_dat);
         let tiled = TiledReadMetadata::open(table_path, &table_dat.column_set.data_managers)?;
         Ok(Self { table_dat, tiled })
     }

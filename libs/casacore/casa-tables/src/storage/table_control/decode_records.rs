@@ -41,6 +41,7 @@ pub(crate) fn read_table_dat_dispatch(path: &Path) -> Result<TableDatResult, Sto
                 column_set,
                 names_on_file,
                 asdm,
+                standard: Default::default(),
             }))
         }
         "RefTable" => {

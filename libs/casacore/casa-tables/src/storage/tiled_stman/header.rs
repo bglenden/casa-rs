@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use super::{shared_cache::TableCacheGeneration, *};
+use crate::storage::data_file::DataFileStamp;
 
 /// Metadata for a TSM data file (maps to C++ `TSMFile`).
 #[derive(Debug, Clone)]
@@ -93,52 +94,12 @@ impl TiledVariant {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct TiledHeaderStamp {
-    device: u64,
-    inode: u64,
-    changed: (i64, i64),
-    length: u64,
-}
-
-impl TiledHeaderStamp {
-    #[cfg(unix)]
-    fn read(path: &Path) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = DataFile::metadata(path).ok()?;
-        Some(Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            changed: (metadata.ctime(), metadata.ctime_nsec()),
-            length: metadata.len(),
-        })
-    }
-
-    #[cfg(not(unix))]
-    fn read(_path: &Path) -> Option<Self> {
-        None
-    }
-
-    fn capture(path: &Path) -> Option<Self> {
-        use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-        let stamp = Self::read(path)?;
-        let seconds = u64::try_from(stamp.changed.0).ok()?;
-        let nanos = u32::try_from(stamp.changed.1).ok()?;
-        let changed = UNIX_EPOCH.checked_add(Duration::new(seconds, nanos))?;
-        // A recent external write may share the same ctime on a filesystem
-        // with coarse timestamps. Leave that handle on fresh header reads.
-        let age = SystemTime::now().duration_since(changed).ok()?;
-        (age >= Duration::from_secs(1)).then_some(stamp)
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct TiledReadHeader {
     pub(super) variant: TiledVariant,
     pub(super) header: TiledStManHeader,
     pub(super) packed_read_seen: std::sync::OnceLock<()>,
-    stamp: Option<TiledHeaderStamp>,
+    stamp: Option<DataFileStamp>,
 }
 
 /// Immutable tiled-manager metadata retained for the lifetime of one open table.
@@ -171,7 +132,7 @@ impl TiledReadMetadata {
             .filter(|manager| is_tiled_manager(&manager.type_name))
         {
             let header_path = table_path.join(format!("table.f{}", manager.seq_nr));
-            let stamp = TiledHeaderStamp::capture(&header_path);
+            let stamp = DataFileStamp::capture(&header_path);
             let (variant, header) = read_tiled_header(&header_path)?;
             headers.insert(
                 manager.seq_nr,
@@ -229,7 +190,7 @@ impl TiledReadHeader {
     /// Whole-cell reads historically opened the current physical layout.
     /// Check the file before sharing tiles decoded using retained geometry.
     pub(super) fn matches_file(&self, path: &Path) -> bool {
-        self.stamp.is_some() && self.stamp == TiledHeaderStamp::read(path)
+        self.stamp.is_some() && self.stamp == DataFileStamp::read(path)
     }
 
     fn retained_heap_bytes(&self) -> Option<usize> {

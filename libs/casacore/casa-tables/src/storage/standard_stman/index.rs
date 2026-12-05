@@ -29,6 +29,32 @@ use crate::storage::index_blocks::IndexBlock;
 /// Bytes of an index bucket's chain header.
 const CHAIN_BYTES: usize = 8;
 
+/// Validate the byte range and stride of both inline and chained indices.
+pub(super) fn index_bucket_layout(
+    header: &SsmHeader,
+    file_len: u64,
+) -> Result<(u64, u64, u32), StorageError> {
+    let bucket_size = u64::from(header.bucket_size);
+    let length = u64::from(header.index_length);
+    let inline = header.nr_idx_buckets <= 1 && header.idx_bucket_offset > 0;
+    let offset = if inline {
+        u64::from(header.idx_bucket_offset)
+    } else {
+        CHAIN_BYTES as u64
+    };
+    let count = if inline { 1 } else { header.nr_idx_buckets };
+    let stride = bucket_size.saturating_sub(offset);
+    if stride == 0
+        || length > stride.saturating_mul(u64::from(count))
+        || length.div_ceil(stride) > file_len.saturating_sub(SSM_HEADER_SIZE) / bucket_size
+    {
+        return Err(StorageError::FormatMismatch(
+            "invalid SSM index bucket layout".into(),
+        ));
+    }
+    Ok((offset, stride, count))
+}
+
 /// Find the data bucket for a single row using the encoded index in place.
 pub(super) fn single_row_bucket(
     file: DataFile,
@@ -97,22 +123,7 @@ impl IndexBucketReader {
         let bucket_size = u64::from(header.bucket_size);
         let length = u64::from(header.index_length);
         let first = header.first_idx_bucket as u32;
-        let inline = header.nr_idx_buckets <= 1 && header.idx_bucket_offset > 0;
-        let offset = if inline {
-            u64::from(header.idx_bucket_offset)
-        } else {
-            CHAIN_BYTES as u64
-        };
-        let count = if inline { 1 } else { header.nr_idx_buckets };
-        let stride = bucket_size.saturating_sub(offset);
-        if stride == 0
-            || length > stride.saturating_mul(u64::from(count))
-            || length > file.data_len()?
-        {
-            return Err(StorageError::FormatMismatch(
-                "invalid SSM index bucket layout".into(),
-            ));
-        }
+        let (offset, stride, count) = index_bucket_layout(header, file.data_len()?)?;
         Ok(Self {
             file,
             bucket_size,
