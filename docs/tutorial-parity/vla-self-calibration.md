@@ -196,12 +196,24 @@ For the 148 common-valid pixels with CASA Taylor 0 intensity at least
 ## 9,600-square widefield diagnostic
 
 CASA completed the guide's `niter=0` widefield run with 18 W-projection
-planes. The full native product plan requested 24,396,013,150 bytes, with
-19,029,457,843 bytes available to the job on the 24 GiB Mac mini.
+planes. The original native product plan requested 24,396,013,150 bytes,
+with 19,029,457,843 bytes available to the job on the 24 GiB Mac mini.
+Real FFTs lowered the product estimate to 22,184,777,402 bytes, still
+above that replay's 19,804,777,451-byte allowance. [#796](https://github.com/bglenden/casa-rs/issues/796)
+
+After publication began accounting for the selected normal-state field
+in each active window, native `tclean` completed the original command with
+restoration enabled. It took 102.05 seconds on the Mac mini and macOS
+reported an 11,313,799,760-byte peak physical footprint. All six products
+passed the comparison against the archived CASA output with identical
+masks. The restored image and residual differed by `2.04e-7` normalized
+RMS and the PSF by `1.12e-7`. The model, primary beam and sum of weights
+matched exactly. The restored image's coordinates, Jy/beam units and
+fitted beam also passed the checks.
 
 Using the same MeasurementSet, DATA column, 9,600-square grid,
 0.2 arcsecond cells, `pblimit=-0.1` and 18 W-projection planes, the
-native run completed with `restoration=False`. Mask comparisons cover
+earlier native diagnostic used `restoration=False`. Its mask comparisons cover
 each full product. Numerical checks use common valid pixels, including
 all 92,160,000 dirty image, PSF and residual pixels and the 12,024,717
 valid primary-beam pixels. The CASA restored dirty image and its residual
@@ -231,7 +243,7 @@ ticks. [Guide visual review (PDF)](artifacts/vla-selfcal-guide-review.pdf)
 | Guide coverage | Status |
 | --- | --- |
 | Figures 1 and 4–13 | Paired visual evidence and numeric comparisons. Figure 11 uses a static overlay rendered from the two saved gain tables. The accepted PlotMS scope covers static figures. |
-| Figures 2A and 2B | Original screenshots and paired replay panels in the visual review. The comparison uses the numerically equivalent native dirty residual. Native restored-image publication remains open. |
+| Figures 2A and 2B | Original screenshots and paired dirty-residual panels in the visual review. The subsequent full-size native restored image also passed the CASA comparison. |
 | Figures 3A–3D | Interactive mask and residual screenshots. The archive contains the resulting mask used by the headless clean. |
 
 [PlotMS overlay context](https://github.com/bglenden/casa-rs/issues/1032)

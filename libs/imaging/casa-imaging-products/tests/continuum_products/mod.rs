@@ -741,11 +741,12 @@ fn generic_generation_demand_charges_exact_owned_arrays() {
         demand.algorithm_scratch_bytes(),
         (SHAPE[0]
             * SHAPE[1]
-            * (2 * size_of::<f32>() + size_of::<casa_imaging_model::ModelSample>())) as u64
-            + casa_imaging_deconvolution::normal_state_window_residency_bytes(SHAPE, 1, 1).unwrap()
+            * (2 * size_of::<f32>()
+                + size_of::<bool>()
+                + size_of::<casa_imaging_model::ModelSample>())) as u64
             + maximum * 5
             + size_of::<Option<casa_imaging_products::ProductWindow>>() as u64,
-        "generic normalization overlaps input windows, its converted plane/result, and one output window"
+        "resident primitives are borrowed while one real plane pair, validity, a model read and the output window are charged"
     );
     assert_eq!(
         demand.peak_residency_bytes(),
