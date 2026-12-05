@@ -148,11 +148,10 @@ pub(super) fn gather_selected_main_column_overrides(
                 "MAIN table is missing schema metadata".to_string(),
             )),
         })?;
-    let mut columns = ColumnOverrides::for_row_count(selected_rows.len());
     let mut streamed = Vec::new();
+    let mut eager = Vec::new();
     for column in schema.columns() {
         options.check_cancelled()?;
-        let column_started_at = Instant::now();
         let name = column.name();
         if is_deferred_visibility_column(name) {
             continue;
@@ -163,15 +162,45 @@ pub(super) fn gather_selected_main_column_overrides(
         {
             continue;
         }
+        if matches!(column.column_type(), ColumnType::Scalar) {
+            if is_remapped_scalar_column(name) {
+                continue;
+            }
+            if column.data_type().and_then(streamed_scalar_type).is_some() {
+                streamed.push((name, Duration::ZERO));
+                continue;
+            }
+        }
+        eager.push(column);
+    }
+
+    // Keep each row batch current while reading sibling scalar columns. An
+    // incremental manager can decode their values together for that batch.
+    for rows in selected_rows.chunks(batch_rows.max(1)) {
+        for (name, elapsed) in &mut streamed {
+            options.check_cancelled()?;
+            let started = Instant::now();
+            stage_scalar_batch(table, name, rows, output_path, row_id_maps, write_session)?;
+            *elapsed += started.elapsed();
+            #[cfg(feature = "transform-test-hooks")]
+            test_hooks::notify(test_hooks::Checkpoint::ScalarChunkStaged);
+        }
+    }
+    for (name, elapsed) in streamed {
+        maybe_log_transform_progress(
+            &format!("load_main_column_overrides/column/{name}"),
+            elapsed,
+            elapsed,
+        );
+    }
+
+    let mut columns = ColumnOverrides::for_row_count(selected_rows.len());
+    for column in eager {
+        options.check_cancelled()?;
+        let column_started_at = Instant::now();
+        let name = column.name();
         match column.column_type() {
             ColumnType::Scalar => {
-                if is_remapped_scalar_column(name) {
-                    continue;
-                }
-                if column.data_type().and_then(streamed_scalar_type).is_some() {
-                    streamed.push((name, Duration::ZERO));
-                    continue;
-                }
                 let values = table
                     .column_accessor(name)
                     .and_then(|column| column.scalar_cells_owned_for_rows(selected_rows))
@@ -225,25 +254,6 @@ pub(super) fn gather_selected_main_column_overrides(
             &format!("load_main_column_overrides/column/{name}"),
             column_started_at.elapsed(),
             column_started_at.elapsed(),
-        );
-    }
-    // Keep each row batch current while reading sibling scalar columns. An
-    // incremental manager can decode their values together for that batch.
-    for rows in selected_rows.chunks(batch_rows.max(1)) {
-        for (name, elapsed) in &mut streamed {
-            options.check_cancelled()?;
-            let started = Instant::now();
-            stage_scalar_batch(table, name, rows, output_path, row_id_maps, write_session)?;
-            *elapsed += started.elapsed();
-            #[cfg(feature = "transform-test-hooks")]
-            test_hooks::notify(test_hooks::Checkpoint::ScalarChunkStaged);
-        }
-    }
-    for (name, elapsed) in streamed {
-        maybe_log_transform_progress(
-            &format!("load_main_column_overrides/column/{name}"),
-            elapsed,
-            elapsed,
         );
     }
     Ok(columns)
