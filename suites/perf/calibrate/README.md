@@ -3,8 +3,10 @@
 With `CASA_RS_CALIBRATION_PERF=1`, `calibrate` writes an apply-performance
 trace, `casa-calibration-perf-<pid>.jsonl`, and a text summary,
 `casa-calibration-perf-<pid>.log`, to `/tmp` or to
-`CASA_RS_CALIBRATION_PERF_DIR`. `CASA_RS_CALIBRATION_PROFILE=1` keeps the
-human-readable stderr timing summaries.
+`CASA_RS_CALIBRATION_PERF_DIR`. The human-readable timing summaries use
+the `DEBUG1` priority. Set `--log-stderr-priority DEBUG1` to display them,
+or use `--log-table` with `--log-table-priority DEBUG1` to store them in a
+CASA log table.
 
 ```bash
 CASA_RS_CALIBRATION_PERF=1 \
