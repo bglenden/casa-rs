@@ -51,6 +51,11 @@ tests run with `scripts/test-perf-tools.sh`.
 The [VLA 3C391 continuum replay](vla-3c391.md) compares the published
 headless calibration and imaging script on real data.
 
+## VLA IRC+10216
+
+The [IRC+10216 replay](irc10216-calibration-transform.md) records
+paired prior calibration, transform and continuum residual evidence.
+
 ## VLA adaptive-scale examples
 
 The G55 standard-gridder and W-projection `deconvolver='asp'` commands are
