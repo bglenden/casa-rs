@@ -111,16 +111,11 @@ fn pointing_offset(shape: [usize; 2], increment: [f64; 2], pixel: [f64; 2]) -> (
 
 /// Where a model's planes come from.
 enum Pixels {
-    /// The open image; planes are read under the lock, one reader at a
-    /// time.
-    Image(Box<Mutex<InputImage>>),
+    /// The image opens for the first pixel read. Its planes are read under
+    /// the lock, one reader at a time.
+    Image(Box<Mutex<Option<PagedImage<f32>>>>),
     /// Every plane, `[y][x]`, read once ([`SkyModel::held`]).
     Held(Vec<Array2<f32>>),
-}
-
-struct InputImage {
-    image: PagedImage<f32>,
-    payload_cache: bool,
 }
 
 impl std::fmt::Debug for SkyModel {
@@ -210,18 +205,14 @@ impl SkyModel {
     /// coordinate that cannot be read, or a spectral axis not in frequency units.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, PredictError> {
         let path = path.as_ref();
-        let image =
-            // An unbounded flat cache is lazy: header inspection allocates no
-            // pixel payload. A bounded LRU eagerly allocates its full slab.
-            // The first admitted read below opens the bounded payload cache.
-            PagedImage::<f32>::open_with_cache(path, usize::MAX).map_err(|source| {
-                PredictError::Image {
-                    path: path.display().to_string(),
-                    source,
-                }
-            })?;
-        let shape = image.shape().to_vec();
-        let mut coordinates = image.coordinates().clone();
+        let image = PagedImage::<f32>::read_header(path, MODEL_CACHE_BYTES).map_err(|source| {
+            PredictError::Image {
+                path: path.display().to_string(),
+                source,
+            }
+        })?;
+        let shape = image.shape;
+        let mut coordinates = image.coordinates;
         let unsupported = |reason: String| Err(PredictError::UnsupportedModel(reason));
         if shape.len() != 4
             || coordinates.find_coordinate(CoordinateType::Direction) != Some(0)
@@ -277,15 +268,15 @@ impl SkyModel {
                 "the spectral axis is in {spectral_unit:?}, not a frequency unit"
             ));
         };
-        if image.units() != JY_PER_PIXEL {
+        if image.units != JY_PER_PIXEL {
             tracing::warn!(
                 "the brightness unit of {} is {:?}; sm.predict reads its pixels as {JY_PER_PIXEL}",
                 path.display(),
-                image.units()
+                image.units
             );
         }
         let [nx, ny, planes] = [shape[0], shape[1], shape[3]];
-        let cache_bytes = cache_bound(&shape, image.tile_shape());
+        let cache_bytes = image.read_buffer_bytes as u64;
         let increment = coordinates.coordinate(0).increment();
         let spectral = coordinates.coordinate(2).to_world(&[0.0])?[0];
         let CoordinateModel::Direction(direction) = coordinates.coordinate(0) else {
@@ -294,7 +285,7 @@ impl SkyModel {
         let centre = direction.pixel_to_world([(nx / 2) as f64, (ny / 2) as f64])?;
         let tangent =
             MDirection::from_angles(centre[0], centre[1], direction.conversion_direction_ref());
-        let distance_m = match image.misc_info().get("distance") {
+        let distance_m = match image.misc_info.get("distance") {
             Some(casa_core::Value::Scalar(casa_core::ScalarValue::Float64(value))) => *value,
             Some(casa_core::Value::Scalar(casa_core::ScalarValue::Float32(value))) => {
                 f64::from(*value)
@@ -324,10 +315,7 @@ impl SkyModel {
         };
         Ok(Self {
             path: path.to_path_buf(),
-            pixels: Pixels::Image(Box::new(Mutex::new(InputImage {
-                image,
-                payload_cache: false,
-            }))),
+            pixels: Pixels::Image(Box::new(Mutex::new(None))),
             shape: [nx, ny],
             planes,
             polarizations,
@@ -342,10 +330,8 @@ impl SkyModel {
         })
     }
 
-    /// The most the image's tile cache holds once a plane has been read,
-    /// bytes, until the model is dropped. casa-tables keeps every tile when
-    /// they all fit the cache, and otherwise as many as fit, at least one;
-    /// a cube tiled across many planes caches far more than a plane.
+    /// Tile payload and cache bookkeeping held while the model's planes
+    /// are read, in bytes.
     pub(crate) fn cache_bytes(&self) -> u64 {
         self.cache_bytes
     }
@@ -478,7 +464,8 @@ impl SkyModel {
         let [nx, ny] = self.shape;
         let pixels = self
             .payload_image(image)?
-            .image
+            .as_ref()
+            .expect("payload image is open")
             .get_slice(&[0, 0, 0, plane], &[nx, ny, count, 1])
             .map_err(|source| PredictError::Image {
                 path: self.path.display().to_string(),
@@ -495,18 +482,18 @@ impl SkyModel {
     /// preparation. Header validation must not allocate the eager LRU slab.
     fn payload_image<'a>(
         &self,
-        image: &'a Mutex<InputImage>,
-    ) -> Result<MutexGuard<'a, InputImage>, PredictError> {
+        image: &'a Mutex<Option<PagedImage<f32>>>,
+    ) -> Result<MutexGuard<'a, Option<PagedImage<f32>>>, PredictError> {
         let mut input = image.lock().unwrap_or_else(PoisonError::into_inner);
-        if !input.payload_cache {
-            input.image =
+        if input.is_none() {
+            *input = Some(
                 PagedImage::open_with_cache(&self.path, MODEL_CACHE_BYTES).map_err(|source| {
                     PredictError::Image {
                         path: self.path.display().to_string(),
                         source,
                     }
-                })?;
-            input.payload_cache = true;
+                })?,
+            );
         }
         Ok(input)
     }
@@ -526,7 +513,8 @@ impl SkyModel {
         let pixels = {
             let image = self.payload_image(image)?;
             image
-                .image
+                .as_ref()
+                .expect("payload image is open")
                 .get_slice(&[0, 0, polarization, plane], &[nx, ny, 1, 1])
         }
         .map_err(|source| PredictError::Image {
@@ -584,25 +572,6 @@ impl SkyModel {
             * self.polarizations.len()
             * (size_of::<Array2<f32>>() + nx * ny * size_of::<f32>())) as u64
     }
-}
-
-/// The bytes the tile cache of an `f32` image of `shape`, tiled by `tile`,
-/// holds at most with [`MODEL_CACHE_BYTES`]: all its tiles when they fit,
-/// else the tiles that fit, at least one (casa-tables' `TiledArrayStorage`).
-fn cache_bound(shape: &[usize], tile: &[usize]) -> u64 {
-    let tile_bytes = tile.iter().product::<usize>() * size_of::<f32>();
-    let tiles: usize = shape
-        .iter()
-        .zip(tile)
-        .map(|(&length, &tile)| length.div_ceil(tile.max(1)))
-        .product();
-    let all = tiles * tile_bytes;
-    let held = if all <= MODEL_CACHE_BYTES {
-        all
-    } else {
-        (MODEL_CACHE_BYTES / tile_bytes.max(1)).max(1) * tile_bytes
-    };
-    held as u64
 }
 
 /// Hz in one `unit`, or `None` when `unit` is not a frequency.

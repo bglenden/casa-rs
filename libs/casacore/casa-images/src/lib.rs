@@ -106,7 +106,7 @@ pub use fits_read::{FitsImage, fits_image_shape, read_fits_image};
 pub use image::{
     AnyPagedImage, Image, ImageHistoryEntry, ImageHistoryRow, ImageInterface, ImagePixel,
     ImagePixelType, ImageReplacementError, ImageReplacementLock, MaskSliceWriter,
-    MutableImageInterface, PagedImage, StoredImageMasks, add_image_history,
+    MutableImageInterface, PagedImage, PagedImageReadHeader, StoredImageMasks, add_image_history,
     append_image_history_entries, image_history_entries, image_history_rows, image_pixel_type,
     make_paged_mask_record,
 };

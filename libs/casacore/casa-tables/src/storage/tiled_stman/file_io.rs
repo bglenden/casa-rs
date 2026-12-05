@@ -148,7 +148,7 @@ impl TiledFileIO {
     }
     /// Opens an existing `TiledFileIO` by reading the TSM header file.
     pub fn open(table_path: &Path, dm_seq_nr: u32) -> Result<Self, StorageError> {
-        Self::open_impl(table_path, dm_seq_nr, 0)
+        Self::open_impl(table_path, dm_seq_nr, 0, None)
     }
 
     /// Opens an existing `TiledFileIO` with an explicit cache size limit.
@@ -157,37 +157,31 @@ impl TiledFileIO {
         dm_seq_nr: u32,
         max_cache_bytes: usize,
     ) -> Result<Self, StorageError> {
-        Self::open_impl(table_path, dm_seq_nr, max_cache_bytes)
+        Self::open_impl(table_path, dm_seq_nr, max_cache_bytes, None)
     }
 
     pub(super) fn open_impl(
         table_path: &Path,
         dm_seq_nr: u32,
         max_cache_bytes: usize,
+        expected_type: Option<PrimitiveType>,
     ) -> Result<Self, StorageError> {
         let header_path = table_path
             .join(format!("table.f{dm_seq_nr}"))
             .into_boxed_path();
-        let (_variant, header) = read_tiled_header(&header_path)?;
-
-        if header.cubes.is_empty() {
-            return Err(StorageError::FormatMismatch(
-                "TiledFileIO: no cubes in header".to_string(),
-            ));
-        }
+        let header = Self::read_array_header(&header_path)?;
         let cube = &header.cubes[0];
-        if cube.file_seq_nr < 0 {
-            return Err(StorageError::FormatMismatch(
-                "TiledFileIO: invalid file_seq_nr".to_string(),
-            ));
-        }
-        if header.col_data_types.is_empty() {
-            return Err(StorageError::FormatMismatch(
-                "TiledFileIO: no column data types".to_string(),
-            ));
-        }
-
         let dt = header.col_data_types[0];
+        let pixel_type = dt.to_primitive_type().ok_or_else(|| {
+            StorageError::FormatMismatch("TiledFileIO: unsupported primitive type in header".into())
+        })?;
+        if let Some(expected) = expected_type
+            && expected != pixel_type
+        {
+            return Err(StorageError::FormatMismatch(format!(
+                "tiled array pixel type mismatch: requested {expected:?}, found {pixel_type:?}"
+            )));
+        }
         let elem_size = tile_element_size(dt);
         crate::storage::TileLayoutPlanner::repository_default()
             .plan_explicit_array(&cube.cube_shape, elem_size, &cube.tile_shape)
@@ -270,11 +264,7 @@ impl TiledFileIO {
             tsm_path,
             header_path,
             table_path: table_path.into(),
-            pixel_type: dt.to_primitive_type().ok_or_else(|| {
-                StorageError::FormatMismatch(
-                    "TiledFileIO: unsupported primitive type in header".to_string(),
-                )
-            })?,
+            pixel_type,
             cube_shape: cube.cube_shape.clone(),
             tile_shape: cube.tile_shape.clone(),
             tiles_per_dim,
@@ -297,6 +287,24 @@ impl TiledFileIO {
             direct_write_buffer: Vec::new(),
             stats: TiledFileIoStats::default(),
         })
+    }
+
+    pub(super) fn read_array_header(path: &Path) -> Result<TiledStManHeader, StorageError> {
+        let (_, header) = read_tiled_header(path)?;
+        let cube = header.cubes.first().ok_or_else(|| {
+            StorageError::FormatMismatch("TiledFileIO: no cubes in header".to_string())
+        })?;
+        if cube.file_seq_nr < 0 {
+            return Err(StorageError::FormatMismatch(
+                "TiledFileIO: invalid file_seq_nr".to_string(),
+            ));
+        }
+        if header.col_data_types.is_empty() {
+            return Err(StorageError::FormatMismatch(
+                "TiledFileIO: no column data types".to_string(),
+            ));
+        }
+        Ok(header)
     }
 
     /// Returns the cube shape.

@@ -1136,7 +1136,7 @@ impl Simulator {
     /// one field observed (the beam centred on it). With several fields
     /// under the beam, the model's planes are held for `close` to prepare
     /// each field's grids ([`Self::hold_for_fields`]). The model and its
-    /// image's tile payload are dropped before their preparation or read
+    /// image's tile cache are dropped before their preparation or read
     /// admission is released. The prediction keeps `kernels`, the
     /// reservation of the operator's kernels.
     fn prepare(
@@ -1192,7 +1192,7 @@ impl Simulator {
                     },
                 )
                 .map_err(SimulatorError::admission)?;
-                let tile_payload = admit(
+                let tile_cache = admit(
                     host,
                     policy,
                     &Demand {
@@ -1238,7 +1238,7 @@ impl Simulator {
                     );
                 });
                 drop(model);
-                drop(tile_payload);
+                drop(tile_cache);
                 let prepared = prepared.map_err(model_error)?;
                 drop(preparation);
                 (StepGrids::Prepared(field, Box::new(prepared)), reservation)
