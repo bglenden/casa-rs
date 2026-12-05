@@ -2,14 +2,15 @@
 //! Replace array cells without decoding untouched StandardStMan columns.
 
 use super::*;
+use crate::storage::cell_elements::Cell;
 
-type ArrayColumns = Vec<Option<Vec<(usize, Option<ArrayValue>)>>>;
+type ArrayColumns<'a> = Vec<Option<Vec<(usize, Option<&'a ArrayValue>)>>>;
 
-struct ArrayMutation {
+struct ArrayMutation<'a> {
     offset: usize,
     data_type: CasacoreDataType,
     direct_elements: Option<usize>,
-    value: Option<Value>,
+    value: Option<&'a ArrayValue>,
 }
 
 #[cfg(test)]
@@ -23,7 +24,7 @@ pub(crate) fn save_ssm_array_rows_in_place(
     path: &Path,
     dm_blob: &[u8],
     descs: &[ColumnDescContents],
-    columns: ArrayColumns,
+    columns: ArrayColumns<'_>,
     big_endian: bool,
 ) -> Result<bool, StorageError> {
     if columns.len() != descs.len() {
@@ -78,7 +79,7 @@ pub(crate) fn save_ssm_array_rows_in_place(
     let dm = parse_ssm_dm_blob(dm_blob)?;
     let indices = parse_ssm_indices(&mut file, &header)?;
     // Complete layout validation before appending or modifying any bucket.
-    let mut buckets: BTreeMap<u32, Vec<ArrayMutation>> = BTreeMap::new();
+    let mut buckets: BTreeMap<u32, Vec<ArrayMutation<'_>>> = BTreeMap::new();
     for (column, values) in columns.into_iter().enumerate() {
         let Some(values) = values else { continue };
         let (Some(&offset), Some(&index)) =
@@ -116,7 +117,7 @@ pub(crate) fn save_ssm_array_rows_in_place(
                 offset: at,
                 data_type,
                 direct_elements,
-                value: value.map(Value::Array),
+                value,
             });
         }
     }
@@ -148,7 +149,7 @@ pub(crate) fn save_ssm_array_rows_in_place(
 fn write_buckets(
     file: &mut File,
     header: &SsmHeader,
-    buckets: BTreeMap<u32, Vec<ArrayMutation>>,
+    buckets: BTreeMap<u32, Vec<ArrayMutation<'_>>>,
     mut writer: Option<&mut StManArrayFileWriter>,
 ) -> Result<(), StorageError> {
     // Patch adjacent touched buckets together, without rewriting a bucket
@@ -188,7 +189,7 @@ fn write_buckets(
                 if let Some(elements) = mutation.direct_elements {
                     encode_fixed_cell(
                         destination,
-                        mutation.value.as_ref().into(),
+                        mutation.value.map_or(Cell::Undefined, Cell::Array),
                         mutation.data_type,
                         elements,
                         header.big_endian,
@@ -199,7 +200,7 @@ fn write_buckets(
                     Some(value) => writer
                         .as_mut()
                         .expect("indirect arrays have a writer")
-                        .write_array(&value, mutation.data_type)?,
+                        .write_array_value(value, mutation.data_type)?,
                     None => 0,
                 };
                 if header.big_endian {

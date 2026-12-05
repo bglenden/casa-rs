@@ -564,7 +564,6 @@ impl Table {
                                 &group_col_descs,
                                 &group_changed_columns,
                                 true,
-                                ArrayValue::clone,
                             )?
                         {
                             let dm_data = table_dat
@@ -719,7 +718,6 @@ impl Table {
                                 &group_col_descs,
                                 &group_changed_columns,
                                 group.dm_type == "TiledDataStMan",
-                                std::convert::identity,
                             )?
                         {
                             crate::storage::tiled_stman::save_tiled_columns_sparse_rows_in_place(
