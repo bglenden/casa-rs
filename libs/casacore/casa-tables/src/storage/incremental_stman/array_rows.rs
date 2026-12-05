@@ -4,6 +4,7 @@
 use casa_core::{ArrayValue, Value};
 
 use super::*;
+use crate::storage::index_blocks::IndexBlock;
 use crate::storage::stman_array_file::make_empty_array;
 
 pub(crate) fn read_ism_array_column_shapes(
@@ -25,6 +26,9 @@ pub(crate) fn read_ism_array_column_shapes(
         }
         let shape = descriptor.shape.iter().map(|&size| size as usize).collect();
         return Ok(Some(vec![Some(shape); rows.len()]));
+    }
+    if let [row] = rows {
+        return read_single_indirect_shape(path, column, *row).map(|shape| Some(vec![shape]));
     }
     let mut source = ArrayRows::open(path, columns.len(), column, true)?;
     rows.iter()
@@ -217,10 +221,139 @@ impl ArrayRows {
         } else {
             read_i64_le(bytes)
         };
+        self.indirect_reader(offset)
+    }
+
+    fn indirect_reader(
+        &mut self,
+        offset: i64,
+    ) -> Result<Option<(&mut StManArrayFileReader, i64)>, StorageError> {
         match self.indirect.as_mut() {
             Some(reader) => Ok(Some((reader, offset))),
             None if offset == 0 => Ok(None),
             None => Err(StorageError::MissingDataFile(self.array_path.clone())),
         }
     }
+}
+
+fn read_single_indirect_shape(
+    path: &Path,
+    column: usize,
+    row: usize,
+) -> Result<Option<Vec<usize>>, StorageError> {
+    let mut file = DataFile::open(path)?;
+    let header = parse_ism_header(&mut file)?;
+    let (mut file, bucket, relative) = single_row_bucket(file, &header, row as u64)?;
+    let Some(offset) = single_indirect_offset(&mut file, &header, bucket, column, relative)? else {
+        return Ok(None);
+    };
+    let array_path = PathBuf::from(format!("{}i", path.display()));
+    if DataFile::is_file(&array_path) {
+        StManArrayFileReader::open(&array_path, header.big_endian)?.read_shape_at(offset)
+    } else if offset == 0 {
+        Ok(None)
+    } else {
+        Err(StorageError::MissingDataFile(array_path))
+    }
+}
+
+fn single_row_bucket(
+    mut file: DataFile,
+    header: &IsmHeader,
+    row: u64,
+) -> Result<(DataFile, u32, u32), StorageError> {
+    let offset = ISM_HEADER_SIZE + u64::from(header.nr_buckets) * u64::from(header.bucket_size);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut io = AipsIo::new_read_only_with_order(file, header.io_order);
+    let version = io.getstart("ISMIndex")?;
+    io.get_u32()?; // Active entries.
+    let rows = IndexBlock::read(&mut io, if version == 1 { 4 } else { 8 })?;
+    let buckets = IndexBlock::read(&mut io, 4)?;
+    io.getend()?;
+    let mut file = io.into_inner_typed::<DataFile>()?;
+    let slot = rows
+        .partition_point(&mut file, |start| start <= row)?
+        .checked_sub(1)
+        .filter(|&slot| slot < buckets.len)
+        .ok_or_else(|| invalid(&format!("array row {row} is outside the index")))?;
+    let first = rows.entry(&mut file, slot)?;
+    let bucket = buckets.entry(&mut file, slot)? as u32;
+    let relative =
+        u32::try_from(row - first).map_err(|_| invalid("relative array row is too large"))?;
+    Ok((file, bucket, relative))
+}
+
+/// Locate a single array offset without copying a configured-size bucket.
+fn single_indirect_offset(
+    file: &mut DataFile,
+    header: &IsmHeader,
+    bucket: u32,
+    target: usize,
+    relative: u32,
+) -> Result<Option<i64>, StorageError> {
+    let size = u64::from(header.bucket_size);
+    let base = ISM_HEADER_SIZE + u64::from(bucket) * size;
+    let big_endian = header.big_endian;
+    let index = u64::from(read_bucket_word(file, base, big_endian)?);
+    if index & 0x80000000 != 0 || !(4..=size).contains(&index) {
+        return Err(invalid("array bucket has an unsupported index offset"));
+    }
+    let mut column_start = index;
+    for column in 0..=target {
+        if column_start + 4 > size {
+            return Ok(None);
+        }
+        let count = u64::from(read_bucket_word(file, base + column_start, big_endian)?);
+        let rows = column_start + 4;
+        let offsets = rows + count * 4;
+        column_start = offsets + count * 4;
+        if column_start > size {
+            return Err(invalid("array bucket index exceeds bucket"));
+        }
+        if column != target {
+            continue;
+        }
+        if count == 0 {
+            return Err(invalid("array cell offset is missing"));
+        }
+        let (mut low, mut high) = (0, count);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let at = read_bucket_word(file, base + rows + mid * 4, big_endian)?;
+            if at <= relative {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        let entry = offsets + low.saturating_sub(1) * 4;
+        let offset = 4 + u64::from(read_bucket_word(file, base + entry, big_endian)?);
+        if offset + 8 > index {
+            return Err(invalid("indirect offset exceeds bucket"));
+        }
+        let mut bytes = [0; 8];
+        file.seek(SeekFrom::Start(base + offset))?;
+        file.read_exact(&mut bytes)?;
+        return Ok(Some(if big_endian {
+            read_i64_be(&bytes)
+        } else {
+            read_i64_le(&bytes)
+        }));
+    }
+    Ok(None)
+}
+
+fn read_bucket_word(
+    file: &mut DataFile,
+    position: u64,
+    big_endian: bool,
+) -> Result<u32, StorageError> {
+    let mut bytes = [0; 4];
+    file.seek(SeekFrom::Start(position))?;
+    file.read_exact(&mut bytes)?;
+    Ok(if big_endian {
+        read_u32_be(&bytes)
+    } else {
+        read_u32_le(&bytes)
+    })
 }

@@ -169,8 +169,11 @@ impl Msv2Observation {
     /// at a time; a caller that admits
     /// memory admits each increase. An error from `grant` refuses the
     /// opening with nothing more allocated.
-    /// Temporary payload staging in the spectral-weight content probes is
-    /// not yet separately charged; issue #1041 tracks that inherited gap.
+    /// The spectral-weight probe inspects shapes without loading array values
+    /// when the storage manager exposes shape metadata. Indexed forwarded and
+    /// computed TaQL arrays retain a value probe. Admission for that probe and
+    /// for some projected and legacy metadata is tracked in
+    /// [#1041](https://github.com/bglenden/casa-rs/issues/1041).
     ///
     /// # Errors
     ///
@@ -1333,20 +1336,25 @@ fn has_content(
     {
         return Ok(false);
     }
-    // One cell, read without the row cache the opening's lazy fills need
-    // left empty. A cell this reader cannot decode (a storage manager it
-    // lacks) is not proof of no content: the column is taken as holding
-    // content, and reading it reports the error, as before.
-    let Ok(first) = main
-        .column_accessor(column)
-        .and_then(|cells| cells.array_cells_owned_uncached(&[row]))
-    else {
+    let Ok(cells) = main.column_accessor(column) else {
         return Ok(true);
     };
-    Ok(first.into_iter().next().flatten().is_some_and(|cell| {
-        let shape = cell.shape();
-        !shape.is_empty() && shape.iter().all(|axis| *axis > 0)
-    }))
+    match cells.array_cell_has_content_uncached(row) {
+        Ok(has_content) => Ok(has_content),
+        // Indexed forwards and TaQL arrays retain the existing value check
+        // until they can provide their shape independently of their values.
+        Err(casa_tables::TableError::ArrayShapeUnavailable { .. }) => {
+            let Ok(values) = cells.array_cells_owned_uncached(&[row]) else {
+                return Ok(true);
+            };
+            Ok(values.first().and_then(Option::as_ref).is_some_and(|cell| {
+                let shape = cell.shape();
+                !shape.is_empty() && !shape.contains(&0)
+            }))
+        }
+        // Let the subsequent spectral read report corrupt or missing storage.
+        Err(_) => Ok(true),
+    }
 }
 
 /// MAIN's visibility columns and the data groups they form, named as
@@ -1405,54 +1413,4 @@ pub(super) fn data_groups(
 }
 
 #[cfg(test)]
-mod tests {
-    use casa_observation::{
-        DataGroupEntry, SigmaFallback, UvwFrame, VisibilityUnits, WeightRequest, WeightRule,
-    };
-
-    use casa_core::measures::direction::DirectionRef;
-
-    use super::weight_source;
-
-    /// CASA's rule: per-channel sigmas only when MAIN has both
-    /// `SIGMA_SPECTRUM` and `WEIGHT_SPECTRUM`, else `SIGMA`; stored weights
-    /// are the group's.
-    #[test]
-    fn sigma_weights_follow_casas_column_rule() {
-        let group = DataGroupEntry {
-            name: "base".to_string(),
-            visibilities: "DATA".to_string(),
-            flags: "FLAG".to_string(),
-            weights: "WEIGHT_SPECTRUM".to_string(),
-            uvw: "UVW".to_string(),
-            units: VisibilityUnits::Undeclared,
-            uvw_frame: UvwFrame {
-                effective: DirectionRef::J2000,
-                stored_label: None,
-            },
-        };
-        let sigma = WeightRequest::InverseSigmaSquared {
-            fallback: SigmaFallback::Refuse,
-        };
-        let cases = [
-            (true, true, "SIGMA_SPECTRUM", true),
-            (true, false, "SIGMA", false),
-            (false, true, "SIGMA", false),
-            (false, false, "SIGMA", false),
-        ];
-        for (weights, sigmas, variable, per_channel) in cases {
-            let source = weight_source(sigma, &group, weights, sigmas);
-            assert_eq!(source.rule, WeightRule::InverseSigmaSquared);
-            assert_eq!(
-                (source.variable.as_str(), source.per_channel),
-                (variable, per_channel),
-                "WEIGHT_SPECTRUM {weights}, SIGMA_SPECTRUM {sigmas}"
-            );
-        }
-        let stored = weight_source(WeightRequest::Stored, &group, true, true);
-        assert_eq!(
-            (stored.rule, stored.variable.as_str(), stored.per_channel),
-            (WeightRule::Stored, "WEIGHT_SPECTRUM", true)
-        );
-    }
-}
+mod tests;
