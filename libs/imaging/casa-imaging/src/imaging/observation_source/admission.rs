@@ -74,6 +74,8 @@ struct PartitionCost {
     held_per_time: usize,
     /// Bytes one time of its survey holds.
     survey_per_time: usize,
+    /// The table layer's largest transient allocation in either traversal.
+    io_staging_bytes: usize,
     baselines: usize,
     /// Native channels a batch delivers: its selected channels' span.
     channels: usize,
@@ -137,6 +139,7 @@ fn partition_costs(store: &StoreBatches<'_>) -> Result<Vec<PartitionCost>, Imagi
             Ok(PartitionCost {
                 held_per_time: payload.held_bytes_per_time(),
                 survey_per_time: survey.held_bytes_per_time(),
+                io_staging_bytes: payload.io_staging_bytes.max(survey.io_staging_bytes),
                 baselines: payload.baselines.max(1),
                 channels: last + 1 - first,
                 times: payload.times,
@@ -198,7 +201,13 @@ pub(crate) fn admit_batches(
     let workers = policy.cores(host).streaming_workers;
     let passes_per_row = passes(1) - passes(0) + chunk_bytes_per_row(layout, row, workers);
     let minimum_rows = costs.iter().map(|cost| cost.baselines).max().unwrap_or(1);
-    let minimum = minimum_rows as u64 * (source_per_row as u64 + passes_per_row);
+    let io_staging_bytes = costs
+        .iter()
+        .map(|cost| cost.io_staging_bytes)
+        .max()
+        .unwrap_or(0);
+    let minimum = (minimum_rows as u64 * (source_per_row as u64 + passes_per_row))
+        .saturating_add(io_staging_bytes as u64);
     let free = free_memory(host, policy);
     let quarter = free.saturating_sub(minimum) / 4;
     let share = u128::from(source_per_row as u64) * u128::from(quarter)
@@ -262,20 +271,22 @@ pub(crate) fn admit_batches(
         .map(|store| store.plan.geometry_bytes(rows, longest, widest))
         .max()
         .unwrap_or(0);
-    let source = buffers
+    let source = (buffers
         + geometry
         + rows
         + kept
         + pointing
         + survey_bytes
         + keys * SURVEY_ENTRY_BYTES
-        + PackScratch::bound(layout);
+        + PackScratch::bound(layout))
+    .saturating_add(io_staging_bytes);
     tracing::info!(
         rows_per_block = rows,
         source_bytes = source,
         pass_bytes = passes(rows),
         pointing_bytes = pointing,
         survey_bytes,
+        io_staging_bytes,
         "observation-batch source plan"
     );
     let reservation = admit(
@@ -283,7 +294,7 @@ pub(crate) fn admit_batches(
         policy,
         &Demand {
             phase: "observation-batch source",
-            memory: source as u64 + passes(rows),
+            memory: (source as u64).saturating_add(passes(rows)),
         },
     )?;
     #[cfg(test)]

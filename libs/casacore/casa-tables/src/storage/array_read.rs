@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use super::table_control::PlainColumnEntry;
 use super::*;
 
 impl CompositeStorage {
@@ -250,6 +251,48 @@ impl CompositeStorage {
             destination,
         )
     }
+}
+
+fn plain_tiled_manager(table_dat: &TableDatContents, column: &str) -> Option<u32> {
+    let entry = table_dat
+        .column_set
+        .columns
+        .iter()
+        .find(|entry| entry.original_name == column)?;
+    table_dat
+        .column_set
+        .data_managers
+        .iter()
+        .find(|dm| dm.seq_nr == entry.dm_seq_nr)
+        .filter(|dm| {
+            matches!(
+                dm.type_name.as_str(),
+                "TiledColumnStMan" | "TiledShapeStMan" | "TiledCellStMan" | "TiledDataStMan"
+            )
+        })
+        .map(|dm| dm.seq_nr)
+}
+
+fn with_tiled_column(
+    table_dat: &TableDatContents,
+    column: &str,
+    manager: u32,
+    inspect: impl FnOnce(&[(usize, &PlainColumnEntry)], usize) -> Result<usize, StorageError>,
+) -> Result<usize, StorageError> {
+    let target = table_dat
+        .table_desc
+        .columns
+        .iter()
+        .position(|desc| desc.col_name == column)
+        .ok_or_else(|| StorageError::FormatMismatch(format!("missing array column {column}")))?;
+    let bound: Vec<_> = table_dat
+        .column_set
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.dm_seq_nr == manager)
+        .collect();
+    inspect(&bound, target)
 }
 
 impl CompositeStorage {
@@ -669,22 +712,35 @@ impl CompositeStorage {
         else {
             return Ok(0);
         };
-        let target = table_dat
-            .table_desc
-            .columns
-            .iter()
-            .position(|desc| desc.col_name == column)
-            .ok_or_else(|| {
-                StorageError::FormatMismatch(format!("missing array column {column}"))
-            })?;
-        let bound: Vec<_> = table_dat
-            .column_set
-            .columns
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.dm_seq_nr == dm)
-            .collect();
-        tiled_stman::cell_read_buffer_bytes(table_path, dm, &table_dat.table_desc, &bound, target)
+        with_tiled_column(&table_dat, column, dm, |bound, target| {
+            tiled_stman::cell_read_buffer_bytes(
+                table_path,
+                dm,
+                &table_dat.table_desc,
+                bound,
+                target,
+            )
+        })
+    }
+
+    pub(crate) fn plain_array_batch_read_buffer_bytes(
+        &self,
+        metadata: &RetainedTableReadMetadata,
+        column: &str,
+    ) -> Result<usize, StorageError> {
+        let table_dat = &metadata.table_dat;
+        let Some(dm) = plain_tiled_manager(table_dat, column) else {
+            return Ok(0);
+        };
+        with_tiled_column(table_dat, column, dm, |bound, target| {
+            tiled_stman::batch_read_buffer_bytes(
+                &metadata.tiled,
+                dm,
+                &table_dat.table_desc,
+                bound,
+                target,
+            )
+        })
     }
 
     /// The tile shape of array column `column`'s tiled storage manager, in
@@ -718,26 +774,7 @@ impl CompositeStorage {
         let TableDatResult::Plain(table_dat) = read_table_dat_dispatch(&control_path)? else {
             return Ok(None);
         };
-        let Some(entry) = table_dat
-            .column_set
-            .columns
-            .iter()
-            .find(|entry| entry.original_name == column)
-        else {
-            return Ok(None);
-        };
-        let tiled = table_dat
-            .column_set
-            .data_managers
-            .iter()
-            .find(|dm| dm.seq_nr == entry.dm_seq_nr)
-            .is_some_and(|dm| {
-                matches!(
-                    dm.type_name.as_str(),
-                    "TiledColumnStMan" | "TiledShapeStMan" | "TiledCellStMan" | "TiledDataStMan"
-                )
-            });
-        Ok(tiled.then_some(entry.dm_seq_nr))
+        Ok(plain_tiled_manager(&table_dat, column))
     }
 
     pub(crate) fn array_column_2d_channel_tile_width(

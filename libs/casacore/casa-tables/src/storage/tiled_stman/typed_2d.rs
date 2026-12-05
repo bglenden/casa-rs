@@ -210,7 +210,6 @@ pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed(
     let sample_count = channel_count
         .saturating_mul(selected_rows.len())
         .saturating_mul(corr_count);
-    let mut session = TileReadSession::default();
     let fill_plan = TypedSelected2DFillPlan {
         table_path,
         dm_seq_nr,
@@ -231,9 +230,7 @@ pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed(
     match dt {
         CasacoreDataType::TpBool => {
             let mut values = vec![false; sample_count];
-            fill_typed_selected_2d_rows(fill_plan, &mut session, &mut values, |bytes, _| {
-                bytes[0] != 0
-            })?;
+            fill_typed_selected_2d_rows(fill_plan, &mut values, |bytes, _| bytes[0] != 0)?;
             Ok(Some(SelectedArray2DCells::Bool(SelectedArray2D::new(
                 selected_rows.len(),
                 corr_count,
@@ -243,7 +240,7 @@ pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed(
         }
         CasacoreDataType::TpFloat => {
             let mut values = vec![0.0f32; sample_count];
-            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut session, &mut values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut values)?;
             Ok(Some(SelectedArray2DCells::Float32(SelectedArray2D::new(
                 selected_rows.len(),
                 corr_count,
@@ -253,7 +250,7 @@ pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed(
         }
         CasacoreDataType::TpDouble => {
             let mut values = vec![0.0f64; sample_count];
-            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut session, &mut values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut values)?;
             Ok(Some(SelectedArray2DCells::Float64(SelectedArray2D::new(
                 selected_rows.len(),
                 corr_count,
@@ -263,7 +260,7 @@ pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed(
         }
         CasacoreDataType::TpComplex => {
             let mut values = vec![Complex32::new(0.0, 0.0); sample_count];
-            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut session, &mut values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut values)?;
             Ok(Some(SelectedArray2DCells::Complex32(SelectedArray2D::new(
                 selected_rows.len(),
                 corr_count,
@@ -273,7 +270,7 @@ pub(super) fn load_tiled_column_rows_shape_variant_2d_channel_range_typed(
         }
         CasacoreDataType::TpDComplex => {
             let mut values = vec![Complex64::new(0.0, 0.0); sample_count];
-            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut session, &mut values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut values)?;
             Ok(Some(SelectedArray2DCells::Complex64(SelectedArray2D::new(
                 selected_rows.len(),
                 corr_count,
@@ -361,7 +358,6 @@ pub(super) fn fill_tiled_column_rows_shape_variant_2d_channel_range_typed(
     let sample_count = channel_count
         .saturating_mul(selected_rows.len())
         .saturating_mul(corr_count);
-    let mut session = TileReadSession::default();
     let fill_plan = TypedSelected2DFillPlan {
         table_path,
         dm_seq_nr,
@@ -399,11 +395,9 @@ pub(super) fn fill_tiled_column_rows_shape_variant_2d_channel_range_typed(
                 // bool representations, so the typed copy can place them
                 // directly in the destination. A one-pixel tile can instead
                 // contain its packed byte and must be decoded below.
-                fill_typed_selected_2d_rows_by_copy(fill_plan, &mut session, values)?;
+                fill_typed_selected_2d_rows_by_copy(fill_plan, values)?;
             } else {
-                fill_typed_selected_2d_rows(fill_plan, &mut session, values, |bytes, _| {
-                    bytes[0] != 0
-                })?;
+                fill_typed_selected_2d_rows(fill_plan, values, |bytes, _| bytes[0] != 0)?;
             }
         }
         (
@@ -412,11 +406,11 @@ pub(super) fn fill_tiled_column_rows_shape_variant_2d_channel_range_typed(
             | SelectedArray2DCellsMut::RowChannelFloat32(values),
         ) => {
             values.resize(sample_count, 0.0);
-            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut session, values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, values)?;
         }
         (CasacoreDataType::TpDouble, SelectedArray2DCellsMut::Float64(values)) => {
             values.resize(sample_count, 0.0);
-            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut session, values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, values)?;
         }
         (
             CasacoreDataType::TpComplex,
@@ -424,20 +418,20 @@ pub(super) fn fill_tiled_column_rows_shape_variant_2d_channel_range_typed(
             | SelectedArray2DCellsMut::RowChannelComplex32(values),
         ) => {
             values.resize(sample_count, Complex32::new(0.0, 0.0));
-            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut session, values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, values)?;
         }
         (CasacoreDataType::TpComplex, SelectedArray2DCellsMut::Complex64(values))
             if widen_complex =>
         {
             values.resize(sample_count, Complex64::default());
-            fill_typed_selected_2d_rows(fill_plan, &mut session, values, |bytes, big| {
+            fill_typed_selected_2d_rows(fill_plan, values, |bytes, big| {
                 let value = decode_complex32_scalar(bytes, big);
                 Complex64::new(f64::from(value.re), f64::from(value.im))
             })?;
         }
         (CasacoreDataType::TpDComplex, SelectedArray2DCellsMut::Complex64(values)) => {
             values.resize(sample_count, Complex64::new(0.0, 0.0));
-            fill_typed_selected_2d_rows_by_copy(fill_plan, &mut session, values)?;
+            fill_typed_selected_2d_rows_by_copy(fill_plan, values)?;
         }
         (actual, destination) => {
             return Err(StorageError::FormatMismatch(format!(
@@ -595,7 +589,6 @@ pub(super) fn typed_2d_cube_shape(
 /// channel's correlations from every tile along axis 0 that holds a part.
 pub(super) fn fill_typed_selected_2d_rows<T: Copy>(
     plan: TypedSelected2DFillPlan<'_>,
-    session: &mut TileReadSession,
     values: &mut [T],
     decode: fn(&[u8], bool) -> T,
 ) -> Result<(), StorageError> {
@@ -605,13 +598,14 @@ pub(super) fn fill_typed_selected_2d_rows<T: Copy>(
     let mut profile_tile_bytes = 0usize;
     let mut profile_read = Duration::ZERO;
     let mut profile_decode = Duration::ZERO;
-    let mut streamed_tile = Vec::new();
     let elem_size = plan.elem_size;
     let channel_end = plan.channel_start + plan.channel_count;
     for (&cube_idx, patches) in plan.patches_by_cube {
         let Some((tiles, shape)) = plan.tiles(cube_idx)? else {
             continue;
         };
+        let mut session = TileReadSession::default();
+        let mut streamed_tile = Vec::new();
         let (first_channel_tile, last_channel_tile) = plan.channel_tiles(shape.tile_channel_count);
         let rows_by_tile = tiles.rows_by_tile(patches);
         // No channel selected leaves the last tile before the first.
@@ -639,7 +633,7 @@ pub(super) fn fill_typed_selected_2d_rows<T: Copy>(
                     let shared_tile = tiles.load(
                         tiles.tile_index(&[span.tile, channel_tile, row_tile]),
                         run,
-                        session,
+                        &mut session,
                         &mut streamed_tile,
                     )?;
                     let tile = shared_tile.as_deref().unwrap_or(&streamed_tile);
@@ -696,7 +690,6 @@ pub(super) fn fill_typed_selected_2d_rows<T: Copy>(
 /// correlations a run from every tile along axis 0 that holds a part.
 pub(super) fn fill_typed_selected_2d_rows_by_copy<T: TilePixel>(
     plan: TypedSelected2DFillPlan<'_>,
-    session: &mut TileReadSession,
     values: &mut [T],
 ) -> Result<(), StorageError> {
     debug_assert_eq!(plan.elem_size, T::ELEM_SIZE);
@@ -706,7 +699,6 @@ pub(super) fn fill_typed_selected_2d_rows_by_copy<T: TilePixel>(
     let mut profile_tile_bytes = 0usize;
     let mut profile_read = Duration::ZERO;
     let mut profile_copy = Duration::ZERO;
-    let mut streamed_tile = Vec::new();
     let elem_size = plan.elem_size;
     let channel_end = plan.channel_start + plan.channel_count;
     let values_bytes = tile_values_as_bytes_mut(values);
@@ -714,6 +706,8 @@ pub(super) fn fill_typed_selected_2d_rows_by_copy<T: TilePixel>(
         let Some((tiles, shape)) = plan.tiles(cube_idx)? else {
             continue;
         };
+        let mut session = TileReadSession::default();
+        let mut streamed_tile = Vec::new();
         let (first_channel_tile, last_channel_tile) = plan.channel_tiles(shape.tile_channel_count);
         let rows_by_tile = tiles.rows_by_tile(patches);
         // No channel selected leaves the last tile before the first.
@@ -744,7 +738,7 @@ pub(super) fn fill_typed_selected_2d_rows_by_copy<T: TilePixel>(
                     let shared_tile = tiles.load(
                         tiles.tile_index(&[span.tile, channel_tile, row_tile]),
                         run,
-                        session,
+                        &mut session,
                         &mut streamed_tile,
                     )?;
                     let tile = shared_tile.as_deref().unwrap_or(&streamed_tile);

@@ -119,6 +119,7 @@ pub struct Msv2Observation {
     /// which an update session over the same MeasurementSet rewrites as it
     /// saves each batch.
     tile_shapes: Vec<(String, Option<Vec<usize>>)>,
+    tile_read_bounds: metadata::TileReadBounds,
     options: OpenOptions,
     /// The most its open tables hold: their descriptions and keywords
     /// ([`held::opening_bytes`]) and the subtables' rows the opening loaded
@@ -324,6 +325,8 @@ impl Msv2Observation {
                 (column.to_string(), shape.ok().flatten())
             })
             .collect();
+        let tile_read_bounds = metadata::TileReadBounds::new(main);
+        grant(read + indexed + entries_bytes + tile_read_bounds.held_bytes())?;
         let mut partitions = Vec::new();
         let mut entries = Vec::new();
         let Index {
@@ -443,6 +446,7 @@ impl Msv2Observation {
             spectral_sigmas,
             feeds,
             tile_shapes,
+            tile_read_bounds,
             options: options.clone(),
             tables_bytes: tables,
             ms,
@@ -594,6 +598,7 @@ impl Msv2Observation {
             + partitions
             + states
             + tiles
+            + self.tile_read_bounds.held_bytes()
     }
 
     /// MAIN's rows when the observation opened.
@@ -987,6 +992,12 @@ impl Msv2Observation {
             .iter()
             .find(|(column, _)| *column == group.visibilities)
             .and_then(|(_, shape)| shape.clone());
+        let io_staging_bytes = if rows == 0 {
+            0
+        } else {
+            self.tile_read_bounds
+                .staging_bytes(group, roles, &weights)?
+        };
         let estimate = PartitionEstimate {
             partition: id,
             times,
@@ -996,6 +1007,7 @@ impl Msv2Observation {
             bytes_per_sample,
             bytes_per_time,
             scratch_bytes_per_sample,
+            io_staging_bytes,
             times_per_batch,
             batches: if times_per_batch == 0 {
                 0
