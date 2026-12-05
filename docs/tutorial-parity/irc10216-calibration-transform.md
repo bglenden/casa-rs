@@ -120,6 +120,49 @@ found the same metadata and flags exact, and normalized RMS
 worst absolute complex error was `2.1335e-7`. These direct fits
 were single trials through different task surfaces.
 
+## Native-endian DATA row writes
+
+The streamed tiled writer now passes native-endian complex rows directly
+to the tile writer. Rows in the opposite byte order still use component
+encoding. The two Apple M2 release builds used main `10c5a7804` and that
+commit plus the writer change. Their SHA-256 hashes were
+`be9a2f59c224dffa4dfbd5af2a3e3acfbd0d23aebc47d75d7f233c6c8218560d`
+and `857bfc353cd426d4bcf0213d8f8c583eded6951ad6ab5b3d99ab68f3e4d6b73c`.
+
+In eight alternating native CLI runs, the first sample per build took
+2.51 and 1.23 s. The remaining three samples per build took 0.87–0.88 s
+on main and 0.84–0.85 s with the change. The DATA assembly counter went
+from 10.1–10.8 ms to zero across those warm samples. The writer still
+staged 280,949,760 DATA bytes, with 134.3–143.3 ms of DATA write time on
+main and 134.6–138.5 ms with the change.
+
+A second run alternated CASA 6.7.6.14 and both native executables on
+the same calibrated input and fresh output paths. It measured the CASA
+task call and the native transform's internal reporting interval. Native
+CLI wall time includes about 15 ms of additional process and task
+overhead. Filesystem cache state and background activity were uncontrolled.
+
+| Provider | Task seconds in provider order | Median seconds |
+| --- | ---: | ---: |
+| CASA | 0.876, 0.830, 0.837, 0.843 | 0.840 |
+| Native main | 0.865, 0.890, 0.886, 0.873 | 0.880 |
+| Native-endian writer | 0.861, 0.867, 0.863, 0.860 | 0.862 |
+
+The candidate was 22 ms slower than CASA by the median task time.
+In a separate debug-log run the candidate took 45 ms selecting rows,
+35 ms sorting, 128 ms loading scalar overrides, 579 ms reading,
+transforming and staging channels, and 50 ms finalizing MAIN.
+Earlier counters above separate visibility reads and row staging.
+The remaining candidate cost is concentrated in channel processing
+and output staging.
+
+On the shared calibrated input, independent CASA table readback found
+exact DATA, flags and checked metadata in the two native outputs and
+the CASA transform across all 168,492 rows and 35,046,336 complex values.
+With the same order-zero continuum fit, both native residuals matched
+exactly. Compared with CASA, normalized RMS was `2.75e-8` and the peak
+complex absolute error was `3.33e-8`, with exact checked metadata.
+
 The apply and transform performance follow-ups are
 [#154](https://github.com/bglenden/casa-rs/issues/154) and
 [#155](https://github.com/bglenden/casa-rs/issues/155).

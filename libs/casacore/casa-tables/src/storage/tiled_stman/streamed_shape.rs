@@ -363,14 +363,13 @@ impl StreamingTiledShapeWriter {
         values: &[Complex32],
     ) -> Result<(), StorageError> {
         self.require_value_type(StreamedTiledShapeValueType::Complex32)?;
+        if self.big_endian == cfg!(target_endian = "big") {
+            return self.push_encoded_row(cell_shape, tile_values_as_bytes(values));
+        }
         let assemble_started = Instant::now();
-        let mut encoded = vec![0u8; values.len() * 8];
-        if self.big_endian {
-            for (idx, &value) in values.iter().enumerate() {
-                write_complex32_component_bytes(&mut encoded[idx * 8..], value, true);
-            }
-        } else {
-            copy_complex32_native_bytes(&mut encoded, values);
+        let mut encoded = vec![0u8; size_of_val(values)];
+        for (idx, &value) in values.iter().enumerate() {
+            write_complex32_component_bytes(&mut encoded[idx * 8..], value, self.big_endian);
         }
         self.assemble_seconds += assemble_started.elapsed().as_secs_f64();
         self.push_encoded_row(cell_shape, &encoded)
