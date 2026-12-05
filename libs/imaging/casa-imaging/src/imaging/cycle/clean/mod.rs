@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! The shared minor/major cleaning loop.
 
+use std::sync::Arc;
+
+use casa_imaging_deconvolution::CycleControls;
+
 use super::*;
+use crate::NativeMinorCycleStopReason;
 
 mod mvc;
 pub(super) use mvc::MvcState;
@@ -162,9 +167,11 @@ pub(super) fn run(
         let global_threshold = controls
             .threshold_jy_per_beam()
             .max(statistics.nsigma_threshold);
-        // The outcome keeps every cycle's record, with a copy of its mask's
-        // support and its traced components (#706).
-        held.join(run.admit("minor-cycle record", record_bytes(&minor))?);
+        let support = primary_plane(&minor);
+        let shared = outcome.minor_cycles.last().and_then(|prior| {
+            (prior.mask_support.as_ref() == support).then(|| Arc::clone(&prior.mask_support))
+        });
+        held.join(run.admit("minor-cycle record", record_bytes(&minor, shared.is_none()))?);
         let cycle = account_minor_cycle(
             &mut outcome,
             &mut controller,
@@ -172,6 +179,7 @@ pub(super) fn run(
             &cycle_controls,
             global_threshold,
             started,
+            shared.unwrap_or_else(|| Arc::from(support)),
         );
         summary.minor_cycles = cycle;
         summary.minor_iterations = outcome.total_minor_iterations;
@@ -365,4 +373,118 @@ fn read_saved_mask(
         .residual_mask_at(channel)
         .map_err(ImagingError::Existing)?;
     Ok((mask, charge))
+}
+
+/// Fold one minor cycle into the run's totals and its controller
+/// (`mergeMinorCycleSummary`), record and log it; returns its ordinal.
+fn account_minor_cycle(
+    outcome: &mut ImagingOutcome,
+    controller: &mut Controller,
+    minor: &MinorCycleOutcome,
+    cycle_controls: &CycleControls,
+    global_threshold: f64,
+    started: Instant,
+    mask_support: Arc<[bool]>,
+) -> usize {
+    if minor.mem_alpha.is_some() {
+        outcome.mem_alpha = minor.mem_alpha;
+    }
+    let entering = (
+        outcome.total_minor_iterations,
+        outcome.total_actual_minor_iterations,
+    );
+    controller.record_minor_cycle(minor.summary.iterations, minor.summary.peak);
+    outcome.total_minor_iterations = controller.iterations();
+    outcome.total_actual_minor_iterations += minor.summary.components;
+    let cycle = outcome.minor_cycles.len() + 1;
+    let record = minor_cycle_record(
+        cycle,
+        minor,
+        cycle_controls,
+        global_threshold,
+        entering,
+        (
+            outcome.total_minor_iterations,
+            outcome.total_actual_minor_iterations,
+        ),
+        mask_support,
+    );
+    tracing::info!(
+        "imaging minor cycle {cycle}: {} iterations ({} total), peak {:.6} -> {:.6} Jy, \
+         cycle threshold {:.6} Jy, stop {:?}, {:.2} s",
+        record.iterations,
+        record.total_iterations,
+        record.initial_peak_flux,
+        record.final_peak_flux,
+        record.effective_threshold,
+        record.stop_reason,
+        started.elapsed().as_secs_f64(),
+    );
+    outcome.minor_cycles.push(record);
+    outcome.plane_rows.cycles.push(minor.summary.planes.clone());
+    outcome.masks = Some(ReconstructionMaskSet::Domains(minor.masks.clone()));
+    cycle
+}
+
+/// Bytes the run keeps for this cycle: its mask if distinct from the prior
+/// cycle's, plus its traced components and individual plane rows.
+fn record_bytes(outcome: &MinorCycleOutcome, new_support: bool) -> u64 {
+    let mask = if new_support {
+        std::mem::size_of_val(primary_plane(outcome)) + 2 * size_of::<usize>()
+    } else {
+        0
+    };
+    (mask
+        + std::mem::size_of_val(outcome.summary.trace.as_slice())
+        + std::mem::size_of_val(outcome.summary.planes.as_slice())) as u64
+}
+
+/// The support of the primary mask's first plane (the first channel and
+/// polarization of the main image).
+fn primary_plane(outcome: &MinorCycleOutcome) -> &[bool] {
+    outcome
+        .masks
+        .primary()
+        .plane(0, 0)
+        .expect("every mask has a first plane")
+}
+
+/// The record of one minor cycle; `global_threshold` is the run's
+/// threshold or n-sigma threshold, whichever is larger. It keeps the
+/// primary mask's first plane and its automatic evidence.
+fn minor_cycle_record(
+    cycle: usize,
+    outcome: &MinorCycleOutcome,
+    controls: &CycleControls,
+    global_threshold: f64,
+    (iterations_entering, actual_iterations_entering): (usize, usize),
+    (total_iterations, total_actual_iterations): (usize, usize),
+    mask_support: Arc<[bool]>,
+) -> NativeMinorCycleOutcome {
+    let summary = &outcome.summary;
+    NativeMinorCycleOutcome {
+        cycle,
+        iterations_entering,
+        iterations: summary.iterations,
+        total_iterations,
+        actual_iterations_entering,
+        actual_iterations: summary.components,
+        total_actual_iterations,
+        total_flux: summary.absolute_flux,
+        model_flux: summary.model_flux,
+        initial_peak_flux: summary.start_peak,
+        final_peak_flux: summary.peak,
+        noise_rms: summary.noise_rms,
+        effective_threshold: controls.threshold.max(global_threshold),
+        global_threshold,
+        cycle_threshold: Some(controls.threshold),
+        stop_reason: NativeMinorCycleStopReason::from_planes(&summary.stops),
+        clark_refreshes: summary.refreshes,
+        associated_replay_ordinal: cycle,
+        recorded_components: summary.trace.clone(),
+        mask_support,
+        auto_mask: outcome.auto_masks[0]
+            .as_ref()
+            .map(|evidence| *evidence.primary()),
+    }
 }

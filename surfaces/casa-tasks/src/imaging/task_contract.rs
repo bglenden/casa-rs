@@ -323,7 +323,7 @@ pub struct ImagerMinorCycleDiagnostic {
     /// The cycle's first components.
     pub components: Vec<ImagerMinorCycleComponent>,
     /// The x-major support the components were placed in.
-    pub mask_support: Vec<bool>,
+    pub mask_support: std::sync::Arc<[bool]>,
     /// The auto-multithresh update, when it ran.
     pub auto_mask: Option<ImagerAutoMaskDiagnostic>,
 }

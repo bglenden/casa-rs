@@ -15,9 +15,9 @@
 //! - a minor cycle, or a refresh pass, each beside what the run keeps then:
 //!   the normal state and model, the imaging weights it kept, the masks, a
 //!   cached Clark refresh, the minor cycle's terms and the record of every
-//!   cycle before it, up to `nmajor` (#763 review). A run with no `nmajor`
-//!   is covered to its first refresh: its records grow with each cycle after
-//!   that.
+//!   cycle before it. Static primary masks share their support and use the
+//!   iteration budget when `nmajor` is absent. Evolving masks without
+//!   `nmajor` still fit the first refresh (#763 review).
 //! - the pass that writes visibilities, at every plane: the first pass of a
 //!   run that does not clean, or else a refresh pass (#778 review).
 //!
@@ -165,8 +165,8 @@ pub(super) struct RefreshDemand {
     /// holds its own charge and the refresh pass holds until the model
     /// takes them (#778 review).
     pub(super) results: u64,
-    /// The records of the cycles up to the last refresh `nmajor` allows,
-    /// or the first when it allows any number.
+    /// Records through the allowed refreshes, bounded by minor iterations
+    /// for static masks and by `nmajor` for evolving automasks.
     pub(super) records: u64,
 }
 
@@ -305,11 +305,12 @@ impl SetupDemand<'_> {
         let kept = self
             .refresh
             .as_ref()
-            .map_or(0, |demand| demand.masks + demand.records);
-        let products = (cube + refreshing.resident_normal_bytes() + self.model_bytes + kept)
+            .map_or(0, |demand| demand.masks.saturating_add(demand.records));
+        let products = (cube + refreshing.resident_normal_bytes() + self.model_bytes)
+            .saturating_add(kept)
             .saturating_add(self.products)
             .saturating_sub(self.source);
-        Ok((kernels + cube + stages.largest(), products))
+        Ok(((kernels + cube).saturating_add(stages.largest()), products))
     }
 }
 
@@ -366,13 +367,9 @@ impl StageCharges {
     /// too, which put B3 on one worker where its phases admit three.
     fn largest(&self) -> u64 {
         let after = self.after.map_or(0, |after| {
-            self.kept
-                + after.normal
-                + after.model
-                + after.cached
-                + after.records
-                + after.results
-                + after.refresh_pass.max(self.minor)
+            (self.kept + after.normal + after.model + after.cached + after.results)
+                .saturating_add(after.records)
+                .saturating_add(after.refresh_pass.max(self.minor))
         });
         self.weighing
             .max(self.weights + self.measuring)

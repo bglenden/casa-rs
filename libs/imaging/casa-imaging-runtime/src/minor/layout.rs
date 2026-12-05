@@ -10,7 +10,9 @@ use casa_imaging_deconvolution::{
     MajorCycleCompletion, Multiscale, NormalBasis, PlaneShape, PlaneStatistics, PlaneStop,
     PsfSummary, Solver, Taylor,
 };
-use casa_imaging_model::{CompiledProblem, ReconstructionAlgorithm, ReconstructionBasis};
+use casa_imaging_model::{
+    CompiledProblem, HogbomIterationAccounting, ReconstructionAlgorithm, ReconstructionBasis,
+};
 
 use super::{
     Measured, MinorCycleSetup, PlaneKey, PsfCache, RetainedPlane, Slot, Solved, TRACE, is_taylor,
@@ -131,13 +133,56 @@ impl MinorLayout {
     /// `record_bytes`).
     #[must_use]
     pub fn record_bytes(&self) -> u64 {
-        let support = self
-            .domains
-            .first()
-            .map_or(0, |[width, height]| width * height * size_of::<bool>());
-        (support
-            + TRACE * size_of::<super::TracedComponent>()
-            + self.planes * size_of::<super::PlaneCycleRow>()) as u64
+        self.record_support_bytes() + self.record_payload_bytes(TRACE as u64, 1)
+    }
+
+    /// Heap bytes of the traces and per-plane rows retained across the run,
+    /// excluding mask support.
+    #[must_use]
+    pub fn run_record_detail_bytes(
+        &self,
+        setup: &MinorCycleSetup,
+        iterations: usize,
+        maximum: usize,
+        cycles: u64,
+    ) -> u64 {
+        let coefficients = match setup.algorithm {
+            ReconstructionAlgorithm::Dirty | ReconstructionAlgorithm::Mem => 0,
+            ReconstructionAlgorithm::Mtmfs { .. } => self.terms.0,
+            _ => 1,
+        };
+        let per_iteration = (self.planes as u64).saturating_mul(coefficients);
+        let inclusive = u64::from(
+            matches!(setup.algorithm, ReconstructionAlgorithm::Hogbom)
+                && setup.accounting == HogbomIterationAccounting::CasaInclusive,
+        );
+        let per_cycle = (iterations as u64)
+            .saturating_add(inclusive)
+            .saturating_mul(per_iteration)
+            .min(TRACE as u64);
+        // Before the final cycle, the controller has charged the aggregate
+        // iterations. The last cycle may spend the remainder on every plane.
+        // A chunked step already exceeds the trace limit.
+        let run_bound = (maximum as u64)
+            .saturating_add(inclusive.saturating_mul(cycles))
+            .saturating_mul(per_iteration);
+        self.record_payload_bytes(per_cycle.saturating_mul(cycles).min(run_bound), cycles)
+    }
+
+    fn record_payload_bytes(&self, traces: u64, cycles: u64) -> u64 {
+        let trace = traces.saturating_mul(size_of::<super::TracedComponent>() as u64);
+        let rows = (self.planes as u64)
+            .saturating_mul(size_of::<super::PlaneCycleRow>() as u64)
+            .saturating_mul(cycles);
+        trace.saturating_add(rows)
+    }
+
+    /// Heap bytes of one primary mask's support shared by the cycle records.
+    #[must_use]
+    pub fn record_support_bytes(&self) -> u64 {
+        self.domains.first().map_or(0, |[width, height]| {
+            (width * height * size_of::<bool>() + 2 * size_of::<usize>()) as u64
+        })
     }
 
     /// Heap bytes the model terms of a minor cycle under `setup` hold, from
@@ -493,8 +538,6 @@ fn solve_bound(
 
 #[cfg(test)]
 mod tests {
-    use casa_imaging_model::HogbomIterationAccounting;
-
     use super::*;
 
     fn setup(algorithm: ReconstructionAlgorithm) -> MinorCycleSetup<'static> {
@@ -513,6 +556,90 @@ mod tests {
             primary_beam: None,
             residual_pixel_mask: false,
             pbmask: 0.0,
+        }
+    }
+
+    #[test]
+    fn hogbom_trace_demand_follows_cycle_iterations() {
+        let layout = MinorLayout {
+            planes: 1,
+            shape: PlaneShape::new(256, 256),
+            domains: vec![[256, 256]],
+            channels_and_polarizations: (1, 1),
+            terms: (1, 1),
+            paged: false,
+        };
+        let mut hogbom = setup(ReconstructionAlgorithm::Hogbom);
+        let trace = size_of::<super::super::TracedComponent>() as u64;
+        let row = size_of::<super::super::PlaneCycleRow>() as u64;
+        assert_eq!(
+            layout.run_record_detail_bytes(&hogbom, 1, 1, 1),
+            row + trace
+        );
+        hogbom.accounting = HogbomIterationAccounting::CasaInclusive;
+        assert_eq!(
+            layout.run_record_detail_bytes(&hogbom, 1, 1, 1),
+            row + 2 * trace
+        );
+        assert_eq!(
+            layout.run_record_detail_bytes(&hogbom, TRACE, TRACE, 1),
+            row + TRACE as u64 * trace
+        );
+    }
+
+    #[test]
+    fn hogbom_run_trace_demand_respects_the_iteration_budget() {
+        let mut layout = MinorLayout {
+            planes: 1,
+            shape: PlaneShape::new(16, 16),
+            domains: vec![[16, 16]],
+            channels_and_polarizations: (1, 1),
+            terms: (1, 1),
+            paged: false,
+        };
+        let mut hogbom = setup(ReconstructionAlgorithm::Hogbom);
+        let trace = size_of::<super::super::TracedComponent>() as u64;
+        let row = size_of::<super::super::PlaneCycleRow>() as u64;
+        assert_eq!(
+            layout.run_record_detail_bytes(&hogbom, TRACE, 1_000_000, 1_000_000),
+            (row + trace) * 1_000_000
+        );
+
+        layout.planes = 2;
+        hogbom.accounting = HogbomIterationAccounting::CasaInclusive;
+        assert_eq!(
+            layout.run_record_detail_bytes(&hogbom, 20, 20, 10),
+            20 * row + 60 * trace
+        );
+    }
+
+    #[test]
+    fn retained_traces_follow_the_solvers_component_layout() {
+        let layout = MinorLayout {
+            planes: 2,
+            shape: PlaneShape::new(16, 16),
+            domains: vec![[16, 16]],
+            channels_and_polarizations: (1, 2),
+            terms: (3, 5),
+            paged: false,
+        };
+        let rows = 20 * size_of::<super::super::PlaneCycleRow>() as u64;
+        let trace = size_of::<super::super::TracedComponent>() as u64;
+        for (algorithm, traces) in [
+            (ReconstructionAlgorithm::Clark, 40),
+            (
+                ReconstructionAlgorithm::Mtmfs {
+                    scales_px: vec![0.0],
+                    small_scale_bias: 0.6,
+                },
+                120,
+            ),
+            (ReconstructionAlgorithm::Mem, 0),
+        ] {
+            assert_eq!(
+                layout.run_record_detail_bytes(&setup(algorithm), 20, 20, 10),
+                rows + traces * trace
+            );
         }
     }
 

@@ -323,7 +323,8 @@ pub struct NativeMinorCycleOutcome {
     /// The first components of the cycle.
     pub recorded_components: Vec<casa_imaging_runtime::TracedComponent>,
     /// Exact x-major reconstruction support used for component placement.
-    pub mask_support: Vec<bool>,
+    /// Consecutive cycles with the same support share one allocation.
+    pub mask_support: std::sync::Arc<[bool]>,
     /// Auto-multithreshold diagnostics, when that mask mode generated support.
     pub auto_mask: Option<casa_imaging_deconvolution::AutoMultithreshEvidence>,
 }
