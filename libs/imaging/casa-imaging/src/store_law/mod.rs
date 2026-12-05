@@ -162,7 +162,11 @@ pub fn compare_stores(
     } = input.observation;
     let observation = measurement_set(&stores)?;
     let selection = crate::compile::resolve_partitions(&problem, 0, observation)?;
-    let partitions: Vec<_> = selection.partitions.iter().map(|partition| partition.id).collect();
+    let partitions: Vec<_> = selection
+        .partitions
+        .iter()
+        .map(|partition| partition.id)
+        .collect();
     let inputs = PlanInputs {
         measures,
         phase_table,
