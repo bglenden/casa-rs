@@ -79,10 +79,12 @@ calls in sequence on a fresh copy of `obj.ms`, using gain tables generated
 by the CASA replay. Both engines then read that single
 `CORRECTED_DATA` column and the archived `selfcal.mask`, with the same
 900-square two-term MT-MFS request. All seven products passed at
-`niter=0`, `1`, `20` and `100`, with exact masks and a largest normalized
-RMS difference of `1.33e-5`. At `niter=1000` the same four products failed.
-The residual and model differences were `1.92e-3` and `1.99e-3`, and the
-spectral index reached `5.08e-3` with one mask pixel different.
+`niter=0`, `1`, `20`, `100` and `250`, with exact masks and a largest
+normalized RMS difference of `1.33e-5`. The same four products failed
+at the `500` and `1000` iteration requests. At `niter=500`, the restored
+Taylor 1 image, Taylor 0 residual, Taylor 0 model and spectral index
+reached `3.07e-3`, `4.39e-3`, `1.98e-3` and `8.82e-3` respectively.
+The spectral-index masks differed at one pixel in each of those two runs.
 
 ## Remaining guide coverage
 
