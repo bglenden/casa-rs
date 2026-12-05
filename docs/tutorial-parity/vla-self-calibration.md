@@ -170,6 +170,12 @@ CASA checkpoint reproduced both CASA residual terms within `3.61e-7`
 normalized RMS. The guide's `tclean` outputs follow the visibility-domain
 major-cycle refresh. [CASA 6.7.6.14 implementation](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/code/synthesis/MeasurementEquations/MultiTermMatrixCleaner.cc?at=refs%2Ftags%2F6.7.6.14)
 
+Both engines then regenerated the iteration-178 residual from the same
+two saved CASA model terms and the same corrected visibilities. The
+new residuals differ by at most `7.40e-6` normalized RMS. Passing each
+residual through the native minor solver with the same CASA PSFs and
+saved mask produced the same 322 positions in both traces.
+
 The native public `tclean` also resumed directly from the CASA checkpoint
 with its saved model and mask, `calcpsf=False`, `calcres=False` and 322
 more iterations. All seven restored and diagnostic products agreed with
@@ -212,15 +218,20 @@ unitless and the diagnostic run does not produce a restored image.
 | Sum of weights | Sum of weights | 0 | 0 |
 
 The maximum residual difference is `1.40e-9` in the stored pixel values.
-The widefield comparison shows a full-field view and a pixel-resolved
-source cutout. [Widefield images](artifacts/vla-imaging-follow-up.pdf)
+Both PSF beams have the same 1.447557 by 1.245104 arcsecond axes.
+Their position angles differ by `3.34e-6` degrees.
+The guide review includes both original widefield screenshots beside the
+paired replay panels and their differences. Figure 2A marks the four
+outlying sources and displays 8 × 8 pixel averages. Figure 2B uses the
+original pixel sampling and a sky extent estimated from the screenshot
+ticks. [Guide visual review (PDF)](artifacts/vla-selfcal-guide-review.pdf)
 
 ## Remaining guide coverage
 
 | Guide coverage | Status |
 | --- | --- |
 | Figures 1 and 4–13 | Paired visual evidence and numeric comparisons. Figure 11 uses a static overlay rendered from the two saved gain tables. The accepted PlotMS scope covers static figures. |
-| Figures 2A and 2B | The paired widefield evidence compares the CASA restored pixels with the native dirty residual. Native restored-image publication and the original screenshot comparison remain open. |
+| Figures 2A and 2B | Original screenshots and paired replay panels in the visual review. The comparison uses the numerically equivalent native dirty residual. Native restored-image publication remains open. |
 | Figures 3A–3D | Interactive mask and residual screenshots. The archive contains the resulting mask used by the headless clean. |
 
 [PlotMS overlay context](https://github.com/bglenden/casa-rs/issues/1032)
