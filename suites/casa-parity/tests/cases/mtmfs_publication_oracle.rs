@@ -158,15 +158,9 @@ fn issue607_representative_mtmfs_matches_casa_products() -> Result<(), Box<dyn E
     )?;
     assert_eq!(outcome.total_minor_iterations, 8);
     assert_eq!(outcome.product_names(), PRODUCT_NAMES.map(str::to_string));
-    // The pass counts the samples it placed on the grid: of the 334,080
-    // selected (row, channel) samples, those inside the 512² 1″ grid's uv
-    // extent. CASA reports no placed count; its products, `.sumwt`
-    // included, are compared below.
-    let placed = outcome.scientific().normal_state().sample_count();
-    assert!(
-        placed > 0 && placed <= 334_080,
-        "{placed} placed of 334,080 selected samples"
-    );
+    let expected = super::placed_samples::count(&source, 0..4, 0..8, (640, 1.))?;
+    assert!(expected > 0);
+    assert_eq!(outcome.scientific().normal_state().sample_count(), expected);
     assert_representative_products_match_casa(&output, &casa_prefix)?;
     Ok(())
 }
