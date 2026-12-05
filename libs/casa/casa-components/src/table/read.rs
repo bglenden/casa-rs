@@ -5,7 +5,7 @@ use std::path::Path;
 
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_measures::table_measures::MeasureType;
-use casa_tables::{Table, TableOptions};
+use casa_tables::{Table, TableKind, TableOptions};
 use num_complex::Complex64;
 
 use super::measures::{MeasureColumn, array_f64, cell, cell_error, quantity, quantum_units};
@@ -38,19 +38,52 @@ const REQUIRED_COLUMNS: [&str; 10] = [
     LABEL,
 ];
 
-/// Bytes a row of a component list holds while it is read, beside its
-/// columns' bytes on disk: casa-tables' loaded row and the component formed
-/// from it. Reading the lists casa-components writes holds 9.5 to 9.8 KB a
-/// row, for 128 to 8,192 rows (the simulator's counting law, #841).
+/// Bytes charged to a row while a component list is read, beside the bytes
+/// on disk. The row-backed path holds about 9.5 to 9.8 KB per native row
+/// alongside the component being formed (the simulator's counting law, #841).
 const READ_ROW_BYTES: u64 = 10 * 1024;
+
+/// Keep the source rows for at most this many components at a time.
+const READ_BATCH_ROWS: usize = 256;
 
 /// Read the component list at `path`.
 pub(crate) fn read_component_list(path: &Path) -> Result<ComponentList, ComponentListError> {
     let table = open(path)?;
     let reader = ListReader::attach(&table, path)?;
-    (0..table.row_count())
-        .map(|row| reader.component(row))
-        .collect()
+    let count = table.row_count();
+    // TiledCellStMan's per-row cube header is expensive to reparse in
+    // batches. Keep the single full read used for that layout.
+    if count <= READ_BATCH_ROWS
+        || table.table_kind() != TableKind::Plain
+        || !matches!(table.data_manager_info(), [manager] if manager.dm_type == "StandardStMan")
+    {
+        return (0..count).map(|row| reader.component(row)).collect();
+    }
+    let mut components = Vec::with_capacity(count);
+    let mut indices = Vec::with_capacity(READ_BATCH_ROWS);
+    for start in (0..count).step_by(READ_BATCH_ROWS) {
+        indices.clear();
+        indices.extend(start..(start + READ_BATCH_ROWS).min(count));
+        let batch = table
+            .to_memory_rows(&indices)
+            .map_err(|source| ComponentListError::Table {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        let reader = ListReader::attach(&batch, path)?;
+        for row in 0..indices.len() {
+            let component = reader.component(row).map_err(|mut error| {
+                match &mut error {
+                    ComponentListError::Cell { row, .. }
+                    | ComponentListError::Component { row, .. } => *row += start,
+                    _ => {}
+                }
+                error
+            })?;
+            components.push(component);
+        }
+    }
+    Ok(components.into())
 }
 
 /// The most reading the list at `path` holds: [`READ_ROW_BYTES`] a row and

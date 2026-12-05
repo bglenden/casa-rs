@@ -95,6 +95,7 @@ use self::virtual_engine::{VirtualContext, is_virtual_engine, lookup_engine};
 use self::table_control::{StagedTableDat, write_concat_table_dat, write_ref_table_dat};
 
 mod array_read;
+pub(crate) use array_read::load_standard_record_rows;
 pub(crate) mod full_save;
 mod load_columns;
 mod metadata;

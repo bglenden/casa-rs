@@ -464,9 +464,8 @@ impl CompositeStorage {
     /// Read the whole stored cells of `selected_rows`, row by row.
     ///
     /// `None` when only a whole-column read can serve them: a virtual column,
-    /// or a layout its data manager cannot read row by row (an unparsed
-    /// `StManAipsIO` layout, a `StandardStMan` string or record array, or any
-    /// other manager).
+    /// or a layout its data manager cannot read row by row (such as an
+    /// unparsed `StManAipsIO` layout).
     pub(super) fn load_selected_array_cells(
         &self,
         table_path: &Path,
@@ -1185,4 +1184,50 @@ impl CompositeStorage {
                 .fill_1d(destination),
         }
     }
+}
+
+/// Read records from the StandardStMan manager that owns `column`.
+pub(crate) fn load_standard_record_rows(
+    path: &Path,
+    table: &TableDatContents,
+    column: &str,
+    rows: &[usize],
+) -> Result<Vec<Option<RecordValue>>, StorageError> {
+    let binding = table
+        .column_set
+        .columns
+        .iter()
+        .find(|entry| entry.original_name == column)
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!("record column '{column}' has no binding"))
+        })?;
+    let manager = table
+        .column_set
+        .data_managers
+        .iter()
+        .find(|manager| manager.seq_nr == binding.dm_seq_nr && manager.type_name == "StandardStMan")
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "record column '{column}' has no StandardStMan manager"
+            ))
+        })?;
+    let descriptions: Vec<_> = table
+        .column_set
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.dm_seq_nr == manager.seq_nr)
+        .map(|(index, _)| &table.table_desc.columns[index])
+        .collect();
+    let index = descriptions
+        .iter()
+        .position(|desc| desc.col_name == column)
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!("record column '{column}' has no description"))
+        })?;
+    let file = path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", manager.seq_nr));
+    standard_stman::read_ssm_record_column_rows(&file, &manager.data, &descriptions, index, rows)?
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!("column '{column}' has no stored records"))
+        })
 }
