@@ -79,12 +79,22 @@ calls in sequence on a fresh copy of `obj.ms`, using gain tables generated
 by the CASA replay. Both engines then read that single
 `CORRECTED_DATA` column and the archived `selfcal.mask`, with the same
 900-square two-term MT-MFS request. All seven products passed at
-`niter=0`, `1`, `20`, `100` and `250`, with exact masks and a largest
+`niter=0`, `1`, `20`, `100`, `250` and `350`, with exact masks and a largest
 normalized RMS difference of `1.33e-5`. The same four products failed
 at the `500` and `1000` iteration requests. At `niter=500`, the restored
 Taylor 1 image, Taylor 0 residual, Taylor 0 model and spectral index
 reached `3.07e-3`, `4.39e-3`, `1.98e-3` and `8.82e-3` respectively.
 The spectral-index masks differed at one pixel in each of those two runs.
+
+The full summaries at 350 and 500 iterations ended on the iteration
+limit and recorded four major cycles in both engines. The major-cycle
+boundaries were `0, 35, 178, 350` and `0, 35, 178, 500`, respectively.
+Both engines used 231 mask pixels in each minor cycle. They entered the
+third minor cycle with peak residuals within `1.1e-10` Jy/beam, and the
+350-iteration images still agreed. At 500 iterations the third cycle's
+model flux was `0.02042944` Jy in CASA and `0.02044112` Jy in casa-rs.
+The 350- and 500-iteration products come from independent runs. The first
+differing component or operation remains unverified.
 
 ## Remaining guide coverage
 
