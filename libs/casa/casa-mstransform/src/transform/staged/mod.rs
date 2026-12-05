@@ -533,7 +533,7 @@ pub(super) fn mstransform_staged(
         writes_rows,
         averaging_time,
     );
-    let input_batch_rows = input_batches.cancellable;
+    let input_batch_rows = input_batches.visibility;
     let mut write_session = MeasurementSetWriteSession::start(&request.output_ms, write_plan)
         .map_err(|error| MsTransformError::WriteMeasurementSet {
             path: request.output_ms.display().to_string(),

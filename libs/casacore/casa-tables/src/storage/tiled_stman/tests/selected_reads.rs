@@ -148,6 +148,73 @@ fn selected_bool_reads_do_not_reuse_tiles_from_stale_metadata() {
     reset_table_cache_budget_for_tests();
 }
 
+#[cfg(unix)]
+#[test]
+fn concurrent_handles_observe_cache_invalidation_through_a_path_alias() {
+    let root = tempdir().expect("temporary table path");
+    let table_path = root.path().join("table");
+    std::fs::create_dir(&table_path).expect("table directory");
+    let alias = root.path().join("alias");
+    std::os::unix::fs::symlink(&table_path, &alias).expect("table alias");
+    let generation = super::super::shared_cache::TableCacheGeneration::capture(&table_path)
+        .expect("native table generation");
+    invalidate_shared_tile_cache_for_table(&alias);
+    assert!(!generation.is_current());
+}
+
+#[test]
+fn whole_cell_reads_use_the_current_layout_after_a_same_path_rewrite() {
+    let _guard = shared_table_cache_test_guard();
+    let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+        "data",
+        PrimitiveType::Float32,
+        vec![1, 1],
+    )])
+    .expect("schema");
+    let mut table = Table::with_schema(schema);
+    for row in 0..8 {
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "data",
+                Value::Array(ArrayValue::Float32(ArrayD::from_elem(
+                    IxDyn(&[1, 1]),
+                    row as f32,
+                ))),
+            )]))
+            .expect("add row");
+    }
+    let dir = tempdir().expect("tempdir");
+    let root = dir.path().join("rewritten-tile-shape.table");
+    let save = |tile_rows| {
+        table
+            .save(
+                TableOptions::new(&root)
+                    .with_data_manager(DataManagerKind::TiledShapeStMan)
+                    .with_tile_shape(vec![1, 1, tile_rows]),
+            )
+            .expect("save table");
+    };
+    save(2);
+    let old = Table::open(TableOptions::new(&root)).expect("open original table");
+    old.get_array_cells_2d_channel_range_typed_uncached("data", &[0], 0, 1)
+        .expect("retain original header");
+    save(4);
+    let current = Table::open(TableOptions::new(&root)).expect("open rewritten table");
+
+    for (handle, index) in [(&old, 0usize), (&current, 3)] {
+        let values = handle
+            .get_array_cells_owned("data", &[index])
+            .expect("read whole cell");
+        assert_eq!(
+            values,
+            vec![Some(ArrayValue::Float32(ArrayD::from_elem(
+                IxDyn(&[1, 1]),
+                index as f32,
+            )))],
+        );
+    }
+}
+
 #[test]
 fn tiled_selected_channel_range_reads_only_intersecting_channel_tiles() {
     let _guard = shared_table_cache_test_guard();

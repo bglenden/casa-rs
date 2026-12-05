@@ -556,7 +556,7 @@ pub(super) fn keep_unflagged_rows(
 
 pub(super) struct TransformInputBatches {
     pub(super) admitted: usize,
-    pub(super) cancellable: usize,
+    pub(super) visibility: usize,
 }
 
 impl TransformInputBatches {
@@ -580,7 +580,7 @@ impl TransformInputBatches {
             let rows = test_hooks::limit_batch_rows(rows);
             rows
         };
-        let visibility = output_rows(self.cancellable);
+        let visibility = output_rows(self.visibility);
         // Scalar streaming checks each column and admitted chunk. Keep its
         // bulk read size when only visibility processing needs shorter batches.
         let scalar = if averaging_time {
@@ -627,12 +627,14 @@ pub(super) fn transform_input_batch_rows<'a>(
             storage_alignment_rows: None,
         },
     )?;
-    // Preserve the planner's zero-row result.
+    // Bound decoded visibility batches even without a cancellation token.
+    // The scalar stream still uses the admitted bulk-read size.
+    let target_rows = (casa_ms::TARGET_BATCH_BYTES / bytes_per_row.max(1))
+        .max(1)
+        .min(plan.rows_per_block);
     Ok(TransformInputBatches {
         admitted: plan.rows_per_block,
-        cancellable: work
-            .read_rows(plan.rows_per_block, bytes_per_row)
-            .min(plan.rows_per_block),
+        visibility: work.read_rows(target_rows, bytes_per_row).min(target_rows),
     })
 }
 
