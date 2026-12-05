@@ -583,7 +583,7 @@ impl SolveBaseKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum SolveBucketKey {
-    Infinite,
+    Infinite(usize),
     Integration { time_bits: u64, interval_bits: u64 },
     Seconds(u64),
 }

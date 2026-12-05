@@ -134,6 +134,63 @@ fn row(
 }
 
 #[test]
+fn infinite_solve_splits_at_the_next_selected_scan_start() {
+    // In the 3C391 guide MS, two scans share this integration time. CASA
+    // makes a second scan-2 solution from the final integration alone.
+    let end = 4_778_813_365.0;
+    let first_scan = [row(0, 0, 2, 0, end - 10.0), row(1, 0, 2, 0, end)];
+    let buckets = |rows: &[SelectedSolveRow], combine, legacy| {
+        bucketed_rows(
+            rows,
+            GainSolveInterval::Infinite,
+            combine,
+            false,
+            legacy,
+            false,
+        )
+        .into_iter()
+        .map(|(row, _, bucket)| (row.scan_number, bucket))
+        .collect::<Vec<_>>()
+    };
+    let first = SolveBucketKey::Infinite(0);
+    let tail = SolveBucketKey::Infinite(1);
+    let kept_apart = GainSolveCombine::default();
+    assert_eq!(buckets(&first_scan, kept_apart, false), [(2, first); 2]);
+
+    let [first_row, last_row] = first_scan;
+    let mut both_scans = [first_row, last_row, row(2, 0, 3, 0, end)];
+    assert_eq!(
+        buckets(&both_scans, kept_apart, false),
+        [(2, first), (2, tail), (3, first)]
+    );
+    assert_eq!(
+        buckets(&both_scans, kept_apart, true),
+        [(2, first), (2, first), (3, first)]
+    );
+    let combined = GainSolveCombine {
+        scans: true,
+        ..kept_apart
+    };
+    assert_eq!(
+        buckets(&both_scans, combined, false),
+        [(2, first), (2, first), (3, first)]
+    );
+
+    // CASA splits with a gap of 9 ms, but the previous time falls in the
+    // earlier interval when the next scan starts exactly 10 ms later.
+    both_scans[2].time_seconds = end + 0.009;
+    assert_eq!(
+        buckets(&both_scans, kept_apart, false),
+        [(2, first), (2, tail), (3, first)]
+    );
+    both_scans[2].time_seconds = end + 0.01;
+    assert_eq!(
+        buckets(&both_scans, kept_apart, false),
+        [(2, first), (2, first), (3, first)]
+    );
+}
+
+#[test]
 fn combined_intervals_start_at_the_earliest_row_whatever_the_field_order() {
     // Field 1 is observed first, in scan 1; field 0 thirty seconds
     // later, in scan 2. Sorting by field first would start the 20 s

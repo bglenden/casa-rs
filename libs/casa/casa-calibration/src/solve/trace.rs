@@ -263,7 +263,8 @@ fn base_key_json(key: &SolveBaseKey) -> serde_json::Value {
 
 fn bucket_key_json(key: &SolveBucketKey) -> serde_json::Value {
     match key {
-        SolveBucketKey::Infinite => json!({"kind": "infinite"}),
+        SolveBucketKey::Infinite(0) => json!({"kind": "infinite"}),
+        SolveBucketKey::Infinite(index) => json!({"kind": "infinite", "index": index}),
         SolveBucketKey::Integration {
             time_bits,
             interval_bits,
@@ -487,7 +488,7 @@ mod tests {
             4
         );
         assert_eq!(
-            bucket_key_json(&SolveBucketKey::Infinite)["kind"],
+            bucket_key_json(&SolveBucketKey::Infinite(0))["kind"],
             "infinite"
         );
     }
