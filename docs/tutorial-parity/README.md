@@ -27,6 +27,9 @@ command line and Python, and compares their products.
 - Plot sections compare text point manifests; casa-rs does not render PNG
   plots.
 
+The [VLA self-calibration replay](vla-self-calibration.md) records the
+visibility split, gain solutions and MT-MFS images from both calibration chains.
+
 ## Commands
 
 Validate the manifests and list the sections, without external resources:
