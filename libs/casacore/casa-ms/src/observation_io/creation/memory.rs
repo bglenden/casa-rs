@@ -250,6 +250,7 @@ pub(super) fn combined_bytes(combined: &Combined) -> usize {
                 states,
                 partitions,
                 weight_scale: _,
+                baseline_order: _,
             } = map;
             plain(antennas)
                 + plain(fields)
@@ -283,6 +284,7 @@ fn placement_bytes(placement: &Placement) -> usize {
         scan_offset: _,
         groups,
         columns,
+        reversed: _,
     } = placement;
     let states = match state {
         StateIds::PerRow(states) => plain(states),

@@ -104,6 +104,29 @@ pub(super) fn write(
     ms: &mut MeasurementSet,
     inputs: &[Pointed<'_>],
 ) -> Result<SubtableColumnOverrides, ObservationError> {
+    if let Some(first) = inputs.first()
+        && first.plan.empty_optional_schema()
+    {
+        // CASA starts with the first table's description. No inputs in
+        // this plan supply rows, so its optional columns remain empty.
+        let source = first
+            .msv2
+            .expect("preserved MSv2 pointing")
+            .measurement_set()
+            .subtable(SubtableId::Pointing)
+            .expect("planned POINTING schema");
+        let schema = source.schema().expect("planned schema");
+        let mut table = Table::with_schema(schema.clone());
+        *table.keywords_mut() = source.keywords().clone();
+        table.set_info(source.info().clone());
+        for column in schema.columns() {
+            if let Some(keywords) = source.column_keywords(column.name()) {
+                table.set_column_keywords(column.name(), keywords.clone());
+            }
+        }
+        *subtable_mut(ms, SubtableId::Pointing).map_err(storage)? = table;
+        return Ok(SubtableColumnOverrides::new());
+    }
     if let [input] = inputs
         && !input.plan.preserved()
     {

@@ -50,6 +50,8 @@ pub struct PointingPlan {
     /// An MSv2-to-MSv2 copy preserves every required pointing column and
     /// row, including those outside MAIN's time span or unused antennas.
     preserved_bytes: Option<usize>,
+    /// The first MSv2's empty table can carry its optional column schema.
+    empty_optional_schema: bool,
     reads: Vec<PointingRequest>,
     /// An MSv2 destination: the most samples the reads gather, and their
     /// coefficients.
@@ -65,22 +67,30 @@ pub struct PointingPlan {
 impl PointingPlan {
     pub(super) fn preserve_msv2(
         observation: &crate::observation_io::Msv2Observation,
+        first: bool,
+        copy: bool,
     ) -> Result<Self, ObservationError> {
         let Some(table) = observation.measurement_set().subtable(SubtableId::Pointing) else {
             return Ok(Self::default());
         };
-        if table.schema().is_some_and(|schema| {
+        let optional_columns = table.schema().is_some_and(|schema| {
             schema.columns().iter().any(|column| {
                 !crate::schema::pointing::REQUIRED_COLUMNS
                     .iter()
                     .any(|known| known.name == column.name())
             })
-        }) {
+        });
+        let empty_optional_schema = first && optional_columns;
+        if !copy && !empty_optional_schema {
+            return Ok(Self::default());
+        }
+        let rows = if copy { table.row_count() } else { 0 };
+        if optional_columns && rows > 0 {
             return Err(request_error(
                 "concat preserving optional POINTING columns is outside #939",
             ));
         }
-        let frame = if table.row_count() == 0 {
+        let frame = if rows == 0 {
             None
         } else {
             let descriptor =
@@ -99,12 +109,26 @@ impl PointingPlan {
                 }
             }
         };
+        let preserved_bytes = if empty_optional_schema {
+            // The output clones the first input's empty description and
+            // keywords, so also charge that metadata to the write.
+            table
+                .retained_read_metadata_bytes()
+                .ok_or_else(|| request_error("cannot account for empty MSv2 POINTING metadata"))?
+        } else {
+            observation.pointing_loaded_bytes()
+        };
         Ok(Self {
-            preserved_bytes: Some(observation.pointing_loaded_bytes()),
-            gathered: (table.row_count(), 0),
+            preserved_bytes: Some(preserved_bytes),
+            empty_optional_schema,
+            gathered: (rows, 0),
             frame,
             ..Self::default()
         })
+    }
+
+    pub(super) fn empty_optional_schema(&self) -> bool {
+        self.empty_optional_schema
     }
 
     pub(super) fn preserved(&self) -> bool {
@@ -346,13 +370,9 @@ fn msv4(
         reads.push(request);
     }
     if destination == Store::Msv4 {
-        let gathered = (0, 0);
         let plan = PointingPlan {
-            preserved_bytes: None,
             reads,
-            gathered,
-            peak: 0,
-            frame: None,
+            ..PointingPlan::default()
         };
         return Ok((plan, Vec::new()));
     }
@@ -368,11 +388,11 @@ fn msv4(
         observation.pointing(read)?;
     }
     let plan = PointingPlan {
-        preserved_bytes: None,
         reads,
         gathered: (samples, 2 * samples),
         peak: budget,
         frame: frames.first().copied(),
+        ..PointingPlan::default()
     };
     Ok((plan, Vec::new()))
 }
@@ -408,11 +428,8 @@ fn msv2(
     let losses = losses(table, &scan, destination);
     let plan = match destination {
         Store::Msv4 => PointingPlan {
-            preserved_bytes: None,
             reads: partition_reads(&scan, partitions, budget)?,
-            gathered: (0, 0),
-            peak: 0,
-            frame: None,
+            ..PointingPlan::default()
         },
         Store::Msv2 => {
             let samples: usize = scan.antenna_rows.values().sum();
@@ -420,13 +437,13 @@ fn msv2(
             let left = read_budget(samples, coefficients, budget)?;
             let (reads, largest) = antenna_reads(&scan, partitions, left)?;
             PointingPlan {
-                preserved_bytes: None,
                 frame: (!reads.is_empty())
                     .then(|| frames.first().copied())
                     .flatten(),
                 reads,
                 gathered: (samples, coefficients),
                 peak: gathered_bytes(samples, coefficients) + largest,
+                ..PointingPlan::default()
             }
         }
     };

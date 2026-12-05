@@ -175,7 +175,7 @@ impl CreationPlan {
             .collect::<Result<Vec<_>, _>>()?;
         let mut found = Vec::new();
         let mut pointing = Vec::with_capacity(inputs.len());
-        for input in &inputs {
+        for (index, input) in inputs.iter().enumerate() {
             let (path, observation) = (&input.path, input.observation());
             let catalogue = observation.catalogue();
             // An MSv2's scan opens it again and loads the subtables its
@@ -185,9 +185,11 @@ impl CreationPlan {
             found.extend(ledger.during("an input's loss scans", scans, |_| {
                 losses::inventory(path, catalogue, &groups, losses::Store::Msv2)
             })?);
-            let (plan, lost) = if options.copy_pointing && input.msv2().is_some() {
+            let (plan, lost) = if let Some(msv2) = input.msv2()
+                && (options.copy_pointing || index == 0)
+            {
                 (
-                    PointingPlan::preserve_msv2(input.msv2().expect("MSv2"))?,
+                    PointingPlan::preserve_msv2(msv2, index == 0, options.copy_pointing)?,
                     Vec::new(),
                 )
             } else if options.copy_pointing {
@@ -200,6 +202,15 @@ impl CreationPlan {
             };
             found.extend(lost);
             pointing.push(plan);
+        }
+        if pointing
+            .first()
+            .is_some_and(PointingPlan::empty_optional_schema)
+            && pointing.iter().any(|plan| plan.gathered().0 > 0)
+        {
+            return Err(request_error(
+                "appending POINTING rows to a table with optional columns is outside #939",
+            ));
         }
         // One POINTING holds one frame: the inputs' must agree.
         let mut frames = pointing.iter().filter_map(PointingPlan::frame);
