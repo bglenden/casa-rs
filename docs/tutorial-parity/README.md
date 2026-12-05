@@ -82,6 +82,11 @@ the requests that save model visibilities.
 The [Sunspot comparison](sunspot-band6.md) records paired dirty mosaics and the
 image-domain feathering through Kelvin FITS export on the public data.
 
+## VLA 3C75 polarization
+
+The [3C75 replay](vla-3c75-polarization.md) compares the calibration tables
+and calibrated target visibilities from the published starting dataset.
+
 ## Source pages
 
 - CASA Guides: <https://casaguides.nrao.edu/index.php/Main_Page>
