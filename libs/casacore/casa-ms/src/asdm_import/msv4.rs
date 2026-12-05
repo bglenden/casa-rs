@@ -110,7 +110,22 @@ pub(super) fn write(
             grid,
         })
         .collect::<Vec<_>>();
-    let catalogue = Arc::new(catalogue_for_creation(&ms, scans, &layout)?);
+    let mut catalogue = catalogue_for_creation(&ms, scans, &layout)?;
+    // ASDM groups a dataset within one scan. Give that dataset the
+    // scan's recorded intents before handing it to the shared writer.
+    for (entry, (key, _)) in catalogue.partitions.iter_mut().zip(&grids) {
+        let scan = scan_lookup[&(key.observation, key.scan)];
+        let intents = &catalogue.scans[scan.0 as usize].intents;
+        budget.charge(
+            intents
+                .iter()
+                .map(|intent| size_of::<String>() + intent.len())
+                .sum::<usize>()
+                .saturating_mul(2),
+        )?;
+        entry.intents.clone_from(intents);
+    }
+    let catalogue = Arc::new(catalogue);
     let chunks = plan_chunks(budget.remaining(), &catalogue, &grids)?;
     let mut losses = msv4_subtable_losses(&ms)?;
     losses.extend(

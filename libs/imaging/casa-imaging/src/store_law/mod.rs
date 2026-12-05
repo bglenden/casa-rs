@@ -2,9 +2,9 @@
 //! The store law (#932, #942): the batch geometry ([`GeometryPlan`]) of an
 //! observation's samples in its MeasurementSet equals their batch geometry
 //! in another store of the same observation (an MSv4 conversion), sample
-//! for sample, to [`TOLERANCE`]: what the store alone changes. Every sample
-//! of every partition is compared, on every channel; the request gives the
-//! geometry (phase centre, image domains, pointing), not the samples.
+//! for sample, to [`TOLERANCE`]: what the store alone changes. The request
+//! supplies the selected partitions and fields and the geometry. Their
+//! samples are compared on every native channel.
 //!
 //! A MeasurementSet sample is its MAIN row
 //! ([`Msv2Observation::main_row`]), so padding matches nothing. A sample of
@@ -137,9 +137,9 @@ struct Row {
     frequencies: Vec<(u32, f64)>,
 }
 
-/// Compare the batch geometry of every sample of `request`'s
-/// MeasurementSet with its batch geometry in `converted`, the same
-/// observation in another store (an MSv4 conversion). A converted partition
+/// Compare the batch geometry in `request`'s selected partitions and fields
+/// with their batch geometry in `converted`, an MSv4 conversion of the same
+/// observation. A converted partition
 /// is matched to the data description of the MeasurementSet's partitions of
 /// the same content, its channels in the same order or reversed
 /// ([`PartitionEntry::channel_order`](casa_observation::PartitionEntry::channel_order)),
@@ -163,6 +163,12 @@ pub fn compare_stores(
         phase_table,
     } = input.observation;
     let observation = measurement_set(&stores)?;
+    let selection = crate::compile::resolve_partitions(&problem, 0, observation)?;
+    let partitions: Vec<_> = selection
+        .partitions
+        .iter()
+        .map(|partition| partition.id)
+        .collect();
     let inputs = PlanInputs {
         measures,
         phase_table,
@@ -172,10 +178,7 @@ pub fn compare_stores(
     let reference = batch_rows(
         &problem,
         observation,
-        (
-            &observation.catalogue().partition_ids(),
-            &FieldSelection::All,
-        ),
+        (&partitions, &selection.fields),
         |batch, sample| {
             let per_time = batch.samples_per_time();
             let baseline = batch.baselines[sample % per_time];
@@ -200,7 +203,7 @@ pub fn compare_stores(
         None,
     )?;
     let other = casa_ms::observation_io::open(converted, &OpenOptions::default())?;
-    let bridge = Bridge::new(observation, other.catalogue());
+    let bridge = Bridge::new(observation, &partitions, other.catalogue());
     let rows = batch_rows(
         &problem,
         other.as_ref(),
@@ -434,6 +437,9 @@ fn batch_rows(
                         .filter(|row| expected.is_none_or(|rows| rows.contains_key(row)))
                 })
                 .collect::<Vec<_>>();
+            if samples.iter().all(Option::is_none) {
+                continue;
+            }
             let rows = samples.iter().map(Option::is_some).collect::<Vec<_>>();
             let pointing = plan
                 .reads_pointing()
@@ -483,20 +489,17 @@ struct Bridge {
 }
 
 impl Bridge {
-    fn new(observation: &Msv2Observation, converted: &Catalogue) -> Self {
+    fn new(observation: &Msv2Observation, selected: &[PartitionId], converted: &Catalogue) -> Self {
         let reference = observation.catalogue();
         let data_descriptions = converted
             .partition_ids()
             .into_iter()
             .filter_map(|partition| {
                 let entry = converted.partition(partition);
-                let mut matching = reference
-                    .partition_ids()
-                    .into_iter()
-                    .filter_map(|candidate| {
-                        let order = reference.partition(candidate).channel_order(entry)?;
-                        Some((observation.data_description_id(candidate), order))
-                    });
+                let mut matching = selected.iter().filter_map(|&candidate| {
+                    let order = reference.partition(candidate).channel_order(entry)?;
+                    Some((observation.data_description_id(candidate), order))
+                });
                 let first = matching.next()?;
                 matching
                     .all(|other| other == first)
