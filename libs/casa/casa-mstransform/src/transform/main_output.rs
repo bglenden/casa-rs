@@ -286,10 +286,12 @@ fn stage_scalar_batch(
         let value = match (id_map, array_selection) {
             (Some(ids), _) => {
                 let old_id = scalar_i32(value.as_ref(), name, *row)?;
-                let new_id = ids.get(&old_id).ok_or_else(|| MsTransformError::SpectralMetadata {
-                    path: output_path.display().to_string(),
-                    reason: format!("{name} {old_id} is absent from the selected metadata"),
-                })?;
+                let new_id =
+                    ids.get(&old_id)
+                        .ok_or_else(|| MsTransformError::SpectralMetadata {
+                            path: output_path.display().to_string(),
+                            reason: format!("{name} {old_id} is absent from the selected metadata"),
+                        })?;
                 Some(ScalarValue::Int32(*new_id))
             }
             (_, Some(selection)) => {
