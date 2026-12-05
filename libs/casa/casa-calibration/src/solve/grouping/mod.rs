@@ -586,6 +586,7 @@ pub(crate) enum SolveBucketKey {
     Infinite(usize),
     Integration { time_bits: u64, interval_bits: u64 },
     Seconds(u64),
+    SecondsAfterBoundary { region: usize, index: u64 },
 }
 
 /// The samples of one solution interval, collapsed per baseline,

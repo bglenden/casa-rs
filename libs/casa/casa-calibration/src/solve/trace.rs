@@ -274,6 +274,9 @@ fn bucket_key_json(key: &SolveBucketKey) -> serde_json::Value {
             "interval_bits": interval_bits,
         }),
         SolveBucketKey::Seconds(index) => json!({"kind": "seconds", "index": index}),
+        SolveBucketKey::SecondsAfterBoundary { region, index } => {
+            json!({"kind": "seconds", "index": index, "region": region})
+        }
     }
 }
 
