@@ -487,9 +487,9 @@ pub struct AccessRequest {
     ///
     /// [`ReadEvent::GroupEnd`]: crate::ReadEvent::GroupEnd
     pub grouping: Grouping,
-    /// The most bytes one batch may hold, with the adapter's decode scratch
-    /// for it ([`PartitionEstimate::held_bytes_per_time`]). A batch holds
-    /// whole times; binding fails when one time does not fit.
+    /// The most bytes one batch may hold, including adapter decode scratch
+    /// and any retained decoded chunk row (see [`PartitionEstimate::held_bytes`]).
+    /// A batch holds whole times; binding fails when one time does not fit.
     pub batch_bytes: usize,
 }
 
@@ -625,6 +625,8 @@ pub struct PartitionEstimate {
     /// batch: what it decodes before gathering a correlation subset,
     /// converting flags or placing rows around padding.
     pub scratch_bytes_per_sample: usize,
+    /// Fixed budget for decoded storage retained between adjacent batches.
+    pub chunk_row_cache_bytes: usize,
     /// Whole times per full batch under the budget.
     pub times_per_batch: usize,
     /// Batches in the traversal.
@@ -675,11 +677,11 @@ impl PartitionEstimate {
             + self.bytes_per_time
     }
 
-    /// Bytes a full batch and the cursor's scratch for it hold: at most the
-    /// request's budget.
+    /// Bytes a full batch, its scratch and any retained chunk row hold.
+    /// At most the request's budget.
     #[must_use]
     pub fn held_bytes(&self) -> usize {
-        self.times_per_batch * self.held_bytes_per_time()
+        self.times_per_batch * self.held_bytes_per_time() + self.chunk_row_cache_bytes
     }
 
     /// Decoded elements per selected element.
@@ -788,13 +790,15 @@ impl Estimate {
 pub struct IoCounters {
     /// Batches delivered.
     pub batches: usize,
-    /// Storage read calls issued (one per column or variable per batch).
+    /// Storage read calls issued.
     pub read_calls: usize,
     /// Physical units touched by the reads issued, modelled from the chunk
     /// grid as [`PartitionEstimate::decode_units`] is (Zarr chunks; casacore
     /// rows). It counts what the selections intersect, not decodes observed
     /// inside the storage library.
     pub decode_units: usize,
+    /// Largest allocation held for decoded chunk rows between batches.
+    pub peak_chunk_row_cache_bytes: usize,
     /// Payload bytes written into the caller's buffers.
     pub delivered_bytes: usize,
     /// Elements copied after decoding, beyond the decode into the buffers:
@@ -811,6 +815,9 @@ impl IoCounters {
         self.batches += more.batches;
         self.read_calls += more.read_calls;
         self.decode_units += more.decode_units;
+        self.peak_chunk_row_cache_bytes = self
+            .peak_chunk_row_cache_bytes
+            .max(more.peak_chunk_row_cache_bytes);
         self.delivered_bytes += more.delivered_bytes;
         self.copied_elements += more.copied_elements;
         self.buffer_growths += more.buffer_growths;
