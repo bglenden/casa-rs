@@ -25,7 +25,9 @@ use casa_images::{ImageExprValue, MemorySnapshotImage};
 use super::super::axes::{
     legacy_subimage_coordinates_with_stokes, stokes_for_axis, subimage_coordinates_with_stokes,
 };
-use super::super::imsubimage::{SubimagePlan, SubimageRegion, region::SubimageSelection};
+use super::super::imsubimage::{
+    SubimagePlan, SubimageRegion, coords::subset_beam_set, region::SubimageSelection,
+};
 use super::super::regions::crtf_polygon_contains;
 use super::super::{
     PixelRegion, direction_plane_axes, mask_error_wording, parse_image_channel_selection,
@@ -1116,13 +1118,21 @@ fn materialize_subimage<T: RealMathPixel>(
         ),
         RawImage::Memory(_) => None,
     };
+    let mut image_info = img.image_info()?;
+    image_info.beam_set = subset_beam_set(
+        &image_info.beam_set,
+        img.coordinates(),
+        img.ndim(),
+        &sel.start,
+        &sel.shape,
+    )?;
 
     let snap = MemorySnapshotImage {
         data: Arc::new(data),
         mask: mask.filter(|m| m.iter().any(|&v| !v)).map(Arc::new),
         coordinates: out_coords,
         units: img.units().to_string(),
-        image_info: img.image_info()?,
+        image_info,
         misc_info: img.misc_info(),
         legacy_coords,
     };
