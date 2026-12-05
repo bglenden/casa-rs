@@ -30,6 +30,9 @@ weight plots on the public full-resolution 12 m and 7 m archives.
 - Plot sections compare text point manifests; casa-rs does not render PNG
   plots.
 
+The [VLA self-calibration replay](vla-self-calibration.md) records the
+visibility split, gain solutions and MT-MFS images from both calibration chains.
+
 ## Commands
 
 Validate the manifests and list the sections, without external resources:
