@@ -337,6 +337,10 @@ enum CompiledNumericExprNode<T: ImageExprValue> {
         if_false: Box<Self>,
         false_shape: Vec<usize>,
     },
+    Masked {
+        child: Box<Self>,
+        condition: Box<CompiledMaskExprNode<T>>,
+    },
     MaskCount {
         count_true: bool,
         mask: Box<CompiledMaskExprNode<T>>,
