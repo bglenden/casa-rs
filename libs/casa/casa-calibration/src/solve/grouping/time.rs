@@ -277,6 +277,7 @@ impl SolveAccumulator {
 impl super::SolveGroupOptions {
     pub(super) fn legacy_intervals(&self) -> bool {
         self.legacy_chan_selection()
+            || self.gain_type == super::GainType::GSpline
             || matches!(
                 self.input_rows,
                 SolveInputRows::LegacyAccor
@@ -301,7 +302,8 @@ impl super::SolveGroupOptions {
 ///
 /// CASA's iteration sorts by the axes `combine` keeps apart and then by
 /// time, so the rows of a group come in time order whatever their fields
-/// and scans, and a `solint` interval starts at its group's earliest time.
+/// and scans. The modern iterator can also split an infinite interval at
+/// an enforced scan or field time boundary.
 pub(super) fn bucketed_rows(
     rows: &[SelectedSolveRow],
     solve_interval: GainSolveInterval,
@@ -310,6 +312,12 @@ pub(super) fn bucketed_rows(
     legacy_intervals: bool,
     baseline_solve: bool,
 ) -> Vec<BucketedRow<'_>> {
+    let infinite_boundaries = if solve_interval == GainSolveInterval::Infinite && !legacy_intervals
+    {
+        enforced_time_boundaries(rows, combine)
+    } else {
+        Vec::new()
+    };
     let mut keyed = rows
         .iter()
         .filter(|row| include_autocorrelations || row.antenna1 != row.antenna2)
@@ -327,11 +335,30 @@ pub(super) fn bucketed_rows(
     });
 
     let mut bucket_starts = BTreeMap::<SolveBaseKey, (f64, u64)>::new();
+    let mut infinite_base = None;
+    let mut first_boundary = 0;
+    let mut next_boundary = 0;
     keyed
         .into_iter()
         .map(|(row, base_key)| {
             let bucket_key = match solve_interval {
-                GainSolveInterval::Infinite => SolveBucketKey::Infinite,
+                GainSolveInterval::Infinite => {
+                    if !infinite_boundaries.is_empty() {
+                        if infinite_base != Some(base_key) {
+                            infinite_base = Some(base_key);
+                            next_boundary = infinite_boundaries
+                                .partition_point(|&bound| bound < row.time_seconds);
+                            first_boundary = next_boundary;
+                        } else if infinite_boundaries
+                            .get(next_boundary)
+                            .is_some_and(|&bound| bound < row.time_seconds)
+                        {
+                            next_boundary += infinite_boundaries[next_boundary..]
+                                .partition_point(|&bound| bound < row.time_seconds);
+                        }
+                    }
+                    SolveBucketKey::Infinite(next_boundary - first_boundary)
+                }
                 GainSolveInterval::Integration => SolveBucketKey::Integration {
                     time_bits: row.time_seconds.to_bits(),
                     interval_bits: if combine.spectral_windows {
@@ -369,6 +396,37 @@ pub(super) fn bucketed_rows(
             (row, base_key, bucket_key)
         })
         .collect()
+}
+
+/// Follow MSIter2's enforced time bounds for `solint='inf'`. The first
+/// selected row of each scan/field group supplies TIME, even if that row
+/// is later excluded from the solve. The initial bound only sets the origin.
+fn enforced_time_boundaries(rows: &[SelectedSolveRow], combine: GainSolveCombine) -> Vec<f64> {
+    if combine.scans && combine.fields {
+        return Vec::new();
+    }
+    let mut first_rows = BTreeMap::<(i32, i32), &SelectedSolveRow>::new();
+    for row in rows {
+        let field = if combine.fields { 0 } else { row.field_id };
+        let first = first_rows.entry((row.scan_number, field)).or_insert(row);
+        if row.row_index < first.row_index {
+            *first = row;
+        }
+    }
+    let mut boundaries = Vec::new();
+    let mut prior_key = None;
+    for ((scan, field), row) in first_rows {
+        if prior_key.is_some_and(|(prior_scan, prior_field)| {
+            (!combine.scans && scan != prior_scan) || field != prior_field
+        }) && row.time_seconds.is_finite()
+        {
+            boundaries.push(time_bin_origin(row.time_seconds));
+        }
+        prior_key = Some((scan, field));
+    }
+    boundaries.sort_unstable_by(f64::total_cmp);
+    boundaries.dedup();
+    boundaries
 }
 
 pub(crate) fn time_bin_origin(first_time: f64) -> f64 {
