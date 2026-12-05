@@ -155,23 +155,73 @@ std::vector<Row> updated_long_string_rows() {
 // Update the long-string table in place: shrink a scalar and a fixed array
 // that span several buckets, grow a variable array into the buckets that
 // frees, append a row of a long scalar; then reopen it and check every cell.
-void update_ssm_long_strings_impl(const std::string& path) {
+void update_ssm_long_strings_impl(const std::string& path, bool repeat) {
+    auto rows = updated_long_string_rows();
+    if (repeat) rows.push_back(rows.back());
     {
         casacore::Table table(path, casacore::Table::Update);
         casacore::ScalarColumn<casacore::String> name(table, "NAME");
         casacore::ArrayColumn<casacore::String> fixed(table, "FIXED");
         casacore::ArrayColumn<casacore::String> variable(table, "VARIABLE");
-        const std::vector<Row> rows = updated_long_string_rows();
-        name.put(0, rows[0].name);
-        fixed.put(0, strings(rows[0].fixed));
-        variable.put(2, strings(rows[2].variable));
+        const auto row = table.nrow();
+        if (row + 1 != rows.size()) throw std::runtime_error("unexpected long-string row count");
+        if (!repeat) {
+            name.put(0, rows[0].name);
+            fixed.put(0, strings(rows[0].fixed));
+            variable.put(2, strings(rows[2].variable));
+        }
         table.addRow(1);
-        name.put(3, rows[3].name);
-        fixed.put(3, strings(rows[3].fixed));
-        variable.put(3, strings(rows[3].variable));
+        name.put(row, rows[row].name);
+        fixed.put(row, strings(rows[row].fixed));
+        variable.put(row, strings(rows[row].variable));
         table.flush();
     }
-    require_rows(path, updated_long_string_rows());
+    require_rows(path, rows);
+}
+
+// Exercise the index replacement of an ordinary table with 32 rows per
+// 1 KiB bucket. A string reference and a 20-byte fixed array occupy each row.
+casacore::Vector<casacore::uChar> index_row_block(casacore::rownr_t row) {
+    casacore::Vector<casacore::uChar> values(20);
+    for (size_t column = 0; column < values.nelements(); ++column) {
+        values(column) = static_cast<casacore::uChar>((row + column * 13) % 251);
+    }
+    return values;
+}
+
+void append_ssm_index_rows_impl(const std::string& path, uint32_t count) {
+    casacore::rownr_t end;
+    {
+        casacore::Table table(path, casacore::Table::Update);
+        const auto start = table.nrow();
+        end = start + count;
+        table.addRow(count);
+        casacore::ScalarColumn<casacore::String> names(table, "NAME");
+        casacore::ArrayColumn<casacore::uChar> blocks(table, "BLOCK");
+        for (auto row = start; row < end; ++row) {
+            names.put(row, std::to_string(row));
+            blocks.put(row, index_row_block(row));
+        }
+        table.flush();
+    }
+    casacore::Table table(path, casacore::Table::Old);
+    casacore::ScalarColumn<casacore::String> names(table, "NAME");
+    casacore::ArrayColumn<casacore::uChar> blocks(table, "BLOCK");
+    if (table.nrow() != end) throw std::runtime_error("unexpected row count after append");
+    for (casacore::rownr_t row = 0; row < end; ++row) {
+        const casacore::Vector<casacore::uChar> values(blocks(row));
+        const auto expected = index_row_block(row);
+        const casacore::String name = names(row);
+        if (static_cast<const std::string&>(name) != std::to_string(row)
+            || values.nelements() != expected.nelements()) {
+            throw std::runtime_error("incorrect row " + std::to_string(row));
+        }
+        for (size_t element = 0; element < values.nelements(); ++element) {
+            if (values(element) != expected(element)) {
+                throw std::runtime_error("incorrect BLOCK in row " + std::to_string(row));
+            }
+        }
+    }
 }
 
 // casacore's account of the StandardStMan holding column NAME, as
@@ -231,8 +281,13 @@ int32_t cpp_table_write_ssm_long_strings_by_column(const char* path, int32_t big
     } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
     } catch (...) { *out_error = make_error("unknown exception"); return -1; }
 }
-int32_t cpp_table_update_ssm_long_strings(const char* path, char** out_error) {
-    try { update_ssm_long_strings_impl(path); return 0;
+int32_t cpp_table_update_ssm_long_strings(const char* path, int32_t repeat, char** out_error) {
+    try { update_ssm_long_strings_impl(path, repeat != 0); return 0;
+    } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
+    } catch (...) { *out_error = make_error("unknown exception"); return -1; }
+}
+int32_t cpp_table_append_ssm_index_rows(const char* path, uint32_t count, char** out_error) {
+    try { append_ssm_index_rows_impl(path, count); return 0;
     } catch (const std::exception& e) { *out_error = make_error(e.what()); return -1;
     } catch (...) { *out_error = make_error("unknown exception"); return -1; }
 }

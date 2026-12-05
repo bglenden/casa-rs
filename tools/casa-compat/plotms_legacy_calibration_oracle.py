@@ -5,7 +5,6 @@
 import argparse
 from contextlib import chdir
 import hashlib
-import os
 from pathlib import Path
 import shutil
 from unittest.mock import patch
@@ -208,7 +207,6 @@ def render(root, native, name, request, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--native-bin", type=Path, required=True)
     parser.add_argument("--app-run", type=Path)
     args = parser.parse_args()
     root = args.work.resolve()
@@ -216,7 +214,6 @@ def main():
     root.mkdir()
     casa_dir.mkdir()
     native_dir.mkdir()
-    os.environ["CASARS_MSEXPLORE_BIN"] = str(args.native_bin.resolve())
     from casars.tasks import plotms as native
 
     assert casa.version_string() == "6.7.6.14"

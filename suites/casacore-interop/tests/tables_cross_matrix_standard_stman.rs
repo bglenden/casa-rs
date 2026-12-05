@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #![cfg(feature = "cpp-interop-tests")]
 
+#[path = "standard_stman_index_laws/mod.rs"]
+mod index_laws;
+
 use casa_core::{
     ArrayValue, Complex32, Complex64, PrimitiveType, RecordField, RecordValue, ScalarValue, Value,
 };
@@ -890,6 +893,7 @@ fn ssm_long_strings_update_in_casacore_as_casacores_own() {
         // The small index starts after its chain header, which names no
         // next bucket twice.
         assert_eq!(written.index_bucket_offset, 8, "{endian:?}: as written");
+        index_laws::assert_chain(&ours, &written);
         assert_same_string_buckets(
             &ours,
             &theirs,
@@ -909,6 +913,10 @@ fn ssm_long_strings_update_in_casacore_as_casacores_own() {
         let rewritten = statistics(&ours);
         println!("{endian:?} as updated: {rewritten:?}");
         assert_eq!(rewritten, statistics(&theirs), "{endian:?}: as updated");
+        assert_eq!(
+            rewritten.index_bucket_offset,
+            (8 + (SSM_BUCKET_BYTES - 8) / 2) as i64
+        );
         // casacore rewrote the index into the other half of its bucket.
         assert_eq!(
             rewritten.first_index_bucket, written.first_index_bucket,
@@ -922,7 +930,27 @@ fn ssm_long_strings_update_in_casacore_as_casacores_own() {
             "{endian:?}: no buckets reused"
         );
         for path in [&ours, &theirs] {
+            index_laws::assert_chain(path, &rewritten);
             read_and_verify(&updated, ManagerKind::StandardStMan, path)
+                .unwrap_or_else(|error| panic!("{endian:?} {}: {error}", path.display()));
+        }
+        let mut twice = updated.clone();
+        twice
+            .rows
+            .push(twice.rows.last().expect("last row").clone());
+        for path in [&ours, &theirs] {
+            TableOracle::rewrite_ssm_long_strings_index(path).expect("casacore rewrites the index");
+            let rewritten_again = statistics(path);
+            assert_eq!(
+                rewritten_again.first_index_bucket,
+                written.first_index_bucket
+            );
+            assert_eq!(
+                rewritten_again.index_bucket_offset, 8,
+                "{endian:?}: rewritten twice"
+            );
+            index_laws::assert_chain(path, &rewritten_again);
+            read_and_verify(&twice, ManagerKind::StandardStMan, path)
                 .unwrap_or_else(|error| panic!("{endian:?} {}: {error}", path.display()));
         }
     }

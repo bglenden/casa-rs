@@ -405,8 +405,8 @@ fn a_mosaic_weight_pass_on_region_owners_matches_one_worker() {
 
 /// #763 review (Astra, finding 3): a setup refused after the fit chose its
 /// workers still reports the choice and why. Briggs weighting at 512 pixels
-/// on a 4,096,000-byte budget: the fit finds that no count fits and takes
-/// one, and the imaging weights are then refused.
+/// with 4,096,000 bytes beside MAIN tile staging: the fit finds that no
+/// count fits and takes one, and the imaging weights are then refused.
 #[test]
 fn a_refused_setup_reports_the_workers_it_chose() {
     let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
@@ -427,7 +427,7 @@ fn a_refused_setup_reports_the_workers_it_chose() {
             }),
         ),
         4,
-        4_096_000,
+        4_096_000 + source_tile_staging(&measurement_set),
         &summary,
     );
     assert!(outcome.is_err(), "the budget does not hold the run");

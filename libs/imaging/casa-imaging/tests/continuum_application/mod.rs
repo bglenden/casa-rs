@@ -30,6 +30,34 @@ use serde_json::json;
 const PRODUCT_SUFFIXES: [&str; 6] = [".psf", ".residual", ".model", ".image", ".sumwt", ".mask"];
 const DIRTY_PRODUCT_SUFFIXES: [&str; 5] = [".psf", ".residual", ".model", ".image", ".sumwt"];
 
+/// The staged MAIN array read shared by the alternative pass configurations.
+/// Keep a fixture's imaging budget independent of its physical tile shape.
+fn source_tile_staging(measurement_set: &Path) -> u64 {
+    let measurement_set = MeasurementSet::open(measurement_set).expect("open fixture");
+    let main = measurement_set.main_table();
+    [
+        "DATA",
+        "FLAG",
+        "UVW",
+        "WEIGHT",
+        "WEIGHT_SPECTRUM",
+        "SIGMA",
+        "SIGMA_SPECTRUM",
+    ]
+    .into_iter()
+    .filter(|name| {
+        main.schema()
+            .is_some_and(|schema| schema.contains_column(name))
+    })
+    .map(|name| {
+        main.column_accessor(name)
+            .and_then(|column| column.array_batch_read_buffer_bytes())
+            .expect("fixture tile staging") as u64
+    })
+    .max()
+    .unwrap_or(0)
+}
+
 fn assert_real_agreement<T: Copy + Into<f64>>(expected: &[T], actual: &[T]) {
     assert_eq!(expected.len(), actual.len());
     let scale = expected

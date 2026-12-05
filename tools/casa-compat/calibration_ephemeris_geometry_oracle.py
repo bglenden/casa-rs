@@ -4,7 +4,6 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 
 import casatasks as casa
@@ -173,13 +172,8 @@ def check_upper_boundary(root, moving, native, last_epoch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', required=True, type=Path)
-    parser.add_argument('--calibrate-bin', required=True, type=Path)
-    parser.add_argument('--msexplore-bin', required=True, type=Path)
     options = parser.parse_args()
     assert casa.version_string() == '6.7.6.14'
-    os.environ['CASARS_CALIBRATE_BIN'] = str(options.calibrate_bin.resolve())
-    os.environ['CASARS_MSEXPLORE_BIN'] = str(options.msexplore_bin.resolve())
-    os.environ['CASARS_REQUIRE_TASK_BINARIES'] = '1'
     from casars import tasks
 
     root = options.work.resolve()

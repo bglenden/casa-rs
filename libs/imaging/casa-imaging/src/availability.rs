@@ -144,9 +144,9 @@ impl Error for ImplementationUnavailable {}
 /// admits the problem there and the GPU route has been compared with the
 /// CPU's end to end (`gpu_checked`), and the CPU otherwise: off macOS,
 /// without a device, for the W and AW kernel sets, for an explicit
-/// `gridprecision = f64`, and for outlier fields, polarizations other than
-/// Stokes I and visibility writes. A mosaic goes to the GPU since its
-/// Metal laws landed (#787; the owner kept `auto`'s rule, 2026-10-19).
+/// `gridprecision = f64`, and for combinations outside the T1 Metal laws.
+/// A mosaic goes to the GPU since its Metal laws landed (#787; the owner
+/// kept `auto`'s rule, 2026-10-19).
 #[must_use]
 pub fn resolve_backend(
     problem: &CompiledProblem,
@@ -167,21 +167,42 @@ pub fn resolve_backend(
     }
 }
 
-/// Whether the T1 Metal laws compare `problem`'s GPU route with the CPU's:
-/// one image domain, with or without facets, in any basis, imaging Stokes I
-/// and writing no visibilities. Outlier fields, other polarizations and
-/// `MODEL_DATA` or `CORRECTED_DATA` written from GPU predictions run on the
-/// GPU when asked for, but `auto` keeps them on the CPU until a Metal law
-/// covers them (review of #723).
+/// Whether a T1 law compares this GPU route with the CPU. The existing
+/// single-domain Stokes I route covers all admitted bases. Issue #822 adds
+/// separate standard MFS laws for full Stokes, one outlier and MODEL_DATA.
 fn gpu_checked(problem: &CompiledProblem) -> bool {
-    problem.geometry().domains().len() == 1
-        && problem.reconstruction().polarization().coordinates()
-            == [PolarizationCoordinate::StokesI]
-        && problem
-            .observation_transaction()
-            .write_set()
-            .visibility_columns()
-            .is_empty()
+    use PolarizationCoordinate::{StokesI, StokesQ, StokesU, StokesV};
+
+    let domains = problem.geometry().domains().len();
+    let coordinates = problem.reconstruction().polarization().coordinates();
+    let writes = problem
+        .observation_transaction()
+        .write_set()
+        .visibility_columns();
+    if domains == 1 && coordinates == [StokesI] && writes.is_empty() {
+        return true;
+    }
+
+    let standard_hogbom_mfs = crate::imaging::standard_kernel_set(problem)
+        && problem.observation().sources().len() == 1
+        && problem.weighting().scheme() == WeightingScheme::Natural
+        && matches!(
+            problem.reconstruction().basis(),
+            ReconstructionBasis::Constant
+        )
+        && matches!(
+            problem.reconstruction().algorithm(),
+            ReconstructionAlgorithm::Hogbom
+        )
+        && !problem
+            .required_capabilities()
+            .contains(&RequiredCapability::FacetedGeometry);
+    standard_hogbom_mfs
+        && match (domains, coordinates, writes) {
+            (1, [StokesI, StokesQ, StokesU, StokesV], []) | (2, [StokesI], []) => true,
+            (1, [StokesI], [access]) => access.column() == MsColumnKind::ModelData,
+            _ => false,
+        }
 }
 
 /// Require the installed implementation to run `problem` on `backend` at

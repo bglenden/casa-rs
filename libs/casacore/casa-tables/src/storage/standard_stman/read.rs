@@ -149,21 +149,8 @@ pub(crate) fn read_ssm_file_columns(
                     })?;
                     let value = if col_desc.is_record() {
                         match value {
-                            Some(Value::Array(ArrayValue::UInt8(bytes))) => {
-                                if bytes.ndim() != 1 {
-                                    return Err(StorageError::FormatMismatch(format!(
-                                        "SSM record column '{}' row {} expected 1-D u8 payload, got shape {:?}",
-                                        col_desc.col_name,
-                                        row_idx,
-                                        bytes.shape()
-                                    )));
-                                }
-                                let raw_bytes: Vec<u8> = bytes.iter().copied().collect();
-                                Some(Value::Record(
-                                    super::super::table_control::deserialize_record_from_uchar(
-                                        &raw_bytes,
-                                    )?,
-                                ))
+                            Some(Value::Array(array)) => {
+                                Some(Value::Record(decode_ssm_record(array, col_desc, row_idx)?))
                             }
                             Some(other) => {
                                 return Err(StorageError::FormatMismatch(format!(
@@ -662,6 +649,29 @@ pub(super) fn read_ssm_indirect_cell(
         ))),
         None => Ok(None),
     }
+}
+
+pub(super) fn decode_ssm_record(
+    array: ArrayValue,
+    desc: &ColumnDescContents,
+    row: usize,
+) -> Result<casa_core::RecordValue, StorageError> {
+    let values = match &array {
+        ArrayValue::UInt8(bytes) if bytes.ndim() == 1 => bytes,
+        _ => {
+            return Err(StorageError::FormatMismatch(format!(
+                "SSM record column '{}' row {row} expected a 1-D u8 payload, got {:?} {:?}",
+                desc.col_name,
+                array.primitive_type(),
+                array.shape(),
+            )));
+        }
+    };
+    if let Some(bytes) = values.as_slice() {
+        return super::super::table_control::deserialize_record_from_uchar(bytes);
+    }
+    let bytes: Vec<u8> = values.iter().copied().collect();
+    super::super::table_control::deserialize_record_from_uchar(&bytes)
 }
 
 #[allow(clippy::too_many_arguments)]

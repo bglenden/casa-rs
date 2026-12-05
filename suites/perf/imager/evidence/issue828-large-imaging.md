@@ -1,0 +1,67 @@
+# Large-image controls for full Stokes, PB correction and masking
+
+Truth class: current descriptive
+Last reality check: 2026-12-04
+Verification: just docs-check
+
+Single-sample controls on an Apple M2 compared the native Python `tclean` with
+CASA 6.7.6.14 on matching inputs. Background load was uncontrolled. The wall
+times are measured in seconds around the task call.
+The [comparison record](artifacts/issue828-large-imaging.json) has the
+requests, stop codes, per-product results and peak resident sets where recorded.
+[Performance survey](https://github.com/bglenden/casa-rs/issues/449#issuecomment-6228364613) ·
+[Issue 828](https://github.com/bglenden/casa-rs/issues/828)
+
+| Mode | Grid | Major cycles / iterations | CASA | CPU serial | CPU parallel | Metal | Worst normalized RMS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full Stokes IQUV | 1024² | 10 / 25 | 15.08 | 4.50 | 4.55 | 6.34 | 2.30 × 10⁻⁴ |
+| Primary-beam correction | 1024² | 10 / 25 | 7.13 | 1.70 | 1.79 | 1.90 | 2.30 × 10⁻⁴ |
+| Flat-sky mosaic | 768² | 1 / 0 | 87.29 | 50.30 | 64.40 | 26.93 | 1.75 × 10⁻⁵ |
+| Active auto-multithresh | 1024² | 10 / 25 | 59.93 | 3.48 | 7.93 | 3.41 | 2.30 × 10⁻⁴ |
+
+The three standard-gridder rows use the public ALMA polarization-calibration
+fixture shaped for the representative CASA full-Stokes oracle at
+CASAtestdata revision `5e48637233019176f328ab4552e96395ab967581`.
+The flat-sky row uses fields `0,3~40` and all four spectral windows of the
+flagged calibrated Sunspot Band 6 interferometer data. Every compared product
+had an exact validity mask and passed the coordinate, unit and numerical
+checks. The flat-sky comparison covers `.image`, `.residual`, `.psf`,
+`.sumwt` and `.pb`. The PB-correction row also compares `.image.pbcor`.
+[Full-Stokes oracle recipe](../../../../tools/science/issue607_full_stokes_oracle.py) ·
+[Sunspot calibration input](https://bulk.cv.nrao.edu/almadata/public/casaguides/Sunspot_Band6_6.6.6/)
+
+## Automatic-mask preparation
+
+Using the native CLI stage summary, both automatic and fixed-mask runs
+completed 10 major cycles, including the initial image formation, and 25
+iterations. The fixed-mask control starts with the automatic CPU run's final
+mask. The timed preparation phase includes mask formation, PSF measurements
+and residual statistics. Its time covers the entire phase.
+
+| Backend | Worker count | Auto-mask preparation total | Fixed-mask preparation total |
+| --- | ---: | ---: | ---: |
+| CPU f64 | 1 | 1.035 s | 0.278 s |
+| CPU f64 | 4 | 1.050 s | 0.254 s |
+| Metal f32 | 1 | 0.924 s | 0.207 s |
+
+The stage records include the final convergence check and carry one
+preparation sample per boundary. The automatic run used
+`sidelobethreshold=0.5`, `noisethreshold=1`, `lownoisethreshold=0.5` and
+`minbeamfrac=0`. The default thresholds yielded an empty mask and no clean
+iterations on this fixture.
+
+## Briggs cube and outlier controls
+
+An eight-channel 768² ALMA clean cube with Briggs robust 0.5 and
+`perchanweightdensity=True` differed before deconvolution. At zero iterations,
+the CPU PSF and residual had normalized RMS differences of 1.343 and 0.755.
+A shared-density Briggs control reduced the PSF difference to 4.15 × 10⁻³.
+The natural-weighted control passed at 3.11 × 10⁻⁴ or better. These runs localize
+the largest cube discrepancy to the weighting-dependent paths.
+
+A separate 1024² two-domain Wave 1 synthetic VLA run reached two major cycles
+and 50 aggregate iterations on each provider. The restored, residual, model,
+PSF and sum-weight products passed in both domains for every tested backend.
+The outlier mask had four CASA-only support pixels immediately beside its
+horizontal circle boundary, yielding a normalized RMS difference of
+4.10 × 10⁻³ on that mask. The outlier and Briggs cube remain open.

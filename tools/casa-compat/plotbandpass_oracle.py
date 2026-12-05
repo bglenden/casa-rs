@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Compare CASA 6.7.6.14 and casars plotbandpass data and products.
 
-Run with the pinned CASA interpreter, a built casars Python package, and
-CASARS_CALIBRATE_BIN pointing at calibrate. The PDF cases use the local
+Run with the pinned CASA interpreter and an installed casars Python package.
+The PDF cases use the local
 ImageMagick, Ghostscript and pdfinfo executables.
 """
 

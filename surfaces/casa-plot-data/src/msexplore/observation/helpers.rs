@@ -75,6 +75,13 @@ pub(super) fn series_group_for(color_by: MsColorAxis, ids: &SampleIds<'_>) -> Se
                 label: name,
             }
         }
+        MsColorAxis::Antenna1 => {
+            let antenna = ids.baseline.antenna1.0;
+            SeriesGroup {
+                key: format!("antenna1-{antenna}"),
+                label: format!("Antenna {antenna}"),
+            }
+        }
         MsColorAxis::Baseline => {
             let a1 = &ids.catalogue.antennas[ids.baseline.antenna1.0 as usize].name;
             let a2 = &ids.catalogue.antennas[ids.baseline.antenna2.0 as usize].name;

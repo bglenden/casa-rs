@@ -24,7 +24,7 @@ pub enum ModelColumnWrite {
 pub enum CorrectedDataWrite {
     /// Leave `CORRECTED_DATA` unchanged.
     Disabled,
-    /// Replace only output-role selected cells in an existing owner-tracked column.
+    /// Replace only output-role selected cells, creating the column when the store permits it.
     SelectedOutputRows,
 }
 
@@ -111,8 +111,9 @@ impl ObservationReadSet {
 ///
 /// The writer creates `MODEL_DATA` when MAIN lacks it, filled with CASA's
 /// initial model as tclean creates it (1, and 0 in the cross hands), so
-/// cells the run does not predict hold that model; `CORRECTED_DATA` must
-/// already exist.
+/// cells the run does not predict hold that model. A new `CORRECTED_DATA`
+/// starts with the original DATA, so samples outside the fitted selection
+/// keep their uncorrected values.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectedVisibilityWriteAccess {
     measurement_set: usize,
@@ -178,7 +179,7 @@ impl ObservationTransactionContract {
 /// Compile exact MeasurementSet read/write sets from one immutable snapshot.
 ///
 /// The read set is derived rather than caller-supplied. A `CORRECTED_DATA`
-/// write is refused here, before any work, when MAIN has no such column.
+/// write requires a column already present or a store that allows adding it.
 pub fn compile_observation_transaction(
     snapshot: &ObservationSnapshot,
     requirements: ObservationTransactionRequirements,
@@ -212,7 +213,7 @@ pub fn compile_observation_transaction(
             });
         }
         if let Some(transform) = transform {
-            if !source.corrected_data_present() {
+            if !source.corrected_data_present() && !source.corrected_data_creatable() {
                 return Err(ObservationTransactionCompileError::MissingCorrectedDataDestination);
             }
             visibility_columns.push(SelectedVisibilityWriteAccess {

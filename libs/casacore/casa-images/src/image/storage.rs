@@ -228,10 +228,12 @@ impl<T: ImagePixel> PagedImage<T> {
     }
 
     fn tiled_map_sequence(table: &Table) -> Option<u32> {
+        // The direct reader treats the first cube as the whole image.
+        // Row-oriented managers must resolve the map cell through the table.
         table
             .data_manager_info()
             .iter()
-            .find(|manager| manager.dm_type.starts_with("Tiled") && manager.columns == [MAP_COLUMN])
+            .find(|manager| manager.dm_type == "TiledCellStMan" && manager.columns == [MAP_COLUMN])
             .map(|manager| manager.seq_nr)
     }
 

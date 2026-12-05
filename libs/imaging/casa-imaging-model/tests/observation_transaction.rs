@@ -247,29 +247,31 @@ fn a_corrected_data_write_without_the_column_is_refused_at_compile() {
 }
 
 #[test]
-fn corrected_data_write_needs_the_column_and_writes_output_role_channels_only() {
-    let snapshot = compile_observation(ObservationSnapshotInput::new(vec![
+fn an_existing_or_creatable_corrected_data_write_selects_only_output_role_channels() {
+    for source in [
         common::observation_source_with_corrected_data(10, true),
-    ]))
-    .expect("compile observation with CORRECTED_DATA destination");
-    let transform = one_channel_transform();
-    let problem = compile_transaction_with_transform(
-        snapshot,
-        ObservationTransactionRequirements::new(ModelColumnWrite::Disabled)
-            .with_corrected_data_write(CorrectedDataWrite::SelectedOutputRows),
-        Some(transform),
-    );
-
-    let writes = problem
-        .observation_transaction()
-        .write_set()
-        .visibility_columns();
-    assert_eq!(writes.len(), 1);
-    assert_eq!(writes[0].column(), MsColumnKind::CorrectedData);
-    assert_eq!(
-        writes[0].selection().spectral_windows()[0].channel_indices(),
-        &[0]
-    );
+        common::observation_source_with_corrected_data(10, false)
+            .with_corrected_data_creation(true),
+    ] {
+        let snapshot = compile_observation(ObservationSnapshotInput::new(vec![source]))
+            .expect("compile observation with a CORRECTED_DATA destination");
+        let problem = compile_transaction_with_transform(
+            snapshot,
+            ObservationTransactionRequirements::new(ModelColumnWrite::Disabled)
+                .with_corrected_data_write(CorrectedDataWrite::SelectedOutputRows),
+            Some(one_channel_transform()),
+        );
+        let writes = problem
+            .observation_transaction()
+            .write_set()
+            .visibility_columns();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].column(), MsColumnKind::CorrectedData);
+        assert_eq!(
+            writes[0].selection().spectral_windows()[0].channel_indices(),
+            &[0]
+        );
+    }
 }
 
 #[test]

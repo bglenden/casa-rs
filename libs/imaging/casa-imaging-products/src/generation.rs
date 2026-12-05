@@ -426,6 +426,7 @@ impl<'a, 'inputs> MemberWindows<'a, 'inputs> {
             ProductRole::Model(ProductTerm::Single | ProductTerm::Taylor(0))
                 | ProductRole::CleanMask
         );
+        let mut restore_fft = None;
         for channel in channels.clone() {
             for polarization in 0..self.inputs.normal_state().polarization_count() {
                 let local = channel - channels.start;
@@ -456,6 +457,7 @@ impl<'a, 'inputs> MemberWindows<'a, 'inputs> {
                         (channel, polarization, local),
                         saved_mask,
                         saved_model.as_ref(),
+                        &mut restore_fft,
                     )?;
                 }
             }
@@ -533,6 +535,7 @@ impl<'a, 'inputs> MemberWindows<'a, 'inputs> {
         (channel, polarization, local_channel): (usize, usize, usize),
         saved_mask: Option<Option<&[bool]>>,
         saved_model: Option<&ndarray::ArrayD<f32>>,
+        restore_fft: &mut Option<casa_fft::Fft2<f64>>,
     ) -> Result<(), ProductsError> {
         let plane =
             self.inputs
@@ -565,20 +568,23 @@ impl<'a, 'inputs> MemberWindows<'a, 'inputs> {
         let beam_index =
             (self.domain_ordinal * self.inputs.normal_state().channel_count() + channel) * planes
                 + polarization;
-        let mut values = produce_plane_member(&PlaneMemberRequest {
-            member: self.member,
-            inputs: self.inputs,
-            plane: &plane,
-            domain_ordinal: self.domain_ordinal,
-            polarization,
-            reuses_single_psf: self.planned.reuses_single_psf,
-            saved_weighted_residual: self.planned.saved_weighted_residual,
-            saved_cube_model_plane: saved_model,
-            fitted_beam: self.fitted_beams.get(beam_index).copied().flatten(),
-            restoring_beam: self.restoring_beams.get(beam_index).copied().flatten(),
-            primary_beam_model: self.planned.primary_beam_model,
-            fft_threads: self.fft_threads,
-        })?;
+        let mut values = produce_plane_member(
+            &PlaneMemberRequest {
+                member: self.member,
+                inputs: self.inputs,
+                plane: &plane,
+                domain_ordinal: self.domain_ordinal,
+                polarization,
+                reuses_single_psf: self.planned.reuses_single_psf,
+                saved_weighted_residual: self.planned.saved_weighted_residual,
+                saved_cube_model_plane: saved_model,
+                fitted_beam: self.fitted_beams.get(beam_index).copied().flatten(),
+                restoring_beam: self.restoring_beams.get(beam_index).copied().flatten(),
+                primary_beam_model: self.planned.primary_beam_model,
+                fft_threads: self.fft_threads,
+            },
+            restore_fft,
+        )?;
         if matches!(self.member.role, ProductRole::Residual(ProductTerm::Single))
             && let Some(mean_pb) = self.inputs.cube_taylor_primary_beam()
         {

@@ -5,7 +5,6 @@
 import argparse
 from contextlib import contextmanager
 import inspect
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -193,12 +192,9 @@ def compare(root, native, vis, source, name, options, *, in_place=False, fringe_
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', required=True, type=Path)
-    parser.add_argument('--native-bin', required=True, type=Path)
     args = parser.parse_args()
     root = args.work.resolve()
     root.mkdir()
-    os.environ['CASARS_CALIBRATE_BIN'] = str(args.native_bin.resolve())
-    os.environ['CASARS_REQUIRE_TASK_BINARIES'] = '1'
     from casars import tasks as native
     assert casa.version_string() == '6.7.6.14'
     assert list(inspect.signature(casa.smoothcal).parameters.values()) == [

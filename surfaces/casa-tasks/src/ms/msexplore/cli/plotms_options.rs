@@ -840,6 +840,7 @@ pub(super) fn options_from_plotms(
         .map_err(TaskFailure::validation)?;
     let document_axes = x_axis.is_visibility_math()
         || y_axis.is_visibility_math()
+        || (y_axis2.is_none() && x_axis.is_uv_weight_pair(y_axis))
         || (avgtime.is_some_and(|interval| interval != 0.0)
             && [x_axis, y_axis].contains(&MsAxis::WeightSpectrum))
         || plotms_row_axes::array_horizontal_pair(x_axis, y_axis)

@@ -3561,6 +3561,17 @@ leave them as they were. casa-rs never writes an input: the output's
 `HISTORY` holds what the creating task records of itself
 (`CreationOptions::history`), and the inputs' `HISTORY` is a declared loss.
 
+## `concat` truncates an absolute table path at a space
+
+CASA 6.7.6.14 fails before concatenating the W49A guide MeasurementSets
+when their working directory contains spaces. `casatasks.private.mslisthelper`
+splits its `listobs` `Table:` line on every space and retains only the
+first part of the absolute path. A run under `/Volumes/Extra Storage (not
+encrypted)/` therefore tries to open `/Volumes/Extra`. The paired control
+split the line after the `Table:` label once and CASA completed the same
+`concat` call. Native task paths preserve spaces through path arguments.
+[W49A replay](tutorial-parity/w49a.md)
+
 ## `tclean` reads a `uvtaper` with no unit as radians
 
 - Status: CASA bug; casa-rs refuses the value (#841 Phase 6b)
@@ -10829,6 +10840,20 @@ that the cache leaves empty. The explicit axis validation permits real-valued pl
 casa-rs reads the real values directly. The regression checks the same
 selected samples against CASA's successful signed amplitude export, which
 has the same coordinates for float cells (#1032).
+
+## A writer waits for a retained casa-rs imaging read
+
+With casacore's `AutoLocking`, a waiting writer adds a request to
+`table.lock`. A casacore reader can release its lock when it inspects that
+list. A casa-rs imaging observation keeps its read locks while it uses the
+source catalogue, row index and visibility samples. A separate CASA writer
+waits until that observation releases its locks.
+
+Imaging reuses the catalogue and indexed rows across passes. Keeping the
+locks prevents a concurrent writer from changing the selected data or its
+metadata between those passes. See
+[ADR-0008](adr/0008-casacore-storage-and-bounded-measurementset-writes.md)
+and [#694](https://github.com/bglenden/casa-rs/issues/694).
 
 ## Clearcal releases a caller's explicit table lock
 

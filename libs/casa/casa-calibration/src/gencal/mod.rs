@@ -20,7 +20,6 @@ pub(crate) use switched_power::CORRELATOR_EFFICIENCY as EVLA_CORRELATOR_EFFICIEN
 pub(crate) use switched_power::input_paths as switched_power_input_paths;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
 use std::path::{Path, PathBuf};
 
 use casa_core::{
@@ -1465,16 +1464,7 @@ fn f32_column(values: &[f32]) -> ArrayValue {
     )
 }
 
-/// Finds the default VLA gain-curve table in the discovered measures runtime.
-pub fn default_vla_gaincurve_table() -> Option<PathBuf> {
-    if let Ok(path) = env::var("CASA_RS_VLA_GAINCURVES") {
-        return Some(PathBuf::from(path));
-    }
-    if let Ok(path) = env::var("CASA_RS_MEASURESPATH") {
-        return Some(PathBuf::from(path).join("nrao/VLA/GainCurves"));
-    }
-    env::var_os("HOME").map(|home| PathBuf::from(home).join(".casa/data/nrao/VLA/GainCurves"))
-}
+pub use casa_measures::discover_vla_gaincurve_table as default_vla_gaincurve_table;
 
 #[cfg(test)]
 mod tests {

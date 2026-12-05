@@ -2,6 +2,17 @@
 
 use super::*;
 
+impl<T: ImageExprValue> MaskExprNode<'_, T> {
+    fn uses_lattice_index(&self) -> bool {
+        match self {
+            Self::IndexIn { .. } => true,
+            Self::Logical { lhs, rhs, .. } => lhs.uses_lattice_index() || rhs.uses_lattice_index(),
+            Self::Not { child } | Self::BooleanValidity { child } => child.uses_lattice_index(),
+            _ => false,
+        }
+    }
+}
+
 impl<'a, T: ImageExprValue> Clone for ImageExprBuilder<'a, T> {
     fn clone(&self) -> Self {
         Self {
@@ -657,6 +668,30 @@ impl<'a, T: ImageExprValue> ImageExprBuilder<'a, T> {
                 child: Box::new(self.node),
             },
         }
+    }
+
+    pub(crate) fn masked(self, condition: MaskExprBuilder<'a, T>) -> Result<Self, ImageError> {
+        if self.meta.shape.is_empty()
+            || (condition.shape.is_empty() && !condition.node.uses_lattice_index())
+        {
+            return Err(ImageError::InvalidMetadata(
+                "LELCondition: when using the [] operator, its operands cannot be scalars".into(),
+            ));
+        }
+        if !condition.shape.is_empty() && self.meta.shape != condition.shape {
+            return Err(ImageError::ShapeMismatch {
+                expected: self.meta.shape,
+                got: condition.shape,
+            });
+        }
+        Ok(Self {
+            node: NumericExprNode::Masked {
+                child: Box::new(self.node),
+                condition: Box::new(condition.node),
+            },
+            meta: self.meta,
+            expr_string: None,
+        })
     }
 
     /// Returns the propagated default pixel mask when it can be derived from

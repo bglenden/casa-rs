@@ -36,8 +36,8 @@ model as start model, and residual/convolved-model analysis panels.
 | CASA's interactive `default/inp/go` shell | External shell convenience. Both Python routes pass the same explicit task arguments and canonical defaults. |
 | Header inspection | Both routes call their native `imhead` on the original FITS. Native FITS import now follows casacore's legacy `FREQ-LSR`, uppercase `HZ`, `RESTFREQ` and FITS brightness-unit aliases. |
 | Image centre | The Guide supplies the observing direction explicitly. CASA measures the model centre at `18:00:00.03100 -022.59.59.602830`. The native simulation computes the centre during task preparation. |
-| FITS start model | Literal Guide `simanalyze(modelimage='...fits')` fails in CASA 6.7.6.14 with “Model image … is not a readable Table”. Both controlled routes use their **own** lossless `importfits` first. Native execution never invokes CASA. |
-| Stored observation time | Use the existing approved `simobserve_parity.casars_params` UTC/TAI comparison rule: native `hourangle='35s'` gives exactly the same stored TIME for the Guide's 2014 default date. Production defaults are unchanged. |
+| FITS start model | The literal Guide `simanalyze(modelimage='...fits')` fails in CASA 6.7.6.14 and the native RC1. CASA reports “Model image … is not a readable Table”. Both replay routes use their own lossless `importfits` first. |
+| Stored observation time | The native replay uses `hourangle='35s'` to compensate for CASA [storing TAI as UTC](../CASA%20(C%2B%2B)%20bugs.md#the-simulator-stores-tai-as-utc) at the Guide's 2014 reference date. Both columns are labelled UTC, use seconds, and are compared within one representable binary64 step. |
 | Screen display | External interactive display. Both evidence runs use headless `graphics='file'`, preserving every tutorial PNG and panel selection. The shared renderer also handles screen/both. |
 | Fidelity | Preserve CASA's original result, plus an independent CASA control changing only its `%f` floor to full precision. Native fidelity follows the existing [documented corrections](../CASA%20(C%2B%2B)%20bugs.md#simanalyze-writes-the-fidelitys-floor-to-six-decimal-places): full-precision floor and dimensionless ratio. |
 | Seven selected analysis panels | CASA warns about six axes, then draws fidelity over difference in the sixth panel. The native document retains both complete layers and their colour scales in that panel. |
@@ -46,9 +46,21 @@ model as start model, and residual/convolved-model analysis panels.
 
 ## Numerical and figure evidence
 
-The [machine-readable comparison](ppdisk-alma/comparison.json) records all
-15 image products, masks/units/coordinates/beams, the full 147,000-row MS,
-and the four figures' actual artists. Numerical acceptance is normalized
+On the RC1 follow-up replay, the two J2000-to-HADEC conversions at the same
+reference epoch and first antenna produced hour-angle offsets of
+`-29425.513573028766 s` (CASA) and `-29425.513573230226 s` (casa-rs).
+Adding the respective offsets to the leap-second-aligned reference time
+and the integration midpoint reproduced both stored values exactly.
+The roughly 0.20 µs difference in the hour-angle offsets crosses a
+rounding boundary when added to about 4.9 billion MJD seconds. TIME and
+TIME_CENTROID differ by one binary64 step (0.954 µs) on all 147,000 rows.
+The comparator checks the UTC frame and seconds unit before applying that
+one-step limit. Flags, weights and sigma still require exact equality.
+
+The [historical machine-readable comparison](ppdisk-alma/comparison.json)
+records the earlier run with exact stored TIME, all 15 image products,
+masks/units/coordinates/beams, the full 147,000-row MS, and the four
+figures' actual artists. Numerical acceptance is normalized
 RMS ≤0.001. The figure check compares every plotted sample/pixel, panel
 count, selection, axes, labels, units, display limits, markers, colours,
 statistics annotations and font sizes. Numerical limits use the same
@@ -73,7 +85,10 @@ of their versions; the current paired run is the scientific comparison.
 
 ## Reproduce
 
-Use separate output directories and the same model and antenna configuration.
+Use separate output directories and the same FITS model and antenna
+configuration. Pass the original FITS file as `--model`. The runner calls
+each engine's `importfits` before handing the resulting CASA image to
+`simanalyze`.
 Set `NATIVEPY` to a Python interpreter with the release wheel and plot
 extras, and `CASAPY` to the CASA 6.7.6.14 interpreter. Set up
 [measures data](../install.md#measures-data-and-antenna-configurations) for

@@ -11,21 +11,22 @@ pub(super) struct TileReadSessionFile {
 
 #[derive(Default)]
 pub(super) struct TileReadSession {
-    pub(super) table_id: Option<u64>,
+    manager_id: Option<u64>,
     pub(super) files: std::collections::HashMap<u32, TileReadSessionFile>,
     pub(super) recent_tiles: Vec<(SharedTileKey, Arc<[u8]>)>,
 }
 
 impl TileReadSession {
-    fn table_id(&mut self, table_path: &Path) -> u64 {
-        if let Some(id) = self.table_id {
+    fn manager_id(&mut self, table_path: &Path, sequence: u32) -> u64 {
+        if let Some(id) = self.manager_id {
             return id;
         }
+        let table_path = shared_cache::tile_cache_table_path(table_path);
         let mut cache = SHARED_TILE_CACHE
             .lock()
             .expect("shared tile cache lock poisoned");
-        let id = cache.table_id(table_path);
-        self.table_id = Some(id);
+        let id = cache.manager_id(&table_path, sequence);
+        self.manager_id = Some(id);
         id
     }
 
@@ -83,6 +84,12 @@ impl TileReadSession {
             let read_ahead_bytes = STREAMING_TILED_READ_AHEAD_BYTES
                 .min(useful_read_ahead_bytes)
                 .max(file_tile_bytes);
+            if read_ahead_bytes > session_file.read_ahead.capacity() {
+                // The next window replaces the preceding one. Release it
+                // before allocating and avoid geometric capacity growth.
+                session_file.read_ahead = Vec::new();
+                session_file.read_ahead.reserve_exact(read_ahead_bytes);
+            }
             session_file.read_ahead.resize(read_ahead_bytes, 0);
             let mut bytes_read = 0usize;
             while bytes_read < read_ahead_bytes {
@@ -178,6 +185,10 @@ pub(super) fn load_streamed_column_tile(
     let needs_swap = header.big_endian != cfg!(target_endian = "big");
     let file_pos =
         (cube.file_offset as usize + tile_index * bucket_size + col_offset_in_tile) as u64;
+    if tile_bytes > tile.capacity() {
+        *tile = Vec::new();
+        tile.reserve_exact(tile_bytes);
+    }
     tile.resize(tile_bytes, 0);
     session.read_tile_streamed(
         table_path,
@@ -229,11 +240,10 @@ pub(super) fn load_shared_column_tile(
     tile_index: usize,
     session: &mut TileReadSession,
 ) -> Result<Arc<[u8]>, StorageError> {
-    let table_id = session.table_id(table_path);
+    let manager_id = session.manager_id(table_path, dm_seq_nr);
     let tile_nelem: usize = cube.tile_shape.iter().product();
     let key = SharedTileKey {
-        table_id,
-        dm_seq_nr,
+        manager_id,
         cube_idx,
         target_col_idx,
         tile_index,

@@ -2,14 +2,13 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Alternate public Python lifecycle workflows on identical, validated inputs.
 
-Use CASA's Python with casars installed, after building release calibrate.
+Use CASA's Python with an optimized casars package installed.
 Import/startup is measured separately; repeated calls retain each package's
 actual public task-launch cost. The host must be idle during timing.
 """
 from __future__ import annotations
 import argparse
 import contextlib
-import io
 import json
 import os
 from pathlib import Path
@@ -21,6 +20,26 @@ import subprocess
 import sys
 import tempfile
 import time
+
+
+@contextlib.contextmanager
+def capture_stderr():
+    """Capture Python and native diagnostics written to process stderr."""
+    with tempfile.TemporaryFile(mode='w+t', encoding='utf-8', errors='replace') as output:
+        sys.stderr.flush()
+        inheritable = os.get_inheritable(2)
+        original = os.dup(2)
+        try:
+            os.dup2(output.fileno(), 2, inheritable=inheritable)
+            yield output
+        finally:
+            try:
+                sys.stderr.flush()
+            finally:
+                try:
+                    os.dup2(original, 2, inheritable=inheritable)
+                finally:
+                    os.close(original)
 
 
 def usage():
@@ -60,7 +79,7 @@ def cold_imports():
     return result
 
 
-def fresh_gaincal(vis, native_bin, root):
+def fresh_gaincal(vis, root):
     """First public call and memory in separate fresh Python processes."""
     root.mkdir(parents=True,exist_ok=True)
     probe = '''import importlib,json,resource,sys,time
@@ -82,7 +101,6 @@ print(json.dumps(dict(import_seconds=imports,task_wall_seconds=wall,task_cpu_sec
     result = {}
     for engine,module in [('casa','casatasks'),('native','casars.tasks')]:
         environment = os.environ.copy()
-        environment['CASARS_CALIBRATE_BIN'] = str(native_bin.resolve())
         if engine == 'native': environment.pop('LD_PRELOAD',None)
         started = time.perf_counter()
         process = subprocess.run([sys.executable,'-c',probe,module,vis,str(root/engine)],
@@ -99,7 +117,6 @@ print(json.dumps(dict(import_seconds=imports,task_wall_seconds=wall,task_cpu_sec
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--vis', type=Path, required=True, help='staged five-antenna FLUX/PHASE fixture')
-    parser.add_argument('--native-bin', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--repeats', type=int, default=5)
     parser.add_argument('--case', action='append', help='measure only these workflow labels (repeatable)')
@@ -108,7 +125,6 @@ def main():
     args = parser.parse_args()
     if args.cache == 'cold' and not hasattr(os, 'posix_fadvise'):
         parser.error('cold file-cache measurements require posix_fadvise')
-    os.environ['CASARS_CALIBRATE_BIN'] = str(args.native_bin.resolve())
     os.environ['CASA_RS_CALIBRATION_TIMING'] = '1'
     imports = {}
     started = time.perf_counter()
@@ -185,22 +201,21 @@ def main():
                     function = lambda: getattr(casa if engine=='casa' else native,task)(**{**kwargs,key:str(output)})
                 if args.cache == 'cold':
                     evict_files(vis, gain, output)
-                captured = io.StringIO()
-                before_io = block_io()
-                cpu = usage(); start = time.perf_counter()
-                preload = os.environ.pop('LD_PRELOAD',None) if engine == 'native' else None
-                try:
-                    with contextlib.redirect_stderr(captured): function()
-                finally:
-                    if preload is not None: os.environ['LD_PRELOAD'] = preload
-                elapsed = time.perf_counter()-start
-                after_cpu = usage()
+                with capture_stderr() as captured:
+                    before_io = block_io()
+                    cpu = usage()
+                    start = time.perf_counter()
+                    function()
+                    elapsed = time.perf_counter()-start
+                    after_cpu = usage()
+                    after_io = block_io()
+                    captured.seek(0)
+                    diagnostics = captured.read().splitlines()
                 cpu_elapsed = sum(after_cpu.values())-sum(cpu.values())
-                after_io = block_io()
                 phases = {}
                 peaks = []
                 worker_counts = []
-                for line in captured.getvalue().splitlines():
+                for line in diagnostics:
                     if line.startswith('calibration_phase '):
                         _,name,value=line.split();phases[name]=phases.get(name,0.0)+float(value)
                     elif line.startswith('calibration_peak_rss_kib '):
@@ -231,14 +246,16 @@ def main():
             evidence['runs'][label] = dict(selected_rows=selected_rows,selected_data_bytes=selected_rows*(samples//rows)*8,output_bytes=output_bytes,records=records,medians={engine:statistics.median(r['wall_seconds'] for r in values) for engine,values in records.items()})
             args.out.write_text(json.dumps(evidence,indent=2)+'\n')
             print(label,evidence['runs'][label]['medians'],flush=True)
-        evidence['memory_peak_kib'] = dict(controller_with_both_imports=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-                                          native_task_children=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
-        evidence['memory_note'] = 'diagnostic getrusage peaks can inherit pre-exec parent RSS; use per-native-call and fresh-process VmHWM for comparisons on Linux'
+        scale = 1024 if sys.platform == 'darwin' else 1
+        evidence['memory_peak_kib'] = dict(
+            controller_with_both_imports=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / scale,
+        )
+        evidence['memory_note'] = 'Warm task diagnostics report the shared interpreter process peak; use fresh-process VmHWM for per-engine memory comparisons on Linux.'
         evidence['cold_imports_seconds'] = cold_imports()
         evidence['cold_import_note'] = 'fresh interpreters; filesystem cache warm; normal native environment without the CASA wheel library preloads'
-        evidence['fresh_gaincal'] = fresh_gaincal(vis,args.native_bin,root/'fresh')
+        evidence['fresh_gaincal'] = fresh_gaincal(vis,root/'fresh')
         equal(root/'fresh/casa',root/'fresh/native',['CPARAM','FLAG','TIME','ANTENNA1','ANTENNA2','FIELD_ID'])
-        evidence['fresh_gaincal_note'] = 'fresh interpreters and first task, warm file pages; Linux VmHWM reports each current process; Python/native task peaks are separate, not simultaneous totals'
+        evidence['fresh_gaincal_note'] = 'Fresh interpreters and first task, warm file pages. Linux VmHWM and the native timing diagnostic both report the whole process for that engine.'
         evidence['export_product_note'] = 'native export retains CORRECTED_DATA and MODEL_DATA; equivalent DATA/flags/row identities validated against CASA split; output bytes recorded'
         args.out.write_text(json.dumps(evidence,indent=2)+'\n')
 
