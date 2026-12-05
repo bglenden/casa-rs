@@ -65,7 +65,7 @@ where
     T: ImagePixel + Into<f64> + From<f32> + Copy,
 {
     check_cancelled(cancellation)?;
-    let clip = PixelClip::from_request(request)?;
+    let clip = PixelClip::from_request::<T>(request)?;
     let destinations = output::destinations(request, clip)?;
     let selection = SubimageSelection::resolve(
         image,

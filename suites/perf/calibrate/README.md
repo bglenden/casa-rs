@@ -36,12 +36,12 @@ profile and a cumulative-time summary. The trace does not instrument CASA.
 (explicit point sources, plus gaincal's default `MODEL_DATA` input),
 opacity accumulation, flux-table append and corrected-data exports through
 both public Python APIs. Run it with the pinned CASA Python and an installed
-`casars`, on an idle host, after building release `calibrate`:
+`casars`, on an idle host.
 
 ```bash
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   "$CASA_RS_CASA_PYTHON" suites/perf/calibrate/lifecycle.py \
-  --vis target/calibration-perf.ms --native-bin target/release/calibrate \
+  --vis target/calibration-perf.ms \
   --out target/calibration-perf.json --repeats 5
 ```
 
@@ -72,9 +72,10 @@ records the actual native worker count. Overlapping phase durations must not
 be summed to infer wall time; compare matched worker budgets for both engines.
 
 Fresh-process gaincal calls record import, first-call and process times and
-verify their products too. Linux per-call native and fresh-Python peaks use
-`/proc/self/status`'s `VmHWM`: `getrusage` can retain a parent's pre-exec peak.
-Process peaks are reported separately and are not simultaneous totals.
+verify their products too. Linux fresh-process peaks use `VmHWM` from
+`/proc/self/status`, since `getrusage` can retain a parent's pre-exec peak.
+Warm native timing diagnostics report the peak of the shared interpreter
+since startup. Compare per-engine memory using the fresh runs.
 Formal bandpass error estimates remain CAL-02's numerical work; the lifecycle
 oracle checks their preservation separately from the cross-CASA gain/flag
 comparison. `calibration_lifecycle_oracle.py` performs bidirectional table

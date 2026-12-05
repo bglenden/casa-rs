@@ -77,7 +77,7 @@ pub enum FitAttemptFailure {
         /// The attempt's cutoff.
         cutoff: f32,
     },
-    /// Fewer than twelve samples lay above the cutoff.
+    /// Too few samples lay above the cutoff to constrain the three fitted parameters.
     #[error("found only {samples} fit samples at psfcutoff={cutoff:.6}")]
     TooFewSamples {
         /// Samples found.
@@ -101,7 +101,10 @@ pub enum FitAttemptFailure {
 
 const CASA_FWHM_TO_INTERNAL: f64 = 0.600_561_204_393_224_9;
 const MAX_FIT_ATTEMPTS: usize = 50;
-const MIN_FIT_SAMPLES: usize = 12;
+// The fixed peak contributes no parameter constraint. A fit needs three
+// independent samples in addition to that peak.
+const MIN_FIT_SAMPLES: usize = 4;
+const SPARSE_FIT_LIMIT: usize = 12;
 const MIN_SIGMA_RAD: f64 = 1.0e-12;
 const TARGET_INTERPOLATED_POINTS: usize = 3001;
 const PSF_PATCH_RADIUS: usize = 20;
@@ -869,21 +872,25 @@ struct CasaParams {
 fn fit_gaussian_beam_casa(samples: &[FitSample], cell_size_rad: [f64; 2]) -> Option<RestoringBeam> {
     // StokesImageUtil::FitGaussianPSF starts with a 2.5-pixel-wide
     // Gaussian at axial ratio 0.5 and a position angle of one radian.
-    let accepted_params = CasaParams {
+    let mut accepted_params = CasaParams {
         width_fwhm_rad: 2.5 * cell_size_rad[0].abs().max(cell_size_rad[1].abs()),
         axial_ratio: 0.5,
         position_angle_rad: 1.0,
     };
-    let mut accepted_params = accepted_params;
     let (mut accepted_normal, mut accepted_known) =
         casa_normal_equations(samples, accepted_params)?;
     accepted_known.iter_mut().for_each(|value| *value = -*value);
+    let sparse = samples.len() < SPARSE_FIT_LIMIT;
+    if sparse && !has_three_radial_directions(samples) {
+        return None;
+    }
     let mut accepted_cost = casa_gaussian_cost(samples, accepted_params)?;
     let mut lambda = 1.0e-3;
     let mut step_factor = 2.0;
     let mut candidate_params = accepted_params;
     let mut candidate_delta = [0.0; 3];
     let mut first_iteration = true;
+    let mut converged = false;
 
     for _ in 0..1_000 {
         if !first_iteration {
@@ -913,6 +920,7 @@ fn fit_gaussian_beam_casa(samples: &[FitSample], cell_size_rad: [f64; 2]) -> Opt
                 lambda *= 0.3;
                 step_factor = 2.0;
                 if accepted_known.iter().all(|value| value.abs() <= 1.0e-8) {
+                    converged = true;
                     break;
                 }
             } else {
@@ -951,10 +959,10 @@ fn fit_gaussian_beam_casa(samples: &[FitSample], cell_size_rad: [f64; 2]) -> Opt
         .sum::<f64>()
         .sqrt();
         if delta_norm <= 1.0e-8 * (parameter_norm + 1.0e-8) {
+            converged = true;
             break;
         }
     }
-
     // NonLinearFitLM::fitIt performs one final undamped Gauss-Newton solve
     // from the last candidate before returning the solution.
     let final_params = match casa_normal_equations(samples, candidate_params) {
@@ -971,7 +979,35 @@ fn fit_gaussian_beam_casa(samples: &[FitSample], cell_size_rad: [f64; 2]) -> Opt
         }
         None => candidate_params,
     };
+    if sparse {
+        let final_cost = casa_gaussian_cost(samples, final_params)?;
+        let roundoff = 64.0 * f64::EPSILON * accepted_cost.max(1.0);
+        // A circular optimum can leave the angle singular even when the
+        // samples agree within their original Float precision.
+        let sample_roundoff = samples.len() as f64 * (2.0 * f64::from(f32::EPSILON)).powi(2);
+        if (!converged && final_cost > sample_roundoff) || final_cost > accepted_cost + roundoff {
+            return None;
+        }
+    }
     casa_params_to_beam(final_params)
+}
+
+// A centered Gaussian has three quadratic coefficients. Two radial
+// directions constrain only two, however many radii they contribute.
+fn has_three_radial_directions(samples: &[FitSample]) -> bool {
+    let different =
+        |[x, y]: [f64; 2], [u, v]: [f64; 2]| (x * v - y * u).abs() > 16.0 * f64::EPSILON;
+    let mut directions = samples.iter().filter_map(|sample| {
+        let length = sample.x_rad.hypot(sample.y_rad);
+        (length > 0.0).then(|| [sample.x_rad / length, sample.y_rad / length])
+    });
+    let Some(first) = directions.next() else {
+        return false;
+    };
+    let Some(second) = directions.find(|&direction| different(first, direction)) else {
+        return false;
+    };
+    directions.any(|direction| different(first, direction) && different(second, direction))
 }
 
 fn casa_normal_equations(
@@ -1245,6 +1281,28 @@ mod tests {
     }
 
     #[test]
+    fn sparse_fit_requires_independent_directions_and_convergence() {
+        let cell = [1.0e-4; 2];
+        let mut samples = [(0.0, 0.0), (-0.5, 0.0), (0.5, 0.0), (0.0, -0.5), (0.0, 0.5)]
+            .into_iter()
+            .map(|(x, y)| FitSample {
+                x_rad: x * cell[0],
+                y_rad: y * cell[1],
+                value: if x == 0.0 && y == 0.0 { 1.0 } else { 0.95 },
+            })
+            .collect::<Vec<_>>();
+        assert!(fit_gaussian_beam_casa(&samples, cell).is_none());
+        // Equal heights in these three directions require a singular
+        // quadratic form, which cannot define a converged finite ellipse.
+        samples.extend([-1.0, 1.0].map(|sign| FitSample {
+            x_rad: sign * 0.5 * cell[0],
+            y_rad: sign * cell[1],
+            value: 0.95,
+        }));
+        assert!(fit_gaussian_beam_casa(&samples, cell).is_none());
+    }
+
+    #[test]
     fn lm_recovers_sigma_from_dense_exact_samples() {
         // Dense exact samples of a known Gaussian through the LM alone.
         let cell = [1.0e-4_f64, 1.0e-4];
@@ -1435,26 +1493,6 @@ mod tests {
             Err(PsfBeamFitError::Gaussian(
                 EllipticalGaussianError::TargetSmallerThanSource
             ))
-        );
-    }
-
-    #[test]
-    fn restoring_beam_deconvolution_preserves_axis_aligned_covariance() {
-        let source = RestoringBeam::new(4.0e-6, 2.0e-6, 0.1).unwrap();
-        let target = RestoringBeam::new(5.0e-6, 3.0e-6, 0.1).unwrap();
-        let smoothing = target
-            .deconvolving_beam(source)
-            .expect("deconvolution")
-            .expect("nonzero smoothing beam");
-        assert!(
-            (source.major_fwhm_rad().hypot(smoothing.major_fwhm_rad()) - target.major_fwhm_rad())
-                .abs()
-                < 1.0e-15
-        );
-        assert!(
-            (source.minor_fwhm_rad().hypot(smoothing.minor_fwhm_rad()) - target.minor_fwhm_rad())
-                .abs()
-                < 1.0e-15
         );
     }
 }

@@ -5,7 +5,6 @@
 import argparse
 from contextlib import chdir
 from importlib.metadata import version
-import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -278,7 +277,6 @@ def compare_connectors(root, native):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--native-bin", type=Path, required=True)
     parser.add_argument("--app-run", type=Path)
     parser.add_argument("--only", choices=("mesh", "ordinates", "groups", "connectors"))
     args = parser.parse_args()
@@ -286,7 +284,6 @@ def main():
     assert version("casaplotms") == "2.9.1"
     root = args.work.resolve()
     root.mkdir()
-    os.environ["CASARS_MSEXPLORE_BIN"] = str(args.native_bin.resolve())
     from casars.tasks import plotms as native
     with chdir(root), plotms_launcher(args.app_run):
         if args.only in (None, "mesh"):

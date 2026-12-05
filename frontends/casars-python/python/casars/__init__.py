@@ -31,7 +31,7 @@ __all__ = [
 
 
 def __getattr__(name: str) -> Any:
-    """Load the data, measures, and tool surfaces lazily so task wrappers work without `_core`."""
+    """Load optional surfaces on first access. Task calls use `_core` in-process."""
 
     if name in {"data", "imexplore", "measures", "tools"}:
         return import_module(f".{name}", __name__)

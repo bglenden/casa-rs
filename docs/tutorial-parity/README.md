@@ -48,10 +48,18 @@ Evidence, review records and the section's Markdown and HTML documentation are
 written atomically under the pack paths the manifest declares. The runner's
 tests run with `scripts/test-perf-tools.sh`.
 
+The [VLA 3C391 continuum replay](vla-3c391.md) compares the published
+headless calibration and imaging script on real data.
+
 ## ALMA IRAS 16293 Band 9
 
 The [Band 9 replay](iras16293-band9.md) records the visibility preparation and
 matched H13CN moment products from NRAO’s frozen cube.
+
+## VLA IRC+10216
+
+The [IRC+10216 replay](irc10216-calibration-transform.md) records
+paired prior calibration, transform and continuum residual evidence.
 
 ## VLA adaptive-scale examples
 
@@ -62,6 +70,11 @@ to the tutorial's `fusedthreshold` and `largestscale` combinations, including
 the requests that save model visibilities.
 [VLA guide, revision 36701](https://casaguides.nrao.edu/index.php?oldid=36701) ·
 [CASA 6.7.6 release notes](https://casadocs.readthedocs.io/en/v6.7.6/notebooks/introduction.html#tclean)
+
+## ALMA Band 6 Sunspot
+
+The [Sunspot comparison](sunspot-band6.md) records paired dirty mosaics and the
+image-domain feathering through Kelvin FITS export on the public data.
 
 ## Source pages
 

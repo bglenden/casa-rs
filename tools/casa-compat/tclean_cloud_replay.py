@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Replay the six saved tclean handoff comparisons from an extracted archive.
+"""Replay saved tclean handoff comparisons from an extracted archive.
 
 This is an evidence driver, not a runtime dependency. It uses the existing
 T1.5 product comparator from the separately archived harness and records
@@ -34,6 +34,9 @@ CASES = {
     "squint-wproject-hogbom": ("kernels", "vla_wideband_2ptg_w_squint.ms"),
     "withline-cube-wproject-hogbom": ("kernels", "refim_point_withline.ms"),
 }
+DEFAULT_CASES = tuple(CASES)
+AW_TAYLOR_CASES = ("mawproject-mtmfs-dirty", "mawproject-mtmfs-hogbom")
+CASES.update({name: ("kernels", "refim_mawproject.ms") for name in AW_TAYLOR_CASES})
 
 
 def parse_args():
@@ -135,7 +138,10 @@ def metadata_checks(left, right, numpy):
 
 def reference_version(reference, casatools):
     table = casatools.table()
-    table.open(str(reference / "image.residual" / "logtable"))
+    residual = reference / "image.residual"
+    if not residual.is_dir():
+        residual = reference / "image.residual.tt0"
+    table.open(str(residual / "logtable"))
     try:
         messages = table.getcol("MESSAGE").tolist()
     finally:
@@ -146,7 +152,7 @@ def reference_version(reference, casatools):
     return versions
 
 
-def compare_products(harness, native, reference, casatools, numpy):
+def compare_products(harness, native, reference, casatools, numpy, parameters, aw_taylor):
     products = harness.compare_products(str(native / "image"), str(reference / "image"))
     sumwt_metric = harness.sumwt_metric(products)
     product_checks = {}
@@ -181,6 +187,31 @@ def compare_products(harness, native, reference, casatools, numpy):
     # (#980, owner decision of 2026-11-02): every entry must pair.
     image_inventory = all(entry["status"] == "ok" for entry in products.values())
     required = {".image", ".mask", ".model", ".pb", ".psf", ".residual", ".sumwt"}
+    weight_gate = None
+    if aw_taylor:
+        from check_tclean_taylor_weights import evaluate, measure_images
+
+        required = {".pb.tt0", ".alpha", ".alpha.error"}
+        required.update(
+            f".{product}.tt{term}"
+            for product in ("image", "model", "residual")
+            for term in range(2)
+        )
+        required.update(
+            f".{product}.tt{term}"
+            for product in ("psf", "sumwt", "weight")
+            for term in range(3)
+        )
+        if parameters["niter"] > 0:
+            required.add(".mask")
+        if ".weight.tt1" in product_checks:
+            check = product_checks[".weight.tt1"]
+            weight_gate = evaluate(
+                parameters,
+                check["numeric_passed"],
+                lambda: measure_images(reference, native, parameters, casatools.image),
+            )
+            check["numeric_passed"] = weight_gate["passed"]
     scoped_pass = (
         image_inventory
         and required.issubset(product_checks)
@@ -193,7 +224,7 @@ def compare_products(harness, native, reference, casatools, numpy):
             for check in product_checks.values()
         )
     )
-    return {
+    comparison = {
         "raw_framework_comparison": products,
         "additional_checks": product_checks,
         "sumwt_metric": sumwt_metric,
@@ -201,6 +232,9 @@ def compare_products(harness, native, reference, casatools, numpy):
         "beam_position_angle_checked": False,
         "scoped_products_passed": scoped_pass,
     }
+    if weight_gate is not None:
+        comparison["weak_taylor_weight_gate"] = weight_gate
+    return comparison
 
 
 def run_case(args, name, harness, casatools, numpy):
@@ -221,6 +255,18 @@ def run_case(args, name, harness, casatools, numpy):
         backend="cpu",
         gridprecision="f64",
     )
+    aw_taylor = name in AW_TAYLOR_CASES
+    if aw_taylor:
+        cache = reference / "cfcache"
+        if (
+            values.get("gridder") != "awproject"
+            or values.get("conjbeams") is not True
+            or not cache.is_dir()
+        ):
+            raise ValueError(
+                f"expected the archived conjugate-beam AW request and cache in {reference}"
+            )
+        values.update(cfcache=str(cache), aw_cf_source="casa-import", usepointing=False)
     request = folder / "request.json"
     request.write_text(
         json.dumps({"surface": "tclean", "values": values}, indent=2) + "\n"
@@ -252,7 +298,9 @@ def run_case(args, name, harness, casatools, numpy):
         return row
     actual = decode(json.loads(run.stdout)["value"])
     expected = json.loads((reference / "result.json").read_text())["task_result"]
-    row["comparison"] = compare_products(harness, folder, reference, casatools, numpy)
+    row["comparison"] = compare_products(
+        harness, folder, reference, casatools, numpy, values, aw_taylor
+    )
     row["selected_counts"] = {
         key: {
             "native": actual[key],
@@ -285,7 +333,8 @@ def main():
     binary_hash = sha256(args.binary)
     if args.expected_binary_sha256 and binary_hash != args.expected_binary_sha256:
         raise ValueError("executable SHA256 does not match --expected-binary-sha256")
-    for group in {CASES[name][0] for name in (args.case or CASES)}:
+    cases = args.case or DEFAULT_CASES
+    for group in {CASES[name][0] for name in cases}:
         if not (args.harness_root / group / "t15.py").is_file():
             raise FileNotFoundError(f"missing {group}/t15.py")
     if not (args.harness_root / "IF-7" / "catalog_request.py").is_file():
@@ -318,7 +367,7 @@ def main():
         "angle are not established.",
         "cases": {},
     }
-    for name in args.case or CASES:
+    for name in cases:
         group = CASES[name][0]
         harness = load_harness(args.harness_root, group)
         row = run_case(args, name, harness, casatools, numpy)
