@@ -10,6 +10,46 @@
   "refim_point_onespw1.ms": "unittest/tclean/refim_point_onespw1.ms"
  },
  "cases": {
+  "nearest-briggs": {
+   "vis": "refim_point.ms",
+   "imagename": "image",
+   "params": {
+    "imsize": 100,
+    "cell": "8.0arcsec",
+    "specmode": "cube",
+    "niter": 0,
+    "interpolation": "nearest",
+    "width": 1,
+    "perchanweightdensity": true,
+    "spw": "0",
+    "nchan": 5,
+    "outframe": "LSRK",
+    "start": 0,
+    "interactive": false,
+    "weighting": "briggs"
+   },
+   "note": "#788: CASA pads per-channel density even under nearest interpolation."
+  },
+  "nearest-uniform": {
+   "vis": "refim_point.ms",
+   "imagename": "image",
+   "params": {
+    "imsize": 100,
+    "cell": "8.0arcsec",
+    "specmode": "cube",
+    "niter": 0,
+    "interpolation": "nearest",
+    "width": 1,
+    "perchanweightdensity": true,
+    "spw": "0",
+    "nchan": 5,
+    "outframe": "LSRK",
+    "start": 0,
+    "interactive": false,
+    "weighting": "uniform"
+   },
+   "note": "#788: the same nearest-interpolation density path with uniform weighting."
+  },
   "uniform-lsrk-part": {
    "vis": "refim_point.ms",
    "imagename": "im",
