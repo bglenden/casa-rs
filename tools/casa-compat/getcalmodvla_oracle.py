@@ -155,10 +155,10 @@ def invalid_calls(root, endpoint, calls):
     compare_tables(root / 'prior-rust.cl', root / 'prior-casa.cl')
 
 
-def cli_call(root, endpoint, calls):
+def cli_call(root, endpoint, calls, native_bin):
     path = root / 'cli.cl'
     calls.clear()
-    subprocess.run([os.environ['CASARS_CALIBRATE_BIN'], 'getcalmodvla', '--outfile', str(path),
+    subprocess.run([str(native_bin), 'getcalmodvla', '--outfile', str(path),
                     '--source', '3C286', '--band', 'L', '--obsdate', '60000',
                     '--refdate', '2023-02-25', '--hosts', endpoint + '/positions',
                     '--no-save-last'], check=True)
@@ -260,6 +260,7 @@ def recorded_response(root, document):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
+    parser.add_argument('--native-bin', type=Path, required=True, help='Built calibrate executable')
     parser.add_argument('--live', action='store_true')
     parser.add_argument('--captured', type=Path, help='recorded JSON from the official NRAO service')
     args = parser.parse_args()
@@ -272,7 +273,7 @@ def main():
     with frozen_service(frozen_model()) as (endpoint, calls):
         valid_calls(args.root, endpoint, calls)
         invalid_calls(args.root, endpoint, calls)
-        cli_call(args.root, endpoint, calls)
+        cli_call(args.root, endpoint, calls, args.native_bin.resolve())
         overwrite_publication(args.root, endpoint)
     component_record_defaults(args.root)
     if args.captured is not None:

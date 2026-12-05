@@ -7,7 +7,6 @@ from contextlib import chdir
 from datetime import datetime
 from importlib.metadata import version
 from io import BytesIO
-import os
 from pathlib import Path
 import subprocess
 from unittest.mock import patch
@@ -174,8 +173,6 @@ def compare_variable_epoch(root, native, vis, controls):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--native-bin", type=Path, required=True)
-    parser.add_argument("--calibrate-bin", type=Path, required=True)
     parser.add_argument("--app-run", type=Path)
     parser.add_argument("--only", choices=("column-names", "variable-epoch"))
     args = parser.parse_args()
@@ -185,8 +182,6 @@ def main():
 
     root = args.work.resolve()
     root.mkdir(parents=True)
-    os.environ["CASARS_MSEXPLORE_BIN"] = str(args.native_bin.resolve())
-    os.environ["CASARS_CALIBRATE_BIN"] = str(args.calibrate_bin.resolve())
     with chdir(root), plotms_launcher(args.app_run.resolve() if args.app_run else None):
         vis, _ = data_fixture(root)
         prepare_metadata(vis)
