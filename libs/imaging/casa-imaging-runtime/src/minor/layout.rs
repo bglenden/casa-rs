@@ -10,7 +10,9 @@ use casa_imaging_deconvolution::{
     MajorCycleCompletion, Multiscale, NormalBasis, PlaneShape, PlaneStatistics, PlaneStop,
     PsfSummary, Solver, Taylor,
 };
-use casa_imaging_model::{CompiledProblem, ReconstructionAlgorithm, ReconstructionBasis};
+use casa_imaging_model::{
+    CompiledProblem, HogbomIterationAccounting, ReconstructionAlgorithm, ReconstructionBasis,
+};
 
 use super::{
     Measured, MinorCycleSetup, PlaneKey, PsfCache, RetainedPlane, Slot, Solved, TRACE, is_taylor,
@@ -131,13 +133,35 @@ impl MinorLayout {
     /// `record_bytes`).
     #[must_use]
     pub fn record_bytes(&self) -> u64 {
-        let support = self
-            .domains
-            .first()
-            .map_or(0, |[width, height]| width * height * size_of::<bool>());
-        (support
-            + TRACE * size_of::<super::TracedComponent>()
+        self.record_support_bytes() + self.record_payload_bytes(TRACE)
+    }
+
+    /// Heap bytes of a cycle's trace and per-plane rows, excluding its mask.
+    #[must_use]
+    pub fn record_detail_bytes(&self, setup: &MinorCycleSetup, iterations: usize) -> u64 {
+        let traces = match setup.algorithm {
+            ReconstructionAlgorithm::Hogbom => {
+                let inclusive = setup.accounting == HogbomIterationAccounting::CasaInclusive;
+                iterations
+                    .saturating_add(usize::from(inclusive))
+                    .saturating_mul(self.planes)
+            }
+            _ => TRACE,
+        };
+        self.record_payload_bytes(traces)
+    }
+
+    fn record_payload_bytes(&self, traces: usize) -> u64 {
+        (traces.min(TRACE) * size_of::<super::TracedComponent>()
             + self.planes * size_of::<super::PlaneCycleRow>()) as u64
+    }
+
+    /// Heap bytes of one primary mask's support shared by the cycle records.
+    #[must_use]
+    pub fn record_support_bytes(&self) -> u64 {
+        self.domains.first().map_or(0, |[width, height]| {
+            (width * height * size_of::<bool>() + 2 * size_of::<usize>()) as u64
+        })
     }
 
     /// Heap bytes the model terms of a minor cycle under `setup` hold, from
@@ -493,8 +517,6 @@ fn solve_bound(
 
 #[cfg(test)]
 mod tests {
-    use casa_imaging_model::HogbomIterationAccounting;
-
     use super::*;
 
     fn setup(algorithm: ReconstructionAlgorithm) -> MinorCycleSetup<'static> {
@@ -514,6 +536,28 @@ mod tests {
             residual_pixel_mask: false,
             pbmask: 0.0,
         }
+    }
+
+    #[test]
+    fn hogbom_trace_demand_follows_cycle_iterations() {
+        let layout = MinorLayout {
+            planes: 1,
+            shape: PlaneShape::new(256, 256),
+            domains: vec![[256, 256]],
+            channels_and_polarizations: (1, 1),
+            terms: (1, 1),
+            paged: false,
+        };
+        let mut hogbom = setup(ReconstructionAlgorithm::Hogbom);
+        let trace = size_of::<super::super::TracedComponent>() as u64;
+        let row = size_of::<super::super::PlaneCycleRow>() as u64;
+        assert_eq!(layout.record_detail_bytes(&hogbom, 1), row + trace);
+        hogbom.accounting = HogbomIterationAccounting::CasaInclusive;
+        assert_eq!(layout.record_detail_bytes(&hogbom, 1), row + 2 * trace);
+        assert_eq!(
+            layout.record_detail_bytes(&hogbom, TRACE),
+            row + TRACE as u64 * trace
+        );
     }
 
     /// #780 review: a lone plane's scale transforms take the team's threads

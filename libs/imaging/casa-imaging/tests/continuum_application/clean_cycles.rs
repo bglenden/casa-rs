@@ -66,6 +66,25 @@ fn a_clean_that_stops_before_its_first_minor_cycle_publishes_its_products() {
 }
 
 #[test]
+fn repeated_minor_cycles_keep_one_static_mask_allocation() {
+    let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
+    let root = tempfile::tempdir().expect("test root");
+    let measurement_set = tiny_measurement_set(root.path());
+    let imaging = request(
+        &measurement_set,
+        &root.path().join("repeated-mask-support"),
+        json!({ "imsize": 256, "niter": 8, "cycleniter": 1, "gain": 0.03, "nmajor": null }),
+    );
+    let result = execute(&imaging).expect("clean with unbounded major cycles");
+    assert_eq!(result.minor_cycles.len(), 8);
+    let support = &result.minor_cycles[0].mask_support;
+    assert_eq!(support.len(), 256 * 256);
+    for record in &result.minor_cycles[1..] {
+        assert!(std::sync::Arc::ptr_eq(support, &record.mask_support));
+    }
+}
+
+#[test]
 fn a_serial_request_runs_on_one_worker() {
     let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
     let root = tempfile::tempdir().expect("test root");
@@ -399,7 +418,7 @@ fn application_materializes_static_and_auto_masks_at_the_normal_state_boundary()
         cycles[0]
             .mask_support
             .iter()
-            .zip(&cycles[1].mask_support)
+            .zip(cycles[1].mask_support.iter())
             .filter(|(first, second)| first != second)
             .count(),
         "the next automatic mask must evolve from the prior mask"

@@ -513,9 +513,20 @@ mod tests {
             clark_refreshes: 0,
             associated_replay_ordinal: 1,
             components: Vec::new(),
-            mask_support: vec![true; 4],
+            mask_support: vec![true; 4].into(),
             auto_mask: None,
         }
+    }
+
+    #[test]
+    fn shared_support_projects_as_a_boolean_array() {
+        let mut record = cycle(0);
+        record.mask_support = [true, false, true].into();
+        let json = serde_json::to_value(&record).expect("serialize the record");
+        assert_eq!(json["mask_support"], serde_json::json!([true, false, true]));
+        let restored: ImagerMinorCycleDiagnostic =
+            serde_json::from_value(json).expect("deserialize the record");
+        assert_eq!(restored, record);
     }
 
     /// A row of `[domain, channel, polarization]` with `iterations` adding
