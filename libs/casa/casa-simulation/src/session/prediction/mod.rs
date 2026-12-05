@@ -1135,11 +1135,10 @@ impl Simulator {
     /// Admit and prepare `model`'s grids: one set, without `beam` or with
     /// one field observed (the beam centred on it). With several fields
     /// under the beam, the model's planes are held for `close` to prepare
-    /// each field's grids ([`Self::hold_for_fields`]). The model, and with
-    /// it its image's tile cache, which the preparation's or the read's
-    /// admission covers, is dropped before that admission is released. The
-    /// prediction keeps `kernels`, the reservation of the operator's
-    /// kernels.
+    /// each field's grids ([`Self::hold_for_fields`]). The model and its
+    /// image's tile payload are dropped before their preparation or read
+    /// admission is released. The prediction keeps `kernels`, the
+    /// reservation of the operator's kernels.
     fn prepare(
         &self,
         model: SkyModel,
@@ -1193,6 +1192,15 @@ impl Simulator {
                     },
                 )
                 .map_err(SimulatorError::admission)?;
+                let tile_payload = admit(
+                    host,
+                    policy,
+                    &Demand {
+                        phase: PREPARATION_PHASE,
+                        memory: model.cache_bytes(),
+                    },
+                )
+                .map_err(SimulatorError::admission)?;
                 let scratch = operator.plane_scratch_bytes(&model);
                 let free = free_memory(host, policy);
                 let workers = (1..=resources.cores().workers.max(1))
@@ -1219,18 +1227,19 @@ impl Simulator {
                             .map_err(model_error)
                     })
                     .transpose()?;
-                let prepared = operator
-                    .prepare(&model, centre, Some(&team))
-                    .map_err(model_error)?;
-                tracing::info!(
-                    planes = model.planes(),
-                    grids = 1,
-                    workers,
-                    bytes = operator.grid_bytes(),
-                    "prepared the model {}",
-                    model.path().display()
-                );
+                let prepared = operator.prepare(&model, centre, Some(&team)).inspect(|_| {
+                    tracing::info!(
+                        planes = model.planes(),
+                        grids = 1,
+                        workers,
+                        bytes = operator.grid_bytes(),
+                        "prepared the model {}",
+                        model.path().display()
+                    );
+                });
                 drop(model);
+                drop(tile_payload);
+                let prepared = prepared.map_err(model_error)?;
                 drop(preparation);
                 (StepGrids::Prepared(field, Box::new(prepared)), reservation)
             }
