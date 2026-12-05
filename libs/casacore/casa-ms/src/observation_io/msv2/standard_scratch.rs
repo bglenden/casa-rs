@@ -75,19 +75,7 @@ impl<'a> StandardScratch<'a> {
                 || (column == "MODEL_DATA" && entry.correlations != first.correlations)
         });
         let shapes = if mixed {
-            let mut by_shape = BTreeMap::new();
-            for (entry, partition) in catalogue.partitions.iter().zip(&observation.partitions) {
-                let shape = by_shape.entry(cell_shape(entry)).or_insert_with(|| {
-                    let telescope = &catalogue.observations[entry.observation.0 as usize].telescope;
-                    let [correlations, channels] = cell_shape(entry);
-                    MeasurementSetArrayShapePlan::visibility(correlations, channels, 0, telescope)
-                });
-                shape.row_count += partition.grid.rows;
-            }
-            if by_shape.values().map(|shape| shape.row_count).sum::<usize>() != rows {
-                return Err(request_error("not every MAIN row has a scratch column shape"));
-            }
-            by_shape.into_values().collect()
+            mixed_shapes(observation, rows)?
         } else {
             let telescope = &catalogue.observations[first.observation.0 as usize].telescope;
             let [correlations, channels] = cell_shape(first);
@@ -155,12 +143,15 @@ impl<'a> StandardScratch<'a> {
         // Physical row order may alternate between cubes. Account for the
         // index of each row's partition and capacity growth in the writer's
         // three row-map vectors beyond the map length that it charges.
-        let order_and_capacity = usize::from(self.mixed)
-            + if self.shapes.len() == 1 { 0 } else { 4 };
+        let order_and_capacity =
+            usize::from(self.mixed) + if self.shapes.len() == 1 { 0 } else { 4 };
         self.writer_bytes
             .saturating_add(self.writer_layout_bytes)
             .saturating_add(extra)
-            .saturating_add(self.rows.saturating_mul(order_and_capacity * size_of::<u32>()))
+            .saturating_add(
+                self.rows
+                    .saturating_mul(order_and_capacity * size_of::<u32>()),
+            )
     }
 
     pub(super) fn tile_bytes(&self) -> usize {
@@ -172,7 +163,11 @@ impl<'a> StandardScratch<'a> {
     }
 
     pub(super) fn retained_output_bytes(&self) -> usize {
-        let map_entries = if self.shapes.len() == 1 { 1 } else { self.rows.saturating_mul(2) };
+        let map_entries = if self.shapes.len() == 1 {
+            1
+        } else {
+            self.rows.saturating_mul(2)
+        };
         self.writer_layout_bytes
             .saturating_add(map_entries.saturating_mul(3 * size_of::<u32>()))
     }
@@ -190,38 +185,43 @@ impl<'a> StandardScratch<'a> {
     pub(super) fn stored_header_bytes(
         table: &Table,
         observation: &Msv2Observation,
-        column: &str,
     ) -> Result<usize, ObservationError> {
-        if !matches!(column, "MODEL_DATA" | "CORRECTED_DATA")
-            || !table.data_manager_info().iter().any(|manager| {
-                manager.dm_type == "StandardStMan"
-                    && manager.columns.iter().any(|name| name == "DATA")
-            })
-        {
+        if !table.data_manager_info().iter().any(|manager| {
+            manager.dm_type == "StandardStMan" && manager.columns.iter().any(|name| name == "DATA")
+        }) {
             return Ok(0);
         }
         let entries = &observation.catalogue().partitions;
-        let Some(first) = entries.first() else { return Ok(0) };
-        if !entries.iter().skip(1).any(|entry| cell_shape(entry) != cell_shape(first)) {
+        let Some(first) = entries.first() else {
+            return Ok(0);
+        };
+        if !entries
+            .iter()
+            .skip(1)
+            .any(|entry| cell_shape(entry) != cell_shape(first))
+        {
             return Ok(0);
         }
-        let Some(manager) = table.data_manager_info().iter().find(|manager| {
-            manager.dm_type == "TiledShapeStMan" && manager.columns.iter().any(|name| name == column)
-        }) else {
-            return Ok(0);
-        };
-        let path = table.path().ok_or_else(|| request_error("MAIN is not on disk"))?;
-        // The header file holds all run maps and cube records. Account for
-        // the open copies and decode workspace, independent of batch size.
-        let header = path.join(format!("table.f{}", manager.seq_nr));
-        let bytes = match std::fs::metadata(header) {
-            Ok(metadata) => metadata.len(),
-            // Independent scratch columns are installed only with separate
-            // manager files. Existing packed tables keep their own handling.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-            Err(error) => return Err(storage(error)),
-        };
-        Ok(usize::try_from(bytes).unwrap_or(usize::MAX).saturating_mul(8))
+        let path = table
+            .path()
+            .ok_or_else(|| request_error("MAIN is not on disk"))?;
+        let mut bytes = 0usize;
+        for manager in table.data_manager_info().iter().filter(|manager| {
+            manager.dm_type == "TiledShapeStMan"
+                && manager.columns.iter().any(|name| matches!(name.as_str(), "MODEL_DATA" | "CORRECTED_DATA"))
+        }) {
+            // MAIN reopen refreshes its headers even when the current batch
+            // writes another column. Keep the open and decoded copies charged.
+            let header = path.join(format!("table.f{}", manager.seq_nr));
+            let size = match std::fs::metadata(header) {
+                Ok(metadata) => usize::try_from(metadata.len()).unwrap_or(usize::MAX),
+                // New independent scratch columns have separate manager files.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(storage(error)),
+            };
+            bytes = bytes.saturating_add(size.saturating_mul(8));
+        }
+        Ok(bytes)
     }
 
     fn max_samples(&self) -> usize {
@@ -261,7 +261,13 @@ impl<'a> StandardScratch<'a> {
         match self.seed {
             Seed::Model => seed_model(self.rows, self.max_samples(), entry_for_row, &mut writer)?,
             Seed::Corrected { .. } => {
-                seed_corrected(self.rows, self.max_samples(), table, entry_for_row, &mut writer)?;
+                seed_corrected(
+                    self.rows,
+                    self.max_samples(),
+                    table,
+                    entry_for_row,
+                    &mut writer,
+                )?;
             }
         }
         Ok(StagedScratch {
@@ -281,18 +287,28 @@ impl<'a> StandardScratch<'a> {
         for (index, partition) in self.observation.partitions.iter().enumerate() {
             let index = u32::try_from(index)
                 .map_err(|_| request_error("too many scratch column partitions"))?;
-            for row in partition.grid.cells.iter().copied().filter(|&row| row != super::index::NO_ROW) {
-                let slot = order
-                    .get_mut(row as usize)
-                    .ok_or_else(|| request_error(format!("scratch column grid has invalid MAIN row {row}")))?;
+            for row in partition
+                .grid
+                .cells
+                .iter()
+                .copied()
+                .filter(|&row| row != super::index::NO_ROW)
+            {
+                let slot = order.get_mut(row as usize).ok_or_else(|| {
+                    request_error(format!("scratch column grid has invalid MAIN row {row}"))
+                })?;
                 if *slot != u32::MAX {
-                    return Err(request_error(format!("scratch column grid repeats MAIN row {row}")));
+                    return Err(request_error(format!(
+                        "scratch column grid repeats MAIN row {row}"
+                    )));
                 }
                 *slot = index;
             }
         }
         if order.contains(&u32::MAX) {
-            return Err(request_error("not every MAIN row has a scratch column partition"));
+            return Err(request_error(
+                "not every MAIN row has a scratch column partition",
+            ));
         }
         Ok(Some(order))
     }
@@ -329,6 +345,26 @@ fn cell_shape(entry: &PartitionEntry) -> [usize; 2] {
     [entry.correlations.len(), entry.frequencies_hz.len()]
 }
 
+fn mixed_shapes(
+    observation: &Msv2Observation,
+    rows: usize,
+) -> Result<Vec<MeasurementSetArrayShapePlan>, ObservationError> {
+    let catalogue = observation.catalogue();
+    let mut by_shape = BTreeMap::new();
+    for (entry, partition) in catalogue.partitions.iter().zip(&observation.partitions) {
+        let shape = by_shape.entry(cell_shape(entry)).or_insert_with(|| {
+            let telescope = &catalogue.observations[entry.observation.0 as usize].telescope;
+            let [correlations, channels] = cell_shape(entry);
+            MeasurementSetArrayShapePlan::visibility(correlations, channels, 0, telescope)
+        });
+        shape.row_count += partition.grid.rows;
+    }
+    if by_shape.values().map(|shape| shape.row_count).sum::<usize>() != rows {
+        return Err(request_error("not every MAIN row has a scratch column shape"));
+    }
+    Ok(by_shape.into_values().collect())
+}
+
 fn seed_model<'a>(
     row_count: usize,
     max_samples: usize,
@@ -340,14 +376,15 @@ fn seed_model<'a>(
     for row in 0..row_count {
         let entry = entry_for_row(row);
         let shape = cell_shape(entry);
-        if !previous.is_some_and(|old| {
-            cell_shape(old) == shape && old.correlations == entry.correlations
-        }) {
+        if !previous
+            .is_some_and(|old| cell_shape(old) == shape && old.correlations == entry.correlations)
+        {
             seed.clear();
             seed.extend((0..shape[1]).flat_map(|_| {
-                entry.correlations.iter().map(|correlation| {
-                    initial_model_visibility(correlation.casacore_code())
-                })
+                entry
+                    .correlations
+                    .iter()
+                    .map(|correlation| initial_model_visibility(correlation.casacore_code()))
             }));
             previous = Some(entry);
         }

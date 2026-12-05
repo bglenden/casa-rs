@@ -335,7 +335,7 @@ impl Msv2Update {
         let mut corrected_seeding = 0usize;
         let mut retained_corrected = 0usize;
         let mut model_seeding = 0usize;
-        let mut headers = 0usize;
+        let mut headers = StandardScratch::stored_header_bytes(main, &self.observation)?;
         for target in targets {
             let cell = column_plan(target, &entries, main).bytes_per_row;
             per_row += CELL_COPIES * (cell + size_of::<ArrayValue>());
@@ -358,9 +358,6 @@ impl Msv2Update {
             } else {
                 "DATA"
             };
-            headers = headers.saturating_add(StandardScratch::stored_header_bytes(
-                main, &self.observation, &target.variable,
-            )?);
             let staged = 2 * main
                 .array_column_tile_bytes(stored)
                 .map_err(|error| super::storage(crate::MsError::from(error)))?
@@ -384,7 +381,8 @@ impl Msv2Update {
         // The corrected reader and scratch writer release their working
         // buffers before the model is seeded. The completed corrected
         // payload and any installed headers may remain live.
-        let independent_seeding = corrected_seeding.max(model_seeding.saturating_add(retained_corrected));
+        let independent_seeding =
+            corrected_seeding.max(model_seeding.saturating_add(retained_corrected));
         Ok(rows
             .saturating_mul(per_row)
             .saturating_add(tiles)

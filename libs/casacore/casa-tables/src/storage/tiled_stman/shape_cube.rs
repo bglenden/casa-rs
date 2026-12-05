@@ -192,7 +192,7 @@ impl StreamingTiledShapeWriter {
         path_bytes: usize,
     ) -> Result<usize, StorageError> {
         const SHAPE_LOOKUP_BYTES: usize = 3 * (size_of::<(Vec<usize>, usize)>() + 1);
-        let mut bytes = 16;
+        let mut bytes = 16usize;
         for layout in layouts {
             let geometry = Geometry::of(layout, value_type)?;
             let rank = layout.cell_shape.len();
