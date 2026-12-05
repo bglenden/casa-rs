@@ -5,6 +5,32 @@ use std::borrow::Cow;
 use super::*;
 
 impl TableColumn<'_> {
+    /// Storage workspace for a shape-checked StandardStMan array read,
+    /// beyond the selected cells and their row/cell slots.
+    #[doc(hidden)]
+    pub fn standard_array_workspace_bytes(&self) -> Result<usize, TableError> {
+        self.table
+            .inner
+            .standard_array_workspace_bytes(&self.column)
+    }
+
+    /// Read persisted StandardStMan cells with an admitted shape. A
+    /// defined cell with a different shape is refused before payload reads.
+    /// The table's caller must hold its write or read lock.
+    #[doc(hidden)]
+    pub fn read_standard_array_cells_with_shape(
+        &self,
+        rows: &[usize],
+        shape: &[usize],
+    ) -> Result<Vec<Option<ArrayValue>>, TableError> {
+        for &row in rows {
+            self.table.require_row(row)?;
+        }
+        self.table
+            .inner
+            .standard_array_cells_with_shape(&self.column, rows, shape)
+    }
+
     /// Upper bound on tiled I/O scratch for one uncached array-cell read,
     /// apart from the cell and its decoded output. Inspects storage headers
     /// only, including the physical column of a compressed complex array.

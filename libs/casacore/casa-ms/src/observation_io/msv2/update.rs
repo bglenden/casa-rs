@@ -35,7 +35,7 @@ use ndarray::{ArrayD, ArrayView3, Axis, IxDyn, ShapeBuilder};
 use num_complex::Complex32;
 
 use super::index::NO_ROW;
-use super::standard_model::StandardModel;
+use super::standard_scratch::StandardScratch;
 use super::{Msv2Observation, OpenOptions};
 use crate::column_def::build_table_schema;
 use crate::observation_io::update::{Claim, Unit, request_error, storage};
@@ -229,8 +229,16 @@ impl Msv2Update {
             // A column another writer has made unbounded since the session
             // opened is refused before the clear, as under the lock below.
             refuse_unbounded(writer.ms.main_table(), &self.observation, targets)?;
-            for target in targets {
-                clear(&mut writer.ms, target, None)?;
+            // The independent corrected seed can reject a physical DATA row
+            // that was outside the requested selection. Stage it under the
+            // write lock before clearing metadata for any target.
+            if self
+                .independent_corrected(writer.ms.main_table(), targets)?
+                .is_none()
+            {
+                for target in targets {
+                    clear(&mut writer.ms, target, None)?;
+                }
             }
         }
         writer.hold(&self.path, self.rows)?;
@@ -240,16 +248,25 @@ impl Msv2Update {
         // (`hold`), which its grids place (`preflight`).
         refuse_unbounded(ms.main_table(), &self.observation, targets)?;
         let seeding = seeds_model(ms.main_table(), targets);
+        let mut corrected = self
+            .independent_corrected(ms.main_table(), targets)?
+            .map(|scratch| scratch.stage(ms.main_table()))
+            .transpose()?;
         let mut seeded = 0;
         for target in targets {
             let main = ms.main_table();
-            let independent =
-                StandardModel::for_target(main, &self.observation, target, creates(main, target))?;
+            let independent = if target.variable == "CORRECTED_DATA" {
+                corrected.take()
+            } else {
+                StandardScratch::for_target(main, &self.observation, target, creates(main, target))?
+                    .map(|scratch| scratch.stage(main))
+                    .transpose()?
+            };
             clear(ms, target, lock.as_mut())?;
             add_column(ms, target)?;
-            if let Some(model) = independent {
-                seeded =
-                    model.install(ms.main_table_mut(), lock.as_mut().expect("MAIN is locked"))?;
+            if let Some(scratch) = independent {
+                seeded +=
+                    scratch.install(ms.main_table_mut(), lock.as_mut().expect("MAIN is locked"))?;
             }
         }
         // Install the columns the session creates, their storage and
@@ -268,6 +285,20 @@ impl Msv2Update {
             return Ok(seeded);
         }
         seed_model(ms, lock, &self.observation, seed_bytes(request))
+    }
+
+    fn independent_corrected(
+        &self,
+        main: &casa_tables::Table,
+        targets: &[ResolvedTarget],
+    ) -> Result<Option<StandardScratch<'_>>, ObservationError> {
+        let Some(target) = targets
+            .iter()
+            .find(|target| target.variable == "CORRECTED_DATA")
+        else {
+            return Ok(None);
+        };
+        StandardScratch::for_target(main, &self.observation, target, creates(main, target))
     }
 
     /// The most bytes an updater of `targets` over `request` holds while it
@@ -305,7 +336,7 @@ impl Msv2Update {
             let cell = column_plan(target, &entries, main).bytes_per_row;
             per_row += CELL_COPIES * (cell + size_of::<ArrayValue>());
             if let Some(model) =
-                StandardModel::for_target(main, &self.observation, target, creates(main, target))?
+                StandardScratch::for_target(main, &self.observation, target, creates(main, target))?
             {
                 tiles += 2 * model.tile_bytes();
                 seeding = seeding.max(model.seeding_bytes());
@@ -337,7 +368,11 @@ impl Msv2Update {
                 seeding = seed_bytes(request).max(seed_row_bytes(cell)) + staged;
             }
         }
-        Ok((rows * per_row + tiles).max(seeding) + WRITE_STAGING_BYTES)
+        Ok(rows
+            .saturating_mul(per_row)
+            .saturating_add(tiles)
+            .max(seeding)
+            .saturating_add(WRITE_STAGING_BYTES))
     }
 
     /// An updater has gone: the last releases MAIN's lock.
@@ -513,7 +548,7 @@ fn refuse_unbounded(
 ) -> Result<(), ObservationError> {
     for target in targets {
         let created = creates(main, target);
-        if StandardModel::for_target(main, observation, target, created)?.is_some() {
+        if StandardScratch::for_target(main, observation, target, created)?.is_some() {
             continue;
         }
         if let Some(reason) =

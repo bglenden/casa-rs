@@ -48,6 +48,44 @@ impl TableImpl {
             .expect("lazy source checked before metadata inspection"))
     }
 
+    pub(crate) fn retained_plain_table_dat(&self) -> Option<&TableDatContents> {
+        self.lazy_rows
+            .as_ref()?
+            .read_metadata
+            .get()
+            .map(|data| &data.table_dat)
+    }
+
+    pub(crate) fn standard_array_workspace_bytes(&self, column: &str) -> Result<usize, TableError> {
+        let source = self.metadata_source(column)?;
+        CompositeStorage
+            .standard_array_workspace_bytes(&source.path, source.plain_table_dat()?, column)
+            .map_err(TableError::from)
+    }
+
+    pub(crate) fn standard_array_cells_with_shape(
+        &self,
+        column: &str,
+        rows: &[usize],
+        shape: &[usize],
+    ) -> Result<Vec<Option<ArrayValue>>, TableError> {
+        let source = self.metadata_source(column)?;
+        if self.rows_reshaped() {
+            return Err(TableError::Storage(
+                "shape-checked StandardStMan reads require unchanged rows".into(),
+            ));
+        }
+        CompositeStorage
+            .standard_array_cells_with_shape(
+                &source.path,
+                source.plain_table_dat()?,
+                column,
+                rows,
+                shape,
+            )
+            .map_err(TableError::from)
+    }
+
     pub(crate) fn array_cell_is_defined_uncached(
         &self,
         row: usize,

@@ -749,12 +749,17 @@ fn snapshot_input(
         )?;
         let selection =
             selection::observation_selection(store.survey, channels, &beam_factors, bands)?;
-        sources.push(ObservationSourceInput::new(
-            ObservationSourceProvenance::new(store.selection.vis.display().to_string()),
-            selection,
-            SelectedColumns::new(visibility, FlagPolicy::FlagOrFlagRow, weights),
-            store.columns.corrected_data_present,
-        ));
+        let create_corrected =
+            request.save_continuum_residual && matches!(&store.opened.value, OpenedStore::V2(_));
+        sources.push(
+            ObservationSourceInput::new(
+                ObservationSourceProvenance::new(store.selection.vis.display().to_string()),
+                selection,
+                SelectedColumns::new(visibility, FlagPolicy::FlagOrFlagRow, weights),
+                store.columns.corrected_data_present,
+            )
+            .with_corrected_data_creation(create_corrected),
+        );
         opened.push(store.opened);
         charge.join(store.survey_charge);
     }

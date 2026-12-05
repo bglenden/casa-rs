@@ -1140,6 +1140,7 @@ pub struct ObservationSourceInput {
     selection: ObservationSelection,
     columns: SelectedColumns,
     corrected_data_present: bool,
+    corrected_data_creatable: bool,
 }
 
 impl ObservationSourceInput {
@@ -1157,7 +1158,16 @@ impl ObservationSourceInput {
             selection,
             columns,
             corrected_data_present,
+            corrected_data_creatable: false,
         }
+    }
+
+    /// Allow this store's write adapter to create CORRECTED_DATA when the
+    /// request opts in to persisting continuum residuals.
+    #[must_use]
+    pub const fn with_corrected_data_creation(mut self, creatable: bool) -> Self {
+        self.corrected_data_creatable = creatable;
+        self
     }
 }
 
@@ -1169,6 +1179,7 @@ pub struct ObservationSource {
     selection: Arc<ObservationSelection>,
     columns: SelectedColumns,
     corrected_data_present: bool,
+    corrected_data_creatable: bool,
 }
 
 impl ObservationSource {
@@ -1201,6 +1212,12 @@ impl ObservationSource {
     #[must_use]
     pub const fn corrected_data_present(&self) -> bool {
         self.corrected_data_present
+    }
+
+    /// Return whether the write adapter may create a missing CORRECTED_DATA.
+    #[must_use]
+    pub const fn corrected_data_creatable(&self) -> bool {
+        self.corrected_data_creatable
     }
 
     pub(crate) fn selection_arc(&self) -> Arc<ObservationSelection> {
@@ -1362,6 +1379,7 @@ pub fn compile_observation(
             selection: Arc::new(selection),
             columns: source.columns,
             corrected_data_present: source.corrected_data_present,
+            corrected_data_creatable: source.corrected_data_creatable,
         });
     }
     if !has_selected_samples {
