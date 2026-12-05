@@ -32,7 +32,7 @@ mod sources;
 mod split;
 #[path = "times.rs"]
 mod times;
-#[path = "update.rs"]
+#[path = "update/mod.rs"]
 mod update;
 #[cfg(unix)]
 mod update_activation;
