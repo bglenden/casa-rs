@@ -52,13 +52,31 @@ complex visibility samples differ by `1.07e-6` normalized RMS and at most
 `6.68e-5 Jy`. All 18,049,824 values in each of WEIGHT and SIGMA are identical
 at the split output.
 
+## Target weights and visibility amplitudes
+
+Both engines ran the guide's post-split
+`statwt(vis='3C75.ms', datacolumn='data', minsamp=8)` on copies of their
+calibrated targets. The same 1,155,188,736 channel flags and 4,512,456 row
+flags still match. Across 18,049,824 values per column, WEIGHT normalized
+RMS is `8.21e-7` and SIGMA normalized RMS is `1.32e-7`.
+
+The next figure uses the guide's RR amplitude against UV distance in
+wavelengths, with 30-second averaging and separate spectral windows. Both
+replays exported the full request with their own automatic axis limits.
+CASA's vertical scale reaches 4 Jy, while the native scale reaches about
+3.7 Jy. The side-by-side panels show the distribution and the strongest
+short-baseline outliers.
+[Guide Figure 11](https://casaguides.nrao.edu/index.php?title=File:Plotms_3c75-uvwave-CASA6.4.1.png)
+
+![Guide, CASA, and native 3C75 target amplitudes versus UV distance](artifacts/3c75-post-statwt-uvwave.png)
+
 ## Guide scope still open
 
 The originating Stokes I pipeline is represented by the calibrated archive.
 The second native calibration pass ran the numerical calls with the plotting
 steps omitted. A separate native pass rendered the first four inspection
-plots. A complete plot-by-plot review, the post-split `statwt`, target
-self-calibration and reweighting, and interactive full-Stokes MT-MFS
-imaging remain open. The interactive steps require inspection and selection
-of masks and a stopping point.
+plots. The other guide plots, target self-calibration and its subsequent
+reweighting, and interactive full-Stokes MT-MFS imaging remain open.
+The interactive steps require inspection and selection of masks and a
+stopping point.
 [Guide revision 42490](https://casaguides.nrao.edu/index.php?oldid=42490)
