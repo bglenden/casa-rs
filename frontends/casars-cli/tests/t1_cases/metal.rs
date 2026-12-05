@@ -85,6 +85,10 @@ fn assert_products_agree(metal: &Products, cpu: &Products, label: &str) {
             );
             continue;
         }
+        assert!(
+            metal.iter().chain(&cpu).all(|value| value.is_finite()),
+            "{label} {suffix}: non-finite science pixels"
+        );
         let scale = peak(&cpu).max(image_peak);
         let worst = metal.iter().zip(&cpu).fold(0.0_f64, |worst, (m, c)| {
             worst.max((f64::from(*m) - f64::from(*c)).abs())
@@ -92,6 +96,16 @@ fn assert_products_agree(metal: &Products, cpu: &Products, label: &str) {
         assert!(
             worst <= TOLERANCE * scale,
             "{label} {suffix}: largest difference {worst:e} against a peak of {scale:e}"
+        );
+    }
+}
+
+fn assert_masks_agree(metal: &Products, cpu: &Products) {
+    for suffix in cpu.suffixes() {
+        assert_eq!(
+            metal.get(&suffix).image.get_mask().expect("read Metal mask"),
+            cpu.get(&suffix).image.get_mask().expect("read CPU mask"),
+            "{suffix} validity"
         );
     }
 }
@@ -229,4 +243,147 @@ fn metal_facets_match_the_cpu() {
     let (_, metal) = metal.expect("Metal facets");
     let (_, cpu) = observation.image("cpu-facets", controls);
     assert_products_agree(&metal, &cpu, "facets");
+}
+
+#[test]
+fn metal_full_stokes_hogbom_matches_the_cpu() {
+    use super::fixture::Setup;
+    use casa_simulation::synthetic::{PolarizationBasis, PolarizationSetup};
+
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let observation = Observation::synthesise_polarized(
+        Setup::vla_q_band(2),
+        PolarizationSetup {
+            basis: PolarizationBasis::Linear,
+            correlation_count: 4,
+            source_stokes_fractional_quv: [0.2, 0.3, 0.4],
+        },
+        &[("point", POINT)],
+    );
+    let controls = json!({
+        "stokes": "IQUV", "weighting": "natural", "deconvolver": "hogbom",
+        "niter": 500, "threshold": "0.005Jy",
+    });
+    let metal = observation.try_image("metal-iquv", on_metal(controls.clone()));
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal IQUV");
+    let (cpu_run, cpu) = observation.image("cpu-iquv", controls);
+    assert_eq!(metal_run.planes, [1, 1, 4]);
+    assert_eq!(cpu_run.planes, metal_run.planes);
+    assert_eq!(cpu_run.major_cycles, metal_run.major_cycles);
+    assert!(
+        cpu.get(".sumwt")
+            .channel_values()
+            .iter()
+            .all(|weight| *weight > 0.0)
+    );
+    assert_products_agree(&metal, &cpu, "full Stokes");
+    assert_masks_agree(&metal, &cpu);
+}
+
+#[test]
+fn metal_outlier_hogbom_matches_the_cpu_in_both_domains() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let observation = Observation::synthesise(&[("point", POINT)]);
+    let run = |label: &str, backend: &str| {
+        let definition = observation.scratch(&format!("{label}.txt"));
+        let outlier = observation.scratch(&format!("{label}-outlier"));
+        std::fs::write(
+            &definition,
+            format!("imagename={}\nimsize=128\nphasecenter=J2000 18h00m00s -23d00m10s\nusemask=user\nmask=circle[[64pix,64pix],57pix]\n", outlier.display()),
+        ).expect("outlier definition");
+        observation.try_image(
+            label,
+            json!({
+                "backend": backend, "outlierfile": definition,
+                "weighting": "natural", "deconvolver": "hogbom", "niter": 25,
+            }),
+        )
+    };
+    let metal = run("metal", "gpu");
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal outlier clean");
+    let (cpu_run, cpu) = run("cpu", "cpu").expect("CPU outlier clean");
+    assert_eq!(metal_run.planes, [2, 1, 1]);
+    assert_eq!(cpu_run.planes, metal_run.planes);
+    assert_eq!(cpu_run.major_cycles, metal_run.major_cycles);
+    assert_products_agree(&metal, &cpu, "main field");
+    assert_masks_agree(&metal, &cpu);
+    for suffix in [".image", ".psf", ".model", ".residual", ".sumwt", ".mask"] {
+        let product = |backend| {
+            super::fixture::Product::open(
+                &observation.scratch(&format!("{backend}-outlier{suffix}")),
+            )
+        };
+        let cpu = product("cpu");
+        let metal = product("metal");
+        assert_eq!(cpu.pixels.shape(), metal.pixels.shape(), "{suffix}");
+        let scale = cpu
+            .pixels
+            .iter()
+            .fold(1.0_f64, |peak, value| peak.max(f64::from(*value).abs()));
+        for (&cpu, &metal) in cpu.pixels.iter().zip(metal.pixels.iter()) {
+            let limit = if suffix == ".mask" {
+                0.0
+            } else {
+                TOLERANCE * scale
+            };
+            assert!(
+                (f64::from(cpu) - f64::from(metal)).abs() <= limit,
+                "outlier {suffix}: {cpu} vs {metal}"
+            );
+        }
+    }
+}
+
+#[test]
+fn metal_model_column_matches_the_cpu_prediction() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let metal_observation = Observation::synthesise_band(2, &[("point", POINT)]);
+    let controls = json!({
+        "weighting": "natural", "deconvolver": "hogbom", "niter": 25,
+        "savemodel": "modelcolumn",
+    });
+    let metal = metal_observation.try_image("metal", on_metal(controls.clone()));
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal MODEL_DATA");
+    let cpu_observation = Observation::synthesise_band(2, &[("point", POINT)]);
+    let (cpu_run, cpu) = cpu_observation.image("cpu", controls);
+    assert_eq!(cpu_run.visibility_products, metal_run.visibility_products);
+    assert!(
+        cpu_run
+            .visibility_products
+            .expect("predicted visibilities")
+            .sample_count
+            > 0
+    );
+    assert_products_agree(&metal, &cpu, "MODEL_DATA");
+    assert_masks_agree(&metal, &cpu);
+
+    let cpu_samples = cpu_observation.data_and_model();
+    let metal_samples = metal_observation.data_and_model();
+    assert_eq!(cpu_samples.len(), metal_samples.len());
+    assert!(cpu_samples.iter().any(|(_, model)| model.norm() > 0.5));
+    for ((data_cpu, model_cpu), (data_metal, model_metal)) in
+        cpu_samples.into_iter().zip(metal_samples)
+    {
+        assert_eq!(data_cpu, data_metal);
+        let error = f64::from((model_cpu - model_metal).norm());
+        assert!(
+            error <= TOLERANCE,
+            "MODEL_DATA: {model_cpu} vs {model_metal}"
+        );
+    }
 }
