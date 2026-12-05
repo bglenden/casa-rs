@@ -38,6 +38,22 @@ impl TableColumn<'_> {
             .array_cell_is_defined_uncached(row_index, &self.shape_column()?)
     }
 
+    /// Reports whether a cell holds a nonempty array without loading its payload.
+    ///
+    /// A cell has content when it is defined, has a rank, and every axis has
+    /// positive length. The inspection uses resident values, pending cell edits,
+    /// or the backing storage manager's shape metadata.
+    ///
+    /// # Errors
+    /// The row is out of bounds or the storage manager cannot provide a shape
+    /// without reading the array payload.
+    pub fn array_cell_has_content_uncached(&self, row_index: usize) -> Result<bool, TableError> {
+        self.table.require_row(row_index)?;
+        self.table
+            .inner
+            .array_cell_has_content_uncached(row_index, &self.shape_column()?)
+    }
+
     /// Returns the selected cells' shapes without reading array payloads.
     ///
     /// The result preserves row order and duplicates, and has `None` for

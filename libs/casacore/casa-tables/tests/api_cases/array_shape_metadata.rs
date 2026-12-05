@@ -110,12 +110,106 @@ fn metadata_shapes_preserve_rows_duplicates_and_undefined_cells() {
         assert!(column.array_shapes_uncached(&[4]).is_err());
         for (row, shape) in shapes.iter().enumerate() {
             assert_eq!(
+                column.array_cell_has_content_uncached(row).unwrap(),
+                shape.is_some(),
+                "{manager:?} row {row}"
+            );
+            assert_eq!(
                 reopened.array_shape(row, "DATA").unwrap(),
                 *shape,
                 "{manager:?} row {row}"
             );
         }
     }
+}
+
+#[test]
+fn array_content_uses_resident_and_pending_shapes() {
+    let in_memory = table(&[None, Some(vec![0, 2]), Some(vec![2, 3])], false);
+    let column = in_memory.column_accessor("DATA").unwrap();
+    assert!(!column.array_cell_has_content_uncached(0).unwrap());
+    assert!(!column.array_cell_has_content_uncached(1).unwrap());
+    assert!(column.array_cell_has_content_uncached(2).unwrap());
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("edited-shapes");
+    save(&in_memory, &path, DataManagerKind::StandardStMan);
+    let mut reopened = Table::open(TableOptions::new(&path)).unwrap();
+    reopened
+        .row_accessor_mut()
+        .set_cell(
+            2,
+            "DATA",
+            Value::Array(ArrayValue::Float32(ArrayD::zeros(IxDyn(&[2, 0])))),
+        )
+        .unwrap();
+    let column = reopened.column_accessor("DATA").unwrap();
+    for row in 0..3 {
+        assert!(!column.array_cell_has_content_uncached(row).unwrap());
+    }
+}
+
+#[test]
+fn array_content_uses_the_backing_shape_for_scaled_float_columns() {
+    for compressed in [false, true] {
+        let virtual_type = if compressed {
+            PrimitiveType::Float32
+        } else {
+            PrimitiveType::Float64
+        };
+        let schema = TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", virtual_type, Some(2)),
+            ColumnSchema::array_variable("STORED", PrimitiveType::Int16, Some(2)),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        if compressed {
+            table
+                .bind_compress_float_column("DATA", "STORED", 1.0, 0.0)
+                .unwrap();
+        } else {
+            table
+                .bind_scaled_array_column("DATA", "STORED", 1.0, 0.0)
+                .unwrap();
+        }
+        for shape in [[2, 0], [2, 3]] {
+            let stored = Value::Array(ArrayValue::Int16(ArrayD::from_elem(IxDyn(&shape), 1)));
+            table
+                .add_row(RecordValue::new(vec![RecordField::new("STORED", stored)]))
+                .unwrap();
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mapped-shapes");
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        let column = reopened.column_accessor("DATA").unwrap();
+        assert!(!column.array_cell_has_content_uncached(0).unwrap());
+        assert!(column.array_cell_has_content_uncached(1).unwrap());
+    }
+}
+
+#[test]
+fn array_content_uses_the_shape_at_the_forwarded_table() {
+    let directory = tempfile::tempdir().unwrap();
+    let origin = directory.path().join("stored");
+    let forward = directory.path().join("forward");
+    let manager = DataManagerKind::StandardStMan;
+    save(
+        &table(&[Some(vec![2, 0]), Some(vec![2, 7])], false),
+        &origin,
+        manager,
+    );
+    let mut forwarded = table(&[None, None], false);
+    forwarded.bind_forward_column("DATA", &origin).unwrap();
+    forwarded
+        .save(TableOptions::new(&forward).with_data_manager(manager))
+        .unwrap();
+    let reopened = Table::open(TableOptions::new(&forward)).unwrap();
+    let column = reopened.column_accessor("DATA").unwrap();
+    assert!(!column.array_cell_has_content_uncached(0).unwrap());
+    assert!(column.array_cell_has_content_uncached(1).unwrap());
 }
 
 #[test]
@@ -272,6 +366,21 @@ fn cpp_incremental_shapes_include_carried_forward_and_undefined_rows() {
     );
     for (row, shape) in expected.iter().enumerate() {
         assert_eq!(&table.array_shape(row, "DATA").unwrap(), shape);
+        assert_eq!(
+            table
+                .column_accessor("DATA")
+                .unwrap()
+                .array_cell_has_content_uncached(row)
+                .unwrap(),
+            shape.is_some()
+        );
+        let column = table.column_accessor("DATA").unwrap();
+        for (row, shape) in expected.iter().enumerate() {
+            assert_eq!(
+                column.array_shapes_uncached(&[row]).unwrap(),
+                vec![shape.clone()]
+            );
+        }
     }
 }
 

@@ -211,7 +211,10 @@ fn get_string_keyword(kw: &RecordValue, key: &str, col_name: &str) -> Result<Str
 }
 
 /// Extract the `_ForwardColumn_TableName` keyword value from a column's keywords.
-fn get_forward_table_name(keywords: &RecordValue, col_name: &str) -> Result<String, StorageError> {
+pub(super) fn get_forward_table_name(
+    keywords: &RecordValue,
+    col_name: &str,
+) -> Result<String, StorageError> {
     match keywords.get(FORWARD_TABLE_KEYWORD) {
         Some(Value::Scalar(casa_core::ScalarValue::String(s))) => Ok(s.clone()),
         Some(_) => Err(StorageError::FormatMismatch(format!(
