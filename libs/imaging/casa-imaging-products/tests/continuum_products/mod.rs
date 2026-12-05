@@ -741,11 +741,12 @@ fn generic_generation_demand_charges_exact_owned_arrays() {
         demand.algorithm_scratch_bytes(),
         (SHAPE[0]
             * SHAPE[1]
-            * (2 * size_of::<f32>() + size_of::<casa_imaging_model::ModelSample>())) as u64
-            + casa_imaging_deconvolution::normal_state_window_residency_bytes(SHAPE, 1, 1).unwrap()
+            * (2 * size_of::<f32>()
+                + size_of::<bool>()
+                + size_of::<casa_imaging_model::ModelSample>())) as u64
             + maximum * 5
             + size_of::<Option<casa_imaging_products::ProductWindow>>() as u64,
-        "generic normalization overlaps input windows, its converted plane/result, and one output window"
+        "resident primitives are borrowed while one real plane pair, validity, a model read and the output window are charged"
     );
     assert_eq!(
         demand.peak_residency_bytes(),
@@ -803,6 +804,22 @@ fn cube_generation_demand_retains_channel_beams_and_charges_common_fit_scratch()
         let inputs = ContinuumProductInputs::from_major_cycle(&problem, &round.join);
         let planned = planned_for(&inputs, &ContinuumProductControls::default());
         let demand = demand(&planned, &inputs, ProductStoragePlan::new(1, 1).unwrap());
+        if policy == RestoringBeamPolicy::None {
+            let cells = (SHAPE[0] * SHAPE[1]) as u64;
+            let plane_scratch = 2 * size_of::<f32>()
+                + size_of::<bool>()
+                + size_of::<casa_imaging_model::ModelSample>()
+                + size_of::<num_complex::Complex64>()
+                + size_of::<f64>();
+            assert_eq!(
+                demand.algorithm_scratch_bytes(),
+                cells * plane_scratch as u64
+                    + demand.maximum_window_payload_bytes()
+                    + demand.maximum_window_validity_bytes()
+                    + size_of::<Option<casa_imaging_products::ProductWindow>>() as u64,
+                "a cube window is charged for one decoded field and its conversion at a time"
+            );
+        }
         let generated = produce_continuum_members(
             &planned,
             &inputs,

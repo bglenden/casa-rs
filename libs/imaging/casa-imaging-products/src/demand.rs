@@ -6,8 +6,8 @@ use std::mem::size_of;
 
 use casa_imaging_deconvolution::NormalBasis;
 use casa_imaging_model::{
-    CompiledProblem, ProductBeamRule, ProductRole, ProductValidityRule, ReconstructionBasis,
-    RestoringBeamPolicy,
+    CompiledProblem, ProductBeamRule, ProductPixelMask, ProductRole, ProductValidityRule,
+    ReconstructionBasis, RestoringBeamPolicy,
 };
 use num_complex::Complex64;
 
@@ -388,21 +388,15 @@ impl PlannedContinuumGeneration {
             Some(crate::plan::SavedPbcorMask::Existing(bytes)) => saved_mask.max(bytes),
             _ => saved_mask,
         };
-        bytes = if taylor {
-            // The saved PB is read while building, then a saved residual
-            // mask may be read while writing one restored image.
-            checked_add(
-                bytes,
-                self.saved_mosaic_beam_read_bytes.max(saved_mask),
-                "saved Taylor product",
-            )?
+        // Taylor reads the saved PB while building the family and reads
+        // its saved mask later, when writing a member. Generic publication
+        // retains one saved mask across all its active product windows.
+        let saved_image_bytes = if taylor {
+            self.saved_mosaic_beam_read_bytes.max(saved_mask)
         } else {
-            checked_add(
-                bytes,
-                self.saved_mosaic_beam_read_bytes.max(saved_mask),
-                "saved primary beam or residual mask",
-            )?
+            self.saved_mosaic_beam_read_bytes
         };
+        bytes = checked_add(bytes, saved_image_bytes, "saved image plane")?;
         bytes = checked_add(
             bytes,
             self.saved_cube_model_read_bytes,
@@ -421,6 +415,7 @@ impl PlannedContinuumGeneration {
         // its plane workspace. Beam fitting joins before these windows begin.
         bytes = checked_mul(bytes, window_workers as u64, "parallel product windows")?;
         if !taylor {
+            bytes = checked_add(bytes, saved_mask, "shared saved product mask")?;
             bytes = checked_add(
                 bytes,
                 bytes_for::<Option<crate::ProductWindow>>(window_workers, "product window slots")?,
@@ -547,10 +542,10 @@ fn generic_scratch_bytes(
     planned: &PlannedContinuumGeneration,
     shapes: &Shapes<'_>,
 ) -> Result<u64, ProductsError> {
-    let requires_validity = planned
-        .members()
-        .iter()
-        .any(|member| member.validity() != ProductValidityRule::All);
+    let requires_validity = planned.members().iter().any(|member| {
+        member.validity() != ProductValidityRule::All
+            || matches!(member.storage().pixel_mask(), ProductPixelMask::Explicit(_))
+    });
     let requires_restoration = planned.members().iter().any(|member| {
         matches!(
             member.role(),
@@ -562,26 +557,21 @@ fn generic_scratch_bytes(
         RestoringBeamPolicy::Fixed(_) | RestoringBeamPolicy::Common
     );
     let mut maximum = 0;
-    let mut normal_window = 0;
     for &shape in &shapes.model_planes {
         let cells = checked_shape_values([shape[0], shape[1], 1, 1])?;
         let plane = bytes_for::<f32>(cells, "generic plane")?;
-        let validity = bytes_for::<bool>(cells, "generic validity plane")?;
-        // The full-window allowance conservatively bounds field-selective reads,
-        // including the scalar-to-complex conversion overlap.
-        normal_window = checked_add(
-            normal_window,
-            casa_imaging_deconvolution::normal_state_window_residency_bytes(
-                shape,
-                shapes.polarizations,
-                1,
-            )?,
-            "generic normal-state input window",
+        let validity = if requires_validity {
+            bytes_for::<bool>(cells, "generic validity plane")?
+        } else {
+            0
+        };
+        // Normalization overlaps two real planes. PB validity can keep the
+        // member's values, a real PB plane and the support under construction.
+        let mut scratch = checked_add(
+            checked_mul(plane, 2, "generic real plane pair")?,
+            validity,
+            "generic planes and validity",
         )?;
-        let mut scratch = if requires_validity { validity } else { 0 };
-
-        // Normalization overlaps one converted source plane with its result.
-        scratch = scratch.max(checked_mul(plane, 2, "generic converted plane pair")?);
         if requires_restoration {
             // Keep the model, normalized residual and one additional real
             // plane beside the convolution workspace.
@@ -591,17 +581,36 @@ fn generic_scratch_bytes(
                 "generic restoration scratch",
             )?);
         }
+        // A lane visits one domain, channel and polarization at a time.
+        // Constant-basis normal primitives borrow their resident arrays. A
+        // channel-local reader can instead own the selected field, including
+        // a decoded complex plane beside the sensitivity it widens to f64.
+        let normal_read = if shapes.basis == NormalBasis::ChannelLocal {
+            checked_add(
+                bytes_for::<Complex64>(cells, "paged normal input")?,
+                bytes_for::<f64>(cells, "paged sensitivity conversion")?,
+                "paged normal field read",
+            )?
+        } else {
+            0
+        };
+        let model_read =
+            bytes_for::<casa_imaging_model::ModelSample>(cells, "generic model input plane")?;
         maximum = maximum.max(checked_add(
             scratch,
-            bytes_for::<casa_imaging_model::ModelSample>(cells, "generic model input plane")?,
-            "generic loaded model and algorithm scratch",
+            checked_add(normal_read, model_read, "generic plane read buffers")?,
+            "generic loaded planes and algorithm scratch",
         )?);
     }
-    checked_add(
-        maximum,
-        normal_window,
-        "generic loaded normal state and algorithm scratch",
-    )
+    let beam_table = match planned.primary_beam_model {
+        Some(
+            crate::AnalyticPrimaryBeamModel::CasaVlaBand
+            | crate::AnalyticPrimaryBeamModel::CasaAlma12mAiry
+            | crate::AnalyticPrimaryBeamModel::CasaAca7mAiry,
+        ) => casa_numerics::AnnularApertureVoltageTable::BYTES as u64,
+        _ => 0,
+    };
+    checked_add(maximum, beam_table, "generic analytic beam table")
 }
 
 fn taylor_scratch_bytes(shapes: &Shapes<'_>) -> Result<u64, ProductsError> {
