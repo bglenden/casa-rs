@@ -125,6 +125,169 @@ fn standardstman_data_seeds_corrected_values_alongside_a_new_model() {
     }
 }
 
+fn mixed_standard_data(root: &std::path::Path) -> (std::path::PathBuf, Vec<i32>) {
+    use casa_core::{ArrayValue, ScalarValue, Value};
+    use casa_ms::SubtableId;
+    use casa_simulation::synthetic::{
+        ObservationRequest, PolarizationBasis, generate_unflagged, tutorial_vla_a_antennas,
+    };
+    use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+    let path = root.join("mixed-standard.ms");
+    let mut antennas = tutorial_vla_a_antennas();
+    antennas.truncate(4);
+    let mut spec = ObservationRequest::vla_ppdisk(root.join("unused.fits"), &path, antennas);
+    spec.duration_seconds = 6.0;
+    spec.integration_seconds = 2.0;
+    spec.predict_model = false;
+    spec.polarization_setup.correlation_count = 4;
+    spec.polarization_setup.basis = PolarizationBasis::Circular;
+    spec.spectral_windows[0].channel_count = 3;
+    let mut wide = spec.spectral_windows[0].clone();
+    wide.name = "wide".into();
+    wide.channel_count = 7;
+    spec.spectral_windows.push(wide);
+    generate_unflagged(&spec).expect("two-window source");
+
+    let mut ms = MeasurementSet::open(&path).expect("open");
+    let polarizations = ms.subtable_mut(SubtableId::Polarization).unwrap();
+    let alternate_id = polarizations.row_count() as i32;
+    let mut alternate = polarizations.row_accessor().row(0).unwrap().clone();
+    alternate.upsert(
+        "CORR_TYPE".to_string(),
+        Value::Array(ArrayValue::Int32(
+            ArrayD::from_shape_vec(IxDyn(&[4]), vec![6, 5, 7, 8]).unwrap(),
+        )),
+    );
+    alternate.upsert(
+        "CORR_PRODUCT".to_string(),
+        Value::Array(ArrayValue::Int32(
+            ArrayD::from_shape_vec(IxDyn(&[2, 4]).f(), vec![0, 1, 0, 0, 1, 0, 1, 1]).unwrap(),
+        )),
+    );
+    polarizations.add_row(alternate).unwrap();
+    ms.subtable_mut(SubtableId::DataDescription)
+        .unwrap()
+        .column_accessor_mut("POLARIZATION_ID")
+        .unwrap()
+        .set(1, Value::Scalar(ScalarValue::Int32(alternate_id)))
+        .unwrap();
+    let rows: Vec<_> = (0..ms.row_count()).collect();
+    let mut descriptions = Vec::new();
+    for &row in &rows {
+        let main = ms.main_table_mut();
+        let Some(Value::Scalar(ScalarValue::Int32(description))) = main
+            .column_accessor("DATA_DESC_ID")
+            .unwrap()
+            .get(row)
+            .unwrap()
+        else {
+            panic!("missing data description at row {row}");
+        };
+        descriptions.push(*description);
+        let channels = [3, 7][*description as usize];
+        let values = ArrayD::from_shape_fn(IxDyn(&[4, channels]), |index| {
+            Complex32::new((row + index[1]) as f32, index[0] as f32)
+        });
+        main.column_accessor_mut("DATA")
+            .unwrap()
+            .set(row, Value::Array(ArrayValue::Complex32(values)))
+            .unwrap();
+    }
+    assert!(
+        descriptions
+            .windows(2)
+            .filter(|pair| pair[0] != pair[1])
+            .count()
+            > 1
+    );
+    ms.save().unwrap();
+    drop(ms);
+    relayout(&path, &[], DataManagerKind::StandardStMan);
+    (path, descriptions)
+}
+
+#[test]
+fn standardstman_scratch_seeding_keeps_interleaved_visibility_shapes() {
+    use casa_core::ArrayValue;
+    use ndarray::{ArrayD, IxDyn};
+
+    let root = tempfile::tempdir().expect("root");
+    let (path, descriptions) = mixed_standard_data(root.path());
+    let targets = ["corrected", "model"].map(|group| UpdateTarget {
+        create: true,
+        ..UpdateTarget::new(group, WritableRole::Visibilities)
+    });
+    let session = open_update(&path, &OpenOptions::default(), &targets).expect("session");
+    let patch = Complex32::new(-2., 3.);
+    pass(&session, &request(1..2, 1 << 20), &[0, 1], |batch| {
+        vec![
+            Owned::Visibilities(Array3::from_elem(batch.shape(), patch)),
+            Owned::Visibilities(Array3::from_elem(batch.shape(), patch)),
+        ]
+    })
+    .expect("seed both shapes and patch one channel of the first window");
+    let correlations: Vec<_> = session
+        .observation()
+        .catalogue()
+        .partitions
+        .iter()
+        .map(|entry| entry.correlations.clone())
+        .collect();
+    assert_ne!(correlations[0], correlations[1]);
+    drop(session);
+
+    let ms = MeasurementSet::open(&path).unwrap();
+    let rows: Vec<_> = (0..descriptions.len()).collect();
+    let all_cells = |name| {
+        ms.main_table()
+            .column_accessor(name)
+            .unwrap()
+            .array_cells_owned_uncached(&rows)
+            .unwrap()
+    };
+    let (data, corrected, model) = (
+        all_cells("DATA"),
+        all_cells("CORRECTED_DATA"),
+        all_cells("MODEL_DATA"),
+    );
+    for (row, &description) in descriptions.iter().enumerate() {
+        let channels = [3, 7][description as usize];
+        let original =
+            |index: ndarray::IxDyn| Complex32::new((row + index[1]) as f32, index[0] as f32);
+        for (column, expected) in [
+            (
+                &data,
+                ArrayD::from_shape_fn(IxDyn(&[4, channels]), &original),
+            ),
+            (
+                &corrected,
+                ArrayD::from_shape_fn(IxDyn(&[4, channels]), |index| {
+                    if description == 0 && index[1] == 1 {
+                        patch
+                    } else {
+                        original(index)
+                    }
+                }),
+            ),
+            (
+                &model,
+                ArrayD::from_shape_fn(IxDyn(&[4, channels]), |index| {
+                    if description == 0 && index[1] == 1 {
+                        patch
+                    } else {
+                        casa_ms::schema::main_table::initial_model_visibility(
+                            correlations[description as usize][index[0]].casacore_code(),
+                        )
+                    }
+                }),
+            ),
+        ] {
+            assert_eq!(column[row], Some(ArrayValue::Complex32(expected)));
+        }
+    }
+}
+
 #[test]
 fn malformed_standardstman_data_leaves_both_scratch_targets_unpublished() {
     use casa_core::{ArrayValue, Value};
