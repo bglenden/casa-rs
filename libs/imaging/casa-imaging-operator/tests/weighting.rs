@@ -286,6 +286,54 @@ fn an_odd_width_keeps_casas_outermost_column() {
 }
 
 #[test]
+fn briggs_uses_only_density_for_a_cube_plane_with_no_weight_sum() {
+    let shape = DensityGridShape {
+        width: 7,
+        height: 7,
+        planes: 2,
+        padding: 0,
+        box_half_width: 0,
+        increment_rad: [-1.0e-3, 1.0e-3],
+        rule: DensityCellRule::Cube,
+        fields: None,
+    };
+    let mut buffer = SampleBuffer::new(1);
+    // This sample's own box falls in column zero, while its conjugate is
+    // admitted in column six. Only the latter contributes to the density.
+    buffer.push(placement(-430.0, 0.0), &[Complex32::default()], &[2.0]);
+    let mut central = placement(0.0, 0.0);
+    central.plane = 1;
+    buffer.push(central, &[Complex32::default()], &[2.0]);
+    let grid = build_density_grid(std::iter::once(buffer.block()), shape);
+    assert_eq!(grid.sum_weights(), &[0.0, 2.0]);
+    assert_eq!(grid.lookup(0, uv(430.0, 0.0)), Some(2.0));
+    assert_eq!(grid.lookup(1, uv(0.0, 0.0)), Some(4.0));
+
+    let factors = grid.robust_factors(0.5);
+    assert_eq!(factors.factor(0), 1.0);
+    assert_eq!(factors.offset_for_weight_sum(grid.sum_weights()[0]), 0.0);
+    assert_eq!(factors.offset_for_weight_sum(grid.sum_weights()[1]), 1.0);
+
+    let edge = placement(430.0, 0.0);
+    let edge_weight =
+        |weights: &WeightingGeneration| weights.imaging_weight(&edge, uv(430.0, 0.0), 6.0);
+    let weights = WeightingGeneration::density(grid.clone(), Some(0.5), None, None).unwrap();
+    assert_eq!(edge_weight(&weights), 3.0);
+    assert_eq!(
+        weights.imaging_weight(&central, uv(0.0, 0.0), 6.0),
+        6.0 / 3.5
+    );
+
+    let bandwidth = BandwidthTaper::from_frequency_range(1.0e9, 3.0e9).unwrap();
+    let tapered =
+        WeightingGeneration::density(grid.clone(), Some(0.5), Some(bandwidth), None).unwrap();
+    // The edge is 3.01 grid cells from the centre at unit fractional bandwidth.
+    assert_eq!(edge_weight(&tapered), 10.53);
+    let absolute = WeightingGeneration::absolute_density(grid, 0.5, 0.5, None).unwrap();
+    assert_eq!(edge_weight(&absolute), 6.0);
+}
+
+#[test]
 fn per_channel_grids_select_the_placement_plane() {
     let mut buffer = SampleBuffer::new(1);
     let mut on_plane = placement(-250.0, 125.0);
