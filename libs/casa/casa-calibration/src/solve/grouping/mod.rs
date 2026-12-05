@@ -150,9 +150,11 @@ pub(crate) fn build_solve_groups_with_control(
     } else {
         batch_rows
     };
-    if std::env::var_os("CASA_RS_CALIBRATION_TIMING").is_some() {
-        eprintln!("calibration_workers {}", if pipelined { 2 } else { 1 });
-    }
+    tracing::debug!(
+        target: crate::timing::LOG_TARGET,
+        "calibration_workers {}",
+        if pipelined { 2 } else { 1 }
+    );
     let read_uncalibrated_data = preapplied_rows.is_none();
     let read = |batch: &[BucketedRow<'_>]| {
         control.check()?;

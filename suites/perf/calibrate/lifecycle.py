@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import resource
 import shutil
 import statistics
@@ -40,6 +41,16 @@ def capture_stderr():
                     os.dup2(original, 2, inheritable=inheritable)
                 finally:
                     os.close(original)
+
+
+def calibration_messages(lines):
+    """Yield timing messages from native diagnostics with or without log prefixes."""
+    record = re.compile(r'^(?:DEBUG1 (?:\S+::)?casa_calibration::timing(?: \(file .*?\))? )?'
+                        r'(calibration_(?:phase|peak_rss_kib|workers) .*)$')
+    for line in lines:
+        match = record.fullmatch(line)
+        if match:
+            yield match[1]
 
 
 def usage():
@@ -107,7 +118,8 @@ print(json.dumps(dict(import_seconds=imports,task_wall_seconds=wall,task_cpu_sec
                                  env=environment,text=True,capture_output=True,check=True)
         result[engine] = json.loads(process.stdout.splitlines()[-1])
         result[engine]['process_seconds'] = time.perf_counter()-started
-        peaks = [int(line.split()[1]) for line in process.stderr.splitlines() if line.startswith('calibration_peak_rss_kib ')]
+        peaks = [int(line.split()[1]) for line in calibration_messages(process.stderr.splitlines())
+                 if line.startswith('calibration_peak_rss_kib ')]
         if engine == 'native' and sys.platform.startswith('linux'):
             assert peaks, 'native first-call VmHWM measurement missing'
         result[engine]['native_task_peak_kib'] = max(peaks,default=None)
@@ -215,7 +227,7 @@ def main():
                 phases = {}
                 peaks = []
                 worker_counts = []
-                for line in diagnostics:
+                for line in calibration_messages(diagnostics):
                     if line.startswith('calibration_phase '):
                         _,name,value=line.split();phases[name]=phases.get(name,0.0)+float(value)
                     elif line.startswith('calibration_peak_rss_kib '):
