@@ -55,3 +55,13 @@ the same three float32 arrays and returned the native result within
 0.000010 arcsec per axis. The discrepancy follows the fitter on identical
 inputs. The replay leaves the T48 restoring-beam criterion open.
 [Issue #795](https://github.com/bglenden/casa-rs/issues/795).
+
+## Metadata after the beam-fit correction
+
+The follow-up replay recovered CASA's fitted beam for `.image`,
+`.image.pbcor` and `.psf` on CPU and Metal. Inspecting the saved CASA,
+CPU and Metal products confirmed that `.psf` has an empty brightness
+unit and a fitted beam, while `.residual` has an empty brightness unit
+and no fitted beam. The dirty workload checks those exact expectations
+and retains the scientific beam comparisons for the three fitted products.
+[Beam-fit correction](https://github.com/bglenden/casa-rs/pull/2657)
