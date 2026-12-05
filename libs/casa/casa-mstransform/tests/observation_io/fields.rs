@@ -2,9 +2,9 @@
 //! Field selection (#932, step 2): a request names the fields it reads, and
 //! both adapters deliver the whole times phased to them, in batches that
 //! never span a gap; the MSv2 adapter reads no other row, and the MSv4
-//! adapter decodes each chunk row a batch touches. Groups are keyed over the
-//! selected times. A time split and an updater take the selection as they
-//! take a time range.
+//! adapter may keep shared chunk rows under the request's batch budget.
+//! Groups are keyed over the selected times. A time split and an updater
+//! take the selection as they take a time range.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use casa_ms::observation_io::{Msv4Codec, OpenOptions, open, open_update};
 use casa_mstransform::convert::{ConversionOptions, LossKind, PaddingRows, to_msv4};
 use casa_observation::{
     AccessRequest, BatchBuffers, FieldId, FieldSelection, Grouping, Observation, PartitionId,
-    PatchValues, ReadEvent, TimeRange, TimeSelection, TimeSplit, UpdateTarget, WritableRole,
+    PatchValues, ReadEvent, Roles, TimeRange, TimeSelection, TimeSplit, UpdateTarget, WritableRole,
 };
 use casa_simulation::synthetic::{
     Antenna, Field, ObservationRequest, SpectralSetup, generate_unflagged,
@@ -215,6 +215,110 @@ fn a_field_selection_decodes_no_unselected_time() {
     let (one, counted, elements) = decoded(&coarse, only(&[1]));
     assert_eq!((one, counted), (fine, fine), "a unit per selected time");
     assert_eq!(elements, 6 * fine_elements, "each a six-time chunk");
+}
+
+#[test]
+fn a_field_selection_reuses_a_chunk_row_when_the_batch_budget_admits_it() {
+    let root = tempfile::tempdir().expect("root");
+    let (_, coarse) = mosaic(root.path(), 6);
+    let observation = open(&coarse, &OpenOptions::default()).expect("open");
+    let request = AccessRequest {
+        fields: only(&[1]),
+        ..request(1..4, usize::MAX)
+    };
+    let probe = observation.estimate(&request).expect("estimate");
+    let partition = &probe.partitions[0];
+    let one_time = partition.held_bytes_per_time();
+    let cache_bytes = partition.chunk_row_cache_bytes;
+    assert!(cache_bytes > 0);
+    let run = |budget| {
+        let request = AccessRequest {
+            batch_bytes: budget,
+            ..request.clone()
+        };
+        let mut read = observation.bind_read(&request).expect("bind");
+        let estimate = read.estimate.partitions[0].clone();
+        let actual = samples(&mut read, observation.catalogue()).expect("samples");
+        let counters = read.counters();
+        assert_eq!(estimate.batches, 4);
+        assert_eq!(counters.batches, estimate.batches);
+        assert_eq!(counters.decode_units, estimate.decode_units);
+        assert!(counters.peak_chunk_row_cache_bytes <= estimate.chunk_row_cache_bytes);
+        assert!(estimate.held_bytes() <= budget);
+        (estimate, counters, actual)
+    };
+    let (uncached, cold, before) = run(one_time + cache_bytes - 1);
+    let (cached, warm, after) = run(one_time + cache_bytes);
+    assert_eq!(before, after);
+    assert_eq!(uncached.chunk_row_cache_bytes, 0);
+    assert_eq!(cold.peak_chunk_row_cache_bytes, 0);
+    assert_eq!(cached.chunk_row_cache_bytes, cache_bytes);
+    assert_eq!(warm.peak_chunk_row_cache_bytes, cache_bytes);
+    assert_eq!(cached.decode_units * 2, uncached.decode_units);
+    assert_eq!(cached.decoded_elements * 2, uncached.decoded_elements);
+}
+
+#[test]
+fn a_field_selection_can_share_chunk_rows_at_both_ends_of_a_batch() {
+    let root = tempfile::tempdir().expect("root");
+    let (_, coarse) = mosaic(root.path(), 4);
+    let observation = open(&coarse, &OpenOptions::default()).expect("open");
+    let request = AccessRequest {
+        fields: only(&[0, 1]),
+        ..request(0..4, usize::MAX)
+    };
+    let probe = observation.estimate(&request).expect("estimate");
+    let per_time = probe.partitions[0].held_bytes_per_time();
+    let without_cache = AccessRequest {
+        batch_bytes: per_time * 2,
+        ..request.clone()
+    };
+    let mut cold = observation.bind_read(&without_cache).expect("bind");
+    let mut warm = observation.bind_read(&request).expect("bind");
+    assert_eq!(warm.estimate.batches(), cold.estimate.batches());
+    let expected = samples(&mut cold, observation.catalogue()).expect("uncached samples");
+    let actual = samples(&mut warm, observation.catalogue()).expect("cached samples");
+    assert_eq!(actual, expected);
+    assert_eq!(warm.counters().decode_units, warm.estimate.decode_units());
+    assert!(warm.counters().decode_units < cold.counters().decode_units);
+}
+
+#[test]
+fn reused_output_buffers_leave_room_for_the_next_chunk_row_cache() {
+    let root = tempfile::tempdir().expect("root");
+    let (_, coarse) = mosaic(root.path(), 6);
+    let observation = open(&coarse, &OpenOptions::default()).expect("open");
+    let selected = AccessRequest {
+        fields: only(&[1]),
+        roles: Roles {
+            flags: false,
+            weights: false,
+            uvw: false,
+            ..Roles::PAYLOAD
+        },
+        ..request(0..4, usize::MAX)
+    };
+    let probe = observation.estimate(&selected).expect("estimate");
+    let cost = &probe.partitions[0];
+    let selected = AccessRequest {
+        batch_bytes: cost.chunk_row_cache_bytes + cost.held_bytes_per_time(),
+        ..selected
+    };
+    let full = AccessRequest {
+        fields: FieldSelection::All,
+        ..selected.clone()
+    };
+    let mut first = observation.bind_read(&full).expect("bind");
+    let mut second = observation.bind_read(&selected).expect("bind");
+    let cost = &second.estimate.partitions[0];
+    let cache_bytes = cost.chunk_row_cache_bytes;
+    let output_bytes = cost.buffer_bytes();
+    let mut buffers = BatchBuffers::with_envelope(first.estimate.peak_buffer_bytes());
+    assert!(first.next(&mut buffers).unwrap().is_some());
+    assert!(buffers.capacity_bytes() > output_bytes);
+    assert!(second.next(&mut buffers).unwrap().is_some());
+    assert_eq!(second.counters().peak_chunk_row_cache_bytes, cache_bytes);
+    assert!(buffers.capacity_bytes() <= output_bytes);
 }
 
 /// A field selection keys groups over its fields' times: a group that

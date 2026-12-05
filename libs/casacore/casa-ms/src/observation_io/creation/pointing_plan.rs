@@ -18,9 +18,10 @@
 //! MSv4 has no name for, rows beyond the reader's bound) is lost whole, as
 //! a reported loss, rather than refused part way through writing. Each read
 //! is checked against the budget with the catalog's own bound, and an MSv2
-//! destination's gathered rows with the writer's; beyond it the conversion
-//! is refused. (An MSv2 destination's `POINTING` table itself is held in
-//! memory until it is saved: #950.)
+//! destination's gathered rows with the writer's. A single MSv4 input keeps
+//! compact samples and generates the output cells during save. Preserved
+//! MSv2 rows and the other multi-input paths still hold their table rows
+//! until save (#950).
 
 use std::path::Path;
 use std::slice;
@@ -114,6 +115,20 @@ impl PointingPlan {
     pub(super) fn table_bytes(&self) -> usize {
         self.gathered.0 * super::msv2_pointing::TABLE_ROW_BYTES
             + 2 * self.preserved_bytes.unwrap_or(0)
+    }
+
+    /// The compact rows and coefficients kept by a generated POINTING
+    /// table, plus StandardStMan's buckets and one encoded cell.
+    pub(super) fn generated_table_bytes(&self) -> usize {
+        let (rows, coefficients) = self.gathered;
+        if rows == 0 {
+            return 0;
+        }
+        // The plan allocates the maximum coefficient count for every row.
+        let cell_coefficients = coefficients / rows;
+        super::msv2_pointing::gathered_bytes(rows, coefficients)
+            + super::msv2_pointing::GENERATED_TABLE_WORKSPACE_BYTES
+            + 2 * cell_coefficients * std::mem::size_of::<f64>()
     }
     /// The one frame of the directions an MSv2 destination's reads carry.
     pub(super) fn frame(&self) -> Option<DirectionRef> {

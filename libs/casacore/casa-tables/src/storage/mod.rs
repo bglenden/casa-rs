@@ -11,6 +11,7 @@ mod data_file;
 pub(crate) mod data_type;
 mod fixed_arrays;
 pub(crate) mod incremental_stman;
+mod index_blocks;
 pub(crate) mod multifile;
 pub(crate) mod row_changes;
 mod scalar_sources;
@@ -94,6 +95,7 @@ use self::virtual_engine::{VirtualContext, is_virtual_engine, lookup_engine};
 use self::table_control::{StagedTableDat, write_concat_table_dat, write_ref_table_dat};
 
 mod array_read;
+pub(crate) use array_read::load_standard_record_rows;
 pub(crate) mod full_save;
 mod load_columns;
 mod metadata;
@@ -258,6 +260,9 @@ pub enum StorageError {
     /// The data manager type is not recognised or not yet implemented.
     #[error("unsupported data manager: {0}")]
     UnsupportedDataManager(String),
+    /// An otherwise readable array whose shape alone cannot be queried.
+    #[error("array shape requires evaluating storage manager {0}")]
+    ArrayShapeUnavailable(String),
     /// A fixed-shape array column bound to IncrementalStMan without the
     /// Direct option. casacore stores such a column as an `ISMIndColumn`,
     /// its cells in the `table.fNi` array file, which casa-rs does not

@@ -675,6 +675,11 @@ impl MsAxis {
         matches!(self, Self::U | Self::V | Self::UWave | Self::VWave)
     }
 
+    /// Reports whether the axes plot row weights against uv distance in wavelengths.
+    pub fn is_uv_weight_pair(self, ordinate: Self) -> bool {
+        self == Self::UvWave && ordinate == Self::Weight
+    }
+
     /// Reports whether the axis uses UVW in meters.
     pub fn uses_uvw_metres(self) -> bool {
         matches!(self, Self::UvDistance | Self::U | Self::V | Self::W)
@@ -823,6 +828,8 @@ pub enum MsColorAxis {
     Scan,
     /// Group by spectral window.
     SpectralWindow,
+    /// Group by the first antenna of each baseline.
+    Antenna1,
     /// Group by antenna pair.
     Baseline,
     /// Group by polarization correlation.
@@ -837,6 +844,7 @@ impl MsColorAxis {
             Self::Field => "field",
             Self::Scan => "scan",
             Self::SpectralWindow => "spw",
+            Self::Antenna1 => "antenna1",
             Self::Baseline => "baseline",
             Self::Correlation => "correlation",
         }
@@ -849,6 +857,7 @@ impl MsColorAxis {
             "field" => Ok(Self::Field),
             "scan" => Ok(Self::Scan),
             "spw" | "spectral_window" | "spectral-window" => Ok(Self::SpectralWindow),
+            "ant1" | "antenna1" => Ok(Self::Antenna1),
             "baseline" => Ok(Self::Baseline),
             "correlation" | "corr" => Ok(Self::Correlation),
             other => Err(format!("unsupported color axis {other:?}")),

@@ -407,13 +407,11 @@ def compare_independent_spectra(root, native, vis):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--native-bin", type=Path, required=True, help="Built calibrate executable")
     parser.add_argument("--app-run", type=Path)
     parser.add_argument("--only", choices=("ordinates", "existing"))
     args = parser.parse_args()
     root = args.work.resolve()
     root.mkdir()
-    os.environ["CASARS_CALIBRATE_BIN"] = str(args.native_bin.resolve())
     from casars.tasks import plotms as native
 
     assert casa.version_string() == "6.7.6.14"

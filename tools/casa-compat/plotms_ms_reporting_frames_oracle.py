@@ -100,6 +100,33 @@ def compare_wavelength_reporting_frames(work, native):
     finally:
         me.done()
         qa.done()
+    compare_binned_model_wavelength(work, native)
+
+
+def compare_binned_model_wavelength(work, native):
+    vis = make_fixture(work, 'binned-model')
+    with opened(vis, True) as table:
+        times = table.getcol('TIME')
+        later = times == max(times)
+        uvw = np.zeros((3, len(times)))
+        uvw[0] = np.where(later, -3, 3)
+        uvw[1] = 4
+        table.putcol('UVW', uvw)
+        model = table.getcol('MODEL_DATA')
+        window = table.getcol('DATA_DESC_ID')
+        channels = np.arange(1, model.shape[1] + 1)[:, None]
+        model[0, :, :] = channels * (1 + window + (2 + 1j) * later)
+        table.putcol('MODEL_DATA', model)
+        flags = table.getcol('FLAG')
+        flags[0, 1, (window == 0) & ~later] = True
+        table.putcol('FLAG', flags)
+    options = dict(vis=str(vis), xaxis='uvwave', yaxis='amp', ydatacolumn='model',
+                   antenna='A0&A1', spw='0,1', correlation='XX', showgui=False, overwrite=True,
+                   averagedata=True, avgchannel='2', avgtime='20')
+    points = paired_inactive(work, native, 'binned-model-uvwave', options, 4)
+    assert {(int(p[11]), int(p[2])) for p in points} == {(0, 0), (0, 1), (1, 0), (1, 1)}
+    expected = 4 * np.asarray([float(p[10]) for p in points]) * 1e6 / LIGHT_SPEED_KM_S
+    np.testing.assert_allclose([float(p[0]) for p in points], expected, rtol=5e-6)
 
 
 def check_wavelength(work, native, name, options, axes, me, qa):

@@ -13,6 +13,7 @@ pub(super) enum Operator {
     Infix,
     Logical,
     Function,
+    ConditionalMask,
 }
 
 impl<T: ImageExprValue + PartialOrd + ExprValueConvert> ExprNode<'_, T> {
@@ -39,7 +40,7 @@ where
         position: usize,
         operator: Operator,
     ) -> Result<(), ExprParseError> {
-        if !self.check_lattice_geometry {
+        if !self.check_lattice_geometry && !matches!(operator, Operator::ConditionalMask) {
             return Ok(());
         }
         let (Some((left, left_coordinates)), Some((right, right_coordinates))) =
@@ -55,7 +56,7 @@ where
             },
             position,
         };
-        if matches!(operator, Operator::Function) && left != right {
+        if matches!(operator, Operator::Function | Operator::ConditionalMask) && left != right {
             return Err(rejected("LELAttribute: shapes of operands mismatch"));
         }
         let right_is_smaller = can_broadcast_to(right, left);

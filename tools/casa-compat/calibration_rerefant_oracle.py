@@ -4,7 +4,6 @@
 
 import argparse
 import inspect
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -91,12 +90,9 @@ def compare(root, native, vis, source, name, reference, mode=None, *, alias=Fals
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
-    parser.add_argument('--native-bin', type=Path, required=True)
     args = parser.parse_args()
     root = args.work.resolve()
     root.mkdir()
-    os.environ['CASARS_CALIBRATE_BIN'] = str(args.native_bin.resolve())
-    os.environ['CASARS_REQUIRE_TASK_BINARIES'] = '1'
     from casars import tasks as native
     assert casa.version_string() == '6.7.6.14'
     assert list(inspect.signature(casa.rerefant).parameters.values()) == [

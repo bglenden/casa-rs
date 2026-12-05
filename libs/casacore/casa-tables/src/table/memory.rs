@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use super::*;
+use crate::storage::load_standard_record_rows;
 use crate::storage::table_control::{TableDatContents, TableDatResult, read_table_dat_dispatch};
 use crate::storage::virtual_engine::is_virtual_engine;
 
@@ -33,16 +34,43 @@ impl Table {
         let Some(schema) = self.schema() else {
             return self.memory_copy_from_rows(indices);
         };
-        if self.path().is_none()
-            || self.inner.rows_are_loaded()
-            || schema
-                .columns()
-                .iter()
-                .any(|col| col.column_type() == &ColumnType::Record)
-            || !self.can_project_copy()?
-        {
+        let Some(path) = self.path() else {
+            return self.memory_copy_from_rows(indices);
+        };
+        if self.inner.rows_are_loaded() {
             return self.memory_copy_from_rows(indices);
         }
+        let has_records = schema
+            .columns()
+            .iter()
+            .any(|column| column.column_type() == &ColumnType::Record);
+        let record_table = if !has_records {
+            if !self.can_project_copy()? {
+                return self.memory_copy_from_rows(indices);
+            }
+            None
+        } else {
+            if self.table_kind() != TableKind::Plain
+                || !matches!(self.data_manager_info(), [manager] if manager.dm_type == "StandardStMan")
+            {
+                return self.memory_copy_from_rows(indices);
+            }
+            match read_table_dat_dispatch(&path.join("table.dat"))? {
+                TableDatResult::Plain(table)
+                    if can_project_plain_copy(&table)
+                        && schema.columns().iter().all(|column| {
+                            table
+                                .table_desc
+                                .columns
+                                .iter()
+                                .any(|stored| stored.col_name == column.name())
+                        }) =>
+                {
+                    Some(table)
+                }
+                _ => return self.memory_copy_from_rows(indices),
+            }
+        };
         let mut rows = (0..indices.len())
             .map(|_| RecordValue::new(Vec::with_capacity(schema.columns().len())))
             .collect::<Vec<_>>();
@@ -62,12 +90,24 @@ impl Table {
                     .into_iter()
                     .map(|value| value.map(Value::Array))
                     .collect(),
-                ColumnType::Record => unreachable!("record columns use the stored rows"),
+                ColumnType::Record => load_standard_record_rows(
+                    path,
+                    record_table
+                        .as_ref()
+                        .expect("record columns have a plain descriptor"),
+                    name,
+                    indices,
+                )?
+                .into_iter()
+                .map(|record| Some(Value::Record(record.unwrap_or_default())))
+                .collect(),
             };
             for ((row, undefined), value) in rows.iter_mut().zip(&mut undefined).zip(values) {
                 if let Some(value) = value {
                     row.push(RecordField::new(name, value));
-                } else if column.options().undefined {
+                } else if column.options().undefined
+                    || (has_records && matches!(column.column_type(), ColumnType::Array(_)))
+                {
                     undefined.insert(name.to_owned());
                 }
             }
@@ -179,6 +219,72 @@ mod tests {
         }
         assert!(!copied.is_cell_defined(1, "samples").unwrap());
         assert!(saved.to_memory_rows(&[12]).is_err());
+    }
+
+    #[test]
+    fn selected_memory_rows_read_standard_records_and_string_arrays() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::record("details"),
+            ColumnSchema::array_variable("labels", PrimitiveType::String, Some(1)),
+        ])
+        .unwrap();
+        let mut source = Table::with_schema(schema);
+        for row in 0..2048 {
+            let mut values = RecordValue::new(vec![RecordField::new(
+                "id",
+                Value::Scalar(ScalarValue::Int32(row)),
+            )]);
+            if row != 3 {
+                values.push(RecordField::new("details", Value::Record(values.clone())));
+                values.push(RecordField::new(
+                    "labels",
+                    Value::Array(ArrayValue::from_string_vec(vec![
+                        format!("sample {row}"),
+                        "second label".to_string(),
+                    ])),
+                ));
+            }
+            source.add_row(values).unwrap();
+        }
+        let root = tempfile::tempdir().unwrap();
+        for endian in [EndianFormat::LittleEndian, EndianFormat::BigEndian] {
+            let disk = root.path().join(format!("{endian:?}"));
+            let options = TableOptions::new(&disk)
+                .with_data_manager(DataManagerKind::StandardStMan)
+                .with_endian_format(endian);
+            source.save(options.clone()).unwrap();
+            let table = Table::open(options.clone()).unwrap();
+            let indices = [2047, 3, 8, 2047, 1200];
+            let projected = table.to_memory_rows(&indices).unwrap();
+            assert!(!table.inner.has_loaded_rows());
+            let mut edited = Table::open(options).unwrap();
+            edited
+                .add_column(
+                    ColumnSchema::array_variable("new", PrimitiveType::Int32, Some(1)),
+                    None,
+                )
+                .unwrap();
+            assert!(!edited.inner.has_loaded_rows());
+            let pending = edited.to_memory_rows(&indices).unwrap();
+            assert!(pending.schema().unwrap().contains_column("new"));
+            assert!(!pending.is_cell_defined(0, "new").unwrap());
+            for (target, row) in indices.into_iter().enumerate() {
+                assert_eq!(projected.row(target).unwrap(), table.row(row).unwrap());
+                assert_eq!(
+                    projected.undefined_cells().unwrap()[target],
+                    table.undefined_cells().unwrap()[row]
+                );
+                assert_eq!(
+                    projected.record_cell(target, "details").unwrap(),
+                    table.record_cell(row, "details").unwrap()
+                );
+                assert_eq!(
+                    projected.cell(target, "labels").unwrap(),
+                    table.cell(row, "labels").unwrap()
+                );
+            }
+        }
     }
 
     #[test]
