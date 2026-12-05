@@ -42,6 +42,39 @@ pub struct TiledArrayStorageLayout {
 }
 
 impl TiledArrayStorageLayout {
+    /// Plan a typed cache from an existing table's tiled header without
+    /// opening or allocating its payload or cache indexes.
+    ///
+    /// # Errors
+    /// The tiled header cannot be read, does not hold the expected pixel
+    /// type, or describes an array or cache that cannot be represented.
+    pub fn read_header<T: TilePixel>(
+        table_path: &Path,
+        dm_seq_nr: u32,
+        column_name: &str,
+        cache_budget_bytes: usize,
+    ) -> Result<Self, StorageError> {
+        let header =
+            TiledFileIO::read_array_header(&table_path.join(format!("table.f{dm_seq_nr}")))?;
+        let pixel_type = header.col_data_types[0].to_primitive_type();
+        if pixel_type != Some(T::STORAGE_TYPE) {
+            return Err(StorageError::FormatMismatch(format!(
+                "tiled array pixel type mismatch: requested {:?}, found {pixel_type:?}",
+                T::STORAGE_TYPE,
+            )));
+        }
+        let cube = &header.cubes[0];
+        Self::new(
+            &cube.cube_shape,
+            &cube.tile_shape,
+            T::STORAGE_TYPE,
+            header.big_endian,
+            dm_seq_nr,
+            column_name,
+            cache_budget_bytes,
+        )
+    }
+
     pub(super) fn write_new_data_file(&self, path: &Path, byte: u8) -> Result<(), StorageError> {
         let mut file = OpenOptions::new()
             .write(true)
@@ -582,19 +615,7 @@ impl TiledArrayStorage {
         dm_seq_nr: u32,
         cache_budget_bytes: usize,
     ) -> Result<Self, StorageError> {
-        validate_typed_cache_budget(cache_budget_bytes)?;
-        let inner = TiledFileIO::open_with_cache_limit(table_path, dm_seq_nr, cache_budget_bytes)?;
-        if inner.pixel_type() != Some(T::STORAGE_TYPE) {
-            return Err(StorageError::FormatMismatch(format!(
-                "tiled array pixel type mismatch: requested {:?}, found {:?}",
-                T::STORAGE_TYPE,
-                inner.pixel_type()
-            )));
-        }
-        Ok(Self {
-            inner,
-            cache_budget_bytes,
-        })
+        Self::open_for_pixel_type(table_path, dm_seq_nr, T::STORAGE_TYPE, cache_budget_bytes)
     }
 
     /// Opens storage for a checked runtime pixel type.
@@ -606,13 +627,8 @@ impl TiledArrayStorage {
     ) -> Result<Self, StorageError> {
         Self::validate_pixel_type(pixel_type)?;
         validate_typed_cache_budget(cache_budget_bytes)?;
-        let inner = TiledFileIO::open_with_cache_limit(table_path, dm_seq_nr, cache_budget_bytes)?;
-        if inner.pixel_type() != Some(pixel_type) {
-            return Err(StorageError::FormatMismatch(format!(
-                "tiled array pixel type mismatch: requested {pixel_type:?}, found {:?}",
-                inner.pixel_type()
-            )));
-        }
+        let inner =
+            TiledFileIO::open_impl(table_path, dm_seq_nr, cache_budget_bytes, Some(pixel_type))?;
         Ok(Self {
             inner,
             cache_budget_bytes,
