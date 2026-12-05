@@ -1036,7 +1036,7 @@ fn a_published_masked_product_keeps_its_mask_after_the_image_is_moved() {
 }
 
 #[test]
-fn primary_beam_plan_rejects_a_cube_crossing_the_evla_c_band_boundary() {
+fn primary_beam_plan_rejects_a_cube_crossing_the_evla_x_band_boundary() {
     let products = [ProductKind::Psf, ProductKind::PrimaryBeam];
     let template = continuum_problem_with_reconstruction(
         111,
@@ -1055,7 +1055,7 @@ fn primary_beam_plan_rejects_a_cube_crossing_the_evla_c_band_boundary() {
         ReconstructionBasis::ChannelLocal { channels: 2 },
         ReconstructionAlgorithm::Dirty,
         2,
-        [7.880e9, 128.0e6],
+        [11.880e9, 128.0e6],
         vec![ImageDomainSpec::new(
             ImageDomainRole::Main,
             ImageShape::new(SHAPE[0], SHAPE[1]),
@@ -1075,7 +1075,7 @@ fn primary_beam_plan_rejects_a_cube_crossing_the_evla_c_band_boundary() {
                 model: AnalyticPrimaryBeamModel::CasaEvlaCommon,
                 output_channel: 1,
                 frequency_hz,
-            } if frequency_hz == 8.008e9
+            } if frequency_hz == 12.008e9
         )
     };
     assert!(unsupported(
