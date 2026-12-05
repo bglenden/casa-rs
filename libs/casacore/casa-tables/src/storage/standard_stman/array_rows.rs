@@ -141,6 +141,95 @@ pub(crate) fn read_ssm_record_column_rows(
     )
 }
 
+struct MatchingValues<'a>(&'a [usize]);
+
+impl ReadCell for MatchingValues<'_> {
+    type Cell = ArrayValue;
+
+    fn indirect(
+        &mut self,
+        reader: Option<&mut StManArrayFileReader>,
+        offset: i64,
+        data_type: CasacoreDataType,
+        desc: &ColumnDescContents,
+        position: (usize, usize),
+    ) -> Result<Option<Self::Cell>, StorageError> {
+        let Some(reader) = reader else {
+            return Values.indirect(None, offset, data_type, desc, position);
+        };
+        reader
+            .read_array_at_with_shape(offset, data_type, self.0)
+            .map_err(|error| {
+                StorageError::FormatMismatch(format!(
+                    "SSM column '{}' row {}: {error}",
+                    desc.col_name, position.0
+                ))
+            })
+    }
+
+    fn direct(
+        &mut self,
+        raw: &ColumnRawData,
+        desc: &ColumnDescContents,
+        position: (usize, usize),
+        rows: usize,
+    ) -> Result<Option<Self::Cell>, StorageError> {
+        Values.direct(raw, desc, position, rows)
+    }
+}
+
+pub(crate) fn read_ssm_array_rows_with_shape(
+    file_path: &Path,
+    dm_blob: &[u8],
+    col_descs: &[&ColumnDescContents],
+    target_col_idx: usize,
+    selected_rows: &[usize],
+    expected: &[usize],
+) -> Result<Option<Vec<Option<ArrayValue>>>, StorageError> {
+    let desc = col_descs.get(target_col_idx).ok_or_else(|| {
+        StorageError::FormatMismatch("SSM array column binding is missing".into())
+    })?;
+    if !is_ssm_array_file_indirect(desc)
+        && !desc
+            .shape
+            .iter()
+            .map(|&extent| extent as usize)
+            .eq(expected.iter().copied())
+    {
+        return Err(StorageError::FormatMismatch(format!(
+            "SSM column '{}' has shape {:?}, expected {expected:?}",
+            desc.col_name, desc.shape
+        )));
+    }
+    read(
+        file_path,
+        dm_blob,
+        col_descs,
+        target_col_idx,
+        selected_rows,
+        &mut MatchingValues(expected),
+    )
+}
+
+/// Index decoding and bucket/read-ahead allocations of a selected array
+/// read. Cell payloads and request slots are charged separately.
+pub(crate) fn selected_array_workspace_bytes(
+    path: &Path,
+    dm_bytes: usize,
+) -> Result<usize, StorageError> {
+    let header = parse_ssm_header(&mut DataFile::open(path)?)?;
+    // The encoded index and the decoded arrays overlap, and older 32-bit
+    // indices may hold both their original counters and the widened copy.
+    let index = 4usize
+        .saturating_mul(header.index_length as usize)
+        .saturating_add((header.nr_indices as usize).saturating_mul(size_of::<SsmIndex>()));
+    let buckets = 3usize.saturating_mul(header.bucket_size as usize);
+    Ok(index
+        .saturating_add(buckets)
+        .saturating_add(4usize.saturating_mul(dm_bytes))
+        .saturating_add(64 << 10))
+}
+
 pub(crate) fn read_ssm_array_column_rows(
     file_path: &Path,
     dm_blob: &[u8],

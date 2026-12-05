@@ -1058,6 +1058,14 @@ impl Table {
         {
             return Ok(false);
         }
+        if let Some(table) = self.inner.retained_plain_table_dat() {
+            return Ok(table.require_separate_storage_for_write().is_ok()
+                && !table
+                    .table_desc
+                    .columns
+                    .iter()
+                    .any(|desc| desc.col_name == column));
+        }
         let Some(path) = self.path() else {
             return Ok(false);
         };

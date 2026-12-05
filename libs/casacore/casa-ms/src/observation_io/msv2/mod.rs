@@ -14,7 +14,7 @@ mod main_rows;
 mod metadata;
 pub(super) mod packed;
 mod pointing;
-mod standard_model;
+mod standard_scratch;
 pub(super) mod update;
 
 #[cfg(feature = "msv4")]

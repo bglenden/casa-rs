@@ -83,7 +83,73 @@ impl<'a> Binding<'a> {
     }
 }
 
+fn standard_array_binding<'a>(
+    table: &'a TableDatContents,
+    column: &str,
+) -> Result<Binding<'a>, StorageError> {
+    if table.uses_multifile() {
+        return Err(StorageError::FormatMismatch(
+            "shape-checked StandardStMan reads require separate managers".into(),
+        ));
+    }
+    let binding = Binding::of(table, column)?;
+    if binding.manager.type_name != "StandardStMan" {
+        return Err(StorageError::FormatMismatch(format!(
+            "column '{column}' is not stored in StandardStMan"
+        )));
+    }
+    Ok(binding)
+}
+
 impl CompositeStorage {
+    pub(crate) fn standard_array_workspace_bytes(
+        &self,
+        table_path: &Path,
+        table: &TableDatContents,
+        column: &str,
+    ) -> Result<usize, StorageError> {
+        let binding = standard_array_binding(table, column)?;
+        let data = table_path.join(format!(
+            "{TABLE_DATA_FILE_PREFIX}{}",
+            binding.manager.seq_nr
+        ));
+        let columns = binding.columns.len();
+        // Binding temporarily owns two arrays of descriptor references.
+        let references = columns.saturating_mul(2 * size_of::<usize>());
+        Ok(
+            standard_stman::selected_array_workspace_bytes(&data, binding.manager.data.len())?
+                .saturating_add(references),
+        )
+    }
+
+    pub(crate) fn standard_array_cells_with_shape(
+        &self,
+        table_path: &Path,
+        table: &TableDatContents,
+        column: &str,
+        rows: &[usize],
+        shape: &[usize],
+    ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
+        let binding = standard_array_binding(table, column)?;
+        let data = table_path.join(format!(
+            "{TABLE_DATA_FILE_PREFIX}{}",
+            binding.manager.seq_nr
+        ));
+        standard_stman::read_ssm_array_rows_with_shape(
+            &data,
+            &binding.manager.data,
+            &binding.columns,
+            binding.column,
+            rows,
+            shape,
+        )?
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "shape-checked StandardStMan array reads are unavailable for '{column}'"
+            ))
+        })
+    }
+
     pub(crate) fn plain_array_cell_shapes_uncached(
         &self,
         table_path: &Path,
