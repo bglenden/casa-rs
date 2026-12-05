@@ -163,6 +163,41 @@ With the same order-zero continuum fit, both native residuals matched
 exactly. Compared with CASA, normalized RMS was `2.75e-8` and the peak
 complex absolute error was `3.33e-8`, with exact checked metadata.
 
+## Scalar batches
+
+The transform now stages the streamed scalar columns for one row batch
+before reading the next batch. This reuses decoded sibling columns from
+IncrementalStMan. Batch sizing targets 32 MiB for fixed-size decoded
+values and row bookkeeping, within the admitted row count.
+
+On four alternating Mac mini samples per native build, the IRC+10216
+median peak RSS dropped from 144.8 to 138.7 MB. The scalar-loading stage's
+median dropped from 119.5 to 112.5 ms. A separate `split` comparison on
+the public 193,050-row CAS-7841 MeasurementSet gave median scalar-stage
+times of 137.0 and 128.5 ms and median peak RSS of 152.0 and 151.5 MB.
+Its task medians were 1.736 and 1.764 s, with overlapping ranges.
+Independent CASA readback found all 24 CAS-7841 MAIN columns and all 22
+IRC+10216 MAIN columns identical between the two native builds.
+
+The following IRC+10216 trials used the same calibrated input, one warmup
+per provider, fresh output paths, and no native debug logging. The native
+builds were main `a892f0054` and main plus scalar batching. The measured
+task interval excludes Python imports on the CASA side and CLI startup
+on the native side. The median CLI wall time with scalar batching was
+0.849 s.
+
+| Provider | Task seconds in provider order | Median seconds |
+| --- | ---: | ---: |
+| CASA 6.7.6.14 | 0.827, 0.833, 0.830, 0.828, 0.827, 1.143 | 0.829 |
+| Native main | 0.834, 0.854, 0.826, 0.832, 0.829, 0.845 | 0.833 |
+| Native scalar batching | 0.818, 0.818, 0.817, 1.091, 0.856, 0.850 | 0.834 |
+
+The quiet task medians were within 5 ms. The separate instrumented set
+with debug logging gave medians of 1.096 s in CASA, 1.089 s on native
+main and 1.040 s with scalar batching. Filesystem cache state and
+background work were uncontrolled in both sets. At this sample size the
+relative timing depends on the run. [Scalar read follow-up](https://github.com/bglenden/casa-rs/issues/846)
+
 The apply and transform performance follow-ups are
 [#154](https://github.com/bglenden/casa-rs/issues/154) and
 [#155](https://github.com/bglenden/casa-rs/issues/155).
