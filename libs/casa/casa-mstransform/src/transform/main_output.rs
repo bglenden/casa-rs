@@ -148,10 +148,10 @@ pub(super) fn gather_selected_main_column_overrides(
                 "MAIN table is missing schema metadata".to_string(),
             )),
         })?;
-    let mut columns = ColumnOverrides::for_row_count(selected_rows.len());
+    let mut streamed = Vec::new();
+    let mut eager = Vec::new();
     for column in schema.columns() {
         options.check_cancelled()?;
-        let column_started_at = Instant::now();
         let name = column.name();
         if is_deferred_visibility_column(name) {
             continue;
@@ -162,73 +162,65 @@ pub(super) fn gather_selected_main_column_overrides(
         {
             continue;
         }
+        if matches!(column.column_type(), ColumnType::Scalar) {
+            if is_remapped_scalar_column(name) {
+                continue;
+            }
+            if column.data_type().and_then(streamed_scalar_type).is_some() {
+                streamed.push((name, Duration::ZERO));
+                continue;
+            }
+        }
+        eager.push(column);
+    }
+
+    // An incremental manager can cache sibling values for the entire batch.
+    // Target the size of that cache, the returned column, and row bookkeeping.
+    let input_columns = table.schema().map_or(0, |schema| schema.columns().len());
+    let bytes_per_row = input_columns
+        .saturating_add(1)
+        .saturating_mul(size_of::<Option<ScalarValue>>())
+        .saturating_add(3 * size_of::<usize>());
+    let batch_rows = batch_rows.min(casa_ms::TARGET_BATCH_BYTES / bytes_per_row);
+    for rows in selected_rows.chunks(batch_rows.max(1)) {
+        for (name, elapsed) in &mut streamed {
+            options.check_cancelled()?;
+            let started = Instant::now();
+            stage_scalar_batch(table, name, rows, output_path, row_id_maps, write_session)?;
+            *elapsed += started.elapsed();
+            #[cfg(feature = "transform-test-hooks")]
+            test_hooks::notify(test_hooks::Checkpoint::ScalarChunkStaged);
+        }
+    }
+    for (name, elapsed) in streamed {
+        maybe_log_transform_progress(
+            &format!("load_main_column_overrides/column/{name}"),
+            elapsed,
+            elapsed,
+        );
+    }
+
+    let mut columns = ColumnOverrides::for_row_count(selected_rows.len());
+    for column in eager {
+        options.check_cancelled()?;
+        let column_started_at = Instant::now();
+        let name = column.name();
         match column.column_type() {
             ColumnType::Scalar => {
-                if is_remapped_scalar_column(name) {
-                    continue;
-                }
-                if column.data_type().and_then(streamed_scalar_type).is_some() {
-                    let id_map = row_id_maps.for_column(name);
-                    let array_selection = row_id_maps.array.as_ref().filter(|_| name == "ARRAY_ID");
-                    for rows in selected_rows.chunks(batch_rows.max(1)) {
-                        options.check_cancelled()?;
-                        let values = table
-                            .column_accessor(name)
-                            .and_then(|column| column.scalar_cells_owned_for_rows(rows))
-                            .map_err(|source| MsTransformError::MutateMeasurementSet {
-                                path: output_path.display().to_string(),
-                                source: Box::new(source),
-                            })?;
-                        for (row, value) in rows.iter().zip(values) {
-                            let value = match (id_map, array_selection) {
-                                (Some(ids), _) => {
-                                    let old_id = scalar_i32(value.as_ref(), name, *row)?;
-                                    let new_id = ids.get(&old_id).ok_or_else(|| {
-                                        MsTransformError::SpectralMetadata {
-                                            path: output_path.display().to_string(),
-                                            reason: format!("{name} {old_id} is absent from the selected metadata"),
-                                        }
-                                    })?;
-                                    Some(ScalarValue::Int32(*new_id))
-                                }
-                                (_, Some(selection)) => {
-                                    let old_id = scalar_i32(value.as_ref(), name, *row)?;
-                                    let new_id = selection.reindex(old_id).map_err(|source| {
-                                        MsTransformError::SpectralMetadata {
-                                            path: output_path.display().to_string(),
-                                            reason: source.to_string(),
-                                        }
-                                    })?;
-                                    Some(ScalarValue::Int32(new_id))
-                                }
-                                _ => value,
-                            };
-                            write_session
-                                .push_scalar_row(name, value)
-                                .map_err(|source| MsTransformError::WriteMeasurementSet {
-                                    path: output_path.display().to_string(),
-                                    reason: source.to_string(),
-                                })?;
-                        }
-                        #[cfg(feature = "transform-test-hooks")]
-                        test_hooks::notify(test_hooks::Checkpoint::ScalarChunkStaged);
-                    }
-                } else {
-                    let values = table
-                        .column_accessor(name)
-                        .and_then(|column| column.scalar_cells_owned_for_rows(selected_rows))
-                        .map_err(|source| MsTransformError::MutateMeasurementSet {
-                            path: output_path.display().to_string(),
-                            source: Box::new(source),
-                        })?;
-                    columns.insert_values(
-                        name.to_string(),
-                        values
-                            .into_iter()
-                            .map(|value| value.map(Value::Scalar))
-                            .collect(),
-                    );
-                }
+                let values = table
+                    .column_accessor(name)
+                    .and_then(|column| column.scalar_cells_owned_for_rows(selected_rows))
+                    .map_err(|source| MsTransformError::MutateMeasurementSet {
+                        path: output_path.display().to_string(),
+                        source: Box::new(source),
+                    })?;
+                columns.insert_values(
+                    name.to_string(),
+                    values
+                        .into_iter()
+                        .map(|value| value.map(Value::Scalar))
+                        .collect(),
+                );
             }
             ColumnType::Array(_) => {
                 let values = table
@@ -271,6 +263,57 @@ pub(super) fn gather_selected_main_column_overrides(
         );
     }
     Ok(columns)
+}
+
+fn stage_scalar_batch(
+    table: &Table,
+    name: &str,
+    rows: &[usize],
+    output_path: &Path,
+    row_id_maps: &selection_metadata::RowIdMaps,
+    write_session: &mut MeasurementSetWriteSession,
+) -> Result<(), MsTransformError> {
+    let id_map = row_id_maps.for_column(name);
+    let array_selection = row_id_maps.array.as_ref().filter(|_| name == "ARRAY_ID");
+    let values = table
+        .column_accessor(name)
+        .and_then(|column| column.scalar_cells_owned_for_rows(rows))
+        .map_err(|source| MsTransformError::MutateMeasurementSet {
+            path: output_path.display().to_string(),
+            source: Box::new(source),
+        })?;
+    for (row, value) in rows.iter().zip(values) {
+        let value = match (id_map, array_selection) {
+            (Some(ids), _) => {
+                let old_id = scalar_i32(value.as_ref(), name, *row)?;
+                let new_id =
+                    ids.get(&old_id)
+                        .ok_or_else(|| MsTransformError::SpectralMetadata {
+                            path: output_path.display().to_string(),
+                            reason: format!("{name} {old_id} is absent from the selected metadata"),
+                        })?;
+                Some(ScalarValue::Int32(*new_id))
+            }
+            (_, Some(selection)) => {
+                let old_id = scalar_i32(value.as_ref(), name, *row)?;
+                let new_id = selection.reindex(old_id).map_err(|source| {
+                    MsTransformError::SpectralMetadata {
+                        path: output_path.display().to_string(),
+                        reason: source.to_string(),
+                    }
+                })?;
+                Some(ScalarValue::Int32(new_id))
+            }
+            _ => value,
+        };
+        write_session
+            .push_scalar_row(name, value)
+            .map_err(|source| MsTransformError::WriteMeasurementSet {
+                path: output_path.display().to_string(),
+                reason: source.to_string(),
+            })?;
+    }
+    Ok(())
 }
 
 pub(super) fn streamed_scalar_type(primitive_type: PrimitiveType) -> Option<StreamedScalarType> {
