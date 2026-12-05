@@ -674,6 +674,24 @@ fn fits_import_export_roundtrip_preserves_pixels_wcs_units_beam_and_object() {
     }
 }
 
+#[test]
+fn exportfits_treats_the_parent_as_a_literal_filesystem_path() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source.image");
+    create_spectral_test_image(&source);
+    let parent = root.path().join("reference [images] (staging)");
+    std::fs::create_dir(&parent).unwrap();
+    let destination = parent.join("image.fits");
+    export_fits(&source, &destination, false, false).unwrap();
+    let reader_path = root.path().join("readback.fits");
+    std::fs::copy(&destination, &reader_path).unwrap();
+    let fits = casa_images::read_fits_image(&reader_path).unwrap();
+    assert_eq!(fits.shape, [2, 2, 3]);
+    assert_eq!(fits.units, "Jy/beam");
+    assert_eq!(fits.pixels[[1, 1, 2]], 12.0);
+    assert_eq!(std::fs::read_dir(parent).unwrap().count(), 1);
+}
+
 /// A 2 by 2 FITS sky image of float pixels whose header holds `cards`,
 /// each written as given, after the required ones and a SIN direction.
 fn write_fits_with_cards(path: &Path, cards: &[&str]) {

@@ -332,9 +332,7 @@ fn write_staged_fits<T: ExportFitsPixel>(
         },
         dimensions: fits_dimensions,
     };
-    let mut fits = FitsFile::create(staging_path)
-        .with_custom_primary(&description)
-        .open()
+    let mut fits = publication::create_primary_image(staging_path, &description)
         .map_err(|error| ImageError::Io(error.to_string()))?;
     let hdu = fits
         .primary_hdu()

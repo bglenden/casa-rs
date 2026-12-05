@@ -79,6 +79,9 @@ the requests that save model visibilities.
 
 ## ALMA Band 6 Sunspot
 
+The [image-domain comparison](sunspot-band6-images.md) records paired FITS imports,
+solar-coordinate shifts, regridding, crops and a feathering control.
+
 The [Sunspot comparison](sunspot-band6.md) records paired dirty mosaics and the
 image-domain feathering through Kelvin FITS export on the public data.
 

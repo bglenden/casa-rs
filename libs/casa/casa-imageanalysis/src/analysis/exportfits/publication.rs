@@ -1,9 +1,40 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use casa_images::ImageError;
+use fitsio::errors::{Error, Result as FitsResult, check_status};
+use fitsio::images::ImageDescription;
+use fitsio::{FileOpenMode, FitsFile};
+
+/// Create a primary image using the literal staging path. Its parent may
+/// contain characters from CFITSIO's extended filename syntax.
+pub(super) fn create_primary_image(
+    path: &Path,
+    description: &ImageDescription,
+) -> FitsResult<FitsFile> {
+    let name = CString::new(path.as_os_str().as_encoded_bytes())?;
+    let mut file = std::ptr::null_mut();
+    let mut status = 0;
+    // SAFETY: the filename and output pointers remain valid during the call.
+    unsafe { fitsio::sys::ffdkinit(&mut file, name.as_ptr(), &mut status) };
+    check_status(status)?;
+    if file.is_null() {
+        return Err(Error::NullPointer);
+    }
+    // SAFETY: the successful call returned a valid writable handle. Transfer
+    // ownership to FitsFile, or close the handle if conversion fails.
+    let mut file =
+        unsafe { FitsFile::from_raw(file, FileOpenMode::READWRITE) }.inspect_err(|_| {
+            let mut status = 0;
+            // SAFETY: conversion failed, so the raw handle remains ours to close.
+            unsafe { fitsio::sys::ffclos(file, &mut status) };
+        })?;
+    file.create_image("_PRIMARY", description)?;
+    Ok(file)
+}
 
 /// RAII staging guard ensuring FITS output is written cleanly in the destination directory
 /// without CFITSIO `!`-clobber or extended-filename parsing, and replaces any existing target
