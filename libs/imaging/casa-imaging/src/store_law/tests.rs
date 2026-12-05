@@ -104,6 +104,125 @@ fn a_window_another_store_reverses_holds_the_store_law() {
 }
 
 #[test]
+fn a_field_renumbered_by_another_store_holds_only_at_the_same_phase_centre() {
+    use casa_core::{ArrayValue, ScalarValue, Value};
+    use casa_ms::{MeasurementSet, SubtableId};
+
+    let root = tempfile::tempdir().expect("root");
+    let measurement_set = unpack(
+        root.path(),
+        "mssel_test_small.ms.tgz",
+        "mssel_test_small.ms",
+    );
+    let converted = unpack(
+        root.path(),
+        "ms_trial/mssel_test_small.ps.zarr.tgz",
+        "mssel_test_small.ps.zarr",
+    );
+
+    let mut ms = MeasurementSet::open(&measurement_set).expect("reference fixture");
+    let field_ids: Vec<i32> = (0..ms.row_count())
+        .map(|row| {
+            let ScalarValue::Int32(id) = ms
+                .main_table()
+                .cell_accessor(row, "FIELD_ID")
+                .and_then(|cell| cell.scalar())
+                .expect("MAIN field ID")
+            else {
+                panic!("FIELD_ID must be int32");
+            };
+            *id
+        })
+        .collect();
+    let fields = ms.subtable_mut(SubtableId::Field).expect("FIELD");
+    let offset = fields.row_count();
+    assert!(offset > 0);
+    for id in 0..offset {
+        let field = fields
+            .row_accessor()
+            .row(id)
+            .expect("field definition")
+            .clone();
+        fields.add_row(field).expect("renumbered field definition");
+    }
+    for (row, id) in field_ids.iter().copied().enumerate() {
+        ms.main_table_mut()
+            .row_accessor_mut()
+            .set_cell(
+                row,
+                "FIELD_ID",
+                Value::Scalar(ScalarValue::Int32(id + offset as i32)),
+            )
+            .expect("renumber the MAIN field");
+    }
+    ms.save().expect("save reference fixture");
+    drop(ms);
+
+    let request = crate::request::tests::request(json!({
+        "vis": measurement_set,
+        "imagename": root.path().join("field-law"),
+        "imsize": [64, 64],
+        "cell": "2arcsec",
+        "backend": "cpu",
+    }));
+    let context = RunContext {
+        host: HostResources::detect().expect("host resources"),
+        policy: request.resource_policy(),
+        cancel: Cancel::default(),
+        summary: None,
+    };
+    let comparison = compare_stores(&request, &context, &converted).expect("renumbered stores");
+    assert!(comparison.holds(), "{comparison:?}");
+    assert_eq!(comparison.compared.get("field"), Some(&field_ids.len()));
+
+    let mut ms = MeasurementSet::open(&measurement_set).expect("renumbered fixture");
+    let fields = ms.subtable_mut(SubtableId::Field).expect("FIELD");
+    let observed = field_ids[0] as usize;
+    let ArrayValue::Float64(direction) = fields
+        .cell_accessor(observed, "PHASE_DIR")
+        .and_then(|cell| cell.array())
+        .expect("observed phase centre")
+    else {
+        panic!("the observed field needs a phase centre");
+    };
+    let mut moved = direction.clone();
+    moved[[0, 0]] += 1.0e-5;
+    fields
+        .row_accessor_mut()
+        .set_cell(
+            observed,
+            "PHASE_DIR",
+            Value::Array(ArrayValue::Float64(moved)),
+        )
+        .expect("move the observed phase centre");
+    for (row, id) in field_ids.iter().copied().enumerate() {
+        ms.main_table_mut()
+            .row_accessor_mut()
+            .set_cell(row, "FIELD_ID", Value::Scalar(ScalarValue::Int32(id)))
+            .expect("restore the original MAIN field number");
+    }
+    ms.save().expect("save the changed field");
+    drop(ms);
+
+    let comparison = compare_stores(&request, &context, &converted).expect("different fields");
+    assert_eq!(comparison.unmatched, 0, "{comparison:?}");
+    assert!(!comparison.holds(), "{comparison:?}");
+    assert!(
+        comparison.differences["field"].0 > super::TOLERANCE,
+        "{comparison:?}"
+    );
+}
+
+#[test]
+fn a_field_without_a_phase_centre_match_fails_the_comparison() {
+    use casa_core::measures::direction::{DirectionRef, MDirection};
+
+    let centre = MDirection::from_angles(0.0, 0.0, DirectionRef::J2000);
+    assert_eq!(super::field_difference(Some(&centre), None), f64::INFINITY);
+    assert_eq!(super::field_difference(None, Some(&centre)), f64::INFINITY);
+}
+
+#[test]
 fn a_moving_field_keeps_its_geometry_in_msv4() {
     use casa_core::{ArrayValue, PrimitiveType, ScalarValue, Value};
     use casa_ms::{MeasurementSet, SubtableId};
