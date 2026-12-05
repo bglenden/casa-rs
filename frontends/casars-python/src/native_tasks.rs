@@ -224,7 +224,8 @@ impl TaskLogging {
             table: path.map(|path| (workspace.join(path), table_priority)),
             stderr_priority,
             default_output,
-            calibration_timing: default_output && std::env::var_os("CASA_RS_CALIBRATION_TIMING").is_some(),
+            calibration_timing: default_output
+                && std::env::var_os("CASA_RS_CALIBRATION_TIMING").is_some(),
         })
     }
 
@@ -238,7 +239,11 @@ impl TaskLogging {
             )));
         }
         if let Some(priority) = self.stderr_priority {
-            let priority = if self.calibration_timing { CasaPriority::Debug1 } else { priority };
+            let priority = if self.calibration_timing {
+                CasaPriority::Debug1
+            } else {
+                priority
+            };
             sinks.push(Arc::new(WriterSink::new(
                 Arc::new(Mutex::new(LogWriter(sender))),
                 priority,
@@ -316,7 +321,9 @@ pub(crate) fn run_native_task(
         .spawn(move || {
             let timing_filter = logging.timing_filter();
             let sink = logging.sink(sender.clone());
-            let subscriber = Registry::default().with(CasaLogLayer::filtered(sink.clone())).with(timing_filter);
+            let subscriber = Registry::default()
+                .with(CasaLogLayer::filtered(sink.clone()))
+                .with(timing_filter);
             let run = || {
                 run_task_in_process(
                     &surface,
@@ -425,7 +432,9 @@ pub(crate) fn run_split_tool(
                 let result = if let Some(logging) = logging {
                     let timing_filter = logging.timing_filter();
                     let sink = logging.sink(sender.clone());
-                    let subscriber = Registry::default().with(CasaLogLayer::filtered(sink.clone())).with(timing_filter);
+                    let subscriber = Registry::default()
+                        .with(CasaLogLayer::filtered(sink.clone()))
+                        .with(timing_filter);
                     let result = tracing::subscriber::with_default(subscriber, work);
                     if let Err(error) = sink.flush() {
                         let _ = sender.send(WorkerMessage::Log(format!(

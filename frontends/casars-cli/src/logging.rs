@@ -15,8 +15,8 @@ use casa_tables::log_table::{
 };
 use casa_tasks::{EnterWorkspace, TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 use thiserror::Error;
-use tracing_subscriber::filter::Targets;
 use tracing_subscriber::Registry;
+use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::SubscriberExt;
 
 /// CLI flag that enables CASA log-table output.
@@ -297,7 +297,11 @@ fn init_global_with_timing<W: Write + Send + 'static>(
         )));
     }
     if let Some(priority) = config.stderr_priority {
-        let priority = if timing { CasaPriority::Debug1 } else { priority };
+        let priority = if timing {
+            CasaPriority::Debug1
+        } else {
+            priority
+        };
         sinks.push(Arc::new(WriterSink::new(stderr, priority)));
     }
     let sink: Arc<dyn CasaLogSink> = if sinks.is_empty() {
@@ -348,7 +352,8 @@ where
         Ok(stripped) => {
             front_end.dispatch_for_cli(&stripped, enter_workspace, default_stderr_logs, || {
                 let (_, mut config) = logging?.with_cli_args(raw_args)?;
-                let timing = default_stderr_logs && std::env::var_os("CASA_RS_CALIBRATION_TIMING").is_some();
+                let timing =
+                    default_stderr_logs && std::env::var_os("CASA_RS_CALIBRATION_TIMING").is_some();
                 // Named from where the command was run, before a run enters its workspace.
                 config.table_path = config
                     .table_path
@@ -406,13 +411,17 @@ mod tests {
 
     #[test]
     fn legacy_timing_leaves_unrelated_debug_guards_disabled() {
-        let sink = Arc::new(casa_tables::log_table::MemorySink::new(CasaPriority::Debug1));
+        let sink = Arc::new(casa_tables::log_table::MemorySink::new(
+            CasaPriority::Debug1,
+        ));
         let subscriber = Registry::default()
             .with(CasaLogLayer::filtered(sink))
             .with(calibration_timing_filter());
         tracing::subscriber::with_default(subscriber, || {
             assert!(tracing::enabled!(target: "casa_calibration::timing", tracing::Level::DEBUG));
-            assert!(!tracing::enabled!(target: "casa_tables::table_open_profile", tracing::Level::DEBUG));
+            assert!(
+                !tracing::enabled!(target: "casa_tables::table_open_profile", tracing::Level::DEBUG)
+            );
             assert!(tracing::enabled!(target: "casa_tables::table", tracing::Level::WARN));
         });
     }
