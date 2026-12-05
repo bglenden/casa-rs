@@ -77,12 +77,14 @@ fn packed_ssm_column_bytes(col_sizes_bits: &[usize], rows: usize) -> usize {
 }
 
 mod read;
+mod retained;
 mod write;
+pub(in crate::storage) use retained::StandardReadMetadata;
 
 pub(crate) use read::read_ssm_file_columns;
-pub(crate) use read::read_ssm_required_scalar_columns_rows;
-pub(crate) use read::read_ssm_required_scalar_columns_rows_reusing;
-pub(crate) use read::read_ssm_scalar_column_rows;
+pub(in crate::storage) use read::read_ssm_required_scalar_columns_rows;
+pub(in crate::storage) use read::read_ssm_required_scalar_columns_rows_reusing;
+pub(in crate::storage) use read::read_ssm_scalar_column_rows;
 use read::*;
 pub(crate) use write::rewrite_ssm_columns;
 pub(crate) use write::write_ssm_file_column_sources;
@@ -295,14 +297,12 @@ fn parse_ssm_header(file: &mut impl DataRead) -> Result<SsmHeader, StorageError>
 /// C++ casacore serialises the arrays via `putBlock`/`getBlock` which wraps
 /// each array in a nested AipsIO `"Block"` object.
 fn parse_ssm_dm_blob(data: &[u8]) -> Result<SsmDmInfo, StorageError> {
-    let cursor = std::io::Cursor::new(data.to_vec());
-    let mut io = AipsIo::new_read_only(cursor);
-    let _version = io.getstart("SSM")?;
+    let mut io = AipsIoSliceReader::new(data, ByteOrder::BigEndian)?;
+    io.getstart("SSM")?;
 
-    let name = io.get_string()?;
-
-    let column_offsets = read_block_u32(&mut io)?;
-    let col_index_map = read_block_u32(&mut io)?;
+    let name = io.read_string()?;
+    let column_offsets = io.read_block_u32()?;
+    let col_index_map = io.read_block_u32()?;
 
     io.getend()?;
 
@@ -358,18 +358,6 @@ pub(crate) fn ssm_spec(
     ]))
 }
 
-/// Read a `Block<uInt>` as serialised by C++ casacore's `putBlock`.
-fn read_block_u32(io: &mut AipsIo) -> Result<Vec<u32>, StorageError> {
-    let _version = io.getstart("Block")?;
-    let count = io.get_u32()?;
-    let mut values = vec![0u32; count as usize];
-    for v in &mut values {
-        *v = io.get_u32()?;
-    }
-    io.getend()?;
-    Ok(values)
-}
-
 // ---------------------------------------------------------------------------
 // Index parsing
 // ---------------------------------------------------------------------------
@@ -423,60 +411,37 @@ fn validated_bucket_offset(
     Ok(offset)
 }
 
+#[cfg(all(test, unix))]
+thread_local! {
+    static INDEX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn parse_ssm_indices(
     file: &mut impl DataRead,
     header: &SsmHeader,
 ) -> Result<Vec<SsmIndex>, StorageError> {
+    #[cfg(all(test, unix))]
+    INDEX_READS.set(INDEX_READS.get() + 1);
     if header.nr_indices == 0 || header.first_idx_bucket < 0 {
         return Ok(Vec::new());
     }
 
-    // Assemble index data from index bucket(s)
-    let mut index_data = Vec::with_capacity(header.index_length as usize);
-
-    if header.nr_idx_buckets <= 1 && header.idx_bucket_offset > 0 {
-        // Index fits in part of one bucket
-        let bucket = read_bucket(file, header, header.first_idx_bucket as u32)?;
-        let start = header.idx_bucket_offset as usize;
-        let end = start + header.index_length as usize;
-        if end <= bucket.len() {
-            index_data.extend_from_slice(&bucket[start..end]);
-        } else {
-            return Err(StorageError::FormatMismatch(
-                "SSM index data exceeds bucket bounds".to_string(),
-            ));
+    let (offset, stride, count) = index::index_bucket_layout(header, file.data_len()?)?;
+    let (offset, stride) = (offset as usize, stride as usize);
+    let mut remaining = header.index_length as usize;
+    let mut index_data = Vec::with_capacity(remaining);
+    let mut bucket_nr = header.first_idx_bucket as u32;
+    for _ in 0..count {
+        if remaining == 0 {
+            break;
         }
-    } else {
-        // Index spans one or more full buckets.
-        // Each index bucket has an 8-byte header: 2 × canonical Int
-        //   bytes 0-3: check number (canonical/big-endian)
-        //   bytes 4-7: next bucket number (canonical/big-endian)
-        // Note: chain pointers use CanonicalConversion (always big-endian),
-        // independent of the SSM's big_endian flag.
-        let chain_overhead = 8usize;
-        let data_per_bucket = header.bucket_size as usize - chain_overhead;
-        let mut bucket_nr = header.first_idx_bucket as u32;
-        let mut remaining = header.index_length as usize;
-
-        for _ in 0..header.nr_idx_buckets {
-            if remaining == 0 {
-                break;
-            }
-            let bucket = read_bucket(file, header, bucket_nr)?;
-            let chunk = remaining.min(data_per_bucket);
-            index_data.extend_from_slice(&bucket[chain_overhead..chain_overhead + chunk]);
-            remaining = remaining.saturating_sub(data_per_bucket);
-
-            if remaining > 0 {
-                // Next bucket from chain pointer (always canonical/big-endian)
-                bucket_nr = read_i32_be(&bucket[4..8]) as u32;
-            }
-        }
-
+        let bucket = read_bucket(file, header, bucket_nr)?;
+        let chunk = remaining.min(stride);
+        index_data.extend_from_slice(&bucket[offset..offset + chunk]);
+        remaining -= chunk;
         if remaining > 0 {
-            return Err(StorageError::FormatMismatch(
-                "SSM index data incomplete after following bucket chain".to_string(),
-            ));
+            // Chain pointers stay canonical big-endian even for native-endian tables.
+            bucket_nr = read_i32_be(&bucket[4..8]) as u32;
         }
     }
 
@@ -484,7 +449,7 @@ fn parse_ssm_indices(
     // Each SSMIndex is a top-level AipsIO object (level 0 → prefixed with magic).
     let mut buf = AipsIoSliceReader::new(&index_data, header.io_order)?;
 
-    let mut indices = Vec::with_capacity(header.nr_indices as usize);
+    let mut indices = Vec::new();
     for _ in 0..header.nr_indices {
         let version = buf.getstart("SSMIndex")?;
 

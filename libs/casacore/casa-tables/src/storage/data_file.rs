@@ -69,6 +69,61 @@ impl DataFile {
     }
 }
 
+/// File identity for a retained data-manager layout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::storage) struct DataFileStamp {
+    device: u64,
+    inode: u64,
+    changed: (i64, i64),
+    length: u64,
+}
+
+impl DataFileStamp {
+    #[cfg(unix)]
+    fn from_metadata(metadata: &Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+            length: metadata.len(),
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn from_metadata(_metadata: &Metadata) -> Option<Self> {
+        None
+    }
+
+    pub(in crate::storage) fn read(path: &Path) -> Option<Self> {
+        Self::from_metadata(&DataFile::metadata(path).ok()?)
+    }
+
+    /// Identify the handle selected for reading, without looking up its path.
+    pub(in crate::storage) fn for_open_file(file: &DataFile) -> Option<Self> {
+        let DataFile::Separate(file) = file else {
+            return None;
+        };
+        Self::from_metadata(&file.metadata().ok()?)
+    }
+
+    pub(in crate::storage) fn capture(path: &Path) -> Option<Self> {
+        Self::read(path)?.when_stable()
+    }
+
+    pub(in crate::storage) fn when_stable(self) -> Option<Self> {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        let seconds = u64::try_from(self.changed.0).ok()?;
+        let nanos = u32::try_from(self.changed.1).ok()?;
+        let changed = UNIX_EPOCH.checked_add(Duration::new(seconds, nanos))?;
+        // A recent external write may share the same ctime on a filesystem
+        // with coarse timestamps. Leave that handle on fresh layout reads.
+        let age = SystemTime::now().duration_since(changed).ok()?;
+        (age >= Duration::from_secs(1)).then_some(self)
+    }
+}
+
 fn packed_member(path: &Path) -> io::Result<Option<MultiFileEntry>> {
     let Some((container, member)) = packed_location(path)? else {
         return Ok(None);

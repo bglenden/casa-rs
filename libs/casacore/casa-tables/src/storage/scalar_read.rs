@@ -291,6 +291,7 @@ impl CompositeStorage {
                 "StandardStMan" => loaded.extend(read_ssm_required_scalar_columns_rows(
                     &data_path,
                     &dm.data,
+                    table_dat.standard.get(dm.seq_nr),
                     &requested,
                     selected_rows,
                 )?),
@@ -396,6 +397,7 @@ impl CompositeStorage {
                     "StandardStMan" => read_ssm_required_scalar_columns_rows_reusing(
                         &data_path,
                         &dm.data,
+                        table_dat.standard.get(dm.seq_nr),
                         &requested,
                         selected_rows,
                         &mut outputs,
@@ -1057,6 +1059,7 @@ impl CompositeStorage {
                 if let Some(values) = read_ssm_scalar_column_rows(
                     &data_path,
                     &dm.data,
+                    table_dat.standard.get(dm.seq_nr),
                     &group_col_descs,
                     target_col_idx,
                     selected_rows,

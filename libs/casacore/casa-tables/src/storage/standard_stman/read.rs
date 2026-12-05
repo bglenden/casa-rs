@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use super::*;
+use super::{
+    retained::{RetainedScalarLayout, SelectedScalarLayout},
+    *,
+};
 
 pub(crate) fn read_ssm_file_columns(
     file_path: &Path,
@@ -203,9 +206,10 @@ pub(crate) fn read_ssm_file_columns(
     Ok(result)
 }
 
-pub(crate) fn read_ssm_scalar_column_rows(
+pub(in crate::storage) fn read_ssm_scalar_column_rows(
     file_path: &Path,
     dm_blob: &[u8],
+    retained: Option<&RetainedScalarLayout>,
     col_descs: &[&ColumnDescContents],
     target_col_idx: usize,
     selected_rows: &[usize],
@@ -215,9 +219,18 @@ pub(crate) fn read_ssm_scalar_column_rows(
     }
 
     let mut file = DataFile::open(file_path)?;
-    let header = parse_ssm_header(&mut file)?;
-    let dm_info = parse_ssm_dm_blob(dm_blob)?;
-    let indices = parse_ssm_indices(&mut file, &header)?;
+    let parsed;
+    let SelectedScalarLayout {
+        header,
+        dm_info,
+        indices,
+    } = match retained.and_then(|layout| layout.for_file(&file)) {
+        Some(layout) => layout,
+        None => {
+            parsed = SelectedScalarLayout::read(&mut file, dm_blob)?;
+            &parsed
+        }
+    };
 
     if target_col_idx >= col_descs.len() {
         return Err(StorageError::FormatMismatch(format!(
@@ -267,7 +280,7 @@ pub(crate) fn read_ssm_scalar_column_rows(
             index.find_bucket(row_index as u64).ok_or_else(|| {
                 StorageError::FormatMismatch(format!("SSM index has no bucket for row {row_index}"))
             })?;
-        let cached_bucket = data_buckets.read(&mut file, &header, bucket_nr)?;
+        let cached_bucket = data_buckets.read(&mut file, header, bucket_nr)?;
         let row_in_bucket = (row_index as u64 - start_row) as usize;
         let value = match col_desc.data_type {
             CasacoreDataType::TpBool => {
@@ -297,7 +310,7 @@ pub(crate) fn read_ssm_scalar_column_rows(
                     } else {
                         read_ssm_string(
                             &mut file,
-                            &header,
+                            header,
                             &mut payload_buckets,
                             str_bucket,
                             str_offset,
@@ -337,9 +350,10 @@ pub(crate) fn read_ssm_scalar_column_rows(
 /// The data-manager column indices are retained because an SSM group can bind
 /// array columns between the requested scalar columns. Columns with different
 /// SSM indices remain supported; each index keeps only its current bucket.
-pub(crate) fn read_ssm_required_scalar_columns_rows(
+pub(in crate::storage) fn read_ssm_required_scalar_columns_rows(
     file_path: &Path,
     dm_blob: &[u8],
+    retained: Option<&RetainedScalarLayout>,
     col_descs: &[(usize, &ColumnDescContents)],
     selected_rows: &[usize],
 ) -> Result<HashMap<String, RequiredScalarColumnData>, StorageError> {
@@ -347,6 +361,7 @@ pub(crate) fn read_ssm_required_scalar_columns_rows(
     read_ssm_required_scalar_columns_rows_reusing(
         file_path,
         dm_blob,
+        retained,
         col_descs,
         selected_rows,
         &mut outputs,
@@ -354,9 +369,10 @@ pub(crate) fn read_ssm_required_scalar_columns_rows(
     Ok(outputs)
 }
 
-pub(crate) fn read_ssm_required_scalar_columns_rows_reusing(
+pub(in crate::storage) fn read_ssm_required_scalar_columns_rows_reusing(
     file_path: &Path,
     dm_blob: &[u8],
+    retained: Option<&RetainedScalarLayout>,
     col_descs: &[(usize, &ColumnDescContents)],
     selected_rows: &[usize],
     outputs: &mut HashMap<String, RequiredScalarColumnData>,
@@ -401,9 +417,18 @@ pub(crate) fn read_ssm_required_scalar_columns_rows_reusing(
     }
 
     let mut file = DataFile::open(file_path)?;
-    let header = parse_ssm_header(&mut file)?;
-    let dm_info = parse_ssm_dm_blob(dm_blob)?;
-    let indices = parse_ssm_indices(&mut file, &header)?;
+    let parsed;
+    let SelectedScalarLayout {
+        header,
+        dm_info,
+        indices,
+    } = match retained.and_then(|layout| layout.for_file(&file)) {
+        Some(layout) => layout,
+        None => {
+            parsed = SelectedScalarLayout::read(&mut file, dm_blob)?;
+            &parsed
+        }
+    };
     let contiguous_rows = selected_rows
         .windows(2)
         .all(|rows| rows[1] == rows[0].saturating_add(1));
@@ -436,7 +461,7 @@ pub(crate) fn read_ssm_required_scalar_columns_rows_reusing(
                         "SSM index has no bucket for row {row_index}"
                     ))
                 })?;
-            let bucket = buckets.read(&header, bucket_nr)?;
+            let bucket = buckets.read(header, bucket_nr)?;
             let row_in_bucket = row_index - bucket_start as usize;
             let row_count =
                 (bucket_end as usize - row_index + 1).min(selected_rows.len() - out_start);
@@ -511,7 +536,7 @@ pub(crate) fn read_ssm_required_scalar_columns_rows_reusing(
                 .get(&index_nr)
                 .is_none_or(|(cached_nr, _, _)| *cached_nr != bucket_nr)
             {
-                let bucket = read_bucket(&mut file, &header, bucket_nr)?;
+                let bucket = read_bucket(&mut file, header, bucket_nr)?;
                 cached_buckets.insert(index_nr, (bucket_nr, start_row, bucket));
             }
             let (_, cached_start_row, bucket) = cached_buckets
