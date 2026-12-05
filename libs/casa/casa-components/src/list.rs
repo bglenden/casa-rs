@@ -46,10 +46,9 @@ impl ComponentList {
 
     /// The most [`Self::read_table`] holds while it reads the list at
     /// `path`, bytes, known from the table's description before it reads:
-    /// casa-tables loads every row at the first row's read, some 9.5 KB a
-    /// row beside the columns' bytes on disk for the lists casa-components
-    /// writes, and the list is formed beside them. A memory budget admits
-    /// this before the read.
+    /// the row-backed layout and the component list formed from it. This
+    /// estimate also covers the batched StandardStMan reader. A memory
+    /// budget admits it before the read.
     ///
     /// # Errors
     ///
