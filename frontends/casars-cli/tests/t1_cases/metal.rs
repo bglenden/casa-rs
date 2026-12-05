@@ -103,7 +103,11 @@ fn assert_products_agree(metal: &Products, cpu: &Products, label: &str) {
 fn assert_masks_agree(metal: &Products, cpu: &Products) {
     for suffix in cpu.suffixes() {
         assert_eq!(
-            metal.get(&suffix).image.get_mask().expect("read Metal mask"),
+            metal
+                .get(&suffix)
+                .image
+                .get_mask()
+                .expect("read Metal mask"),
             cpu.get(&suffix).image.get_mask().expect("read CPU mask"),
             "{suffix} validity"
         );
