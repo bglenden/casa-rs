@@ -48,6 +48,11 @@ Evidence, review records and the section's Markdown and HTML documentation are
 written atomically under the pack paths the manifest declares. The runner's
 tests run with `scripts/test-perf-tools.sh`.
 
+## VLA 3C75 polarization
+
+The [3C75 replay](vla-3c75-polarization.md) compares the calibration tables
+and calibrated target visibilities from the published starting dataset.
+
 ## VLA adaptive-scale examples
 
 The G55 standard-gridder and W-projection `deconvolver='asp'` commands are
