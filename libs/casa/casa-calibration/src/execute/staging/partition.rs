@@ -20,16 +20,19 @@ struct Charges {
 /// A single maximum active batch is reused for calculation and replay.
 pub struct ApplyPartitionScratch {
     resident_limit: usize,
+    spill_dir: PathBuf,
     charges: Charges,
 }
 
 impl ApplyPartitionScratch {
-    /// Use the selected-row writer's existing system-memory allowance.
-    pub fn from_system_memory() -> Result<Self, ApplyExecutionError> {
+    /// Use the selected-row writer's existing system-memory allowance, checking
+    /// and spilling temporary batches in `spill_dir`.
+    pub fn from_system_memory(spill_dir: PathBuf) -> Result<Self, ApplyExecutionError> {
         let resources = MeasurementSetWriteResources::from_system_memory(2)
             .map_err(|error| scratch_error(error.to_string()))?;
         Ok(Self {
             resident_limit: resources.available_bytes,
+            spill_dir,
             charges: Charges {
                 retained: 0,
                 active: 0,
@@ -37,6 +40,10 @@ impl ApplyPartitionScratch {
                 spill_limit: None,
             },
         })
+    }
+
+    pub(super) fn spill_dir(&self) -> &Path {
+        &self.spill_dir
     }
 
     fn admit_retained(&mut self, bytes: usize) -> Result<(), ApplyExecutionError> {
@@ -93,7 +100,7 @@ impl ApplyPartitionScratch {
                 .saturating_add(4095)
                 / 4096
                 * 4096;
-            let available = fs2::available_space(std::env::temp_dir())
+            let available = fs2::available_space(&self.spill_dir)
                 .map_err(ApplyExecutionError::StageSelectedRows)?;
             let limit = *self.charges.spill_limit.get_or_insert(available);
             let needed = self.charges.spill.saturating_add(bytes);
@@ -316,7 +323,7 @@ mod tests {
             resources,
         )
         .unwrap();
-        let mut scratch = ApplyPartitionScratch::from_system_memory().unwrap();
+        let mut scratch = ApplyPartitionScratch::from_system_memory(std::env::temp_dir()).unwrap();
         // Every row fits into each member's first retained batch.
         scratch.reserve(&plan, 8).unwrap();
         assert_eq!(scratch.charges.spill, 0);
@@ -383,7 +390,7 @@ mod tests {
                 calwt: false,
             }],
         };
-        let mut scratch = ApplyPartitionScratch::from_system_memory().unwrap();
+        let mut scratch = ApplyPartitionScratch::from_system_memory(std::env::temp_dir()).unwrap();
         scratch.reserve_report(&plan).unwrap();
         scratch.resident_limit = scratch.charges.retained * 2 + 4096;
         let rows = plan.calibration_tables[0]

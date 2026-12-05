@@ -294,7 +294,7 @@ mod cancellation_tests {
                     GainSolveMode::AmplitudePhase,
                     true,
                     false,
-                    SolveControl(Some(&cancellation)),
+                    SolveControl::with_cancellation(Some(&cancellation)),
                 )
             },
         );

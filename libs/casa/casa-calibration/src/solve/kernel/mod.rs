@@ -807,22 +807,25 @@ fn solve_lm(
             for (receptor, (antennas, (gradient, hessian))) in
                 antennas.iter().zip(&gradients).enumerate()
             {
-                trace::trace_phase_solver_iteration(PhaseSolverTraceEvent {
-                    iteration,
-                    refant_id,
-                    chi_square,
-                    last_chi_square,
-                    delta_chi_square,
-                    fractional_delta,
-                    convergence_count,
-                    step,
-                    antenna_ids: antennas,
-                    last_gains: &last_gains[receptor],
-                    gains: &gains[receptor],
-                    gradient,
-                    hessian,
-                    delta: &deltas[receptor],
-                });
+                trace::trace_phase_solver_iteration(
+                    control.trace_path,
+                    PhaseSolverTraceEvent {
+                        iteration,
+                        refant_id,
+                        chi_square,
+                        last_chi_square,
+                        delta_chi_square,
+                        fractional_delta,
+                        convergence_count,
+                        step,
+                        antenna_ids: antennas,
+                        last_gains: &last_gains[receptor],
+                        gains: &gains[receptor],
+                        gradient,
+                        hessian,
+                        delta: &deltas[receptor],
+                    },
+                );
             }
         }
     }

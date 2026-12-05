@@ -238,8 +238,12 @@ fn quote(value: &str) -> String {
 }
 
 fn retrieve(hosts: &[String], query: &str) -> Result<(String, RecordValue), TaskFailure> {
-    let agent = casa_calibration::calibration_service::agent(Duration::from_secs(400))
-        .map_err(execution)?;
+    let cert_file = super::ssl_cert_file();
+    let agent = casa_calibration::calibration_service::agent(
+        Duration::from_secs(400),
+        cert_file.as_deref(),
+    )
+    .map_err(execution)?;
     for host in hosts {
         if !host
             .parse::<ureq::http::Uri>()

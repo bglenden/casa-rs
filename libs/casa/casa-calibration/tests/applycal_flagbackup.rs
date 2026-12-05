@@ -56,6 +56,7 @@ fn applycal(
         },
         ApplyExecutionOptions {
             flag_backup: flagbackup,
+            ..Default::default()
         },
     )
     .map_err(|error| error.to_string())

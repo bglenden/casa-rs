@@ -13,10 +13,18 @@ use super::*;
 pub(in crate::execute) struct StagedRows {
     first: Option<MeasurementSetMutationBatch>,
     spill: Option<BufWriter<File>>,
+    spill_dir: Option<PathBuf>,
     columns: Vec<String>,
 }
 
 impl StagedRows {
+    pub(super) fn new(spill_dir: Option<PathBuf>) -> Self {
+        Self {
+            spill_dir,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn push(&mut self, batch: MeasurementSetMutationBatch) -> io::Result<()> {
         if self.first.is_none() {
             self.columns = batch
@@ -29,10 +37,13 @@ impl StagedRows {
         }
         let writer = match &mut self.spill {
             Some(writer) => writer,
-            slot @ None => slot.insert(BufWriter::with_capacity(
-                SPOOL_BUFFER_BYTES,
-                tempfile::tempfile()?,
-            )),
+            slot @ None => {
+                let file = match &self.spill_dir {
+                    Some(dir) => tempfile::tempfile_in(dir)?,
+                    None => tempfile::tempfile()?,
+                };
+                slot.insert(BufWriter::with_capacity(SPOOL_BUFFER_BYTES, file))
+            }
         };
         for column in batch.columns {
             let MeasurementSetMutationColumnValues::Arrays(values) = column.values else {

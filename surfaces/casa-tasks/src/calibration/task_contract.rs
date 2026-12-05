@@ -234,6 +234,8 @@ impl GencalTaskRequest {
         &self,
         mode: casa_calibration::output::CalibrationOutputMode,
     ) -> Result<casa_calibration::gencal::GencalReport, casa_calibration::gencal::GencalError> {
+        let ssl_cert_file = super::cli::ssl_cert_file();
+        let jyperk_url = super::cli::jyperk_url();
         casa_calibration::gencal::gencal_with_output_mode(
             &self.prior,
             &self.polarization,
@@ -241,6 +243,10 @@ impl GencalTaskRequest {
             self.ant_pos_time_limit,
             self.uniform.unwrap_or(true),
             mode,
+            casa_calibration::gencal::GencalServiceOptions {
+                ssl_cert_file: ssl_cert_file.as_deref(),
+                jyperk_url: jyperk_url.as_deref(),
+            },
         )
     }
 
@@ -315,8 +321,14 @@ impl ExecuteApplyTaskRequest {
     > {
         let error = self.preparation_error();
         let request = self.plan_request();
+        let perf_output_dir = std::env::var_os("CASA_RS_CALIBRATION_PERF").map(|_| {
+            std::env::var_os("CASA_RS_CALIBRATION_PERF_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/tmp"))
+        });
         let options = ApplyExecutionOptions {
             flag_backup: self.flagbackup,
+            perf_output_dir,
         };
         match cancellation {
             Some(cancellation) => casa_calibration::apply::execute_apply_cancellable(
@@ -694,7 +706,7 @@ impl CalibrationTaskRequest {
                     CalibrationSolveRequest::Baseline { .. } => "blcal interrupted",
                     _ => "gaincal interrupted",
                 };
-                casa_calibration::solve::solve_calibration_with_cancellation(
+                solve_calibration_with_env(
                     CalibrationDataset::path(&request.measurement_set),
                     solve,
                     mode.unwrap_or(if request.append { Append } else { Replace }),
@@ -707,37 +719,35 @@ impl CalibrationTaskRequest {
                 .map(CalibrationTaskResult::SolveGain)
                 .map_err(|error| solve_failure(error, interruption))
             }
-            Self::SolveBandpass(request) => {
-                casa_calibration::solve::solve_calibration_with_cancellation(
-                    CalibrationDataset::path(&request.measurement_set),
-                    CalibrationSolveRequest::Bandpass(BandpassSolveRequest {
-                        selection: request.selection.clone(),
-                        output_table: request.output_table.clone(),
-                        refant: request.refant.clone(),
-                        prior_calibration_tables: request.prior_calibration_tables.clone(),
-                        parang: request.parang,
-                        combine: request.combine,
-                        band_type: request.band_type,
-                        normalize_average_amplitude: request.normalize_average_amplitude,
-                        amplitude_degree: request.amplitude_degree,
-                        phase_degree: request.phase_degree,
-                        model_source: request.model_source,
-                        solve_interval: request.solve_interval,
-                        frequency_interval: request.frequency_interval,
-                        correlation_dependent_flags: request.correlation_dependent_flags,
-                        smodel: request.smodel,
-                        cuts: request.cuts,
-                    }),
-                    mode.unwrap_or(if request.append { Append } else { Replace }),
-                    cancellation,
-                )
-                .map(|result| match result {
-                    CalibrationSolveResult::Bandpass(report) => report,
-                    _ => unreachable!("bandpass request result"),
-                })
-                .map(CalibrationTaskResult::SolveBandpass)
-                .map_err(|error| solve_failure(error, "bandpass interrupted"))
-            }
+            Self::SolveBandpass(request) => solve_calibration_with_env(
+                CalibrationDataset::path(&request.measurement_set),
+                CalibrationSolveRequest::Bandpass(BandpassSolveRequest {
+                    selection: request.selection.clone(),
+                    output_table: request.output_table.clone(),
+                    refant: request.refant.clone(),
+                    prior_calibration_tables: request.prior_calibration_tables.clone(),
+                    parang: request.parang,
+                    combine: request.combine,
+                    band_type: request.band_type,
+                    normalize_average_amplitude: request.normalize_average_amplitude,
+                    amplitude_degree: request.amplitude_degree,
+                    phase_degree: request.phase_degree,
+                    model_source: request.model_source,
+                    solve_interval: request.solve_interval,
+                    frequency_interval: request.frequency_interval,
+                    correlation_dependent_flags: request.correlation_dependent_flags,
+                    smodel: request.smodel,
+                    cuts: request.cuts,
+                }),
+                mode.unwrap_or(if request.append { Append } else { Replace }),
+                cancellation,
+            )
+            .map(|result| match result {
+                CalibrationSolveResult::Bandpass(report) => report,
+                _ => unreachable!("bandpass request result"),
+            })
+            .map(CalibrationTaskResult::SolveBandpass)
+            .map_err(|error| solve_failure(error, "bandpass interrupted")),
             Self::FluxScale(request) => casa_calibration::fluxscale::fluxscale_with_output_mode(
                 request,
                 mode.unwrap_or(if request.append { Append } else { Create }),
@@ -750,6 +760,31 @@ impl CalibrationTaskRequest {
                 .map_err(|error| TaskFailure::execution(error.to_string())),
         }
     }
+}
+
+fn solve_calibration_with_env(
+    dataset: CalibrationDataset<'_>,
+    request: CalibrationSolveRequest,
+    mode: casa_calibration::output::CalibrationOutputMode,
+    cancellation: Option<&casa_core::cancellation::Cancellation>,
+) -> Result<CalibrationSolveResult, CalibrationError> {
+    let max_workers = std::env::var("RAYON_NUM_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|count| *count > 0);
+    let trace_path = std::env::var_os("CASA_RS_GAIN_TRACE")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    casa_calibration::solve::solve_calibration_with_options(
+        dataset,
+        request,
+        mode,
+        casa_calibration::solve::SolveExecutionOptions {
+            cancellation,
+            max_workers,
+            trace_path: trace_path.as_deref(),
+        },
+    )
 }
 
 fn fluxscale_failure(

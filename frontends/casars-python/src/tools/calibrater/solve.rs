@@ -579,12 +579,23 @@ impl super::PyCalibrater {
     #[pyo3(signature = (), text_signature = "($self)")]
     fn solve(&self, py: Python<'_>) -> PyResult<bool> {
         use crate::tools::{LogLine, emit};
-        let result = self.with_lifecycle(py, |state| {
+        let max_workers = std::env::var("RAYON_NUM_THREADS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|count| *count > 0);
+        let trace_path = std::env::var_os("CASA_RS_GAIN_TRACE")
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from);
+        let result = self.with_lifecycle(py, move |state| {
             if state.dataset_path().is_none() {
                 return Ok(None);
             }
             state
-                .solve_tool()
+                .solve_tool(casa_calibration::solve::SolveExecutionOptions {
+                    cancellation: None,
+                    max_workers,
+                    trace_path: trace_path.as_deref(),
+                })
                 .map_err(|_| PyRuntimeError::new_err("Error in Calibrater::solve."))?;
             Ok(Some(true))
         })?;
