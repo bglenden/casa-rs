@@ -7,7 +7,7 @@
 //! and the image cell scale share one unit system, so a multi-pixel beam
 //! stays a multi-pixel kernel at any cell size.
 
-use casa_fft::Fft2;
+use casa_fft::RealFft2;
 use ndarray::Array2;
 use num_complex::Complex64;
 
@@ -55,10 +55,9 @@ pub fn gaussian_beam_image(
 pub(crate) fn restore_model_plane(
     model: &[f32],
     residual: Vec<f32>,
-    shape: [usize; 2],
     beam: &RestoringBeam,
     cell_size_rad: [f64; 2],
-    fft: &mut Fft2<f64>,
+    fft: &mut RestorationFft,
 ) -> Vec<f32> {
     // FFT zero signs cannot affect addition except when the residual is -0.
     if model.iter().all(|value| *value == 0.0)
@@ -68,26 +67,76 @@ pub(crate) fn restore_model_plane(
     {
         return residual;
     }
-    let kernel = gaussian_beam_image(shape, beam, cell_size_rad);
-    let mut restored =
-        fft_convolve_with_plan(model, kernel.as_slice().expect("contiguous"), shape, fft);
+    let mut restored = fft.convolve_beam(model, *beam, cell_size_rad);
     for (restored, residual) in restored.iter_mut().zip(residual) {
         *restored += residual;
     }
     restored
 }
 
-pub(crate) fn restoration_fft(
+/// The real transform and most recently used restoring beam of a publication
+/// window or a Taylor family. Keep at most one reusable spectrum per worker.
+pub(crate) struct RestorationFft {
     shape: [usize; 2],
-    total_channels: usize,
-    threads: usize,
-) -> Fft2<f64> {
-    let fft = Fft2::with_threads(shape, threads).expect("valid restoration FFT shape");
-    // One output channel cannot amortize measured planning across cube planes.
-    if total_channels == 1 {
-        fft.with_estimated_plan()
-    } else {
-        fft
+    fft: RealFft2<f64>,
+    beam: Option<BeamSpectrum>,
+}
+
+struct BeamSpectrum {
+    beam: RestoringBeam,
+    cell_size_rad: [f64; 2],
+    response: Vec<Complex64>,
+}
+
+impl RestorationFft {
+    pub(crate) fn new(shape: [usize; 2], total_channels: usize, threads: usize) -> Self {
+        let mut restoration = Self::with_threads(shape, threads);
+        // One output channel cannot amortize measured planning across cube planes.
+        if total_channels == 1 {
+            restoration.fft = restoration.fft.with_estimated_plan();
+        }
+        restoration
+    }
+
+    pub(crate) fn for_taylor(shape: [usize; 2]) -> Self {
+        Self::with_threads(shape, 1)
+    }
+
+    fn with_threads(shape: [usize; 2], threads: usize) -> Self {
+        let fft = RealFft2::with_threads(shape, threads).expect("valid restoration FFT shape");
+        Self {
+            shape,
+            fft,
+            beam: None,
+        }
+    }
+
+    pub(crate) fn convolve_beam(
+        &mut self,
+        model: &[f32],
+        beam: RestoringBeam,
+        cell_size_rad: [f64; 2],
+    ) -> Vec<f32> {
+        if self
+            .beam
+            .as_ref()
+            .is_none_or(|cached| (cached.beam, cached.cell_size_rad) != (beam, cell_size_rad))
+        {
+            self.beam = None;
+            let kernel = gaussian_beam_image(self.shape, &beam, cell_size_rad);
+            let response = forward_real(
+                kernel.as_slice().expect("contiguous kernel"),
+                self.shape,
+                &mut self.fft,
+            );
+            self.beam = Some(BeamSpectrum {
+                beam,
+                cell_size_rad,
+                response,
+            });
+        }
+        let saved = self.beam.as_ref().expect("prepared restoring beam");
+        convolve_real(model, &saved.response, self.shape, &mut self.fft)
     }
 }
 
@@ -218,77 +267,73 @@ pub fn rescale_residual_to_beam(
 /// Convolve one real plane with an equal-shape kernel through even-shifted
 /// FFTs, matching the reconstruction owner's transform conventions, on the
 /// calling thread.
+///
+/// # Panics
+///
+/// Panics if either extent is zero or odd, or if a payload length differs
+/// from the shape.
 #[must_use]
 pub fn fft_convolve(plane: &[f32], kernel: &[f32], shape: [usize; 2]) -> Vec<f32> {
-    fft_convolve_with_plan(
-        plane,
-        kernel,
-        shape,
-        &mut Fft2::with_threads(shape, 1).expect("valid restoration FFT shape"),
-    )
+    let mut fft = RealFft2::with_threads(shape, 1).expect("valid restoration FFT shape");
+    let response = forward_real(kernel, shape, &mut fft);
+    convolve_real(plane, &response, shape, &mut fft)
 }
 
-fn fft_convolve_with_plan(
+/// Center the input in FFTW's padded real layout and transform it in place.
+/// The half-roll in frequency space cancels between the product of the two
+/// spectra and the inverse, so only the spatial half-rolls are needed.
+fn forward_real(
     plane: &[f32],
-    kernel: &[f32],
-    shape: [usize; 2],
-    fft: &mut Fft2<f64>,
-) -> Vec<f32> {
-    let cells = shape[0] * shape[1];
-    let mut signal = Array2::<Complex64>::from_shape_vec(
-        (shape[0], shape[1]),
-        plane
-            .iter()
-            .map(|v| Complex64::new(f64::from(*v), 0.0))
-            .collect(),
-    )
-    .expect("shape matches payload");
-    let mut response = Array2::<Complex64>::from_shape_vec(
-        (shape[0], shape[1]),
-        kernel
-            .iter()
-            .map(|v| Complex64::new(f64::from(*v), 0.0))
-            .collect(),
-    )
-    .expect("shape matches kernel");
-
-    for data in [&mut signal, &mut response] {
-        shift_even(data);
-        fft.transform(
-            data.as_slice_mut().expect("contiguous restoration plane"),
-            false,
-        )
-        .expect("valid restoration FFT plan");
-        shift_even(data);
-    }
-    for (signal, response) in signal.iter_mut().zip(response.iter()) {
-        *signal *= *response;
-    }
-    shift_even(&mut signal);
-    fft.transform(
-        signal.as_slice_mut().expect("contiguous restoration plane"),
-        true,
-    )
-    .expect("valid restoration FFT plan");
-    shift_even(&mut signal);
-
-    let scale = 1.0 / cells as f64;
-    signal
-        .iter()
-        .map(|value| (value.re * scale) as f32)
-        .collect()
-}
-
-fn shift_even(data: &mut Array2<Complex64>) {
-    let [width, height] = [data.shape()[0], data.shape()[1]];
-    debug_assert_eq!(width % 2, 0);
-    debug_assert_eq!(height % 2, 0);
-    for x in 0..width / 2 {
-        for y in 0..height / 2 {
-            data.swap((x, y), (x + width / 2, y + height / 2));
-            data.swap((x + width / 2, y), (x, y + height / 2));
+    [width, height]: [usize; 2],
+    fft: &mut RealFft2<f64>,
+) -> Vec<Complex64> {
+    assert!(
+        width % 2 == 0 && height % 2 == 0,
+        "restoration needs even image extents"
+    );
+    assert_eq!(plane.len(), width * height);
+    let stride = fft.real_row_stride() / 2;
+    let mut spectrum = vec![Complex64::default(); fft.storage_len()];
+    for (x, row) in spectrum.chunks_exact_mut(stride).enumerate() {
+        let source = (x + width / 2) % width * height;
+        for (pair, slot) in row[..height / 2].iter_mut().enumerate() {
+            let y = (2 * pair + height / 2) % height;
+            *slot = Complex64::new(
+                f64::from(plane[source + y]),
+                f64::from(plane[source + (y + 1) % height]),
+            );
         }
     }
+    fft.forward(&mut spectrum)
+        .expect("valid restoration FFT plan");
+    spectrum
+}
+
+fn convolve_real(
+    plane: &[f32],
+    response: &[Complex64],
+    [width, height]: [usize; 2],
+    fft: &mut RealFft2<f64>,
+) -> Vec<f32> {
+    let mut signal = forward_real(plane, [width, height], fft);
+    for (signal, response) in signal.iter_mut().zip(response) {
+        *signal *= *response;
+    }
+    fft.inverse(&mut signal)
+        .expect("valid restoration FFT plan");
+    let stride = fft.real_row_stride() / 2;
+    let scale = 1.0 / (width * height) as f64;
+    let mut output = Vec::with_capacity(width * height);
+    for x in 0..width {
+        let start = (x + width / 2) % width * stride;
+        for y in 0..height {
+            let y = (y + height / 2) % height;
+            let pair = signal[start + y / 2];
+            let sample = if y % 2 == 0 { pair.re } else { pair.im };
+            output.push((sample * scale) as f32);
+        }
+    }
+    output
 }
 
 #[cfg(test)]
@@ -300,15 +345,13 @@ mod tests {
         let shape = [8, 16];
         for total_channels in [1, 2, 32, 512, 2048] {
             for threads in [1, 2, 4, 8] {
-                let actual = restoration_fft(shape, total_channels, threads);
-                let expected = Fft2::<f64>::with_threads(shape, threads).unwrap();
+                let actual = RestorationFft::new(shape, total_channels, threads).fft;
+                let expected = RealFft2::<f64>::with_threads(shape, threads).unwrap();
                 let expected = if total_channels == 1 {
                     expected.with_estimated_plan()
                 } else {
                     expected
                 };
-                assert_eq!(actual.shape(), shape);
-                assert_eq!(actual.threads(), threads);
                 assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
             }
         }
@@ -330,7 +373,7 @@ mod tests {
                 .collect(),
         ] {
             for residual in [vec![0.0; 128], vec![-0.0; 128], vec![1.25; 128]] {
-                let mut expected = fft_convolve(&model, kernel.as_slice().unwrap(), shape);
+                let mut expected = circular_convolution(&model, kernel.as_slice().unwrap(), shape);
                 for (value, residual) in expected.iter_mut().zip(&residual) {
                     *value += residual;
                 }
@@ -339,10 +382,9 @@ mod tests {
                         let actual = restore_model_plane(
                             &model,
                             residual.clone(),
-                            shape,
                             &beam,
                             [1.0e-6; 2],
-                            &mut restoration_fft(shape, total_channels, threads),
+                            &mut RestorationFft::new(shape, total_channels, threads),
                         );
                         for (actual, expected) in actual.iter().zip(&expected) {
                             assert!(
@@ -353,6 +395,55 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    fn circular_convolution(
+        plane: &[f32],
+        kernel: &[f32],
+        [width, height]: [usize; 2],
+    ) -> Vec<f32> {
+        (0..plane.len())
+            .map(|output| {
+                let x = output / height;
+                let y = output % height;
+                plane
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(sample, value)| {
+                        let kx = (x + width / 2 + width - sample / height) % width;
+                        let ky = (y + height / 2 + height - sample % height) % height;
+                        f64::from(value) * f64::from(kernel[kx * height + ky])
+                    })
+                    .sum::<f64>() as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn restoration_reuses_the_current_beam_and_replaces_a_changed_geometry() {
+        let shape = [8, 6];
+        let beam = RestoringBeam::new(4.0e-6, 3.0e-6, 0.2).unwrap();
+        let mut restoration = RestorationFft::for_taylor(shape);
+        let mut model = vec![0.0; shape[0] * shape[1]];
+        model[13] = 0.5;
+        let scale = [1.0e-6; 2];
+        let first = restoration.convolve_beam(&model, beam, scale);
+        let original = restoration.beam.as_ref().unwrap().response.as_ptr();
+        assert_eq!(first, restoration.convolve_beam(&model, beam, scale));
+        assert_eq!(
+            original,
+            restoration.beam.as_ref().unwrap().response.as_ptr()
+        );
+
+        let scale = [1.5e-6, 1.0e-6];
+        let changed = restoration.convolve_beam(&model, beam, scale);
+        let kernel = gaussian_beam_image(shape, &beam, scale);
+        let expected = circular_convolution(&model, kernel.as_slice().unwrap(), shape);
+        assert_ne!(changed, first);
+        for (actual, expected) in changed.iter().zip(expected) {
+            assert!((actual - expected).abs() <= 1.0e-6);
         }
     }
 

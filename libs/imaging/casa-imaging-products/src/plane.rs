@@ -3,7 +3,6 @@
 //! One member's values on one normal-state plane, and where a plane's
 //! values go in a member's storage order.
 
-use casa_fft::Fft2;
 use casa_imaging_deconvolution::{
     FinalNormalPlaneReader, ModelGeneration, ReconstructionMask, SpectralChannelValidity,
 };
@@ -16,7 +15,7 @@ use crate::beam::RestoringBeam;
 use crate::error::ProductsError;
 use crate::normalization::{MosaicSensitivity, normalize_plane, normalized_psf_value, psf_peak};
 use crate::plan::{AnalyticPrimaryBeamModel, PlannedMember};
-use crate::restore::{rescale_residual_to_beam, restoration_fft, restore_model_plane};
+use crate::restore::{RestorationFft, rescale_residual_to_beam, restore_model_plane};
 use crate::source::ContinuumProductInputs;
 
 pub(crate) struct PlaneMemberRequest<'request, 'inputs, 'plane> {
@@ -36,7 +35,7 @@ pub(crate) struct PlaneMemberRequest<'request, 'inputs, 'plane> {
 
 pub(crate) fn produce_plane_member(
     request: &PlaneMemberRequest<'_, '_, '_>,
-    restore_fft: &mut Option<Fft2<f64>>,
+    restore_fft: &mut Option<RestorationFft>,
 ) -> Result<Vec<f32>, ProductsError> {
     let PlaneMemberRequest {
         member,
@@ -241,7 +240,7 @@ pub(crate) fn apparent_model(
 fn restored_plane(
     request: &PlaneMemberRequest<'_, '_, '_>,
     valid: bool,
-    restore_fft: &mut Option<Fft2<f64>>,
+    restore_fft: &mut Option<RestorationFft>,
 ) -> Result<Vec<f32>, ProductsError> {
     let PlaneMemberRequest {
         member,
@@ -300,20 +299,13 @@ fn restored_plane(
         vec![0.0; cells]
     };
     let fft = restore_fft.get_or_insert_with(|| {
-        restoration_fft(
+        RestorationFft::new(
             plane.shape(),
             inputs.normal_state().slab().total_channels(),
             fft_threads,
         )
     });
-    Ok(restore_model_plane(
-        &model,
-        residual,
-        plane.shape(),
-        &beam,
-        cell_size,
-        fft,
-    ))
+    Ok(restore_model_plane(&model, residual, &beam, cell_size, fft))
 }
 
 /// The CLEAN mask's support on one plane of one domain, channel `channel`
