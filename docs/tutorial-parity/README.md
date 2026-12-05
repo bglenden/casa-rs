@@ -12,6 +12,9 @@ Imaging (from `listobs` and the uv-coverage plots through cleaning and
 primary-beam correction). Each section runs on three surfaces, CASA, the
 command line and Python, and compares their products.
 
+The [M100 replay](m100-data-weights.md) compares reweighting and visibility
+weight plots on the public full-resolution 12 m and 7 m archives.
+
 ## Runtime contract
 
 - `CASA_RS_TUTORIAL_DATA_ROOT` is the only tutorial-data root; it holds the
