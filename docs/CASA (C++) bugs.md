@@ -10830,6 +10830,20 @@ casa-rs reads the real values directly. The regression checks the same
 selected samples against CASA's successful signed amplitude export, which
 has the same coordinates for float cells (#1032).
 
+## A writer waits for a retained casa-rs imaging read
+
+With casacore's `AutoLocking`, a waiting writer adds a request to
+`table.lock`. A casacore reader can release its lock when it inspects that
+list. A casa-rs imaging observation keeps its read locks while it uses the
+source catalogue, row index and visibility samples. A separate CASA writer
+waits until that observation releases its locks.
+
+Imaging reuses the catalogue and indexed rows across passes. Keeping the
+locks prevents a concurrent writer from changing the selected data or its
+metadata between those passes. See
+[ADR-0008](adr/0008-casacore-storage-and-bounded-measurementset-writes.md)
+and [#694](https://github.com/bglenden/casa-rs/issues/694).
+
 ## Clearcal releases a caller's explicit table lock
 
 In CASA 6.7.6.14, open a writable MeasurementSet with
