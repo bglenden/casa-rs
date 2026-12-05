@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
+use casa_observation::{
+    DataGroupEntry, SigmaFallback, UvwFrame, VisibilityUnits, WeightRequest, WeightRule,
+};
+
+use casa_core::measures::direction::DirectionRef;
+
+use super::{has_content, weight_source};
+
+#[test]
+fn spectral_content_can_be_evaluated_for_dynamic_virtual_arrays() {
+    use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+    use casa_tables::{ColumnSchema, Table, TableOptions, TableSchema};
+    use ndarray::{ArrayD, IxDyn};
+
+    let directory = tempfile::tempdir().unwrap();
+    let origin_path = directory.path().join("origin");
+    let spectra = ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2));
+    let mut origin = Table::with_schema(TableSchema::new(vec![spectra.clone()]).unwrap());
+    let values = |shape: [usize; 2]| {
+        Value::Array(ArrayValue::Float32(ArrayD::from_elem(IxDyn(&shape), 1.0)))
+    };
+    for shape in [[2, 0], [2, 7]] {
+        origin
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "WEIGHT_SPECTRUM",
+                values(shape),
+            )]))
+            .unwrap();
+    }
+    origin.save(TableOptions::new(&origin_path)).unwrap();
+
+    for computed in [false, true] {
+        let path = directory
+            .path()
+            .join(if computed { "computed" } else { "indexed" });
+        let backing = if computed {
+            ColumnSchema::array_variable("samples", PrimitiveType::Float32, Some(2))
+        } else {
+            ColumnSchema::scalar("source_row", PrimitiveType::Int32)
+        };
+        let mut source =
+            Table::with_schema(TableSchema::new(vec![spectra.clone(), backing]).unwrap());
+        if computed {
+            source
+                .bind_taql_column("WEIGHT_SPECTRUM", "samples")
+                .unwrap();
+            for shape in [[2, 0], [2, 7]] {
+                source
+                    .add_row(RecordValue::new(vec![RecordField::new(
+                        "samples",
+                        values(shape),
+                    )]))
+                    .unwrap();
+            }
+        } else {
+            source
+                .bind_forward_column_indexed("WEIGHT_SPECTRUM", &origin_path, "source_row")
+                .unwrap();
+            source.set_column_keywords(
+                "WEIGHT_SPECTRUM",
+                RecordValue::new(vec![RecordField::new(
+                    "ForwardColumnIndexedRowEngine_ForwardColumn_RowName",
+                    Value::Scalar(ScalarValue::String("source_row".to_string())),
+                )]),
+            );
+            for row in [1, 0] {
+                source
+                    .add_row(RecordValue::new(vec![RecordField::new(
+                        "source_row",
+                        Value::Scalar(ScalarValue::Int32(row)),
+                    )]))
+                    .unwrap();
+            }
+        }
+        source.save(TableOptions::new(&path)).unwrap();
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        let column = reopened.column_accessor("WEIGHT_SPECTRUM").unwrap();
+        assert!(matches!(
+            column.array_cell_has_content_uncached(0),
+            Err(casa_tables::TableError::ArrayShapeUnavailable { .. })
+        ));
+        assert_eq!(
+            has_content(&reopened, "WEIGHT_SPECTRUM", 0).unwrap(),
+            !computed
+        );
+        assert_eq!(
+            has_content(&reopened, "WEIGHT_SPECTRUM", 1).unwrap(),
+            computed
+        );
+    }
+}
+
+/// CASA's rule: per-channel sigmas only when MAIN has both
+/// `SIGMA_SPECTRUM` and `WEIGHT_SPECTRUM`, else `SIGMA`; stored weights
+/// are the group's.
+#[test]
+fn sigma_weights_follow_casas_column_rule() {
+    let group = DataGroupEntry {
+        name: "base".to_string(),
+        visibilities: "DATA".to_string(),
+        flags: "FLAG".to_string(),
+        weights: "WEIGHT_SPECTRUM".to_string(),
+        uvw: "UVW".to_string(),
+        units: VisibilityUnits::Undeclared,
+        uvw_frame: UvwFrame {
+            effective: DirectionRef::J2000,
+            stored_label: None,
+        },
+    };
+    let sigma = WeightRequest::InverseSigmaSquared {
+        fallback: SigmaFallback::Refuse,
+    };
+    let cases = [
+        (true, true, "SIGMA_SPECTRUM", true),
+        (true, false, "SIGMA", false),
+        (false, true, "SIGMA", false),
+        (false, false, "SIGMA", false),
+    ];
+    for (weights, sigmas, variable, per_channel) in cases {
+        let source = weight_source(sigma, &group, weights, sigmas);
+        assert_eq!(source.rule, WeightRule::InverseSigmaSquared);
+        assert_eq!(
+            (source.variable.as_str(), source.per_channel),
+            (variable, per_channel),
+            "WEIGHT_SPECTRUM {weights}, SIGMA_SPECTRUM {sigmas}"
+        );
+    }
+    let stored = weight_source(WeightRequest::Stored, &group, true, true);
+    assert_eq!(
+        (stored.rule, stored.variable.as_str(), stored.per_channel),
+        (WeightRule::Stored, "WEIGHT_SPECTRUM", true)
+    );
+}

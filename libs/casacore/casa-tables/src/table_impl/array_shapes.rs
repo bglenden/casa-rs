@@ -1,8 +1,21 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Metadata-only array inspections do not populate numerical row caches.
 use super::*;
+use crate::storage::StorageError;
 
 impl TableImpl {
+    pub(crate) fn array_batch_read_buffer_bytes(&self, column: &str) -> Result<usize, TableError> {
+        let Some(source) = &self.lazy_rows else {
+            return Ok(0);
+        };
+        let Some(metadata) = source.try_read_plain_metadata()? else {
+            return Ok(0);
+        };
+        CompositeStorage
+            .plain_array_batch_read_buffer_bytes(metadata, column)
+            .map_err(TableError::from)
+    }
+
     /// Use the retained shape map when validating writes to an existing
     /// stored array cell. A pending override or row edit owns the current shape.
     pub(crate) fn try_retained_array_shape(
@@ -71,25 +84,69 @@ impl TableImpl {
         rows: &[usize],
     ) -> Result<Vec<Option<Vec<usize>>>, TableError> {
         let source = self.metadata_source(column)?;
+        self.disk_array_cell_shapes(source, column, rows)
+    }
+
+    pub(crate) fn array_cell_has_content_uncached(
+        &self,
+        row: usize,
+        column: &str,
+    ) -> Result<bool, TableError> {
+        let nonempty = |shape: &[usize]| !shape.is_empty() && !shape.contains(&0);
+        if let Some(loaded) = self.loaded_rows.get() {
+            return Ok(matches!(
+                loaded.rows.get(row).and_then(|row| row.get(column)),
+                Some(Value::Array(array)) if nonempty(array.shape())
+            ));
+        }
+        if let Some(value) = self
+            .pending_array_cells
+            .by_column
+            .get(column)
+            .and_then(|edits| edits.get(row))
+        {
+            return Ok(nonempty(value.shape()));
+        }
+        let source = self.lazy_rows.as_ref().ok_or_else(|| {
+            TableError::Storage(format!("{column} has no resident rows or metadata source"))
+        })?;
+        let shapes = self.disk_array_cell_shapes(source, column, &[row])?;
+        Ok(shapes
+            .first()
+            .and_then(Option::as_deref)
+            .is_some_and(nonempty))
+    }
+
+    fn disk_array_cell_shapes(
+        &self,
+        source: &LazyRowsSource,
+        column: &str,
+        rows: &[usize],
+    ) -> Result<Vec<Option<Vec<usize>>>, TableError> {
+        let report = |error| match error {
+            StorageError::ArrayShapeUnavailable(manager) => {
+                TableError::ArrayShapeUnavailable { manager }
+            }
+            _ => TableError::Storage(format!(
+                "failed to inspect {column} shapes in table {}: {error}",
+                source.path.display()
+            )),
+        };
         if self.rows_reshaped.load(Ordering::Relaxed) {
             return Err(TableError::Storage(
                 "metadata-only shapes do not support changed row registration".to_string(),
             ));
         }
         if source.read_metadata.get().is_none()
-            && let Some(shapes) =
-                CompositeStorage.load_array_shapes_for_projection(&source.path, column, rows)?
+            && let Some(shapes) = CompositeStorage
+                .load_array_shapes_for_projection(&source.path, column, rows)
+                .map_err(report)?
         {
             return Ok(shapes);
         }
         let metadata = source.read_metadata()?;
         CompositeStorage
             .plain_array_cell_shapes_uncached(&source.path, metadata, column, rows)
-            .map_err(|error| {
-                TableError::Storage(format!(
-                    "failed to inspect {column} shapes in table {}: {error}",
-                    source.path.display()
-                ))
-            })
+            .map_err(report)
     }
 }

@@ -117,10 +117,29 @@ impl TableOracle {
     /// Then it reopens the table and checks every cell there.
     pub fn update_ssm_long_strings(path: &std::path::Path) -> Result<(), OracleError> {
         table_operation!("table.update_ssm_long_strings", {
-            cpp_update_ssm_long_strings(path).map_err(|message| OracleError::CppFailure {
+            cpp_update_ssm_long_strings(path, false).map_err(|message| OracleError::CppFailure {
                 operation: "table.update_ssm_long_strings",
                 message,
             })
+        })
+    }
+
+    /// Append a copy of the last row after [`Self::update_ssm_long_strings`].
+    /// C++ casacore reopens the table and checks every cell again.
+    pub fn rewrite_ssm_long_strings_index(path: &std::path::Path) -> Result<(), OracleError> {
+        table_operation!("table.rewrite_ssm_long_strings_index", {
+            cpp_update_ssm_long_strings(path, true).map_err(|message| OracleError::CppFailure {
+                operation: "table.rewrite_ssm_long_strings_index",
+                message,
+            })
+        })
+    }
+
+    /// Append to the 1 KiB StandardStMan index fixture through C++ casacore.
+    /// Reopen it and check the string and fixed-array cells of every row.
+    pub fn append_ssm_index_rows(path: &std::path::Path, count: u32) -> Result<(), OracleError> {
+        table_operation!("table.append_ssm_index_rows", {
+            cpp_append_ssm_index_rows(path, count)
         })
     }
 

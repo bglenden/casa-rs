@@ -197,12 +197,9 @@ def run(root, native, native_table):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
-    parser.add_argument('--native-bin', type=Path, required=True)
     args = parser.parse_args()
     root = args.work.resolve()
     root.mkdir()
-    os.environ['CASARS_CALIBRATE_BIN'] = str(args.native_bin.resolve())
-    os.environ['CASARS_REQUIRE_TASK_BINARIES'] = '1'
     from casars import tasks as native
     from casars.tools import table as native_table
 

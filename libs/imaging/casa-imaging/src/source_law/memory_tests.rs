@@ -42,31 +42,6 @@ fn request(
     base_request(values)
 }
 
-const RECENT_TILES: usize = 8;
-
-fn tile_staging(measurement_set: &Path) -> i64 {
-    let ms = casa_ms::MeasurementSet::open(measurement_set).expect("the fixture");
-    let main = ms.main_table();
-    let rows = ms.row_count();
-    ["DATA", "FLAG", "WEIGHT", "SIGMA", "UVW"]
-        .into_iter()
-        .filter_map(|column| {
-            let tile = main.array_column_tile_shape(column).expect("tile shape")?;
-            let bytes = main.array_column_tile_bytes(column).expect("tile bytes")?;
-            let cell = main.array_shape(0, column).expect("a cell")?;
-            let (rows_per_tile, cell_tile) = tile.split_last().expect("a tiled cell");
-            let tiles = cell
-                .iter()
-                .zip(cell_tile)
-                .map(|(length, step)| length.div_ceil(*step))
-                .product::<usize>()
-                * rows.div_ceil(*rows_per_tile);
-            Some((tiles.min(RECENT_TILES) * bytes) as i64)
-        })
-        .max()
-        .unwrap_or(0)
-}
-
 fn drive_without_measuring(
     request: &ImagingRequest,
     planes_per_wave: u32,
@@ -279,12 +254,8 @@ fn the_batch_source_holds_at_most_its_charge() {
             planes_per_wave,
             memory,
         );
-        let staging = measurement_sets
-            .iter()
-            .map(|measurement_set| tile_staging(measurement_set))
-            .max()
-            .unwrap_or(0);
-        let held = peak - drive.block as i64 - staging;
+        let held = peak - drive.block as i64;
+        eprintln!("{label}: held {held} bytes, charged {}", drive.charged);
         assert!(drive.blocks > 0, "{label}: the drive filled no block");
         assert!(
             memory == ample || drive.blocks > 1,

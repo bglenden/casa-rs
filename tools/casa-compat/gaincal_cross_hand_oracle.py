@@ -4,7 +4,6 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 import subprocess
 
@@ -144,10 +143,10 @@ def compare_single_segment(root, vis, api, reference):
                                            atol=3e-5, rtol=0.)
 
 
-def compare_cli_report(root, vis):
+def compare_cli_report(root, vis, native_bin):
     raw = root/'cli.cal'
     report = root/'cli-report.json'
-    arguments = [os.environ['CASARS_CALIBRATE_BIN'], 'gaincal', '--vis', str(vis), '--field', '0',
+    arguments = [str(native_bin), 'gaincal', '--vis', str(vis), '--field', '0',
                  '--gaintype', 'XYf+QU', '--preavg', '300', '--smodel', '1.6,0,0,0',
                  '--format', 'json', '--no-save-last']
     argv = [*arguments, '--caltable', str(raw), '-o', str(report)]
@@ -162,7 +161,7 @@ def compare_cli_report(root, vis):
         assert rejected.returncode and not blocked.exists()
 
 
-def compare_basis(root, basis, api):
+def compare_basis(root, basis, api, native_bin):
     root.mkdir()
     vis, leakage, gains, _, sky = plant(root, basis)
     with opened(vis) as table:
@@ -195,7 +194,7 @@ def compare_basis(root, basis, api):
         solve(root/'phase-mode', vis, api, 'XYf+QU', calmode='p')
         solve(root/'one-baseline', vis, api, 'XYf+QU', antenna='A0&A1')
         compare_unusable_windows(root/'unusable-windows', vis, api)
-        compare_cli_report(root, vis)
+        compare_cli_report(root, vis, native_bin)
     with opened(vis, True) as table:
         flags = table.getcol('FLAG')
         flags[1, 3, ::6] = True
@@ -209,14 +208,15 @@ def compare_basis(root, basis, api):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
+    parser.add_argument('--native-bin', type=Path, required=True, help='Built calibrate executable')
     args = parser.parse_args()
     assert casa.version_string() == '6.7.6.14'
     from casars import tasks
 
     root = args.work.resolve()
     root.mkdir()
-    compare_basis(root/'linear', 'XX XY YX YY', tasks)
-    compare_basis(root/'circular', 'RR RL LR LL', tasks)
+    compare_basis(root/'linear', 'XX XY YX YY', tasks, args.native_bin.resolve())
+    compare_basis(root/'circular', 'RR RL LR LL', tasks, args.native_bin.resolve())
 
 
 if __name__ == '__main__':

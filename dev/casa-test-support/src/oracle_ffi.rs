@@ -553,6 +553,12 @@ unsafe extern "C" {
     ) -> i32;
     pub(crate) fn cpp_table_update_ssm_long_strings(
         path: *const std::ffi::c_char,
+        repeat: i32,
+        out_error: *mut *mut std::ffi::c_char,
+    ) -> i32;
+    pub(crate) fn cpp_table_append_ssm_index_rows(
+        path: *const std::ffi::c_char,
+        count: u32,
         out_error: *mut *mut std::ffi::c_char,
     ) -> i32;
     pub(crate) fn cpp_table_ssm_statistics(

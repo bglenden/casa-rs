@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) trait ReadCell {
     type Cell: Clone;
+    const SHAPE_ONLY: bool = false;
     fn indirect(
         &mut self,
         reader: Option<&mut StManArrayFileReader>,
@@ -55,6 +56,7 @@ impl ReadCell for Values {
 struct Shapes;
 impl ReadCell for Shapes {
     type Cell = Vec<usize>;
+    const SHAPE_ONLY: bool = true;
     fn indirect(
         &mut self,
         reader: Option<&mut StManArrayFileReader>,
@@ -146,7 +148,6 @@ pub(super) fn read<R: ReadCell>(
     let mut file = DataFile::open(file_path)?;
     let header = parse_ssm_header(&mut file)?;
     let dm_info = parse_ssm_dm_blob(dm_blob)?;
-    let indices = parse_ssm_indices(&mut file, &header)?;
 
     if target_col_idx >= col_descs.len() {
         return Err(StorageError::FormatMismatch(format!(
@@ -168,6 +169,24 @@ pub(super) fn read<R: ReadCell>(
 
     let column_offset = dm_info.column_offsets[target_col_idx] as usize;
     let index_nr = dm_info.col_index_map[target_col_idx] as usize;
+    let indirect = is_ssm_array_file_indirect(col_desc);
+    if let [row] = selected_rows
+        && indirect
+        && R::SHAPE_ONLY
+    {
+        let (mut file, bucket, first) =
+            index::single_row_bucket(file, &header, index_nr, *row as u64)?;
+        let position = indirect_offset_position(&header, column_offset, col_desc, *row, first)?;
+        let mut bytes = [0; 8];
+        read_bucket_range(&mut file, &header, bucket, position, &mut bytes)?;
+        let offset = decode_offset(&header, bytes);
+        let mut reader = open_indirect_array(file_path, &header)?;
+        let data_type =
+            CasacoreDataType::from_primitive_type(col_desc.require_primitive_type()?, false);
+        let shape = cells.indirect(reader.as_mut(), offset, data_type, col_desc, (*row, 0))?;
+        return Ok(Some(vec![shape]));
+    }
+    let indices = parse_ssm_indices(&mut file, &header)?;
     if index_nr >= indices.len() {
         return Err(StorageError::FormatMismatch(format!(
             "SSM column '{}' references index {index_nr} but only {} indices exist",
@@ -176,7 +195,6 @@ pub(super) fn read<R: ReadCell>(
         )));
     }
     let index = &indices[index_nr];
-    let indirect = is_ssm_array_file_indirect(col_desc);
     let nrelem = if indirect {
         1
     } else if col_desc.nrdim > 0 && !col_desc.shape.is_empty() {
@@ -194,25 +212,18 @@ pub(super) fn read<R: ReadCell>(
         .collect::<Vec<_>>();
     requests.sort_unstable();
     if indirect {
-        let mut array_path = file_path.as_os_str().to_os_string();
-        array_path.push("i");
-        let array_path = std::path::PathBuf::from(array_path);
-        let array_file = DataFile::is_file(&array_path)
-            .then(|| StManArrayFileReader::open(&array_path, header.big_endian))
-            .transpose()?;
-        return IndirectColumn {
+        let indirect = IndirectColumn {
             header: &header,
             index,
             desc: col_desc,
             column_offset,
-            array_file,
+            array_file: open_indirect_array(file_path, &header)?,
             data_type: CasacoreDataType::from_primitive_type(
                 col_desc.require_primitive_type()?,
                 false,
             ),
-        }
-        .read(file, &requests, cells)
-        .map(Some);
+        };
+        return indirect.read(file, &requests, cells).map(Some);
     }
     let mut values = vec![None; selected_rows.len()];
     let mut start = 0;
@@ -242,6 +253,48 @@ pub(super) fn read<R: ReadCell>(
         start = end;
     }
     Ok(Some(values))
+}
+
+fn open_indirect_array(
+    file: &Path,
+    header: &SsmHeader,
+) -> Result<Option<StManArrayFileReader>, StorageError> {
+    let mut array_path = file.as_os_str().to_os_string();
+    array_path.push("i");
+    let array_path = std::path::PathBuf::from(array_path);
+    DataFile::is_file(&array_path)
+        .then(|| StManArrayFileReader::open(&array_path, header.big_endian))
+        .transpose()
+}
+
+fn indirect_offset_position(
+    header: &SsmHeader,
+    column_offset: usize,
+    desc: &ColumnDescContents,
+    row: usize,
+    bucket_start: u64,
+) -> Result<usize, StorageError> {
+    row.checked_sub(bucket_start as usize)
+        .and_then(|relative| relative.checked_mul(8))
+        .and_then(|at| column_offset.checked_add(at))
+        .filter(|&at| {
+            at.checked_add(8)
+                .is_some_and(|end| end <= header.bucket_size as usize)
+        })
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "SSM indirect column {} row {row} offset outside bucket",
+                desc.col_name
+            ))
+        })
+}
+
+fn decode_offset(header: &SsmHeader, bytes: [u8; 8]) -> i64 {
+    if header.big_endian {
+        i64::from_be_bytes(bytes)
+    } else {
+        i64::from_le_bytes(bytes)
+    }
 }
 
 struct IndirectColumn<'a> {
@@ -275,23 +328,17 @@ impl IndirectColumn<'_> {
                 start + requests[start..].partition_point(|(row, _)| *row as u64 <= bucket_end);
             let bucket = buckets.read(self.header, number)?;
             for &(row, slot) in &requests[start..end] {
-                let at = (row - bucket_start as usize)
-                    .checked_mul(8)
-                    .and_then(|at| self.column_offset.checked_add(at))
-                    .and_then(|at| at.checked_add(8).map(|end| (at, end)))
-                    .and_then(|(at, end)| bucket.get(at..end))
-                    .ok_or_else(|| {
-                        StorageError::FormatMismatch(format!(
-                            "SSM indirect column {} row {row} offset outside bucket",
-                            self.desc.col_name
-                        ))
-                    })?;
-                let bytes = at.try_into().expect("checked eight-byte offset");
-                let offset = if self.header.big_endian {
-                    i64::from_be_bytes(bytes)
-                } else {
-                    i64::from_le_bytes(bytes)
-                };
+                let at = indirect_offset_position(
+                    self.header,
+                    self.column_offset,
+                    self.desc,
+                    row,
+                    bucket_start,
+                )?;
+                let bytes = bucket[at..at + 8]
+                    .try_into()
+                    .expect("checked eight-byte offset");
+                let offset = decode_offset(self.header, bytes);
                 values[slot] = cells.indirect(
                     self.array_file.as_mut(),
                     offset,

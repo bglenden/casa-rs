@@ -640,6 +640,12 @@ pub enum TableError {
     /// An I/O or storage-manager error occurred during [`Table::open`] or [`Table::save`].
     #[error("storage error: {0}")]
     Storage(String),
+    /// This storage manager requires value evaluation to determine an array shape.
+    #[error("array shape requires evaluating storage manager {manager}")]
+    ArrayShapeUnavailable {
+        /// Name of the storage manager.
+        manager: String,
+    },
     /// A lock could not be acquired within the allowed attempts.
     ///
     /// C++ equivalent: lock failure in `TableLockData::makeLock`.

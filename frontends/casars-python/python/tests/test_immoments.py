@@ -55,6 +55,80 @@ def test_immoments_products_and_defaults(workspace):
     assert not (workspace / "refused.out").exists()
 
 
+@pytest.mark.parametrize(("keyword", "limits", "expected"), [
+    ("includepix", [0.03, 0.07], [False, True, True, True, True, False]),
+    ("excludepix", [0.07, 0.13], [True, True, False, False, True, True]),
+])
+def test_float32_cutoff_boundaries(tmp_path, keyword, limits, expected):
+    lower, upper = np.asarray(limits, dtype=np.float32)
+    samples = [
+        np.nextafter(lower, np.float32(-np.inf)), lower,
+        np.nextafter(lower, np.float32(np.inf)),
+        np.nextafter(upper, np.float32(-np.inf)), upper,
+        np.nextafter(upper, np.float32(np.inf)),
+    ]
+    pixels = np.zeros((len(samples), 2, 1, 2), dtype=np.float32)
+    pixels[:, 0, 0, 0] = samples
+    mask = np.zeros_like(pixels, dtype=bool)
+    mask[:, 0, 0, 0] = True
+    source = str(tmp_path / "cutoffs.image")
+    output = str(tmp_path / "native.image")
+    image = tools.image()
+    assert image.fromarray(source, pixels)
+    assert image.putregion(pixelmask=mask)
+    image.done()
+    options = {keyword: limits}
+    tasks.immoments(source, outfile=output, chans="0~1", **options)
+    assert image.open(output)
+    values = image.getchunk()
+    valid = image.getchunk(getmask=True)
+    image.done()
+    np.testing.assert_array_equal(valid[:, 0, 0, 0], expected)
+    assert not valid[:, 1].any()
+
+    assert image.open(source)
+    product = image.moments(drop=False, **options)
+    np.testing.assert_array_equal(product.getchunk(getmask=True), valid)
+    np.testing.assert_allclose(product.getchunk()[valid], values[valid], rtol=1e-6)
+    product.done()
+    image.done()
+
+    if CASA_PYTHON.is_file():
+        oracle = str(tmp_path / "casa.image")
+        probe = """
+import json
+import sys
+from casatasks import immoments, version_string
+assert version_string() == "6.7.6.14"
+immoments(sys.argv[1], outfile=sys.argv[2], chans="0~1", **json.loads(sys.argv[3]))
+"""
+        proc = subprocess.run(
+            [str(CASA_PYTHON), "-I", "-c", probe, source, oracle, json.dumps(options)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert image.open(oracle)
+        np.testing.assert_array_equal(image.getchunk(getmask=True), valid)
+        np.testing.assert_allclose(image.getchunk()[valid], values[valid], rtol=1e-6)
+        image.done()
+
+
+def test_float64_cutoff_keeps_double_precision(tmp_path):
+    source = str(tmp_path / "double.image")
+    output = str(tmp_path / "moment.image")
+    pixels = np.array([[np.float32(0.03), 0.0], [0.03, 0.0]], dtype=np.float64)
+    image = tools.image()
+    assert image.fromarray(source, pixels[:, None, None, :], type="d")
+    image.done()
+    tasks.immoments(source, outfile=output, includepix=[0.03, 1.0])
+    assert image.open(output)
+    np.testing.assert_array_equal(image.getchunk(getmask=True)[:, 0, 0, 0], [False, True])
+    image.done()
+
+
 def assert_beams(actual, reference):
     if isinstance(reference, dict) and "unit" in reference:
         radians = {"rad": 1.0, "deg": np.pi / 180, "arcmin": np.pi / 10800, "arcsec": np.pi / 648000}

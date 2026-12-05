@@ -127,7 +127,7 @@ def bpoly_nearest_control(root, source, poly, native):
                 native_matches_casa_unscoped_control=True)
 
 
-def run(root, native_bin, only=None):
+def run(root, only=None):
     from casars import tasks as native
     assert casa.version_string() == '6.7.6.14'
     reference = inspect.signature(casa.applycal)
@@ -137,8 +137,6 @@ def run(root, native_bin, only=None):
     for name, parameter in reference.parameters.items():
         assert actual[name].kind == parameter.kind, name
         assert actual[name].default == parameter.default, name
-    os.environ['CASARS_CALIBRATE_BIN'] = str(native_bin.resolve())
-    os.environ['CASARS_REQUIRE_TASK_BINARIES'] = '1'
     os.environ['CASA_RS_CALIBRATION_PERF'] = '1'
     os.environ['CASA_RS_CALIBRATION_PERF_DIR'] = str(root/'profiles')
     os.environ['CASA_RS_CALIBRATION_TIMING'] = '1'
@@ -1235,15 +1233,13 @@ def run(root, native_bin, only=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
-    parser.add_argument('--native-bin', type=Path, required=True)
     parser.add_argument('--only', help='Run case names matching this regular expression; crash controls require the full corpus')
     args = parser.parse_args()
     root = args.work.resolve()
     root.mkdir(parents=True, exist_ok=True)
     assert not any(root.iterdir()), 'work directory must be empty'
-    native_bin = args.native_bin.resolve()
     os.chdir(root)
-    result = run(root, native_bin, args.only)
+    result = run(root, args.only)
     assert not result['failures'], f"{len(result['failures'])} failed comparisons; see {root/'results.json'}"
 
 

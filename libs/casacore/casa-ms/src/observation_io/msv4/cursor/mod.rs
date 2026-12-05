@@ -500,6 +500,7 @@ fn estimate_with_times(
         bytes_per_time,
         scratch_bytes_per_sample,
         chunk_row_cache_bytes: cache_bytes,
+        io_staging_bytes: 0,
         times_per_batch,
         batches,
         decode_units,

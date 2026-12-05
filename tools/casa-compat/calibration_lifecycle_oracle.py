@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Same-input lifecycle and bidirectional interchange with CASA 6.7.6.14.
 
-Run with CASA's Python after installing casars and building calibrate:
+Run with CASA's Python after installing casars:
     "$CASA_RS_CASA_PYTHON" tools/casa-compat/calibration_lifecycle_oracle.py \
-        --native-bin target/release/calibrate --out target/lifecycle.json
+        --out target/lifecycle.json
 CASA is used only as the independent test oracle. Failures never skip.
 """
 from __future__ import annotations
@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import json
 import inspect
-import os
 from pathlib import Path
 import tempfile
 import shutil
@@ -79,8 +78,7 @@ def rejected(function, **kwargs) -> None:
     raise AssertionError(f'{function} accepted {kwargs}')
 
 
-def run(root: Path, native_bin: Path) -> dict:
-    os.environ['CASARS_CALIBRATE_BIN'] = str(native_bin.resolve())
+def run(root: Path) -> dict:
     from casars import tasks as native
     assert casa.version_string() == '6.7.6.14'
     vis = root / 'cal.ms'
@@ -330,12 +328,11 @@ def run(root: Path, native_bin: Path) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--native-bin', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='calibration-lifecycle-', dir=args.out.parent))
-    result = run(directory, args.native_bin)
+    result = run(directory)
     shutil.rmtree(directory)
     args.out.write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, indent=2))

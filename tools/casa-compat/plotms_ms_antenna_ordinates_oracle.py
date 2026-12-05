@@ -5,7 +5,6 @@
 import argparse
 from contextlib import chdir
 from importlib.metadata import version
-import os
 from pathlib import Path
 
 import casatasks as casa
@@ -370,8 +369,6 @@ def compare_averaged_color_groups(root, native, controls):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--native-bin", type=Path, required=True)
-    parser.add_argument("--calibrate-bin", type=Path)
     parser.add_argument("--app-run", type=Path)
     parser.add_argument("--only", choices=("spans", "span-edges"))
     args = parser.parse_args()
@@ -379,9 +376,6 @@ def main():
     assert version("casaplotms") == "2.9.1"
     root = args.work.resolve()
     root.mkdir()
-    os.environ["CASARS_MSEXPLORE_BIN"] = str(args.native_bin.resolve())
-    calibrate = args.calibrate_bin or args.native_bin.with_name("calibrate")
-    os.environ["CASARS_CALIBRATE_BIN"] = str(calibrate.resolve())
     from casars.tasks import plotms as native
 
     with chdir(root), plotms_launcher(args.app_run):

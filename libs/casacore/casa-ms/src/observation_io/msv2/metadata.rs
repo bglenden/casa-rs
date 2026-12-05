@@ -19,17 +19,86 @@ use casa_core::measures::position::MPosition;
 use casa_core::measures::radial_velocity::RadialVelocityRef;
 use casa_core::measures::{EpochRef, MEpoch};
 use casa_observation::{
-    ObservationError, ProcessorEntry, SourceEntry, SourceId, SourceRecord, SourceWindow,
-    StateEntry, Velocity, WindowEntry, WindowId,
+    DataGroupEntry, ObservationError, ProcessorEntry, Roles, SourceEntry, SourceId, SourceRecord,
+    SourceWindow, StateEntry, Velocity, WeightSource, WindowEntry, WindowId,
 };
 use casa_tables::Table;
 
 use super::catalogue::{measure_reference, require_units};
-use super::{invalid, storage};
+use super::{invalid, storage, visibility_columns};
 use crate::subtables::{
     get_i32, get_string, optional_array, optional_bool, optional_f64, optional_i32, optional_string,
 };
 use crate::{MeasurementSet, SubtableId};
+
+/// Fixed table-layer read bounds per MAIN column, captured once at opening.
+#[derive(Debug)]
+pub(super) struct TileReadBounds(Vec<(&'static str, Result<usize, String>)>);
+
+impl TileReadBounds {
+    pub(super) fn new(main: &Table) -> Self {
+        Self(
+            visibility_columns(main)
+                .map(|(_, column)| column)
+                .chain([
+                    "FLAG",
+                    "UVW",
+                    "WEIGHT",
+                    "WEIGHT_SPECTRUM",
+                    "SIGMA",
+                    "SIGMA_SPECTRUM",
+                ])
+                .filter(|column| {
+                    main.schema()
+                        .is_some_and(|schema| schema.contains_column(column))
+                })
+                .map(|column| {
+                    (
+                        column,
+                        main.column_accessor(column)
+                            .and_then(|accessor| accessor.array_batch_read_buffer_bytes())
+                            .map_err(|error| error.to_string()),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn held_bytes(&self) -> usize {
+        self.0.capacity() * size_of::<(&'static str, Result<usize, String>)>()
+            + self
+                .0
+                .iter()
+                .filter_map(|(_, result)| result.as_ref().err())
+                .map(String::capacity)
+                .sum::<usize>()
+    }
+
+    /// Roles are filled in sequence. Reserve the largest selected column's
+    /// staging and surface errors only for columns the batch reads.
+    pub(super) fn staging_bytes(
+        &self,
+        group: &DataGroupEntry,
+        roles: Roles,
+        weights: &WeightSource,
+    ) -> Result<usize, ObservationError> {
+        let mut largest = 0;
+        for column in [
+            roles.values.then_some(group.visibilities.as_str()),
+            roles.flags.then_some(group.flags.as_str()),
+            roles.weights.then_some(weights.variable.as_str()),
+            roles.uvw.then_some(group.uvw.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some((_, bytes)) = self.0.iter().find(|(name, _)| *name == column) {
+                largest = largest.max(*bytes.as_ref().map_err(|reason| invalid(reason.clone()))?);
+            }
+        }
+        Ok(largest)
+    }
+}
 
 /// The `f64` values of `value`, a `column` cell.
 pub(super) fn floats(

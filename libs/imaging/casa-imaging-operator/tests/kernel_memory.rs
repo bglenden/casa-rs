@@ -30,6 +30,9 @@ use casa_imaging_operator::{
 use casa_numerics::PrimaryBeam;
 use num_complex::Complex32;
 
+#[path = "kernel_memory_cases/aw_cache.rs"]
+mod aw_cache;
+
 #[global_allocator]
 static HEAP: CountingHeap = CountingHeap;
 

@@ -179,20 +179,23 @@ fn raw_plane(
     planned: &PlannedContinuumGeneration,
     inputs: &ContinuumProductInputs<'_>,
 ) -> Result<Vec<f32>, ProductsError> {
-    produce_plane_member(&PlaneMemberRequest {
-        member,
-        inputs,
-        plane,
-        domain_ordinal: 0,
-        polarization: 0,
-        reuses_single_psf: false,
-        saved_weighted_residual: false,
-        saved_cube_model_plane: None,
-        fitted_beam: None,
-        restoring_beam: None,
-        primary_beam_model: planned.primary_beam_model(),
-        fft_threads: 1,
-    })
+    produce_plane_member(
+        &PlaneMemberRequest {
+            member,
+            inputs,
+            plane,
+            domain_ordinal: 0,
+            polarization: 0,
+            reuses_single_psf: false,
+            saved_weighted_residual: false,
+            saved_cube_model_plane: None,
+            fitted_beam: None,
+            restoring_beam: None,
+            primary_beam_model: planned.primary_beam_model(),
+            fft_threads: 1,
+        },
+        &mut None,
+    )
 }
 
 fn make_plane(

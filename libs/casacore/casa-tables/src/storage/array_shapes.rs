@@ -94,9 +94,27 @@ impl CompositeStorage {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let binding = Binding::of(&metadata.table_dat, column)?;
+        let mut binding = Binding::of(&metadata.table_dat, column)?;
+        let keywords = &binding.columns[binding.column].keywords;
+        if binding.manager.type_name == "CompressFloat" {
+            let stored = super::virtual_compress::compressed_float_column(keywords, column)?;
+            binding = Binding::of(&metadata.table_dat, &stored)?;
+        } else if binding.manager.type_name.starts_with("ScaledArrayEngine") {
+            let stored = super::virtual_scaled_array::scaled_array_stored_column(keywords, column)?;
+            binding = Binding::of(&metadata.table_dat, &stored)?;
+        }
         let manager = binding.manager;
         match manager.type_name.as_str() {
+            "ForwardColumnEngine" => {
+                let forwarded = binding.columns[binding.column];
+                let origin = super::virtual_forward::get_forward_table_name(
+                    &forwarded.keywords,
+                    &forwarded.col_name,
+                )?;
+                let path = add_directory_for_link(&origin, table_path);
+                let layout = read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))?;
+                self.load_array_shapes_in_layout(&path, layout, &forwarded.col_name, rows)
+            }
             "StManAipsIO" => {
                 let data = table_path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", manager.seq_nr));
                 let descriptors = binding
@@ -160,6 +178,9 @@ impl CompositeStorage {
                     .table_dat
                     .asdm_column(binding.columns[binding.column])?,
                 rows,
+            ),
+            "ForwardColumnIndexedRowEngine" | "VirtualTaQLColumn" => Err(
+                StorageError::ArrayShapeUnavailable(manager.type_name.clone()),
             ),
             other => Err(StorageError::UnsupportedDataManager(format!(
                 "metadata-only array shapes for {other}"
