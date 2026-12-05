@@ -4,10 +4,10 @@ Truth class: current descriptive
 Last reality check: 2026-12-05
 Verification: just docs-check
 
-The replay used revision 42559 of the VLA Self-calibration Tutorial and the
-published `VLASelf-calibrationTutorial.tar` package, including `prelim.mask`
-and `selfcal.mask`. CASA 6.7.6.14 and native Python `e83622248` worked on
-separate copies of the same inputs.
+The original replay used revision 42559 of the VLA Self-calibration Tutorial
+and the published `VLASelf-calibrationTutorial.tar` package, including
+`prelim.mask` and `selfcal.mask`. CASA 6.7.6.14 and native Python
+`e83622248` worked on separate copies of the same inputs.
 [Guide revision](https://casaguides.nrao.edu/index.php?oldid=42559) ·
 [Archive](https://casa.nrao.edu/Data/EVLA/17B-197/VLASelf-calibrationTutorial.tar) ·
 [Issue #176](https://github.com/bglenden/casa-rs/issues/176)
@@ -18,6 +18,11 @@ separate copies of the same inputs.
 | Published Python commands | `be8b5cb1817e2e09c33e7276be88d9e93af99ce6694b88e293c4f4b2f4eafe21` |
 
 ## Visibilities and gain solutions
+
+The archived `listobs` reports match the guide's 5,290,272 records and ten
+scans, including the observed time ranges, field IDs, row counts, spectral
+windows, integration intervals and scan intents. Both place the target
+MOO_1506+5136 in scans 3, 5 and 7, with 1,050,192 records per scan.
 
 The first `split` selects corrected data for field 1 and RR/LL. Its output
 has 3,150,576 rows on both engines. Every checked time, antenna, field,
@@ -46,6 +51,38 @@ replay panel uses the solution table emitted by its own engine.
 
 ![Figure 12 from the original guide beside the CASA and native solution signal-to-noise distributions](artifacts/vla-selfcal-snr-distribution.png)
 
+Both replays give the same fraction at or below SNR 6 for each shown
+solution interval.
+
+| Interval (s) | CASA median SNR | Native median SNR | At or below SNR 6 |
+| --- | ---: | ---: | ---: |
+| 3 | 5.69115 | 5.69115 | 60.069% |
+| 6 | 7.91518 | 7.91518 | 11.280% |
+| 12 | 11.05279 | 11.05281 | 1.859% |
+| 24 | 15.15688 | 15.15691 | 1.137% |
+| 48 | 20.15440 | 20.15440 | 0.514% |
+
+The visual review places the guide figures beside the CASA and native
+panels. Figure 1 uses each engine's `plotms` export of 3C286 on baseline
+ea04–ea05 with RR and LL and channel averaging across each spectral
+window. All 1,778 samples align, with a maximum phase difference of
+0.0001°. Figures 6 through 9 and 11 use the saved calibration tables and
+preserve the original antenna pages, spectral windows 9 through 15 for
+ea15, and the 3- through 96-second solution intervals. For Figure 11, the
+guide commands select ea01, scan 7 and spectral window 3. Both replays
+contain 174 unflagged 3-second samples and six 96-second samples. Across
+the gain-phase panels, the largest paired phase displacement is 0.00728°
+and the largest time displacement is 10.49 μs. [Visual review (PDF)](artifacts/vla-selfcal-guide-review.pdf)
+
+Figure 5 uses `ft` to predict each saved preliminary two-term model into
+separate copies of the original split. The native export uses `f7b7c98799`
+with the averaged model projection change. Both engines export `UVwave`
+and model amplitude with the guide's 64-channel and 300-second averages
+for each baseline, scan and spectral window across the full selection.
+All 67,080 plotted coordinates align. Model amplitude agrees at `1.14e-6`
+normalized RMS, with a maximum absolute difference of `1.0e-7` Jy.
+[Averaged model projection](https://github.com/bglenden/casa-rs/pull/2626)
+
 ## Standard-gridder image products
 
 The comparison uses an independent CASA reader on both engines' image
@@ -66,6 +103,14 @@ valid pixels, with agreement in the metadata checks.
 | Second-round option 3 | 7/7 | `1.08e-5` |
 | Final amplitude calibration | 7/7 | `8.73e-6` |
 
+Figures 4 and 13 in the visual review use the archived Stokes I Taylor 0
+images and a shared linear brightness scale. Each image comparison
+includes a native-minus-CASA panel in nJy/beam. The source-free region in
+Figure 4B uses a 414 by 160 pixel box reconstructed from the guide
+screenshot. The CASA and native peaks agree at 6.7071 mJy/beam before
+and 9.0509 mJy/beam after the first phase calibration. Their RMS values
+in the same region agree at 17.916 and 8.413 μJy/beam respectively.
+
 Second-round option 2 passed the restored Taylor 0 image, PSF and
 sum-of-weights checks. Its restored Taylor 1 image, Taylor 0 residual
 and Taylor 0 model reached `1.34e-3`, `1.92e-3` and `1.99e-3`,
@@ -85,6 +130,8 @@ at the `500` and `1000` iteration requests. At `niter=500`, the restored
 Taylor 1 image, Taylor 0 residual, Taylor 0 model and spectral index
 reached `3.07e-3`, `4.39e-3`, `1.98e-3` and `8.82e-3` respectively.
 The spectral-index masks differed at one pixel in each of those two runs.
+At 500 iterations, the largest absolute spectral-index difference on the
+common valid pixels was 0.322.
 
 The full summaries at 350 and 500 iterations ended on the iteration
 limit and recorded four major cycles in both engines. The major-cycle
@@ -93,17 +140,49 @@ Both engines used 231 mask pixels in each minor cycle. They entered the
 third minor cycle with peak residuals within `1.1e-10` Jy/beam, and the
 350-iteration images still agreed. At 500 iterations the third cycle's
 model flux was `0.02042944` Jy in CASA and `0.02044112` Jy in casa-rs.
-The 350- and 500-iteration products come from independent runs. The first
-differing component or operation remains unverified.
+
+### Identical-input test of the third minor cycle
+
+A new replay stopped at iteration 178 in each engine and saved the
+three Taylor PSFs, two Taylor residuals and 231-pixel clean mask. Each
+checkpoint had major-cycle boundaries `0, 35, 178`. Both minor solvers
+ran the remaining 322 iterations on each set of shared arrays. The model
+update agreed within `1.10e-6` normalized RMS on the CASA checkpoint and
+within `1.02e-6` on the native checkpoint. The comparison used the same
+loop gain and cycle threshold in both solvers.
+
+The native component trace selected the same positions for the first
+240 iterations on the two checkpoints. At minor iteration 241, CASA's
+residual arrays led the native solver to pixel `(802, 521)`, while the
+native residual arrays led it to `(801, 522)`, using zero-based pixel
+coordinates. The selection scores differ by about four parts per million
+at that step. Changing just the residual arrays reproduced the changed
+choice and all 70 changed positions. Changing just the PSFs preserved
+all 322 positions. At entry, the residual pairs differ by at most
+`7.48e-6` normalized RMS, with a largest absolute Taylor 0 difference of
+`2.25e-9` Jy/beam.
+
+The standalone CASA minor solver refreshes the whole image-plane residual
+by convolving the model update with all three PSF terms. The native minor
+solver returns its local patch residual to the major-cycle driver.
+Applying the whole-plane convolution to the native components from the
+CASA checkpoint reproduced both CASA residual terms within `3.61e-7`
+normalized RMS. The guide's `tclean` outputs follow the visibility-domain
+major-cycle refresh. [CASA 6.7.6.14 implementation](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/code/synthesis/MeasurementEquations/MultiTermMatrixCleaner.cc?at=refs%2Ftags%2F6.7.6.14)
+
+The native public `tclean` also resumed directly from the CASA checkpoint
+with its saved model and mask, `calcpsf=False`, `calcres=False` and 322
+more iterations. All seven restored and diagnostic products agreed with
+CASA's archived 500-iteration result, with exact masks and a largest
+normalized RMS difference of `1.22e-5`. The four differences from the
+two independent 500-iteration guide replays remain visible above.
 
 ## Remaining guide coverage
 
-CASA completed the guide's 9,600-square widefield diagnostic with 18
-W-projection planes. The corresponding native run reached product
-admission, which needed 24.41 GB with 19.49 GB available under its policy
-on the 24 GiB Mac mini. That diagnostic, figures beyond the panels above
-and the stateful PlotMS overlay remain open. The averaged model-amplitude
-projection has a separate paired PlotMS change with byte-identical CASA
-and native TXT exports on two selections of the replayed `obj.ms`.
-[PlotMS overlay context](https://github.com/bglenden/casa-rs/issues/1032) ·
-[Averaged model projection](https://github.com/bglenden/casa-rs/pull/2626)
+| Guide coverage | Status |
+| --- | --- |
+| Figures 1 and 4–13 | Paired visual evidence and numeric comparisons. Figure 11 uses a static overlay rendered from the two saved gain tables. The accepted PlotMS scope covers static figures. |
+| Figures 2A and 2B | CASA completed the 9,600-square dirty image with 18 W-projection planes. On the current native build, product admission requires 24.40 GB, with 19.03 GB available to the job on the 24 GiB Mac mini. |
+| Figures 3A–3D | Interactive mask and residual screenshots. The archive contains the resulting mask used by the headless clean. |
+
+[PlotMS overlay context](https://github.com/bglenden/casa-rs/issues/1032)
