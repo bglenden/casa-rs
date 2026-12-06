@@ -49,7 +49,7 @@ pub(super) fn solve<const N: usize>(
         support: &first.support,
     };
     let combined = combine_statistics(statistics.iter());
-    let mut outcome = clean(&ClarkPolarized::<N>::new(None), &view, controls, &combined)?;
+    let mut outcome = clean(&ClarkPolarized::<N>::new(), &view, controls, &combined)?;
     let end = std::mem::take(&mut outcome.end_residual);
     let mut peak_no_mask = 0.0_f64;
     for (p, plane) in planes.iter().enumerate() {

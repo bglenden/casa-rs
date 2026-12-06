@@ -25,9 +25,10 @@ use casa_imaging_deconvolution::{
     NoiseEstimate, NormalBasis, NormalStateError, SpectralChannelValidity, robust_noise,
 };
 use casa_imaging_deconvolution::{
-    Clark, Component, CycleControls, Delta, Hogbom, LinearRefresh, MinorCycleView, Multiscale,
-    PlaneOutcome, PlaneShape, PlaneStatistics, PlaneStop, PsfSummary, ResidualStatistics,
-    RestoringBeam, Solver, Support, Taylor, peak_magnitude, run_plane,
+    Clark, ClarkPrepared, Component, CycleControls, Delta, Hogbom, MinorCycleView, Multiscale,
+    MultiscalePrepared, PlaneOutcome, PlaneShape, PlaneStatistics, PlaneStop, PsfSummary,
+    ResidualStatistics, RestoringBeam, Solver, Support, Taylor, TaylorPrepared, peak_magnitude,
+    run_plane, run_plane_prepared,
 };
 use casa_imaging_model::{
     HogbomIterationAccounting, ModelCell, ModelDeltaTerm, ModelSupport, ModelValue,
@@ -157,14 +158,31 @@ struct PlaneKey {
     polarization: usize,
 }
 
+/// Solver PSF products retained across minor cycles of a single-plane run.
+enum CachedSolver {
+    Clark(ClarkPrepared<1>),
+    Multiscale(MultiscalePrepared),
+    Taylor(TaylorPrepared),
+}
+
+impl CachedSolver {
+    fn bytes(&self) -> u64 {
+        match self {
+            Self::Clark(prepared) => prepared.bytes(),
+            Self::Multiscale(prepared) => prepared.bytes(),
+            Self::Taylor(prepared) => prepared.bytes(),
+        }
+    }
+}
+
 /// The PSF measurements of a run, made once per plane: the PSF does not
-/// change after the initial major cycle. Clark's refresh of a single-plane
-/// run is kept with them.
+/// change after the initial major cycle. Prepared solver PSF products of a
+/// single-plane run are kept with them.
 #[derive(Default)]
 pub struct PsfCache {
     reuses_single_psf: bool,
     summaries: BTreeMap<PlaneKey, PsfSummary>,
-    clark: Option<LinearRefresh>,
+    solver: Option<CachedSolver>,
     /// Whether each image domain's `.pb` keeps a pixel in some plane,
     /// found at the first boundary whose `nsigma` noise reads the beam:
     /// `calcRobustRMS` falls back to every pixel only for an image the
@@ -188,14 +206,12 @@ impl PsfCache {
         })
     }
 
-    /// Heap bytes the cached Clark refresh holds, which outlives each minor
-    /// cycle ([`LinearRefresh::bytes`]); zero when none is cached.
+    /// Heap bytes of prepared PSF products retained across minor cycles
+    /// (`ClarkPrepared`, `MultiscalePrepared`, or `TaylorPrepared`); zero
+    /// when none is cached.
     #[must_use]
-    pub fn refresh_bytes(&self, completion: &MajorCycleCompletion) -> u64 {
-        self.clark.as_ref().map_or(0, |_| {
-            let [nx, ny] = completion.normal_state().shape();
-            LinearRefresh::bytes(PlaneShape::new(nx, ny))
-        })
+    pub fn solver_cache_bytes(&self) -> u64 {
+        self.solver.as_ref().map_or(0, CachedSolver::bytes)
     }
 }
 
@@ -415,14 +431,15 @@ pub fn run_minor_cycle(
         )?;
     } else if let [(key, statistics)] = planes.as_slice() {
         let summary = cache.summaries[key];
-        // A planned multi-plane run admits no retained Clark refresh, even
-        // if every plane but this one is blank. In that case its refresh is
-        // local to this solve; only a planned single plane can cache it.
-        let mut transient_refresh = None;
-        let clark = if blank.is_empty() {
-            &mut cache.clark
+        // A planned multi-plane run admits no retained solver cache, even if
+        // every plane but this one is blank. In that case its prepared
+        // products are local to this solve; only a planned single plane can
+        // cache them.
+        let mut transient_solver = None;
+        let solver_cache = if blank.is_empty() {
+            &mut cache.solver
         } else {
-            &mut transient_refresh
+            &mut transient_solver
         };
         // A lone plane has the team to itself: Clark spreads its refresh
         // across it, and the scale solvers transform on its threads.
@@ -434,7 +451,7 @@ pub fn run_minor_cycle(
                 &summary,
                 statistics,
                 controls,
-                (clark, fft_threads),
+                (solver_cache, fft_threads),
             )
         })?;
         results.push((*key, *statistics, solved));
@@ -1092,9 +1109,9 @@ struct Solved {
 }
 
 /// Read and clean one plane, or clean the load preparation kept for it, and
-/// admit its terms on `host` under `policy` before forming them. Clark
-/// takes `clark`'s refresh, when it serves this PSF, and leaves its own
-/// there for the next cycle; the scale solvers transform on `fft_threads`
+/// admit its terms on `host` under `policy` before forming them. A lone plane
+/// takes `solver_cache`'s prepared PSF products when they match, and leaves its
+/// own there for the next cycle; the scale solvers transform on `fft_threads`
 /// threads.
 #[allow(clippy::too_many_arguments)]
 fn solve(
@@ -1104,7 +1121,7 @@ fn solve(
     summary: &PsfSummary,
     statistics: &PlaneStatistics,
     controls: &CycleControls,
-    (clark, fft_threads): (&mut Option<LinearRefresh>, usize),
+    (solver_cache, fft_threads): (&mut Option<CachedSolver>, usize),
 ) -> Result<Solved, MinorCycleRunError> {
     let setup = inputs.setup;
     let plane = match retained {
@@ -1145,30 +1162,43 @@ fn solve(
             statistics,
         )?,
         ReconstructionAlgorithm::Clark | ReconstructionAlgorithm::ClarkStokes => {
-            let solver = Clark::new(clark.take());
-            let outcome = clean(&solver, &view, controls, statistics);
-            *clark = solver.into_refresh();
-            outcome?
+            let solver = Clark::new();
+            let mut prepared = match solver_cache.take() {
+                Some(CachedSolver::Clark(prepared)) => Some(prepared),
+                _ => None,
+            };
+            let outcome = clean_prepared(&solver, &mut prepared, &view, controls, statistics)?;
+            *solver_cache = prepared.map(CachedSolver::Clark);
+            outcome
         }
         ReconstructionAlgorithm::Multiscale {
             scales_px,
             small_scale_bias,
-        } => clean(
-            &Multiscale::new(scales_px.clone(), *small_scale_bias).with_fft_threads(fft_threads),
-            &view,
-            controls,
-            statistics,
-        )?,
+        } => {
+            let solver =
+                Multiscale::new(scales_px.clone(), *small_scale_bias).with_fft_threads(fft_threads);
+            let mut prepared = match solver_cache.take() {
+                Some(CachedSolver::Multiscale(prepared)) => Some(prepared),
+                _ => None,
+            };
+            let outcome = clean_prepared(&solver, &mut prepared, &view, controls, statistics)?;
+            *solver_cache = prepared.map(CachedSolver::Multiscale);
+            outcome
+        }
         ReconstructionAlgorithm::Mtmfs {
             scales_px,
             small_scale_bias,
-        } => clean(
-            &Taylor::new(plane.residual.len(), scales_px.clone(), *small_scale_bias)
-                .with_fft_threads(fft_threads),
-            &view,
-            controls,
-            statistics,
-        )?,
+        } => {
+            let solver = Taylor::new(plane.residual.len(), scales_px.clone(), *small_scale_bias)
+                .with_fft_threads(fft_threads);
+            let mut prepared = match solver_cache.take() {
+                Some(CachedSolver::Taylor(prepared)) => Some(prepared),
+                _ => None,
+            };
+            let outcome = clean_prepared(&solver, &mut prepared, &view, controls, statistics)?;
+            *solver_cache = prepared.map(CachedSolver::Taylor);
+            outcome
+        }
         algorithm => return Err(MinorCycleRunError::Algorithm(algorithm.clone())),
     };
     let mut outcome = outcome;
@@ -1220,6 +1250,19 @@ fn clean<S: Solver>(
     statistics: &PlaneStatistics,
 ) -> Result<PlaneOutcome, MinorCycleRunError> {
     Ok(run_plane(solver, view, controls, statistics, TRACE)?)
+}
+
+/// [`run_plane_prepared`] with the cycle's trace length.
+fn clean_prepared<S: Solver>(
+    solver: &S,
+    prepared: &mut Option<S::Prepared>,
+    view: &MinorCycleView<'_>,
+    controls: &CycleControls,
+    statistics: &PlaneStatistics,
+) -> Result<PlaneOutcome, MinorCycleRunError> {
+    Ok(run_plane_prepared(
+        solver, prepared, view, controls, statistics, TRACE,
+    )?)
 }
 
 /// The model coefficient a plane's term `term` goes to: the Taylor term, or

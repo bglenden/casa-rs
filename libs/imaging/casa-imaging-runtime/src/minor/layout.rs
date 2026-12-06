@@ -197,23 +197,38 @@ impl MinorLayout {
         if matches!(setup.algorithm, ReconstructionAlgorithm::Mem) {
             return self.planes as u64 * super::dense_result_bytes(self.shape);
         }
-        let (_, entries) = solve_bound(self, setup, iterations, 1);
+        let (_, _, entries) = solve_bound(self, setup, iterations, 1);
         self.planes as u64 * super::result_bytes(entries)
     }
 
-    /// Heap bytes the Clark refresh a run caches across its minor cycles
-    /// holds ([`PsfCache::refresh_bytes`]): a single-plane Clark run keeps
-    /// one; any other keeps none.
+    /// Heap bytes the prepared solver PSF products a run caches across its
+    /// minor cycles hold ([`PsfCache::solver_cache_bytes`]): a single-plane
+    /// Clark, multiscale, or multi-term run keeps its prepared PSF products;
+    /// any other keeps none.
     #[must_use]
-    pub fn refresh_bytes(&self, setup: &MinorCycleSetup) -> u64 {
-        if matches!(
-            setup.algorithm,
-            ReconstructionAlgorithm::Clark | ReconstructionAlgorithm::ClarkStokes
-        ) && self.planes == 1
-        {
-            casa_imaging_deconvolution::LinearRefresh::bytes(self.shape)
-        } else {
-            0
+    pub fn solver_cache_bytes(&self, setup: &MinorCycleSetup, workers: usize) -> u64 {
+        if self.planes != 1 {
+            return 0;
+        }
+        let fft_threads = super::scale_fft_threads(self.planes, workers);
+        let terms = self.terms.0 as usize;
+        match &setup.algorithm {
+            ReconstructionAlgorithm::Clark | ReconstructionAlgorithm::ClarkStokes => {
+                Clark::new().prepared_bytes(self.shape, terms)
+            }
+            ReconstructionAlgorithm::Multiscale {
+                scales_px,
+                small_scale_bias,
+            } => Multiscale::new(scales_px.clone(), *small_scale_bias)
+                .with_fft_threads(fft_threads)
+                .prepared_bytes(self.shape, terms),
+            ReconstructionAlgorithm::Mtmfs {
+                scales_px,
+                small_scale_bias,
+            } => Taylor::new(terms, scales_px.clone(), *small_scale_bias)
+                .with_fft_threads(fft_threads)
+                .prepared_bytes(self.shape, terms),
+            _ => 0,
         }
     }
 
@@ -387,8 +402,8 @@ pub fn mask_bytes(
 /// planes solved at once on `workers` (one when a single plane spreads over
 /// the team), the load and the solve
 /// ([`casa_imaging_deconvolution::solve_bytes`]), and a record of every
-/// plane. A Clark refresh already in `cache` is charged with the cache, not
-/// here.
+/// plane. Prepared solver PSF products already in `cache` are charged with
+/// the cache, not here.
 #[must_use]
 pub fn run_bytes(
     completion: &MajorCycleCompletion,
@@ -401,33 +416,33 @@ pub fn run_bytes(
         &MinorLayout::of(completion.normal_state()),
         setup,
         controls.iterations,
-        cache.refresh_bytes(completion),
+        cache.solver_cache_bytes(),
         workers,
     )
 }
 
 /// [`run_bytes`] for a state of `layout`, cleaning at most `iterations` per
-/// plane beside a cached Clark refresh of `refresh` bytes. A lone plane's
-/// scale transforms take the team's threads and own their plans
-/// (`scale_fft_threads`, #780 review).
+/// plane beside `cached` bytes of prepared solver PSF products already held in
+/// `PsfCache`. A lone plane's scale transforms take the team's threads and
+/// own their plans (`scale_fft_threads`, #780 review).
 #[must_use]
 pub fn run_bytes_for(
     layout: &MinorLayout,
     setup: &MinorCycleSetup,
     iterations: usize,
-    refresh: u64,
+    cached: u64,
     workers: usize,
 ) -> u64 {
     let fft_threads = super::scale_fft_threads(layout.planes, workers);
-    let (solve, _) = solve_bound(layout, setup, iterations, fft_threads);
-    let solve = if matches!(
-        setup.algorithm,
-        ReconstructionAlgorithm::Clark | ReconstructionAlgorithm::ClarkStokes
-    ) && layout.planes == 1
-    {
-        solve.saturating_sub(refresh)
+    let (cold_solve, warm_solve, _) = solve_bound(layout, setup, iterations, fft_threads);
+    let solve = if layout.planes == 1 && cached > 0 {
+        if cached >= layout.solver_cache_bytes(setup, workers) {
+            warm_solve
+        } else {
+            cold_solve.saturating_sub(cached)
+        }
     } else {
-        solve
+        cold_solve
     };
     // Every plane's slot, solved record and stop, which the cycle keeps
     // until it merges them.
@@ -446,14 +461,14 @@ pub fn run_bytes_for(
     if matches!(setup.algorithm, ReconstructionAlgorithm::Clark) && matches!(n_pol, 2 | 4) {
         let polarized_solve = match n_pol {
             2 => casa_imaging_deconvolution::solve_bytes(
-                &casa_imaging_deconvolution::ClarkPolarized::<2>::new(None),
+                &casa_imaging_deconvolution::ClarkPolarized::<2>::new(),
                 layout.shape,
                 2,
                 iterations + 1,
                 TRACE,
             ),
             4 => casa_imaging_deconvolution::solve_bytes(
-                &casa_imaging_deconvolution::ClarkPolarized::<4>::new(None),
+                &casa_imaging_deconvolution::ClarkPolarized::<4>::new(),
                 layout.shape,
                 4,
                 iterations + 1,
@@ -484,32 +499,35 @@ pub fn run_bytes_for(
 }
 
 /// What `setup`'s solver holds for one plane of `layout`, cleaning at most
-/// `iterations` and so placing at most one more component
-/// ([`casa_imaging_deconvolution::solve_bytes`]), and the entries of the
-/// plane's model update ([`casa_imaging_deconvolution::update_entries`]);
-/// nothing for an algorithm with no solver here.
+/// `iterations` and so placing at most one more component: `(cold, warm,
+/// entries)` where `cold` is [`casa_imaging_deconvolution::solve_bytes`],
+/// `warm` is [`casa_imaging_deconvolution::solve_bytes_prepared`], and
+/// `entries` is [`casa_imaging_deconvolution::update_entries`].
 fn solve_bound(
     layout: &MinorLayout,
     setup: &MinorCycleSetup,
     iterations: usize,
     fft_threads: usize,
-) -> (u64, usize) {
-    fn bound<S: Solver>(solver: &S, layout: &MinorLayout, components: usize) -> (u64, usize) {
+) -> (u64, u64, usize) {
+    fn bound<S: Solver>(solver: &S, layout: &MinorLayout, components: usize) -> (u64, u64, usize) {
         let (shape, terms) = (layout.shape, layout.terms.0 as usize);
         (
             casa_imaging_deconvolution::solve_bytes(solver, shape, terms, components, TRACE),
+            casa_imaging_deconvolution::solve_bytes_prepared(
+                solver, shape, terms, components, TRACE,
+            ),
             casa_imaging_deconvolution::update_entries(solver, shape, terms, components),
         )
     }
     let components = iterations + 1;
     match &setup.algorithm {
-        ReconstructionAlgorithm::Mem => (
-            casa_imaging_deconvolution::mem_plane_bytes(layout.shape),
-            layout.shape.len(),
-        ),
+        ReconstructionAlgorithm::Mem => {
+            let mem = casa_imaging_deconvolution::mem_plane_bytes(layout.shape);
+            (mem, mem, layout.shape.len())
+        }
         ReconstructionAlgorithm::Hogbom => bound(&Hogbom::new(false), layout, components),
         ReconstructionAlgorithm::Clark | ReconstructionAlgorithm::ClarkStokes => {
-            bound(&Clark::new(None), layout, components)
+            bound(&Clark::new(), layout, components)
         }
         ReconstructionAlgorithm::Multiscale {
             scales_px,
@@ -532,7 +550,7 @@ fn solve_bound(
             layout,
             components,
         ),
-        _ => (0, 0),
+        _ => (0, 0, 0),
     }
 }
 

@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use casa_imaging_deconvolution::{
     Clark, ClarkPolarized, CycleControls, Hogbom, MinorCycleView, Multiscale, PlaneShape,
     PlaneStatistics, PsfSummary, Solver, Support, Taylor, mem_plane_bytes, mem_step,
-    mem_step_bytes, run_mem_plane, run_plane, solve_bytes,
+    mem_step_bytes, run_mem_plane, run_plane, run_plane_prepared, solve_bytes,
+    solve_bytes_prepared,
 };
 
 #[global_allocator]
@@ -194,14 +195,14 @@ fn a_plane_solve_holds_at_most_what_it_is_admitted() {
     ] {
         let measured = [
             ("hogbom", measure(&Hogbom::new(false), shape, 1, 1, 300)),
-            ("clark", measure(&Clark::new(None), shape, 1, 1, 300)),
+            ("clark", measure(&Clark::new(), shape, 1, 1, 300)),
             (
                 "clark IV",
-                measure(&ClarkPolarized::<2>::new(None), shape, 2, 1, 300),
+                measure(&ClarkPolarized::<2>::new(), shape, 2, 1, 300),
             ),
             (
                 "clark IQUV",
-                measure(&ClarkPolarized::<4>::new(None), shape, 4, 1, 300),
+                measure(&ClarkPolarized::<4>::new(), shape, 4, 1, 300),
             ),
             (
                 "multiscale",
@@ -230,6 +231,129 @@ fn a_plane_solve_holds_at_most_what_it_is_admitted() {
             if held > admitted {
                 breaches.push(format!(
                     "{label} {}×{}: held {held} bytes, admitted {admitted}",
+                    shape.nx, shape.ny
+                ));
+            }
+        }
+    }
+    assert!(breaches.is_empty(), "{breaches:#?}");
+}
+
+/// The live heap kept by [`Solver::prepare`] and the peak incremental heap
+/// added during a warm [`run_plane_prepared`] solve.
+fn measure_prepared<S: Solver>(
+    solver: &S,
+    shape: PlaneShape,
+    terms: usize,
+    psf_terms: usize,
+    iterations: usize,
+) -> (u64, u64, u64, u64) {
+    const TRACE: usize = 64;
+    let (residual, _) = sky(shape);
+    let residual = (0..terms)
+        .map(|term| {
+            residual
+                .iter()
+                .map(|value| value * 0.5_f64.powi(term as i32))
+                .collect()
+        })
+        .collect::<Vec<Vec<f64>>>();
+    let psf = (0..psf_terms)
+        .map(|term| psf(shape, term))
+        .collect::<Vec<_>>();
+    let summary = PsfSummary::new(&psf[0], shape).expect("a PSF summary");
+    let support = Support::full(shape);
+    let statistics = PlaneStatistics::measure(&residual[0], &support, &support, 0.0, false);
+    let view = MinorCycleView {
+        shape,
+        residual: &residual,
+        psf: &psf,
+        summary: &summary,
+        support: &support,
+    };
+    let cycle = CycleControls {
+        iterations,
+        threshold: 0.0,
+        threshold_reached: true,
+        gain: 0.1,
+        nsigma: 0.0,
+    };
+    let prep_before = LIVE.load(Ordering::Relaxed);
+    let prepared = solver.prepare(&view).expect("prepare");
+    let prep_kept = LIVE.load(Ordering::Relaxed).saturating_sub(prep_before);
+    let prep_admitted = solver.prepared_bytes(shape, terms);
+    let mut slot = Some(prepared);
+
+    PEAK.store(0, Ordering::Relaxed);
+    BASELINE.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+    MEASURING.store(true, Ordering::Relaxed);
+    let outcome = run_plane_prepared(solver, &mut slot, &view, &cycle, &statistics, TRACE);
+    MEASURING.store(false, Ordering::Relaxed);
+    let outcome = outcome.expect("the warm plane solves");
+    assert!(outcome.components > 0, "the solve cleaned");
+    (
+        prep_kept,
+        prep_admitted,
+        PEAK.load(Ordering::Relaxed),
+        solve_bytes_prepared(solver, shape, terms, iterations + 1, TRACE),
+    )
+}
+
+#[test]
+fn a_prepared_plane_solve_holds_at_most_what_it_is_admitted() {
+    let _measurement = MEASUREMENT.lock().expect("measurement lock");
+    let mut breaches = Vec::new();
+    for shape in [
+        PlaneShape { nx: 97, ny: 80 },
+        PlaneShape { nx: 256, ny: 256 },
+    ] {
+        let measured = [
+            (
+                "hogbom",
+                measure_prepared(&Hogbom::new(false), shape, 1, 1, 300),
+            ),
+            ("clark", measure_prepared(&Clark::new(), shape, 1, 1, 300)),
+            (
+                "clark IV",
+                measure_prepared(&ClarkPolarized::<2>::new(), shape, 2, 1, 300),
+            ),
+            (
+                "clark IQUV",
+                measure_prepared(&ClarkPolarized::<4>::new(), shape, 4, 1, 300),
+            ),
+            (
+                "multiscale",
+                measure_prepared(
+                    &Multiscale::new(vec![0.0, 6.0, 24.0], 0.6),
+                    shape,
+                    1,
+                    1,
+                    300,
+                ),
+            ),
+            (
+                "taylor",
+                measure_prepared(&Taylor::new(2, vec![0.0], 0.6), shape, 2, 3, 300),
+            ),
+            (
+                "multiscale taylor",
+                measure_prepared(&Taylor::new(2, vec![0.0, 6.0, 24.0], 0.6), shape, 2, 3, 300),
+            ),
+        ];
+        for (label, (prep_kept, prep_admitted, held, admitted)) in measured {
+            eprintln!(
+                "{label} {}×{}: prep {prep_kept}/{prep_admitted}, warm {held}/{admitted}",
+                shape.nx, shape.ny
+            );
+            if prep_kept > prep_admitted {
+                breaches.push(format!(
+                    "{label} {}×{} prepared: held {prep_kept} bytes, admitted {prep_admitted}",
+                    shape.nx, shape.ny
+                ));
+            }
+            if held > admitted {
+                breaches.push(format!(
+                    "{label} {}×{} warm: held {held} bytes, admitted {admitted}",
                     shape.nx, shape.ny
                 ));
             }

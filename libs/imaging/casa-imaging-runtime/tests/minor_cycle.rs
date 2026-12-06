@@ -1139,8 +1139,9 @@ fn single_plane_clarkstokes_matches_clark_and_its_refresh_charge() {
             (&HOST, &POLICY),
         )
         .expect("minor cycle");
-        let actual = cache.refresh_bytes(&completion);
-        let planned = MinorLayout::of(completion.normal_state()).refresh_bytes(&setup);
+        let actual = cache.solver_cache_bytes();
+        let planned =
+            MinorLayout::of(completion.normal_state()).solver_cache_bytes(&setup, team.workers());
         assert!(actual > 0, "Clark keeps its refresh");
         assert_eq!(actual, planned, "the retained refresh is admitted");
         traces.push(outcome.summary.trace);

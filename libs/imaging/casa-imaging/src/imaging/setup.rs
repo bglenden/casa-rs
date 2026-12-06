@@ -133,8 +133,9 @@ pub(super) struct SetupDemand<'r> {
     pub(super) spill_directory: &'r Path,
     /// Whether the cube state keeps a weight image per plane.
     pub(super) weight_image: bool,
-    /// What a minor cycle holds on a team of so many workers.
-    pub(super) minor: &'r dyn Fn(usize) -> u64,
+    /// What a minor cycle holds on a team of so many workers, plus its
+    /// retained prepared solver cache.
+    pub(super) minor: &'r dyn Fn(usize) -> MinorDemand,
     /// What a refresh pass holds beside its own wave; `None` for a run
     /// that does not clean.
     pub(super) refresh: Option<RefreshDemand>,
@@ -152,15 +153,24 @@ pub(super) struct SetupDemand<'r> {
     pub(super) free: u64,
 }
 
+/// What a minor cycle holds beside the run's kept state on a given worker
+/// team: its peak over a cycle and any prepared solver PSF cache retained
+/// between major cycles.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct MinorDemand {
+    /// Peak memory across minor-cycle preparation and solving.
+    pub(super) cycle: u64,
+    /// Prepared solver PSF products retained between minor cycles.
+    pub(super) cached: u64,
+}
+
 /// What the run holds beside a refresh pass's own wave, from the layout
-/// the first pass forms (#763 review): the minor cycle's masks, a cached
-/// Clark refresh, the model terms the minor cycle hands the pass, and the
-/// record of every minor cycle before it, which the run keeps.
+/// the first pass forms (#763 review): the minor cycle's masks, the model
+/// terms the minor cycle hands the pass, and the record of every minor cycle
+/// before it, which the run keeps.
 pub(super) struct RefreshDemand {
     /// The latest masks and the ones an automatic mask evolves from.
     pub(super) masks: u64,
-    /// The Clark refresh a single-plane Clark run caches.
-    pub(super) cached: u64,
     /// The minor cycle's model terms, which its solve admits while it still
     /// holds its own charge and the refresh pass holds until the model
     /// takes them (#778 review).
@@ -286,17 +296,18 @@ impl SetupDemand<'_> {
                 first = first.max(writing + beside);
             }
         }
+        let minor = (self.minor)(cores.workers);
         let stages = StageCharges {
             weighing,
             weights,
             measuring,
             kept: weights + measured + self.kept_weights,
             first_pass: first + self.model_bytes,
-            minor: (self.minor)(cores.workers),
+            minor: minor.cycle,
             after: self.refresh.as_ref().map(|demand| AfterFirstPass {
                 normal: refreshing.resident_normal_bytes(),
                 model: self.model_bytes,
-                cached: demand.cached,
+                cached: minor.cached,
                 records: demand.records,
                 results: demand.results,
                 refresh_pass: demand.masks + refresh,
@@ -329,7 +340,8 @@ struct StageCharges {
     kept: u64,
     /// The first major-cycle pass, its stitched images and the model.
     first_pass: u64,
-    /// A minor cycle: its masks and the larger of its two halves.
+    /// A minor cycle: its masks and the larger of its two halves (already
+    /// including any solver PSF cache it creates or reuses).
     minor: u64,
     /// What follows the first pass in a run that cleans; `None` otherwise.
     after: Option<AfterFirstPass>,
@@ -343,7 +355,8 @@ struct AfterFirstPass {
     normal: u64,
     /// The model.
     model: u64,
-    /// A cached Clark refresh.
+    /// Prepared solver PSF products retained across minor cycles (alive during
+    /// refresh passes, already included in [`StageCharges::minor`]).
     cached: u64,
     /// The records of the cycles up to the last refresh `nmajor` allows.
     records: u64,
@@ -358,8 +371,9 @@ impl StageCharges {
     /// The largest stage, which is what the run holds at most: the
     /// imaging-weights pass; the density grid beside the row-work pass; the
     /// first pass beside what it keeps; and after it, a minor cycle or a
-    /// refresh pass beside the kept charges, the normal state and model, a
-    /// cached refresh, the records and the minor cycle's model terms.
+    /// refresh pass beside the kept charges, the normal state and model, the
+    /// records and the minor cycle's model terms (with any retained solver PSF
+    /// cache charged beside a refresh pass, not double-counted onto `minor`).
     ///
     /// A minor cycle is charged once, after the first pass. It never runs
     /// during one: its masks are admitted and its work begins once the
@@ -367,9 +381,9 @@ impl StageCharges {
     /// too, which put B3 on one worker where its phases admit three.
     fn largest(&self) -> u64 {
         let after = self.after.map_or(0, |after| {
-            (self.kept + after.normal + after.model + after.cached + after.results)
+            (self.kept + after.normal + after.model + after.results)
                 .saturating_add(after.records)
-                .saturating_add(after.refresh_pass.max(self.minor))
+                .saturating_add((after.cached + after.refresh_pass).max(self.minor))
         });
         self.weighing
             .max(self.weights + self.measuring)
@@ -659,5 +673,27 @@ mod tests {
             ..b3
         };
         assert_eq!(refreshing.largest(), 176 + 1_745 + 537 + 17 + 490 + 2_000);
+        // A cached solver PSF cache is already part of `minor`, and stays
+        // resident across a refresh pass without double-counting `minor`.
+        let with_cache = StageCharges {
+            after: Some(AfterFirstPass {
+                cached: 800,
+                ..after
+            }),
+            ..alone
+        };
+        assert_eq!(with_cache.largest(), following);
+        let cache_on_refresh = StageCharges {
+            minor: 2_500,
+            after: Some(AfterFirstPass {
+                cached: 800,
+                ..after
+            }),
+            ..alone
+        };
+        assert_eq!(
+            cache_on_refresh.largest(),
+            176 + 1_745 + 537 + 17 + 490 + 800 + 2_000
+        );
     }
 }

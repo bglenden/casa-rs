@@ -28,6 +28,8 @@ impl Hogbom {
 }
 
 impl Solver for Hogbom {
+    type Prepared = ();
+
     /// The step threshold.
     type State = f64;
 
@@ -35,8 +37,21 @@ impl Solver for Hogbom {
         usize::from(self.inclusive)
     }
 
+    fn prepare(&self, _view: &MinorCycleView<'_>) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn prepared_matches(&self, _prepared: &(), _view: &MinorCycleView<'_>) -> bool {
+        true
+    }
+
+    fn prepared_bytes(&self, _shape: PlaneShape, _terms: usize) -> u64 {
+        0
+    }
+
     fn initialize(
         &self,
+        _: &mut (),
         _: &MinorCycleView<'_>,
         _: &[Vec<f64>],
         threshold: f64,
@@ -46,6 +61,7 @@ impl Solver for Hogbom {
 
     fn next(
         &self,
+        _: &mut (),
         threshold: &mut f64,
         view: &MinorCycleView<'_>,
         residual: &mut [Vec<f64>],
@@ -68,6 +84,7 @@ impl Solver for Hogbom {
 
     fn accept(
         &self,
+        _: &mut (),
         _: &mut f64,
         view: &MinorCycleView<'_>,
         residual: &mut [Vec<f64>],
@@ -94,6 +111,7 @@ impl Solver for Hogbom {
 
     fn finalize(
         &self,
+        _: &mut (),
         _: f64,
         view: &MinorCycleView<'_>,
         residual: &mut [Vec<f64>],
@@ -109,6 +127,10 @@ impl Solver for Hogbom {
 
     /// Nothing: Högbom works in the driver's residual copy.
     fn working_bytes(&self, _shape: PlaneShape, _terms: usize) -> u64 {
+        0
+    }
+
+    fn working_bytes_prepared(&self, _shape: PlaneShape, _terms: usize) -> u64 {
         0
     }
 

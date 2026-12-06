@@ -2,10 +2,12 @@
 //! Multiscale CLEAN, as CASA's `SDAlgorithmMSClean` runs
 //! `MatrixCleaner::clean` (`synthesis/MeasurementEquations/MatrixCleaner.cc`).
 
+use num_complex::Complex64;
+
 use crate::Error;
 use crate::patch::subtract_window;
 use crate::plane::{PlaneShape, Support, casacore_max_abs, peak_magnitude};
-use crate::scales::{ScaleBank, plane_bytes, spectrum_bytes};
+use crate::scales::{ScaleBank, owned_plan_bytes, plane_bytes, spectrum_bytes};
 use crate::solver::{Candidate, Delta, MinorCycleView, Next, Solver, StepEnd};
 
 /// The scale-mask threshold of `MatrixCleaner` (`itsMaskThreshold`): a
@@ -41,18 +43,47 @@ impl Multiscale {
     }
 }
 
-/// Working state of one multiscale step.
-pub struct MultiscaleState {
+/// PSF-dependent products built once per PSF for [`Multiscale`].
+pub struct MultiscalePrepared {
     shape: PlaneShape,
-    threshold: f64,
-    bank: ScaleBank,
     psf_peak: [usize; 2],
-    /// The step's residual convolved with each scale.
-    dirty: Vec<Vec<f64>>,
+    scales: Vec<f64>,
+    small_scale_bias: f64,
+    fft_threads: usize,
+    bank: ScaleBank,
     /// `PSF ⊛ scale_s ⊛ scale_o` for `s <= o`, peaking at the PSF peak.
     cross: Vec<Vec<f64>>,
     /// The signed peak of `PSF ⊛ scale_s ⊛ scale_s`.
     psf_scale_peak: Vec<f64>,
+    /// Spectrum of PSF wrapped to the origin for terminal residual refresh.
+    psf_kernel_spectrum: Vec<Complex64>,
+}
+
+impl MultiscalePrepared {
+    /// Heap bytes retained by these prepared multiscale PSF products.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        multiscale_prepared_bytes(&self.scales, self.shape, self.fft_threads)
+    }
+}
+
+fn multiscale_prepared_bytes(scales: &[f64], shape: PlaneShape, fft_threads: usize) -> u64 {
+    let count = scales.len() as u64;
+    let cross_count = count * (count + 1) / 2;
+    let meta = 2 * count * size_of::<f64>() as u64 + cross_count * size_of::<Vec<f64>>() as u64;
+    ScaleBank::resident_bytes(scales, shape)
+        + owned_plan_bytes(fft_threads)
+        + cross_count * plane_bytes(shape)
+        + spectrum_bytes(shape)
+        + meta
+}
+
+/// Working state of one multiscale step.
+pub struct MultiscaleState {
+    shape: PlaneShape,
+    threshold: f64,
+    /// The step's residual convolved with each scale.
+    dirty: Vec<Vec<f64>>,
     masks: Vec<Support>,
     /// The strength of the step's first component (`tmpMaximumResidual`).
     first: Option<f64>,
@@ -65,6 +96,7 @@ fn cross_index(low: usize, high: usize, scales: usize) -> usize {
 }
 
 impl Solver for Multiscale {
+    type Prepared = MultiscalePrepared;
     type State = MultiscaleState;
 
     fn charges_stop(&self) -> bool {
@@ -72,13 +104,9 @@ impl Solver for Multiscale {
         true
     }
 
-    fn initialize(
-        &self,
-        view: &MinorCycleView<'_>,
-        residual: &[Vec<f64>],
-        threshold: f64,
-    ) -> Result<MultiscaleState, Error> {
+    fn prepare(&self, view: &MinorCycleView<'_>) -> Result<MultiscalePrepared, Error> {
         let shape = view.shape;
+        let psf_peak = shape.pixel(view.summary.peak());
         let mut bank =
             ScaleBank::new(&self.scales, self.small_scale_bias, shape, self.fft_threads)?;
         let scales = bank.len();
@@ -96,32 +124,75 @@ impl Solver for Multiscale {
                 cross.push(plane);
             }
         }
+        drop(psf_spectrum);
         let full = Support::full(shape);
         let psf_scale_peak = (0..scales)
             .map(|scale| casacore_max_abs(&cross[cross_index(scale, scale, scales)], &full).1)
             .collect::<Vec<_>>();
+        drop(full);
         if psf_scale_peak.iter().any(|peak| *peak <= 0.0) {
             return Err(Error::NegativeScalePeak);
         }
-        let residual_spectrum = bank.fft.forward(&residual[0])?;
+        let mut wrapped = vec![0.0; shape.len()];
+        for (index, value) in view.psf[0].iter().enumerate() {
+            let [x, y] = shape.pixel(index);
+            let wx = (x + shape.nx - psf_peak[0]) % shape.nx;
+            let wy = (y + shape.ny - psf_peak[1]) % shape.ny;
+            wrapped[shape.index(wx, wy)] = *value;
+        }
+        let psf_kernel_spectrum = bank.fft.forward(&wrapped)?;
+        Ok(MultiscalePrepared {
+            shape,
+            psf_peak,
+            scales: self.scales.clone(),
+            small_scale_bias: self.small_scale_bias,
+            fft_threads: self.fft_threads,
+            bank,
+            cross,
+            psf_scale_peak,
+            psf_kernel_spectrum,
+        })
+    }
+
+    fn prepared_matches(&self, prepared: &MultiscalePrepared, view: &MinorCycleView<'_>) -> bool {
+        prepared.shape == view.shape
+            && prepared.psf_peak == view.shape.pixel(view.summary.peak())
+            && prepared.scales == self.scales
+            && prepared.small_scale_bias.to_bits() == self.small_scale_bias.to_bits()
+            && prepared.fft_threads == self.fft_threads
+    }
+
+    fn prepared_bytes(&self, shape: PlaneShape, _terms: usize) -> u64 {
+        multiscale_prepared_bytes(&self.scales, shape, self.fft_threads)
+    }
+
+    fn initialize(
+        &self,
+        prepared: &mut MultiscalePrepared,
+        view: &MinorCycleView<'_>,
+        residual: &[Vec<f64>],
+        threshold: f64,
+    ) -> Result<MultiscaleState, Error> {
+        let shape = view.shape;
+        let scales = prepared.bank.len();
+        let residual_spectrum = prepared.bank.fft.forward(&residual[0])?;
         let dirty = (0..scales)
             .map(|scale| {
                 if self.scales[scale] == 0.0 {
                     Ok(residual[0].clone())
                 } else {
-                    bank.convolve(&residual_spectrum, &[scale])
+                    prepared.bank.convolve(&residual_spectrum, &[scale])
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let masks = bank.masks(view.support, SCALE_MASK_THRESHOLD, false)?;
+        drop(residual_spectrum);
+        let masks = prepared
+            .bank
+            .masks(view.support, SCALE_MASK_THRESHOLD, false)?;
         Ok(MultiscaleState {
             shape,
             threshold,
-            bank,
-            psf_peak: shape.pixel(view.summary.peak()),
             dirty,
-            cross,
-            psf_scale_peak,
             masks,
             first: None,
         })
@@ -129,16 +200,17 @@ impl Solver for Multiscale {
 
     fn next(
         &self,
+        prepared: &mut MultiscalePrepared,
         state: &mut MultiscaleState,
         _: &MinorCycleView<'_>,
         _: &mut [Vec<f64>],
     ) -> Result<Next, Error> {
         let mut best = (0.0_f64, 0_usize, 0_usize);
-        for scale in 0..state.bank.len() {
+        for scale in 0..prepared.bank.len() {
             let (index, value) = casacore_max_abs(&state.dirty[scale], &state.masks[scale]);
             // b·v²/P: the response at the peak selects the scale.
-            let maximum = value / state.psf_scale_peak[scale]
-                * state.bank.bias[scale]
+            let maximum = value / prepared.psf_scale_peak[scale]
+                * prepared.bank.bias[scale]
                 * state.dirty[scale][index];
             if maximum.abs() > best.0.abs() {
                 best = (maximum, scale, index);
@@ -148,7 +220,7 @@ impl Solver for Multiscale {
         if maximum == 0.0 {
             return Ok(Next::Stop);
         }
-        let strength = maximum / state.bank.bias[scale] / state.dirty[scale][index];
+        let strength = maximum / prepared.bank.bias[scale] / state.dirty[scale][index];
         if !strength.is_finite() {
             return Err(Error::NonFinite);
         }
@@ -169,6 +241,7 @@ impl Solver for Multiscale {
 
     fn accept(
         &self,
+        prepared: &mut MultiscalePrepared,
         state: &mut MultiscaleState,
         _: &MinorCycleView<'_>,
         _: &mut [Vec<f64>],
@@ -191,21 +264,21 @@ impl Solver for Multiscale {
                 && d < half as isize
                 && (0..extent as isize).contains(&(at as isize + d))
         };
-        for &(dx, dy, value) in &state.bank.functions[scale].samples {
+        for &(dx, dy, value) in &prepared.bank.functions[scale].samples {
             if in_box(x, dx, half[0], shape.nx) && in_box(y, dy, half[1], shape.ny) {
                 let target = shape.index((x as isize + dx) as usize, (y as isize + dy) as usize);
                 delta.add(0, target, flux * value);
             }
         }
-        let scales = state.bank.len();
+        let scales = prepared.bank.len();
         for (other, dirty) in state.dirty.iter_mut().enumerate() {
-            let cross = &state.cross[cross_index(other.min(scale), other.max(scale), scales)];
+            let cross = &prepared.cross[cross_index(other.min(scale), other.max(scale), scales)];
             subtract_window(
                 dirty,
                 shape,
                 cross,
                 shape,
-                state.psf_peak,
+                prepared.psf_peak,
                 [x, y],
                 half,
                 flux,
@@ -216,30 +289,25 @@ impl Solver for Multiscale {
 
     fn finalize(
         &self,
-        mut state: MultiscaleState,
+        prepared: &mut MultiscalePrepared,
+        state: MultiscaleState,
         view: &MinorCycleView<'_>,
         residual: &mut [Vec<f64>],
         delta: &Delta,
     ) -> Result<StepEnd, Error> {
+        let shape = state.shape;
+        drop(state);
         let refreshed = !delta.is_empty();
         if refreshed {
             // SDAlgorithmMSClean: the step's residual less the PSF convolved
             // with the step's model, by circular FFT.
-            let shape = state.shape;
             let model = delta.dense(0, shape.len());
-            let mut wrapped = vec![0.0; shape.len()];
-            for (index, value) in view.psf[0].iter().enumerate() {
-                let [x, y] = shape.pixel(index);
-                let wx = (x + shape.nx - state.psf_peak[0]) % shape.nx;
-                let wy = (y + shape.ny - state.psf_peak[1]) % shape.ny;
-                wrapped[shape.index(wx, wy)] = *value;
-            }
-            let kernel = state.bank.fft.forward(&wrapped)?;
-            let mut spectrum = state.bank.fft.forward(&model)?;
-            for (value, factor) in spectrum.iter_mut().zip(&kernel) {
+            let mut spectrum = prepared.bank.fft.forward(&model)?;
+            drop(model);
+            for (value, factor) in spectrum.iter_mut().zip(&prepared.psf_kernel_spectrum) {
                 *value *= factor;
             }
-            let predicted = state.bank.fft.inverse(spectrum)?;
+            let predicted = prepared.bank.fft.inverse(spectrum)?;
             for (value, subtracted) in residual[0].iter_mut().zip(&predicted) {
                 *value -= subtracted;
             }
@@ -250,19 +318,38 @@ impl Solver for Multiscale {
         })
     }
 
-    /// The bank (with its transform's own plans when threaded), the PSF and
-    /// residual spectra, `S(S+1)/2` cross planes, `S` dirty planes and
-    /// masks, and the largest transient: the terminal refresh's model,
-    /// wrapped PSF and prediction planes with two spectra.
-    fn working_bytes(&self, shape: PlaneShape, _terms: usize) -> u64 {
+    /// Peak working state when preparing fresh PSF products: the larger of
+    /// building `Prepared` (bank build, cross convolution, wrapped PSF
+    /// transform) and running a step alongside it.
+    fn working_bytes(&self, shape: PlaneShape, terms: usize) -> u64 {
         let scales = self.scales.len() as u64;
-        let planes = scales * (scales + 1) / 2 + scales;
-        ScaleBank::bytes(&self.scales, shape, self.fft_threads)
-            + 2 * spectrum_bytes(shape)
-            + planes * plane_bytes(shape)
-            + scales * shape.len() as u64
-            + (3 * plane_bytes(shape) + 2 * spectrum_bytes(shape))
-                .max(ScaleBank::masks_bytes(shape))
+        let cross_count = scales * (scales + 1) / 2;
+        let (plane, spectrum) = (plane_bytes(shape), spectrum_bytes(shape));
+        let bank =
+            ScaleBank::resident_bytes(&self.scales, shape) + owned_plan_bytes(self.fft_threads);
+        let cross = cross_count * plane;
+        let meta =
+            2 * scales * size_of::<f64>() as u64 + cross_count * size_of::<Vec<f64>>() as u64;
+        let prepare_peak = ScaleBank::bytes(&self.scales, shape, self.fft_threads)
+            .max(bank + cross + 2 * spectrum + meta)
+            .max(bank + cross + plane + spectrum + meta);
+        prepare_peak
+            .max(self.prepared_bytes(shape, terms) + self.working_bytes_prepared(shape, terms))
+    }
+
+    /// Peak per-step working state beyond an already-built `MultiscalePrepared`:
+    /// `S` dirty planes and masks beside their initialization transients, or
+    /// the terminal refresh's prediction plane and spectrum.
+    fn working_bytes_prepared(&self, shape: PlaneShape, _terms: usize) -> u64 {
+        let scales = self.scales.len() as u64;
+        let (plane, spectrum) = (plane_bytes(shape), spectrum_bytes(shape));
+        let dirty = scales * plane;
+        let masks = scales * shape.len() as u64;
+        let meta = scales * (size_of::<Vec<f64>>() + size_of::<Support>()) as u64;
+        (dirty + 2 * spectrum)
+            .max(dirty + masks + ScaleBank::masks_bytes(shape))
+            .max(plane + spectrum)
+            + meta
     }
 
     /// The largest scale's support.
@@ -299,12 +386,13 @@ mod tests {
             support: &support,
         };
         for threads in [1, 4] {
-            let state = Multiscale::new(vec![0.0, 3.0], 0.6)
-                .with_fft_threads(threads)
-                .initialize(&view, &residual, 0.0)
+            let solver = Multiscale::new(vec![0.0, 3.0], 0.6).with_fft_threads(threads);
+            let mut prepared = solver.prepare(&view).unwrap();
+            let state = solver
+                .initialize(&mut prepared, &view, &residual, 0.0)
                 .unwrap();
             assert_eq!(state.dirty[0], residual[0], "point residual");
-            assert_eq!(state.cross[0], psf[0], "point PSF");
+            assert_eq!(prepared.cross[0], psf[0], "point PSF");
         }
     }
 }

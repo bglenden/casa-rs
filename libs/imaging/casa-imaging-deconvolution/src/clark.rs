@@ -2,8 +2,6 @@
 //! Clark CLEAN, as CASA's `SDAlgorithmClarkClean2` runs
 //! `ClarkCleanLatModel::solve` (`synthesis/MeasurementEquations`).
 
-use std::cell::Cell;
-
 use crate::Error;
 use crate::plane::PlaneShape;
 use crate::psf::ClarkPatch;
@@ -21,27 +19,36 @@ const MAJOR_CYCLES: usize = 10;
 /// residual exactly ([`LinearRefresh`]). A step ends after ten Clark cycles
 /// or when the peak reaches the threshold; its peak residual is the active
 /// list's last maximum, as CASA reports it.
-#[derive(Default)]
-pub struct ClarkPolarized<const N: usize> {
-    refresh: Cell<Option<LinearRefresh>>,
-}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClarkPolarized<const N: usize>;
 
 /// The single-polarization Clark solver.
 pub type Clark = ClarkPolarized<1>;
 
-impl<const N: usize> ClarkPolarized<N> {
-    /// Clark that reuses `refresh` when it serves this plane's PSF.
-    #[must_use]
-    pub fn new(refresh: Option<LinearRefresh>) -> Self {
-        Self {
-            refresh: Cell::new(refresh),
-        }
-    }
+/// PSF-dependent linear refreshes prepared once per PSF for [`ClarkPolarized`].
+pub struct ClarkPrepared<const N: usize = 1> {
+    shape: PlaneShape,
+    peak: usize,
+    refresh: Vec<LinearRefresh>,
+}
 
-    /// The refresh, to reuse in later cycles of the same PSF.
+impl<const N: usize> ClarkPrepared<N> {
+    /// Heap bytes retained by this prepared Clark refresh set.
     #[must_use]
-    pub fn into_refresh(self) -> Option<LinearRefresh> {
-        self.refresh.into_inner()
+    pub const fn bytes(&self) -> u64 {
+        clark_prepared_bytes::<N>(self.shape)
+    }
+}
+
+const fn clark_prepared_bytes<const N: usize>(shape: PlaneShape) -> u64 {
+    N as u64 * LinearRefresh::bytes(shape) + (N * size_of::<LinearRefresh>()) as u64
+}
+
+impl<const N: usize> ClarkPolarized<N> {
+    /// Construct a Clark CLEAN solver.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
     }
 }
 
@@ -142,37 +149,64 @@ pub struct ClarkState<const N: usize = 1> {
     selected: [f64; N],
     /// The largest magnitude of each [`BLOCK`] of `active`.
     blocks: Vec<f64>,
-    refresh: Vec<LinearRefresh>,
 }
 
 impl<const N: usize> Solver for ClarkPolarized<N> {
+    type Prepared = ClarkPrepared<N>;
     type State = ClarkState<N>;
 
     fn runs_with_empty_support(&self) -> bool {
         N > 1
     }
 
-    fn initialize(
-        &self,
-        view: &MinorCycleView<'_>,
-        residual: &[Vec<f64>],
-        threshold: f64,
-    ) -> Result<ClarkState<N>, Error> {
+    fn prepare(&self, view: &MinorCycleView<'_>) -> Result<ClarkPrepared<N>, Error> {
         let shape = view.shape;
         // `LatConvEquation` takes the PSF at the plane's centre, whatever its
         // peak (`ClarkCleanLatModel::solve`).
         let [x, y] = shape.centre();
         let peak = shape.index(x, y);
+        assert!(matches!(N, 1 | 2 | 4));
+        let mut refresh = Vec::with_capacity(N);
+        for _ in 0..N {
+            refresh.push(LinearRefresh::new(&view.psf[0], shape, peak)?);
+        }
+        Ok(ClarkPrepared {
+            shape,
+            peak,
+            refresh,
+        })
+    }
+
+    fn prepared_matches(&self, prepared: &ClarkPrepared<N>, view: &MinorCycleView<'_>) -> bool {
+        let [x, y] = view.shape.centre();
+        let peak = view.shape.index(x, y);
+        prepared.shape == view.shape
+            && prepared.peak == peak
+            && prepared.refresh.len() == N
+            && prepared
+                .refresh
+                .iter()
+                .all(|refresh| refresh.serves(view.shape, peak))
+    }
+
+    fn prepared_bytes(&self, shape: PlaneShape, _terms: usize) -> u64 {
+        clark_prepared_bytes::<N>(shape)
+    }
+
+    fn initialize(
+        &self,
+        prepared: &mut ClarkPrepared<N>,
+        view: &MinorCycleView<'_>,
+        residual: &[Vec<f64>],
+        threshold: f64,
+    ) -> Result<ClarkState<N>, Error> {
+        let shape = view.shape;
+        let [x, y] = shape.centre();
+        let peak = shape.index(x, y);
         assert_eq!(residual.len(), N);
         assert!(matches!(N, 1 | 2 | 4));
-        let first_refresh = match self.refresh.take() {
-            Some(refresh) if refresh.serves(shape, peak) => refresh,
-            _ => LinearRefresh::new(&view.psf[0], shape, peak)?,
-        };
-        let mut refresh = Vec::with_capacity(N);
-        refresh.push(first_refresh);
-        for _ in 1..N {
-            refresh.push(LinearRefresh::new(&view.psf[0], shape, peak)?);
+        for refresh in &mut prepared.refresh {
+            refresh.clear();
         }
         let patch = view.summary.clark();
         // A PSF whose sidelobes outside the patch are large gets short Clark
@@ -206,7 +240,6 @@ impl<const N: usize> Solver for ClarkPolarized<N> {
             active: Vec::new(),
             selected: [0.0; N],
             blocks: Vec::new(),
-            refresh,
         };
         state.begin(residual, view);
         Ok(state)
@@ -214,6 +247,7 @@ impl<const N: usize> Solver for ClarkPolarized<N> {
 
     fn next(
         &self,
+        prepared: &mut ClarkPrepared<N>,
         state: &mut ClarkState<N>,
         view: &MinorCycleView<'_>,
         residual: &mut [Vec<f64>],
@@ -249,7 +283,7 @@ impl<const N: usize> Solver for ClarkPolarized<N> {
             if state.cycle_iterations == 0 {
                 return Ok(Next::Stop);
             }
-            state.refresh_pending(residual, view)?;
+            state.refresh_pending(&mut prepared.refresh, residual, view)?;
             if state.max_residual <= state.threshold || state.cycles >= MAJOR_CYCLES {
                 return Ok(Next::Stop);
             }
@@ -273,6 +307,7 @@ impl<const N: usize> Solver for ClarkPolarized<N> {
 
     fn accept(
         &self,
+        prepared: &mut ClarkPrepared<N>,
         state: &mut ClarkState<N>,
         view: &MinorCycleView<'_>,
         _: &mut [Vec<f64>],
@@ -284,7 +319,7 @@ impl<const N: usize> Solver for ClarkPolarized<N> {
         let fluxes = state.selected.map(|value| gain * value);
         for (p, &flux) in fluxes.iter().enumerate() {
             delta.add(p, index, flux);
-            state.refresh[p].add(index, flux);
+            prepared.refresh[p].add(index, flux);
         }
         let shape = state.shape;
         let [px, py] = shape.pixel(index);
@@ -351,32 +386,34 @@ impl<const N: usize> Solver for ClarkPolarized<N> {
 
     fn finalize(
         &self,
+        prepared: &mut ClarkPrepared<N>,
         mut state: ClarkState<N>,
         view: &MinorCycleView<'_>,
         residual: &mut [Vec<f64>],
         _: &Delta,
     ) -> Result<StepEnd, Error> {
         if state.cycle_iterations > 0 {
-            state.refresh_pending(residual, view)?;
+            state.refresh_pending(&mut prepared.refresh, residual, view)?;
         }
-        let end = StepEnd {
+        Ok(StepEnd {
             peak: state.max_residual,
             refreshes: state.cycles,
-        };
-        self.refresh.set(state.refresh.into_iter().next());
-        Ok(end)
+        })
     }
 
-    /// The refresh ([`LinearRefresh::bytes`]), the active list, which
-    /// grows to at most every pixel (an upper bound, since the list holds
-    /// only the supported pixels above the cycle's flux limit), and its
-    /// block maxima.
-    fn working_bytes(&self, shape: PlaneShape, _terms: usize) -> u64 {
+    /// The prepared refresh set plus per-step working state.
+    fn working_bytes(&self, shape: PlaneShape, terms: usize) -> u64 {
+        self.prepared_bytes(shape, terms) + self.working_bytes_prepared(shape, terms)
+    }
+
+    /// The active list, which grows to at most every pixel (an upper bound,
+    /// since the list holds only the supported pixels above the cycle's flux
+    /// limit), its block maxima, and the sparse refresh scratch list.
+    fn working_bytes_prepared(&self, shape: PlaneShape, _terms: usize) -> u64 {
         let pixels = shape.len().next_power_of_two();
         let active = pixels * size_of::<Active<N>>();
         let blocks = pixels.div_ceil(BLOCK).next_power_of_two() * size_of::<f64>();
-        N as u64 * LinearRefresh::bytes(shape)
-            + (active + blocks + N * size_of::<LinearRefresh>()) as u64
+        (active + blocks) as u64 + LinearRefresh::SPARSE_SCRATCH_BYTES
     }
 
     /// A point component.
@@ -428,6 +465,7 @@ impl<const N: usize> ClarkState<N> {
     /// cycle's flux limit when the peak grew.
     fn refresh_pending(
         &mut self,
+        refresh: &mut [LinearRefresh],
         residual: &mut [Vec<f64>],
         view: &MinorCycleView<'_>,
     ) -> Result<(), Error> {
@@ -436,7 +474,7 @@ impl<const N: usize> ClarkState<N> {
             .active
             .iter()
             .fold(0.0_f64, |peak, pixel| peak.max(magnitude(&pixel.value)));
-        for (refresh, plane) in self.refresh.iter_mut().zip(residual) {
+        for (refresh, plane) in refresh.iter_mut().zip(residual) {
             refresh.refresh(plane, &view.psf[0])?;
         }
         self.cycles += 1;
@@ -569,14 +607,7 @@ mod tests {
             gain: 0.17,
             nsigma: 0.0,
         };
-        let result = run_plane(
-            &ClarkPolarized::<2>::new(None),
-            &view,
-            &cycle,
-            &statistics,
-            8,
-        )
-        .unwrap();
+        let result = run_plane(&ClarkPolarized::<2>::new(), &view, &cycle, &statistics, 8).unwrap();
         assert_eq!(result.iterations, 1);
         assert_eq!(result.delta.term(0).collect::<Vec<_>>(), vec![(b, 0.17)]);
         assert_eq!(result.delta.term(1).collect::<Vec<_>>(), vec![(b, 0.51)]);
@@ -624,14 +655,7 @@ mod tests {
             gain: 0.17,
             nsigma: 0.0,
         };
-        let result = run_plane(
-            &ClarkPolarized::<4>::new(None),
-            &view,
-            &cycle,
-            &statistics,
-            8,
-        )
-        .unwrap();
+        let result = run_plane(&ClarkPolarized::<4>::new(), &view, &cycle, &statistics, 8).unwrap();
         assert_eq!(result.iterations, 1);
         assert_eq!(result.delta.term(0).collect::<Vec<_>>(), vec![(a, -0.68)]);
         assert_eq!(result.delta.term(1).count(), 0);

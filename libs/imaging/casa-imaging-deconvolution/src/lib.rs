@@ -89,17 +89,18 @@ pub use beam::{
     CASA_TINY_PSF_BEAM_RAD, DEFAULT_PSF_FIT_CUTOFF, FitAttemptFailure, PsfBeamFitError,
     RestoringBeam, fit_restoring_beam, psf_fit_workspace_bytes,
 };
-pub use clark::{Clark, ClarkPolarized, ClarkState};
+pub use clark::{Clark, ClarkPolarized, ClarkPrepared, ClarkState};
 pub use controller::{
     CleanStop, Controller, CycleControls, PlaneControl, PlaneStatistics, PlaneStop,
     ResidualStatistics,
 };
 pub use driver::{
-    Component, PlaneOutcome, blank_plane_stop, run_plane, solve_bytes, update_entries,
+    Component, PlaneOutcome, blank_plane_stop, run_plane, run_plane_prepared, solve_bytes,
+    solve_bytes_prepared, update_entries,
 };
 pub use hogbom::Hogbom;
 pub use mem::{MemStep, mem_plane_bytes, mem_step, mem_step_bytes, run_mem_plane};
-pub use multiscale::{Multiscale, MultiscaleState};
+pub use multiscale::{Multiscale, MultiscalePrepared, MultiscaleState};
 pub use plane::{
     PlaneShape, RobustNoise, Support, casacore_max_abs, first_peak, peak_magnitude, psf_peak,
     robust_noise,
@@ -110,7 +111,7 @@ pub use refresh::LinearRefresh;
 #[doc(hidden)]
 pub use scales::spheroidal;
 pub use solver::{Candidate, Delta, MinorCycleView, Next, Solver, StepEnd};
-pub use taylor::{Taylor, TaylorState, invert_taylor_hessian};
+pub use taylor::{Taylor, TaylorPrepared, TaylorState, invert_taylor_hessian};
 
 /// Why a minor cycle could not run.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

@@ -65,10 +65,11 @@ const DELTA_ENTRY_BYTES: u64 = 48;
 
 /// Heap bytes [`run_plane`] holds at most for one plane of `shape` with
 /// `terms` residual terms that places up to `components` components and
-/// traces `trace` of them: its residual copy, the cycle's and the step's
-/// updates, which hold an entry for each pixel a component adds flux to
-/// ([`Solver::component_cells`]) and at most every pixel, the trace, and
-/// the solver's working state ([`Solver::working_bytes`]).
+/// traces `trace` of them when preparing fresh PSF products: its residual
+/// copy, the cycle's and the step's updates, which hold an entry for each
+/// pixel a component adds flux to ([`Solver::component_cells`]) and at most
+/// every pixel, the trace, and the solver's working state
+/// ([`Solver::working_bytes`]).
 #[must_use]
 pub fn solve_bytes<S: Solver>(
     solver: &S,
@@ -77,11 +78,49 @@ pub fn solve_bytes<S: Solver>(
     components: usize,
     trace: usize,
 ) -> u64 {
+    solve_bytes_with_working(
+        solver,
+        shape,
+        terms,
+        components,
+        trace,
+        solver.working_bytes(shape, terms),
+    )
+}
+
+/// Heap bytes [`run_plane_prepared`] holds at most beyond an already-built
+/// [`Solver::Prepared`] ([`Solver::working_bytes_prepared`]).
+#[must_use]
+pub fn solve_bytes_prepared<S: Solver>(
+    solver: &S,
+    shape: PlaneShape,
+    terms: usize,
+    components: usize,
+    trace: usize,
+) -> u64 {
+    solve_bytes_with_working(
+        solver,
+        shape,
+        terms,
+        components,
+        trace,
+        solver.working_bytes_prepared(shape, terms),
+    )
+}
+
+fn solve_bytes_with_working<S: Solver>(
+    solver: &S,
+    shape: PlaneShape,
+    terms: usize,
+    components: usize,
+    trace: usize,
+    working: u64,
+) -> u64 {
     let entries = 2 * update_entries(solver, shape, terms, components) as u64;
     (terms * shape.len() * size_of::<f64>()) as u64
         + entries * DELTA_ENTRY_BYTES
         + (trace.next_power_of_two() * size_of::<Component>()) as u64
-        + solver.working_bytes(shape, terms)
+        + working
 }
 
 /// Entries a [`Delta`] of `terms` terms holds at most after `components`
@@ -101,7 +140,7 @@ pub fn update_entries<S: Solver>(
     terms.saturating_mul(cells)
 }
 
-/// Run one plane's minor cycle.
+/// Run one plane's minor cycle with a fresh PSF preparation.
 ///
 /// `statistics` is the plane's own measurement before the cycle (its entry
 /// peak and noise). The plane is skipped when it has no cleanable pixel or
@@ -115,6 +154,29 @@ pub fn update_entries<S: Solver>(
 /// a residual or PSF term; otherwise when the solver fails.
 pub fn run_plane<S: Solver>(
     solver: &S,
+    view: &MinorCycleView<'_>,
+    cycle: &CycleControls,
+    statistics: &PlaneStatistics,
+    trace: usize,
+) -> Result<PlaneOutcome, Error> {
+    let mut prepared = None;
+    run_plane_prepared(solver, &mut prepared, view, cycle, statistics, trace)
+}
+
+/// Run one plane's minor cycle, reusing `prepared` across steps and across
+/// cycles whose PSF matches ([`Solver::prepared_matches`]).
+///
+/// When `prepared` is `None` or does not match `view`, any stale value is
+/// dropped before [`Solver::prepare`] builds a replacement so old and new
+/// PSF products do not overlap in memory.
+///
+/// # Errors
+///
+/// [`Error::NonFinite`] when a plane to clean holds a NaN or an infinity in
+/// a residual or PSF term; otherwise when the solver fails.
+pub fn run_plane_prepared<S: Solver>(
+    solver: &S,
+    prepared: &mut Option<S::Prepared>,
     view: &MinorCycleView<'_>,
     cycle: &CycleControls,
     statistics: &PlaneStatistics,
@@ -152,6 +214,14 @@ pub fn run_plane<S: Solver>(
     {
         return Err(Error::NonFinite);
     }
+    let matches = prepared
+        .as_ref()
+        .is_some_and(|existing| solver.prepared_matches(existing, view));
+    if !matches {
+        *prepared = None;
+        *prepared = Some(solver.prepare(view)?);
+    }
+    let prepared = prepared.as_mut().expect("prepared above");
     let mut residual = view.residual.to_vec();
     let threshold = control.step_threshold();
     let step_budget = cycle.step_iterations();
@@ -161,6 +231,7 @@ pub fn run_plane<S: Solver>(
         control.observe(outcome.peak);
         let step = run_step(
             solver,
+            prepared,
             view,
             &mut residual,
             step_budget,
@@ -184,6 +255,7 @@ pub fn run_plane<S: Solver>(
 #[allow(clippy::too_many_arguments)]
 fn run_step<S: Solver>(
     solver: &S,
+    prepared: &mut S::Prepared,
     view: &MinorCycleView<'_>,
     residual: &mut [Vec<f64>],
     budget: usize,
@@ -192,14 +264,14 @@ fn run_step<S: Solver>(
     trace: usize,
     outcome: &mut PlaneOutcome,
 ) -> Result<usize, Error> {
-    let mut state = solver.initialize(view, residual, threshold)?;
+    let mut state = solver.initialize(prepared, view, residual, threshold)?;
     let mut delta = Delta::new(residual.len());
     let limit = budget + solver.extra_iterations();
     let mut components = 0;
     let mut charged_stop = 0;
     let mut fluxes = Vec::new();
     while components < limit {
-        match solver.next(&mut state, view, residual)? {
+        match solver.next(prepared, &mut state, view, residual)? {
             Next::Stop => {
                 charged_stop = usize::from(solver.charges_stop());
                 break;
@@ -207,7 +279,9 @@ fn run_step<S: Solver>(
             Next::Clean(candidate) => {
                 fluxes.clear();
                 solver.component_fluxes(&state, candidate, gain, &mut fluxes);
-                solver.accept(&mut state, view, residual, candidate, gain, &mut delta)?;
+                solver.accept(
+                    prepared, &mut state, view, residual, candidate, gain, &mut delta,
+                )?;
                 let Candidate::Pixel { index, scale, .. } = candidate;
                 outcome.absolute_flux += fluxes.iter().map(|flux| flux.abs()).sum::<f64>();
                 outcome.model_flux += solver.reported_flux(&fluxes);
@@ -225,7 +299,7 @@ fn run_step<S: Solver>(
             }
         }
     }
-    let end = solver.finalize(state, view, residual, &delta)?;
+    let end = solver.finalize(prepared, state, view, residual, &delta)?;
     outcome.peak = end.peak;
     outcome.refreshes += end.refreshes;
     outcome.delta.merge(&delta);

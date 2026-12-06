@@ -41,7 +41,7 @@ use super::measurement::{
 };
 use super::observation_source::PlaneBounds;
 use super::observation_source::{BatchRoute, ObservationSource};
-use super::setup::{self, RefreshDemand, SetupDemand, WorkerChoice};
+use super::setup::{self, MinorDemand, RefreshDemand, SetupDemand, WorkerChoice};
 use super::visibility_write::{VisibilityWriteTarget, VisibilityWriter};
 use super::{ImagingError, trace};
 use crate::compile::StartModel;
@@ -314,12 +314,21 @@ pub(crate) fn run(
     let iterations = Controller::new(&controls).cycle_iterations();
     let minor = |workers: usize| {
         if cleaning {
-            2 * layout.mask_bytes(&mask_plans)
-                + layout.psf_cache_bytes()
-                + prepare_bytes_for(&layout, &mask_plans, &setup, true, workers)
-                    .max(run_bytes_for(&layout, &setup, iterations, 0, workers))
+            let cached = layout.solver_cache_bytes(&setup, workers);
+            let cycle_one = prepare_bytes_for(&layout, &mask_plans, &setup, true, workers)
+                .max(run_bytes_for(&layout, &setup, iterations, 0, workers));
+            let later_cycle = cached.saturating_add(
+                prepare_bytes_for(&layout, &mask_plans, &setup, false, workers)
+                    .max(run_bytes_for(&layout, &setup, iterations, cached, workers)),
+            );
+            MinorDemand {
+                cycle: 2 * layout.mask_bytes(&mask_plans)
+                    + layout.psf_cache_bytes()
+                    + cycle_one.max(later_cycle),
+                cached,
+            }
         } else {
-            0
+            MinorDemand::default()
         }
     };
     let refresh = refresh_demand(&inputs, cleaning.then_some((&layout, &setup, iterations)));
@@ -426,7 +435,6 @@ fn refresh_demand(
             .saturating_add(support.saturating_mul(supports));
         return Some(RefreshDemand {
             masks: 2 * layout.mask_bytes(&inputs.masks) + layout.psf_cache_bytes(),
-            cached: layout.refresh_bytes(setup),
             results: layout.result_bytes(setup, iterations),
             records,
         });
@@ -437,7 +445,6 @@ fn refresh_demand(
             .refreshes_without_cleaning(inputs.visibility_write.is_some()))
     .then_some(RefreshDemand {
         masks: 0,
-        cached: 0,
         results: 0,
         records: 0,
     })
@@ -551,7 +558,7 @@ impl<'a> Run<'a> {
     /// holds beside its wave. `chosen` receives the choice as it is made.
     fn open(
         inputs: ImagingInputs<'a>,
-        (minor, refresh): (&dyn Fn(usize) -> u64, Option<RefreshDemand>),
+        (minor, refresh): (&dyn Fn(usize) -> MinorDemand, Option<RefreshDemand>),
         chosen: &mut Option<WorkerChoice>,
         psf_only: bool,
     ) -> Result<Self, ImagingError> {

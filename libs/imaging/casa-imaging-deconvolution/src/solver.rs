@@ -57,10 +57,16 @@ pub enum Next {
 
 /// A plane solver: Högbom, Clark, multiscale or multi-term.
 ///
-/// The driver runs one step as `initialize`, then `next`/`accept` until the
-/// budget is spent or `next` stops, then `finalize`. Each step starts from
-/// the residual the previous step left.
+/// A solver prepares PSF-dependent products once per PSF with [`Self::prepare`]
+/// and reuses them across steps and minor cycles whose PSF matches
+/// ([`Self::prepared_matches`]). The driver runs one step as `initialize`,
+/// then `next`/`accept` until the budget is spent or `next` stops, then
+/// `finalize`. Each step starts from the residual the previous step left.
 pub trait Solver {
+    /// PSF-dependent products built once per PSF and reusable across steps and
+    /// minor cycles of the same PSF.
+    type Prepared;
+
     /// Working state of one step.
     type State;
 
@@ -82,6 +88,20 @@ pub trait Solver {
         false
     }
 
+    /// Build the PSF-dependent products for `view`'s PSF.
+    ///
+    /// # Errors
+    ///
+    /// When the PSF cannot support the solver.
+    fn prepare(&self, view: &MinorCycleView<'_>) -> Result<Self::Prepared, Error>;
+
+    /// Whether `prepared` serves `view`'s PSF and this solver's configuration.
+    fn prepared_matches(&self, prepared: &Self::Prepared, view: &MinorCycleView<'_>) -> bool;
+
+    /// Heap bytes retained by [`Self::Prepared`] for planes of `shape` with
+    /// `terms` residual terms.
+    fn prepared_bytes(&self, shape: PlaneShape, terms: usize) -> u64;
+
     /// Prepare one step from `residual`, cleaning down to `threshold`.
     ///
     /// # Errors
@@ -89,6 +109,7 @@ pub trait Solver {
     /// When the PSF or the residual cannot support the solver.
     fn initialize(
         &self,
+        prepared: &mut Self::Prepared,
         view: &MinorCycleView<'_>,
         residual: &[Vec<f64>],
         threshold: f64,
@@ -101,6 +122,7 @@ pub trait Solver {
     /// When the arithmetic leaves the finite numbers.
     fn next(
         &self,
+        prepared: &mut Self::Prepared,
         state: &mut Self::State,
         view: &MinorCycleView<'_>,
         residual: &mut [Vec<f64>],
@@ -131,8 +153,10 @@ pub trait Solver {
     /// # Errors
     ///
     /// When the arithmetic leaves the finite numbers.
+    #[allow(clippy::too_many_arguments)]
     fn accept(
         &self,
+        prepared: &mut Self::Prepared,
         state: &mut Self::State,
         view: &MinorCycleView<'_>,
         residual: &mut [Vec<f64>],
@@ -150,6 +174,7 @@ pub trait Solver {
     /// When the arithmetic leaves the finite numbers.
     fn finalize(
         &self,
+        prepared: &mut Self::Prepared,
         state: Self::State,
         view: &MinorCycleView<'_>,
         residual: &mut [Vec<f64>],
@@ -157,10 +182,19 @@ pub trait Solver {
     ) -> Result<StepEnd, Error>;
 
     /// Heap bytes one step's working state holds at most, transients
-    /// included, for planes of `shape` with `terms` residual terms; the view
-    /// and the driver's residual copy are the driver's
-    /// ([`crate::solve_bytes`]). The minor cycle admits this before it runs.
+    /// included, when preparing fresh PSF products for planes of `shape` with
+    /// `terms` residual terms; the view and the driver's residual copy are the
+    /// driver's ([`crate::solve_bytes`]). The minor cycle admits this before
+    /// it runs.
     fn working_bytes(&self, shape: PlaneShape, terms: usize) -> u64;
+
+    /// Heap bytes one step holds at most beyond an already-built
+    /// [`Self::Prepared`], transients included, for planes of `shape` with
+    /// `terms` residual terms ([`crate::solve_bytes_prepared`]).
+    fn working_bytes_prepared(&self, shape: PlaneShape, terms: usize) -> u64 {
+        self.working_bytes(shape, terms)
+            .saturating_sub(self.prepared_bytes(shape, terms))
+    }
 
     /// Pixels one accepted component adds flux to at most, per term, on
     /// planes of `shape`: one for a point component, a scale's support for
