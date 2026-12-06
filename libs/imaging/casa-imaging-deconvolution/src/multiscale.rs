@@ -5,9 +5,12 @@
 use num_complex::Complex64;
 
 use crate::Error;
-use crate::patch::subtract_window;
-use crate::plane::{PlaneShape, Support, casacore_max_abs, peak_magnitude};
-use crate::scales::{ScaleBank, owned_plan_bytes, plane_bytes, spectrum_bytes};
+use crate::patch::subtract_window_parallel;
+use crate::plane::{PlaneShape, Support, casacore_max_abs_parallel, peak_magnitude};
+use crate::scales::{
+    LANE_OVERHEAD_BYTES, PlaneFft, ScaleBank, active_lanes, owned_plan_bytes, plane_bytes,
+    planning_bytes, run_lanes, spectrum_bytes,
+};
 use crate::solver::{Candidate, Delta, MinorCycleView, Next, Solver, StepEnd};
 
 /// The scale-mask threshold of `MatrixCleaner` (`itsMaskThreshold`): a
@@ -20,6 +23,7 @@ pub struct Multiscale {
     scales: Vec<f64>,
     small_scale_bias: f64,
     fft_threads: usize,
+    convolution_lanes: usize,
 }
 
 impl Multiscale {
@@ -31,6 +35,7 @@ impl Multiscale {
             scales,
             small_scale_bias,
             fft_threads: 1,
+            convolution_lanes: 1,
         }
     }
 
@@ -39,6 +44,15 @@ impl Multiscale {
     #[must_use]
     pub const fn with_fft_threads(mut self, threads: usize) -> Self {
         self.fft_threads = threads;
+        self
+    }
+
+    /// Bound the concurrent `(scale, scale)` cross, per-scale dirty, and mask
+    /// convolutions executed on the active rayon worker pool for a lone plane
+    /// (#799).
+    #[must_use]
+    pub const fn with_convolution_lanes(mut self, lanes: usize) -> Self {
+        self.convolution_lanes = if lanes == 0 { 1 } else { lanes };
         self
     }
 }
@@ -107,13 +121,39 @@ impl Solver for Multiscale {
     fn prepare(&self, view: &MinorCycleView<'_>) -> Result<MultiscalePrepared, Error> {
         let shape = view.shape;
         let psf_peak = shape.pixel(view.summary.peak());
-        let mut bank =
-            ScaleBank::new(&self.scales, self.small_scale_bias, shape, self.fft_threads)?;
+        let mut bank = ScaleBank::new(
+            &self.scales,
+            self.small_scale_bias,
+            shape,
+            self.fft_threads,
+            self.convolution_lanes,
+        )?;
         let scales = bank.len();
         let psf_spectrum = bank.fft.forward(&view.psf[0])?;
-        let mut cross = Vec::with_capacity(scales * (scales + 1) / 2);
+        let cross_count = scales * (scales + 1) / 2;
+        let mut pairs = Vec::with_capacity(cross_count);
         for low in 0..scales {
             for high in low..scales {
+                pairs.push((low, high));
+            }
+        }
+        let cross = if active_lanes(self.convolution_lanes, pairs.len()) > 1 {
+            run_lanes(
+                self.convolution_lanes,
+                pairs.len(),
+                || PlaneFft::new(shape, 1),
+                |lane_fft, job| {
+                    let (low, high) = pairs[job];
+                    if self.scales[low] == 0.0 && self.scales[high] == 0.0 {
+                        Ok(view.psf[0].clone())
+                    } else {
+                        bank.convolve_with(lane_fft, &psf_spectrum, &[low, high])
+                    }
+                },
+            )?
+        } else {
+            let mut cross = Vec::with_capacity(cross_count);
+            for (low, high) in pairs {
                 // A point scale is a delta. Keep its autocorrelation
                 // kernel equal to the input PSF without an FFT round trip.
                 let plane = if self.scales[low] == 0.0 && self.scales[high] == 0.0 {
@@ -123,11 +163,19 @@ impl Solver for Multiscale {
                 };
                 cross.push(plane);
             }
-        }
+            cross
+        };
         drop(psf_spectrum);
         let full = Support::full(shape);
         let psf_scale_peak = (0..scales)
-            .map(|scale| casacore_max_abs(&cross[cross_index(scale, scale, scales)], &full).1)
+            .map(|scale| {
+                casacore_max_abs_parallel(
+                    &cross[cross_index(scale, scale, scales)],
+                    &full,
+                    self.convolution_lanes,
+                )
+                .1
+            })
             .collect::<Vec<_>>();
         drop(full);
         if psf_scale_peak.iter().any(|peak| *peak <= 0.0) {
@@ -176,19 +224,39 @@ impl Solver for Multiscale {
         let shape = view.shape;
         let scales = prepared.bank.len();
         let residual_spectrum = prepared.bank.fft.forward(&residual[0])?;
-        let dirty = (0..scales)
-            .map(|scale| {
-                if self.scales[scale] == 0.0 {
-                    Ok(residual[0].clone())
-                } else {
-                    prepared.bank.convolve(&residual_spectrum, &[scale])
-                }
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let dirty = if active_lanes(self.convolution_lanes, scales) > 1 {
+            run_lanes(
+                self.convolution_lanes,
+                scales,
+                || PlaneFft::new(shape, 1),
+                |lane_fft, scale| {
+                    if self.scales[scale] == 0.0 {
+                        Ok(residual[0].clone())
+                    } else {
+                        prepared
+                            .bank
+                            .convolve_with(lane_fft, &residual_spectrum, &[scale])
+                    }
+                },
+            )?
+        } else {
+            (0..scales)
+                .map(|scale| {
+                    if self.scales[scale] == 0.0 {
+                        Ok(residual[0].clone())
+                    } else {
+                        prepared.bank.convolve(&residual_spectrum, &[scale])
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
         drop(residual_spectrum);
-        let masks = prepared
-            .bank
-            .masks(view.support, SCALE_MASK_THRESHOLD, false)?;
+        let masks = prepared.bank.masks(
+            view.support,
+            SCALE_MASK_THRESHOLD,
+            false,
+            self.convolution_lanes,
+        )?;
         Ok(MultiscaleState {
             shape,
             threshold,
@@ -207,7 +275,11 @@ impl Solver for Multiscale {
     ) -> Result<Next, Error> {
         let mut best = (0.0_f64, 0_usize, 0_usize);
         for scale in 0..prepared.bank.len() {
-            let (index, value) = casacore_max_abs(&state.dirty[scale], &state.masks[scale]);
+            let (index, value) = casacore_max_abs_parallel(
+                &state.dirty[scale],
+                &state.masks[scale],
+                self.convolution_lanes,
+            );
             // b·v²/P: the response at the peak selects the scale.
             let maximum = value / prepared.psf_scale_peak[scale]
                 * prepared.bank.bias[scale]
@@ -273,7 +345,7 @@ impl Solver for Multiscale {
         let scales = prepared.bank.len();
         for (other, dirty) in state.dirty.iter_mut().enumerate() {
             let cross = &prepared.cross[cross_index(other.min(scale), other.max(scale), scales)];
-            subtract_window(
+            subtract_window_parallel(
                 dirty,
                 shape,
                 cross,
@@ -282,6 +354,7 @@ impl Solver for Multiscale {
                 [x, y],
                 half,
                 flux,
+                self.convolution_lanes,
             )?;
         }
         Ok(())
@@ -333,8 +406,16 @@ impl Solver for Multiscale {
         let cross = cross_count * plane;
         let meta =
             2 * scales * size_of::<f64>() as u64 + cross_count * size_of::<Vec<f64>>() as u64;
-        let prepare_peak = ScaleBank::bytes(&self.scales, shape, self.fft_threads)
-            .max(bank + cross + 2 * spectrum + meta)
+        let lanes = self.convolution_lanes.max(1);
+        let active_cross = (lanes as u64).min(cross_count).max(1);
+        let cross_lane_extra = if lanes > 1 && cross_count > 1 {
+            active_cross * LANE_OVERHEAD_BYTES
+        } else {
+            0
+        };
+        let prepare_peak = ScaleBank::bytes(&self.scales, shape, self.fft_threads, lanes)
+            .max(bank + spectrum + planning_bytes(shape) + meta)
+            .max(bank + cross + (1 + active_cross) * spectrum + meta + cross_lane_extra)
             .max(bank + cross + plane + spectrum + meta);
         prepare_peak
             .max(self.prepared_bytes(shape, terms) + self.working_bytes_prepared(shape, terms))
@@ -349,8 +430,15 @@ impl Solver for Multiscale {
         let dirty = scales * plane;
         let masks = scales * shape.len() as u64;
         let meta = scales * (size_of::<Vec<f64>>() + size_of::<Support>()) as u64;
-        (dirty + 2 * spectrum)
-            .max(dirty + masks + ScaleBank::masks_bytes(shape))
+        let lanes = self.convolution_lanes.max(1);
+        let active_scales = (lanes as u64).min(scales).max(1);
+        let lane_extra = if lanes > 1 && scales > 1 {
+            active_scales * LANE_OVERHEAD_BYTES
+        } else {
+            0
+        };
+        (dirty + (1 + active_scales) * spectrum + lane_extra)
+            .max(dirty + masks + ScaleBank::masks_bytes(shape, self.scales.len(), lanes))
             .max(plane + spectrum)
             + meta
     }

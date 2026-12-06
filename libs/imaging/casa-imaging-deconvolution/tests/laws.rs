@@ -791,3 +791,128 @@ fn prepared_reuse_matches_fresh_solves_and_rebuilds_on_mismatch() {
     assert_eq!(rebuilt, fresh);
     assert!(changed.prepared_matches(prepared.as_ref().unwrap(), &view));
 }
+
+#[test]
+fn concurrent_scale_and_term_convolutions_agree_with_serial_clean() {
+    let point = psf(2.0, 1.0);
+    let residual = convolve(&point, &two_points());
+    let plane = Plane::new(vec![residual.clone()], vec![point.clone()]);
+    let view = plane.view();
+    let stats = statistics(&plane.residual[0], &plane.support);
+    let taylor_psf = [point, psf(2.0, 0.2), psf(2.0, 0.08)];
+    let taylor_residual = [
+        residual.clone(),
+        residual.iter().map(|v| v * -0.25).collect(),
+    ];
+    let taylor_summary = PsfSummary::new(&taylor_psf[0], SHAPE).unwrap();
+    let taylor_view = MinorCycleView {
+        shape: SHAPE,
+        residual: &taylor_residual,
+        psf: &taylor_psf,
+        summary: &taylor_summary,
+        support: &plane.support,
+    };
+    let taylor_stats = statistics(&taylor_residual[0], &plane.support);
+    let scales = vec![0.0, 4.0, 8.0];
+    let controls = cycle(250, 0.01);
+
+    let assert_outcomes_close =
+        |label: &str,
+         serial: &casa_imaging_deconvolution::PlaneOutcome,
+         parallel: &casa_imaging_deconvolution::PlaneOutcome| {
+            assert_eq!(parallel.iterations, serial.iterations, "{label}");
+            assert_eq!(parallel.components, serial.components, "{label}");
+            assert_eq!(parallel.stop, serial.stop, "{label}");
+            assert!(
+                (parallel.peak - serial.peak).abs() <= 1e-10,
+                "{label}: peak {} vs {}",
+                parallel.peak,
+                serial.peak
+            );
+            for term in 0..serial.delta.term_count() {
+                let a = serial.delta.dense(term, SHAPE.len());
+                let b = parallel.delta.dense(term, SHAPE.len());
+                let max_diff = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0_f64, f64::max);
+                assert!(max_diff <= 1e-9, "{label} term {term}: max_diff {max_diff}");
+            }
+        };
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let ms_serial = Multiscale::new(scales.clone(), 0.6).with_convolution_lanes(1);
+        let ms_parallel = Multiscale::new(scales.clone(), 0.6).with_convolution_lanes(4);
+        assert_outcomes_close(
+            "multiscale cold",
+            &run_plane(&ms_serial, &view, &controls, &stats, 64).unwrap(),
+            &run_plane(&ms_parallel, &view, &controls, &stats, 64).unwrap(),
+        );
+        let mut p_serial = None;
+        let mut p_parallel = None;
+        let _ =
+            run_plane_prepared(&ms_serial, &mut p_serial, &view, &controls, &stats, 64).unwrap();
+        let _ = run_plane_prepared(&ms_parallel, &mut p_parallel, &view, &controls, &stats, 64)
+            .unwrap();
+        assert_outcomes_close(
+            "multiscale warm",
+            &run_plane_prepared(&ms_serial, &mut p_serial, &view, &controls, &stats, 64).unwrap(),
+            &run_plane_prepared(&ms_parallel, &mut p_parallel, &view, &controls, &stats, 64)
+                .unwrap(),
+        );
+
+        let mt_serial = Taylor::new(2, scales.clone(), 0.6).with_convolution_lanes(1);
+        let mt_parallel = Taylor::new(2, scales.clone(), 0.6).with_convolution_lanes(4);
+        assert_outcomes_close(
+            "taylor cold",
+            &run_plane(&mt_serial, &taylor_view, &controls, &taylor_stats, 64).unwrap(),
+            &run_plane(&mt_parallel, &taylor_view, &controls, &taylor_stats, 64).unwrap(),
+        );
+        let mut pt_serial = None;
+        let mut pt_parallel = None;
+        let _ = run_plane_prepared(
+            &mt_serial,
+            &mut pt_serial,
+            &taylor_view,
+            &controls,
+            &taylor_stats,
+            64,
+        )
+        .unwrap();
+        let _ = run_plane_prepared(
+            &mt_parallel,
+            &mut pt_parallel,
+            &taylor_view,
+            &controls,
+            &taylor_stats,
+            64,
+        )
+        .unwrap();
+        assert_outcomes_close(
+            "taylor warm",
+            &run_plane_prepared(
+                &mt_serial,
+                &mut pt_serial,
+                &taylor_view,
+                &controls,
+                &taylor_stats,
+                64,
+            )
+            .unwrap(),
+            &run_plane_prepared(
+                &mt_parallel,
+                &mut pt_parallel,
+                &taylor_view,
+                &controls,
+                &taylor_stats,
+                64,
+            )
+            .unwrap(),
+        );
+    });
+}

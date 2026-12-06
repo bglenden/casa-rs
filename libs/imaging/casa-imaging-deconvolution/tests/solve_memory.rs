@@ -594,3 +594,81 @@ fn dense_delta_and_masked_solve_hold_at_most_what_they_are_admitted() {
         assert!(warm_masked <= masked_admit);
     }
 }
+
+#[test]
+fn concurrent_convolution_lanes_stay_within_admitted_solve_bytes() {
+    let _measurement = MEASUREMENT.lock().expect("measurement lock");
+    // Build the worker pool before enabling allocation measurement so pool
+    // startup overhead is not attributed to solver working memory.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .expect("4-thread pool");
+    let mut breaches = Vec::new();
+    pool.install(|| {
+        for shape in [
+            PlaneShape { nx: 97, ny: 80 },
+            PlaneShape { nx: 256, ny: 256 },
+        ] {
+            for (label, scales, is_taylor) in [
+                ("ms 3-scale", vec![0.0, 6.0, 24.0], false),
+                ("ms 5-scale", vec![0.0, 3.0, 6.0, 12.0, 24.0], false),
+                ("mtmfs 3-scale", vec![0.0, 6.0, 24.0], true),
+                ("mtmfs 5-scale", vec![0.0, 3.0, 6.0, 12.0, 24.0], true),
+            ] {
+                if is_taylor {
+                    let solver = Taylor::new(2, scales, 0.6)
+                        .with_fft_threads(4)
+                        .with_convolution_lanes(4);
+                    let (cold_held, cold_admitted) = measure(&solver, shape, 2, 3, 200);
+                    let (prep_held, prep_admitted, warm_held, warm_admitted) =
+                        measure_prepared(&solver, shape, 2, 3, 200);
+                    if cold_held > cold_admitted {
+                        breaches.push(format!(
+                            "{label} {}x{} cold: held {cold_held} > admitted {cold_admitted}",
+                            shape.nx, shape.ny
+                        ));
+                    }
+                    if prep_held > prep_admitted {
+                        breaches.push(format!(
+                            "{label} {}x{} prep: held {prep_held} > admitted {prep_admitted}",
+                            shape.nx, shape.ny
+                        ));
+                    }
+                    if warm_held > warm_admitted {
+                        breaches.push(format!(
+                            "{label} {}x{} warm: held {warm_held} > admitted {warm_admitted}",
+                            shape.nx, shape.ny
+                        ));
+                    }
+                } else {
+                    let solver = Multiscale::new(scales, 0.6)
+                        .with_fft_threads(4)
+                        .with_convolution_lanes(4);
+                    let (cold_held, cold_admitted) = measure(&solver, shape, 1, 1, 200);
+                    let (prep_held, prep_admitted, warm_held, warm_admitted) =
+                        measure_prepared(&solver, shape, 1, 1, 200);
+                    if cold_held > cold_admitted {
+                        breaches.push(format!(
+                            "{label} {}x{} cold: held {cold_held} > admitted {cold_admitted}",
+                            shape.nx, shape.ny
+                        ));
+                    }
+                    if prep_held > prep_admitted {
+                        breaches.push(format!(
+                            "{label} {}x{} prep: held {prep_held} > admitted {prep_admitted}",
+                            shape.nx, shape.ny
+                        ));
+                    }
+                    if warm_held > warm_admitted {
+                        breaches.push(format!(
+                            "{label} {}x{} warm: held {warm_held} > admitted {warm_admitted}",
+                            shape.nx, shape.ny
+                        ));
+                    }
+                }
+            }
+        }
+    });
+    assert!(breaches.is_empty(), "{breaches:#?}");
+}

@@ -705,7 +705,9 @@ fn solve_bound(
             scales_px,
             small_scale_bias,
         } => bound(
-            &Multiscale::new(scales_px.clone(), *small_scale_bias).with_fft_threads(fft_threads),
+            &Multiscale::new(scales_px.clone(), *small_scale_bias)
+                .with_fft_threads(fft_threads)
+                .with_convolution_lanes(fft_threads),
             layout,
             components,
             max_cells,
@@ -719,7 +721,8 @@ fn solve_bound(
                 scales_px.clone(),
                 *small_scale_bias,
             )
-            .with_fft_threads(fft_threads),
+            .with_fft_threads(fft_threads)
+            .with_convolution_lanes(fft_threads),
             layout,
             components,
             max_cells,
@@ -875,7 +878,9 @@ mod tests {
         };
         let solve = |threads| {
             casa_imaging_deconvolution::solve_bytes(
-                &Taylor::new(2, scales.clone(), 0.0).with_fft_threads(threads),
+                &Taylor::new(2, scales.clone(), 0.0)
+                    .with_fft_threads(threads)
+                    .with_convolution_lanes(threads),
                 shape,
                 2,
                 101,
@@ -981,5 +986,84 @@ mod tests {
             "B3 run_bytes drop = {} bytes",
             b3_full_run - b3_box_run
         );
+    }
+
+    #[test]
+    fn lone_plane_concurrent_convolutions_bound_b3_and_many_scale_multiscale() {
+        let full = full_masks();
+        // B3: 4096^2 MT-MFS (nterms 2, scales 0, 5, 12): step working planes
+        // already dominate RHS spectra, so 4 convolution lanes add at most the
+        // owned FFTW plans + 4 * LANE_OVERHEAD_BYTES (no extra plane peak).
+        let b3 = MinorLayout {
+            planes: 1,
+            shape: PlaneShape::new(4096, 4096),
+            domains: vec![[4096, 4096]],
+            channels_and_polarizations: (1, 1),
+            terms: (2, 3),
+            paged: false,
+        };
+        let b3_setup = setup(ReconstructionAlgorithm::Mtmfs {
+            scales_px: vec![0.0, 5.0, 12.0],
+            small_scale_bias: 0.6,
+        });
+        let b3_one = run_bytes_for(&b3, &full, &b3_setup, 2_000, 0, 1);
+        let b3_four = run_bytes_for(&b3, &full, &b3_setup, 2_000, 0, 4);
+        let plan_pair_4 = casa_imaging_deconvolution::solve_bytes(
+            &Taylor::new(2, vec![0.0, 5.0, 12.0], 0.6).with_fft_threads(4),
+            b3.shape,
+            2,
+            2_001,
+            TRACE,
+        ) - casa_imaging_deconvolution::solve_bytes(
+            &Taylor::new(2, vec![0.0, 5.0, 12.0], 0.6),
+            b3.shape,
+            2,
+            2_001,
+            TRACE,
+        );
+        assert!(
+            b3_four - b3_one <= plan_pair_4 + 4 * 2048,
+            "B3 4w delta {} exceeded owned plans ({plan_pair_4}) + overhead",
+            b3_four - b3_one
+        );
+
+        // 6-scale 1024^2 Multiscale lone plane on 4 workers: run_bytes_for
+        // covers the concurrent convolution spectra beyond 1-worker FFT plans.
+        let ms = MinorLayout {
+            planes: 1,
+            shape: PlaneShape::new(1024, 1024),
+            domains: vec![[1024, 1024]],
+            channels_and_polarizations: (1, 1),
+            terms: (1, 1),
+            paged: false,
+        };
+        let scales = vec![0.0, 2.0, 4.0, 8.0, 16.0, 32.0];
+        let ms_setup = setup(ReconstructionAlgorithm::Multiscale {
+            scales_px: scales.clone(),
+            small_scale_bias: 0.6,
+        });
+        let ms_one = run_bytes_for(&ms, &full, &ms_setup, 500, 0, 1);
+        let ms_four = run_bytes_for(&ms, &full, &ms_setup, 500, 0, 4);
+        let expected_solve = casa_imaging_deconvolution::solve_bytes(
+            &Multiscale::new(scales, 0.6)
+                .with_fft_threads(4)
+                .with_convolution_lanes(4),
+            ms.shape,
+            1,
+            501,
+            TRACE,
+        );
+        assert_eq!(
+            ms_four - run_bytes_for(&ms, &full, &ms_setup, 500, 0, 1),
+            expected_solve
+                - casa_imaging_deconvolution::solve_bytes(
+                    &Multiscale::new(vec![0.0, 2.0, 4.0, 8.0, 16.0, 32.0], 0.6),
+                    ms.shape,
+                    1,
+                    501,
+                    TRACE,
+                )
+        );
+        assert!(ms_four > ms_one);
     }
 }

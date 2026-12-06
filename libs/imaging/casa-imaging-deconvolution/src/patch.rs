@@ -23,6 +23,36 @@ pub(crate) fn subtract_window(
     half: [usize; 2],
     scale: f64,
 ) -> Result<(), Error> {
+    subtract_window_parallel(
+        target,
+        target_shape,
+        source,
+        source_shape,
+        centre,
+        at,
+        half,
+        scale,
+        1,
+    )
+}
+
+/// Parallel version of [`subtract_window`] across disjoint column strips of
+/// `target` inside the current rayon pool when `lanes > 1` and the updated
+/// box covers at least `65_536` elements.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn subtract_window_parallel(
+    target: &mut [f64],
+    target_shape: PlaneShape,
+    source: &[f64],
+    source_shape: PlaneShape,
+    centre: [usize; 2],
+    at: [usize; 2],
+    half: [usize; 2],
+    scale: f64,
+    lanes: usize,
+) -> Result<(), Error> {
+    use rayon::prelude::*;
+
     if !scale.is_finite() {
         return Err(Error::NonFinite);
     }
@@ -34,21 +64,44 @@ pub(crate) fn subtract_window(
     };
     let xs = axis(at[0], centre[0], half[0], target_shape.nx, source_shape.nx);
     let ys = axis(at[1], centre[1], half[1], target_shape.ny, source_shape.ny);
-    if ys.is_empty() {
+    if xs.is_empty() || ys.is_empty() {
         return Ok(());
     }
     let length = (ys.end - ys.start) as usize;
-    for dx in xs {
-        let tx = (at[0] as isize + dx) as usize;
-        let sx = (centre[0] as isize + dx) as usize;
-        let ty = (at[1] as isize + ys.start) as usize;
-        let sy = (centre[1] as isize + ys.start) as usize;
-        let row = &mut target[tx * target_shape.ny + ty..][..length];
-        let kernel = &source[sx * source_shape.ny + sy..][..length];
-        for (value, coefficient) in row.iter_mut().zip(kernel) {
-            *value -= scale * coefficient;
+    let x_count = (xs.end - xs.start) as usize;
+    let active = crate::scales::active_lanes(lanes, x_count);
+    let ty = (at[1] as isize + ys.start) as usize;
+    let sy = (centre[1] as isize + ys.start) as usize;
+    if x_count.saturating_mul(length) < 65_536 || active == 1 {
+        for dx in xs {
+            let tx = (at[0] as isize + dx) as usize;
+            let sx = (centre[0] as isize + dx) as usize;
+            let row = &mut target[tx * target_shape.ny + ty..][..length];
+            let kernel = &source[sx * source_shape.ny + sy..][..length];
+            for (value, coefficient) in row.iter_mut().zip(kernel) {
+                *value -= scale * coefficient;
+            }
         }
+        return Ok(());
     }
+    let tx_start = (at[0] as isize + xs.start) as usize;
+    let sx_start = (centre[0] as isize + xs.start) as usize;
+    let block_cols = x_count.div_ceil(active);
+    let col_stride = target_shape.ny;
+    target[tx_start * col_stride..(tx_start + x_count) * col_stride]
+        .par_chunks_mut(block_cols * col_stride)
+        .enumerate()
+        .for_each(|(chunk, target_block)| {
+            let cols = target_block.len() / col_stride;
+            let sx_base = sx_start + chunk * block_cols;
+            for col in 0..cols {
+                let row = &mut target_block[col * col_stride + ty..][..length];
+                let kernel = &source[(sx_base + col) * source_shape.ny + sy..][..length];
+                for (value, coefficient) in row.iter_mut().zip(kernel) {
+                    *value -= scale * coefficient;
+                }
+            }
+        });
     Ok(())
 }
 
@@ -131,5 +184,48 @@ mod tests {
             subtract_shifted(&mut target, &[1.0; 16], shape, 10, 5, f64::NAN),
             Err(Error::NonFinite)
         );
+    }
+
+    #[test]
+    fn subtract_window_parallel_matches_serial_on_large_non_square_plane() {
+        let target_shape = PlaneShape::new(257, 260);
+        let source_shape = PlaneShape::new(257, 260);
+        let source = (0..source_shape.len())
+            .map(|i| (i as f64 * 0.13).sin())
+            .collect::<Vec<_>>();
+        let mut serial = (0..target_shape.len())
+            .map(|i| (i as f64 * 0.07).cos())
+            .collect::<Vec<_>>();
+        let mut parallel = serial.clone();
+        subtract_window(
+            &mut serial,
+            target_shape,
+            &source,
+            source_shape,
+            [128, 130],
+            [130, 129],
+            [128, 130],
+            0.35,
+        )
+        .unwrap();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            subtract_window_parallel(
+                &mut parallel,
+                target_shape,
+                &source,
+                source_shape,
+                [128, 130],
+                [130, 129],
+                [128, 130],
+                0.35,
+                4,
+            )
+        })
+        .unwrap();
+        assert_eq!(parallel, serial);
     }
 }

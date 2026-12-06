@@ -445,7 +445,7 @@ pub fn run_minor_cycle(
         residual_masks: &residual_masks,
     };
     let admission = (host, policy);
-    let fft_threads = scale_fft_threads(planes.len(), team.workers());
+    let fft_threads = scale_fft_threads(planes.len() + blank.len(), team.workers());
     let mut results = Vec::with_capacity(planes.len());
     let n_pol = normal.polarization_count();
     // Temporary experiment: groups with blank planes need an explicit CASA
@@ -1224,8 +1224,9 @@ fn solve(
             scales_px,
             small_scale_bias,
         } => {
-            let solver =
-                Multiscale::new(scales_px.clone(), *small_scale_bias).with_fft_threads(fft_threads);
+            let solver = Multiscale::new(scales_px.clone(), *small_scale_bias)
+                .with_fft_threads(fft_threads)
+                .with_convolution_lanes(fft_threads);
             let mut prepared = match solver_cache.take() {
                 Some(CachedSolver::Multiscale(prepared)) => Some(prepared),
                 _ => None,
@@ -1239,7 +1240,8 @@ fn solve(
             small_scale_bias,
         } => {
             let solver = Taylor::new(plane.residual.len(), scales_px.clone(), *small_scale_bias)
-                .with_fft_threads(fft_threads);
+                .with_fft_threads(fft_threads)
+                .with_convolution_lanes(fft_threads);
             let mut prepared = match solver_cache.take() {
                 Some(CachedSolver::Taylor(prepared)) => Some(prepared),
                 _ => None,

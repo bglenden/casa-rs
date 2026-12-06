@@ -315,3 +315,142 @@ fn masked_multiscale_and_mtmfs_fit_tight_admission() {
         let _ = measure_prepare_final_updates(&lifecycle, empty, outcome);
     }
 }
+
+#[test]
+fn lone_plane_multiscale_and_mtmfs_on_four_workers_fit_admission() {
+    let _measurement = MEASUREMENT.lock().expect("measurement lock");
+    let width = 128;
+    for (label, basis, algorithm, fluxes) in [
+        (
+            "lone multiscale",
+            ReconstructionBasis::ChannelLocal { channels: 1 },
+            ReconstructionAlgorithm::Multiscale {
+                scales_px: vec![0.0, 4.0, 8.0, 16.0],
+                small_scale_bias: 0.6,
+            },
+            vec![1.0],
+        ),
+        (
+            "lone mtmfs",
+            ReconstructionBasis::Taylor { terms: 2 },
+            ReconstructionAlgorithm::Mtmfs {
+                scales_px: vec![0.0, 4.0, 8.0],
+                small_scale_bias: 0.6,
+            },
+            vec![1.0, -0.4],
+        ),
+    ] {
+        let controls = CycleControls {
+            iterations: 80,
+            threshold: 0.0,
+            threshold_reached: true,
+            gain: 0.1,
+            nsigma: 0.0,
+        };
+        let problem = reconstruction_problem(
+            31,
+            width,
+            1,
+            basis,
+            algorithm.clone(),
+            ReconstructionControls::new(controls.iterations, 0.0, 0.0),
+        );
+        let scene = Scene::new(&problem).with_point([64, 64], &fluxes);
+        let lifecycle = model_lifecycle(&problem);
+        let mut cycle = MajorCycle::initial(
+            &problem,
+            empty_final_model(&lifecycle),
+            scene.resident_storage(),
+        )
+        .expect("major cycle");
+        let (model, mut pass) = cycle.parts();
+        pass.append(scene.pass_images(model, true)).expect("images");
+        let completion = cycle.finish(SAMPLES, BLOCKS).expect("completion");
+        let setup = test_solver_setup(algorithm);
+        let full = full_plane_mask(&problem);
+
+        let serial_team = WorkerTeam::new(1).expect("1-worker team");
+        let mut serial_cache = PsfCache::default();
+        let serial_prepared =
+            prepare_minor_cycle(&completion, &full, &setup, &mut serial_cache, &serial_team)
+                .expect("prepare 1");
+        let serial_outcome = run_minor_cycle(
+            serial_prepared,
+            &completion,
+            &setup,
+            &controls,
+            &mut serial_cache,
+            &serial_team,
+            (&HOST, &POLICY),
+        )
+        .expect("run 1");
+
+        // Build 4-worker team before enabling heap measurement.
+        let parallel_team = WorkerTeam::new(4).expect("4-worker team");
+        let mut parallel_cache = PsfCache::default();
+        for cycle_idx in 0..2 {
+            let prepared = prepare_minor_cycle(
+                &completion,
+                &full,
+                &setup,
+                &mut parallel_cache,
+                &parallel_team,
+            )
+            .expect("prepare 4");
+            let cached_before = parallel_cache.solver_cache_bytes();
+            let admitted_bytes =
+                run_bytes(&completion, &full, &setup, &controls, &parallel_cache, 4);
+            assert!(
+                cached_before == 0 || cycle_idx > 0,
+                "{label}: first cycle has empty solver cache"
+            );
+            ADMITTED.store(held(), Ordering::Relaxed);
+            let solving = admit(
+                &HOST,
+                &POLICY,
+                &Demand {
+                    phase: "minor cycle 4w",
+                    memory: admitted_bytes,
+                },
+            )
+            .expect("admit 4w");
+            EXCESS.store(i64::MIN, Ordering::Relaxed);
+            BASELINE.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+            MEASURING.store(true, Ordering::Relaxed);
+            let outcome = run_minor_cycle(
+                prepared,
+                &completion,
+                &setup,
+                &controls,
+                &mut parallel_cache,
+                &parallel_team,
+                (&HOST, &POLICY),
+            )
+            .expect("run 4");
+            MEASURING.store(false, Ordering::Relaxed);
+            drop(solving);
+            let excess = EXCESS.load(Ordering::Relaxed);
+            assert!(
+                excess <= 0,
+                "{label} cycle {cycle_idx}: exceeded 4-worker admission by {excess} bytes"
+            );
+            if cycle_idx == 0 {
+                assert_eq!(
+                    outcome.summary.iterations,
+                    serial_outcome.summary.iterations
+                );
+                assert_eq!(
+                    outcome.summary.components,
+                    serial_outcome.summary.components
+                );
+                assert!(
+                    (outcome.summary.peak - serial_outcome.summary.peak).abs() <= 1e-10,
+                    "{label}: peak {} vs {}",
+                    outcome.summary.peak,
+                    serial_outcome.summary.peak
+                );
+            }
+            drop(outcome.results);
+        }
+    }
+}
