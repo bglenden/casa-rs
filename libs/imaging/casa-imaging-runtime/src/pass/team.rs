@@ -15,10 +15,14 @@ pub const WORKER_STACK_BYTES: usize = 2 * 1024 * 1024;
 ///
 /// One worker runs inline on the caller and starts no thread. Work handed to
 /// [`WorkerTeam::for_each_mut`] is joined before the call returns, so no job
-/// outlives the data it borrows.
+/// outlives the data it borrows. Dropping a [`WorkerTeam`] stops its pool and
+/// joins every spawned worker thread so worker stacks and thread-local
+/// destructors (such as `crossbeam_epoch` deferred-bag retirement, `#772`)
+/// finish before `drop` returns.
 pub struct WorkerTeam {
     workers: usize,
     pool: Option<rayon::ThreadPool>,
+    handles: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl WorkerTeam {
@@ -33,33 +37,46 @@ impl WorkerTeam {
         if workers == 0 {
             return Err(PassError::Workers);
         }
-        let pool = (workers > 1)
-            .then(|| {
-                let dispatch = tracing::dispatcher::get_default(Clone::clone);
-                rayon::ThreadPoolBuilder::new()
-                    .num_threads(workers)
-                    .stack_size(WORKER_STACK_BYTES)
-                    .thread_name(|index| format!("imaging-worker-{index}"))
-                    .spawn_handler(move |worker| {
-                        let dispatch = dispatch.clone();
-                        let mut thread = std::thread::Builder::new();
-                        if let Some(name) = worker.name() {
-                            thread = thread.name(name.to_owned());
-                        }
-                        if let Some(stack) = worker.stack_size() {
-                            thread = thread.stack_size(stack);
-                        }
-                        thread
-                            .spawn(move || {
-                                tracing::dispatcher::with_default(&dispatch, || worker.run());
-                            })
-                            .map(|_| ())
-                    })
-                    .build()
-                    .map_err(|_| PassError::Workers)
-            })
-            .transpose()?;
-        let team = Self { workers, pool };
+        let (pool, handles) = if workers > 1 {
+            let mut handles = Vec::with_capacity(workers);
+            let dispatch = tracing::dispatcher::get_default(Clone::clone);
+            let built = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .stack_size(WORKER_STACK_BYTES)
+                .thread_name(|index| format!("imaging-worker-{index}"))
+                .spawn_handler(|worker| {
+                    let dispatch = dispatch.clone();
+                    let mut thread = std::thread::Builder::new();
+                    if let Some(name) = worker.name() {
+                        thread = thread.name(name.to_owned());
+                    }
+                    if let Some(stack) = worker.stack_size() {
+                        thread = thread.stack_size(stack);
+                    }
+                    let handle = thread.spawn(move || {
+                        tracing::dispatcher::with_default(&dispatch, || worker.run());
+                    })?;
+                    handles.push(handle);
+                    Ok(())
+                })
+                .build();
+            match built {
+                Ok(pool) => (Some(pool), handles),
+                Err(_) => {
+                    for handle in handles {
+                        let _ = handle.join();
+                    }
+                    return Err(PassError::Workers);
+                }
+            }
+        } else {
+            (None, Vec::new())
+        };
+        let team = Self {
+            workers,
+            pool,
+            handles,
+        };
         if let Some(pool) = &team.pool {
             pool.broadcast(|_| ());
         }
@@ -225,6 +242,22 @@ impl WorkerTeam {
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner)
             .map_or(Ok(()), |(_, error)| Err(error))
+    }
+}
+
+impl Drop for WorkerTeam {
+    fn drop(&mut self) {
+        // Drop the rayon pool first so `Registry::terminate` signals every
+        // worker thread to exit before we join them. Joining guarantees that
+        // thread-local destructors (including `crossbeam_epoch` deferred-bag
+        // teardown, #772) finish before `drop` returns.
+        drop(self.pool.take());
+        let current = std::thread::current().id();
+        for handle in self.handles.drain(..) {
+            if handle.thread().id() != current {
+                let _ = handle.join();
+            }
+        }
     }
 }
 
@@ -487,5 +520,42 @@ mod tests {
             });
         });
         assert_eq!(ran.load(Ordering::Acquire), 6);
+    }
+
+    #[test]
+    fn drop_joins_worker_threads_including_tls_destructors() {
+        use std::cell::RefCell;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<WorkerTeam>();
+
+        struct TlsDropGuard(Arc<AtomicUsize>);
+        impl Drop for TlsDropGuard {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        thread_local! {
+            static GUARD: RefCell<Option<TlsDropGuard>> = const { RefCell::new(None) };
+        }
+
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let team = WorkerTeam::new(4).expect("4-worker team");
+        team.pool.as_ref().expect("4-worker pool").broadcast(|_| {
+            let counter = Arc::clone(&dropped);
+            GUARD.with(|slot| {
+                *slot.borrow_mut() = Some(TlsDropGuard(counter));
+            });
+        });
+        assert_eq!(dropped.load(Ordering::Acquire), 0);
+        drop(team);
+        assert_eq!(
+            dropped.load(Ordering::Acquire),
+            4,
+            "WorkerTeam::drop must join every worker thread after TLS teardown"
+        );
     }
 }
