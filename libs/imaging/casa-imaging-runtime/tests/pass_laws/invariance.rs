@@ -354,6 +354,8 @@ fn weighed_strips(
         rows,
         &WorkerTeam::new(owners).expect("team"),
         &Cancel::new(),
+        modes,
+        BackendChoice::Cpu,
     )
     .expect("row-work pass");
     let data = measured.rows[0].as_deref().expect("a histogram");
@@ -678,8 +680,16 @@ fn the_row_work_pass_charges_a_sum_a_placement_and_a_stamp_a_group() {
     let stamp = 49 + PLACEMENT_WORK;
     for workers in [1, 3] {
         let team = WorkerTeam::new(workers).expect("team");
-        let measured = run_row_work_pass(&regions, &weighting, &mut rows, &team, &Cancel::new())
-            .expect("row-work pass");
+        let measured = run_row_work_pass(
+            &regions,
+            &weighting,
+            &mut rows,
+            &team,
+            &Cancel::new(),
+            ModeSet::ALL,
+            BackendChoice::Cpu,
+        )
+        .expect("row-work pass");
         let [modes] = measured.modes.as_slice() else {
             panic!("one domain's mode work");
         };
@@ -796,8 +806,16 @@ fn the_row_work_pass_measures_what_a_first_pass_reports() {
         rows.contents.clear();
         for workers in [1, 3] {
             let team = WorkerTeam::new(workers).expect("team");
-            let measured = run_row_work_pass(&regions, weighting, rows, &team, &Cancel::new())
-                .expect("row-work pass");
+            let measured = run_row_work_pass(
+                &regions,
+                weighting,
+                rows,
+                &team,
+                &Cancel::new(),
+                ModeSet::DATA_PSF,
+                BackendChoice::Cpu,
+            )
+            .expect("row-work pass");
             assert_eq!(measured.rows, reported, "{label}, {workers} workers");
             // The mode work counts the same placements (#783 review,
             // Fable): the data mode's is the histogram's total, and these

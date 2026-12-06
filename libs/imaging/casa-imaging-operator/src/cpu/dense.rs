@@ -126,6 +126,29 @@ impl RampCache {
         taps: &TapLayout<'_>,
         origin_shift: u8,
     ) -> Option<PreparedRamp<'_>> {
+        self.prepare_with_sign(gradient, location, taps, origin_shift, false)
+    }
+
+    /// Prepare a conjugate-reflected ramp across `(nx / 2, ny / 2)` for
+    /// mirrored `(sx - 1 - ix, sy - 1 - iy)` taps by negating `fine_fraction`.
+    pub(super) fn prepare_reflected(
+        &mut self,
+        gradient: [f32; 2],
+        location: CellLocation,
+        taps: &TapLayout<'_>,
+        origin_shift: u8,
+    ) -> Option<PreparedRamp<'_>> {
+        self.prepare_with_sign(gradient, location, taps, origin_shift, true)
+    }
+
+    fn prepare_with_sign(
+        &mut self,
+        gradient: [f32; 2],
+        location: CellLocation,
+        taps: &TapLayout<'_>,
+        origin_shift: u8,
+        reflected: bool,
+    ) -> Option<PreparedRamp<'_>> {
         if gradient == [0.0, 0.0] {
             return None;
         }
@@ -170,8 +193,13 @@ impl RampCache {
             Complex64::new(1.0, 0.0)
         };
         let fraction = fine_fraction(location, oversampling, origin_shift);
-        let kx = fraction[0] - (sx / 2) as f64;
-        let ky = fraction[1] - (sy / 2) as f64;
+        let (fx, fy) = if reflected {
+            (-fraction[0], -fraction[1])
+        } else {
+            (fraction[0], fraction[1])
+        };
+        let kx = fx - (sx / 2) as f64;
+        let ky = fy - (sy / 2) as f64;
         Some(PreparedRamp {
             row_start: Complex64::from_polar(1.0, kx * gx + ky * gy),
             step_y: inner.step[1],

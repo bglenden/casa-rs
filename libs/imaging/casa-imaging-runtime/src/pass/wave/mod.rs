@@ -185,6 +185,10 @@ fn weight_grid<'a>(
 /// so each device dispatch is a slice's worth of samples rather than one
 /// chunk's, and leaves it running while the workers place the next slice
 /// ([`MetalBackend::with_deferred_grid_completion`]).
+#[allow(
+    clippy::large_enum_variant,
+    reason = "each pass uses one backend throughout; keeping CpuBackend inline avoids extra heap allocations"
+)]
 enum OwnerBackend<'w> {
     Cpu(CpuBackend),
     Metal(Box<MetalBackend<'w>>),
@@ -706,20 +710,25 @@ impl<'w, 'p> Wave<'w, 'p> {
             .iter()
             .enumerate()
             .map(|(index, domain)| {
-                let router = Router::new(&domain.partition, planes);
                 let operator = domain.operator;
+                let half_plane =
+                    super::partition::domain_uses_half_plane(operator, pass.modes, pass.backend);
+                let router = Router::new(&domain.partition, planes, half_plane);
                 let weight_owner = router.weight_owner();
                 let owners = (0..router.owners())
                     .map(|owner| {
-                        let (range, tile) = router.target(&domain.partition, planes, owner);
+                        let (range, tile) =
+                            router.target(operator, &domain.partition, planes, owner);
                         let weights = (pass.modes.weight
                             && weight_owner.is_none_or(|holder| holder == owner))
                         .then(|| WeightSums::new(block.correlations, WEIGHT_GROUPS));
                         Ok(match pass.backend {
                             BackendChoice::Cpu => Owner {
-                                acc: Some(
-                                    pass.summing(operator.accumulator(range, tile, pass.modes)),
-                                ),
+                                acc: Some(pass.summing(if half_plane {
+                                    operator.accumulator_half_plane(range, tile, pass.modes)
+                                } else {
+                                    operator.accumulator(range, tile, pass.modes)
+                                })),
                                 backend: OwnerBackend::Cpu(CpuBackend::new()),
                                 images: None,
                                 busy: std::time::Duration::ZERO,
@@ -1042,8 +1051,17 @@ impl<'w, 'p> Wave<'w, 'p> {
                                 .map(|owner| (owner.busy.as_secs_f64() * 10.0).round() / 10.0)
                                 .collect::<Vec<_>>(),
                         );
-                        let mut merged =
-                            pass.summing(operator.accumulator(planes, None, pass.modes));
+                        let mut merged = pass.summing(
+                            if super::partition::domain_uses_half_plane(
+                                operator,
+                                pass.modes,
+                                pass.backend,
+                            ) {
+                                operator.accumulator_half_plane(planes, None, pass.modes)
+                            } else {
+                                operator.accumulator(planes, None, pass.modes)
+                            },
+                        );
                         for owner in &domain.owners {
                             merged
                                 .merge_from(owner.acc.as_ref().expect("owners hold their tiles"))?;

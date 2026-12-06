@@ -114,6 +114,10 @@ impl PredictionShape {
 /// model at its rows' native cells: the pass's, so that on Metal the model
 /// never leaves the device and the device works on one chunk's batch while
 /// the host places the next chunk's.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "each pass uses one backend throughout; keeping CpuBackend inline avoids extra heap allocations"
+)]
 enum Predictor<'w> {
     Cpu(CpuBackend),
     Metal(Box<MetalBackend<'w>>),
@@ -191,6 +195,20 @@ impl<'w> BlockPrediction<'w> {
         let predictors = match backend {
             BackendChoice::Cpu if with_model => {
                 domain_count * CpuBackend::batch_bytes(shape.npol, predicted)
+                    + domains
+                        .clone()
+                        .map(|(op, _)| {
+                            if super::partition::domain_uses_half_plane(
+                                op,
+                                casa_imaging_operator::ModeSet::DATA,
+                                backend,
+                            ) {
+                                CpuBackend::half_plane_scratch_bytes(op.cf())
+                            } else {
+                                0
+                            }
+                        })
+                        .sum::<u64>()
             }
             BackendChoice::Metal if with_model => {
                 let kernels = domains

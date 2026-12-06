@@ -40,7 +40,7 @@ use num_complex::Complex32;
 
 use fixture::{
     Rows, Run, TestKernels, operator_of, operator_with, planes, prediction_block,
-    prediction_rows_at, prediction_shape, sparse_model, try_run, window_of,
+    prediction_rows_at, prediction_shape, sparse_model, try_run, window_of_for,
 };
 
 #[global_allocator]
@@ -237,7 +237,19 @@ fn the_row_work_pass_holds_at_most_its_admission_over_unequal_domains() {
         let baseline = LIVE.load(Ordering::Relaxed);
         PEAK.store(baseline, Ordering::Relaxed);
         MEASURING.store(true, Ordering::Relaxed);
-        let result = run_row_work_pass(&domains, &weighting, &mut rows, &team, &cancel);
+        let result = run_row_work_pass(
+            &domains,
+            &weighting,
+            &mut rows,
+            &team,
+            &cancel,
+            ModeSet {
+                data: true,
+                psf: true,
+                weight,
+            },
+            BackendChoice::Cpu,
+        );
         MEASURING.store(false, Ordering::Relaxed);
         let work = result.expect("row-work pass").rows;
         assert!(work.iter().all(Option::is_some), "both domains are split");
@@ -373,7 +385,7 @@ fn a_pass_with_a_model_holds_at_most_its_admission_over_wide_native_spectra() {
     let operator = operator_of(IMAGE, GridPrecision::F64, resampler.basis());
     let model = sparse_model(IMAGE, 2, 7);
     let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
-        Ok(window_of(&operator, &model, planes))
+        Ok(window_of_for(&operator, &model, planes, BackendChoice::Cpu))
     };
     for workers in [1, 2, 3] {
         let mut rows = Rows::at(74, 5, operator.geometry(), natives(NATIVES));
@@ -448,14 +460,15 @@ fn the_block_predictor_holds_at_most_its_bytes() {
     for resampler in [direct, linear].map(SpectralResampler::predicting_autocorrelations) {
         let planes = resampler.basis().planes();
         let operators = [1, 2].map(|_| operator_of(IMAGE, GridPrecision::F32, resampler.basis()));
-        let models = [3, 5].map(|seed| {
-            window_of(
-                &operators[0],
-                &sparse_model(IMAGE, planes as usize, seed),
-                PlaneRange::new(0, planes),
-            )
-        });
         for &backend in &backends {
+            let models = [3, 5].map(|seed| {
+                window_of_for(
+                    &operators[0],
+                    &sparse_model(IMAGE, planes as usize, seed),
+                    PlaneRange::new(0, planes),
+                    backend,
+                )
+            });
             for (workers, domains) in [1, 2, 3]
                 .into_iter()
                 .flat_map(|workers| [(workers, 1), (workers, 2)])
@@ -708,7 +721,7 @@ fn a_pipelined_pass_holds_at_most_its_admission_at_two_sets() {
     );
     let model = sparse_model(IMAGE, 1, 11);
     let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
-        Ok(window_of(&operator, &model, planes))
+        Ok(window_of_for(&operator, &model, planes, BackendChoice::Cpu))
     };
     let cases: [(
         &str,

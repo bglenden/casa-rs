@@ -24,8 +24,8 @@ use casa_imaging_products::{
 use casa_imaging_runtime::pass::{
     BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, MajorCyclePass, MeasuredRowWork,
     ModelPreparation, Partition, PassDomain, PassError, PassSummary, Residency, VisibilitySink,
-    WaveDemand, WeightCache, WorkerTeams, needs_row_work, row_work_pass_bytes, run_major_cycle,
-    run_row_work_pass,
+    WaveDemand, WeightCache, WorkerTeams, model_uses_half_plane, needs_row_work,
+    row_work_pass_bytes, run_major_cycle, run_row_work_pass,
 };
 use casa_imaging_runtime::{
     Admitted, CubeState, Demand, Diagnostics, HostResources, MinorCycleOutcome, MinorCycleSetup,
@@ -1096,12 +1096,15 @@ impl<'a> Run<'a> {
                 row_work_pass_bytes(&domains, team.workers(), self.weight_image),
             )?;
             let started = Instant::now();
+            let initial_modes = self.initial_modes();
             let work = run_row_work_pass(
                 &domains,
                 &self.weighting,
                 self.source.as_mut(),
                 team,
                 &self.cancel,
+                initial_modes,
+                self.backend,
             )?;
             tracing::info!(
                 "imaging region row work: measured in {:.2} s",
@@ -1186,11 +1189,13 @@ impl<'a> Run<'a> {
         let prepare = |chart: usize, planes: PlaneRange| {
             let generation = model.expect("the closure is installed only with a model");
             let Chart { domain, window } = charts[chart];
+            let operator = &self.domains[chart].operator;
             prepare_model(
-                &self.domains[chart].operator,
+                operator,
                 generation,
                 (domain, window),
                 planes,
+                model_uses_half_plane(operator, self.backend),
             )
             .map_err(|error| PassError::Model(Box::new(error)))
         };

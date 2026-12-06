@@ -512,6 +512,10 @@ impl ConvolutionFunctionSet for TestKernels {
     fn weight_image_magnitude(&self) -> bool {
         self.inner.weight_image_magnitude()
     }
+
+    fn hermitian_symmetry(&self) -> casa_imaging_operator::HermitianSymmetry {
+        self.inner.hermitian_symmetry()
+    }
 }
 
 /// [`operator_with`] the [`TestKernels`] on the fixture's `IMAGE`² grid.
@@ -615,6 +619,29 @@ pub fn window_of(
     operator
         .prepare_model(&window, ModelPrescale::Unit)
         .expect("model window")
+}
+
+/// Prepared model grids matching `backend`'s model representation for `operator`.
+#[allow(dead_code)]
+pub fn window_of_for(
+    operator: &MeasurementOperator,
+    model: &ModelImages,
+    planes: PlaneRange,
+    backend: BackendChoice,
+) -> PreparedModelGrids {
+    let window = ModelImages {
+        first_plane: planes.start,
+        planes: model.planes[planes.start as usize..planes.end as usize].to_vec(),
+    };
+    if casa_imaging_runtime::pass::model_uses_half_plane(operator, backend) {
+        operator
+            .prepare_model_half_plane(&window, ModelPrescale::Unit)
+            .expect("half-plane model window")
+    } else {
+        operator
+            .prepare_model(&window, ModelPrescale::Unit)
+            .expect("model window")
+    }
 }
 
 /// A plane-partitioned domain for `workers` owners.

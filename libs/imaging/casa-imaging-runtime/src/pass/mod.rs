@@ -34,6 +34,12 @@ use casa_imaging_operator::{
     SpectralResampler, WeightingGeneration,
 };
 
+/// Whether `backend` prepares and degrids Hermitian half-plane model grids for `operator`.
+#[must_use]
+pub fn model_uses_half_plane(operator: &MeasurementOperator, backend: BackendChoice) -> bool {
+    partition::domain_uses_half_plane(operator, ModeSet::DATA, backend)
+}
+
 pub use block::{BlockShape, DomainProjection, NativeBlock, NativeRowHeader, RowAddress};
 pub use casa_imaging_metal::{MetalNoiseRow, MetalNoiseTerm};
 pub use partition::{PLACEMENT_WORK, Partition, Region, Residency, WEIGHT_SUM_WORK, WaveDemand};

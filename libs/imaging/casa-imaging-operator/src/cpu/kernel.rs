@@ -167,6 +167,129 @@ pub(super) fn spread_pair_prepared<T: DenseGridScalar>(
     dense::spread_dense_pair::<T>(grid0, grid1, &block, ramp, value0, scale1);
 }
 
+/// Inline buffer size for reversed dense tap tiles `(sx * sy <= 256)`.
+pub(super) const REV_TAP_INLINE: usize = 256;
+
+/// Reverse dense taps `(ix, iy) -> (sx - 1 - ix, sy - 1 - iy)` into `inline`
+/// when `src.len() <= REV_TAP_INLINE`, or into `spill` (allocated once to
+/// `max_taps`).
+pub(super) fn reverse_taps<'a>(
+    src: &[Complex32],
+    max_taps: usize,
+    inline: &'a mut [Complex32; REV_TAP_INLINE],
+    spill: &'a mut Vec<Complex32>,
+) -> &'a [Complex32] {
+    if src.len() <= REV_TAP_INLINE {
+        for (dst, &tap) in inline[..src.len()].iter_mut().zip(src.iter().rev()) {
+            *dst = tap;
+        }
+        return &inline[..src.len()];
+    }
+    let cap = max_taps.max(src.len());
+    spill.clear();
+    if spill.capacity() < cap {
+        spill.reserve_exact(cap);
+    }
+    spill.extend(src.iter().rev().copied());
+    spill
+}
+
+/// Spread pre-extracted dense `tile_taps` (`support = [sx, sy]`) into `grid`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spread_dense_taps_prepared<T: DenseGridScalar, const COMPENSATED: bool>(
+    grid: &mut [Complex<T>],
+    correction: &mut [Complex32],
+    tile: Tile,
+    location: CellLocation,
+    tile_taps: &[Complex32],
+    support: [u16; 2],
+    conjugate: bool,
+    ramp: Option<PreparedRamp<'_>>,
+    value: Complex<T>,
+) {
+    let [sx, sy] = support.map(usize::from);
+    let (x0, y0) = block_origin(tile, location, [sx / 2, sy / 2]);
+    let block = dense::DenseBlock {
+        nx: tile.shape[0],
+        origin: [x0, y0],
+        support: [sx, sy],
+        taps: tile_taps,
+        conjugate,
+    };
+    dense::spread_dense::<T, COMPENSATED>(grid, correction, &block, ramp, value);
+}
+
+/// Spread two Taylor-term grids with pre-extracted dense `tile_taps`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spread_dense_taps_pair_prepared<T: DenseGridScalar>(
+    grid0: &mut [Complex<T>],
+    grid1: &mut [Complex<T>],
+    tile: Tile,
+    location: CellLocation,
+    tile_taps: &[Complex32],
+    support: [u16; 2],
+    conjugate: bool,
+    ramp: Option<PreparedRamp<'_>>,
+    value0: Complex64,
+    scale1: f64,
+) {
+    let [sx, sy] = support.map(usize::from);
+    let (x0, y0) = block_origin(tile, location, [sx / 2, sy / 2]);
+    let block = dense::DenseBlock {
+        nx: tile.shape[0],
+        origin: [x0, y0],
+        support: [sx, sy],
+        taps: tile_taps,
+        conjugate,
+    };
+    dense::spread_dense_pair::<T>(grid0, grid1, &block, ramp, value0, scale1);
+}
+
+/// [`spread_clipped_prepared`] for pre-extracted dense `tile_taps`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spread_clipped_dense_taps_prepared<T: DenseGridScalar, const COMPENSATED: bool>(
+    grid: &mut [Complex<T>],
+    correction: &mut [Complex32],
+    (tile, cells): (Tile, CellBox),
+    location: CellLocation,
+    tile_taps: &[Complex32],
+    support: [u16; 2],
+    conjugate: bool,
+    ramp: Option<PreparedRamp<'_>>,
+    value: Complex<T>,
+    scratch: &mut Vec<Complex<T>>,
+) {
+    let [hx, hy] = support.map(|s| usize::from(s) / 2);
+    let block = Tile::full([2 * hx + 1, 2 * hy + 1]);
+    scratch.clear();
+    scratch.resize(block.cells(), Complex::default());
+    let centred = CellLocation {
+        x: hx as i64,
+        y: hy as i64,
+        ..location
+    };
+    spread_dense_taps_prepared::<T, false>(
+        scratch,
+        &mut [],
+        block,
+        centred,
+        tile_taps,
+        support,
+        conjugate,
+        ramp,
+        value,
+    );
+    accumulate_clipped::<T, COMPENSATED>(
+        grid,
+        correction,
+        (tile, cells),
+        location,
+        [hx, hy],
+        scratch,
+        block.shape[0],
+    );
+}
+
 /// [`spread`] of a sample of which only the taps on `cells` (grid
 /// coordinates) are gridded ([`Reach::Clipped`](crate::Reach::Clipped)):
 /// the taps are spread into `scratch`, a block of the support alone, and
@@ -205,6 +328,26 @@ pub(super) fn spread_clipped_prepared<T: DenseGridScalar, const COMPENSATED: boo
         ramp,
         value,
     );
+    accumulate_clipped::<T, COMPENSATED>(
+        grid,
+        correction,
+        (tile, cells),
+        location,
+        [hx, hy],
+        scratch,
+        block.shape[0],
+    );
+}
+
+fn accumulate_clipped<T: GridScalar, const COMPENSATED: bool>(
+    grid: &mut [Complex<T>],
+    correction: &mut [Complex32],
+    (tile, cells): (Tile, CellBox),
+    location: CellLocation,
+    [hx, hy]: [usize; 2],
+    scratch: &[Complex<T>],
+    block_nx: usize,
+) {
     // The cells taps may land on, tile-relative.
     let [[x0, x1], [y0, y1]] = [0, 1].map(|axis| {
         let origin = tile.origin[axis] as i64;
@@ -215,7 +358,7 @@ pub(super) fn spread_clipped_prepared<T: DenseGridScalar, const COMPENSATED: boo
     });
     let first_x = location.x - hx as i64 - tile.origin[0] as i64;
     let first_y = location.y - hy as i64 - tile.origin[1] as i64;
-    for (iy, row) in scratch.chunks_exact(block.shape[0]).enumerate() {
+    for (iy, row) in scratch.chunks_exact(block_nx).enumerate() {
         let y = first_y + iy as i64;
         if !(y0..y1).contains(&y) {
             continue;
@@ -341,6 +484,54 @@ pub(super) fn gather_pair_prepared<T: DenseGridScalar>(
         mueller,
     );
     let [sx, sy] = [usize::from(support[0]), usize::from(support[1])];
+    let (x0, y0) = block_origin(tile, location, [sx / 2, sy / 2]);
+    let block = dense::DenseBlock {
+        nx: tile.shape[0],
+        origin: [x0, y0],
+        support: [sx, sy],
+        taps: tile_taps,
+        conjugate,
+    };
+    dense::gather_dense_pair::<T>(grid0, grid1, &block, ramp, powers)
+}
+
+/// Gather from pre-extracted dense `tile_taps` (`support = [sx, sy]`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn gather_dense_taps_prepared<T: DenseGridScalar>(
+    grid: &[Complex<T>],
+    tile: Tile,
+    location: CellLocation,
+    tile_taps: &[Complex32],
+    support: [u16; 2],
+    conjugate: bool,
+    ramp: Option<PreparedRamp<'_>>,
+) -> Complex64 {
+    let [sx, sy] = support.map(usize::from);
+    let (x0, y0) = block_origin(tile, location, [sx / 2, sy / 2]);
+    let block = dense::DenseBlock {
+        nx: tile.shape[0],
+        origin: [x0, y0],
+        support: [sx, sy],
+        taps: tile_taps,
+        conjugate,
+    };
+    dense::gather_dense::<T>(grid, &block, ramp)
+}
+
+/// Gather and combine two Taylor-term planes with pre-extracted dense `tile_taps`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn gather_dense_taps_pair_prepared<T: DenseGridScalar>(
+    grid0: &[Complex<T>],
+    grid1: &[Complex<T>],
+    tile: Tile,
+    location: CellLocation,
+    tile_taps: &[Complex32],
+    support: [u16; 2],
+    conjugate: bool,
+    ramp: Option<PreparedRamp<'_>>,
+    powers: [f64; 2],
+) -> Complex64 {
+    let [sx, sy] = support.map(usize::from);
     let (x0, y0) = block_origin(tile, location, [sx / 2, sy / 2]);
     let block = dense::DenseBlock {
         nx: tile.shape[0],
@@ -898,6 +1089,129 @@ mod tests {
                         "offset ({ox}, {oy}), plane {mueller}, conjugate {conjugate}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn reflected_dense_spread_and_gather_match_conjugated_full_plane() {
+        let oversampling = 4_u16;
+        let support = [7_u16, 9];
+        let [sx, sy] = support.map(usize::from);
+        let [hx, hy] = [sx / 2, sy / 2];
+        let rows = CellLocation::fine_rows(oversampling);
+        let taps_per_tile = sx * sy;
+        let data = (0..rows * rows * taps_per_tile)
+            .map(|i| Complex32::new(noise(3 * i) as f32, noise(3 * i + 1) as f32))
+            .collect::<Vec<_>>();
+        let dense = DenseCell::new(data.into_boxed_slice(), support, oversampling, 1);
+        let taps = dense.layout();
+        let grid_shape = [32_usize, 32];
+        let [nx, ny] = grid_shape;
+        let full_tile = Tile::full(grid_shape);
+        let half_tile = Tile::half_plane(grid_shape, hx);
+        let location = CellLocation {
+            x: 11,
+            y: 13,
+            ox: 1,
+            oy: 3,
+        };
+        let reflected_loc = CellLocation {
+            x: nx as i64 - location.x,
+            y: ny as i64 - location.y,
+            ..location
+        };
+        let TapLayout::Dense { data, .. } = taps else {
+            unreachable!();
+        };
+        let raw_taps = dense_tile(data, support, oversampling, 1, location, 0);
+        let mut inline = [Complex32::default(); REV_TAP_INLINE];
+        let mut spill = Vec::new();
+        let rev = reverse_taps(raw_taps, taps_per_tile, &mut inline, &mut spill);
+
+        let mut full_cache = RampCache::default();
+        let mut ref_cache = RampCache::default();
+        let gradient = [0.37_f32, -0.21];
+        for origin_shift in [0_u8, 1] {
+            for conjugate in [false, true] {
+                let ramp = full_cache.prepare(gradient, location, &taps, origin_shift);
+                let ref_ramp = ref_cache.prepare_reflected(gradient, location, &taps, origin_shift);
+                let value = Complex64::new(0.6, -1.3);
+                let mut full_grid = vec![Complex64::default(); full_tile.cells()];
+                let mut half_grid = vec![Complex64::default(); half_tile.cells()];
+                spread_prepared::<f64, false>(
+                    &mut full_grid,
+                    &mut [],
+                    full_tile,
+                    location,
+                    &taps,
+                    0,
+                    conjugate,
+                    ramp,
+                    value,
+                );
+                spread_dense_taps_prepared::<f64, false>(
+                    &mut half_grid,
+                    &mut [],
+                    half_tile,
+                    reflected_loc,
+                    rev,
+                    support,
+                    !conjugate,
+                    ref_ramp,
+                    value.conj(),
+                );
+                for gy in (location.y as usize - hy)..=(location.y as usize + hy) {
+                    for gx in (location.x as usize - hx)..=(location.x as usize + hx) {
+                        let full_v = full_grid[gy * nx + gx];
+                        let rx = (nx - gx) - half_tile.origin[0];
+                        let ry = (ny - gy) - half_tile.origin[1];
+                        let half_v = half_grid[ry * half_tile.shape[0] + rx];
+                        assert!(
+                            (half_v - full_v.conj()).norm() < 1e-12,
+                            "spread mismatch at ({gx}, {gy}), shift={origin_shift}, conj={conjugate}"
+                        );
+                    }
+                }
+
+                let mut full_model = vec![Complex64::default(); full_tile.cells()];
+                let mut half_model = vec![Complex64::default(); half_tile.cells()];
+                for (i, v) in full_model.iter_mut().enumerate() {
+                    *v = Complex64::new(noise(11 * i), noise(11 * i + 1));
+                }
+                for gy in 0..ny {
+                    for gx in 0..nx {
+                        let rx = nx - gx;
+                        let ry = ny - gy;
+                        if rx >= half_tile.origin[0] && rx <= nx {
+                            half_model[ry * half_tile.shape[0] + (rx - half_tile.origin[0])] =
+                                full_model[gy * nx + gx].conj();
+                        }
+                    }
+                }
+                let expected = gather_prepared::<f64>(
+                    &full_model,
+                    full_tile,
+                    location,
+                    &taps,
+                    0,
+                    conjugate,
+                    ramp,
+                );
+                let got = gather_dense_taps_prepared::<f64>(
+                    &half_model,
+                    half_tile,
+                    reflected_loc,
+                    rev,
+                    support,
+                    !conjugate,
+                    ref_ramp,
+                )
+                .conj();
+                assert!(
+                    (got - expected).norm() < 1e-12,
+                    "gather mismatch shift={origin_shift}, conj={conjugate}: got={got}, expected={expected}"
+                );
             }
         }
     }

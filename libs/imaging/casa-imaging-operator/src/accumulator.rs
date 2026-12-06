@@ -152,6 +152,41 @@ impl Tile {
         }
     }
 
+    /// The whole Hermitian half-plane window `[cx - halo_x, nx] × [0, ny]`
+    /// of a grid with even `grid_shape`, including left halo and Nyquist
+    /// wrap column/row at `x = nx` and `y = ny`.
+    #[must_use]
+    pub const fn half_plane(grid_shape: [usize; 2], halo_x: usize) -> Self {
+        Self::half_plane_rows(grid_shape, halo_x, 0, grid_shape[1] + 1)
+    }
+
+    /// Horizontal strip `[first_row, end_row)` across the Hermitian
+    /// half-plane window of `grid_shape` with `halo_x` columns left of `nx / 2`.
+    #[must_use]
+    pub const fn half_plane_rows(
+        grid_shape: [usize; 2],
+        halo_x: usize,
+        first_row: usize,
+        end_row: usize,
+    ) -> Self {
+        let [nx, ny] = grid_shape;
+        let cx = nx / 2;
+        assert!(
+            nx.is_multiple_of(2) && ny.is_multiple_of(2),
+            "grid extents must be even"
+        );
+        assert!(halo_x <= cx, "half-plane halo exceeds half grid");
+        assert!(
+            first_row < end_row && end_row <= ny + 1,
+            "half-plane tile rows out of range"
+        );
+        let x0 = cx - halo_x;
+        Self {
+            origin: [x0, first_row],
+            shape: [nx - x0 + 1, end_row - first_row],
+        }
+    }
+
     /// Cells in the tile.
     #[must_use]
     pub const fn cells(self) -> usize {
@@ -479,6 +514,21 @@ impl GridStorage {
     }
 }
 
+/// Whether an accumulator covers the full uv grid or the non-negative half-plane
+/// plus left conjugation halo for Hermitian-symmetric gridding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GridDomain {
+    /// Whole `[0, nx) × [0, ny)` padded grid.
+    #[default]
+    Full,
+    /// Non-negative half-plane `[nx / 2 - halo_x, nx] × [0, ny]` storing
+    /// reflected samples directly and Nyquist aliases at `x = nx` and `y = ny`.
+    HalfPlane {
+        /// Kernel half-support halo kept to the left of `x = nx / 2`.
+        halo_x: usize,
+    },
+}
+
 /// Shape of an accumulator: which planes, polarizations, terms and window
 /// it holds, over which geometry.
 ///
@@ -494,6 +544,7 @@ pub struct AccumulatorLayout {
     psf_terms: usize,
     weight_terms: usize,
     tile: Tile,
+    domain: GridDomain,
 }
 
 impl AccumulatorLayout {
@@ -527,6 +578,43 @@ impl AccumulatorLayout {
             psf_terms: if modes.psf { psf_terms } else { 0 },
             weight_terms: if modes.weight { psf_terms } else { 0 },
             tile,
+            domain: GridDomain::Full,
+        }
+    }
+
+    /// Layout holding `modes` on the Hermitian half-plane domain covering
+    /// `halo_x` columns left of `nx / 2` and Nyquist wrap row/column, or
+    /// `tile` within that half-plane window.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_half_plane(
+        geometry: GridGeometry,
+        planes: PlaneRange,
+        pols: usize,
+        modes: ModeSet,
+        data_terms: usize,
+        psf_terms: usize,
+        halo_x: usize,
+        tile: Option<Tile>,
+    ) -> Self {
+        assert!(pols > 0, "an accumulator needs at least one polarization");
+        assert!(data_terms > 0 && psf_terms > 0, "term counts are positive");
+        let full = Tile::half_plane(geometry.grid_shape(), halo_x);
+        let tile = tile.unwrap_or(full);
+        assert!(
+            full.contains(tile),
+            "tile lies outside the half-plane domain"
+        );
+        assert!(tile.cells() > 0, "tile is empty");
+        Self {
+            geometry,
+            planes,
+            pols,
+            data_terms: if modes.data { data_terms } else { 0 },
+            psf_terms: if modes.psf { psf_terms } else { 0 },
+            weight_terms: if modes.weight { psf_terms } else { 0 },
+            tile,
+            domain: GridDomain::HalfPlane { halo_x },
         }
     }
 
@@ -554,10 +642,27 @@ impl AccumulatorLayout {
         self.tile
     }
 
-    /// Whether the window is the whole padded grid.
+    /// Domain covered (full grid or Hermitian half-plane).
+    #[must_use]
+    pub const fn domain(&self) -> GridDomain {
+        self.domain
+    }
+
+    /// Whether this layout stores only the Hermitian half-plane.
+    #[must_use]
+    pub const fn is_half_plane(&self) -> bool {
+        matches!(self.domain, GridDomain::HalfPlane { .. })
+    }
+
+    /// Whether the window is the whole domain (full grid or whole half-plane).
     #[must_use]
     pub fn is_full_grid(&self) -> bool {
-        self.tile == Tile::full(self.geometry.grid_shape())
+        match self.domain {
+            GridDomain::Full => self.tile == Tile::full(self.geometry.grid_shape()),
+            GridDomain::HalfPlane { halo_x } => {
+                self.tile == Tile::half_plane(self.geometry.grid_shape(), halo_x)
+            }
+        }
     }
 
     /// Terms per (plane, polarization) over every held mode.
@@ -742,6 +847,9 @@ impl GridAccumulator {
         let theirs = &other.layout;
         if mine.geometry != theirs.geometry {
             return Err(OperatorError::AccumulatorLayout { reason: "geometry" });
+        }
+        if mine.domain != theirs.domain {
+            return Err(OperatorError::AccumulatorLayout { reason: "domain" });
         }
         if mine.planes != theirs.planes
             || mine.pols != theirs.pols

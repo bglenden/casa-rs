@@ -5,7 +5,8 @@ use std::ops::Range;
 
 use casa_imaging_deconvolution::resident_bytes_per_cell;
 use casa_imaging_operator::{
-    Basis, MeasurementOperator, ModeSet, Placement, PlaneRange, Tile, grid_planning_bytes,
+    Basis, CpuBackend, MeasurementOperator, ModeSet, Placement, PlaneRange, Tile,
+    grid_planning_bytes, half_plane_planning_bytes,
 };
 
 use super::{BackendChoice, BlockShape, PassDomain};
@@ -54,6 +55,40 @@ pub const WEIGHT_SUM_WORK: u64 = 1;
 /// row-work pass both count with it, so their totals cannot drift apart.
 pub(super) fn placement_work([hx, hy]: [u16; 2]) -> u64 {
     (2 * u64::from(hx) + 1) * (2 * u64::from(hy) + 1) + PLACEMENT_WORK
+}
+
+/// Whether `backend` accumulates or degrids `operator` on a Hermitian half-plane
+/// grid in `modes`.
+pub(super) fn domain_uses_half_plane(
+    operator: &MeasurementOperator,
+    modes: ModeSet,
+    backend: BackendChoice,
+) -> bool {
+    backend == BackendChoice::Cpu && operator.supports_half_plane(modes)
+}
+
+/// Grid tile accumulated by `region`: `region.tile` on full planes, or the
+/// half-plane strip extended to row `ny` when `region` holds the top strip so
+/// reflected boundary anchors (`y = 0` reflected to `ny`) land inside the tile.
+pub(super) fn region_tile(
+    operator: &MeasurementOperator,
+    region: &Region,
+    halo: usize,
+    half_plane: bool,
+) -> Tile {
+    if !half_plane {
+        return region.tile;
+    }
+    let grid_shape = operator.geometry().grid_shape();
+    let ny = grid_shape[1];
+    let halo_x = usize::from(operator.cf().max_half_support()[0]);
+    let first = region.rows.start.saturating_sub(halo);
+    let last = if region.rows.end == ny {
+        ny + 1
+    } else {
+        (region.rows.end + halo).min(ny + 1)
+    };
+    Tile::half_plane_rows(grid_shape, halo_x, first, last)
 }
 
 /// How one pass divides an image domain's grid accumulation among owners
@@ -312,8 +347,20 @@ impl WaveDemand<'_> {
                 Partition::Planes { owners } => (*owners).min(self.workers),
                 Partition::Regions { .. } => 1,
             } as u64;
-            transforming = transforming.max(at_once * (grid_cells * 16 + gpols * image_cells * 16));
-            planning = planning.max(grid_planning_bytes(operator.geometry().cells()));
+            let half_plane = domain_uses_half_plane(operator, self.modes, self.backend);
+            let plane_transform = if half_plane {
+                let [nx, ny] = operator.geometry().grid_shape();
+                let half_cells = ((nx / 2 + 1) * ny) as u64;
+                half_cells * 16 + gpols * image_cells * 8
+            } else {
+                grid_cells * 16 + gpols * image_cells * 16
+            };
+            transforming = transforming.max(at_once * plane_transform);
+            planning = planning.max(if half_plane {
+                half_plane_planning_bytes(operator.geometry().grid_shape())
+            } else {
+                grid_planning_bytes(operator.geometry().cells())
+            });
         }
         let sets = if super::pipelines_owners(self.domains, self.backend, self.with_model) {
             self.chunk_sets.max(1)
@@ -399,20 +446,25 @@ impl WaveDemand<'_> {
         let precision = operator.precision();
         let one = PlaneRange::single(0);
         let planes_u64 = u64::from(planes);
-        let layout = |tile: Option<Tile>, modes: ModeSet| {
-            operator
-                .accumulator_layout(one, tile, modes)
-                .bytes(precision) as u64
+        let acc_half_plane = domain_uses_half_plane(operator, self.modes, self.backend);
+        let model_half_plane = domain_uses_half_plane(operator, ModeSet::DATA, self.backend);
+        let acc_layout = |tile: Option<Tile>| {
+            if acc_half_plane {
+                operator.accumulator_layout_half_plane(one, tile, self.modes)
+            } else {
+                operator.accumulator_layout(one, tile, self.modes)
+            }
         };
+        let layout_bytes = |tile: Option<Tile>| acc_layout(tile).bytes(precision) as u64;
         // Host f32 corrections belong to gridding owners, never model grids.
-        let cpu_extra = |tile| {
+        let cpu_extra = |tile: Option<Tile>| {
             casa_imaging_operator::GridAccumulator::cpu_correction_bytes(
-                operator.accumulator_layout(one, tile, self.modes).cells() as u64,
+                acc_layout(tile).cells() as u64,
                 precision,
             )
         };
-        let owner_layout = |tile| {
-            layout(tile, self.modes)
+        let owner_layout = |tile: Option<Tile>| {
+            layout_bytes(tile)
                 + if self.backend == BackendChoice::Metal {
                     0
                 } else {
@@ -423,16 +475,18 @@ impl WaveDemand<'_> {
         let accumulator = owner_layout(None) * planes_u64;
         let (tiles, merging) = match &domain.partition {
             Partition::Planes { .. } => (accumulator, accumulator),
-            Partition::Regions { regions, .. } => {
+            Partition::Regions { regions, halo } => {
                 let tiles = regions
                     .iter()
-                    .map(|region| owner_layout(Some(region.tile)))
+                    .map(|region| {
+                        owner_layout(Some(region_tile(operator, region, *halo, acc_half_plane)))
+                    })
                     .sum::<u64>()
                     * planes_u64;
                 // One owner's tile is the whole grid, which the wave
                 // finishes as it is: both key on the owner count.
                 let merged = if regions.len() > 1 {
-                    (layout(None, self.modes) + cpu_extra(None)) * planes_u64
+                    (layout_bytes(None) + cpu_extra(None)) * planes_u64
                 } else {
                     0
                 };
@@ -480,7 +534,13 @@ impl WaveDemand<'_> {
             } else {
                 1
             };
-            held += copies * layout(None, ModeSet::DATA) * u64::from(model_planes);
+            let model_bytes = if model_half_plane {
+                operator.accumulator_layout_half_plane(one, None, ModeSet::DATA)
+            } else {
+                operator.accumulator_layout(one, None, ModeSet::DATA)
+            }
+            .bytes(precision) as u64;
+            held += copies * model_bytes * u64::from(model_planes);
         }
         if self.backend == BackendChoice::Metal {
             // Each owner's backend keeps a ring and its own copy of every
@@ -489,6 +549,12 @@ impl WaveDemand<'_> {
             held += domain.partition.owners() as u64
                 * (casa_imaging_metal::ring_bytes(npol)
                     + casa_imaging_metal::kernel_bytes(operator.cf()));
+        }
+        if self.backend == BackendChoice::Cpu
+            && (acc_half_plane || (self.with_model && model_half_plane))
+        {
+            held += domain.partition.owners() as u64
+                * CpuBackend::half_plane_scratch_bytes(operator.cf());
         }
         // A domain split among region owners measures its gridding work by
         // anchor row, which the pass hands to the next one's partition
@@ -629,11 +695,15 @@ pub(super) enum Router {
     /// `starts[k]` is owner `k`'s first plane; owner ranges are contiguous.
     Planes { starts: Vec<u32> },
     /// `owner_of_row[y]` owns anchor row `y`; tiles extend `halo` rows.
-    Regions { owner_of_row: Vec<u16>, halo: usize },
+    Regions {
+        owner_of_row: Vec<u16>,
+        halo: usize,
+        half_plane: bool,
+    },
 }
 
 impl Router {
-    pub(super) fn new(partition: &Partition, wave: PlaneRange) -> Self {
+    pub(super) fn new(partition: &Partition, wave: PlaneRange, half_plane: bool) -> Self {
         match partition {
             Partition::Planes { owners } => {
                 let planes = wave.len();
@@ -653,6 +723,7 @@ impl Router {
                 Self::Regions {
                     owner_of_row,
                     halo: *halo,
+                    half_plane,
                 }
             }
         }
@@ -690,6 +761,7 @@ impl Router {
     /// Plane range and tile owner `owner` accumulates in `wave`.
     pub(super) fn target(
         &self,
+        operator: &MeasurementOperator,
         partition: &Partition,
         wave: PlaneRange,
         owner: usize,
@@ -699,9 +771,15 @@ impl Router {
                 let end = starts.get(owner + 1).copied().unwrap_or(wave.end);
                 (PlaneRange::new(starts[owner], end), None)
             }
-            (Self::Regions { .. }, Partition::Regions { regions, .. }) => {
-                (wave, Some(regions[owner].tile))
-            }
+            (
+                Self::Regions {
+                    halo, half_plane, ..
+                },
+                Partition::Regions { regions, .. },
+            ) => (
+                wave,
+                Some(region_tile(operator, &regions[owner], *halo, *half_plane)),
+            ),
             (Self::Regions { .. }, Partition::Planes { .. }) => {
                 unreachable!("router built from this partition")
             }
@@ -725,7 +803,11 @@ impl Router {
                 starts.partition_point(|start| *start <= placement.plane) - 1,
                 None,
             ),
-            Self::Regions { owner_of_row, halo } => {
+            Self::Regions {
+                owner_of_row,
+                halo,
+                half_plane,
+            } => {
                 let cf = operator.cf();
                 let [hx, hy] = cf.gridding_half_support(placement.cf);
                 debug_assert!(
@@ -740,7 +822,11 @@ impl Router {
                 // A clipped support's anchor can lie off the grid
                 // (`GridEdge::Clipped`); the owner of the nearest row holds
                 // every row of it that is on the grid.
-                let row = anchor.y.clamp(0, owner_of_row.len() as i64 - 1) as usize;
+                let row = if *half_plane {
+                    operator.half_plane_anchor_row(anchor)
+                } else {
+                    anchor.y.clamp(0, owner_of_row.len() as i64 - 1) as usize
+                };
                 (
                     usize::from(owner_of_row[row]),
                     Some((row, placement_work([hx, hy]))),
@@ -1024,7 +1110,7 @@ mod tests {
             .expect("a pass that grids the weight image");
         let partition = Partition::regions_balanced(&operator, 3, &weighed);
         let strips = rows_of(&partition);
-        let router = Router::new(&partition, PlaneRange::single(0));
+        let router = Router::new(&partition, PlaneRange::single(0), false);
         assert_eq!(
             router.weight_owner(),
             Some(1),
@@ -1063,7 +1149,7 @@ mod tests {
         let operator = spheroidal_operator();
         let ny = operator.geometry().grid_shape()[1];
         let partition = Partition::regions(&operator, 2);
-        let router = Router::new(&partition, PlaneRange::single(0));
+        let router = Router::new(&partition, PlaneRange::single(0), false);
         let placement = Placement {
             u: 0.0,
             v: 0.0,
@@ -1079,7 +1165,11 @@ mod tests {
         let oversampling = operator.cf().gridding_oversampling(placement.cf);
         let anchor = operator.geometry().locate(0.0, 0.0, oversampling).y as usize;
         assert_eq!(work, Some((anchor, 49 + PLACEMENT_WORK)));
-        let planes = Router::new(&Partition::Planes { owners: 2 }, PlaneRange::single(0));
+        let planes = Router::new(
+            &Partition::Planes { owners: 2 },
+            PlaneRange::single(0),
+            false,
+        );
         assert_eq!(planes.owner_and_work(&operator, &placement).1, None);
 
         // Below the centre, rows of one large kernel's taps per placement;

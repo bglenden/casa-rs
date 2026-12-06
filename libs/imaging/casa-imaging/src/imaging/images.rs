@@ -159,10 +159,15 @@ pub(crate) fn prepare_model(
     generation: &ModelGeneration,
     chart: (usize, Option<FacetBox>),
     planes: PlaneRange,
+    half_plane: bool,
 ) -> Result<PreparedModelGrids, ImagingError> {
     let channel_local = matches!(operator.basis(), Basis::ChannelLocal { .. });
     let images = model_images(generation, chart, planes, channel_local)?;
-    Ok(operator.prepare_model(&images, ModelPrescale::Unit)?)
+    if half_plane {
+        Ok(operator.prepare_model_half_plane(&images, ModelPrescale::Unit)?)
+    } else {
+        Ok(operator.prepare_model(&images, ModelPrescale::Unit)?)
+    }
 }
 
 #[cfg(test)]

@@ -420,6 +420,10 @@ impl<'cf> MetalBackend<'cf> {
     /// A zeroed accumulator for `layout` whose cells live in memory the
     /// device addresses ([`GridStorage::Device`]).
     pub fn accumulator(layout: AccumulatorLayout) -> Result<GridAccumulator, OperatorError> {
+        assert!(
+            !layout.is_half_plane(),
+            "Metal accumulators require full-plane layouts"
+        );
         let device = Device::shared()?;
         let cells = layout.cells();
         let extra = crate::accumulator_extra_bytes(cells as u64) as usize;
@@ -563,9 +567,21 @@ impl<'cf> MetalBackend<'cf> {
         };
         let shape =
             |extent: [usize; 2]| extent.map(|n| u32::try_from(n).expect("grid extent fits u32"));
+        if let Some(model) = targets.model {
+            assert!(
+                !model.is_half_plane(),
+                "Metal kernels require full-plane model grids"
+            );
+        }
         let model_terms = targets.model.map_or(0, AccumulatorLayout::terms);
         let (terms, term_base, term_count, tile) = match &targets.adjoint {
-            Some((layout, range)) => (layout.terms(), range.start, range.len(), layout.tile()),
+            Some((layout, range)) => {
+                assert!(
+                    !layout.is_half_plane(),
+                    "Metal kernels require full-plane accumulators"
+                );
+                (layout.terms(), range.start, range.len(), layout.tile())
+            }
             None => {
                 let model = targets.model.expect("a prediction has model grids");
                 (
