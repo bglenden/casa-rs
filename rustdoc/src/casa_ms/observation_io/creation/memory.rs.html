@@ -250,117 +250,119 @@
 <a href=#250 id=250 data-nosnippet>250</a>                states,
 <a href=#251 id=251 data-nosnippet>251</a>                partitions,
 <a href=#252 id=252 data-nosnippet>252</a>                weight_scale: <span class="kw">_</span>,
-<a href=#253 id=253 data-nosnippet>253</a>            } = map;
-<a href=#254 id=254 data-nosnippet>254</a>            plain(antennas)
-<a href=#255 id=255 data-nosnippet>255</a>                + plain(fields)
-<a href=#256 id=256 data-nosnippet>256</a>                + plain(scans)
-<a href=#257 id=257 data-nosnippet>257</a>                + plain(states)
-<a href=#258 id=258 data-nosnippet>258</a>                + entries(partitions, placement_bytes)
-<a href=#259 id=259 data-nosnippet>259</a>        })
-<a href=#260 id=260 data-nosnippet>260</a>        + plain(intents)
-<a href=#261 id=261 data-nosnippet>261</a>        + strings(modes)
-<a href=#262 id=262 data-nosnippet>262</a>        + entries(contributors, plain)
-<a href=#263 id=263 data-nosnippet>263</a>        + entries(units, units_bytes)
-<a href=#264 id=264 data-nosnippet>264</a>        + entries(losses, |loss| <span class="kw">match </span>loss {
-<a href=#265 id=265 data-nosnippet>265</a>            Loss::DataGroup(what)
-<a href=#266 id=266 data-nosnippet>266</a>            | Loss::Table(what)
-<a href=#267 id=267 data-nosnippet>267</a>            | Loss::Column(what)
-<a href=#268 id=268 data-nosnippet>268</a>            | Loss::Defaulted(what) =&gt; what.capacity(),
-<a href=#269 id=269 data-nosnippet>269</a>            Loss::Sigma
-<a href=#270 id=270 data-nosnippet>270</a>            | Loss::SigmaDerived
-<a href=#271 id=271 data-nosnippet>271</a>            | Loss::RowFlags
-<a href=#272 id=272 data-nosnippet>272</a>            | Loss::FlagCategories
-<a href=#273 id=273 data-nosnippet>273</a>            | Loss::UnusedAntennas(<span class="kw">_</span>) =&gt; <span class="number">0</span>,
-<a href=#274 id=274 data-nosnippet>274</a>        })
-<a href=#275 id=275 data-nosnippet>275</a>        + strings(notices)
-<a href=#276 id=276 data-nosnippet>276</a>}
-<a href=#277 id=277 data-nosnippet>277</a>
-<a href=#278 id=278 data-nosnippet>278</a><span class="kw">fn </span>placement_bytes(placement: <span class="kw-2">&amp;</span>Placement) -&gt; usize {
-<a href=#279 id=279 data-nosnippet>279</a>    <span class="kw">let </span>Placement {
-<a href=#280 id=280 data-nosnippet>280</a>        output: <span class="kw">_</span>,
-<a href=#281 id=281 data-nosnippet>281</a>        state,
-<a href=#282 id=282 data-nosnippet>282</a>        processor: <span class="kw">_</span>,
-<a href=#283 id=283 data-nosnippet>283</a>        scan_offset: <span class="kw">_</span>,
-<a href=#284 id=284 data-nosnippet>284</a>        groups,
-<a href=#285 id=285 data-nosnippet>285</a>        columns,
-<a href=#286 id=286 data-nosnippet>286</a>    } = placement;
-<a href=#287 id=287 data-nosnippet>287</a>    <span class="kw">let </span>states = <span class="kw">match </span>state {
-<a href=#288 id=288 data-nosnippet>288</a>        StateIds::PerRow(states) =&gt; plain(states),
-<a href=#289 id=289 data-nosnippet>289</a>        StateIds::One(<span class="kw">_</span>) | StateIds::Intents =&gt; <span class="number">0</span>,
-<a href=#290 id=290 data-nosnippet>290</a>    };
-<a href=#291 id=291 data-nosnippet>291</a>    states + strings(groups) + plain(columns)
-<a href=#292 id=292 data-nosnippet>292</a>}
-<a href=#293 id=293 data-nosnippet>293</a>
-<a href=#294 id=294 data-nosnippet>294</a><span class="doccomment">/// The heap a copy of `history` holds: its rows and their strings.
-<a href=#295 id=295 data-nosnippet>295</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>history_bytes(history: <span class="kw-2">&amp;</span>[HistoryRow]) -&gt; usize {
-<a href=#296 id=296 data-nosnippet>296</a>    history
-<a href=#297 id=297 data-nosnippet>297</a>        .iter()
-<a href=#298 id=298 data-nosnippet>298</a>        .map(|row| {
-<a href=#299 id=299 data-nosnippet>299</a>            <span class="kw">let </span>HistoryRow {
-<a href=#300 id=300 data-nosnippet>300</a>                time_s: <span class="kw">_</span>,
-<a href=#301 id=301 data-nosnippet>301</a>                observation: <span class="kw">_</span>,
-<a href=#302 id=302 data-nosnippet>302</a>                message,
-<a href=#303 id=303 data-nosnippet>303</a>                priority,
-<a href=#304 id=304 data-nosnippet>304</a>                origin,
-<a href=#305 id=305 data-nosnippet>305</a>                application,
-<a href=#306 id=306 data-nosnippet>306</a>                parameters,
-<a href=#307 id=307 data-nosnippet>307</a>                command,
-<a href=#308 id=308 data-nosnippet>308</a>            } = row;
-<a href=#309 id=309 data-nosnippet>309</a>            size_of::&lt;HistoryRow&gt;()
-<a href=#310 id=310 data-nosnippet>310</a>                + message.len()
-<a href=#311 id=311 data-nosnippet>311</a>                + priority.len()
-<a href=#312 id=312 data-nosnippet>312</a>                + origin.len()
-<a href=#313 id=313 data-nosnippet>313</a>                + application.len()
-<a href=#314 id=314 data-nosnippet>314</a>                + parameters
-<a href=#315 id=315 data-nosnippet>315</a>                    .iter()
-<a href=#316 id=316 data-nosnippet>316</a>                    .chain(command)
-<a href=#317 id=317 data-nosnippet>317</a>                    .map(|line| size_of::&lt;String&gt;() + line.len())
-<a href=#318 id=318 data-nosnippet>318</a>                    .sum::&lt;usize&gt;()
-<a href=#319 id=319 data-nosnippet>319</a>        })
-<a href=#320 id=320 data-nosnippet>320</a>        .sum()
-<a href=#321 id=321 data-nosnippet>321</a>}
-<a href=#322 id=322 data-nosnippet>322</a>
-<a href=#323 id=323 data-nosnippet>323</a><span class="doccomment">/// What the created `HISTORY` table holds of `history` until it is saved:
-<a href=#324 id=324 data-nosnippet>324</a>/// each row's record ([`HISTORY_ROW_BYTES`]) and its strings, and the
-<a href=#325 id=325 data-nosnippet>325</a>/// strings again as the save encodes them.
-<a href=#326 id=326 data-nosnippet>326</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>history_table_bytes(history: <span class="kw-2">&amp;</span>[HistoryRow]) -&gt; usize {
-<a href=#327 id=327 data-nosnippet>327</a>    history.len() * HISTORY_ROW_BYTES + <span class="number">2 </span>* history_bytes(history)
-<a href=#328 id=328 data-nosnippet>328</a>}
-<a href=#329 id=329 data-nosnippet>329</a>
-<a href=#330 id=330 data-nosnippet>330</a><span class="attr">#[cfg(test)]
-<a href=#331 id=331 data-nosnippet>331</a></span><span class="kw">mod </span>tests {
-<a href=#332 id=332 data-nosnippet>332</a>    <span class="kw">use </span>casa_observation::ObservationError;
-<a href=#333 id=333 data-nosnippet>333</a>
-<a href=#334 id=334 data-nosnippet>334</a>    <span class="kw">use </span><span class="kw">super</span>::Ledger;
+<a href=#253 id=253 data-nosnippet>253</a>                baseline_order: <span class="kw">_</span>,
+<a href=#254 id=254 data-nosnippet>254</a>            } = map;
+<a href=#255 id=255 data-nosnippet>255</a>            plain(antennas)
+<a href=#256 id=256 data-nosnippet>256</a>                + plain(fields)
+<a href=#257 id=257 data-nosnippet>257</a>                + plain(scans)
+<a href=#258 id=258 data-nosnippet>258</a>                + plain(states)
+<a href=#259 id=259 data-nosnippet>259</a>                + entries(partitions, placement_bytes)
+<a href=#260 id=260 data-nosnippet>260</a>        })
+<a href=#261 id=261 data-nosnippet>261</a>        + plain(intents)
+<a href=#262 id=262 data-nosnippet>262</a>        + strings(modes)
+<a href=#263 id=263 data-nosnippet>263</a>        + entries(contributors, plain)
+<a href=#264 id=264 data-nosnippet>264</a>        + entries(units, units_bytes)
+<a href=#265 id=265 data-nosnippet>265</a>        + entries(losses, |loss| <span class="kw">match </span>loss {
+<a href=#266 id=266 data-nosnippet>266</a>            Loss::DataGroup(what)
+<a href=#267 id=267 data-nosnippet>267</a>            | Loss::Table(what)
+<a href=#268 id=268 data-nosnippet>268</a>            | Loss::Column(what)
+<a href=#269 id=269 data-nosnippet>269</a>            | Loss::Defaulted(what) =&gt; what.capacity(),
+<a href=#270 id=270 data-nosnippet>270</a>            Loss::Sigma
+<a href=#271 id=271 data-nosnippet>271</a>            | Loss::SigmaDerived
+<a href=#272 id=272 data-nosnippet>272</a>            | Loss::RowFlags
+<a href=#273 id=273 data-nosnippet>273</a>            | Loss::FlagCategories
+<a href=#274 id=274 data-nosnippet>274</a>            | Loss::UnusedAntennas(<span class="kw">_</span>) =&gt; <span class="number">0</span>,
+<a href=#275 id=275 data-nosnippet>275</a>        })
+<a href=#276 id=276 data-nosnippet>276</a>        + strings(notices)
+<a href=#277 id=277 data-nosnippet>277</a>}
+<a href=#278 id=278 data-nosnippet>278</a>
+<a href=#279 id=279 data-nosnippet>279</a><span class="kw">fn </span>placement_bytes(placement: <span class="kw-2">&amp;</span>Placement) -&gt; usize {
+<a href=#280 id=280 data-nosnippet>280</a>    <span class="kw">let </span>Placement {
+<a href=#281 id=281 data-nosnippet>281</a>        output: <span class="kw">_</span>,
+<a href=#282 id=282 data-nosnippet>282</a>        state,
+<a href=#283 id=283 data-nosnippet>283</a>        processor: <span class="kw">_</span>,
+<a href=#284 id=284 data-nosnippet>284</a>        scan_offset: <span class="kw">_</span>,
+<a href=#285 id=285 data-nosnippet>285</a>        groups,
+<a href=#286 id=286 data-nosnippet>286</a>        columns,
+<a href=#287 id=287 data-nosnippet>287</a>        reversed: <span class="kw">_</span>,
+<a href=#288 id=288 data-nosnippet>288</a>    } = placement;
+<a href=#289 id=289 data-nosnippet>289</a>    <span class="kw">let </span>states = <span class="kw">match </span>state {
+<a href=#290 id=290 data-nosnippet>290</a>        StateIds::PerRow(states) =&gt; plain(states),
+<a href=#291 id=291 data-nosnippet>291</a>        StateIds::One(<span class="kw">_</span>) | StateIds::Intents =&gt; <span class="number">0</span>,
+<a href=#292 id=292 data-nosnippet>292</a>    };
+<a href=#293 id=293 data-nosnippet>293</a>    states + strings(groups) + plain(columns)
+<a href=#294 id=294 data-nosnippet>294</a>}
+<a href=#295 id=295 data-nosnippet>295</a>
+<a href=#296 id=296 data-nosnippet>296</a><span class="doccomment">/// The heap a copy of `history` holds: its rows and their strings.
+<a href=#297 id=297 data-nosnippet>297</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>history_bytes(history: <span class="kw-2">&amp;</span>[HistoryRow]) -&gt; usize {
+<a href=#298 id=298 data-nosnippet>298</a>    history
+<a href=#299 id=299 data-nosnippet>299</a>        .iter()
+<a href=#300 id=300 data-nosnippet>300</a>        .map(|row| {
+<a href=#301 id=301 data-nosnippet>301</a>            <span class="kw">let </span>HistoryRow {
+<a href=#302 id=302 data-nosnippet>302</a>                time_s: <span class="kw">_</span>,
+<a href=#303 id=303 data-nosnippet>303</a>                observation: <span class="kw">_</span>,
+<a href=#304 id=304 data-nosnippet>304</a>                message,
+<a href=#305 id=305 data-nosnippet>305</a>                priority,
+<a href=#306 id=306 data-nosnippet>306</a>                origin,
+<a href=#307 id=307 data-nosnippet>307</a>                application,
+<a href=#308 id=308 data-nosnippet>308</a>                parameters,
+<a href=#309 id=309 data-nosnippet>309</a>                command,
+<a href=#310 id=310 data-nosnippet>310</a>            } = row;
+<a href=#311 id=311 data-nosnippet>311</a>            size_of::&lt;HistoryRow&gt;()
+<a href=#312 id=312 data-nosnippet>312</a>                + message.len()
+<a href=#313 id=313 data-nosnippet>313</a>                + priority.len()
+<a href=#314 id=314 data-nosnippet>314</a>                + origin.len()
+<a href=#315 id=315 data-nosnippet>315</a>                + application.len()
+<a href=#316 id=316 data-nosnippet>316</a>                + parameters
+<a href=#317 id=317 data-nosnippet>317</a>                    .iter()
+<a href=#318 id=318 data-nosnippet>318</a>                    .chain(command)
+<a href=#319 id=319 data-nosnippet>319</a>                    .map(|line| size_of::&lt;String&gt;() + line.len())
+<a href=#320 id=320 data-nosnippet>320</a>                    .sum::&lt;usize&gt;()
+<a href=#321 id=321 data-nosnippet>321</a>        })
+<a href=#322 id=322 data-nosnippet>322</a>        .sum()
+<a href=#323 id=323 data-nosnippet>323</a>}
+<a href=#324 id=324 data-nosnippet>324</a>
+<a href=#325 id=325 data-nosnippet>325</a><span class="doccomment">/// What the created `HISTORY` table holds of `history` until it is saved:
+<a href=#326 id=326 data-nosnippet>326</a>/// each row's record ([`HISTORY_ROW_BYTES`]) and its strings, and the
+<a href=#327 id=327 data-nosnippet>327</a>/// strings again as the save encodes them.
+<a href=#328 id=328 data-nosnippet>328</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>history_table_bytes(history: <span class="kw-2">&amp;</span>[HistoryRow]) -&gt; usize {
+<a href=#329 id=329 data-nosnippet>329</a>    history.len() * HISTORY_ROW_BYTES + <span class="number">2 </span>* history_bytes(history)
+<a href=#330 id=330 data-nosnippet>330</a>}
+<a href=#331 id=331 data-nosnippet>331</a>
+<a href=#332 id=332 data-nosnippet>332</a><span class="attr">#[cfg(test)]
+<a href=#333 id=333 data-nosnippet>333</a></span><span class="kw">mod </span>tests {
+<a href=#334 id=334 data-nosnippet>334</a>    <span class="kw">use </span>casa_observation::ObservationError;
 <a href=#335 id=335 data-nosnippet>335</a>
-<a href=#336 id=336 data-nosnippet>336</a>    <span class="attr">#[test]
-<a href=#337 id=337 data-nosnippet>337</a>    </span><span class="kw">fn </span>a_ledger_refuses_beyond_its_budget_with_nothing_more_held() {
-<a href=#338 id=338 data-nosnippet>338</a>        <span class="kw">let </span><span class="kw-2">mut </span>ledger = Ledger::new(<span class="number">100</span>);
-<a href=#339 id=339 data-nosnippet>339</a>        ledger.admit(<span class="string">"first"</span>, <span class="number">60</span>).expect(<span class="string">"within"</span>);
-<a href=#340 id=340 data-nosnippet>340</a>        <span class="kw">let </span>refused = ledger.admit(<span class="string">"second"</span>, <span class="number">41</span>);
-<a href=#341 id=341 data-nosnippet>341</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(
-<a href=#342 id=342 data-nosnippet>342</a>            refused,
-<a href=#343 id=343 data-nosnippet>343</a>            <span class="prelude-val">Err</span>(ObservationError::OverBudget {
-<a href=#344 id=344 data-nosnippet>344</a>                what: <span class="string">"second"</span>,
-<a href=#345 id=345 data-nosnippet>345</a>                required: <span class="number">101</span>,
-<a href=#346 id=346 data-nosnippet>346</a>                budget: <span class="number">100
-<a href=#347 id=347 data-nosnippet>347</a>            </span>})
-<a href=#348 id=348 data-nosnippet>348</a>        ));
-<a href=#349 id=349 data-nosnippet>349</a>        <span class="macro">assert_eq!</span>(ledger.held(), <span class="number">60</span>);
-<a href=#350 id=350 data-nosnippet>350</a>        ledger
-<a href=#351 id=351 data-nosnippet>351</a>            .during(<span class="string">"transient"</span>, <span class="number">40</span>, |ledger| {
-<a href=#352 id=352 data-nosnippet>352</a>                <span class="macro">assert_eq!</span>(ledger.held(), <span class="number">100</span>);
-<a href=#353 id=353 data-nosnippet>353</a>                <span class="prelude-val">Ok</span>(())
-<a href=#354 id=354 data-nosnippet>354</a>            })
-<a href=#355 id=355 data-nosnippet>355</a>            .expect(<span class="string">"within"</span>);
-<a href=#356 id=356 data-nosnippet>356</a>        <span class="macro">assert_eq!</span>((ledger.held(), ledger.peak()), (<span class="number">60</span>, <span class="number">100</span>));
-<a href=#357 id=357 data-nosnippet>357</a>        ledger.admit(<span class="string">"bounded"</span>, <span class="number">30</span>).expect(<span class="string">"within"</span>);
-<a href=#358 id=358 data-nosnippet>358</a>        ledger
-<a href=#359 id=359 data-nosnippet>359</a>            .trim(<span class="string">"bounded"</span>, <span class="number">30</span>, <span class="number">10</span>)
-<a href=#360 id=360 data-nosnippet>360</a>            .expect(<span class="string">"a bound trimmed down"</span>);
-<a href=#361 id=361 data-nosnippet>361</a>        <span class="macro">assert_eq!</span>(ledger.held(), <span class="number">70</span>);
-<a href=#362 id=362 data-nosnippet>362</a>        ledger.release(<span class="number">70</span>);
-<a href=#363 id=363 data-nosnippet>363</a>        <span class="macro">assert_eq!</span>(ledger.held(), <span class="number">0</span>);
-<a href=#364 id=364 data-nosnippet>364</a>    }
-<a href=#365 id=365 data-nosnippet>365</a>}
+<a href=#336 id=336 data-nosnippet>336</a>    <span class="kw">use </span><span class="kw">super</span>::Ledger;
+<a href=#337 id=337 data-nosnippet>337</a>
+<a href=#338 id=338 data-nosnippet>338</a>    <span class="attr">#[test]
+<a href=#339 id=339 data-nosnippet>339</a>    </span><span class="kw">fn </span>a_ledger_refuses_beyond_its_budget_with_nothing_more_held() {
+<a href=#340 id=340 data-nosnippet>340</a>        <span class="kw">let </span><span class="kw-2">mut </span>ledger = Ledger::new(<span class="number">100</span>);
+<a href=#341 id=341 data-nosnippet>341</a>        ledger.admit(<span class="string">"first"</span>, <span class="number">60</span>).expect(<span class="string">"within"</span>);
+<a href=#342 id=342 data-nosnippet>342</a>        <span class="kw">let </span>refused = ledger.admit(<span class="string">"second"</span>, <span class="number">41</span>);
+<a href=#343 id=343 data-nosnippet>343</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(
+<a href=#344 id=344 data-nosnippet>344</a>            refused,
+<a href=#345 id=345 data-nosnippet>345</a>            <span class="prelude-val">Err</span>(ObservationError::OverBudget {
+<a href=#346 id=346 data-nosnippet>346</a>                what: <span class="string">"second"</span>,
+<a href=#347 id=347 data-nosnippet>347</a>                required: <span class="number">101</span>,
+<a href=#348 id=348 data-nosnippet>348</a>                budget: <span class="number">100
+<a href=#349 id=349 data-nosnippet>349</a>            </span>})
+<a href=#350 id=350 data-nosnippet>350</a>        ));
+<a href=#351 id=351 data-nosnippet>351</a>        <span class="macro">assert_eq!</span>(ledger.held(), <span class="number">60</span>);
+<a href=#352 id=352 data-nosnippet>352</a>        ledger
+<a href=#353 id=353 data-nosnippet>353</a>            .during(<span class="string">"transient"</span>, <span class="number">40</span>, |ledger| {
+<a href=#354 id=354 data-nosnippet>354</a>                <span class="macro">assert_eq!</span>(ledger.held(), <span class="number">100</span>);
+<a href=#355 id=355 data-nosnippet>355</a>                <span class="prelude-val">Ok</span>(())
+<a href=#356 id=356 data-nosnippet>356</a>            })
+<a href=#357 id=357 data-nosnippet>357</a>            .expect(<span class="string">"within"</span>);
+<a href=#358 id=358 data-nosnippet>358</a>        <span class="macro">assert_eq!</span>((ledger.held(), ledger.peak()), (<span class="number">60</span>, <span class="number">100</span>));
+<a href=#359 id=359 data-nosnippet>359</a>        ledger.admit(<span class="string">"bounded"</span>, <span class="number">30</span>).expect(<span class="string">"within"</span>);
+<a href=#360 id=360 data-nosnippet>360</a>        ledger
+<a href=#361 id=361 data-nosnippet>361</a>            .trim(<span class="string">"bounded"</span>, <span class="number">30</span>, <span class="number">10</span>)
+<a href=#362 id=362 data-nosnippet>362</a>            .expect(<span class="string">"a bound trimmed down"</span>);
+<a href=#363 id=363 data-nosnippet>363</a>        <span class="macro">assert_eq!</span>(ledger.held(), <span class="number">70</span>);
+<a href=#364 id=364 data-nosnippet>364</a>        ledger.release(<span class="number">70</span>);
+<a href=#365 id=365 data-nosnippet>365</a>        <span class="macro">assert_eq!</span>(ledger.held(), <span class="number">0</span>);
+<a href=#366 id=366 data-nosnippet>366</a>    }
+<a href=#367 id=367 data-nosnippet>367</a>}
 </code></pre></div></section></main></body></html>

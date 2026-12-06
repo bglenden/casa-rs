@@ -16,7 +16,7 @@
 <a href=#16 id=16 data-nosnippet>16</a><span class="kw">use </span><span class="kw">super</span>::inputs::Input;
 <a href=#17 id=17 data-nosnippet>17</a><span class="kw">use </span><span class="kw">super</span>::lockstep::{Sizing, WEIGHTS};
 <a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span><span class="kw">super</span>::memory::{Ledger, grid_bytes};
-<a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span><span class="kw">super</span>::msv2_rows::{Occupancy, Spans, acquired};
+<a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span><span class="kw">super</span>::msv2_rows::{Occupancy, RowMap, Spans, acquired};
 <a href=#20 id=20 data-nosnippet>20</a><span class="kw">use super</span>::{PaddingRows, lockstep};
 <a href=#21 id=21 data-nosnippet>21</a><span class="kw">use </span><span class="kw">crate</span>::observation_io::update::request_error;
 <a href=#22 id=22 data-nosnippet>22</a>
@@ -364,7 +364,7 @@
 <a href=#364 id=364 data-nosnippet>364</a>            ledger.during(<span class="string">"a weights batch"</span>, batch, |<span class="kw">_</span>| {
 <a href=#365 id=365 data-nosnippet>365</a>                count += contributor(
 <a href=#366 id=366 data-nosnippet>366</a>                    (source, <span class="kw-2">*</span>id, <span class="kw-2">&amp;</span>groups, budget),
-<a href=#367 id=367 data-nosnippet>367</a>                    (combination, baselines, <span class="kw-2">&amp;</span>map.antennas),
+<a href=#367 id=367 data-nosnippet>367</a>                    (combination, baselines, map),
 <a href=#368 id=368 data-nosnippet>368</a>                    <span class="kw-2">&amp;mut </span>filled,
 <a href=#369 id=369 data-nosnippet>369</a>                    (<span class="kw-2">&amp;</span>contributors[..position], <span class="kw-2">*</span>input),
 <a href=#370 id=370 data-nosnippet>370</a>                )<span class="question-mark">?</span>;
@@ -378,10 +378,10 @@
 <a href=#378 id=378 data-nosnippet>378</a><span class="doccomment">/// The acquisitions of one contributor (input `input`, partition `id` of
 <a href=#379 id=379 data-nosnippet>379</a>/// `observation`, read in batches of `budget`), each marked in `filled`
 <a href=#380 id=380 data-nosnippet>380</a>/// when it is not empty and refused where it is already marked, naming the
-<a href=#381 id=381 data-nosnippet>381</a>/// `earlier` contributors; antennas are the output's through `antennas`.
+<a href=#381 id=381 data-nosnippet>381</a>/// `earlier` contributors; baselines are the output's through `map`.
 <a href=#382 id=382 data-nosnippet>382</a></span><span class="kw">fn </span>contributor(
 <a href=#383 id=383 data-nosnippet>383</a>    (source, id, groups, budget): (<span class="kw-2">&amp;</span>Input, casa_observation::PartitionId, <span class="kw-2">&amp;</span>[String], usize),
-<a href=#384 id=384 data-nosnippet>384</a>    (combination, baselines, antennas): (<span class="kw-2">&amp;</span>Combination, <span class="kw-2">&amp;</span>[OrderedBaseline], <span class="kw-2">&amp;</span>[i32]),
+<a href=#384 id=384 data-nosnippet>384</a>    (combination, baselines, map): (<span class="kw-2">&amp;</span>Combination, <span class="kw-2">&amp;</span>[OrderedBaseline], <span class="kw-2">&amp;</span>RowMap),
 <a href=#385 id=385 data-nosnippet>385</a>    filled: <span class="kw-2">&amp;mut </span>[u64],
 <a href=#386 id=386 data-nosnippet>386</a>    (earlier, input): (<span class="kw-2">&amp;</span>[(usize, casa_observation::PartitionId)], usize),
 <a href=#387 id=387 data-nosnippet>387</a>) -&gt; <span class="prelude-ty">Result</span>&lt;usize, ObservationError&gt; {
@@ -418,31 +418,25 @@
 <a href=#418 id=418 data-nosnippet>418</a>                    <span class="kw">continue</span>;
 <a href=#419 id=419 data-nosnippet>419</a>                }
 <a href=#420 id=420 data-nosnippet>420</a>                <span class="kw">let </span>time = combination.time(stored_time)<span class="question-mark">?</span>;
-<a href=#421 id=421 data-nosnippet>421</a>                <span class="kw">let </span>antenna = |antenna: casa_observation::AntennaId| {
-<a href=#422 id=422 data-nosnippet>422</a>                    casa_observation::AntennaId(antennas[antenna.<span class="number">0 </span><span class="kw">as </span>usize] <span class="kw">as </span>u32)
-<a href=#423 id=423 data-nosnippet>423</a>                };
-<a href=#424 id=424 data-nosnippet>424</a>                <span class="kw">let </span>remapped = OrderedBaseline {
-<a href=#425 id=425 data-nosnippet>425</a>                    antenna1: antenna(baseline.antenna1),
-<a href=#426 id=426 data-nosnippet>426</a>                    antenna2: antenna(baseline.antenna2),
-<a href=#427 id=427 data-nosnippet>427</a>                };
-<a href=#428 id=428 data-nosnippet>428</a>                <span class="kw">let </span>b = baselines
-<a href=#429 id=429 data-nosnippet>429</a>                    .binary_search(<span class="kw-2">&amp;</span>remapped)
-<a href=#430 id=430 data-nosnippet>430</a>                    .map_err(|<span class="kw">_</span>| request_error(<span class="string">"a batch's baseline is not on its grid"</span>))<span class="question-mark">?</span>;
-<a href=#431 id=431 data-nosnippet>431</a>                <span class="kw">let </span>cell = time * baselines.len() + b;
-<a href=#432 id=432 data-nosnippet>432</a>                <span class="kw">let </span>(word, bit) = (cell / <span class="number">64</span>, <span class="number">1_u64 </span>&lt;&lt; (cell % <span class="number">64</span>));
-<a href=#433 id=433 data-nosnippet>433</a>                <span class="kw">if </span>filled[word] &amp; bit != <span class="number">0 </span>{
-<a href=#434 id=434 data-nosnippet>434</a>                    <span class="kw">let </span>earlier: Vec&lt;usize&gt; = earlier.iter().map(|(input, <span class="kw">_</span>)| <span class="kw-2">*</span>input).collect();
-<a href=#435 id=435 data-nosnippet>435</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(request_error(<span class="macro">format!</span>(
-<a href=#436 id=436 data-nosnippet>436</a>                        <span class="string">"input {input} acquires baseline {}-{} at {} s, which input(s) {earlier:?} \
-<a href=#437 id=437 data-nosnippet>437</a>                     also acquire; an MSv2 holds one row there"</span>,
-<a href=#438 id=438 data-nosnippet>438</a>                        remapped.antenna1.<span class="number">0</span>, remapped.antenna2.<span class="number">0</span>, combination.times[time]
-<a href=#439 id=439 data-nosnippet>439</a>                    )));
-<a href=#440 id=440 data-nosnippet>440</a>                }
-<a href=#441 id=441 data-nosnippet>441</a>                filled[word] |= bit;
-<a href=#442 id=442 data-nosnippet>442</a>            }
-<a href=#443 id=443 data-nosnippet>443</a>            <span class="prelude-val">Ok</span>(())
-<a href=#444 id=444 data-nosnippet>444</a>        },
-<a href=#445 id=445 data-nosnippet>445</a>    )<span class="question-mark">?</span>;
-<a href=#446 id=446 data-nosnippet>446</a>    <span class="prelude-val">Ok</span>(count)
-<a href=#447 id=447 data-nosnippet>447</a>}
+<a href=#421 id=421 data-nosnippet>421</a>                <span class="kw">let </span>(remapped, <span class="kw">_</span>) = map.baseline(baseline);
+<a href=#422 id=422 data-nosnippet>422</a>                <span class="kw">let </span>b = baselines
+<a href=#423 id=423 data-nosnippet>423</a>                    .binary_search(<span class="kw-2">&amp;</span>remapped)
+<a href=#424 id=424 data-nosnippet>424</a>                    .map_err(|<span class="kw">_</span>| request_error(<span class="string">"a batch's baseline is not on its grid"</span>))<span class="question-mark">?</span>;
+<a href=#425 id=425 data-nosnippet>425</a>                <span class="kw">let </span>cell = time * baselines.len() + b;
+<a href=#426 id=426 data-nosnippet>426</a>                <span class="kw">let </span>(word, bit) = (cell / <span class="number">64</span>, <span class="number">1_u64 </span>&lt;&lt; (cell % <span class="number">64</span>));
+<a href=#427 id=427 data-nosnippet>427</a>                <span class="kw">if </span>filled[word] &amp; bit != <span class="number">0 </span>{
+<a href=#428 id=428 data-nosnippet>428</a>                    <span class="kw">let </span>earlier: Vec&lt;usize&gt; = earlier.iter().map(|(input, <span class="kw">_</span>)| <span class="kw-2">*</span>input).collect();
+<a href=#429 id=429 data-nosnippet>429</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(request_error(<span class="macro">format!</span>(
+<a href=#430 id=430 data-nosnippet>430</a>                        <span class="string">"input {input} acquires baseline {}-{} at {} s, which input(s) {earlier:?} \
+<a href=#431 id=431 data-nosnippet>431</a>                     also acquire; an MSv2 holds one row there"</span>,
+<a href=#432 id=432 data-nosnippet>432</a>                        remapped.antenna1.<span class="number">0</span>, remapped.antenna2.<span class="number">0</span>, combination.times[time]
+<a href=#433 id=433 data-nosnippet>433</a>                    )));
+<a href=#434 id=434 data-nosnippet>434</a>                }
+<a href=#435 id=435 data-nosnippet>435</a>                filled[word] |= bit;
+<a href=#436 id=436 data-nosnippet>436</a>            }
+<a href=#437 id=437 data-nosnippet>437</a>            <span class="prelude-val">Ok</span>(())
+<a href=#438 id=438 data-nosnippet>438</a>        },
+<a href=#439 id=439 data-nosnippet>439</a>    )<span class="question-mark">?</span>;
+<a href=#440 id=440 data-nosnippet>440</a>    <span class="prelude-val">Ok</span>(count)
+<a href=#441 id=441 data-nosnippet>441</a>}
 </code></pre></div></section></main></body></html>

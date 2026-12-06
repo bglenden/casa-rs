@@ -15,7 +15,7 @@
 <a href=#15 id=15 data-nosnippet>15</a><span class="kw">use </span><span class="kw">crate</span>::normalization::{
 <a href=#16 id=16 data-nosnippet>16</a>    MosaicSensitivity, ResidualFamily, normalize_plane, normalized_psf_value, psf_peak,
 <a href=#17 id=17 data-nosnippet>17</a>};
-<a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span><span class="kw">crate</span>::restore::{fft_convolve, gaussian_beam_image, rescale_residual_to_beam};
+<a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span><span class="kw">crate</span>::restore::{RestorationFft, rescale_residual_to_beam};
 <a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span><span class="kw">crate</span>::source::ContinuumProductInputs;
 <a href=#20 id=20 data-nosnippet>20</a>
 <a href=#21 id=21 data-nosnippet>21</a><span class="kw">mod </span>blank;
@@ -319,7 +319,7 @@
 <a href=#319 id=319 data-nosnippet>319</a>    shape: [usize; <span class="number">2</span>],
 <a href=#320 id=320 data-nosnippet>320</a>    cell_size_rad: [f64; <span class="number">2</span>],
 <a href=#321 id=321 data-nosnippet>321</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;Vec&lt;f32&gt;&gt;, ProductsError&gt; {
-<a href=#322 id=322 data-nosnippet>322</a>    <span class="kw">let </span>kernel = gaussian_beam_image(shape, <span class="kw-2">&amp;</span>beam, cell_size_rad);
+<a href=#322 id=322 data-nosnippet>322</a>    <span class="kw">let </span><span class="kw-2">mut </span>fft = RestorationFft::for_taylor(shape);
 <a href=#323 id=323 data-nosnippet>323</a>    model
 <a href=#324 id=324 data-nosnippet>324</a>        .iter()
 <a href=#325 id=325 data-nosnippet>325</a>        .zip(principal_residual)
@@ -332,7 +332,7 @@
 <a href=#332 id=332 data-nosnippet>332</a>                    </span>.into_values();
 <a href=#333 id=333 data-nosnippet>333</a>                rescaled.as_slice()
 <a href=#334 id=334 data-nosnippet>334</a>            };
-<a href=#335 id=335 data-nosnippet>335</a>            <span class="kw">let </span><span class="kw-2">mut </span>image = fft_convolve(model, kernel.as_slice().expect(<span class="string">"contiguous"</span>), shape);
+<a href=#335 id=335 data-nosnippet>335</a>            <span class="kw">let </span><span class="kw-2">mut </span>image = fft.convolve_beam(model, beam, cell_size_rad);
 <a href=#336 id=336 data-nosnippet>336</a>            image
 <a href=#337 id=337 data-nosnippet>337</a>                .iter_mut()
 <a href=#338 id=338 data-nosnippet>338</a>                .zip(residual)

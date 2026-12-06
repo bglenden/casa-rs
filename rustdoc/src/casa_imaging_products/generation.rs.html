@@ -535,7 +535,7 @@
 <a href=#535 id=535 data-nosnippet>535</a>        (channel, polarization, local_channel): (usize, usize, usize),
 <a href=#536 id=536 data-nosnippet>536</a>        saved_mask: <span class="prelude-ty">Option</span>&lt;<span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>[bool]&gt;&gt;,
 <a href=#537 id=537 data-nosnippet>537</a>        saved_model: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>ndarray::ArrayD&lt;f32&gt;&gt;,
-<a href=#538 id=538 data-nosnippet>538</a>        restore_fft: <span class="kw-2">&amp;mut </span><span class="prelude-ty">Option</span>&lt;casa_fft::Fft2&lt;f64&gt;&gt;,
+<a href=#538 id=538 data-nosnippet>538</a>        restore_fft: <span class="kw-2">&amp;mut </span><span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::restore::RestorationFft&gt;,
 <a href=#539 id=539 data-nosnippet>539</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), ProductsError&gt; {
 <a href=#540 id=540 data-nosnippet>540</a>        <span class="kw">let </span>plane =
 <a href=#541 id=541 data-nosnippet>541</a>            <span class="self">self</span>.inputs

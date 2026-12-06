@@ -660,6 +660,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#concatenation-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Concatenation checks
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -679,11 +690,12 @@
 
 <h1 id="vla-data-combination-w49a-replay">VLA Data Combination W49A replay<a class="headerlink" href="#vla-data-combination-w49a-replay" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-04
+Last reality check: 2026-12-05
 Verification: just docs-check</p>
 <p>This replay for <a href="https://github.com/bglenden/casa-rs/issues/177">#177</a> verifies
-the VLA X-band analytic primary beam and reweighting. Native concatenation,
-weight plots, and some imaging products still have gaps.</p>
+the VLA X-band analytic primary beam, reweighting, and selected MSv2
+concatenation behavior. The guide's complete concatenation and some
+imaging products still have gaps.</p>
 <h2 id="source-and-procedure">Source and procedure<a class="headerlink" href="#source-and-procedure" title="Permanent link">&para;</a></h2>
 <p>The tutorial is <a href="https://casaguides.nrao.edu/index.php?title=VLA_Data_Combination-W49A-CASA6.7.2&amp;oldid=42192">CASA Guide revision 42192</a>,
 labelled CASA 6.7.2. The reference used CASA 6.7.6.14. The unmodified
@@ -794,7 +806,7 @@ frequency, with identical masks and matching coordinate metadata.</p>
 </tr>
 <tr>
 <td>Figure 5, combined uv coverage</td>
-<td>CASA exported the PNG. The native tutorial cannot reach this step because <code>concat</code> refuses the inputs.</td>
+<td>Both engines exported the PNG on the CASA-concatenated input. Native <code>concat</code> still refuses to discard unrepresented metadata from the original inputs.</td>
 </tr>
 <tr>
 <td>Figure 6, combined image</td>
@@ -802,12 +814,27 @@ frequency, with identical masks and matching coordinate metadata.</p>
 </tr>
 </tbody>
 </table>
-<p>All four input POINTING tables have zero rows and four optional columns.
-Native <code>concat</code> refuses their schema. A separate <code>copypointing=False</code>
-control confirmed the next refusal, a merged antenna reordering that
-requires baseline conjugation. The unmodified workflow still needs both
-concat behaviors, a native weight-plot export comparison, and imaging
-agreement at the stated tolerances. <a href="https://github.com/bglenden/casa-rs/issues/939">#939</a></p>
+<h2 id="concatenation-checks">Concatenation checks<a class="headerlink" href="#concatenation-checks" title="Permanent link">&para;</a></h2>
+<p>All four input POINTING tables have zero rows. The first table's schema
+contains the optional <code>POINTING_OFFSET</code>, <code>ENCODER</code>, <code>ON_SOURCE</code>, and
+<code>OVER_THE_TOP</code> columns. Native MSv2 concatenation can preserve that empty
+schema and its keywords. It also handles antenna IDs that reverse at an
+appended baseline. On a separate two-row input with four polarization
+products, public CASA and native <code>concat</code> matched the antenna IDs,
+<code>DATA</code>, <code>FLAG</code>, <code>WEIGHT</code>, <code>SIGMA</code>, and <code>UVW</code> exactly, including the
+cross-hand swap. Both outputs kept the empty POINTING schema.</p>
+<p>The unmodified four-input native guide run now reaches the loss check.
+It refuses to discard ancillary metadata, including <code>SYSPOWER</code>,
+<code>WEATHER</code>, antenna offsets, and FIELD and SPECTRAL_WINDOW columns. The
+saved CASA result holds 290,600 <code>SYSPOWER</code> rows and 719 <code>WEATHER</code> rows.</p>
+<p>A diagnostic creation run explicitly accepted the reported ancillary
+metadata losses. Its visibility table matched CASA on all 3,165,318 rows,
+including row order and antenna orientation. All 405,160,704 visibility
+values and sample flags matched exactly, along with row flags, weights,
+sigmas, UVW, both time columns, intervals, and exposures. Its empty
+POINTING table kept all four optional column keyword records. The complete
+native concat and combined-image comparison remain open.
+<a href="https://github.com/bglenden/casa-rs/issues/939">#939</a></p>
 
 
 

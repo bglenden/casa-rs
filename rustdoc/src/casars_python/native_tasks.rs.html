@@ -17,7 +17,7 @@
 <a href=#17 id=17 data-nosnippet>17</a><span class="kw">use </span>pyo3::exceptions::{PyKeyboardInterrupt, PyRuntimeError};
 <a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span>pyo3::prelude::<span class="kw-2">*</span>;
 <a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span>pyo3::types::PyDict;
-<a href=#20 id=20 data-nosnippet>20</a><span class="kw">use </span>tracing_subscriber::{Registry, layer::SubscriberExt};
+<a href=#20 id=20 data-nosnippet>20</a><span class="kw">use </span>tracing_subscriber::{Registry, filter::Targets, layer::SubscriberExt};
 <a href=#21 id=21 data-nosnippet>21</a>
 <a href=#22 id=22 data-nosnippet>22</a><span class="kw">use </span><span class="kw">crate</span>::convert::reply_value::reply_value;
 <a href=#23 id=23 data-nosnippet>23</a><span class="kw">use </span><span class="kw">crate</span>::parameters::{parameter_values, reason_error, to_python};
@@ -203,308 +203,330 @@
 <a href=#203 id=203 data-nosnippet>203</a>    table: <span class="prelude-ty">Option</span>&lt;(PathBuf, CasaPriority)&gt;,
 <a href=#204 id=204 data-nosnippet>204</a>    stderr_priority: <span class="prelude-ty">Option</span>&lt;CasaPriority&gt;,
 <a href=#205 id=205 data-nosnippet>205</a>    default_output: bool,
-<a href=#206 id=206 data-nosnippet>206</a>}
-<a href=#207 id=207 data-nosnippet>207</a>
-<a href=#208 id=208 data-nosnippet>208</a><span class="kw">impl </span>TaskLogging {
-<a href=#209 id=209 data-nosnippet>209</a>    <span class="kw">fn </span>read(workspace: <span class="kw-2">&amp;</span>Path) -&gt; PyResult&lt;<span class="self">Self</span>&gt; {
-<a href=#210 id=210 data-nosnippet>210</a>        <span class="kw">let </span>path = std::env::var_os(<span class="string">"CASA_RS_LOG_TABLE"</span>);
-<a href=#211 id=211 data-nosnippet>211</a>        <span class="kw">let </span>stderr = std::env::var(<span class="string">"CASA_RS_LOG_STDERR_PRIORITY"</span>).ok();
-<a href=#212 id=212 data-nosnippet>212</a>        <span class="kw">let </span>default_output = path.is_none() &amp;&amp; stderr.is_none();
-<a href=#213 id=213 data-nosnippet>213</a>        <span class="kw">let </span>stderr_priority = <span class="kw">match </span>stderr.as_deref() {
-<a href=#214 id=214 data-nosnippet>214</a>            <span class="prelude-val">Some</span>(value) <span class="kw">if </span>value.eq_ignore_ascii_case(<span class="string">"off"</span>) =&gt; <span class="prelude-val">None</span>,
-<a href=#215 id=215 data-nosnippet>215</a>            <span class="prelude-val">Some</span>(value) =&gt; <span class="prelude-val">Some</span>(parse_priority(<span class="string">"CASA_RS_LOG_STDERR_PRIORITY"</span>, value)<span class="question-mark">?</span>),
-<a href=#216 id=216 data-nosnippet>216</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Some</span>(CasaPriority::Warn),
-<a href=#217 id=217 data-nosnippet>217</a>        };
-<a href=#218 id=218 data-nosnippet>218</a>        <span class="kw">let </span>table_priority = <span class="kw">match </span>std::env::var(<span class="string">"CASA_RS_LOG_TABLE_PRIORITY"</span>) {
-<a href=#219 id=219 data-nosnippet>219</a>            <span class="prelude-val">Ok</span>(value) =&gt; parse_priority(<span class="string">"CASA_RS_LOG_TABLE_PRIORITY"</span>, <span class="kw-2">&amp;</span>value)<span class="question-mark">?</span>,
-<a href=#220 id=220 data-nosnippet>220</a>            <span class="prelude-val">Err</span>(<span class="kw">_</span>) =&gt; CasaPriority::Info,
-<a href=#221 id=221 data-nosnippet>221</a>        };
-<a href=#222 id=222 data-nosnippet>222</a>        <span class="prelude-val">Ok</span>(<span class="self">Self </span>{
-<a href=#223 id=223 data-nosnippet>223</a>            table: path.map(|path| (workspace.join(path), table_priority)),
-<a href=#224 id=224 data-nosnippet>224</a>            stderr_priority,
-<a href=#225 id=225 data-nosnippet>225</a>            default_output,
-<a href=#226 id=226 data-nosnippet>226</a>        })
-<a href=#227 id=227 data-nosnippet>227</a>    }
-<a href=#228 id=228 data-nosnippet>228</a>
-<a href=#229 id=229 data-nosnippet>229</a>    <span class="kw">fn </span>sink(<span class="self">self</span>, sender: Sender&lt;WorkerMessage&gt;) -&gt; Arc&lt;<span class="kw">dyn </span>CasaLogSink&gt; {
-<a href=#230 id=230 data-nosnippet>230</a>        <span class="kw">let </span><span class="kw-2">mut </span>sinks: Vec&lt;Arc&lt;<span class="kw">dyn </span>CasaLogSink&gt;&gt; = Vec::new();
-<a href=#231 id=231 data-nosnippet>231</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>((path, priority)) = <span class="self">self</span>.table {
-<a href=#232 id=232 data-nosnippet>232</a>            sinks.push(Arc::new(CasaTableLogSink::new(
-<a href=#233 id=233 data-nosnippet>233</a>                path,
-<a href=#234 id=234 data-nosnippet>234</a>                priority,
-<a href=#235 id=235 data-nosnippet>235</a>                TableLogOpenMode::CreateOrAppend,
-<a href=#236 id=236 data-nosnippet>236</a>            )));
-<a href=#237 id=237 data-nosnippet>237</a>        }
-<a href=#238 id=238 data-nosnippet>238</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(priority) = <span class="self">self</span>.stderr_priority {
-<a href=#239 id=239 data-nosnippet>239</a>            sinks.push(Arc::new(WriterSink::new(
-<a href=#240 id=240 data-nosnippet>240</a>                Arc::new(Mutex::new(LogWriter(sender))),
-<a href=#241 id=241 data-nosnippet>241</a>                priority,
-<a href=#242 id=242 data-nosnippet>242</a>            )));
-<a href=#243 id=243 data-nosnippet>243</a>        }
-<a href=#244 id=244 data-nosnippet>244</a>        Arc::new(CompositeSink::new(sinks))
-<a href=#245 id=245 data-nosnippet>245</a>    }
-<a href=#246 id=246 data-nosnippet>246</a>}
-<a href=#247 id=247 data-nosnippet>247</a>
-<a href=#248 id=248 data-nosnippet>248</a><span class="kw">fn </span>parse_priority(variable: <span class="kw-2">&amp;</span>str, text: <span class="kw-2">&amp;</span>str) -&gt; PyResult&lt;CasaPriority&gt; {
-<a href=#249 id=249 data-nosnippet>249</a>    text.parse().map_err(|<span class="kw">_</span>| {
-<a href=#250 id=250 data-nosnippet>250</a>        pyo3::exceptions::PyValueError::new_err(<span class="macro">format!</span>(<span class="string">"invalid {variable} priority {text:?}"</span>))
-<a href=#251 id=251 data-nosnippet>251</a>    })
-<a href=#252 id=252 data-nosnippet>252</a>}
-<a href=#253 id=253 data-nosnippet>253</a>
-<a href=#254 id=254 data-nosnippet>254</a><span class="attr">#[pyfunction]
-<a href=#255 id=255 data-nosnippet>255</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>run_native_task(
-<a href=#256 id=256 data-nosnippet>256</a>    py: Python&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#257 id=257 data-nosnippet>257</a>    surface: String,
-<a href=#258 id=258 data-nosnippet>258</a>    workspace: PathBuf,
-<a href=#259 id=259 data-nosnippet>259</a>    values: <span class="kw-2">&amp;</span>Bound&lt;<span class="lifetime">'_</span>, PyDict&gt;,
-<a href=#260 id=260 data-nosnippet>260</a>    originals: <span class="kw-2">&amp;</span>Bound&lt;<span class="lifetime">'_</span>, PyDict&gt;,
-<a href=#261 id=261 data-nosnippet>261</a>    options: PythonTaskOptions,
-<a href=#262 id=262 data-nosnippet>262</a>) -&gt; PyResult&lt;NativeTaskResult&gt; {
-<a href=#263 id=263 data-nosnippet>263</a>    py.check_signals()<span class="question-mark">?</span>;
-<a href=#264 id=264 data-nosnippet>264</a>    <span class="kw">let </span>values = parameter_values(values)<span class="question-mark">?</span>;
-<a href=#265 id=265 data-nosnippet>265</a>    <span class="kw">let </span>originals = parameter_values(originals)<span class="question-mark">?</span>;
-<a href=#266 id=266 data-nosnippet>266</a>    <span class="kw">let </span>sys = py.import(<span class="string">"sys"</span>)<span class="question-mark">?</span>;
-<a href=#267 id=267 data-nosnippet>267</a>    <span class="kw">let </span>logging = TaskLogging::read(<span class="kw-2">&amp;</span>workspace)<span class="question-mark">?</span>;
-<a href=#268 id=268 data-nosnippet>268</a>    <span class="kw">let </span>(sender, <span class="kw-2">mut </span>receiver) = channel();
-<a href=#269 id=269 data-nosnippet>269</a>    <span class="kw">let </span>diagnostic_lines = sender.clone();
-<a href=#270 id=270 data-nosnippet>270</a>    <span class="kw">let </span>execution = NativeTaskOptions {
-<a href=#271 id=271 data-nosnippet>271</a>        default_logs: logging.default_output,
-<a href=#272 id=272 data-nosnippet>272</a>        log_line: <span class="prelude-val">Some</span>(Arc::new(<span class="kw">move </span>|line| {
-<a href=#273 id=273 data-nosnippet>273</a>            <span class="kw">let _ </span>= diagnostic_lines.send(WorkerMessage::Log(<span class="macro">format!</span>(<span class="string">"{line}\n"</span>)));
-<a href=#274 id=274 data-nosnippet>274</a>        })),
-<a href=#275 id=275 data-nosnippet>275</a>        plot_payload: options.plot_payload,
-<a href=#276 id=276 data-nosnippet>276</a>        bandpass_completed_pages: options.bandpass_completed_pages,
-<a href=#277 id=277 data-nosnippet>277</a>        applycal_value_only: options.applycal_value_only,
-<a href=#278 id=278 data-nosnippet>278</a>        listcal_paged_reply: surface == <span class="string">"listcal"</span>,
-<a href=#279 id=279 data-nosnippet>279</a>        <span class="attr">#[cfg(unix)]
-<a href=#280 id=280 data-nosnippet>280</a>        </span>table_writes: options
-<a href=#281 id=281 data-nosnippet>281</a>            .table_write
-<a href=#282 id=282 data-nosnippet>282</a>            .as_ref()
-<a href=#283 id=283 data-nosnippet>283</a>            .and_then(|write| write.borrow(py).reservations.clone()),
-<a href=#284 id=284 data-nosnippet>284</a>        ..NativeTaskOptions::default()
-<a href=#285 id=285 data-nosnippet>285</a>    };
-<a href=#286 id=286 data-nosnippet>286</a>    <span class="kw">let </span>cancel = execution.cancel.clone();
-<a href=#287 id=287 data-nosnippet>287</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"solve-test-hooks"</span>))]
-<a href=#288 id=288 data-nosnippet>288</a>    </span><span class="kw">let </span>solve_test = solve_test_hooks::take(<span class="kw-2">&amp;</span>surface);
-<a href=#289 id=289 data-nosnippet>289</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"flagdata-test-hooks"</span>))]
-<a href=#290 id=290 data-nosnippet>290</a>    </span><span class="kw">let </span>flagdata_test = flagdata_test_hooks::take(<span class="kw-2">&amp;</span>surface);
-<a href=#291 id=291 data-nosnippet>291</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"immoments-test-hooks"</span>))]
-<a href=#292 id=292 data-nosnippet>292</a>    </span><span class="kw">let </span>immoments_test = immoments_test_hooks::take(<span class="kw-2">&amp;</span>surface);
-<a href=#293 id=293 data-nosnippet>293</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"imregrid-test-hooks"</span>))]
-<a href=#294 id=294 data-nosnippet>294</a>    </span><span class="kw">let </span>imregrid_test = imregrid_test_hooks::take(<span class="kw-2">&amp;</span>surface);
-<a href=#295 id=295 data-nosnippet>295</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"selected-image-test-hooks"</span>))]
-<a href=#296 id=296 data-nosnippet>296</a>    </span><span class="kw">let </span>selected_image_test = selected_image_test_hooks::take(<span class="kw-2">&amp;</span>surface);
-<a href=#297 id=297 data-nosnippet>297</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"immath-test-hooks"</span>))]
-<a href=#298 id=298 data-nosnippet>298</a>    </span><span class="kw">let </span>immath_test = immath_test_hooks::take(<span class="kw-2">&amp;</span>surface);
-<a href=#299 id=299 data-nosnippet>299</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"imstat-test-hooks"</span>))]
-<a href=#300 id=300 data-nosnippet>300</a>    </span><span class="kw">let </span>imstat_test = imstat_test_hooks::take(<span class="kw-2">&amp;</span>surface);
-<a href=#301 id=301 data-nosnippet>301</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
-<a href=#302 id=302 data-nosnippet>302</a>    </span><span class="kw">let </span>transform_test = transform_test_hooks::take(<span class="kw-2">&amp;</span>surface);
-<a href=#303 id=303 data-nosnippet>303</a>    <span class="kw">let </span>worker = std::thread::Builder::new()
-<a href=#304 id=304 data-nosnippet>304</a>        .name(<span class="macro">format!</span>(<span class="string">"casars-{surface}"</span>))
-<a href=#305 id=305 data-nosnippet>305</a>        .spawn(<span class="kw">move </span>|| {
-<a href=#306 id=306 data-nosnippet>306</a>            <span class="kw">let </span>sink = logging.sink(sender.clone());
-<a href=#307 id=307 data-nosnippet>307</a>            <span class="kw">let </span>subscriber = Registry::default().with(CasaLogLayer::filtered(sink.clone()));
-<a href=#308 id=308 data-nosnippet>308</a>            <span class="kw">let </span>run = || {
-<a href=#309 id=309 data-nosnippet>309</a>                run_task_in_process(
-<a href=#310 id=310 data-nosnippet>310</a>                    <span class="kw-2">&amp;</span>surface,
-<a href=#311 id=311 data-nosnippet>311</a>                    values,
-<a href=#312 id=312 data-nosnippet>312</a>                    <span class="kw-2">&amp;</span>originals,
-<a href=#313 id=313 data-nosnippet>313</a>                    <span class="kw-2">&amp;</span>options.argument_text,
-<a href=#314 id=314 data-nosnippet>314</a>                    <span class="kw-2">&amp;</span>workspace,
-<a href=#315 id=315 data-nosnippet>315</a>                    <span class="kw-2">&amp;</span>execution,
-<a href=#316 id=316 data-nosnippet>316</a>                )
-<a href=#317 id=317 data-nosnippet>317</a>            };
-<a href=#318 id=318 data-nosnippet>318</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
-<a href=#319 id=319 data-nosnippet>319</a>            </span><span class="kw">let </span>run = || transform_test_hooks::run(transform_test, <span class="kw-2">&amp;</span>sender, run);
-<a href=#320 id=320 data-nosnippet>320</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"solve-test-hooks"</span>))]
-<a href=#321 id=321 data-nosnippet>321</a>            </span><span class="kw">let </span>run = || solve_test_hooks::run(solve_test, <span class="kw-2">&amp;</span>sender, run);
-<a href=#322 id=322 data-nosnippet>322</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"flagdata-test-hooks"</span>))]
-<a href=#323 id=323 data-nosnippet>323</a>            </span><span class="kw">let </span>run = || flagdata_test_hooks::run(flagdata_test, <span class="kw-2">&amp;</span>sender, run);
-<a href=#324 id=324 data-nosnippet>324</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"immoments-test-hooks"</span>))]
-<a href=#325 id=325 data-nosnippet>325</a>            </span><span class="kw">let </span>run = || immoments_test_hooks::run(immoments_test, <span class="kw-2">&amp;</span>sender, run);
-<a href=#326 id=326 data-nosnippet>326</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"imregrid-test-hooks"</span>))]
-<a href=#327 id=327 data-nosnippet>327</a>            </span><span class="kw">let </span>run = || imregrid_test_hooks::run(imregrid_test, <span class="kw-2">&amp;</span>sender, run);
-<a href=#328 id=328 data-nosnippet>328</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"selected-image-test-hooks"</span>))]
-<a href=#329 id=329 data-nosnippet>329</a>            </span><span class="kw">let </span>run = || selected_image_test_hooks::run(selected_image_test, <span class="kw-2">&amp;</span>sender, run);
-<a href=#330 id=330 data-nosnippet>330</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"immath-test-hooks"</span>))]
-<a href=#331 id=331 data-nosnippet>331</a>            </span><span class="kw">let </span>run = || immath_test_hooks::run(immath_test, <span class="kw-2">&amp;</span>sender, run);
-<a href=#332 id=332 data-nosnippet>332</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"imstat-test-hooks"</span>))]
-<a href=#333 id=333 data-nosnippet>333</a>            </span><span class="kw">let </span>run = || imstat_test_hooks::run(imstat_test, <span class="kw-2">&amp;</span>sender, run);
-<a href=#334 id=334 data-nosnippet>334</a>            <span class="kw">let </span>(reply, lines) = tracing::subscriber::with_default(subscriber, run);
-<a href=#335 id=335 data-nosnippet>335</a>            <span class="kw">for </span>line <span class="kw">in </span>lines {
-<a href=#336 id=336 data-nosnippet>336</a>                <span class="kw">if </span>sender.send(WorkerMessage::Log(line + <span class="string">"\n"</span>)).is_err() {
-<a href=#337 id=337 data-nosnippet>337</a>                    <span class="kw">break</span>;
-<a href=#338 id=338 data-nosnippet>338</a>                }
-<a href=#339 id=339 data-nosnippet>339</a>            }
-<a href=#340 id=340 data-nosnippet>340</a>            <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = sink.flush() {
-<a href=#341 id=341 data-nosnippet>341</a>                <span class="kw">let _ </span>= sender.send(WorkerMessage::Log(<span class="macro">format!</span>(
-<a href=#342 id=342 data-nosnippet>342</a>                    <span class="string">"Error: failed to flush logging: {error}\n"
-<a href=#343 id=343 data-nosnippet>343</a>                </span>)));
-<a href=#344 id=344 data-nosnippet>344</a>            }
-<a href=#345 id=345 data-nosnippet>345</a>            <span class="kw">let _ </span>= sender.send(WorkerMessage::Finished);
-<a href=#346 id=346 data-nosnippet>346</a>            reply
-<a href=#347 id=347 data-nosnippet>347</a>        })
-<a href=#348 id=348 data-nosnippet>348</a>        .map_err(|error| {
-<a href=#349 id=349 data-nosnippet>349</a>            PyRuntimeError::new_err(<span class="macro">format!</span>(<span class="string">"cannot start native task worker: {error}"</span>))
-<a href=#350 id=350 data-nosnippet>350</a>        })<span class="question-mark">?</span>;
-<a href=#351 id=351 data-nosnippet>351</a>    <span class="kw">let </span>(logs, interrupted) = collect_logs(py, sys.as_any(), <span class="kw-2">&amp;mut </span>receiver, <span class="kw-2">&amp;</span>cancel, || {
-<a href=#352 id=352 data-nosnippet>352</a>        worker.is_finished()
-<a href=#353 id=353 data-nosnippet>353</a>    });
-<a href=#354 id=354 data-nosnippet>354</a>    <span class="kw">let </span>reply = py.detach(<span class="kw">move </span>|| worker.join());
-<a href=#355 id=355 data-nosnippet>355</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(error) = interrupted {
-<a href=#356 id=356 data-nosnippet>356</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(error);
-<a href=#357 id=357 data-nosnippet>357</a>    }
-<a href=#358 id=358 data-nosnippet>358</a>    <span class="kw">let </span>reply = reply.map_err(|<span class="kw">_</span>| PyRuntimeError::new_err(<span class="string">"native task worker panicked"</span>))<span class="question-mark">?</span>;
-<a href=#359 id=359 data-nosnippet>359</a>    <span class="prelude-val">Ok</span>(NativeTaskResult { reply, logs })
-<a href=#360 id=360 data-nosnippet>360</a>}
-<a href=#361 id=361 data-nosnippet>361</a>
-<a href=#362 id=362 data-nosnippet>362</a><span class="doccomment">/// Test observer for a legacy split. The caller supplies a lock-free window.
-<a href=#363 id=363 data-nosnippet>363</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>SplitCheckpoints {
-<a href=#364 id=364 data-nosnippet>364</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
-<a href=#365 id=365 data-nosnippet>365</a>    </span>control: <span class="prelude-ty">Option</span>&lt;transform_test_hooks::Control&gt;,
-<a href=#366 id=366 data-nosnippet>366</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
-<a href=#367 id=367 data-nosnippet>367</a>    </span>sender: Sender&lt;WorkerMessage&gt;,
-<a href=#368 id=368 data-nosnippet>368</a>}
-<a href=#369 id=369 data-nosnippet>369</a>
-<a href=#370 id=370 data-nosnippet>370</a><span class="kw">impl </span>SplitCheckpoints {
-<a href=#371 id=371 data-nosnippet>371</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>run&lt;T&gt;(<span class="self">self</span>, lock_free: bool, work: <span class="kw">impl </span>FnOnce() -&gt; T) -&gt; T {
-<a href=#372 id=372 data-nosnippet>372</a>        <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
-<a href=#373 id=373 data-nosnippet>373</a>        </span><span class="kw">if </span>lock_free {
-<a href=#374 id=374 data-nosnippet>374</a>            <span class="kw">return </span>transform_test_hooks::run(<span class="self">self</span>.control, <span class="kw-2">&amp;</span><span class="self">self</span>.sender, work);
-<a href=#375 id=375 data-nosnippet>375</a>        }
-<a href=#376 id=376 data-nosnippet>376</a>        <span class="kw">let _ </span>= lock_free;
-<a href=#377 id=377 data-nosnippet>377</a>        work()
-<a href=#378 id=378 data-nosnippet>378</a>    }
+<a href=#206 id=206 data-nosnippet>206</a>    calibration_timing: bool,
+<a href=#207 id=207 data-nosnippet>207</a>}
+<a href=#208 id=208 data-nosnippet>208</a>
+<a href=#209 id=209 data-nosnippet>209</a><span class="kw">impl </span>TaskLogging {
+<a href=#210 id=210 data-nosnippet>210</a>    <span class="kw">fn </span>read(workspace: <span class="kw-2">&amp;</span>Path) -&gt; PyResult&lt;<span class="self">Self</span>&gt; {
+<a href=#211 id=211 data-nosnippet>211</a>        <span class="kw">let </span>path = std::env::var_os(<span class="string">"CASA_RS_LOG_TABLE"</span>);
+<a href=#212 id=212 data-nosnippet>212</a>        <span class="kw">let </span>stderr = std::env::var(<span class="string">"CASA_RS_LOG_STDERR_PRIORITY"</span>).ok();
+<a href=#213 id=213 data-nosnippet>213</a>        <span class="kw">let </span>default_output = path.is_none() &amp;&amp; stderr.is_none();
+<a href=#214 id=214 data-nosnippet>214</a>        <span class="kw">let </span>stderr_priority = <span class="kw">match </span>stderr.as_deref() {
+<a href=#215 id=215 data-nosnippet>215</a>            <span class="prelude-val">Some</span>(value) <span class="kw">if </span>value.eq_ignore_ascii_case(<span class="string">"off"</span>) =&gt; <span class="prelude-val">None</span>,
+<a href=#216 id=216 data-nosnippet>216</a>            <span class="prelude-val">Some</span>(value) =&gt; <span class="prelude-val">Some</span>(parse_priority(<span class="string">"CASA_RS_LOG_STDERR_PRIORITY"</span>, value)<span class="question-mark">?</span>),
+<a href=#217 id=217 data-nosnippet>217</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Some</span>(CasaPriority::Warn),
+<a href=#218 id=218 data-nosnippet>218</a>        };
+<a href=#219 id=219 data-nosnippet>219</a>        <span class="kw">let </span>table_priority = <span class="kw">match </span>std::env::var(<span class="string">"CASA_RS_LOG_TABLE_PRIORITY"</span>) {
+<a href=#220 id=220 data-nosnippet>220</a>            <span class="prelude-val">Ok</span>(value) =&gt; parse_priority(<span class="string">"CASA_RS_LOG_TABLE_PRIORITY"</span>, <span class="kw-2">&amp;</span>value)<span class="question-mark">?</span>,
+<a href=#221 id=221 data-nosnippet>221</a>            <span class="prelude-val">Err</span>(<span class="kw">_</span>) =&gt; CasaPriority::Info,
+<a href=#222 id=222 data-nosnippet>222</a>        };
+<a href=#223 id=223 data-nosnippet>223</a>        <span class="prelude-val">Ok</span>(<span class="self">Self </span>{
+<a href=#224 id=224 data-nosnippet>224</a>            table: path.map(|path| (workspace.join(path), table_priority)),
+<a href=#225 id=225 data-nosnippet>225</a>            stderr_priority,
+<a href=#226 id=226 data-nosnippet>226</a>            default_output,
+<a href=#227 id=227 data-nosnippet>227</a>            calibration_timing: default_output
+<a href=#228 id=228 data-nosnippet>228</a>                &amp;&amp; std::env::var_os(<span class="string">"CASA_RS_CALIBRATION_TIMING"</span>).is_some(),
+<a href=#229 id=229 data-nosnippet>229</a>        })
+<a href=#230 id=230 data-nosnippet>230</a>    }
+<a href=#231 id=231 data-nosnippet>231</a>
+<a href=#232 id=232 data-nosnippet>232</a>    <span class="kw">fn </span>sink(<span class="self">self</span>, sender: Sender&lt;WorkerMessage&gt;) -&gt; Arc&lt;<span class="kw">dyn </span>CasaLogSink&gt; {
+<a href=#233 id=233 data-nosnippet>233</a>        <span class="kw">let </span><span class="kw-2">mut </span>sinks: Vec&lt;Arc&lt;<span class="kw">dyn </span>CasaLogSink&gt;&gt; = Vec::new();
+<a href=#234 id=234 data-nosnippet>234</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>((path, priority)) = <span class="self">self</span>.table {
+<a href=#235 id=235 data-nosnippet>235</a>            sinks.push(Arc::new(CasaTableLogSink::new(
+<a href=#236 id=236 data-nosnippet>236</a>                path,
+<a href=#237 id=237 data-nosnippet>237</a>                priority,
+<a href=#238 id=238 data-nosnippet>238</a>                TableLogOpenMode::CreateOrAppend,
+<a href=#239 id=239 data-nosnippet>239</a>            )));
+<a href=#240 id=240 data-nosnippet>240</a>        }
+<a href=#241 id=241 data-nosnippet>241</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(priority) = <span class="self">self</span>.stderr_priority {
+<a href=#242 id=242 data-nosnippet>242</a>            <span class="kw">let </span>priority = <span class="kw">if </span><span class="self">self</span>.calibration_timing {
+<a href=#243 id=243 data-nosnippet>243</a>                CasaPriority::Debug1
+<a href=#244 id=244 data-nosnippet>244</a>            } <span class="kw">else </span>{
+<a href=#245 id=245 data-nosnippet>245</a>                priority
+<a href=#246 id=246 data-nosnippet>246</a>            };
+<a href=#247 id=247 data-nosnippet>247</a>            sinks.push(Arc::new(WriterSink::new(
+<a href=#248 id=248 data-nosnippet>248</a>                Arc::new(Mutex::new(LogWriter(sender))),
+<a href=#249 id=249 data-nosnippet>249</a>                priority,
+<a href=#250 id=250 data-nosnippet>250</a>            )));
+<a href=#251 id=251 data-nosnippet>251</a>        }
+<a href=#252 id=252 data-nosnippet>252</a>        Arc::new(CompositeSink::new(sinks))
+<a href=#253 id=253 data-nosnippet>253</a>    }
+<a href=#254 id=254 data-nosnippet>254</a>
+<a href=#255 id=255 data-nosnippet>255</a>    <span class="kw">fn </span>timing_filter(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;Targets&gt; {
+<a href=#256 id=256 data-nosnippet>256</a>        <span class="self">self</span>.calibration_timing.then(|| {
+<a href=#257 id=257 data-nosnippet>257</a>            Targets::new()
+<a href=#258 id=258 data-nosnippet>258</a>                .with_default(tracing::Level::WARN)
+<a href=#259 id=259 data-nosnippet>259</a>                .with_target(<span class="string">"casa_calibration::timing"</span>, tracing::Level::DEBUG)
+<a href=#260 id=260 data-nosnippet>260</a>        })
+<a href=#261 id=261 data-nosnippet>261</a>    }
+<a href=#262 id=262 data-nosnippet>262</a>}
+<a href=#263 id=263 data-nosnippet>263</a>
+<a href=#264 id=264 data-nosnippet>264</a><span class="kw">fn </span>parse_priority(variable: <span class="kw-2">&amp;</span>str, text: <span class="kw-2">&amp;</span>str) -&gt; PyResult&lt;CasaPriority&gt; {
+<a href=#265 id=265 data-nosnippet>265</a>    text.parse().map_err(|<span class="kw">_</span>| {
+<a href=#266 id=266 data-nosnippet>266</a>        pyo3::exceptions::PyValueError::new_err(<span class="macro">format!</span>(<span class="string">"invalid {variable} priority {text:?}"</span>))
+<a href=#267 id=267 data-nosnippet>267</a>    })
+<a href=#268 id=268 data-nosnippet>268</a>}
+<a href=#269 id=269 data-nosnippet>269</a>
+<a href=#270 id=270 data-nosnippet>270</a><span class="attr">#[pyfunction]
+<a href=#271 id=271 data-nosnippet>271</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>run_native_task(
+<a href=#272 id=272 data-nosnippet>272</a>    py: Python&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#273 id=273 data-nosnippet>273</a>    surface: String,
+<a href=#274 id=274 data-nosnippet>274</a>    workspace: PathBuf,
+<a href=#275 id=275 data-nosnippet>275</a>    values: <span class="kw-2">&amp;</span>Bound&lt;<span class="lifetime">'_</span>, PyDict&gt;,
+<a href=#276 id=276 data-nosnippet>276</a>    originals: <span class="kw-2">&amp;</span>Bound&lt;<span class="lifetime">'_</span>, PyDict&gt;,
+<a href=#277 id=277 data-nosnippet>277</a>    options: PythonTaskOptions,
+<a href=#278 id=278 data-nosnippet>278</a>) -&gt; PyResult&lt;NativeTaskResult&gt; {
+<a href=#279 id=279 data-nosnippet>279</a>    py.check_signals()<span class="question-mark">?</span>;
+<a href=#280 id=280 data-nosnippet>280</a>    <span class="kw">let </span>values = parameter_values(values)<span class="question-mark">?</span>;
+<a href=#281 id=281 data-nosnippet>281</a>    <span class="kw">let </span>originals = parameter_values(originals)<span class="question-mark">?</span>;
+<a href=#282 id=282 data-nosnippet>282</a>    <span class="kw">let </span>sys = py.import(<span class="string">"sys"</span>)<span class="question-mark">?</span>;
+<a href=#283 id=283 data-nosnippet>283</a>    <span class="kw">let </span>logging = TaskLogging::read(<span class="kw-2">&amp;</span>workspace)<span class="question-mark">?</span>;
+<a href=#284 id=284 data-nosnippet>284</a>    <span class="kw">let </span>(sender, <span class="kw-2">mut </span>receiver) = channel();
+<a href=#285 id=285 data-nosnippet>285</a>    <span class="kw">let </span>diagnostic_lines = sender.clone();
+<a href=#286 id=286 data-nosnippet>286</a>    <span class="kw">let </span>execution = NativeTaskOptions {
+<a href=#287 id=287 data-nosnippet>287</a>        default_logs: logging.default_output,
+<a href=#288 id=288 data-nosnippet>288</a>        log_line: <span class="prelude-val">Some</span>(Arc::new(<span class="kw">move </span>|line| {
+<a href=#289 id=289 data-nosnippet>289</a>            <span class="kw">let _ </span>= diagnostic_lines.send(WorkerMessage::Log(<span class="macro">format!</span>(<span class="string">"{line}\n"</span>)));
+<a href=#290 id=290 data-nosnippet>290</a>        })),
+<a href=#291 id=291 data-nosnippet>291</a>        plot_payload: options.plot_payload,
+<a href=#292 id=292 data-nosnippet>292</a>        bandpass_completed_pages: options.bandpass_completed_pages,
+<a href=#293 id=293 data-nosnippet>293</a>        applycal_value_only: options.applycal_value_only,
+<a href=#294 id=294 data-nosnippet>294</a>        listcal_paged_reply: surface == <span class="string">"listcal"</span>,
+<a href=#295 id=295 data-nosnippet>295</a>        <span class="attr">#[cfg(unix)]
+<a href=#296 id=296 data-nosnippet>296</a>        </span>table_writes: options
+<a href=#297 id=297 data-nosnippet>297</a>            .table_write
+<a href=#298 id=298 data-nosnippet>298</a>            .as_ref()
+<a href=#299 id=299 data-nosnippet>299</a>            .and_then(|write| write.borrow(py).reservations.clone()),
+<a href=#300 id=300 data-nosnippet>300</a>        ..NativeTaskOptions::default()
+<a href=#301 id=301 data-nosnippet>301</a>    };
+<a href=#302 id=302 data-nosnippet>302</a>    <span class="kw">let </span>cancel = execution.cancel.clone();
+<a href=#303 id=303 data-nosnippet>303</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"solve-test-hooks"</span>))]
+<a href=#304 id=304 data-nosnippet>304</a>    </span><span class="kw">let </span>solve_test = solve_test_hooks::take(<span class="kw-2">&amp;</span>surface);
+<a href=#305 id=305 data-nosnippet>305</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"flagdata-test-hooks"</span>))]
+<a href=#306 id=306 data-nosnippet>306</a>    </span><span class="kw">let </span>flagdata_test = flagdata_test_hooks::take(<span class="kw-2">&amp;</span>surface);
+<a href=#307 id=307 data-nosnippet>307</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"immoments-test-hooks"</span>))]
+<a href=#308 id=308 data-nosnippet>308</a>    </span><span class="kw">let </span>immoments_test = immoments_test_hooks::take(<span class="kw-2">&amp;</span>surface);
+<a href=#309 id=309 data-nosnippet>309</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"imregrid-test-hooks"</span>))]
+<a href=#310 id=310 data-nosnippet>310</a>    </span><span class="kw">let </span>imregrid_test = imregrid_test_hooks::take(<span class="kw-2">&amp;</span>surface);
+<a href=#311 id=311 data-nosnippet>311</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"selected-image-test-hooks"</span>))]
+<a href=#312 id=312 data-nosnippet>312</a>    </span><span class="kw">let </span>selected_image_test = selected_image_test_hooks::take(<span class="kw-2">&amp;</span>surface);
+<a href=#313 id=313 data-nosnippet>313</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"immath-test-hooks"</span>))]
+<a href=#314 id=314 data-nosnippet>314</a>    </span><span class="kw">let </span>immath_test = immath_test_hooks::take(<span class="kw-2">&amp;</span>surface);
+<a href=#315 id=315 data-nosnippet>315</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"imstat-test-hooks"</span>))]
+<a href=#316 id=316 data-nosnippet>316</a>    </span><span class="kw">let </span>imstat_test = imstat_test_hooks::take(<span class="kw-2">&amp;</span>surface);
+<a href=#317 id=317 data-nosnippet>317</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
+<a href=#318 id=318 data-nosnippet>318</a>    </span><span class="kw">let </span>transform_test = transform_test_hooks::take(<span class="kw-2">&amp;</span>surface);
+<a href=#319 id=319 data-nosnippet>319</a>    <span class="kw">let </span>worker = std::thread::Builder::new()
+<a href=#320 id=320 data-nosnippet>320</a>        .name(<span class="macro">format!</span>(<span class="string">"casars-{surface}"</span>))
+<a href=#321 id=321 data-nosnippet>321</a>        .spawn(<span class="kw">move </span>|| {
+<a href=#322 id=322 data-nosnippet>322</a>            <span class="kw">let </span>timing_filter = logging.timing_filter();
+<a href=#323 id=323 data-nosnippet>323</a>            <span class="kw">let </span>sink = logging.sink(sender.clone());
+<a href=#324 id=324 data-nosnippet>324</a>            <span class="kw">let </span>subscriber = Registry::default()
+<a href=#325 id=325 data-nosnippet>325</a>                .with(CasaLogLayer::filtered(sink.clone()))
+<a href=#326 id=326 data-nosnippet>326</a>                .with(timing_filter);
+<a href=#327 id=327 data-nosnippet>327</a>            <span class="kw">let </span>run = || {
+<a href=#328 id=328 data-nosnippet>328</a>                run_task_in_process(
+<a href=#329 id=329 data-nosnippet>329</a>                    <span class="kw-2">&amp;</span>surface,
+<a href=#330 id=330 data-nosnippet>330</a>                    values,
+<a href=#331 id=331 data-nosnippet>331</a>                    <span class="kw-2">&amp;</span>originals,
+<a href=#332 id=332 data-nosnippet>332</a>                    <span class="kw-2">&amp;</span>options.argument_text,
+<a href=#333 id=333 data-nosnippet>333</a>                    <span class="kw-2">&amp;</span>workspace,
+<a href=#334 id=334 data-nosnippet>334</a>                    <span class="kw-2">&amp;</span>execution,
+<a href=#335 id=335 data-nosnippet>335</a>                )
+<a href=#336 id=336 data-nosnippet>336</a>            };
+<a href=#337 id=337 data-nosnippet>337</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
+<a href=#338 id=338 data-nosnippet>338</a>            </span><span class="kw">let </span>run = || transform_test_hooks::run(transform_test, <span class="kw-2">&amp;</span>sender, run);
+<a href=#339 id=339 data-nosnippet>339</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"solve-test-hooks"</span>))]
+<a href=#340 id=340 data-nosnippet>340</a>            </span><span class="kw">let </span>run = || solve_test_hooks::run(solve_test, <span class="kw-2">&amp;</span>sender, run);
+<a href=#341 id=341 data-nosnippet>341</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"flagdata-test-hooks"</span>))]
+<a href=#342 id=342 data-nosnippet>342</a>            </span><span class="kw">let </span>run = || flagdata_test_hooks::run(flagdata_test, <span class="kw-2">&amp;</span>sender, run);
+<a href=#343 id=343 data-nosnippet>343</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"immoments-test-hooks"</span>))]
+<a href=#344 id=344 data-nosnippet>344</a>            </span><span class="kw">let </span>run = || immoments_test_hooks::run(immoments_test, <span class="kw-2">&amp;</span>sender, run);
+<a href=#345 id=345 data-nosnippet>345</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"imregrid-test-hooks"</span>))]
+<a href=#346 id=346 data-nosnippet>346</a>            </span><span class="kw">let </span>run = || imregrid_test_hooks::run(imregrid_test, <span class="kw-2">&amp;</span>sender, run);
+<a href=#347 id=347 data-nosnippet>347</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"selected-image-test-hooks"</span>))]
+<a href=#348 id=348 data-nosnippet>348</a>            </span><span class="kw">let </span>run = || selected_image_test_hooks::run(selected_image_test, <span class="kw-2">&amp;</span>sender, run);
+<a href=#349 id=349 data-nosnippet>349</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"immath-test-hooks"</span>))]
+<a href=#350 id=350 data-nosnippet>350</a>            </span><span class="kw">let </span>run = || immath_test_hooks::run(immath_test, <span class="kw-2">&amp;</span>sender, run);
+<a href=#351 id=351 data-nosnippet>351</a>            <span class="attr">#[cfg(all(unix, feature = <span class="string">"imstat-test-hooks"</span>))]
+<a href=#352 id=352 data-nosnippet>352</a>            </span><span class="kw">let </span>run = || imstat_test_hooks::run(imstat_test, <span class="kw-2">&amp;</span>sender, run);
+<a href=#353 id=353 data-nosnippet>353</a>            <span class="kw">let </span>(reply, lines) = tracing::subscriber::with_default(subscriber, run);
+<a href=#354 id=354 data-nosnippet>354</a>            <span class="kw">for </span>line <span class="kw">in </span>lines {
+<a href=#355 id=355 data-nosnippet>355</a>                <span class="kw">if </span>sender.send(WorkerMessage::Log(line + <span class="string">"\n"</span>)).is_err() {
+<a href=#356 id=356 data-nosnippet>356</a>                    <span class="kw">break</span>;
+<a href=#357 id=357 data-nosnippet>357</a>                }
+<a href=#358 id=358 data-nosnippet>358</a>            }
+<a href=#359 id=359 data-nosnippet>359</a>            <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = sink.flush() {
+<a href=#360 id=360 data-nosnippet>360</a>                <span class="kw">let _ </span>= sender.send(WorkerMessage::Log(<span class="macro">format!</span>(
+<a href=#361 id=361 data-nosnippet>361</a>                    <span class="string">"Error: failed to flush logging: {error}\n"
+<a href=#362 id=362 data-nosnippet>362</a>                </span>)));
+<a href=#363 id=363 data-nosnippet>363</a>            }
+<a href=#364 id=364 data-nosnippet>364</a>            <span class="kw">let _ </span>= sender.send(WorkerMessage::Finished);
+<a href=#365 id=365 data-nosnippet>365</a>            reply
+<a href=#366 id=366 data-nosnippet>366</a>        })
+<a href=#367 id=367 data-nosnippet>367</a>        .map_err(|error| {
+<a href=#368 id=368 data-nosnippet>368</a>            PyRuntimeError::new_err(<span class="macro">format!</span>(<span class="string">"cannot start native task worker: {error}"</span>))
+<a href=#369 id=369 data-nosnippet>369</a>        })<span class="question-mark">?</span>;
+<a href=#370 id=370 data-nosnippet>370</a>    <span class="kw">let </span>(logs, interrupted) = collect_logs(py, sys.as_any(), <span class="kw-2">&amp;mut </span>receiver, <span class="kw-2">&amp;</span>cancel, || {
+<a href=#371 id=371 data-nosnippet>371</a>        worker.is_finished()
+<a href=#372 id=372 data-nosnippet>372</a>    });
+<a href=#373 id=373 data-nosnippet>373</a>    <span class="kw">let </span>reply = py.detach(<span class="kw">move </span>|| worker.join());
+<a href=#374 id=374 data-nosnippet>374</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(error) = interrupted {
+<a href=#375 id=375 data-nosnippet>375</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(error);
+<a href=#376 id=376 data-nosnippet>376</a>    }
+<a href=#377 id=377 data-nosnippet>377</a>    <span class="kw">let </span>reply = reply.map_err(|<span class="kw">_</span>| PyRuntimeError::new_err(<span class="string">"native task worker panicked"</span>))<span class="question-mark">?</span>;
+<a href=#378 id=378 data-nosnippet>378</a>    <span class="prelude-val">Ok</span>(NativeTaskResult { reply, logs })
 <a href=#379 id=379 data-nosnippet>379</a>}
 <a href=#380 id=380 data-nosnippet>380</a>
-<a href=#381 id=381 data-nosnippet>381</a><span class="doccomment">/// Run the timed legacy tool operation while its Python thread checks signals.
-<a href=#382 id=382 data-nosnippet>382</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>run_split_tool(
-<a href=#383 id=383 data-nosnippet>383</a>    py: Python&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#384 id=384 data-nosnippet>384</a>    run: <span class="kw">impl </span>FnOnce(TaskCancellation, SplitCheckpoints) -&gt; PyResult&lt;bool&gt; + Send,
-<a href=#385 id=385 data-nosnippet>385</a>) -&gt; PyResult&lt;bool&gt; {
-<a href=#386 id=386 data-nosnippet>386</a>    py.check_signals()<span class="question-mark">?</span>;
-<a href=#387 id=387 data-nosnippet>387</a>    <span class="kw">let </span>sys = py.import(<span class="string">"sys"</span>)<span class="question-mark">?</span>;
-<a href=#388 id=388 data-nosnippet>388</a>    <span class="kw">let </span>cancel = TaskCancellation::new();
-<a href=#389 id=389 data-nosnippet>389</a>    <span class="kw">let </span>worker_cancel = cancel.clone();
-<a href=#390 id=390 data-nosnippet>390</a>    <span class="kw">let </span>(sender, <span class="kw-2">mut </span>receiver) = channel();
-<a href=#391 id=391 data-nosnippet>391</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
-<a href=#392 id=392 data-nosnippet>392</a>    </span><span class="kw">let </span>control = transform_test_hooks::take(<span class="string">"split"</span>);
-<a href=#393 id=393 data-nosnippet>393</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
-<a href=#394 id=394 data-nosnippet>394</a>    </span><span class="kw">let </span>logging = control
-<a href=#395 id=395 data-nosnippet>395</a>        .map(|<span class="kw">_</span>| TaskLogging::read(Path::new(<span class="string">"."</span>)))
-<a href=#396 id=396 data-nosnippet>396</a>        .transpose()<span class="question-mark">?</span>;
-<a href=#397 id=397 data-nosnippet>397</a>    std::thread::scope(|scope| {
-<a href=#398 id=398 data-nosnippet>398</a>        <span class="kw">let </span>worker = std::thread::Builder::new()
-<a href=#399 id=399 data-nosnippet>399</a>            .name(<span class="string">"casars-ms-split"</span>.to_owned())
-<a href=#400 id=400 data-nosnippet>400</a>            .spawn_scoped(scope, <span class="kw">move </span>|| {
-<a href=#401 id=401 data-nosnippet>401</a>                <span class="kw">let </span>work = || {
-<a href=#402 id=402 data-nosnippet>402</a>                    run(
-<a href=#403 id=403 data-nosnippet>403</a>                        worker_cancel,
-<a href=#404 id=404 data-nosnippet>404</a>                        SplitCheckpoints {
-<a href=#405 id=405 data-nosnippet>405</a>                            <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
-<a href=#406 id=406 data-nosnippet>406</a>                            </span>control,
-<a href=#407 id=407 data-nosnippet>407</a>                            <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
-<a href=#408 id=408 data-nosnippet>408</a>                            </span>sender: sender.clone(),
-<a href=#409 id=409 data-nosnippet>409</a>                        },
-<a href=#410 id=410 data-nosnippet>410</a>                    )
-<a href=#411 id=411 data-nosnippet>411</a>                };
-<a href=#412 id=412 data-nosnippet>412</a>                <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
-<a href=#413 id=413 data-nosnippet>413</a>                </span><span class="kw">let </span>result = <span class="kw">if let </span><span class="prelude-val">Some</span>(logging) = logging {
-<a href=#414 id=414 data-nosnippet>414</a>                    <span class="kw">let </span>sink = logging.sink(sender.clone());
-<a href=#415 id=415 data-nosnippet>415</a>                    <span class="kw">let </span>subscriber = Registry::default().with(CasaLogLayer::filtered(sink.clone()));
-<a href=#416 id=416 data-nosnippet>416</a>                    <span class="kw">let </span>result = tracing::subscriber::with_default(subscriber, work);
-<a href=#417 id=417 data-nosnippet>417</a>                    <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = sink.flush() {
-<a href=#418 id=418 data-nosnippet>418</a>                        <span class="kw">let _ </span>= sender.send(WorkerMessage::Log(<span class="macro">format!</span>(
-<a href=#419 id=419 data-nosnippet>419</a>                            <span class="string">"Error: failed to flush logging: {error}\n"
-<a href=#420 id=420 data-nosnippet>420</a>                        </span>)));
-<a href=#421 id=421 data-nosnippet>421</a>                    }
-<a href=#422 id=422 data-nosnippet>422</a>                    result
-<a href=#423 id=423 data-nosnippet>423</a>                } <span class="kw">else </span>{
-<a href=#424 id=424 data-nosnippet>424</a>                    work()
-<a href=#425 id=425 data-nosnippet>425</a>                };
-<a href=#426 id=426 data-nosnippet>426</a>                <span class="attr">#[cfg(not(all(unix, feature = <span class="string">"transform-test-hooks"</span>)))]
-<a href=#427 id=427 data-nosnippet>427</a>                </span><span class="kw">let </span>result = work();
-<a href=#428 id=428 data-nosnippet>428</a>                <span class="kw">let _ </span>= sender.send(WorkerMessage::Finished);
-<a href=#429 id=429 data-nosnippet>429</a>                result
-<a href=#430 id=430 data-nosnippet>430</a>            })
-<a href=#431 id=431 data-nosnippet>431</a>            .map_err(|error| PyRuntimeError::new_err(<span class="macro">format!</span>(<span class="string">"cannot start ms.split: {error}"</span>)))<span class="question-mark">?</span>;
-<a href=#432 id=432 data-nosnippet>432</a>        <span class="kw">let </span>(<span class="kw">_</span>, interrupted) = collect_logs(py, sys.as_any(), <span class="kw-2">&amp;mut </span>receiver, <span class="kw-2">&amp;</span>cancel, || {
-<a href=#433 id=433 data-nosnippet>433</a>            worker.is_finished()
-<a href=#434 id=434 data-nosnippet>434</a>        });
-<a href=#435 id=435 data-nosnippet>435</a>        <span class="kw">let </span>result = py.detach(<span class="kw">move </span>|| worker.join());
-<a href=#436 id=436 data-nosnippet>436</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(error) = interrupted {
-<a href=#437 id=437 data-nosnippet>437</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(error);
-<a href=#438 id=438 data-nosnippet>438</a>        }
-<a href=#439 id=439 data-nosnippet>439</a>        result.map_err(|<span class="kw">_</span>| PyRuntimeError::new_err(<span class="string">"ms.split worker panicked"</span>))<span class="question-mark">?
-<a href=#440 id=440 data-nosnippet>440</a>    </span>})
-<a href=#441 id=441 data-nosnippet>441</a>}
-<a href=#442 id=442 data-nosnippet>442</a>
-<a href=#443 id=443 data-nosnippet>443</a><span class="kw">fn </span>collect_logs(
-<a href=#444 id=444 data-nosnippet>444</a>    py: Python&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#445 id=445 data-nosnippet>445</a>    sys: <span class="kw-2">&amp;</span>Bound&lt;<span class="lifetime">'_</span>, PyAny&gt;,
-<a href=#446 id=446 data-nosnippet>446</a>    receiver: <span class="kw-2">&amp;mut </span>Receiver&lt;WorkerMessage&gt;,
-<a href=#447 id=447 data-nosnippet>447</a>    cancel: <span class="kw-2">&amp;</span>TaskCancellation,
-<a href=#448 id=448 data-nosnippet>448</a>    worker_finished: <span class="kw">impl </span>Fn() -&gt; bool,
-<a href=#449 id=449 data-nosnippet>449</a>) -&gt; (String, <span class="prelude-ty">Option</span>&lt;PyErr&gt;) {
-<a href=#450 id=450 data-nosnippet>450</a>    <span class="kw">let </span><span class="kw-2">mut </span>interrupted = <span class="prelude-val">None</span>;
-<a href=#451 id=451 data-nosnippet>451</a>    <span class="kw">let </span><span class="kw-2">mut </span>logs = String::new();
-<a href=#452 id=452 data-nosnippet>452</a>    <span class="kw">loop </span>{
-<a href=#453 id=453 data-nosnippet>453</a>        <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = py.check_signals() {
-<a href=#454 id=454 data-nosnippet>454</a>            cancel.cancel();
-<a href=#455 id=455 data-nosnippet>455</a>            interrupted.get_or_insert(error);
-<a href=#456 id=456 data-nosnippet>456</a>        }
-<a href=#457 id=457 data-nosnippet>457</a>        <span class="kw">let </span>receiver = <span class="kw-2">&amp;mut *</span>receiver;
-<a href=#458 id=458 data-nosnippet>458</a>        <span class="kw">match </span>py.detach(<span class="kw">move </span>|| receiver.recv_timeout(Duration::from_millis(<span class="number">20</span>))) {
-<a href=#459 id=459 data-nosnippet>459</a>            <span class="prelude-val">Ok</span>(WorkerMessage::Log(line)) =&gt; {
-<a href=#460 id=460 data-nosnippet>460</a>                logs.push_str(<span class="kw-2">&amp;</span>line);
-<a href=#461 id=461 data-nosnippet>461</a>                <span class="kw">if </span>interrupted.is_none()
-<a href=#462 id=462 data-nosnippet>462</a>                    &amp;&amp; <span class="kw">let </span><span class="prelude-val">Err</span>(error) = relay_log(sys, <span class="kw-2">&amp;</span>line)
-<a href=#463 id=463 data-nosnippet>463</a>                    &amp;&amp; error.is_instance_of::&lt;PyKeyboardInterrupt&gt;(py)
-<a href=#464 id=464 data-nosnippet>464</a>                {
-<a href=#465 id=465 data-nosnippet>465</a>                    cancel.cancel();
-<a href=#466 id=466 data-nosnippet>466</a>                    interrupted = <span class="prelude-val">Some</span>(error);
-<a href=#467 id=467 data-nosnippet>467</a>                }
-<a href=#468 id=468 data-nosnippet>468</a>            }
-<a href=#469 id=469 data-nosnippet>469</a>            <span class="attr">#[cfg(all(
-<a href=#470 id=470 data-nosnippet>470</a>                unix,
-<a href=#471 id=471 data-nosnippet>471</a>                any(
-<a href=#472 id=472 data-nosnippet>472</a>                    feature = <span class="string">"transform-test-hooks"</span>,
-<a href=#473 id=473 data-nosnippet>473</a>                    feature = <span class="string">"flagdata-test-hooks"</span>,
-<a href=#474 id=474 data-nosnippet>474</a>                    feature = <span class="string">"imstat-test-hooks"</span>,
-<a href=#475 id=475 data-nosnippet>475</a>                    feature = <span class="string">"immoments-test-hooks"</span>,
-<a href=#476 id=476 data-nosnippet>476</a>                    feature = <span class="string">"solve-test-hooks"</span>,
-<a href=#477 id=477 data-nosnippet>477</a>                    feature = <span class="string">"imregrid-test-hooks"</span>,
-<a href=#478 id=478 data-nosnippet>478</a>                    feature = <span class="string">"immath-test-hooks"</span>,
-<a href=#479 id=479 data-nosnippet>479</a>                    feature = <span class="string">"selected-image-test-hooks"
-<a href=#480 id=480 data-nosnippet>480</a>                </span>)
-<a href=#481 id=481 data-nosnippet>481</a>            ))]
-<a href=#482 id=482 data-nosnippet>482</a>            </span><span class="prelude-val">Ok</span>(WorkerMessage::TestInterrupt(resume)) =&gt; {
-<a href=#483 id=483 data-nosnippet>483</a>                <span class="comment">// SAFETY: a standard process signal handled by Python. This
-<a href=#484 id=484 data-nosnippet>484</a>                // collector is the same Python thread running the public task.
-<a href=#485 id=485 data-nosnippet>485</a>                </span><span class="macro">assert_eq!</span>(<span class="kw">unsafe </span>{ libc::raise(libc::SIGINT) }, <span class="number">0</span>);
-<a href=#486 id=486 data-nosnippet>486</a>                <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = py.check_signals() {
+<a href=#381 id=381 data-nosnippet>381</a><span class="doccomment">/// Test observer for a legacy split. The caller supplies a lock-free window.
+<a href=#382 id=382 data-nosnippet>382</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>SplitCheckpoints {
+<a href=#383 id=383 data-nosnippet>383</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
+<a href=#384 id=384 data-nosnippet>384</a>    </span>control: <span class="prelude-ty">Option</span>&lt;transform_test_hooks::Control&gt;,
+<a href=#385 id=385 data-nosnippet>385</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
+<a href=#386 id=386 data-nosnippet>386</a>    </span>sender: Sender&lt;WorkerMessage&gt;,
+<a href=#387 id=387 data-nosnippet>387</a>}
+<a href=#388 id=388 data-nosnippet>388</a>
+<a href=#389 id=389 data-nosnippet>389</a><span class="kw">impl </span>SplitCheckpoints {
+<a href=#390 id=390 data-nosnippet>390</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>run&lt;T&gt;(<span class="self">self</span>, lock_free: bool, work: <span class="kw">impl </span>FnOnce() -&gt; T) -&gt; T {
+<a href=#391 id=391 data-nosnippet>391</a>        <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
+<a href=#392 id=392 data-nosnippet>392</a>        </span><span class="kw">if </span>lock_free {
+<a href=#393 id=393 data-nosnippet>393</a>            <span class="kw">return </span>transform_test_hooks::run(<span class="self">self</span>.control, <span class="kw-2">&amp;</span><span class="self">self</span>.sender, work);
+<a href=#394 id=394 data-nosnippet>394</a>        }
+<a href=#395 id=395 data-nosnippet>395</a>        <span class="kw">let _ </span>= lock_free;
+<a href=#396 id=396 data-nosnippet>396</a>        work()
+<a href=#397 id=397 data-nosnippet>397</a>    }
+<a href=#398 id=398 data-nosnippet>398</a>}
+<a href=#399 id=399 data-nosnippet>399</a>
+<a href=#400 id=400 data-nosnippet>400</a><span class="doccomment">/// Run the timed legacy tool operation while its Python thread checks signals.
+<a href=#401 id=401 data-nosnippet>401</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>run_split_tool(
+<a href=#402 id=402 data-nosnippet>402</a>    py: Python&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#403 id=403 data-nosnippet>403</a>    run: <span class="kw">impl </span>FnOnce(TaskCancellation, SplitCheckpoints) -&gt; PyResult&lt;bool&gt; + Send,
+<a href=#404 id=404 data-nosnippet>404</a>) -&gt; PyResult&lt;bool&gt; {
+<a href=#405 id=405 data-nosnippet>405</a>    py.check_signals()<span class="question-mark">?</span>;
+<a href=#406 id=406 data-nosnippet>406</a>    <span class="kw">let </span>sys = py.import(<span class="string">"sys"</span>)<span class="question-mark">?</span>;
+<a href=#407 id=407 data-nosnippet>407</a>    <span class="kw">let </span>cancel = TaskCancellation::new();
+<a href=#408 id=408 data-nosnippet>408</a>    <span class="kw">let </span>worker_cancel = cancel.clone();
+<a href=#409 id=409 data-nosnippet>409</a>    <span class="kw">let </span>(sender, <span class="kw-2">mut </span>receiver) = channel();
+<a href=#410 id=410 data-nosnippet>410</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
+<a href=#411 id=411 data-nosnippet>411</a>    </span><span class="kw">let </span>control = transform_test_hooks::take(<span class="string">"split"</span>);
+<a href=#412 id=412 data-nosnippet>412</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
+<a href=#413 id=413 data-nosnippet>413</a>    </span><span class="kw">let </span>logging = control
+<a href=#414 id=414 data-nosnippet>414</a>        .map(|<span class="kw">_</span>| TaskLogging::read(Path::new(<span class="string">"."</span>)))
+<a href=#415 id=415 data-nosnippet>415</a>        .transpose()<span class="question-mark">?</span>;
+<a href=#416 id=416 data-nosnippet>416</a>    std::thread::scope(|scope| {
+<a href=#417 id=417 data-nosnippet>417</a>        <span class="kw">let </span>worker = std::thread::Builder::new()
+<a href=#418 id=418 data-nosnippet>418</a>            .name(<span class="string">"casars-ms-split"</span>.to_owned())
+<a href=#419 id=419 data-nosnippet>419</a>            .spawn_scoped(scope, <span class="kw">move </span>|| {
+<a href=#420 id=420 data-nosnippet>420</a>                <span class="kw">let </span>work = || {
+<a href=#421 id=421 data-nosnippet>421</a>                    run(
+<a href=#422 id=422 data-nosnippet>422</a>                        worker_cancel,
+<a href=#423 id=423 data-nosnippet>423</a>                        SplitCheckpoints {
+<a href=#424 id=424 data-nosnippet>424</a>                            <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
+<a href=#425 id=425 data-nosnippet>425</a>                            </span>control,
+<a href=#426 id=426 data-nosnippet>426</a>                            <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
+<a href=#427 id=427 data-nosnippet>427</a>                            </span>sender: sender.clone(),
+<a href=#428 id=428 data-nosnippet>428</a>                        },
+<a href=#429 id=429 data-nosnippet>429</a>                    )
+<a href=#430 id=430 data-nosnippet>430</a>                };
+<a href=#431 id=431 data-nosnippet>431</a>                <span class="attr">#[cfg(all(unix, feature = <span class="string">"transform-test-hooks"</span>))]
+<a href=#432 id=432 data-nosnippet>432</a>                </span><span class="kw">let </span>result = <span class="kw">if let </span><span class="prelude-val">Some</span>(logging) = logging {
+<a href=#433 id=433 data-nosnippet>433</a>                    <span class="kw">let </span>timing_filter = logging.timing_filter();
+<a href=#434 id=434 data-nosnippet>434</a>                    <span class="kw">let </span>sink = logging.sink(sender.clone());
+<a href=#435 id=435 data-nosnippet>435</a>                    <span class="kw">let </span>subscriber = Registry::default()
+<a href=#436 id=436 data-nosnippet>436</a>                        .with(CasaLogLayer::filtered(sink.clone()))
+<a href=#437 id=437 data-nosnippet>437</a>                        .with(timing_filter);
+<a href=#438 id=438 data-nosnippet>438</a>                    <span class="kw">let </span>result = tracing::subscriber::with_default(subscriber, work);
+<a href=#439 id=439 data-nosnippet>439</a>                    <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = sink.flush() {
+<a href=#440 id=440 data-nosnippet>440</a>                        <span class="kw">let _ </span>= sender.send(WorkerMessage::Log(<span class="macro">format!</span>(
+<a href=#441 id=441 data-nosnippet>441</a>                            <span class="string">"Error: failed to flush logging: {error}\n"
+<a href=#442 id=442 data-nosnippet>442</a>                        </span>)));
+<a href=#443 id=443 data-nosnippet>443</a>                    }
+<a href=#444 id=444 data-nosnippet>444</a>                    result
+<a href=#445 id=445 data-nosnippet>445</a>                } <span class="kw">else </span>{
+<a href=#446 id=446 data-nosnippet>446</a>                    work()
+<a href=#447 id=447 data-nosnippet>447</a>                };
+<a href=#448 id=448 data-nosnippet>448</a>                <span class="attr">#[cfg(not(all(unix, feature = <span class="string">"transform-test-hooks"</span>)))]
+<a href=#449 id=449 data-nosnippet>449</a>                </span><span class="kw">let </span>result = work();
+<a href=#450 id=450 data-nosnippet>450</a>                <span class="kw">let _ </span>= sender.send(WorkerMessage::Finished);
+<a href=#451 id=451 data-nosnippet>451</a>                result
+<a href=#452 id=452 data-nosnippet>452</a>            })
+<a href=#453 id=453 data-nosnippet>453</a>            .map_err(|error| PyRuntimeError::new_err(<span class="macro">format!</span>(<span class="string">"cannot start ms.split: {error}"</span>)))<span class="question-mark">?</span>;
+<a href=#454 id=454 data-nosnippet>454</a>        <span class="kw">let </span>(<span class="kw">_</span>, interrupted) = collect_logs(py, sys.as_any(), <span class="kw-2">&amp;mut </span>receiver, <span class="kw-2">&amp;</span>cancel, || {
+<a href=#455 id=455 data-nosnippet>455</a>            worker.is_finished()
+<a href=#456 id=456 data-nosnippet>456</a>        });
+<a href=#457 id=457 data-nosnippet>457</a>        <span class="kw">let </span>result = py.detach(<span class="kw">move </span>|| worker.join());
+<a href=#458 id=458 data-nosnippet>458</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(error) = interrupted {
+<a href=#459 id=459 data-nosnippet>459</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(error);
+<a href=#460 id=460 data-nosnippet>460</a>        }
+<a href=#461 id=461 data-nosnippet>461</a>        result.map_err(|<span class="kw">_</span>| PyRuntimeError::new_err(<span class="string">"ms.split worker panicked"</span>))<span class="question-mark">?
+<a href=#462 id=462 data-nosnippet>462</a>    </span>})
+<a href=#463 id=463 data-nosnippet>463</a>}
+<a href=#464 id=464 data-nosnippet>464</a>
+<a href=#465 id=465 data-nosnippet>465</a><span class="kw">fn </span>collect_logs(
+<a href=#466 id=466 data-nosnippet>466</a>    py: Python&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#467 id=467 data-nosnippet>467</a>    sys: <span class="kw-2">&amp;</span>Bound&lt;<span class="lifetime">'_</span>, PyAny&gt;,
+<a href=#468 id=468 data-nosnippet>468</a>    receiver: <span class="kw-2">&amp;mut </span>Receiver&lt;WorkerMessage&gt;,
+<a href=#469 id=469 data-nosnippet>469</a>    cancel: <span class="kw-2">&amp;</span>TaskCancellation,
+<a href=#470 id=470 data-nosnippet>470</a>    worker_finished: <span class="kw">impl </span>Fn() -&gt; bool,
+<a href=#471 id=471 data-nosnippet>471</a>) -&gt; (String, <span class="prelude-ty">Option</span>&lt;PyErr&gt;) {
+<a href=#472 id=472 data-nosnippet>472</a>    <span class="kw">let </span><span class="kw-2">mut </span>interrupted = <span class="prelude-val">None</span>;
+<a href=#473 id=473 data-nosnippet>473</a>    <span class="kw">let </span><span class="kw-2">mut </span>logs = String::new();
+<a href=#474 id=474 data-nosnippet>474</a>    <span class="kw">loop </span>{
+<a href=#475 id=475 data-nosnippet>475</a>        <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = py.check_signals() {
+<a href=#476 id=476 data-nosnippet>476</a>            cancel.cancel();
+<a href=#477 id=477 data-nosnippet>477</a>            interrupted.get_or_insert(error);
+<a href=#478 id=478 data-nosnippet>478</a>        }
+<a href=#479 id=479 data-nosnippet>479</a>        <span class="kw">let </span>receiver = <span class="kw-2">&amp;mut *</span>receiver;
+<a href=#480 id=480 data-nosnippet>480</a>        <span class="kw">match </span>py.detach(<span class="kw">move </span>|| receiver.recv_timeout(Duration::from_millis(<span class="number">20</span>))) {
+<a href=#481 id=481 data-nosnippet>481</a>            <span class="prelude-val">Ok</span>(WorkerMessage::Log(line)) =&gt; {
+<a href=#482 id=482 data-nosnippet>482</a>                logs.push_str(<span class="kw-2">&amp;</span>line);
+<a href=#483 id=483 data-nosnippet>483</a>                <span class="kw">if </span>interrupted.is_none()
+<a href=#484 id=484 data-nosnippet>484</a>                    &amp;&amp; <span class="kw">let </span><span class="prelude-val">Err</span>(error) = relay_log(sys, <span class="kw-2">&amp;</span>line)
+<a href=#485 id=485 data-nosnippet>485</a>                    &amp;&amp; error.is_instance_of::&lt;PyKeyboardInterrupt&gt;(py)
+<a href=#486 id=486 data-nosnippet>486</a>                {
 <a href=#487 id=487 data-nosnippet>487</a>                    cancel.cancel();
-<a href=#488 id=488 data-nosnippet>488</a>                    interrupted.get_or_insert(error);
+<a href=#488 id=488 data-nosnippet>488</a>                    interrupted = <span class="prelude-val">Some</span>(error);
 <a href=#489 id=489 data-nosnippet>489</a>                }
-<a href=#490 id=490 data-nosnippet>490</a>                drop(resume);
-<a href=#491 id=491 data-nosnippet>491</a>            }
-<a href=#492 id=492 data-nosnippet>492</a>            <span class="prelude-val">Err</span>(RecvTimeoutError::Timeout) <span class="kw">if </span>!worker_finished() =&gt; {}
-<a href=#493 id=493 data-nosnippet>493</a>            <span class="prelude-val">Ok</span>(WorkerMessage::Finished) | <span class="prelude-val">Err</span>(<span class="kw">_</span>) =&gt; <span class="kw">break</span>,
-<a href=#494 id=494 data-nosnippet>494</a>        }
-<a href=#495 id=495 data-nosnippet>495</a>    }
-<a href=#496 id=496 data-nosnippet>496</a>    <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = py.check_signals() {
-<a href=#497 id=497 data-nosnippet>497</a>        interrupted.get_or_insert(error);
-<a href=#498 id=498 data-nosnippet>498</a>    }
-<a href=#499 id=499 data-nosnippet>499</a>    (logs, interrupted)
-<a href=#500 id=500 data-nosnippet>500</a>}
-<a href=#501 id=501 data-nosnippet>501</a>
-<a href=#502 id=502 data-nosnippet>502</a><span class="kw">fn </span>relay_log(sys: <span class="kw-2">&amp;</span>Bound&lt;<span class="lifetime">'_</span>, PyAny&gt;, text: <span class="kw-2">&amp;</span>str) -&gt; PyResult&lt;()&gt; {
-<a href=#503 id=503 data-nosnippet>503</a>    <span class="kw">let </span>stderr = sys.getattr(<span class="string">"stderr"</span>)<span class="question-mark">?</span>;
-<a href=#504 id=504 data-nosnippet>504</a>    <span class="kw">if </span>!stderr.is_none() {
-<a href=#505 id=505 data-nosnippet>505</a>        stderr.call_method1(<span class="string">"write"</span>, (text,))<span class="question-mark">?</span>;
-<a href=#506 id=506 data-nosnippet>506</a>        stderr.call_method0(<span class="string">"flush"</span>)<span class="question-mark">?</span>;
-<a href=#507 id=507 data-nosnippet>507</a>    }
-<a href=#508 id=508 data-nosnippet>508</a>    <span class="prelude-val">Ok</span>(())
-<a href=#509 id=509 data-nosnippet>509</a>}
+<a href=#490 id=490 data-nosnippet>490</a>            }
+<a href=#491 id=491 data-nosnippet>491</a>            <span class="attr">#[cfg(all(
+<a href=#492 id=492 data-nosnippet>492</a>                unix,
+<a href=#493 id=493 data-nosnippet>493</a>                any(
+<a href=#494 id=494 data-nosnippet>494</a>                    feature = <span class="string">"transform-test-hooks"</span>,
+<a href=#495 id=495 data-nosnippet>495</a>                    feature = <span class="string">"flagdata-test-hooks"</span>,
+<a href=#496 id=496 data-nosnippet>496</a>                    feature = <span class="string">"imstat-test-hooks"</span>,
+<a href=#497 id=497 data-nosnippet>497</a>                    feature = <span class="string">"immoments-test-hooks"</span>,
+<a href=#498 id=498 data-nosnippet>498</a>                    feature = <span class="string">"solve-test-hooks"</span>,
+<a href=#499 id=499 data-nosnippet>499</a>                    feature = <span class="string">"imregrid-test-hooks"</span>,
+<a href=#500 id=500 data-nosnippet>500</a>                    feature = <span class="string">"immath-test-hooks"</span>,
+<a href=#501 id=501 data-nosnippet>501</a>                    feature = <span class="string">"selected-image-test-hooks"
+<a href=#502 id=502 data-nosnippet>502</a>                </span>)
+<a href=#503 id=503 data-nosnippet>503</a>            ))]
+<a href=#504 id=504 data-nosnippet>504</a>            </span><span class="prelude-val">Ok</span>(WorkerMessage::TestInterrupt(resume)) =&gt; {
+<a href=#505 id=505 data-nosnippet>505</a>                <span class="comment">// SAFETY: a standard process signal handled by Python. This
+<a href=#506 id=506 data-nosnippet>506</a>                // collector is the same Python thread running the public task.
+<a href=#507 id=507 data-nosnippet>507</a>                </span><span class="macro">assert_eq!</span>(<span class="kw">unsafe </span>{ libc::raise(libc::SIGINT) }, <span class="number">0</span>);
+<a href=#508 id=508 data-nosnippet>508</a>                <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = py.check_signals() {
+<a href=#509 id=509 data-nosnippet>509</a>                    cancel.cancel();
+<a href=#510 id=510 data-nosnippet>510</a>                    interrupted.get_or_insert(error);
+<a href=#511 id=511 data-nosnippet>511</a>                }
+<a href=#512 id=512 data-nosnippet>512</a>                drop(resume);
+<a href=#513 id=513 data-nosnippet>513</a>            }
+<a href=#514 id=514 data-nosnippet>514</a>            <span class="prelude-val">Err</span>(RecvTimeoutError::Timeout) <span class="kw">if </span>!worker_finished() =&gt; {}
+<a href=#515 id=515 data-nosnippet>515</a>            <span class="prelude-val">Ok</span>(WorkerMessage::Finished) | <span class="prelude-val">Err</span>(<span class="kw">_</span>) =&gt; <span class="kw">break</span>,
+<a href=#516 id=516 data-nosnippet>516</a>        }
+<a href=#517 id=517 data-nosnippet>517</a>    }
+<a href=#518 id=518 data-nosnippet>518</a>    <span class="kw">if let </span><span class="prelude-val">Err</span>(error) = py.check_signals() {
+<a href=#519 id=519 data-nosnippet>519</a>        interrupted.get_or_insert(error);
+<a href=#520 id=520 data-nosnippet>520</a>    }
+<a href=#521 id=521 data-nosnippet>521</a>    (logs, interrupted)
+<a href=#522 id=522 data-nosnippet>522</a>}
+<a href=#523 id=523 data-nosnippet>523</a>
+<a href=#524 id=524 data-nosnippet>524</a><span class="kw">fn </span>relay_log(sys: <span class="kw-2">&amp;</span>Bound&lt;<span class="lifetime">'_</span>, PyAny&gt;, text: <span class="kw-2">&amp;</span>str) -&gt; PyResult&lt;()&gt; {
+<a href=#525 id=525 data-nosnippet>525</a>    <span class="kw">let </span>stderr = sys.getattr(<span class="string">"stderr"</span>)<span class="question-mark">?</span>;
+<a href=#526 id=526 data-nosnippet>526</a>    <span class="kw">if </span>!stderr.is_none() {
+<a href=#527 id=527 data-nosnippet>527</a>        stderr.call_method1(<span class="string">"write"</span>, (text,))<span class="question-mark">?</span>;
+<a href=#528 id=528 data-nosnippet>528</a>        stderr.call_method0(<span class="string">"flush"</span>)<span class="question-mark">?</span>;
+<a href=#529 id=529 data-nosnippet>529</a>    }
+<a href=#530 id=530 data-nosnippet>530</a>    <span class="prelude-val">Ok</span>(())
+<a href=#531 id=531 data-nosnippet>531</a>}
 </code></pre></div></section></main></body></html>
