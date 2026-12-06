@@ -24,7 +24,7 @@ pub(crate) use measurement::{
 };
 pub(crate) use observation_source::{
     BatchRoute, Batching, PartitionSelection, RouteStore, SelectedPartition, StoreBatches,
-    StoreKeys, StoreRoute, WriteBack, admit_batches,
+    StoreKeys, StoreRoute, TeamReadExecutor, WriteBack, admit_batches,
 };
 #[cfg(test)]
 pub(crate) use observation_source::{ObservationSource, pointing_direction};

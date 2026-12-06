@@ -281,7 +281,7 @@ impl Wave<'_, '_> {
         let mut waiting = std::time::Duration::ZERO;
         let streamed = team
             .in_place_scope(|scope| {
-                let streamed = stream_blocks(source, cancel, timing, |block| {
+                let streamed = stream_blocks(source, cancel, timing, Some(team), |block| {
                     let rows = block.len();
                     for slice in slices(rows, count, self.shape.rows) {
                         let set = next;

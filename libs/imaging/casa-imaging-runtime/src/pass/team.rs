@@ -165,6 +165,67 @@ impl WorkerTeam {
         });
         errors.into_iter().flatten().next().map_or(Ok(()), Err)
     }
+
+    /// Run `operation` across `0..count` using at most `max_lanes` concurrent
+    /// workers (including the calling thread when [`Self::waits_off_team`] is
+    /// true). Returns the first error in index order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first failing `operation` result in index order.
+    pub fn run_indexed_bounded<E: Send>(
+        &self,
+        count: usize,
+        max_lanes: usize,
+        operation: impl Fn(usize) -> Result<(), E> + Sync,
+    ) -> Result<(), E> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::{Mutex, PoisonError};
+
+        if count == 0 {
+            return Ok(());
+        }
+        let Some(pool) = &self.pool else {
+            return (0..count).try_for_each(&operation);
+        };
+        if !self.waits_off_team() {
+            return (0..count).try_for_each(&operation);
+        }
+        let lanes = count.min(max_lanes.max(1)).min(self.workers);
+        if lanes <= 1 {
+            return (0..count).try_for_each(&operation);
+        }
+        let next = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        let first_error: Mutex<Option<(usize, E)>> = Mutex::new(None);
+        let run_lane = || loop {
+            if failed.load(Ordering::Acquire) {
+                break;
+            }
+            let index = next.fetch_add(1, Ordering::AcqRel);
+            if index >= count {
+                break;
+            }
+            if let Err(error) = operation(index) {
+                failed.store(true, Ordering::Release);
+                let mut guard = first_error.lock().unwrap_or_else(PoisonError::into_inner);
+                if guard.as_ref().is_none_or(|(prev, _)| index < *prev) {
+                    *guard = Some((index, error));
+                }
+                break;
+            }
+        };
+        pool.in_place_scope(|scope| {
+            for _ in 1..lanes {
+                scope.spawn(|_| run_lane());
+            }
+            run_lane();
+        });
+        first_error
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .map_or(Ok(()), |(_, error)| Err(error))
+    }
 }
 
 /// A run's worker teams, one per width of its [`CoreAllocation`]: the
@@ -342,5 +403,89 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("detached placement deadlocked instead of returning before outer drain");
         assert!(drain_finished);
+    }
+
+    #[test]
+    fn run_indexed_bounded_limits_concurrency_orders_errors_and_progresses_when_pool_busy() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::time::Duration;
+
+        let team = WorkerTeam::new(4).expect("4-worker team");
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let visited = Arc::new(Mutex::new(vec![false; 24]));
+        team.run_indexed_bounded(24, 2, |index| -> Result<(), usize> {
+            let now = active.fetch_add(1, Ordering::AcqRel) + 1;
+            max_active.fetch_max(now, Ordering::AcqRel);
+            std::thread::sleep(Duration::from_millis(2));
+            visited.lock().unwrap()[index] = true;
+            active.fetch_sub(1, Ordering::AcqRel);
+            Ok(())
+        })
+        .expect("all items succeed");
+        assert!(visited.lock().unwrap().iter().all(|&done| done));
+        assert!(
+            max_active.load(Ordering::Acquire) <= 2,
+            "exceeded max_lanes=2: {}",
+            max_active.load(Ordering::Acquire)
+        );
+
+        let err = team
+            .run_indexed_bounded(16, 4, |index| -> Result<(), usize> {
+                if index == 9 || index == 3 {
+                    return Err(index);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+                Ok(())
+            })
+            .expect_err("expected smallest failing index");
+        assert_eq!(err, 3);
+
+        // Even if all pool threads are occupied externally, calling run_indexed_bounded
+        // from off-team makes progress using the calling thread without deadlock.
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let occupied = Arc::new(AtomicUsize::new(0));
+        let ran = Arc::new(AtomicUsize::new(0));
+        std::thread::scope(|outer| {
+            team.in_place_scope(|scope| {
+                for _ in 0..4 {
+                    let gate = Arc::clone(&gate);
+                    let occupied = Arc::clone(&occupied);
+                    scope.spawn(move |_| {
+                        occupied.fetch_add(1, Ordering::Release);
+                        let (lock, cvar) = &*gate;
+                        let mut guard = lock.lock().unwrap();
+                        while !*guard {
+                            guard = cvar.wait(guard).unwrap();
+                        }
+                    });
+                }
+                while occupied.load(Ordering::Acquire) < 4 {
+                    std::thread::yield_now();
+                }
+                let ran_bg = Arc::clone(&ran);
+                let team_ref = &team;
+                let runner = outer.spawn(move || {
+                    team_ref.run_indexed_bounded(6, 4, |_| -> Result<(), ()> {
+                        ran_bg.fetch_add(1, Ordering::Release);
+                        Ok(())
+                    })
+                });
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while ran.load(Ordering::Acquire) < 6 {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "off-team thread stalled instead of executing items inline"
+                    );
+                    std::thread::yield_now();
+                }
+                let (lock, cvar) = &*gate;
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
+                runner.join().expect("runner thread").expect("items ok");
+            });
+        });
+        assert_eq!(ran.load(Ordering::Acquire), 6);
     }
 }

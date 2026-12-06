@@ -227,7 +227,7 @@ pub fn run_row_work_pass(
             )
         })
         .collect::<Vec<_>>();
-    stream_blocks(source, cancel, false, |block| {
+    stream_blocks(source, cancel, false, Some(team), |block| {
         for (index, (domain, router)) in domains.iter().zip(&routers).enumerate() {
             let Some(total) = &mut totals[index] else {
                 continue;

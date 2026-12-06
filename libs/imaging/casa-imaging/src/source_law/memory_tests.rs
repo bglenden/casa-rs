@@ -8,7 +8,10 @@ use std::sync::atomic::Ordering;
 use casa_imaging_runtime::pass::OVERLAPPED_BLOCKS;
 use serde_json::{Value, json};
 
-use super::{SourceDrive, drive_batch_source, drive_batch_write};
+use casa_ms::observation_io::Msv4Codec;
+use casa_mstransform::convert::{ConversionOptions, LossKind, PaddingRows, to_msv4};
+
+use super::{SourceDrive, drive_batch_source, drive_batch_source_with_team, drive_batch_write};
 use crate::counting_heap::{
     BASELINE, HOST, LIVE, MEASURING, SIGNED_PEAK, alone, context, request as base_request,
     synthetic_observation::{
@@ -318,4 +321,117 @@ fn a_pass_streams_in_overlapped_batches() {
     );
     let batches = TIMES.div_ceil(TIMES.div_ceil(OVERLAPPED_BLOCKS));
     assert_eq!(drive.blocks, 2 * batches, "{drive:?}");
+}
+
+fn measure_with_team(
+    request: &ImagingRequest,
+    planes_per_wave: u32,
+    workers: usize,
+    memory: u64,
+) -> (SourceDrive, usize, i64) {
+    let context = RunContext {
+        host: HOST,
+        ..context(ResourcePolicy::Explicit { workers, memory })
+    };
+    let mut baseline = 0_u64;
+    let mut mark = || {
+        baseline = LIVE.load(Ordering::Relaxed);
+        BASELINE.store(baseline, Ordering::Relaxed);
+        SIGNED_PEAK.store(0, Ordering::Relaxed);
+        MEASURING.store(true, Ordering::Relaxed);
+    };
+    let (drive, decode_lanes) =
+        drive_batch_source_with_team(request, &context, planes_per_wave, &mut mark)
+            .expect("the parallel source reads");
+    MEASURING.store(false, Ordering::Relaxed);
+    (drive, decode_lanes, SIGNED_PEAK.load(Ordering::Relaxed))
+}
+
+#[test]
+fn msv4_parallel_source_holds_at_most_its_charge() {
+    if !alone("source_law::memory_tests::msv4_parallel_source_holds_at_most_its_charge") {
+        return;
+    }
+    let root = tempfile::tempdir().expect("test root");
+    let ms_dir = root.path().join("wide-ms");
+    std::fs::create_dir(&ms_dir).expect("wide ms dir");
+    let wide = observation(&ms_dir, 101);
+    let ample = 4 << 30;
+    let controls = json!({
+        "specmode": "mfs",
+        "spw": "0:10~33",
+    });
+
+    for (label, codec) in [("blosc", Msv4Codec::BloscLz4), ("none", Msv4Codec::None)] {
+        let converted = root.path().join(format!("wide-{label}.ps.zarr"));
+        to_msv4(
+            &wide,
+            &converted,
+            &ConversionOptions {
+                data_groups: None,
+                accept: LossKind::ALL.to_vec(),
+                batch_bytes: 64 << 20,
+                workers: 1,
+                chunks: [2, 0, 0, 0],
+                codec,
+                padding: PaddingRows::Flagged,
+                creator: "casa-imaging t1".to_string(),
+                creation_date: "2026-12-06T00:00:00Z".to_string(),
+            },
+        )
+        .expect("convert observation to MSv4");
+
+        let (drive_par, lanes_par, peak_par) = measure_with_team(
+            &request(
+                &[&converted],
+                &root.path().join(format!("par-{label}")),
+                256,
+                controls.clone(),
+            ),
+            1,
+            4,
+            ample,
+        );
+        let held_par = peak_par - drive_par.block as i64;
+        eprintln!(
+            "msv4 parallel ({label}, lanes={lanes_par}): held {held_par} bytes, charged {}",
+            drive_par.charged
+        );
+        assert!(
+            lanes_par > 1,
+            "{label}: expected multiple decode lanes, got {lanes_par}"
+        );
+        assert!(drive_par.blocks > 0, "{label}: filled no blocks");
+        assert!(
+            held_par <= drive_par.charged as i64,
+            "{label} parallel source held {held_par} bytes, {} over charge {}",
+            held_par - drive_par.charged as i64,
+            drive_par.charged
+        );
+
+        let (drive_ser, lanes_ser, peak_ser) = measure_with_team(
+            &request(
+                &[&converted],
+                &root.path().join(format!("ser-{label}")),
+                256,
+                controls.clone(),
+            ),
+            1,
+            1,
+            ample,
+        );
+        let held_ser = peak_ser - drive_ser.block as i64;
+        eprintln!(
+            "msv4 serial ({label}, lanes={lanes_ser}): held {held_ser} bytes, charged {}",
+            drive_ser.charged
+        );
+        assert_eq!(lanes_ser, 1, "{label}: expected 1 lane for 1 worker");
+        assert!(drive_ser.blocks > 0, "{label}: filled no blocks");
+        assert!(
+            held_ser <= drive_ser.charged as i64,
+            "{label} serial source held {held_ser} bytes, {} over charge {}",
+            held_ser - drive_ser.charged as i64,
+            drive_ser.charged
+        );
+    }
 }

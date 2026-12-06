@@ -4,7 +4,7 @@
 
 use std::sync::mpsc;
 
-use super::{BlockShape, BoundedSource, Cancel, NativeBlock, PassError, SourceError};
+use super::{BlockShape, BoundedSource, Cancel, NativeBlock, PassError, SourceError, WorkerTeam};
 
 /// Blocks resident at once: one being consumed and one being filled.
 pub const SLOTS: usize = 2;
@@ -43,6 +43,7 @@ pub(super) fn stream_blocks(
     source: &mut dyn BoundedSource,
     cancel: &Cancel,
     timing: bool,
+    team: Option<&WorkerTeam>,
     mut consume: impl FnMut(&NativeBlock) -> Result<(), PassError>,
 ) -> Result<u64, PassError> {
     let shape = source.maximum_block();
@@ -66,7 +67,7 @@ pub(super) fn stream_blocks(
                             return filling;
                         }
                         let started = std::time::Instant::now();
-                        let filled = match source.fill(&mut block) {
+                        let filled = match source.fill_with(&mut block, team) {
                             // Ordered here, off the consumer's path.
                             Ok(true) => {
                                 block.order_rows_by_baseline();
@@ -237,7 +238,7 @@ mod tests {
         let mut source = WarningSource(false);
         let cancel = Cancel::new();
         let blocks = tracing::subscriber::with_default(captured, || {
-            stream_blocks(&mut source, &cancel, false, |_| Ok(())).unwrap()
+            stream_blocks(&mut source, &cancel, false, None, |_| Ok(())).unwrap()
         });
         assert_eq!(blocks, 1);
         let events = log.snapshot();

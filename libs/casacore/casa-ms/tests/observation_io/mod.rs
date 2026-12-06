@@ -23,6 +23,7 @@ mod layouts;
 mod metadata;
 #[cfg(unix)]
 mod packed_mutation;
+mod parallel_slab;
 #[path = "refusals.rs"]
 mod refusals;
 #[cfg(unix)]

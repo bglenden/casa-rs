@@ -716,7 +716,7 @@ fn accumulate_field_density(
     cancel: &Cancel,
 ) -> Result<(), PassError> {
     let count = chunks.len();
-    stream_blocks(source, cancel, false, |block| {
+    stream_blocks(source, cancel, false, Some(team), |block| {
         for slice in slices(block.len(), count, rows_per_chunk) {
             let mut used = 0;
             for ((range, _), rows) in chunks.iter_mut().zip(chunk_ranges(slice, count)) {
@@ -766,7 +766,7 @@ fn evaluate_field_weights(
     cancel: &Cancel,
 ) -> Result<(), PassError> {
     let count = eval_chunks.len();
-    stream_blocks(source, cancel, false, |block| {
+    stream_blocks(source, cancel, false, Some(team), |block| {
         let rows = block.len();
         let channels = block.channels();
         if rows == 0 || channels == 0 {

@@ -206,6 +206,16 @@ pub trait BoundedSource: Send {
     /// the traversal is exhausted.
     fn fill(&mut self, block: &mut NativeBlock) -> Result<bool, SourceError>;
 
+    /// Fill `block`, optionally using `team` to parallelize independent
+    /// storage decode work. Defaults to [`Self::fill`].
+    fn fill_with(
+        &mut self,
+        block: &mut NativeBlock,
+        _team: Option<&WorkerTeam>,
+    ) -> Result<bool, SourceError> {
+        self.fill(block)
+    }
+
     /// The largest block any traversal fills, known before one begins: a
     /// pass allocates its per-block storage for it and admits that storage
     /// first ([`WaveDemand::bytes`], [`density_pass_bytes`]).
@@ -435,7 +445,7 @@ pub fn run_major_cycle(
         summary.blocks += if wave.pipelines(visibilities.is_some(), team) {
             wave.stream_pipelined(source, cancel, timing, team)?
         } else {
-            stream_blocks(source, cancel, timing, |block| {
+            stream_blocks(source, cancel, timing, Some(team), |block| {
                 wave.consume(block, team, visibilities.as_deref_mut())
             })?
         };
@@ -619,7 +629,7 @@ pub fn run_density_pass(
     let mut chunks = (0..count)
         .map(|_| (0..0, SampleBuffer::with_capacity(1, placements)))
         .collect::<Vec<_>>();
-    stream_blocks(source, cancel, false, |block| {
+    stream_blocks(source, cancel, false, Some(team), |block| {
         for slice in slices(block.len(), count, rows_per_chunk) {
             let mut used = 0;
             for ((range, _), rows) in chunks.iter_mut().zip(chunk_ranges(slice, count)) {

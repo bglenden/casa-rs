@@ -37,12 +37,13 @@ use casa_imaging_model::{
 };
 use casa_imaging_operator::PlaneRange;
 use casa_imaging_runtime::pass::{
-    BlockShape, BoundedSource, NativeBlock, SampleContent, SourceError,
+    BlockShape, BoundedSource, NativeBlock, SampleContent, SourceError, WorkerTeam,
 };
 use casa_imaging_runtime::row_layout;
 use casa_ms::observation_io::UpdateSession;
 use casa_observation::{
-    AccessRequest, BatchBuffers, FieldId, FieldSelection, Observation, ReadEvent, Traversal,
+    AccessRequest, BatchBuffers, FieldId, FieldSelection, Observation, ObservationError, ReadEvent,
+    ReadExecutor, Traversal,
 };
 
 pub(crate) use admission::{Batching, StoreBatches, admit_batches};
@@ -650,6 +651,7 @@ impl<'a> ObservationSource<'a> {
         &mut self,
         stream: &mut Stream<'a>,
         out: &mut NativeBlock,
+        executor: Option<&dyn ReadExecutor>,
     ) -> Result<bool, SourceError> {
         loop {
             if stream.current.is_none() {
@@ -686,7 +688,7 @@ impl<'a> ObservationSource<'a> {
             let partition = &store.selection.partitions[key.partition];
             // CASA omits channels outside a time's bands before interpolation.
             let bands = self.compact_bands(partition, stream.content, stream.prediction);
-            let Some(event) = traversal.next(&mut self.buffers)? else {
+            let Some(event) = traversal.next_with(&mut self.buffers, executor)? else {
                 #[cfg(test)]
                 aggregation_probe::read_end(key, traversal.counters());
                 stream.current = None;
@@ -898,10 +900,27 @@ impl BoundedSource for ObservationSource<'_> {
     }
 
     fn fill(&mut self, out: &mut NativeBlock) -> Result<bool, SourceError> {
+        self.fill_with(out, None)
+    }
+
+    fn fill_with(
+        &mut self,
+        out: &mut NativeBlock,
+        team: Option<&WorkerTeam>,
+    ) -> Result<bool, SourceError> {
         let State::Streaming(mut stream) = std::mem::replace(&mut self.state, State::Failed) else {
             return Err("no traversal is in progress".into());
         };
-        let filled = self.advance(&mut stream, out)?;
+        let lanes = self.route.batching.decode_lanes();
+        let executor = team.filter(|_| lanes > 1).map(|team| TeamReadExecutor {
+            team,
+            max_lanes: lanes,
+        });
+        let filled = self.advance(
+            &mut stream,
+            out,
+            executor.as_ref().map(|exec| exec as &dyn ReadExecutor),
+        )?;
         self.state = if filled {
             State::Streaming(stream)
         } else {
@@ -932,5 +951,31 @@ impl BoundedSource for ObservationSource<'_> {
             remaining -= parts.len();
         }
         None
+    }
+}
+
+pub(crate) struct TeamReadExecutor<'a> {
+    team: &'a WorkerTeam,
+    max_lanes: usize,
+}
+
+impl<'a> TeamReadExecutor<'a> {
+    pub(crate) const fn new(team: &'a WorkerTeam, max_lanes: usize) -> Self {
+        Self { team, max_lanes }
+    }
+}
+
+impl ReadExecutor for TeamReadExecutor<'_> {
+    fn concurrency(&self) -> usize {
+        self.max_lanes.min(self.team.workers()).max(1)
+    }
+
+    fn run_indexed(
+        &self,
+        count: usize,
+        operation: &(dyn Fn(usize) -> Result<(), ObservationError> + Sync),
+    ) -> Result<(), ObservationError> {
+        self.team
+            .run_indexed_bounded(count, self.max_lanes, operation)
     }
 }

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Keep the last decoded time chunk row when it is shared by adjacent batches.
 
+use super::decode::{ArrayTarget, IntoDecodeArray, decode_subset};
 use super::{
-    Array, ArraySubset, CodecOptions, Extent, IoCounters, ObservationError, Range, ReadStore,
-    ReadableStorageTraits, TimeRuns, chunk_cost, decode_bytes, invalid, storage, subset,
+    Array, CodecOptions, Extent, IoCounters, ObservationError, Range, ReadExecutor, ReadStore,
+    ReadableStorageTraits, TimeRuns, chunk_cost, invalid, storage, subset,
 };
 
 pub(super) const VARIABLES: usize = 6;
@@ -27,7 +28,7 @@ impl Variable {
         }
     }
 
-    fn data_type(self) -> &'static str {
+    pub(super) fn data_type(self) -> &'static str {
         match self {
             Self::Values => "complex64",
             Self::Flags => "bool",
@@ -118,6 +119,7 @@ impl CachedRows {
 
 pub(super) struct BatchDecoder<'a> {
     pub(super) options: &'a CodecOptions,
+    pub(super) executor: Option<&'a dyn ReadExecutor>,
     pub(super) channels: &'a Range<usize>,
     pub(super) rows: &'a Range<usize>,
     pub(super) next_time: Option<usize>,
@@ -126,12 +128,15 @@ pub(super) struct BatchDecoder<'a> {
 }
 
 impl BatchDecoder<'_> {
-    pub(super) fn read<T: bytemuck::Pod + Default, S: ReadableStorageTraits + ?Sized + 'static>(
+    pub(super) fn read<T: bytemuck::Pod + Default, S: ReadableStorageTraits + ?Sized>(
         &mut self,
         variable: Variable,
         array: &Array<S>,
         target: &mut Vec<T>,
-    ) -> Result<(), ObservationError> {
+    ) -> Result<(), ObservationError>
+    where
+        Array<S>: IntoDecodeArray,
+    {
         let width = size_of::<T>();
         let selected = subset(array, self.rows.clone(), self.channels, variable.extent());
         let elements = selected.num_elements_usize();
@@ -145,23 +150,32 @@ impl BatchDecoder<'_> {
         let byte_range = |times: Range<usize>| {
             (times.start - self.rows.start) * time_bytes..(times.end - self.rows.start) * time_bytes
         };
-        let read = |selection: &ArraySubset, bytes: &mut [u8], counters: &mut IoCounters| {
+        let target_array = array.as_decode_array();
+        let read = |times: Range<usize>,
+                    bytes: &mut [u8],
+                    counters: &mut IoCounters,
+                    executor: Option<&dyn ReadExecutor>| {
+            let selection = subset(array, times.clone(), self.channels, variable.extent());
             counters.read_calls += 1;
-            counters.decode_units += chunk_cost(array, selection)?.0;
-            decode_bytes(
-                array,
-                variable.data_type(),
-                width,
-                selection,
+            counters.decode_units += chunk_cost(array, &selection)?.0;
+            decode_subset(
+                ArrayTarget {
+                    array: target_array,
+                    data_type: variable.data_type(),
+                    element_bytes: width,
+                    extent: variable.extent(),
+                },
+                &times,
+                self.channels,
                 bytes,
                 self.options,
+                executor,
             )
         };
         let row = &mut self.cache.0[variable as usize];
         if row.layout.capacity() == 0 {
-            return read(&selected, destination, self.counters);
+            return read(self.rows.clone(), destination, self.counters, self.executor);
         }
-        let indices = |rows| subset(array, rows, self.channels, variable.extent());
         let mut start = self.rows.start;
         if row.times.contains(&start) {
             let end = self.rows.end.min(row.times.end);
@@ -183,9 +197,10 @@ impl BatchDecoder<'_> {
             let last_row_start = (self.rows.end - 1) / row.layout.times * row.layout.times;
             if start < last_row_start {
                 read(
-                    &indices(start..last_row_start),
+                    start..last_row_start,
                     &mut destination[byte_range(start..last_row_start)],
                     self.counters,
+                    self.executor,
                 )?;
                 start = last_row_start;
             }
@@ -195,9 +210,10 @@ impl BatchDecoder<'_> {
             let length = (last_row_end - last_row_start) * time_bytes;
             row.times = 0..0;
             read(
-                &indices(last_row_start..last_row_end),
+                last_row_start..last_row_end,
                 &mut row.bytes[..length],
                 self.counters,
+                self.executor,
             )?;
             row.times = last_row_start..last_row_end;
             let offset = (start - last_row_start) * time_bytes;
@@ -208,9 +224,10 @@ impl BatchDecoder<'_> {
             return Ok(());
         }
         read(
-            &indices(start..self.rows.end),
+            start..self.rows.end,
             &mut destination[byte_range(start..self.rows.end)],
             self.counters,
+            self.executor,
         )
     }
 }
