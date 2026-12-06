@@ -6,6 +6,7 @@ use casa_core::{ArrayValue, ScalarValue};
 
 mod full_save;
 mod persist_rows;
+mod tiled_clone;
 
 type SparseArrayColumns<'a> = Vec<Option<Vec<(usize, Option<&'a ArrayValue>)>>>;
 type SparseScalarRowValues = Vec<(usize, Option<ScalarValue>)>;
