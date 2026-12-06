@@ -24,7 +24,8 @@ pub(super) fn try_spread_f64<const RAMPED: bool, const CONJ: bool>(
     }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        neon::spread_f64::<RAMPED, CONJ>(grid, block, ramp, value);
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe { neon::spread_f64::<RAMPED, CONJ>(grid, block, ramp, value) };
         return true;
     }
     #[allow(unreachable_code)]
@@ -51,7 +52,8 @@ pub(super) fn try_spread_pair_f64<const RAMPED: bool, const CONJ: bool>(
     }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        neon::spread_pair_f64::<RAMPED, CONJ>(grid0, grid1, block, ramp, value0, scale1);
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe { neon::spread_pair_f64::<RAMPED, CONJ>(grid0, grid1, block, ramp, value0, scale1) };
         return true;
     }
     #[allow(unreachable_code)]
@@ -75,7 +77,8 @@ pub(super) fn try_gather_f64<const RAMPED: bool, const CONJ: bool>(
     }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        return Some(neon::gather_f64::<RAMPED, CONJ>(grid, block, ramp));
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        return Some(unsafe { neon::gather_f64::<RAMPED, CONJ>(grid, block, ramp) });
     }
     #[allow(unreachable_code)]
     None
@@ -101,9 +104,10 @@ pub(super) fn try_gather_pair_f64<const RAMPED: bool, const CONJ: bool>(
     }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        return Some(neon::gather_pair_f64::<RAMPED, CONJ>(
-            grid0, grid1, block, ramp, powers,
-        ));
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        return Some(unsafe {
+            neon::gather_pair_f64::<RAMPED, CONJ>(grid0, grid1, block, ramp, powers)
+        });
     }
     #[allow(unreachable_code)]
     None

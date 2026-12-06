@@ -9,50 +9,59 @@ use super::super::dense::{
     DenseBlock, PreparedRamp, RAMP_SEGMENT, oriented_conj_const, oriented_const,
 };
 
-#[inline(always)]
+#[target_feature(enable = "neon")]
+#[inline]
 fn hi_sign_mask() -> uint64x2_t {
     vsetq_lane_u64::<1>(0x8000_0000_0000_0000_u64, vdupq_n_u64(0))
 }
 
-#[inline(always)]
+#[target_feature(enable = "neon")]
+#[inline]
 fn lo_sign_mask() -> uint64x2_t {
     vsetq_lane_u64::<0>(0x8000_0000_0000_0000_u64, vdupq_n_u64(0))
 }
 
-#[inline(always)]
+#[target_feature(enable = "neon")]
+#[inline]
 fn xor_mask(v: float64x2_t, mask: uint64x2_t) -> float64x2_t {
     vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(v), mask))
 }
 
-#[inline(always)]
+#[target_feature(enable = "neon")]
+#[inline]
 fn orient_spread<const CONJ: bool>(tap: float64x2_t, mask: uint64x2_t) -> float64x2_t {
     if CONJ { xor_mask(tap, mask) } else { tap }
 }
 
-#[inline(always)]
+#[target_feature(enable = "neon")]
+#[inline]
 fn orient_gather<const CONJ: bool>(tap: float64x2_t, mask: uint64x2_t) -> float64x2_t {
     if CONJ { tap } else { xor_mask(tap, mask) }
 }
 
-#[inline(always)]
+#[target_feature(enable = "neon")]
+#[inline]
 unsafe fn load_tap1(ptr: *const Complex32) -> float64x2_t {
     // SAFETY: caller guarantees `ptr` points to a readable `Complex32`.
     vcvt_f64_f32(unsafe { vld1_f32(ptr.cast::<f32>()) })
 }
 
-#[inline(always)]
+#[target_feature(enable = "neon")]
+#[inline]
 unsafe fn load_c64(ptr: *const Complex64) -> float64x2_t {
     // SAFETY: caller guarantees `ptr` points to a readable `Complex64`.
     unsafe { vld1q_f64(ptr.cast::<f64>()) }
 }
 
-#[inline(always)]
+#[target_feature(enable = "neon")]
+#[inline]
 unsafe fn store_c64(ptr: *mut Complex64, v: float64x2_t) {
     // SAFETY: caller guarantees `ptr` points to a writable `Complex64`.
     unsafe { vst1q_f64(ptr.cast::<f64>(), v) }
 }
 
-#[inline(always)]
+#[target_feature(enable = "neon")]
+#[inline]
 fn cmul_fma(a: float64x2_t, b: float64x2_t, lo_mask: uint64x2_t) -> float64x2_t {
     let a_re = vdupq_laneq_f64::<0>(a);
     let a_im = vdupq_laneq_f64::<1>(a);
@@ -60,7 +69,8 @@ fn cmul_fma(a: float64x2_t, b: float64x2_t, lo_mask: uint64x2_t) -> float64x2_t 
     vfmaq_f64(vmulq_f64(a_re, b), a_im, b_swap_signed)
 }
 
-#[inline(always)]
+#[target_feature(enable = "neon")]
+#[inline]
 fn cmul_fma_splat(
     a_re: float64x2_t,
     a_im: float64x2_t,
@@ -71,7 +81,8 @@ fn cmul_fma_splat(
     vfmaq_f64(vmulq_f64(a_re, b), a_im, b_swap_signed)
 }
 
-#[inline(always)]
+#[target_feature(enable = "neon")]
+#[inline]
 fn cmul_nofma_splat(
     a_re: float64x2_t,
     a_im: float64x2_t,
@@ -82,12 +93,14 @@ fn cmul_nofma_splat(
     vaddq_f64(vmulq_f64(a_re, b), vmulq_f64(a_im, b_swap_signed))
 }
 
-#[inline(always)]
+#[target_feature(enable = "neon")]
+#[inline]
 fn finish_acc(acc_a: float64x2_t, acc_b: float64x2_t, lo_mask: uint64x2_t) -> Complex64 {
     let sum = vaddq_f64(acc_a, xor_mask(acc_b, lo_mask));
     Complex64::new(vgetq_lane_f64::<0>(sum), vgetq_lane_f64::<1>(sum))
 }
 
+#[target_feature(enable = "neon")]
 pub(super) fn spread_f64<const RAMPED: bool, const CONJ: bool>(
     grid: &mut [Complex64],
     block: &DenseBlock<'_>,
@@ -113,6 +126,7 @@ pub(super) fn spread_f64<const RAMPED: bool, const CONJ: bool>(
     }
 }
 
+#[target_feature(enable = "neon")]
 fn spread_row_unramped<const CONJ: bool>(
     row: &mut [Complex64],
     taps: &[Complex32],
@@ -150,6 +164,7 @@ fn spread_row_unramped<const CONJ: bool>(
     }
 }
 
+#[target_feature(enable = "neon")]
 fn spread_segment_ramped<const CONJ: bool>(
     cells: &mut [Complex64],
     taps: &[Complex32],
@@ -191,6 +206,7 @@ fn spread_segment_ramped<const CONJ: bool>(
     }
 }
 
+#[target_feature(enable = "neon")]
 pub(super) fn spread_pair_f64<const RAMPED: bool, const CONJ: bool>(
     grid0: &mut [Complex64],
     grid1: &mut [Complex64],
@@ -230,6 +246,7 @@ pub(super) fn spread_pair_f64<const RAMPED: bool, const CONJ: bool>(
     }
 }
 
+#[target_feature(enable = "neon")]
 fn spread_pair_row_unramped<const CONJ: bool>(
     row0: &mut [Complex64],
     row1: &mut [Complex64],
@@ -278,6 +295,7 @@ fn spread_pair_row_unramped<const CONJ: bool>(
     }
 }
 
+#[target_feature(enable = "neon")]
 fn spread_pair_segment_ramped<const CONJ: bool>(
     row0: &mut [Complex64],
     row1: &mut [Complex64],
@@ -327,6 +345,7 @@ fn spread_pair_segment_ramped<const CONJ: bool>(
     }
 }
 
+#[target_feature(enable = "neon")]
 pub(super) fn gather_f64<const RAMPED: bool, const CONJ: bool>(
     grid: &[Complex64],
     block: &DenseBlock<'_>,
@@ -369,6 +388,7 @@ pub(super) fn gather_f64<const RAMPED: bool, const CONJ: bool>(
     sum
 }
 
+#[target_feature(enable = "neon")]
 fn gather_row_unramped<const CONJ: bool>(
     row: &[Complex64],
     taps: &[Complex32],
@@ -406,6 +426,7 @@ fn gather_row_unramped<const CONJ: bool>(
     }
 }
 
+#[target_feature(enable = "neon")]
 fn gather_segment_ramped<const CONJ: bool>(
     cells: &[Complex64],
     taps: &[Complex32],
@@ -446,6 +467,7 @@ fn gather_segment_ramped<const CONJ: bool>(
     total
 }
 
+#[target_feature(enable = "neon")]
 pub(super) fn gather_pair_f64<const RAMPED: bool, const CONJ: bool>(
     grid0: &[Complex64],
     grid1: &[Complex64],
@@ -502,6 +524,7 @@ pub(super) fn gather_pair_f64<const RAMPED: bool, const CONJ: bool>(
     sum
 }
 
+#[target_feature(enable = "neon")]
 fn gather_pair_row_unramped<const CONJ: bool>(
     row0: &[Complex64],
     row1: &[Complex64],
@@ -553,6 +576,7 @@ fn gather_pair_row_unramped<const CONJ: bool>(
     }
 }
 
+#[target_feature(enable = "neon")]
 fn gather_pair_segment_ramped<const CONJ: bool>(
     row0: &[Complex64],
     row1: &[Complex64],
