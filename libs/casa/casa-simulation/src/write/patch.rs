@@ -39,10 +39,11 @@
 //! on disk rather than within the predictor, which rounds apart.
 
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use casa_core::Complex32;
 use casa_core::measures::MPosition;
-use casa_core::{ArrayValue, Complex32};
 use casa_imaging_runtime::pass::{BackendChoice, WorkerTeam};
 use casa_imaging_runtime::{
     CoreAllocation, Demand, Reservation, ReservationWindow, admit, charge_process_caches,
@@ -58,7 +59,6 @@ use casa_ms::{
 };
 use casa_tables::streamed_tiled::STREAMING_TILED_COLUMN_BUFFER_BYTES;
 use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut};
-use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
 use super::components;
 use super::data::{DataBatch, DataStage};
@@ -398,9 +398,13 @@ fn patch_range(
         prediction.as_ref(),
         rows.len(),
         |budget| match rows {
-            PatchRows::Legacy(rows) => patch_plan(&shape, &columns, budget, rows),
+            PatchRows::Legacy(rows) => {
+                patch_plan(&shape, &columns, Some(&context.packed), budget, rows)
+            }
             PatchRows::Visibilities { acquisitions, .. } => {
-                Msv2PackedPatch::plan_visibilities(acquisitions, layout, budget)
+                context
+                    .packed
+                    .plan_visibilities(acquisitions, layout, budget)
             }
         },
     )?;
@@ -648,76 +652,82 @@ impl Patch<'_> {
     }
 
     /// The mutation writing the batch's DATA and scratch columns.
-    fn mutation(&self, rows: usize) -> Vec<MeasurementSetMutationColumnBatch> {
+    fn mutation(&mut self, rows: usize) -> Vec<MeasurementSetMutationColumnBatch> {
+        let cell_shape = [self.shape.correlations, self.shape.channels];
         let samples = self.shape.samples();
-        let shape = IxDyn(&[self.shape.correlations, self.shape.channels]).f();
-        let cell = |values: Vec<Complex32>| {
-            ArrayValue::Complex32(
-                ArrayD::from_shape_vec(shape.clone(), values).expect("a cell's samples"),
-            )
-        };
-        let data: Vec<ArrayValue> = self
-            .data
-            .chunks_exact(samples)
-            .map(|values| cell(values.to_vec()))
-            .collect();
-        let one = cell(vec![Complex32::new(1.0, 0.0); samples]);
+        let data = Arc::new(std::mem::take(&mut self.data));
+        let reader = &mut self.reader;
+        let prediction = self.prediction.as_ref();
         // DATA is first; the scratch columns follow it.
         let mut columns: Vec<MeasurementSetMutationColumnBatch> = self.columns[1..]
             .iter()
             .map(|&name| MeasurementSetMutationColumnBatch {
                 name: name.to_string(),
-                values: MeasurementSetMutationColumnValues::Arrays(match name {
-                    "MODEL_DATA" if !self.shape.reads_scratch[0] => vec![one.clone(); rows],
-                    "CORRECTED_DATA" if !self.shape.reads_scratch[1] => data.clone(),
-                    _ => self.scratch_values(name, &data, &one),
-                }),
+                values: match name {
+                    "MODEL_DATA" if !self.shape.reads_scratch[0] => {
+                        MeasurementSetMutationColumnValues::Complex32Constant {
+                            cell_shape,
+                            value: Complex32::new(1.0, 0.0),
+                            row_count: rows,
+                        }
+                    }
+                    "CORRECTED_DATA" if !self.shape.reads_scratch[1] => {
+                        MeasurementSetMutationColumnValues::Complex32Grid {
+                            cell_shape,
+                            values: Arc::clone(&data),
+                        }
+                    }
+                    _ => scratch_values(reader, prediction, name, cell_shape, samples, &data),
+                },
             })
             .collect();
         columns.insert(
             0,
             MeasurementSetMutationColumnBatch {
                 name: "DATA".to_string(),
-                values: MeasurementSetMutationColumnValues::Arrays(data),
+                values: MeasurementSetMutationColumnValues::Complex32Grid {
+                    cell_shape,
+                    values: data,
+                },
             },
         );
         columns
     }
+}
 
-    fn scratch_values(
-        &self,
-        column: &str,
-        data: &[ArrayValue],
-        one: &ArrayValue,
-    ) -> Vec<ArrayValue> {
-        let model = column == "MODEL_DATA";
-        let stored = if model {
-            &self.reader.model_data
+fn scratch_values(
+    reader: &mut BatchReader,
+    prediction: Option<&DataStage<'_>>,
+    column: &str,
+    cell_shape: [usize; 2],
+    samples: usize,
+    data: &[Complex32],
+) -> MeasurementSetMutationColumnValues {
+    let model = column == "MODEL_DATA";
+    let mut values = std::mem::take(if model {
+        &mut reader.model_data
+    } else {
+        &mut reader.corrected_data
+    });
+    let stage = prediction.expect("nonempty DATA steps");
+    let one = Complex32::new(1.0, 0.0);
+    for (row, dst) in values.chunks_exact_mut(samples).enumerate() {
+        let changed = if model {
+            stage.row_predicted(row)
         } else {
-            &self.reader.corrected_data
+            stage.row_touched(row)
         };
-        let samples = self.shape.samples();
-        let mut values = Vec::with_capacity(data.len());
-        let stage = self.prediction.as_ref().expect("nonempty DATA steps");
-        for (row, value) in data.iter().enumerate() {
-            let changed = if model {
-                stage.row_predicted(row)
+        if changed {
+            if model {
+                dst.fill(one);
             } else {
-                stage.row_touched(row)
-            };
-            values.push(if changed {
-                if model { one.clone() } else { value.clone() }
-            } else {
-                ArrayValue::Complex32(
-                    ArrayD::from_shape_vec(
-                        IxDyn(&[self.shape.correlations, self.shape.channels]).f(),
-                        stored[row * samples..(row + 1) * samples].to_vec(),
-                    )
-                    .expect("stored scratch cell"),
-                )
-            });
+                dst.copy_from_slice(&data[row * samples..(row + 1) * samples]);
+            }
         }
-        values
+    }
+    MeasurementSetMutationColumnValues::Complex32Grid {
+        cell_shape,
+        values: Arc::new(values),
     }
 }
 
@@ -953,7 +963,7 @@ fn admit_patch(
         let free = free_memory(host, policy);
         let batch_rows = plan.batch_rows().max(1);
         let demand = |cores: CoreAllocation, block_rows: usize| {
-            pipeline_bytes(shape, shape.columns, batch_rows)
+            pipeline_bytes(shape, batch_rows)
                 + shape
                     .noise_scales
                     .bytes(batch_rows, cores.streaming_workers)
@@ -977,10 +987,17 @@ fn admit_patch(
         };
         // Prediction blocks can shrink independently, but selected-run masks,
         // original scratch columns and mutation cells live for the entire batch.
-        // If those do not fit, reduce the writer's batch as well. The ordinary
-        // all-row path keeps its first plan when it already fits.
-        if demand(cores, block_rows) > free && writer_bytes > 1 {
-            writer_bytes /= 2;
+        // If those do not fit, reduce the writer's batch as well while keeping
+        // the fixed tiled I/O buffer intact.
+        let fixed_io = plan.tiled_column_buffer_bytes();
+        let row_bytes = (plan.batch_bytes() / batch_rows).max(1);
+        let next_streaming = (batch_rows / 2).max(1).saturating_mul(row_bytes);
+        let next_writer_bytes = fixed_io.saturating_add(next_streaming);
+        if demand(cores, block_rows) > free
+            && plan.batch_rows() > 1
+            && next_writer_bytes < writer_bytes
+        {
+            writer_bytes = next_writer_bytes;
             continue;
         }
         let pipeline = admit(
@@ -1006,32 +1023,42 @@ fn admit_patch(
 }
 
 /// The mutation of every row of `shape` writing `columns`, with
-/// `available_bytes` for its batch.
+/// `available_bytes` for its batch and tile geometry from `packed`.
 fn patch_plan(
     shape: &PatchShape,
     columns: &[&str],
+    packed: Option<&Msv2PackedPatch>,
     available_bytes: usize,
     rows: &std::ops::Range<usize>,
 ) -> Result<MeasurementSetWritePlan, casa_ms::MeasurementSetWriteError> {
-    // A row's cell of each column: its samples and the array holding them.
-    let bytes_per_row = shape.samples() * size_of::<Complex32>() + size_of::<ArrayValue>();
-    MeasurementSetWritePlan::selected_row_mutation(
-        rows.clone().collect(),
-        columns
-            .iter()
-            .map(|name| MeasurementSetWriteColumnPlan {
+    let bytes_per_row = shape.samples() * size_of::<Complex32>();
+    let mut tiled_column_buffer_bytes = 0usize;
+    let column_plans = columns
+        .iter()
+        .map(|name| {
+            let tile_shape = packed.and_then(|patch| patch.column_tile_shape(name).ok().flatten());
+            if let Some(tile_bytes) =
+                packed.and_then(|patch| patch.column_tile_bytes(name).ok().flatten())
+            {
+                tiled_column_buffer_bytes = tiled_column_buffer_bytes.max(tile_bytes);
+            }
+            MeasurementSetWriteColumnPlan {
                 name: (*name).to_string(),
                 bytes_per_row,
                 mode: MeasurementSetColumnWriteMode::Replace,
                 storage_manager: MeasurementSetColumnStorage::Persisted,
-                tile_shape: None,
+                tile_shape,
                 create_source_column: None,
-            })
-            .collect(),
+            }
+        })
+        .collect();
+    MeasurementSetWritePlan::selected_row_mutation(
+        rows.clone().collect(),
+        column_plans,
         MeasurementSetWriteResources {
             available_bytes,
             maximum_live_batches: 1,
-            tiled_column_buffer_bytes: 0,
+            tiled_column_buffer_bytes,
         },
     )
 }
@@ -1043,15 +1070,9 @@ fn patch_plan(
 /// column's buffer; the reads and the write come one after another.
 const TILED_IO_BYTES: u64 = STREAMING_TILED_COLUMN_BUFFER_BYTES as u64;
 
-/// Copies of a written batch's cells casa-ms's mutation holds beside the
-/// batch itself (measured by `tests/session_memory/patch.rs`):
-/// `write_mutation_batch` clones each cell into the table's pending cells,
-/// the in-place save clones the changed rows' cells again to collect them,
-/// and the tiled manager stages them into its tiles.
-const MUTATION_CELL_COPIES: u64 = 3;
-
 /// Copies of a column a typed row-major read stages beside its output: the
-/// cells it reorders into the output's layout (measured as above).
+/// cells it reorders into the output's layout (measured by
+/// `tests/session_memory/patch.rs`).
 const READ_CELL_COPIES: u64 = 1;
 
 /// Per antenna, when the noise needs airmasses: the array geometry's
@@ -1061,14 +1082,13 @@ const READ_CELL_COPIES: u64 = 1;
 const AIRMASS_ANTENNA_BYTES: u64 = size_of::<MPosition>() as u64 + 64;
 
 /// Bytes the patch holds beside its writer for batches of `batch_rows`
-/// rows writing `columns` columns: the columns read (ANTENNA1, ANTENNA2,
-/// FLAG_ROW, UVW, TIME when the corruption needs it, EXPOSURE when the
-/// noise needs airmasses, DATA when the fold starts from it, and FLAG for
-/// image predictions) and
-/// their staging, the rows' geometry, the new DATA, the mutation's copies
-/// of the cells written, the tiled managers' I/O, the batch's runs and
-/// jobs, and the airmasses' antennas.
-fn pipeline_bytes(shape: &PatchShape, columns: usize, batch_rows: usize) -> u64 {
+/// rows: the columns read (ANTENNA1, ANTENNA2, FLAG_ROW, UVW, TIME when the
+/// corruption needs it, EXPOSURE when the noise needs airmasses, DATA when
+/// the fold starts from it, and FLAG for image predictions) and their
+/// staging, the rows' geometry, the new DATA moved by value into the
+/// writer's contiguous column batch, the tiled managers' I/O, the batch's
+/// runs and jobs, and the airmasses' antennas.
+fn pipeline_bytes(shape: &PatchShape, batch_rows: usize) -> u64 {
     let samples = shape.samples() as u64;
     let cell = samples * size_of::<Complex32>() as u64;
     let staged = 1 + READ_CELL_COPIES;
@@ -1078,7 +1098,6 @@ fn pipeline_bytes(shape: &PatchShape, columns: usize, batch_rows: usize) -> u64 
             + if shape.reads_flags { samples } else { 0 }
             + scratch);
     let times = staged * 8 * (u64::from(shape.times) + u64::from(shape.airmass));
-    let written = columns as u64 * MUTATION_CELL_COPIES * (cell + size_of::<ArrayValue>() as u64);
     let baselines =
         u64::from(shape.packed_baselines) * size_of::<casa_observation::OrderedBaseline>() as u64;
     let row = baselines
@@ -1089,8 +1108,7 @@ fn pipeline_bytes(shape: &PatchShape, columns: usize, batch_rows: usize) -> u64 
         + times
         + read
         + size_of::<RowGeometry>() as u64
-        + cell
-        + written;
+        + cell;
     let antennas = if shape.airmass {
         shape.antennas as u64 * AIRMASS_ANTENNA_BYTES
     } else {
@@ -1181,7 +1199,7 @@ mod tests {
         };
         LARGEST.with(|seen| seen.set(0));
         let error = admit_patch(&resources, &shape, None, rows.len(), |budget| {
-            patch_plan(&shape, &["DATA"], budget, &rows)
+            patch_plan(&shape, &["DATA"], None, budget, &rows)
         })
         .unwrap_err();
         let largest = LARGEST.with(Cell::get);

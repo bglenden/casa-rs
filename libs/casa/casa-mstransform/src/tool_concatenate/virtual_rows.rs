@@ -12,10 +12,7 @@ use super::{
     main_rows::{self, ArrayTransform, RowOrder, lookup, optional_id, sparse_id},
     scan::ScanBounds,
 };
-use casa_ms::{
-    MeasurementSet, MeasurementSetMutationColumnValues, MsError, MsResult,
-    VisibilityWriteDestination,
-};
+use casa_ms::{MeasurementSet, MsError, MsResult, VisibilityWriteDestination};
 
 const SCALARS: &[&str] = &["ANTENNA1", "ANTENNA2", "DATA_DESC_ID", "FIELD_ID"];
 pub(super) const SCAN_COLUMNS: &[&str] = &["OBSERVATION_ID", "SCAN_NUMBER"];
@@ -319,16 +316,7 @@ fn transform_column(
         return Ok(updates
             .into_iter()
             .map(|update| {
-                let values = match update.values {
-                    MeasurementSetMutationColumnValues::Scalars(values) => values
-                        .into_iter()
-                        .map(|value| Some(Value::Scalar(value)))
-                        .collect(),
-                    MeasurementSetMutationColumnValues::Arrays(values) => values
-                        .into_iter()
-                        .map(|value| Some(Value::Array(value)))
-                        .collect(),
-                };
+                let values = update.values.into_values().into_iter().map(Some).collect();
                 (update.name, values)
             })
             .collect());

@@ -431,3 +431,45 @@ fn uncommitted_create_target_is_detectably_incomplete() {
             .is_some_and(|name| name.contains("casa-rs-incomplete"))
     );
 }
+
+#[test]
+fn selected_row_mutation_accounts_for_tiled_column_buffer_and_tile_alignment() {
+    let columns = vec![MeasurementSetWriteColumnPlan {
+        name: "DATA".to_string(),
+        bytes_per_row: 64,
+        mode: MeasurementSetColumnWriteMode::Replace,
+        storage_manager: MeasurementSetColumnStorage::Persisted,
+        tile_shape: Some(vec![2, 4, 5]),
+        create_source_column: None,
+    }];
+    let plan = MeasurementSetWritePlan::selected_row_mutation(
+        (0..27).collect(),
+        columns.clone(),
+        MeasurementSetWriteResources {
+            available_bytes: 2_560,
+            maximum_live_batches: 1,
+            tiled_column_buffer_bytes: 1_280,
+        },
+    )
+    .expect("selected_row_mutation plan");
+    assert_eq!(plan.tiled_column_buffer_bytes(), 1_280);
+    assert_eq!(plan.batch_rows(), 20);
+    assert!(plan.batch_rows().is_multiple_of(5));
+    assert_eq!(plan.batch_bytes(), 1_280);
+    assert_eq!(plan.maximum_resident_bytes(), 2_560);
+
+    let err = MeasurementSetWritePlan::selected_row_mutation(
+        vec![0, 1],
+        columns,
+        MeasurementSetWriteResources {
+            available_bytes: 1_279,
+            maximum_live_batches: 1,
+            tiled_column_buffer_bytes: 1_280,
+        },
+    )
+    .expect_err("budget below fixed tiled buffer must fail");
+    assert!(
+        err.to_string().contains("tiled column buffers require"),
+        "{err}"
+    );
+}

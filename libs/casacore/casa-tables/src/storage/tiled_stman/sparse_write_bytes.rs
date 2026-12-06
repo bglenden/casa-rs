@@ -10,13 +10,39 @@ pub(super) fn encode_row(
     value: &ArrayValue,
     big_endian: bool,
 ) -> Result<(Cow<'_, [u8]>, CasacoreDataType), StorageError> {
+    if let ArrayValue::UInt8(array) = value
+        && let Some(bytes) = fortran_bytes(array)
+    {
+        return Ok((Cow::Borrowed(bytes), CasacoreDataType::TpUChar));
+    }
     if big_endian == cfg!(target_endian = "big") {
         let borrowed = match value {
-            ArrayValue::Complex32(array) => {
-                fortran_bytes(array).map(|bytes| (bytes, CasacoreDataType::TpComplex))
+            ArrayValue::Int16(array) => {
+                fortran_bytes(array).map(|bytes| (bytes, CasacoreDataType::TpShort))
+            }
+            ArrayValue::UInt16(array) => {
+                fortran_bytes(array).map(|bytes| (bytes, CasacoreDataType::TpUShort))
+            }
+            ArrayValue::Int32(array) => {
+                fortran_bytes(array).map(|bytes| (bytes, CasacoreDataType::TpInt))
+            }
+            ArrayValue::UInt32(array) => {
+                fortran_bytes(array).map(|bytes| (bytes, CasacoreDataType::TpUInt))
+            }
+            ArrayValue::Int64(array) => {
+                fortran_bytes(array).map(|bytes| (bytes, CasacoreDataType::TpInt64))
             }
             ArrayValue::Float32(array) => {
                 fortran_bytes(array).map(|bytes| (bytes, CasacoreDataType::TpFloat))
+            }
+            ArrayValue::Float64(array) => {
+                fortran_bytes(array).map(|bytes| (bytes, CasacoreDataType::TpDouble))
+            }
+            ArrayValue::Complex32(array) => {
+                fortran_bytes(array).map(|bytes| (bytes, CasacoreDataType::TpComplex))
+            }
+            ArrayValue::Complex64(array) => {
+                fortran_bytes(array).map(|bytes| (bytes, CasacoreDataType::TpDComplex))
             }
             _ => None,
         };
@@ -36,7 +62,7 @@ fn fortran_bytes<T: TilePixel>(array: &ArrayD<T>) -> Option<&[u8]> {
 
 #[cfg(test)]
 mod tests {
-    use casa_core::Complex32;
+    use casa_core::{Complex32, Complex64};
     use ndarray::{IxDyn, ShapeBuilder};
 
     use super::*;
@@ -52,21 +78,74 @@ mod tests {
             -2.5,
             f32::INFINITY,
         ];
-        let complex = floats
-            .iter()
-            .map(|&real| Complex32::new(real, -real))
-            .collect::<Vec<_>>();
-        let float_row_major = ArrayD::from_shape_vec(shape.clone(), floats.clone()).unwrap();
-        let complex_row_major = ArrayD::from_shape_vec(shape.clone(), complex.clone()).unwrap();
-        let float_fortran = ArrayD::from_shape_vec(shape.clone().f(), floats).unwrap();
-        let complex_fortran = ArrayD::from_shape_vec(shape.f(), complex).unwrap();
+        let doubles: Vec<f64> = floats.iter().map(|&v| f64::from(v) * 1.5).collect();
+        let ints = [1_i32, -2, 3, -4, 5, 6];
+        let bytes = [10_u8, 20, 30, 40, 50, 60];
+        let complex32: Vec<Complex32> = floats.iter().map(|&r| Complex32::new(r, -r)).collect();
+        let complex64: Vec<Complex64> = doubles.iter().map(|&r| Complex64::new(r, -r)).collect();
 
-        for (value, fortran) in [
-            (ArrayValue::Float32(float_row_major), false),
-            (ArrayValue::Complex32(complex_row_major), false),
-            (ArrayValue::Float32(float_fortran), true),
-            (ArrayValue::Complex32(complex_fortran), true),
-        ] {
+        let cases = [
+            (
+                ArrayValue::UInt8(ArrayD::from_shape_vec(shape.clone(), bytes.to_vec()).unwrap()),
+                false,
+                true,
+            ),
+            (
+                ArrayValue::UInt8(
+                    ArrayD::from_shape_vec(shape.clone().f(), bytes.to_vec()).unwrap(),
+                ),
+                true,
+                true,
+            ),
+            (
+                ArrayValue::Int32(ArrayD::from_shape_vec(shape.clone(), ints.to_vec()).unwrap()),
+                false,
+                false,
+            ),
+            (
+                ArrayValue::Int32(
+                    ArrayD::from_shape_vec(shape.clone().f(), ints.to_vec()).unwrap(),
+                ),
+                true,
+                false,
+            ),
+            (
+                ArrayValue::Float32(ArrayD::from_shape_vec(shape.clone(), floats.clone()).unwrap()),
+                false,
+                false,
+            ),
+            (
+                ArrayValue::Float32(ArrayD::from_shape_vec(shape.clone().f(), floats).unwrap()),
+                true,
+                false,
+            ),
+            (
+                ArrayValue::Float64(ArrayD::from_shape_vec(shape.clone().f(), doubles).unwrap()),
+                true,
+                false,
+            ),
+            (
+                ArrayValue::Complex32(
+                    ArrayD::from_shape_vec(shape.clone(), complex32.clone()).unwrap(),
+                ),
+                false,
+                false,
+            ),
+            (
+                ArrayValue::Complex32(
+                    ArrayD::from_shape_vec(shape.clone().f(), complex32).unwrap(),
+                ),
+                true,
+                false,
+            ),
+            (
+                ArrayValue::Complex64(ArrayD::from_shape_vec(shape.f(), complex64).unwrap()),
+                true,
+                false,
+            ),
+        ];
+
+        for (value, fortran, always_borrow) in cases {
             for big_endian in [false, true] {
                 let (reference, reference_type) = encode_tiled_array(&value, big_endian).unwrap();
                 let (encoded, actual_type) = encode_row(&value, big_endian).unwrap();
@@ -74,7 +153,7 @@ mod tests {
                 assert_eq!(actual_type, reference_type);
                 assert_eq!(
                     matches!(encoded, Cow::Borrowed(_)),
-                    fortran && big_endian == cfg!(target_endian = "big")
+                    fortran && (always_borrow || big_endian == cfg!(target_endian = "big"))
                 );
             }
         }

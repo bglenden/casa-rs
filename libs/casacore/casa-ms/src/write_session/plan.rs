@@ -17,6 +17,16 @@ impl MeasurementSetWritePlan {
         self.batch_rows
     }
 
+    /// Exact bytes in a full queued batch.
+    pub const fn batch_bytes(&self) -> usize {
+        self.batch_bytes
+    }
+
+    /// Explicit I/O buffer capacity reserved for tiled column operations.
+    pub const fn tiled_column_buffer_bytes(&self) -> usize {
+        self.tiled_column_buffer_bytes
+    }
+
     /// Maximum modeled writer-owned resident bytes.
     pub const fn maximum_resident_bytes(&self) -> usize {
         self.maximum_resident_bytes
@@ -276,7 +286,19 @@ impl MeasurementSetWritePlan {
                 "selected-row mutation bytes_per_row must be positive".to_string(),
             ));
         }
-        let per_batch_budget = resources.available_bytes / resources.maximum_live_batches;
+        let fixed_io_bytes = if selected_rows.is_empty() {
+            0
+        } else {
+            resources.tiled_column_buffer_bytes
+        };
+        if fixed_io_bytes > resources.available_bytes {
+            return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                "tiled column buffers require {fixed_io_bytes} bytes; writer budget is {} bytes",
+                resources.available_bytes
+            )));
+        }
+        let streaming_budget = resources.available_bytes - fixed_io_bytes;
+        let per_batch_budget = streaming_budget / resources.maximum_live_batches;
         let mut batch_rows = per_batch_budget.checked_div(bytes_per_row).unwrap_or(0);
         if !selected_rows.is_empty() && batch_rows == 0 {
             return Err(MeasurementSetWriteError::InsufficientBudget {
@@ -297,14 +319,14 @@ impl MeasurementSetWritePlan {
         let batch_bytes = batch_rows
             .checked_mul(bytes_per_row)
             .ok_or(MeasurementSetWriteError::ByteOverflow)?;
-        let queue_capacity = resources
-            .available_bytes
+        let queue_capacity = streaming_budget
             .saturating_sub(batch_bytes)
             .checked_div(batch_bytes)
             .unwrap_or(0)
             .min(resources.maximum_live_batches.saturating_sub(1));
         let maximum_resident_bytes = batch_bytes
             .checked_mul(queue_capacity.saturating_add(1))
+            .and_then(|bytes| bytes.checked_add(fixed_io_bytes))
             .ok_or(MeasurementSetWriteError::ByteOverflow)?;
         Ok(Self {
             operation: MeasurementSetWriteOperation::SelectedRowMutation,
@@ -319,7 +341,7 @@ impl MeasurementSetWritePlan {
             visibility_tile_shape: Vec::new(),
             weight_tile_shape: Vec::new(),
             uvw_tile_shape: Vec::new(),
-            tiled_column_buffer_bytes: 0,
+            tiled_column_buffer_bytes: fixed_io_bytes,
             data_bands: 1,
             selected_rows,
             columns,

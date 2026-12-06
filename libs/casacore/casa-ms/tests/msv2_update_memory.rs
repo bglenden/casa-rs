@@ -331,5 +331,144 @@ fn an_msv2_updater_holds_at_most_its_bound() {
             None,
         );
     }
+    check_packed_mutation_footprint(root.path(), &mut breaches);
     assert!(breaches.is_empty(), "{breaches:#?}");
+}
+
+/// Packed selected-row mutation with shared `Arc` `Complex32Grid` and
+/// `Complex32Constant` allocates at most one tile buffer and small bookkeeping
+/// while persisting multiple columns across multiple batches.
+fn check_packed_mutation_footprint(root: &Path, breaches: &mut Vec<String>) {
+    use std::sync::Arc;
+
+    use casa_core::PrimitiveType;
+    use casa_ms::{
+        MeasurementSetColumnStorage, MeasurementSetColumnWriteMode, MeasurementSetMutationBatch,
+        MeasurementSetMutationColumnBatch, MeasurementSetMutationColumnValues,
+        MeasurementSetWriteColumnPlan, MeasurementSetWritePlan, MeasurementSetWriteResources,
+        MeasurementSetWriteSession,
+    };
+    use casa_tables::ColumnSchema;
+
+    let path = track(&root.join("packed_mutation"), 8);
+    let mut ms = casa_ms::MeasurementSet::open(&path).expect("open packed MS");
+    for name in ["MODEL_DATA", "CORRECTED_DATA"] {
+        ms.main_table_mut()
+            .add_column(
+                ColumnSchema::array_variable(name, PrimitiveType::Complex32, Some(2)),
+                None,
+            )
+            .expect("add scratch column");
+    }
+    let install_plan = MeasurementSetWritePlan::selected_row_mutation(
+        vec![0],
+        ["MODEL_DATA", "CORRECTED_DATA"]
+            .into_iter()
+            .map(|name| MeasurementSetWriteColumnPlan {
+                name: name.to_string(),
+                bytes_per_row: 512,
+                mode: MeasurementSetColumnWriteMode::Create,
+                storage_manager: MeasurementSetColumnStorage::TiledShape,
+                tile_shape: None,
+                create_source_column: Some("DATA".to_string()),
+            })
+            .collect(),
+        MeasurementSetWriteResources {
+            available_bytes: 1024,
+            maximum_live_batches: 1,
+            tiled_column_buffer_bytes: 0,
+        },
+    )
+    .expect("install plan");
+    drop(
+        MeasurementSetWriteSession::start_selected_row_mutation(&mut ms, install_plan)
+            .expect("install"),
+    );
+
+    let rows = ms.row_count();
+    let tile_shape = ms
+        .main_table()
+        .array_column_tile_shape("DATA")
+        .expect("tile shape")
+        .expect("DATA is tiled");
+    let tile_bytes = ms
+        .main_table()
+        .array_column_tile_bytes("DATA")
+        .expect("tile bytes")
+        .expect("DATA tile bytes");
+    let cell = [tile_shape[0], tile_shape[1]];
+    let samples = cell[0] * cell[1];
+    let row_bytes = samples * size_of::<Complex32>();
+    let batch_budget = (rows / 2) * row_bytes * 3;
+    let plan = MeasurementSetWritePlan::selected_row_mutation(
+        (0..rows).collect(),
+        ["DATA", "CORRECTED_DATA", "MODEL_DATA"]
+            .into_iter()
+            .map(|name| MeasurementSetWriteColumnPlan {
+                name: name.to_string(),
+                bytes_per_row: row_bytes,
+                mode: MeasurementSetColumnWriteMode::Replace,
+                storage_manager: MeasurementSetColumnStorage::Persisted,
+                tile_shape: Some(tile_shape.clone()),
+                create_source_column: None,
+            })
+            .collect(),
+        MeasurementSetWriteResources {
+            available_bytes: tile_bytes + batch_budget,
+            maximum_live_batches: 1,
+            tiled_column_buffer_bytes: tile_bytes,
+        },
+    )
+    .expect("packed mutation plan");
+    let mut session =
+        MeasurementSetWriteSession::start_selected_row_mutation(&mut ms, plan).expect("start");
+    let mut write_peak = 0u64;
+    let fill = Complex32::new(1.0, 0.5);
+    loop {
+        let batch_rows = session.next_mutation_rows().expect("next rows").to_vec();
+        if batch_rows.is_empty() {
+            break;
+        }
+        let shared = Arc::new(vec![Complex32::new(0.25, -0.5); batch_rows.len() * samples]);
+        let batch = MeasurementSetMutationBatch {
+            row_indices: batch_rows.clone(),
+            columns: vec![
+                MeasurementSetMutationColumnBatch {
+                    name: "DATA".to_string(),
+                    values: MeasurementSetMutationColumnValues::Complex32Grid {
+                        cell_shape: cell,
+                        values: Arc::clone(&shared),
+                    },
+                },
+                MeasurementSetMutationColumnBatch {
+                    name: "CORRECTED_DATA".to_string(),
+                    values: MeasurementSetMutationColumnValues::Complex32Grid {
+                        cell_shape: cell,
+                        values: shared,
+                    },
+                },
+                MeasurementSetMutationColumnBatch {
+                    name: "MODEL_DATA".to_string(),
+                    values: MeasurementSetMutationColumnValues::Complex32Constant {
+                        cell_shape: cell,
+                        value: fill,
+                        row_count: batch_rows.len(),
+                    },
+                },
+            ],
+        };
+        mark();
+        session
+            .write_mutation_batch(&mut ms, batch)
+            .expect("write packed batch");
+        write_peak = write_peak.max(RISE.load(Ordering::Relaxed));
+    }
+    session.finish_mutation().expect("finish");
+    let write_bound = (tile_bytes + 64 * 1024) as u64;
+    eprintln!("packed mutation write step: held {write_peak} bytes, bound {write_bound}");
+    if write_peak > write_bound {
+        breaches.push(format!(
+            "packed mutation write held {write_peak} bytes, beyond {write_bound} bound"
+        ));
+    }
 }

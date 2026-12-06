@@ -623,3 +623,145 @@ fn window_patch_respects_written_mask_fallbacks_and_linked_descriptor() {
             .expect("non-tiled fallback")
     );
 }
+
+#[test]
+fn full_row_and_constant_patches_cover_shape_column_endianness_and_fallbacks() {
+    for (dm, shapes, tile) in [
+        (
+            DataManagerKind::TiledShapeStMan,
+            vec![(2, 8); 6],
+            vec![2, 4, 3],
+        ),
+        (
+            DataManagerKind::TiledColumnStMan,
+            vec![(2, 8); 6],
+            vec![1, 4, 3],
+        ),
+        (
+            DataManagerKind::TiledShapeStMan,
+            vec![(2, 11); 7],
+            vec![1, 4, 3],
+        ),
+    ] {
+        let (corrs, chans) = shapes[0];
+        for endian in [EndianFormat::LittleEndian, EndianFormat::BigEndian] {
+            let root = tempdir().expect("tempdir");
+            let path = root.path().join("full_rows.ms");
+            let mut table = create_complex_tiled_table(&path, dm, endian, &shapes, tile.clone());
+
+            let all_rows: Vec<usize> = (0..shapes.len()).collect();
+            let all_values: Vec<Complex32> = (0..shapes.len())
+                .flat_map(|row| {
+                    (0..chans).flat_map(move |ch| {
+                        (0..corrs).map(move |corr| {
+                            Complex32::new(100.0 + row as f32 + ch as f32 * 0.25, -(corr as f32))
+                        })
+                    })
+                })
+                .collect();
+            assert!(
+                table
+                    .prepare_write()
+                    .patch_tiled_complex32_rows("DATA", &all_rows, [corrs, chans], &all_values)
+                    .expect("full row patch")
+            );
+            let reopened = Table::open(TableOptions::new(&path)).expect("reopen full patch");
+            for (row, _) in shapes.iter().enumerate() {
+                let cell = read_complex_cell(&reopened, "DATA", row);
+                for ch in 0..chans {
+                    for corr in 0..corrs {
+                        let expected = all_values[(row * chans + ch) * corrs + corr];
+                        assert_eq!(cell[[corr, ch]], expected);
+                    }
+                }
+            }
+
+            let subset = [shapes.len() - 1, 1, 3];
+            let sub_values: Vec<Complex32> = (0..subset.len())
+                .flat_map(|sample| {
+                    (0..chans).flat_map(move |ch| {
+                        (0..corrs).map(move |corr| {
+                            Complex32::new(-(sample as f32 + 1.0), ch as f32 + corr as f32 * 0.5)
+                        })
+                    })
+                })
+                .collect();
+            assert!(
+                table
+                    .prepare_write()
+                    .patch_tiled_complex32_rows("DATA", &subset, [corrs, chans], &sub_values)
+                    .expect("unsorted sparse row patch")
+            );
+            let reopened = Table::open(TableOptions::new(&path)).expect("reopen sparse patch");
+            for (sample, &row) in subset.iter().enumerate() {
+                let cell = read_complex_cell(&reopened, "DATA", row);
+                for ch in 0..chans {
+                    for corr in 0..corrs {
+                        assert_eq!(
+                            cell[[corr, ch]],
+                            sub_values[(sample * chans + ch) * corrs + corr]
+                        );
+                    }
+                }
+            }
+            let untouched_cell = read_complex_cell(&reopened, "DATA", 0);
+            assert_eq!(untouched_cell[[0, 0]], all_values[0]);
+
+            let constant = Complex32::new(1.25, -0.75);
+            assert!(
+                table
+                    .prepare_write()
+                    .patch_tiled_complex32_constant("DATA", &all_rows, [corrs, chans], constant)
+                    .expect("constant full patch")
+            );
+            let reopened = Table::open(TableOptions::new(&path)).expect("reopen constant patch");
+            for row in 0..shapes.len() {
+                let cell = read_complex_cell(&reopened, "DATA", row);
+                assert!(cell.iter().all(|v| *v == constant));
+            }
+        }
+    }
+
+    let root = tempdir().expect("validation tempdir");
+    let path = root.path().join("validation.ms");
+    let mut table = create_complex_tiled_table(
+        &path,
+        DataManagerKind::TiledShapeStMan,
+        EndianFormat::LittleEndian,
+        &[(2, 4); 3],
+        vec![2, 4, 2],
+    );
+    let dup_err = table
+        .prepare_write()
+        .patch_tiled_complex32_constant("DATA", &[2, 0, 2], [2, 4], Complex32::new(1.0, 0.0))
+        .expect_err("duplicate row must error");
+    assert!(dup_err.to_string().contains("duplicate"), "{dup_err}");
+
+    let len_err = table
+        .prepare_write()
+        .patch_tiled_complex32_rows("DATA", &[0, 1], [2, 4], &[Complex32::new(0.0, 0.0); 3])
+        .expect_err("length mismatch must error");
+    assert!(
+        len_err.to_string().contains("expected 16 samples"),
+        "{len_err}"
+    );
+
+    // Pending cells force Ok(false) fallback cleanly.
+    {
+        let mut writer = table
+            .row_accessor_mut()
+            .prepare(&["DATA"])
+            .expect("prepare");
+        writer.seek(0).expect("seek");
+        writer
+            .set_value_at(0, complex_cell(2, 4, 9.0))
+            .expect("pending write");
+        writer.flush().expect("flush");
+    }
+    assert!(
+        !table
+            .prepare_write()
+            .patch_tiled_complex32_constant("DATA", &[1], [2, 4], Complex32::new(1.0, 0.0))
+            .expect("pending cells trigger Ok(false) fallback")
+    );
+}

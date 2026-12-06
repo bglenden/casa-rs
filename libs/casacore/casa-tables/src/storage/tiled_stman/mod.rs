@@ -164,6 +164,7 @@ pub(crate) use shared_cache::{
     invalidate_shared_tile_cache_for_manager, invalidate_shared_tile_cache_for_table,
 };
 pub use slice_patch::TiledComplex32WindowPatch;
+pub(crate) use slice_patch::prepare_tiled_column_complex32_rows;
 pub(crate) use slice_patch::prepare_tiled_column_complex32_window;
 pub(crate) use sparse_rows::save_tiled_columns_sparse_rows_in_place;
 pub(crate) use sparse_rows::save_tiled_single_column_rows_in_place;

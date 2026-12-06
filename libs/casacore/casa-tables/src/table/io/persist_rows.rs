@@ -8,6 +8,12 @@ pub(crate) enum CloneTiledPayload<'a> {
     FillComplex32(crate::TiledComplex32Fill<'a>),
 }
 
+/// Payload source when directly patching whole 2-D `Complex32` tiled rows.
+pub(crate) enum TiledComplex32RowFill<'a> {
+    Slice(&'a [casa_core::Complex32]),
+    Constant(casa_core::Complex32),
+}
+
 /// Retire edited managers after publication or a partial write failure.
 struct TileManagerInvalidation<'a> {
     table: &'a Path,
@@ -198,6 +204,46 @@ impl<'a> TableWritePlan<'a> {
     ) -> Result<bool, TableError> {
         self.table
             .patch_tiled_complex32_window_in_place(column, patch, self.write_lock)
+    }
+
+    /// Directly patch whole 2-D `Complex32` cells for `rows` in `[row][channel][correlation]` order.
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
+    #[doc(hidden)]
+    pub fn patch_tiled_complex32_rows(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        values: &[casa_core::Complex32],
+    ) -> Result<bool, TableError> {
+        self.table.patch_tiled_complex32_column_in_place(
+            column,
+            rows,
+            cell_shape,
+            TiledComplex32RowFill::Slice(values),
+            self.write_lock,
+        )
+    }
+
+    /// Directly patch whole 2-D `Complex32` cells for `rows` with one repeated constant value.
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
+    #[doc(hidden)]
+    pub fn patch_tiled_complex32_constant(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        value: casa_core::Complex32,
+    ) -> Result<bool, TableError> {
+        self.table.patch_tiled_complex32_column_in_place(
+            column,
+            rows,
+            cell_shape,
+            TiledComplex32RowFill::Constant(value),
+            self.write_lock,
+        )
     }
 
     /// Install a newly added variable-shape tiled column.
@@ -1027,13 +1073,113 @@ impl Table {
         lock: Option<&crate::TableWriteLock>,
     ) -> Result<bool, TableError> {
         self.require_column(column)?;
-        let mut seen_rows = std::collections::HashSet::with_capacity(patch.present.len());
-        for &(_, row) in patch.present {
+        self.validate_unique_selected_rows(
+            patch.present.iter().map(|&(_, row)| row),
+            patch.present.len(),
+        )?;
+        self.patch_single_column_tiled_complex32_in_place(
+            column,
+            "patch tiled window",
+            lock,
+            |source_path, group, metadata| {
+                crate::storage::tiled_stman::prepare_tiled_column_complex32_window(
+                    source_path,
+                    group.seq_nr,
+                    &group.dm_type,
+                    &metadata.tiled,
+                    patch,
+                )
+            },
+            |prepared| prepared.apply(patch),
+        )
+    }
+
+    pub(crate) fn patch_tiled_complex32_column_in_place(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        fill: TiledComplex32RowFill<'_>,
+        lock: Option<&crate::TableWriteLock>,
+    ) -> Result<bool, TableError> {
+        self.require_column(column)?;
+        self.validate_unique_selected_rows(rows.iter().copied(), rows.len())?;
+        if let TiledComplex32RowFill::Slice(values) = fill
+            && cell_shape[0] > 0
+            && cell_shape[1] > 0
+        {
+            let expected = cell_shape[0]
+                .checked_mul(cell_shape[1])
+                .and_then(|cell| cell.checked_mul(rows.len()))
+                .ok_or_else(|| {
+                    TableError::Storage("tiled Complex32 patch size overflowed".to_string())
+                })?;
+            if values.len() != expected {
+                return Err(TableError::Storage(format!(
+                    "tiled Complex32 patch expected {expected} samples, got {}",
+                    values.len()
+                )));
+            }
+        }
+        self.patch_single_column_tiled_complex32_in_place(
+            column,
+            "patch tiled rows",
+            lock,
+            |source_path, group, metadata| {
+                crate::storage::tiled_stman::prepare_tiled_column_complex32_rows(
+                    source_path,
+                    group.seq_nr,
+                    &group.dm_type,
+                    &metadata.tiled,
+                    rows,
+                    cell_shape,
+                )
+            },
+            |prepared| match fill {
+                TiledComplex32RowFill::Slice(values) => prepared.apply_slice(values),
+                TiledComplex32RowFill::Constant(value) => prepared.apply_constant(value),
+            },
+        )
+    }
+
+    fn validate_unique_selected_rows(
+        &self,
+        rows: impl Iterator<Item = usize> + Clone,
+        count: usize,
+    ) -> Result<(), TableError> {
+        let mut prev: Option<usize> = None;
+        let mut monotonic = true;
+        for row in rows.clone() {
             self.require_row_index_without_loading_rows(row)?;
-            if !seen_rows.insert(row) {
+            if prev.is_some_and(|p| p >= row) {
+                monotonic = false;
+            }
+            prev = Some(row);
+        }
+        if monotonic {
+            return Ok(());
+        }
+        let mut seen = std::collections::HashSet::with_capacity(count);
+        for row in rows {
+            if !seen.insert(row) {
                 return Err(TableError::Storage(format!("duplicate selected row {row}")));
             }
         }
+        Ok(())
+    }
+
+    fn patch_single_column_tiled_complex32_in_place<P>(
+        &mut self,
+        column: &str,
+        operation: &str,
+        lock: Option<&crate::TableWriteLock>,
+        prepare: impl FnOnce(
+            &Path,
+            &crate::storage::DataManagerInfo,
+            &crate::storage::RetainedTableReadMetadata,
+        ) -> Result<Option<P>, crate::storage::StorageError>,
+        apply: impl FnOnce(P) -> Result<(), crate::storage::StorageError>,
+    ) -> Result<bool, TableError> {
         if self.kind != TableKind::Plain
             || self.virtual_columns.contains(column)
             || !self.virtual_bindings.is_empty()
@@ -1061,7 +1207,7 @@ impl Table {
         else {
             return Ok(false);
         };
-        let auto_unlock = self.begin_plan_write("patch tiled window", lock)?;
+        let auto_unlock = self.begin_plan_write(operation, lock)?;
         let result = (|| {
             let prepared = {
                 let Some(metadata) = self.inner.retained_read_metadata()? else {
@@ -1071,13 +1217,7 @@ impl Table {
                     return Ok(false);
                 }
                 self.require_persisted_rows(&source_path, &metadata.table_dat)?;
-                crate::storage::tiled_stman::prepare_tiled_column_complex32_window(
-                    &source_path,
-                    group.seq_nr,
-                    &group.dm_type,
-                    &metadata.tiled,
-                    patch,
-                )?
+                prepare(&source_path, &group, metadata)?
             };
             let Some(prepared) = prepared else {
                 return Ok(false);
@@ -1089,7 +1229,7 @@ impl Table {
                 table: &source_path,
                 managers: &managers,
             };
-            prepared.apply(patch)?;
+            apply(prepared)?;
             drop(cache_invalidation);
             self.inner.invalidate_cached_array_column(column);
             Ok(true)
