@@ -17,6 +17,8 @@ pub(super) fn weight_sums_bytes(npol: usize) -> u64 {
 
 use std::ops::Range;
 use std::sync::PoisonError;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use casa_imaging_metal::MetalBackend;
 use casa_imaging_operator::{
@@ -238,6 +240,39 @@ impl Placer<'_, '_, '_> {
     /// pass grids the weight image on one owner; each chunk's gridding work
     /// by anchor row beside them.
     fn place(&self, team: &WorkerTeam, chunks: &mut [Chunk]) -> Result<(), PassError> {
+        let route_weight = self.pass.modes.weight && self.router.weight_owner().is_some();
+        team.for_each_mut(chunks, |_, chunk| self.place_chunk(route_weight, chunk))
+    }
+
+    /// Place `chunks` using detached scoped tasks so placement returns as soon
+    /// as all chunks finish without stalling behind stolen outer owner drains,
+    /// returning the [`PlacingStages`] wall-time split (#811).
+    fn place_pipelined(
+        &self,
+        team: &WorkerTeam,
+        chunks: &mut [Chunk],
+    ) -> Result<PlacingStages, PassError> {
+        let route_weight = self.pass.modes.weight && self.router.weight_owner().is_some();
+        let dispatched = Instant::now();
+        let first_start_ns = AtomicU64::new(u64::MAX);
+        let last_end_ns = AtomicU64::new(0);
+        team.for_each_mut_detached(chunks, |_, chunk| {
+            let start_ns = elapsed_ns(dispatched);
+            first_start_ns.fetch_min(start_ns, Ordering::Relaxed);
+            let result = self.place_chunk(route_weight, chunk);
+            let end_ns = elapsed_ns(dispatched);
+            last_end_ns.fetch_max(end_ns, Ordering::Relaxed);
+            result
+        })?;
+        let total_ns = elapsed_ns(dispatched);
+        Ok(placing_stages(
+            first_start_ns.load(Ordering::Relaxed),
+            last_end_ns.load(Ordering::Relaxed),
+            total_ns,
+        ))
+    }
+
+    fn place_chunk(&self, route_weight: bool, chunk: &mut Chunk) -> Result<(), PassError> {
         let Self {
             pass,
             target,
@@ -254,87 +289,101 @@ impl Placer<'_, '_, '_> {
             ordered,
         } = *self;
         let channels = block.channels();
-        // With region owners the weight image has one owner, which must see
-        // every placement; plane owners grid their own samples' weights.
-        let route_weight = pass.modes.weight && router.weight_owner().is_some();
-        team.for_each_mut(chunks, |_, chunk| {
-            chunk.placed = 0;
-            chunk.owned[..owners]
-                .iter_mut()
-                .for_each(SampleBuffer::clear);
-            chunk.weight_owned.clear();
-            chunk.row_work.clear();
-            if let Some(rows) = grid_rows {
-                chunk.row_work.resize(rows, 0);
-            }
-            for position in chunk.rows.clone() {
-                let row_index = row_at(block, ordered, position);
-                let native = block.row(index, row_index);
-                let slots = weights.and_then(|(cache, filled)| {
-                    cache.row(weight_base + row_index * channels, channels, filled)
-                });
-                let mut row_samples = 0;
-                let (owned, weight_owned, placed, row_work) = (
-                    &mut chunk.owned,
-                    &mut chunk.weight_owned,
-                    &mut chunk.placed,
-                    &mut chunk.row_work,
-                );
-                let mut keep = |placement: &Placement, values: &[Complex32], weights: &[f32]| {
-                    row_samples += 1;
-                    if !planes.contains(placement.plane) {
-                        return None;
-                    }
-                    if route_weight {
-                        weight_owned.push(*placement, values, weights);
-                    }
-                    *placed += 1;
-                    let (owner, work) = router.owner_and_work(target.operator, placement);
-                    if let Some((row, work)) = work
-                        && let Some(total) = row_work.get_mut(row)
-                    {
-                        *total += work;
-                    }
-                    Some(owner)
-                };
-                if native_residuals {
-                    target.resampler.place_each_sourced(
-                        target.operator,
-                        pass.weighting,
-                        &native,
-                        cell_of(position, channels),
-                        slots,
-                        |placement, values, weights, source| {
-                            if let Some(owner) = keep(&placement, values, weights) {
-                                owned[owner].push_sourced(placement, values, weights, source);
-                            }
-                        },
-                    )?;
-                } else {
-                    target.resampler.place_each(
-                        target.operator,
-                        pass.weighting,
-                        &native,
-                        slots,
-                        |placement, values, weights| {
-                            if let Some(owner) = keep(&placement, values, weights) {
-                                owned[owner].push(placement, values, weights);
-                            }
-                        },
-                    )?;
+        chunk.placed = 0;
+        chunk.owned[..owners]
+            .iter_mut()
+            .for_each(SampleBuffer::clear);
+        chunk.weight_owned.clear();
+        chunk.row_work.clear();
+        if let Some(rows) = grid_rows {
+            chunk.row_work.resize(rows, 0);
+        }
+        for position in chunk.rows.clone() {
+            let row_index = row_at(block, ordered, position);
+            let native = block.row(index, row_index);
+            let slots = weights.and_then(|(cache, filled)| {
+                cache.row(weight_base + row_index * channels, channels, filled)
+            });
+            let mut row_samples = 0;
+            let (owned, weight_owned, placed, row_work) = (
+                &mut chunk.owned,
+                &mut chunk.weight_owned,
+                &mut chunk.placed,
+                &mut chunk.row_work,
+            );
+            let mut keep = |placement: &Placement, values: &[Complex32], weights: &[f32]| {
+                row_samples += 1;
+                if !planes.contains(placement.plane) {
+                    return None;
                 }
-                debug_assert!(
-                    row_samples <= shape.row,
-                    "a row places within the chunk's per-row bound"
-                );
+                if route_weight {
+                    weight_owned.push(*placement, values, weights);
+                }
+                *placed += 1;
+                let (owner, work) = router.owner_and_work(target.operator, placement);
+                if let Some((row, work)) = work
+                    && let Some(total) = row_work.get_mut(row)
+                {
+                    *total += work;
+                }
+                Some(owner)
+            };
+            if native_residuals {
+                target.resampler.place_each_sourced(
+                    target.operator,
+                    pass.weighting,
+                    &native,
+                    cell_of(position, channels),
+                    slots,
+                    |placement, values, weights, source| {
+                        if let Some(owner) = keep(&placement, values, weights) {
+                            owned[owner].push_sourced(placement, values, weights, source);
+                        }
+                    },
+                )?;
+            } else {
+                target.resampler.place_each(
+                    target.operator,
+                    pass.weighting,
+                    &native,
+                    slots,
+                    |placement, values, weights| {
+                        if let Some(owner) = keep(&placement, values, weights) {
+                            owned[owner].push(placement, values, weights);
+                        }
+                    },
+                )?;
             }
             debug_assert!(
-                chunk.placed as usize <= shape.placements
-                    && chunk.capacity_bytes() == shape.bytes(),
-                "a chunk places within the placements it was allocated for"
+                row_samples <= shape.row,
+                "a row places within the chunk's per-row bound"
             );
-            Ok::<_, PassError>(())
-        })
+        }
+        debug_assert!(
+            chunk.placed as usize <= shape.placements && chunk.capacity_bytes() == shape.bytes(),
+            "a chunk places within the placements it was allocated for"
+        );
+        Ok(())
+    }
+}
+
+fn elapsed_ns(since: Instant) -> u64 {
+    since.elapsed().as_nanos().min(u64::MAX as u128) as u64
+}
+
+fn placing_stages(first_start_ns: u64, last_end_ns: u64, total_ns: u64) -> PlacingStages {
+    if first_start_ns == u64::MAX {
+        return PlacingStages {
+            thread_wait: Duration::from_nanos(total_ns),
+            ..PlacingStages::default()
+        };
+    }
+    let start = first_start_ns.min(total_ns);
+    let end = last_end_ns.clamp(start, total_ns);
+    PlacingStages {
+        thread_wait: Duration::from_nanos(start),
+        work_span: Duration::from_nanos(end - start),
+        join_stall: Duration::from_nanos(total_ns - end),
     }
 }
 
@@ -594,18 +643,38 @@ pub(super) struct Wave<'w, 'p> {
     stages: WaveStages,
 }
 
+/// Wall-time breakdown of placing slices across a pipelined team (#811):
+/// `thread_wait` (dispatch to first chunk start), `work_span` (first chunk
+/// start to last chunk finish), and `join_stall` (last chunk finish to
+/// placement return).
+#[derive(Clone, Copy, Default)]
+pub(super) struct PlacingStages {
+    pub(super) thread_wait: Duration,
+    pub(super) work_span: Duration,
+    pub(super) join_stall: Duration,
+}
+
+impl PlacingStages {
+    pub(super) fn add(&mut self, other: Self) {
+        self.thread_wait += other.thread_wait;
+        self.work_span += other.work_span;
+        self.join_stall += other.join_stall;
+    }
+}
+
 /// Wall time of a wave's stages ([`Wave::stages`]), as the placing thread
 /// sees them. With one set of chunks, `placing` is the placement and
 /// `accumulating` the owners' accumulation, slice by slice. When the owners
 /// are pipelined (`pipelined`), they accumulate while the placer places
-/// and reads. Then `placing` also counts waits for a free team thread,
-/// including drains a waiting thread steals. `accumulating` is only the
-/// placer's wait for a free set and for the last sets. The owners' own
-/// accumulation times are in the region owners' log line.
+/// and reads; `placing_parts` breaks down thread waits before chunk work,
+/// the chunk work span, and any post-work join stall (#811). `accumulating`
+/// is only the placer's wait for a free set and for the last sets. The
+/// owners' own accumulation times are in the region owners' log line.
 #[derive(Clone, Copy, Default)]
 struct WaveStages {
     predicting: std::time::Duration,
     placing: std::time::Duration,
+    placing_parts: PlacingStages,
     accumulating: std::time::Duration,
     pipelined: bool,
 }
@@ -987,10 +1056,14 @@ impl<'w, 'p> Wave<'w, 'p> {
             .collect::<Result<Vec<_>, PassError>>()?;
         if stages.pipelined {
             tracing::info!(
-                "wave stages (owners pipelined): predicting {:.1} s, placing with thread \
-                 waits {:.1} s, waiting for owners {:.1} s, transforming {:.1} s",
+                "wave stages (owners pipelined): predicting {:.1} s, placing {:.1} s \
+                 (thread wait {:.1} s, work {:.1} s, join stall {:.1} s), waiting for owners \
+                 {:.1} s, transforming {:.1} s",
                 stages.predicting.as_secs_f64(),
                 stages.placing.as_secs_f64(),
+                stages.placing_parts.thread_wait.as_secs_f64(),
+                stages.placing_parts.work_span.as_secs_f64(),
+                stages.placing_parts.join_stall.as_secs_f64(),
                 stages.accumulating.as_secs_f64(),
                 transforming.elapsed().as_secs_f64(),
             );

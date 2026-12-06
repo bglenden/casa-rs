@@ -133,6 +133,38 @@ impl WorkerTeam {
             }
         }
     }
+
+    /// Run `operation` on every item in its own scoped job without calling
+    /// `pool.install`, so when [`Self::waits_off_team`] is true the calling
+    /// thread waits only for these items and never executes or blocks behind
+    /// sibling pool work stolen at an inner `rayon::join` (#811).
+    pub(crate) fn for_each_mut_detached<T: Send, E: Send>(
+        &self,
+        items: &mut [T],
+        operation: impl Fn(usize, &mut T) -> Result<(), E> + Send + Sync,
+    ) -> Result<(), E> {
+        let Some(pool) = &self.pool else {
+            return self.for_each_mut(items, operation);
+        };
+        if !self.waits_off_team() {
+            return self.for_each_mut(items, operation);
+        }
+        if items.is_empty() {
+            return Ok(());
+        }
+        let mut errors: Vec<Option<E>> = (0..items.len()).map(|_| None).collect();
+        let operation = &operation;
+        pool.in_place_scope(|scope| {
+            for (index, (item, slot)) in items.iter_mut().zip(&mut errors).enumerate() {
+                scope.spawn(move |_| {
+                    if let Err(error) = operation(index, item) {
+                        *slot = Some(error);
+                    }
+                });
+            }
+        });
+        errors.into_iter().flatten().next().map_or(Ok(()), Err)
+    }
 }
 
 /// A run's worker teams, one per width of its [`CoreAllocation`]: the
@@ -223,5 +255,92 @@ mod tests {
             assert_eq!(error, 4);
         }
         assert!(matches!(WorkerTeam::new(0), Err(PassError::Workers)));
+    }
+
+    #[test]
+    fn detached_for_each_runs_every_item_and_keeps_first_error() {
+        for workers in [1, 2, 3] {
+            let team = WorkerTeam::new(workers).expect("team");
+            team.for_each_mut_detached(&mut [0_u32; 0], |_, _| Ok::<_, ()>(()))
+                .expect("empty slice");
+            let mut items = vec![0_u32; 17];
+            team.for_each_mut_detached(&mut items, |index, item| {
+                *item += index as u32 + 1;
+                Ok::<_, ()>(())
+            })
+            .expect("no error");
+            assert!(items.iter().enumerate().all(|(i, v)| *v == i as u32 + 1));
+            let error = team
+                .for_each_mut_detached(&mut items, |index, _| {
+                    if index == 4 || index == 9 {
+                        Err(index)
+                    } else {
+                        Ok(())
+                    }
+                })
+                .expect_err("errors propagate");
+            assert_eq!(error, 4);
+        }
+    }
+
+    #[test]
+    fn detached_for_each_returns_before_a_sibling_outer_task_finishes() {
+        use std::sync::{Arc, Barrier, Condvar, Mutex};
+        use std::time::Duration;
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let team = WorkerTeam::new(2).expect("team");
+            let pair = Arc::new(Barrier::new(2));
+            let drain_state = Arc::new((Mutex::new((false, false, false)), Condvar::new()));
+
+            team.in_place_scope(|outer| {
+                let mut items = [0_u32, 1];
+                team.for_each_mut_detached(&mut items, |index, _| {
+                    pair.wait();
+                    if index == 0 {
+                        let state = Arc::clone(&drain_state);
+                        outer.spawn(move |_| {
+                            let (lock, cvar) = &*state;
+                            let mut guard = lock.lock().unwrap();
+                            guard.0 = true; // drain_started
+                            cvar.notify_all();
+                            while !guard.1 {
+                                guard = cvar.wait(guard).unwrap();
+                            }
+                            guard.2 = true; // drain_finished
+                        });
+                    } else {
+                        let (lock, cvar) = &*drain_state;
+                        let mut guard = lock.lock().unwrap();
+                        while !guard.0 {
+                            guard = cvar.wait(guard).unwrap();
+                        }
+                    }
+                    Ok::<_, ()>(())
+                })
+                .expect("detached placement finishes without joining outer drain");
+
+                let (lock, cvar) = &*drain_state;
+                let mut guard = lock.lock().unwrap();
+                assert!(
+                    guard.0,
+                    "sibling drain job started before placement returned"
+                );
+                assert!(
+                    !guard.2,
+                    "detached placement returned without stalling on sibling drain"
+                );
+                guard.1 = true; // release_drain
+                cvar.notify_all();
+            })
+            .expect("2-worker pool has an outer scope");
+
+            let _ = done_tx.send(drain_state.0.lock().unwrap().2);
+        });
+        let drain_finished = done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("detached placement deadlocked instead of returning before outer drain");
+        assert!(drain_finished);
     }
 }
