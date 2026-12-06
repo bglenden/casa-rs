@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 mod compensation;
+mod state;
 
 use casa_imaging_operator::{
     AccumulatorLayout, CellHold, CfKey, ConvolutionFunctionSet, DeviceCells, DeviceFailure,
@@ -14,12 +15,13 @@ use casa_imaging_operator::{
 };
 use casa_numerics::cell_noise::{MetalNoiseParams, MetalNoiseRow, MetalNoiseTerm};
 use num_complex::{Complex32, Complex64};
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
     MTLComputeCommandEncoder, MTLSize,
 };
+
+use self::state::{Arena, Reserve, Slot, Usage};
+pub(super) use self::state::{Command, ring_host_bytes};
 
 use crate::device::{Buffer, Device, Pipeline};
 use crate::records::{
@@ -37,6 +39,9 @@ const MIN_SUB: usize = 512;
 /// wider supports give each sample a SIMD group, whose lanes share its
 /// taps.
 const THREAD_TAPS: usize = 81;
+
+/// Per-SIMD-group `SimdSpreadState` byte size in `threadgroup(1)`.
+const SIMD_SPREAD_STATE_BYTES: usize = 240;
 
 /// The Metal implementation of [`GridBackend`] for one kernel set.
 ///
@@ -64,6 +69,8 @@ pub struct MetalBackend<'cf> {
     tables: Vec<TableRecord>,
     /// The most taps of any cell in `tables`.
     widest: usize,
+    /// Largest `sx + sy` across learned dense tables, in `float2` slots.
+    ramp_stride: usize,
     table_buffer: Buffer,
     rows: Arena,
     dense: Arena,
@@ -84,99 +91,6 @@ pub struct MetalBackend<'cf> {
     noise_rows: Option<Buffer>,
     noise_terms: Option<Buffer>,
     noise_command: Option<Command>,
-}
-
-/// What a backend was asked to dispatch over its life, logged once when it
-/// drops if it was made with stage timing: the work is counted before it is
-/// dispatched, so after a failure the counts include work the device never
-/// did, and `failed` says so. `predicted` counts the samples of
-/// [`Work::Predict`] dispatches among `samples`. Also the host's
-/// preparation time and its waits for the device, and the device's time.
-#[derive(Default)]
-struct Usage {
-    applies: u64,
-    samples: u64,
-    predicted: u64,
-    sub_blocks: u64,
-    prepare: std::time::Duration,
-    wait: std::time::Duration,
-    /// Seconds the device spent on this backend's commands
-    /// (`GPUEndTime − GPUStartTime`, summed), and the host-time span from
-    /// the first command's start to the last one's end. Commands of
-    /// several backends can run at once, so their sums can exceed the
-    /// wall time.
-    gpu: f64,
-    gpu_span: Option<(f64, f64)>,
-    failed: bool,
-}
-
-impl Usage {
-    /// Count a completed command's device time.
-    fn completed(&mut self, command: &ProtocolObject<dyn MTLCommandBuffer>) {
-        let (start, end) = (command.GPUStartTime(), command.GPUEndTime());
-        if start > 0.0 && end >= start {
-            self.gpu += end - start;
-            self.gpu_span = Some(self.gpu_span.map_or((start, end), |(first, last)| {
-                (first.min(start), last.max(end))
-            }));
-        }
-    }
-}
-
-/// A growing device array of kernel values.
-struct Arena {
-    buffer: Buffer,
-    used: usize,
-}
-
-/// What a backend reserves for its kernel copies at their first upload,
-/// from the set's declared footprint: the taps of every cell in one arena
-/// (a set lends one tap layout), and a table record per cell.
-#[derive(Clone, Copy)]
-struct Reserve {
-    taps: usize,
-    tables: usize,
-}
-
-/// One ring slot: the buffers of one sub-block and the command using them.
-struct Slot {
-    command: Option<Command>,
-    fold_command: Option<Command>,
-    /// Whether the command's output is read back; a grid-only command,
-    /// perhaps left running by an earlier `apply`, is only waited for.
-    reads_back: bool,
-    range: Range<usize>,
-    capacity: usize,
-    npol: usize,
-    records: Buffer,
-    values: Buffer,
-    weights: Buffer,
-    norms: Buffer,
-    out: Buffer,
-    /// Native endpoints of a residual at native channels, or the native
-    /// terms of a native model.
-    sources: Buffer,
-}
-
-/// The ring's host allocation, separate from the device buffers it owns.
-pub(super) const fn ring_host_bytes() -> u64 {
-    (RING * size_of::<Slot>()) as u64
-}
-
-/// A committed command buffer.
-#[derive(Clone)]
-struct Command(Retained<ProtocolObject<dyn MTLCommandBuffer>>);
-
-// SAFETY: a committed command buffer is only waited on and queried, which
-// Metal allows from any thread; the backend that owns it is used by one
-// thread at a time (`GridBackend` is `Send`, not `Sync`), and a clone handed
-// to `DeviceCells::defer` is only waited on.
-unsafe impl Send for Command {}
-
-impl Command {
-    fn wait_until_completed(&self) {
-        self.0.waitUntilCompleted();
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -238,6 +152,7 @@ impl<'cf> MetalBackend<'cf> {
             known: KnownTables::new(),
             tables: Vec::new(),
             widest: 0,
+            ramp_stride: 0,
             table_buffer: device.buffer(0)?,
             rows: Arena {
                 buffer: device.buffer(0)?,
@@ -519,6 +434,11 @@ impl<'cf> MetalBackend<'cf> {
             self.widest = self
                 .widest
                 .max(usize::from(table.support[0]) * usize::from(table.support[1]));
+            if table.dense != 0 {
+                self.ramp_stride = self
+                    .ramp_stride
+                    .max(usize::from(table.support[0]) + usize::from(table.support[1]));
+            }
             self.tables.push(table);
             self.known
                 .insert((key, kind), KnownTable::new(index, &taps));
@@ -623,6 +543,8 @@ impl<'cf> MetalBackend<'cf> {
                 .adjoint
                 .as_ref()
                 .map_or(0, |(layout, _)| 2 * layout.cells() as u64),
+            ramp_stride: 0,
+            _pad: 0,
         }
     }
 
@@ -852,11 +774,15 @@ impl<'cf> MetalBackend<'cf> {
     ) -> Result<(), OperatorError> {
         let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
         let device = self.device;
-        let pipeline: &Pipeline = match kernel {
-            Kernel::Spread | Kernel::NativeResidual => &device.spread,
-            Kernel::Predict | Kernel::PredictNative => &device.predict,
-            Kernel::Residual => &device.residual,
-            Kernel::NativeModel => &device.native,
+        let single = self.widest <= THREAD_TAPS || kernel == Kernel::NativeModel;
+        let pipeline: &Pipeline = match (kernel, single) {
+            (Kernel::Spread | Kernel::NativeResidual, true) => &device.spread_single,
+            (Kernel::Spread | Kernel::NativeResidual, false) => &device.spread,
+            (Kernel::Predict | Kernel::PredictNative, true) => &device.predict_single,
+            (Kernel::Predict | Kernel::PredictNative, false) => &device.predict,
+            (Kernel::Residual, true) => &device.residual_single,
+            (Kernel::Residual, false) => &device.residual,
+            (Kernel::NativeModel, _) => &device.native,
         };
         params.samples = range.len() as u32;
         params.native = u32::from(matches!(
@@ -874,12 +800,42 @@ impl<'cf> MetalBackend<'cf> {
         if kernel == Kernel::PredictNative {
             params.batch_offset = u32::try_from(range.start).expect("a batch fits u32 indices");
         }
-        let (lanes, samples_per_group) =
-            if self.widest <= THREAD_TAPS || kernel == Kernel::NativeModel {
-                (1, pipeline.threads)
-            } else {
-                (pipeline.width, pipeline.samples_per_group)
+        let (lanes, samples_per_group, threads, ramp_bytes, state_bytes) = if single {
+            params.ramp_stride = 0;
+            (1, pipeline.threads, pipeline.threads, None, None)
+        } else {
+            let stride = self.ramp_stride;
+            let needs_state = matches!(
+                kernel,
+                Kernel::Spread | Kernel::NativeResidual | Kernel::Residual
+            );
+            let ramp_per_sample = stride * size_of::<[f32; 2]>();
+            let tg_pair = |n: usize| -> (usize, Option<usize>, usize) {
+                let ramp = (n * ramp_per_sample).max(16).next_multiple_of(16);
+                let state = needs_state.then_some(n * SIMD_SPREAD_STATE_BYTES);
+                (ramp, state, ramp + state.unwrap_or(0))
             };
+            let min_tg = tg_pair(1).2;
+            if min_tg > device.max_tg_bytes {
+                return Err(OperatorError::Device(DeviceFailure::Allocation {
+                    bytes: min_tg as u64,
+                }));
+            }
+            let samples_per_group = (1..=pipeline.samples_per_group)
+                .rev()
+                .find(|&n| tg_pair(n).2 <= device.max_tg_bytes)
+                .unwrap_or(1);
+            let (ramp_bytes, state_bytes, _) = tg_pair(samples_per_group);
+            let threads = samples_per_group * pipeline.width;
+            params.ramp_stride = stride as u32;
+            (
+                pipeline.width,
+                samples_per_group,
+                threads,
+                Some(ramp_bytes),
+                state_bytes,
+            )
+        };
         params.lanes = lanes as u32;
         let batch = &self.batch;
         let slot = &mut self.ring[slot_index];
@@ -938,6 +894,16 @@ impl<'cf> MetalBackend<'cf> {
             let pointer = std::ptr::NonNull::from(&params).cast();
             // SAFETY: Metal copies the `Params` bytes during the call.
             unsafe { encoder.setBytes_length_atIndex(pointer, size_of::<Params>(), 7) };
+            if let Some(bytes) = ramp_bytes {
+                // SAFETY: multi-lane `spread`, `predict`, and `residual` declare
+                // `[[threadgroup(0)]]`, and `bytes` is nonzero and 16-byte aligned.
+                unsafe { encoder.setThreadgroupMemoryLength_atIndex(bytes, 0) };
+            }
+            if let Some(bytes) = state_bytes {
+                // SAFETY: multi-lane `spread` and `residual` declare
+                // `[[threadgroup(1)]]`, and `bytes` is nonzero and 16-byte aligned.
+                unsafe { encoder.setThreadgroupMemoryLength_atIndex(bytes, 1) };
+            }
             encoder.dispatchThreadgroups_threadsPerThreadgroup(
                 MTLSize {
                     width: range.len().div_ceil(samples_per_group),
@@ -945,7 +911,7 @@ impl<'cf> MetalBackend<'cf> {
                     depth: 1,
                 },
                 MTLSize {
-                    width: pipeline.threads,
+                    width: threads,
                     height: 1,
                     depth: 1,
                 },

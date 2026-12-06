@@ -28,7 +28,7 @@ pub(crate) const MAX_POLS: usize = 4;
 const _: () = {
     assert!(size_of::<SampleRecord>() == crate::SAMPLE_BYTES);
     assert!(size_of::<TableRecord>() == 16);
-    assert!(size_of::<Params>() == 152);
+    assert!(size_of::<Params>() == 160);
     assert!(size_of::<casa_imaging_operator::NativeTerm>() == crate::SOURCE_BYTES);
     assert!(size_of::<casa_imaging_operator::NativeSource>() == crate::SOURCE_BYTES);
 };
@@ -118,6 +118,9 @@ pub(crate) struct Params {
     pub forward: [[i8; 16]; 2],
     /// Float offset of the experimental rounding-loss grid; zero otherwise.
     pub compensation: u64,
+    /// `float2` axis-ramp slots per SIMD group in `threadgroup(0)`.
+    pub ramp_stride: u32,
+    pub _pad: u32,
 }
 
 /// The [`Params::stride`] that spreads an accumulating dispatch of
