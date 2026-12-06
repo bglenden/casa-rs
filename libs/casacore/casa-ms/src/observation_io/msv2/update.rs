@@ -518,8 +518,9 @@ fn mutate(
         MeasurementSetWriteResources {
             available_bytes: rows.len().max(1).saturating_mul(bytes_per_row.max(1)),
             maximum_live_batches: 1,
-            tiled_column_buffer_bytes:
-                casa_tables::streamed_tiled::STREAMING_TILED_COLUMN_BUFFER_BYTES,
+            // `mutate()` sizes `available_bytes` strictly for one batch of rows
+            // and accounts for write staging separately in `UpdateEstimate`.
+            tiled_column_buffer_bytes: 0,
         },
     )
     .map_err(storage)?;
