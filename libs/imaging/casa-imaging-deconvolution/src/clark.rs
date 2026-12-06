@@ -75,7 +75,13 @@ const BLOCK: usize = 64;
 
 /// The largest magnitude of each [`BLOCK`] of `active`, NaN ignored.
 fn block_maxima<const N: usize>(active: &[Active<N>], blocks: &mut Vec<f64>) {
-    blocks.clear();
+    let needed = active.len().div_ceil(BLOCK);
+    if blocks.capacity() < needed {
+        *blocks = Vec::new();
+        blocks.reserve_exact(needed);
+    } else {
+        blocks.clear();
+    }
     blocks.extend(active.chunks(BLOCK).map(largest_magnitude));
 }
 
@@ -434,7 +440,25 @@ impl<const N: usize> ClarkState<N> {
         // GETBIMF: supported pixels at or above the cutoff, x outer and y
         // inner, which is storage order. (CASA lists a tiled residual tile
         // by tile; a plane in one tile is listed in this order.)
-        self.active.clear();
+        let count = view
+            .support
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter(|&(index, &supported)| {
+                if !supported {
+                    return false;
+                }
+                let value: [f64; N] = std::array::from_fn(|p| residual[p][index]);
+                magnitude(&value) >= cutoff
+            })
+            .count();
+        if self.active.capacity() < count {
+            self.active = Vec::new();
+            self.active.reserve_exact(count);
+        } else {
+            self.active.clear();
+        }
         for (index, &supported) in view.support.as_slice().iter().enumerate() {
             let value = std::array::from_fn(|p| residual[p][index]);
             if supported && magnitude(&value) >= cutoff {
