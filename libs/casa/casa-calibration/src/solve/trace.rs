@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Env-gated gain-solver parity traces.
+//! Request-configured gain-solver parity traces.
 
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::json;
@@ -11,55 +12,35 @@ use super::grouping::{SolveAccumulator, SolveBaseKey, SolveBucketKey};
 use super::kernel::{PhaseSolverTraceEvent, SolutionRow};
 use super::{GainSolveMode, GainSolveRequest, GainType};
 
-const TRACE_ENV: &str = "CASA_RS_GAIN_TRACE";
-
-#[cfg(test)]
-thread_local! {
-    static TEST_TRACE_PATH: std::cell::RefCell<Option<std::path::PathBuf>> = const {
-        std::cell::RefCell::new(None)
-    };
-}
-
-fn trace_path() -> Option<std::path::PathBuf> {
-    #[cfg(test)]
-    if let Some(path) = TEST_TRACE_PATH.with(|path| path.borrow().clone()) {
-        return Some(path);
-    }
-
-    let value = std::env::var_os(TRACE_ENV)?;
-    let path = std::path::PathBuf::from(value);
-    (!path.as_os_str().is_empty()).then_some(path)
-}
-
-fn write_event(event: impl Serialize) {
-    let Some(path) = trace_path() else {
-        return;
-    };
+fn write_event(path: &Path, event: impl Serialize) {
     let result = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&path)
+        .open(path)
         .and_then(|mut file| {
             serde_json::to_writer(&mut file, &event).map_err(std::io::Error::other)?;
             file.write_all(b"\n")
         });
     if let Err(error) = result {
-        eprintln!(
-            "[casa-calibration gain trace] failed to write {}: {error}",
-            path.display()
+        tracing::warn!(
+            target: "casa_calibration::gain_trace",
+            path = %path.display(),
+            %error,
+            "failed to write gain-solver trace"
         );
     }
 }
 
 pub(crate) fn trace_group(
+    trace_path: Option<&Path>,
     base_key: &SolveBaseKey,
     bucket_key: &SolveBucketKey,
     group: &SolveAccumulator,
     request: &GainSolveRequest,
 ) {
-    if trace_path().is_none() {
+    let Some(path) = trace_path.filter(|path| !path.as_os_str().is_empty()) else {
         return;
-    }
+    };
     let receptors = group
         .channel_graphs
         .first()
@@ -106,37 +87,41 @@ pub(crate) fn trace_group(
             })
             .collect::<Vec<_>>();
 
-    write_event(json!({
-        "event": "rust_group",
-        "base_key": base_key_json(base_key),
-        "bucket_key": bucket_key_json(bucket_key),
-        "gain_type": gain_type_name(request.gain_type),
-        "solve_mode": solve_mode_name(request.solve_mode),
-        "field_id": group.field_id,
-        "spw_id": group.spw_id,
-        "observation_id": group.observation_id,
-        "min_time": group.min_time,
-        "max_time": group.max_time,
-        "averaged_time": group.solution_time,
-        "fallback_time": group.aggregate_time(),
-        "total_interval": group.total_interval,
-        "sample_rows": group.sample_rows,
-        "scan_numbers": group.scan_numbers,
-        "antenna_ids": group.antenna_ids,
-        "receptors": receptors,
-    }));
+    write_event(
+        path,
+        json!({
+            "event": "rust_group",
+            "base_key": base_key_json(base_key),
+            "bucket_key": bucket_key_json(bucket_key),
+            "gain_type": gain_type_name(request.gain_type),
+            "solve_mode": solve_mode_name(request.solve_mode),
+            "field_id": group.field_id,
+            "spw_id": group.spw_id,
+            "observation_id": group.observation_id,
+            "min_time": group.min_time,
+            "max_time": group.max_time,
+            "averaged_time": group.solution_time,
+            "fallback_time": group.aggregate_time(),
+            "total_interval": group.total_interval,
+            "sample_rows": group.sample_rows,
+            "scan_numbers": group.scan_numbers,
+            "antenna_ids": group.antenna_ids,
+            "receptors": receptors,
+        }),
+    );
 }
 
 pub(crate) fn trace_solution_rows(
+    trace_path: Option<&Path>,
     base_key: &SolveBaseKey,
     bucket_key: &SolveBucketKey,
     rows: &[SolutionRow],
     request: &GainSolveRequest,
     refant_id: i32,
 ) {
-    if trace_path().is_none() {
+    let Some(path) = trace_path.filter(|path| !path.as_os_str().is_empty()) else {
         return;
-    }
+    };
     let mut solutions = rows
         .iter()
         .map(|row| {
@@ -171,21 +156,27 @@ pub(crate) fn trace_solution_rows(
         .collect::<Vec<_>>();
     solutions.sort_by_key(|row| row["antenna_id"].as_i64().unwrap_or_default());
 
-    write_event(json!({
-        "event": "rust_solution",
-        "base_key": base_key_json(base_key),
-        "bucket_key": bucket_key_json(bucket_key),
-        "gain_type": gain_type_name(request.gain_type),
-        "solve_mode": solve_mode_name(request.solve_mode),
-        "refant_id": refant_id,
-        "solutions": solutions,
-    }));
+    write_event(
+        path,
+        json!({
+            "event": "rust_solution",
+            "base_key": base_key_json(base_key),
+            "bucket_key": bucket_key_json(bucket_key),
+            "gain_type": gain_type_name(request.gain_type),
+            "solve_mode": solve_mode_name(request.solve_mode),
+            "refant_id": refant_id,
+            "solutions": solutions,
+        }),
+    );
 }
 
-pub(crate) fn trace_phase_solver_iteration(event: PhaseSolverTraceEvent<'_>) {
-    if trace_path().is_none() {
+pub(crate) fn trace_phase_solver_iteration(
+    trace_path: Option<&Path>,
+    event: PhaseSolverTraceEvent<'_>,
+) {
+    let Some(path) = trace_path.filter(|path| !path.as_os_str().is_empty()) else {
         return;
-    }
+    };
 
     let mut antenna_ids = event.antenna_ids.iter().copied().collect::<Vec<_>>();
     antenna_ids.sort_unstable();
@@ -228,26 +219,29 @@ pub(crate) fn trace_phase_solver_iteration(event: PhaseSolverTraceEvent<'_>) {
         })
         .collect::<Vec<_>>();
 
-    write_event(json!({
-        "event": "rust_phase_solver_iteration",
-        "iteration": event.iteration,
-        "refant_id": event.refant_id,
-        "chi_square": event.chi_square,
-        "last_chi_square": event.last_chi_square,
-        "delta_chi_square": event.delta_chi_square,
-        "fractional_delta": event.fractional_delta,
-        "convergence_count": event.convergence_count,
-        "line_search": {
-            "x0": event.step.x0,
-            "x1": event.step.x1,
-            "x2": event.step.x2,
-            "step": event.step.step,
-            "opt_factor": event.step.opt_factor,
-            "expanded": event.step.expanded,
-            "iterations": event.step.iterations,
-        },
-        "antennas": tracked_antennas,
-    }));
+    write_event(
+        path,
+        json!({
+            "event": "rust_phase_solver_iteration",
+            "iteration": event.iteration,
+            "refant_id": event.refant_id,
+            "chi_square": event.chi_square,
+            "last_chi_square": event.last_chi_square,
+            "delta_chi_square": event.delta_chi_square,
+            "fractional_delta": event.fractional_delta,
+            "convergence_count": event.convergence_count,
+            "line_search": {
+                "x0": event.step.x0,
+                "x1": event.step.x1,
+                "x2": event.step.x2,
+                "step": event.step.step,
+                "opt_factor": event.step.opt_factor,
+                "expanded": event.step.expanded,
+                "iterations": event.step.iterations,
+            },
+            "antennas": tracked_antennas,
+        }),
+    );
 }
 
 fn base_key_json(key: &SolveBaseKey) -> serde_json::Value {
@@ -341,7 +335,6 @@ mod tests {
     fn trace_writers_emit_group_solution_and_phase_iteration_jsonl() {
         let dir = tempdir().expect("tempdir");
         let trace_file = dir.path().join("gain-trace.jsonl");
-        TEST_TRACE_PATH.with(|path| *path.borrow_mut() = Some(trace_file.clone()));
 
         let base_key = SolveBaseKey {
             array_id: 0,
@@ -385,8 +378,9 @@ mod tests {
         group.channel_graphs = vec![vec![graph]];
         let request = test_request(dir.path().join("phase.cal"));
 
-        trace_group(&base_key, &bucket_key, &group, &request);
+        trace_group(Some(&trace_file), &base_key, &bucket_key, &group, &request);
         trace_solution_rows(
+            Some(&trace_file),
             &base_key,
             &SolveBucketKey::Seconds(2),
             &[
@@ -438,24 +432,27 @@ mod tests {
         let gradient = HashMap::from([(1, Complex64::new(0.1, -0.2))]);
         let hessian = HashMap::from([(1, 2.0)]);
         let delta = HashMap::from([(1, Complex64::new(-0.01, 0.02))]);
-        trace_phase_solver_iteration(PhaseSolverTraceEvent {
-            iteration: 7,
-            refant_id: 0,
-            chi_square: 1.0,
-            last_chi_square: 2.0,
-            delta_chi_square: -1.0,
-            fractional_delta: -0.5,
-            convergence_count: 2,
-            step: &step,
-            antenna_ids: &antenna_ids,
-            last_gains: &last_gains,
-            gains: &gains,
-            gradient: &gradient,
-            hessian: &hessian,
-            delta: &delta,
-        });
-
-        TEST_TRACE_PATH.with(|path| *path.borrow_mut() = None);
+        trace_phase_solver_iteration(
+            Some(&trace_file),
+            PhaseSolverTraceEvent {
+                iteration: 7,
+                refant_id: 0,
+                chi_square: 1.0,
+                last_chi_square: 2.0,
+                delta_chi_square: -1.0,
+                fractional_delta: -0.5,
+                convergence_count: 2,
+                step: &step,
+                antenna_ids: &antenna_ids,
+                last_gains: &last_gains,
+                gains: &gains,
+                gradient: &gradient,
+                hessian: &hessian,
+                delta: &delta,
+            },
+        );
+        // Unwritable path (existing directory) logs a tracing warning cleanly without panicking.
+        trace_group(Some(dir.path()), &base_key, &bucket_key, &group, &request);
 
         let lines = std::fs::read_to_string(&trace_file).expect("trace file");
         assert!(lines.contains("\"event\":\"rust_group\""));

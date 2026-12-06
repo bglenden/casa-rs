@@ -962,6 +962,7 @@ impl<'s> PredictionStage<'s> {
                     field: scan.field_id as u32,
                     spectral_window: scan.spectral_window_id as u32,
                 },
+                field_row: 0,
                 address: RowAddress {
                     physical_row: first_row + offset as u64,
                     data_description: scan.data_description_id as i32,

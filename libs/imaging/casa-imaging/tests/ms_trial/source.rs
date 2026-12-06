@@ -221,6 +221,7 @@ impl<'o> BatchSource<'o> {
                     field: coordinate.field.0,
                     spectral_window: 0,
                 },
+                field_row: 0,
                 address: RowAddress {
                     physical_row: sample as u64,
                     data_description: 0,

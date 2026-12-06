@@ -111,8 +111,6 @@ use channels::{DataChannelGrid, apply_row};
 pub use solve_priors::SolvePriorApply;
 pub(crate) use solve_priors::{PreappliedRows, PriorSolveBoundary, evaluate_solve_priors};
 
-const PERF_ENV: &str = "CASA_RS_CALIBRATION_PERF";
-const PERF_DIR_ENV: &str = "CASA_RS_CALIBRATION_PERF_DIR";
 const PROFILE_TARGET: &str = "casa_calibration::apply_profile";
 pub(crate) const SPEED_OF_LIGHT_M_PER_S: f64 = 299_792_458.0;
 
@@ -249,14 +247,11 @@ struct CalibrationPerfTracer {
 }
 
 impl CalibrationPerfTracer {
-    fn from_env() -> Self {
-        if std::env::var_os(PERF_ENV).is_none() {
+    fn new(output_dir: Option<&Path>) -> Self {
+        let Some(output_dir) = output_dir else {
             return Self::disabled();
-        }
-        let output_dir = std::env::var_os(PERF_DIR_ENV)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
-        if create_dir_all(&output_dir).is_err() {
+        };
+        if create_dir_all(output_dir).is_err() {
             return Self::disabled();
         }
         let pid = std::process::id();
@@ -436,7 +431,7 @@ pub struct ApplyExecutionReport {
 }
 
 /// Task-level choices for one apply run that are not part of its plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ApplyExecutionOptions {
     /// Save active flags to the next free `applycal_N` version before applying
     /// calibration.
@@ -445,6 +440,9 @@ pub struct ApplyExecutionOptions {
     /// validation. MSv4 backs up after validation, before writing data.
     /// Cal-only and trial modes skip flag backup.
     pub flag_backup: bool,
+    /// Optional directory for apply-performance trace files
+    /// (`casa-calibration-perf-<pid>.jsonl` and `.log`).
+    pub perf_output_dir: Option<PathBuf>,
 }
 
 /// Timing breakdown for one apply execution.

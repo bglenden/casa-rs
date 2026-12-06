@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Instant;
 
@@ -22,6 +22,7 @@ use casa_tables::{
     ColumnBinding, ColumnOverrides, StreamedScalarType, Table, TableError, TableOptions,
     TableWriteLock, streamed_scalar_columns_resident_bytes,
 };
+use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use num_complex::Complex32;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -470,14 +471,111 @@ impl MeasurementSetWriteBatch {
 pub enum MeasurementSetMutationColumnValues {
     Scalars(Vec<ScalarValue>),
     Arrays(Vec<ArrayValue>),
+    /// Contiguous 2-D `Complex32` cells packed in `[row][channel][correlation]`
+    /// order (casacore's Fortran `[correlation, channel]` per cell).
+    /// Shared via `Arc` so columns with identical payloads (such as `DATA` and
+    /// `CORRECTED_DATA`) share one buffer without copying.
+    Complex32Grid {
+        cell_shape: [usize; 2],
+        values: Arc<Vec<Complex32>>,
+    },
+    /// Constant 2-D `Complex32` cell written to every row in the batch (such as
+    /// `MODEL_DATA = 1 + 0i`) without allocating a per-row buffer.
+    Complex32Constant {
+        cell_shape: [usize; 2],
+        value: Complex32,
+        row_count: usize,
+    },
 }
 
 impl MeasurementSetMutationColumnValues {
-    fn len(&self) -> usize {
+    /// Convert this column batch into per-row casacore `Value` wrappers.
+    #[must_use]
+    pub fn into_values(self) -> Vec<Value> {
         match self {
-            Self::Scalars(values) => values.len(),
-            Self::Arrays(values) => values.len(),
+            Self::Scalars(values) => values.into_iter().map(Value::Scalar).collect(),
+            Self::Arrays(values) => values.into_iter().map(Value::Array).collect(),
+            Self::Complex32Grid { cell_shape, values } => {
+                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
+                if samples == 0 {
+                    return Vec::new();
+                }
+                let shape = IxDyn(&cell_shape).f();
+                values
+                    .chunks_exact(samples)
+                    .map(|chunk| {
+                        Value::Array(ArrayValue::Complex32(
+                            ArrayD::from_shape_vec(shape.clone(), chunk.to_vec())
+                                .expect("Complex32Grid row length"),
+                        ))
+                    })
+                    .collect()
+            }
+            Self::Complex32Constant {
+                cell_shape,
+                value,
+                row_count,
+            } => {
+                let samples = cell_shape[0].saturating_mul(cell_shape[1]);
+                let cell = Value::Array(ArrayValue::Complex32(
+                    ArrayD::from_shape_vec(IxDyn(&cell_shape).f(), vec![value; samples])
+                        .expect("Complex32Constant shape"),
+                ));
+                vec![cell; row_count]
+            }
         }
+    }
+
+    fn validate_shape(
+        &self,
+        column: &str,
+        expected_rows: usize,
+    ) -> Result<(), MeasurementSetWriteError> {
+        match self {
+            Self::Scalars(values) => {
+                if values.len() != expected_rows {
+                    return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                        "mutation column {column} has {} values for {expected_rows} rows",
+                        values.len()
+                    )));
+                }
+            }
+            Self::Arrays(values) => {
+                if values.len() != expected_rows {
+                    return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                        "mutation column {column} has {} values for {expected_rows} rows",
+                        values.len()
+                    )));
+                }
+            }
+            Self::Complex32Grid { cell_shape, values } => {
+                let expected = (cell_shape[0] > 0 && cell_shape[1] > 0)
+                    .then(|| {
+                        cell_shape[0]
+                            .checked_mul(cell_shape[1])
+                            .and_then(|cell| cell.checked_mul(expected_rows))
+                    })
+                    .flatten();
+                if expected != Some(values.len()) {
+                    return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                        "mutation column {column} Complex32Grid shape {cell_shape:?} for {expected_rows} rows does not match {} samples",
+                        values.len()
+                    )));
+                }
+            }
+            Self::Complex32Constant {
+                cell_shape,
+                row_count,
+                ..
+            } => {
+                if cell_shape[0] == 0 || cell_shape[1] == 0 || *row_count != expected_rows {
+                    return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                        "mutation column {column} Complex32Constant shape {cell_shape:?} row_count={row_count} does not match {expected_rows} rows",
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -846,6 +944,19 @@ fn mutation_values_bytes(
                     .ok_or(MeasurementSetWriteError::ByteOverflow)
             })
         }
+        MeasurementSetMutationColumnValues::Complex32Grid { values, .. } => values
+            .len()
+            .checked_mul(size_of::<Complex32>())
+            .ok_or(MeasurementSetWriteError::ByteOverflow),
+        MeasurementSetMutationColumnValues::Complex32Constant {
+            cell_shape,
+            row_count,
+            ..
+        } => cell_shape[0]
+            .checked_mul(cell_shape[1])
+            .and_then(|cell| cell.checked_mul(*row_count))
+            .and_then(|samples| samples.checked_mul(size_of::<Complex32>()))
+            .ok_or(MeasurementSetWriteError::ByteOverflow),
     }
 }
 

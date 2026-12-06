@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use casa_core::{ArrayValue, RecordValue, ScalarValue, Value};
+use casa_core::{ArrayValue, RecordValue, ScalarValue};
 use casa_tables::{
     ArrayShapeContract, ColumnType, RequiredScalarColumnValues, Table, TableWriteLock,
 };
@@ -304,14 +304,7 @@ impl<'a> VisibilityWriteRecord<'a> {
         }
         let mut main = ms.main_table_mut().row_accessor_mut();
         for (rows, column) in updates {
-            let values: Vec<_> = match column.values {
-                MeasurementSetMutationColumnValues::Scalars(values) => {
-                    values.into_iter().map(Value::Scalar).collect()
-                }
-                MeasurementSetMutationColumnValues::Arrays(values) => {
-                    values.into_iter().map(Value::Array).collect()
-                }
-            };
+            let values = column.values.into_values();
             for (row, value) in rows.into_iter().zip(values) {
                 main.set_cell(row, &column.name, value)?;
             }

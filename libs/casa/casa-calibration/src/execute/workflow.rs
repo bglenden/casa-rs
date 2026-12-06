@@ -88,7 +88,7 @@ pub(super) fn execute_apply_from_path_inner(
     }
     let path = path.to_path_buf();
     let total_started_at = Instant::now();
-    let mut perf_tracer = CalibrationPerfTracer::from_env();
+    let mut perf_tracer = CalibrationPerfTracer::new(options.perf_output_dir.as_deref());
     let (mut report, plan_trace_summary, pre_drop_total_ns) = {
         staging::check(cancellation)?;
         let open_started_at = Instant::now();
@@ -107,7 +107,7 @@ pub(super) fn execute_apply_from_path_inner(
         let observed_column = apply_observed_column(&ms, prefer_float);
         let open_measurement_set_ns = open_started_at.elapsed().as_nanos() as u64;
         let flag_backup_version = if snapshot.is_none() {
-            save_apply_flag_backup(&ms, request.apply_mode, options, None)?
+            save_apply_flag_backup(&ms, request.apply_mode, &options, None)?
         } else {
             None
         };
@@ -119,7 +119,7 @@ pub(super) fn execute_apply_from_path_inner(
                     finish_rejected_request(
                         &mut ms,
                         request.apply_mode,
-                        options,
+                        &options,
                         observed_column,
                         snapshot,
                     )?;
@@ -151,7 +151,7 @@ pub(super) fn execute_apply_from_path_inner(
             use_row_cache: false,
         };
         let (mut report, trace_summary) = if let Some(snapshot) = snapshot {
-            staging::execute(&mut ms, plan, input, &mut perf_tracer, options, snapshot)?
+            staging::execute(&mut ms, plan, input, &mut perf_tracer, &options, snapshot)?
         } else {
             let (mut report, trace) = execute_apply_plan(
                 &mut ms,
@@ -243,7 +243,7 @@ pub(super) fn evaluate_apply_trial(
 fn finish_rejected_request(
     ms: &mut MeasurementSet,
     mode: ApplyMode,
-    options: ApplyExecutionOptions,
+    options: &ApplyExecutionOptions,
     observed: &str,
     snapshot: Option<(MainSnapshot, &Cancellation)>,
 ) -> Result<(), ApplyExecutionError> {
@@ -267,7 +267,7 @@ fn finish_rejected_request(
 pub(super) fn save_apply_flag_backup(
     ms: &MeasurementSet,
     mode: ApplyMode,
-    options: ApplyExecutionOptions,
+    options: &ApplyExecutionOptions,
     main_lock: Option<&TableWriteLock>,
 ) -> Result<Option<String>, ApplyExecutionError> {
     if !options.flag_backup || !mode.writes_flags() {
@@ -292,7 +292,7 @@ pub fn execute_apply(
     request: &ApplyPlanRequest,
 ) -> Result<ApplyExecutionReport, ApplyExecutionError> {
     let total_started_at = Instant::now();
-    let mut perf_tracer = CalibrationPerfTracer::from_env();
+    let mut perf_tracer = CalibrationPerfTracer::disabled();
     let planning_started_at = Instant::now();
     let (plan, plan_timings) = plan_apply_with_timings(ms, request)?;
     let planning_ns = planning_started_at.elapsed().as_nanos() as u64;

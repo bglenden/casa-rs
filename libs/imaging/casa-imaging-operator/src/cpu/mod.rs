@@ -2,7 +2,9 @@
 //! The CPU gridding backend: support-generic kernels over both tap layouts
 //! with a specialised seven-tap separable path.
 
+mod dense;
 pub(crate) mod kernel;
+mod simd;
 
 use num_complex::{Complex, Complex32, Complex64};
 
@@ -11,11 +13,12 @@ use crate::accumulator::{
 };
 use crate::backend::{GridBackend, PreparedModelGrids, Work};
 use crate::convolution::{
-    CellHold, ConvolutionFunctionSet, GridEdge, KernelNormalisation, TapLayout,
+    CellHold, ConvolutionFunctionSet, GridEdge, HermitianSymmetry, KernelNormalisation, TapLayout,
 };
 use crate::edge::{CellBox, Reach};
 use crate::error::OperatorError;
 use crate::geometry::CellLocation;
+use crate::half_plane::{reflect_anchor, reflect_cell_box, reflect_even_location};
 use crate::native::{NativeModel, NativeTarget, interpolate_terms, residual_values};
 use crate::sample::{Placement, SampleBlock};
 
@@ -39,6 +42,9 @@ pub struct CpuBackend {
     residual: Vec<Complex32>,
     /// A block's predictions, or its residual values at native channels.
     batch: Vec<Complex32>,
+    /// Reversed dense tap scratch for half-plane reflected asymmetric samples
+    /// exceeding [`kernel::REV_TAP_INLINE`].
+    rev_taps: Vec<Complex32>,
     /// The gridding's kernel cell.
     hold: CellHold,
     /// The prediction's kernel cell, apart from the gridding's: a residual
@@ -46,6 +52,8 @@ pub struct CpuBackend {
     /// sample, a lock and a shared count for every set that pages its cells
     /// (AW), where two let a run of samples of one key fetch once (#449).
     prediction_hold: CellHold,
+    /// Reusable step phasors and x-factor tables for the pointing ramp.
+    ramp_cache: dense::RampCache,
 }
 
 /// Borrowed model and routing data that stays fixed throughout a block.
@@ -84,12 +92,30 @@ impl CpuBackend {
         }
     }
 
-    /// Bytes [`Self::for_prediction`] allocates beside its batch.
+    /// Bytes [`Self::for_prediction`] and the lazy pointing-ramp cache allocate
+    /// beside the backend's batch.
     #[must_use]
     pub const fn prediction_sample_bytes(npol: usize, terms: usize) -> u64 {
         (terms * size_of::<f64>()
             + 2 * npol * size_of::<Complex64>()
             + npol * size_of::<(u8, Complex64, Complex64)>()) as u64
+            + dense::RAMP_CACHE_BYTES
+    }
+
+    /// Heap bytes the reversed-tap buffer may allocate when half-plane
+    /// gridding or predicting with an asymmetric dense kernel whose largest
+    /// support exceeds [`kernel::REV_TAP_INLINE`].
+    #[must_use]
+    pub fn half_plane_scratch_bytes(cf: &dyn ConvolutionFunctionSet) -> u64 {
+        if cf.hermitian_symmetry() != HermitianSymmetry::General {
+            return 0;
+        }
+        let [sx, sy] = cf.max_half_support().map(|half| 2 * usize::from(half) + 1);
+        if sx * sy <= kernel::REV_TAP_INLINE {
+            0
+        } else {
+            (sx * sy * size_of::<Complex32>()) as u64
+        }
     }
 
     /// Bytes a gridding call holds while it spreads a placement whose
@@ -119,7 +145,7 @@ impl CpuBackend {
         (samples * npol * size_of::<Complex32>()) as u64
     }
 
-    fn grid<T: GridScalar, const COMPENSATED: bool>(
+    fn grid<T: dense::DenseGridScalar, const COMPENSATED: bool>(
         &mut self,
         block: &SampleBlock<'_>,
         cf: &dyn ConvolutionFunctionSet,
@@ -136,7 +162,13 @@ impl CpuBackend {
             .term_range(mode)
             .unwrap_or_else(|| panic!("accumulator holds no {mode:?} terms"));
         let rule = cf.normalisation();
-        let Self { powers, hold, .. } = self;
+        let Self {
+            powers,
+            hold,
+            ramp_cache,
+            rev_taps,
+            ..
+        } = self;
         // A clipped spread's block, at most `(2h + 1)²` cells of the set's
         // largest half support `h`, allocated only when one is needed.
         let mut scratch = Vec::new();
@@ -184,12 +216,14 @@ impl CpuBackend {
                 block.values_of(index),
                 block.weights_of(index),
                 clip,
+                ramp_cache,
+                rev_taps,
             );
         }
         Ok(())
     }
 
-    fn predict<T: GridScalar>(
+    fn predict<T: dense::DenseGridScalar>(
         &mut self,
         block: &SampleBlock<'_>,
         cf: &dyn ConvolutionFunctionSet,
@@ -208,7 +242,7 @@ impl CpuBackend {
         }
     }
 
-    fn residual<T: GridScalar, const COMPENSATED: bool>(
+    fn residual<T: dense::DenseGridScalar, const COMPENSATED: bool>(
         &mut self,
         block: &SampleBlock<'_>,
         cf: &dyn ConvolutionFunctionSet,
@@ -258,6 +292,8 @@ impl CpuBackend {
                 powers,
                 residual,
                 hold,
+                ramp_cache,
+                rev_taps,
                 ..
             } = self;
             let taps = cf.taps(placement.cf, hold);
@@ -295,6 +331,8 @@ impl CpuBackend {
                 residual,
                 weights,
                 clip,
+                ramp_cache,
+                rev_taps,
             );
         }
     }
@@ -333,7 +371,7 @@ impl CpuBackend {
     /// gather of a grid polarization through a Mueller plane depends on
     /// neither visibility polarization, so it is made once and added to
     /// each that the plane routes (both correlations of Stokes I).
-    fn predict_sample<T: GridScalar>(
+    fn predict_sample<T: dense::DenseGridScalar>(
         &mut self,
         cf: &dyn ConvolutionFunctionSet,
         model: &PredictionGrid<'_, T>,
@@ -352,6 +390,8 @@ impl CpuBackend {
             norms,
             gathered,
             prediction_hold,
+            ramp_cache,
+            rev_taps,
             ..
         } = self;
         prediction.fill(Complex64::default());
@@ -374,6 +414,40 @@ impl CpuBackend {
         } else {
             cf.prediction_pointing_rotation(placement.cf)
         };
+        let shape = layout.geometry().grid_shape();
+        let reflect = layout.is_half_plane() && location.x < (shape[0] / 2) as i64;
+        let symmetry = cf.hermitian_symmetry();
+        debug_assert!(!reflect || rotated_pointing.is_none());
+        let (loc_use, conj_use, ramp) = if reflect {
+            match symmetry {
+                HermitianSymmetry::Even => (
+                    reflect_even_location(location, shape, taps.oversampling()),
+                    !conjugate,
+                    None,
+                ),
+                HermitianSymmetry::General => (
+                    reflect_anchor(location, shape),
+                    !conjugate,
+                    ramp_cache.prepare_reflected(placement.gradient, location, &taps, origin_shift),
+                ),
+                HermitianSymmetry::None => {
+                    unreachable!("half-plane model grids require Hermitian symmetry")
+                }
+            }
+        } else {
+            let ramp = if rotated_pointing.is_none() {
+                ramp_cache.prepare(placement.gradient, location, &taps, origin_shift)
+            } else {
+                None
+            };
+            (location, conjugate, ramp)
+        };
+        let max_taps = if reflect && symmetry == HermitianSymmetry::General {
+            let [sx, sy] = cf.max_half_support().map(|h| 2 * usize::from(h) + 1);
+            sx * sy
+        } else {
+            0
+        };
         let table = routes[usize::from(w_positive)];
         let plane = layout.planes().local(placement.plane);
         spectral_powers(powers, placement.spectral, terms.len());
@@ -390,39 +464,30 @@ impl CpuBackend {
                     if let Some((_, sum, norm)) = gathered.iter().find(|(m, _, _)| *m == mueller) {
                         (*sum, *norm)
                     } else {
-                        let mut sum = Complex64::default();
-                        let mut norm = if *divide && rotated_pointing.is_none() {
-                            kernel::norm(&taps, location, mueller, !conjugate)
-                        } else {
-                            Complex64::default()
-                        };
-                        for (power, term) in powers.iter().zip(terms.clone()) {
-                            let offset = layout.block_offset(plane, gpol, term);
-                            let grid = &cells[offset..offset + layout.block_cells()];
-                            if let Some(rotation) = rotated_pointing {
-                                let (value, kernel_sum) = kernel::gather_rotated_pointing::<T>(
-                                    grid,
-                                    layout.tile(),
-                                    location,
-                                    &taps,
-                                    mueller,
-                                    conjugate,
-                                    (placement.gradient, rotation),
-                                );
-                                sum += value * *power;
-                                norm = kernel_sum;
-                            } else {
-                                sum += kernel::gather::<T>(
-                                    grid,
-                                    layout.tile(),
-                                    location,
-                                    &taps,
-                                    mueller,
-                                    conjugate,
-                                    (placement.gradient, origin_shift),
-                                ) * *power;
-                            }
-                        }
+                        let (sum, norm) = gather_mueller_terms::<T>(
+                            GatherContext {
+                                layout,
+                                cells,
+                                plane,
+                                gpol,
+                                terms,
+                                powers,
+                                location,
+                                loc_use,
+                                taps: &taps,
+                                mueller,
+                                conjugate,
+                                conj_use,
+                                ramp,
+                                rotated_pointing,
+                                gradient: placement.gradient,
+                                divide: *divide,
+                                reflect,
+                                symmetry,
+                                max_taps,
+                            },
+                            rev_taps,
+                        );
                         gathered.push((mueller, sum, norm));
                         (sum, norm)
                     };
@@ -563,6 +628,152 @@ impl CpuBackend {
     }
 }
 
+struct GatherContext<'a, T: GridScalar> {
+    layout: &'a AccumulatorLayout,
+    cells: &'a [Complex<T>],
+    plane: usize,
+    gpol: usize,
+    terms: &'a std::ops::Range<usize>,
+    powers: &'a [f64],
+    location: CellLocation,
+    loc_use: CellLocation,
+    taps: &'a TapLayout<'a>,
+    mueller: u8,
+    conjugate: bool,
+    conj_use: bool,
+    ramp: Option<dense::PreparedRamp<'a>>,
+    rotated_pointing: Option<(f64, f64)>,
+    gradient: [f32; 2],
+    divide: bool,
+    reflect: bool,
+    symmetry: HermitianSymmetry,
+    max_taps: usize,
+}
+
+fn gather_mueller_terms<T: dense::DenseGridScalar>(
+    ctx: GatherContext<'_, T>,
+    rev_taps: &mut Vec<Complex32>,
+) -> (Complex64, Complex64) {
+    let block_cells = ctx.layout.block_cells();
+    let mut norm = if ctx.divide && ctx.rotated_pointing.is_none() {
+        kernel::norm(ctx.taps, ctx.location, ctx.mueller, !ctx.conjugate)
+    } else {
+        Complex64::default()
+    };
+    let mut sum = Complex64::default();
+    if ctx.reflect && ctx.symmetry == HermitianSymmetry::General {
+        let TapLayout::Dense {
+            data,
+            support,
+            oversampling,
+            mueller_planes,
+            ..
+        } = *ctx.taps
+        else {
+            unreachable!("general Hermitian symmetry uses dense taps");
+        };
+        let raw = dense::dense_tile(
+            data,
+            support,
+            oversampling,
+            mueller_planes,
+            ctx.location,
+            ctx.mueller,
+        );
+        let mut inline = [Complex32::default(); kernel::REV_TAP_INLINE];
+        let rev = kernel::reverse_taps(raw, ctx.max_taps, &mut inline, rev_taps);
+        if ctx.terms.len() == 2 && ctx.powers.len() == 2 {
+            let off0 = ctx
+                .layout
+                .block_offset(ctx.plane, ctx.gpol, ctx.terms.start);
+            let off1 = ctx
+                .layout
+                .block_offset(ctx.plane, ctx.gpol, ctx.terms.start + 1);
+            sum = kernel::gather_dense_taps_pair_prepared::<T>(
+                &ctx.cells[off0..off0 + block_cells],
+                &ctx.cells[off1..off1 + block_cells],
+                ctx.layout.tile(),
+                ctx.loc_use,
+                rev,
+                support,
+                ctx.conj_use,
+                ctx.ramp,
+                [ctx.powers[0], ctx.powers[1]],
+            );
+        } else {
+            for (power, term) in ctx.powers.iter().zip(ctx.terms.clone()) {
+                let offset = ctx.layout.block_offset(ctx.plane, ctx.gpol, term);
+                sum += kernel::gather_dense_taps_prepared::<T>(
+                    &ctx.cells[offset..offset + block_cells],
+                    ctx.layout.tile(),
+                    ctx.loc_use,
+                    rev,
+                    support,
+                    ctx.conj_use,
+                    ctx.ramp,
+                ) * *power;
+            }
+        }
+        return (sum.conj(), norm);
+    }
+
+    if ctx.rotated_pointing.is_none()
+        && ctx.terms.len() == 2
+        && ctx.powers.len() == 2
+        && matches!(ctx.taps, TapLayout::Dense { .. })
+    {
+        let off0 = ctx
+            .layout
+            .block_offset(ctx.plane, ctx.gpol, ctx.terms.start);
+        let off1 = ctx
+            .layout
+            .block_offset(ctx.plane, ctx.gpol, ctx.terms.start + 1);
+        sum = kernel::gather_pair_prepared::<T>(
+            &ctx.cells[off0..off0 + block_cells],
+            &ctx.cells[off1..off1 + block_cells],
+            ctx.layout.tile(),
+            ctx.loc_use,
+            ctx.taps,
+            ctx.mueller,
+            ctx.conj_use,
+            ctx.ramp,
+            [ctx.powers[0], ctx.powers[1]],
+        );
+    } else {
+        for (power, term) in ctx.powers.iter().zip(ctx.terms.clone()) {
+            let offset = ctx.layout.block_offset(ctx.plane, ctx.gpol, term);
+            let grid = &ctx.cells[offset..offset + block_cells];
+            if let Some(rotation) = ctx.rotated_pointing {
+                let (value, kernel_sum) = kernel::gather_rotated_pointing::<T>(
+                    grid,
+                    ctx.layout.tile(),
+                    ctx.location,
+                    ctx.taps,
+                    ctx.mueller,
+                    ctx.conjugate,
+                    (ctx.gradient, rotation),
+                );
+                sum += value * *power;
+                norm = kernel_sum;
+            } else {
+                sum += kernel::gather_prepared::<T>(
+                    grid,
+                    ctx.layout.tile(),
+                    ctx.loc_use,
+                    ctx.taps,
+                    ctx.mueller,
+                    ctx.conj_use,
+                    ctx.ramp,
+                ) * *power;
+            }
+        }
+    }
+    if ctx.reflect {
+        sum = sum.conj();
+    }
+    (sum, norm)
+}
+
 /// Spread one placement's values through every routed (grid pol,
 /// visibility pol) pair and term, accumulating `sumwt`, when given, by the
 /// set's rule: `W · s^t` times 1, `Re N` or `|N|`.
@@ -571,7 +782,7 @@ impl CpuBackend {
 /// Mueller plane share its taps (both correlations of Stokes I), so their
 /// values are summed and spread once; `sumwt` still adds each one's weight.
 #[allow(clippy::too_many_arguments)]
-fn spread_sample<T: GridScalar, const COMPENSATED: bool>(
+fn spread_sample<T: dense::DenseGridScalar, const COMPENSATED: bool>(
     layout: &AccumulatorLayout,
     cells: &mut [Complex<T>],
     correction: &mut [Complex32],
@@ -587,6 +798,8 @@ fn spread_sample<T: GridScalar, const COMPENSATED: bool>(
     values: &[Complex32],
     weights: &[f32],
     mut clip: Option<Clip<'_, T>>,
+    ramp_cache: &mut dense::RampCache,
+    rev_taps: &mut Vec<Complex32>,
 ) {
     let w_positive = placement.w > 0.0;
     let conjugate = cf.adjoint_conjugates(placement.cf, mode, w_positive);
@@ -596,8 +809,8 @@ fn spread_sample<T: GridScalar, const COMPENSATED: bool>(
     );
     let table = cf.mueller().table(w_positive, false);
     let plane = layout.planes().local(placement.plane);
-    let block_cells = layout.block_cells();
-    // A sectioned set weighs a clipped support by the taps it keeps.
+    // A sectioned set weighs a clipped support by the taps it keeps (using
+    // the original unreflected location, cell box and conjugation).
     let kept = match &clip {
         Some((_, cells)) if cf.grid_edge() == GridEdge::Sectioned => Some(*cells),
         _ => None,
@@ -605,6 +818,41 @@ fn spread_sample<T: GridScalar, const COMPENSATED: bool>(
     let kernel_sum = |mueller: u8| match kept {
         Some(cells) => kernel::clipped_norm(taps, location, cells, mueller, conjugate),
         None => kernel::norm(taps, location, mueller, conjugate),
+    };
+    let shape = layout.geometry().grid_shape();
+    let reflect = layout.is_half_plane() && location.x < (shape[0] / 2) as i64;
+    let symmetry = cf.hermitian_symmetry();
+    if reflect && let Some((_, box_cells)) = clip.as_mut() {
+        *box_cells = reflect_cell_box(*box_cells, shape);
+    }
+    let (loc_use, conj_use, ramp) = if reflect {
+        match symmetry {
+            HermitianSymmetry::Even => (
+                reflect_even_location(location, shape, taps.oversampling()),
+                !conjugate,
+                None,
+            ),
+            HermitianSymmetry::General => (
+                reflect_anchor(location, shape),
+                !conjugate,
+                ramp_cache.prepare_reflected(placement.gradient, location, taps, origin_shift),
+            ),
+            HermitianSymmetry::None => {
+                unreachable!("half-plane grids require Hermitian symmetry")
+            }
+        }
+    } else {
+        (
+            location,
+            conjugate,
+            ramp_cache.prepare(placement.gradient, location, taps, origin_shift),
+        )
+    };
+    let max_taps = if reflect && symmetry == HermitianSymmetry::General {
+        let [sx, sy] = cf.max_half_support().map(|h| 2 * usize::from(h) + 1);
+        sx * sy
+    } else {
+        0
     };
     for (gpol, row) in table.iter().enumerate() {
         // One value per Mueller plane this grid polarization takes.
@@ -646,41 +894,205 @@ fn spread_sample<T: GridScalar, const COMPENSATED: bool>(
             }
         }
         for &(mueller, base) in &planes[..used] {
-            for (power, term) in powers.iter().zip(terms.clone()) {
-                let value =
-                    Complex::new(T::from_f64(base.re * power), T::from_f64(base.im * power));
-                let offset = layout.block_offset(plane, gpol, term);
-                let grid = &mut cells[offset..offset + block_cells];
-                let correction = if COMPENSATED {
-                    &mut correction[offset..offset + block_cells]
-                } else {
-                    &mut []
-                };
-                match clip.as_mut() {
-                    None => kernel::spread::<T, COMPENSATED>(
+            let base_use = if reflect { base.conj() } else { base };
+            spread_mueller_terms::<T, COMPENSATED>(
+                layout,
+                cells,
+                correction,
+                plane,
+                gpol,
+                terms,
+                powers,
+                location,
+                loc_use,
+                taps,
+                mueller,
+                conj_use,
+                ramp,
+                base_use,
+                clip.as_mut(),
+                reflect && symmetry == HermitianSymmetry::General,
+                max_taps,
+                rev_taps,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spread_mueller_terms<T: dense::DenseGridScalar, const COMPENSATED: bool>(
+    layout: &AccumulatorLayout,
+    cells: &mut [Complex<T>],
+    correction: &mut [Complex32],
+    plane: usize,
+    gpol: usize,
+    terms: &std::ops::Range<usize>,
+    powers: &[f64],
+    location: CellLocation,
+    loc_use: CellLocation,
+    taps: &TapLayout<'_>,
+    mueller: u8,
+    conj_use: bool,
+    ramp: Option<dense::PreparedRamp<'_>>,
+    base_use: Complex64,
+    mut clip: Option<&mut Clip<'_, T>>,
+    reverse_general: bool,
+    max_taps: usize,
+    rev_taps: &mut Vec<Complex32>,
+) {
+    let block_cells = layout.block_cells();
+    if reverse_general {
+        let TapLayout::Dense {
+            data,
+            support,
+            oversampling,
+            mueller_planes,
+            ..
+        } = *taps
+        else {
+            unreachable!("general Hermitian symmetry uses dense taps");
+        };
+        let raw = dense::dense_tile(
+            data,
+            support,
+            oversampling,
+            mueller_planes,
+            location,
+            mueller,
+        );
+        let mut inline = [Complex32::default(); kernel::REV_TAP_INLINE];
+        let rev = kernel::reverse_taps(raw, max_taps, &mut inline, rev_taps);
+        if clip.is_none()
+            && !COMPENSATED
+            && terms.len() == 2
+            && powers.len() == 2
+            && powers[0] == 1.0
+        {
+            let off0 = layout.block_offset(plane, gpol, terms.start);
+            debug_assert_eq!(
+                layout.block_offset(plane, gpol, terms.start + 1),
+                off0 + block_cells
+            );
+            let (grid0, grid1) = cells[off0..off0 + 2 * block_cells].split_at_mut(block_cells);
+            kernel::spread_dense_taps_pair_prepared::<T>(
+                grid0,
+                grid1,
+                layout.tile(),
+                loc_use,
+                rev,
+                support,
+                conj_use,
+                ramp,
+                base_use,
+                powers[1],
+            );
+            return;
+        }
+        for (power, term) in powers.iter().zip(terms.clone()) {
+            let value = Complex::new(
+                T::from_f64(base_use.re * power),
+                T::from_f64(base_use.im * power),
+            );
+            let offset = layout.block_offset(plane, gpol, term);
+            let grid = &mut cells[offset..offset + block_cells];
+            let correction = if COMPENSATED {
+                &mut correction[offset..offset + block_cells]
+            } else {
+                &mut []
+            };
+            match clip.as_deref_mut() {
+                None => kernel::spread_dense_taps_prepared::<T, COMPENSATED>(
+                    grid,
+                    correction,
+                    layout.tile(),
+                    loc_use,
+                    rev,
+                    support,
+                    conj_use,
+                    ramp,
+                    value,
+                ),
+                Some((scratch, box_cells)) => {
+                    kernel::spread_clipped_dense_taps_prepared::<T, COMPENSATED>(
                         grid,
                         correction,
-                        layout.tile(),
-                        location,
-                        taps,
-                        mueller,
-                        conjugate,
-                        placement.gradient,
-                        origin_shift,
-                        value,
-                    ),
-                    Some((scratch, cells)) => kernel::spread_clipped::<T, COMPENSATED>(
-                        grid,
-                        correction,
-                        (layout.tile(), *cells),
-                        location,
-                        taps,
-                        (mueller, conjugate, placement.gradient, origin_shift),
+                        (layout.tile(), *box_cells),
+                        loc_use,
+                        rev,
+                        support,
+                        conj_use,
+                        ramp,
                         value,
                         scratch,
-                    ),
+                    );
                 }
             }
+        }
+        return;
+    }
+
+    if clip.is_none()
+        && !COMPENSATED
+        && terms.len() == 2
+        && powers.len() == 2
+        && powers[0] == 1.0
+        && matches!(taps, TapLayout::Dense { .. })
+    {
+        let off0 = layout.block_offset(plane, gpol, terms.start);
+        debug_assert_eq!(
+            layout.block_offset(plane, gpol, terms.start + 1),
+            off0 + block_cells
+        );
+        let (grid0, grid1) = cells[off0..off0 + 2 * block_cells].split_at_mut(block_cells);
+        kernel::spread_pair_prepared::<T>(
+            grid0,
+            grid1,
+            layout.tile(),
+            loc_use,
+            taps,
+            mueller,
+            conj_use,
+            ramp,
+            base_use,
+            powers[1],
+        );
+        return;
+    }
+    for (power, term) in powers.iter().zip(terms.clone()) {
+        let value = Complex::new(
+            T::from_f64(base_use.re * power),
+            T::from_f64(base_use.im * power),
+        );
+        let offset = layout.block_offset(plane, gpol, term);
+        let grid = &mut cells[offset..offset + block_cells];
+        let correction = if COMPENSATED {
+            &mut correction[offset..offset + block_cells]
+        } else {
+            &mut []
+        };
+        match clip.as_deref_mut() {
+            None => kernel::spread_prepared::<T, COMPENSATED>(
+                grid,
+                correction,
+                layout.tile(),
+                loc_use,
+                taps,
+                mueller,
+                conj_use,
+                ramp,
+                value,
+            ),
+            Some((scratch, box_cells)) => kernel::spread_clipped_prepared::<T, COMPENSATED>(
+                grid,
+                correction,
+                (layout.tile(), *box_cells),
+                loc_use,
+                taps,
+                (mueller, conj_use),
+                ramp,
+                value,
+                scratch,
+            ),
         }
     }
 }

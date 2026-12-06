@@ -262,3 +262,126 @@ fn a_per_field_cube_density_is_each_fields_density_alone() {
         }
     }
 }
+
+/// Reusing one single-field `DensityGrid` field by field with
+/// `CubeWeightEvaluator` and `WeightSlots::StoredCube` matches a full
+/// multi-field `DensityGrid` bit-for-bit across all spectral kernels, weighting
+/// modes (uniform, Briggs, bandwidth-tapered Briggs, absolute Briggs), UV
+/// tapers, empty keyed fields, and unkeyed fields (#1085).
+#[test]
+fn cube_weight_evaluator_and_stored_weights_match_density_grid() {
+    use casa_imaging_operator::{CubeWeightEvaluator, Taper, WeightSlots};
+
+    let output = SpectralAxis::new(1.0e9, 0.05e9, OUTPUT_CHANNELS).expect("axis");
+    let bandwidth = BandwidthTaper::from_frequency_range(1.0e9, 1.15e9).expect("bandwidth");
+    let rows = rows();
+    let multi_shape = shape(Some(keys()));
+    let single_shape = shape(None);
+    let place_bits = |resampler: &SpectralResampler,
+                      op: &MeasurementOperator,
+                      weighting: &WeightingGeneration,
+                      row: &Row,
+                      stored: Option<&[f32]>|
+     -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        let slots = stored.map(WeightSlots::StoredCube);
+        resampler
+            .place_each(op, weighting, &row.native(), slots, |p, _, w| {
+                out.push((p.plane, w[0].to_bits()));
+            })
+            .expect("place_each");
+        out
+    };
+    let build_full = |resampler: &SpectralResampler, op: &MeasurementOperator| -> DensityGrid {
+        let mut density = SampleBuffer::new(1);
+        for row in &rows {
+            resampler
+                .place_density(op, &row.native(), &multi_shape, &mut density)
+                .expect("density");
+        }
+        build_density_grid(std::iter::once(density.block()), multi_shape.clone())
+    };
+    let tapers = [None, Some(Taper::new(1500.0, 1000.0, 0.3))];
+    for kernel in [
+        SpectralKernel::Nearest,
+        SpectralKernel::Linear,
+        SpectralKernel::Cubic,
+    ] {
+        let resampler = SpectralResampler::channel_local(output.clone(), kernel);
+        let op = operator(GridPrecision::F64, resampler.basis(), &XX_YY, &STOKES_I);
+        let evaluator: CubeWeightEvaluator = resampler
+            .cube_weight_evaluator(PADDING)
+            .expect("cube evaluator");
+        let full_grid = build_full(&resampler, &op);
+        let mut single_grid = DensityGrid::new(single_shape.clone());
+        let mut density_buf = SampleBuffer::new(1);
+        let mut stored_row = vec![0.0_f32; NATIVE_HZ.len()];
+        for taper in tapers {
+            for mode in 0..4 {
+                let make_weighting = |grid: DensityGrid| match mode {
+                    0 => WeightingGeneration::density(grid, None, None, taper).expect("uniform"),
+                    1 => {
+                        WeightingGeneration::density(grid, Some(0.5), None, taper).expect("briggs")
+                    }
+                    2 => WeightingGeneration::density(grid, Some(-0.5), Some(bandwidth), taper)
+                        .expect("briggsbwtaper"),
+                    _ => WeightingGeneration::absolute_density(grid, 0.5, 0.25, taper)
+                        .expect("briggsabs"),
+                };
+                let full_weighting = make_weighting(full_grid.clone());
+                for field in keys().keys().iter().copied() {
+                    single_grid.clear();
+                    for row in rows.iter().filter(|r| r.field == field) {
+                        density_buf.clear();
+                        resampler
+                            .place_density(&op, &row.native(), &single_shape, &mut density_buf)
+                            .expect("single field density");
+                        single_grid.accumulate(&density_buf.block());
+                    }
+                    if field == 6 {
+                        assert!(single_grid.cells().iter().all(|&cell| cell == 0.0));
+                    }
+                    let field_weighting = make_weighting(single_grid);
+                    for row in rows.iter().filter(|r| r.field == field) {
+                        evaluator
+                            .evaluate_row(
+                                &resampler,
+                                &op,
+                                &field_weighting,
+                                &row.native(),
+                                &mut stored_row,
+                            )
+                            .expect("evaluate_row");
+                        let got = place_bits(
+                            &resampler,
+                            &op,
+                            &WeightingGeneration::StoredCube,
+                            row,
+                            Some(&stored_row),
+                        );
+                        let expected = place_bits(&resampler, &op, &full_weighting, row, None);
+                        assert_eq!(
+                            got, expected,
+                            "kernel={kernel:?} mode={mode} taper={taper:?} field={field}"
+                        );
+                    }
+                    single_grid = field_weighting.into_density_grid().expect("grid back");
+                }
+                let zeros = [0.0_f32; NATIVE_HZ.len()];
+                for row in rows.iter().filter(|r| [5, 9].contains(&r.field)) {
+                    assert!(
+                        place_bits(
+                            &resampler,
+                            &op,
+                            &WeightingGeneration::StoredCube,
+                            row,
+                            Some(&zeros),
+                        )
+                        .is_empty()
+                    );
+                    assert!(place_bits(&resampler, &op, &full_weighting, row, None).is_empty());
+                }
+            }
+        }
+    }
+}

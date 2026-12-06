@@ -3,8 +3,8 @@
 //! support 3, oversampling 100, `grdsf` correction).
 
 use crate::convolution::{
-    CellHold, ConvolutionFunctionSet, ImageCorrection, KernelNormalisation, MuellerRouting,
-    RowContext, TapFootprint, TapLayout,
+    CellHold, ConvolutionFunctionSet, HermitianSymmetry, ImageCorrection, KernelNormalisation,
+    MuellerRouting, RowContext, TapFootprint, TapLayout,
 };
 use crate::geometry::GridGeometry;
 use crate::polarization::PolarizationRouting;
@@ -96,6 +96,10 @@ impl ConvolutionFunctionSet for Spheroidal {
     /// One cell of rows; no weight taps.
     fn tap_footprint(&self) -> TapFootprint {
         TapFootprint::of([self.taps(CfKey::default(), &mut CellHold::new())])
+    }
+
+    fn hermitian_symmetry(&self) -> HermitianSymmetry {
+        HermitianSymmetry::Even
     }
 }
 

@@ -150,6 +150,16 @@ impl DensityGridShape {
         (cells as f64 * increment_rad) / cells as f64
     }
 
+    /// This shape for a single field (`fields: None`), used when weighing a
+    /// per-field cube density one field at a time (#1085).
+    #[must_use]
+    pub fn single_field(&self) -> Self {
+        Self {
+            fields: None,
+            ..self.clone()
+        }
+    }
+
     /// The density plane a sample on plane `plane` of one generation, from
     /// field key `field`, grids into and reads: under a per-field generation
     /// `plane` of its field's planes (`None` for a field without densities
@@ -306,6 +316,13 @@ impl DensityGrid {
             sum_weights: vec![0.0; shape.total_planes()],
             shape,
         }
+    }
+
+    /// Zero every cell and plane weight sum so this grid's allocation can be
+    /// reused for another field's cube density (#1085).
+    pub fn clear(&mut self) {
+        self.cells.fill(0.0);
+        self.sum_weights.fill(0.0);
     }
 
     /// Add one block of density samples.
@@ -560,6 +577,10 @@ pub enum WeightingGeneration {
         /// Gaussian uv taper.
         taper: Option<Taper>,
     },
+    /// Per-(row, native channel) cube imaging weights evaluated in field order
+    /// from one field's density cube at a time (#1085), read via
+    /// [`crate::WeightSlots::StoredCube`].
+    StoredCube,
 }
 
 impl WeightingGeneration {
@@ -620,16 +641,29 @@ impl WeightingGeneration {
         })
     }
 
+    /// Take back the underlying [`DensityGrid`] so its allocation can be
+    /// reused for the next field (#1085).
+    #[must_use]
+    pub fn into_density_grid(self) -> Option<DensityGrid> {
+        match self {
+            Self::Density { grid, .. } => Some(grid),
+            Self::Natural { .. } | Self::Radial { .. } | Self::StoredCube => None,
+        }
+    }
+
     /// The padding of a per-channel density generation (CASA
     /// `BriggsCubeWeightor`), whose output samples take the nearest native
     /// channel's weight; `None` when native weights are interpolated
-    /// linearly (`VisImagingWeight`).
+    /// linearly (`VisImagingWeight`) or read from [`Self::StoredCube`].
     pub(crate) fn cube_padding(&self) -> Option<u32> {
         match self {
             Self::Density { grid, .. } if grid.shape.rule == DensityCellRule::Cube => {
                 Some(grid.shape.padding)
             }
-            Self::Natural { .. } | Self::Radial { .. } | Self::Density { .. } => None,
+            Self::Natural { .. }
+            | Self::Radial { .. }
+            | Self::Density { .. }
+            | Self::StoredCube => None,
         }
     }
 
@@ -641,7 +675,7 @@ impl WeightingGeneration {
     pub fn density_plane(&self, plane: u32, field: u32) -> Option<u32> {
         match self {
             Self::Density { grid, .. } => grid.shape.density_plane(plane, field),
-            Self::Natural { .. } | Self::Radial { .. } => Some(plane),
+            Self::Natural { .. } | Self::Radial { .. } | Self::StoredCube => Some(plane),
         }
     }
 
@@ -665,6 +699,7 @@ impl WeightingGeneration {
         let (weighted, taper) = match self {
             Self::Natural { taper } => (input, *taper),
             Self::Radial { taper } => (density_uv.radial_distance() * input, *taper),
+            Self::StoredCube => return 0.0,
             Self::Density {
                 grid,
                 robust,

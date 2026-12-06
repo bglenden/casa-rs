@@ -35,6 +35,8 @@ pub use tiled_stman::{
     install_streamed_tiled_shape_primitive_column, install_undefined_tiled_shape_column,
     set_table_cache_budget_bytes, table_cache_budget_bytes,
 };
+#[doc(hidden)]
+pub use tiled_stman::{TiledComplex32Fill, TiledComplex32WindowPatch};
 mod concat_projection;
 pub(crate) mod virtual_bitflags;
 pub(crate) mod virtual_compress;

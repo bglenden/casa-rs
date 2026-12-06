@@ -296,6 +296,7 @@ fn a_writing_pass_in_waves_is_a_typed_error() {
         backend: BackendChoice::Cpu,
         metal_stage_timing: false,
         weights: None,
+        cube_weights: None,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
     };
@@ -363,6 +364,7 @@ fn a_writing_pass_hands_each_row_its_own_prediction() {
             backend: BackendChoice::Cpu,
             metal_stage_timing: false,
             weights: None,
+            cube_weights: None,
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
         };
@@ -436,13 +438,52 @@ fn rows_wider_apart_than_the_planned_spacing_are_refused_in_waves() {
     );
 }
 
+fn spheroidal_pol_operator(
+    image: usize,
+    precision: GridPrecision,
+    corrs: &[casa_core::Correlation],
+    stokes: &[casa_imaging_model::PolarizationCoordinate],
+) -> casa_imaging_operator::MeasurementOperator {
+    use casa_imaging_operator::{
+        GridGeometry, GridPadding, ImageExtent, MeasurementOperator, PaddingFactor,
+        PolarizationRouting, Spheroidal,
+    };
+    let geometry = GridGeometry::new(
+        ImageExtent {
+            shape: [image, image],
+            increment_rad: [-1.0e-5, 1.0e-5],
+            reference_pixel: [image / 2, image / 2],
+        },
+        GridPadding::CasaComposite(PaddingFactor::TCLEAN),
+    )
+    .expect("geometry");
+    let polarization = PolarizationRouting::compile(corrs, stokes).expect("routing");
+    let cf = Spheroidal::new(&geometry, &polarization);
+    MeasurementOperator::new(
+        geometry,
+        Basis::Constant,
+        polarization,
+        Box::new(cf),
+        precision,
+    )
+}
+
 /// #793 review (Astra 1): on Metal a wave's demand charges each owner's
 /// backend its ring and its copies of the kernel cells it meets, at most
 /// the whole set ([`casa_imaging_metal::kernel_bytes`]), and each chunk's
 /// predictors theirs; the CPU demand charges neither.
 #[test]
 fn metal_owners_and_predictors_are_charged_their_kernel_copies() {
-    let operator = operator(GridPrecision::F32, Basis::Constant);
+    use casa_core::Correlation;
+    use casa_imaging_model::PolarizationCoordinate;
+    // Cross-hand routing forces full-plane grids on both CPU and Metal so the
+    // exact Metal-vs-CPU ring, kernel copy, and extra accumulator difference holds.
+    let operator = spheroidal_pol_operator(
+        IMAGE,
+        GridPrecision::F32,
+        &[Correlation::XY, Correlation::YX],
+        &[PolarizationCoordinate::StokesU],
+    );
     let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
     let rows = Rows::random(50, 17, operator.geometry());
     let owners = 3;
@@ -496,5 +537,62 @@ fn metal_owners_and_predictors_are_charged_their_kernel_copies() {
         with_model >= metal + 2 * kernels,
         "two workers' chunks each keep a predictor with its kernel copies: \
          {with_model} against {metal} + 2 × {kernels}"
+    );
+}
+
+/// #824: Hermitian half-plane gridding reduces both grid/model storage and
+/// FFT/transform demand on CPU compared with a full-plane operator of matching
+/// grid polarization count.
+#[test]
+fn cpu_half_plane_reduces_grid_and_transform_demand() {
+    use casa_core::Correlation;
+    use casa_imaging_model::PolarizationCoordinate;
+    let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
+    let half_op = spheroidal_pol_operator(
+        256,
+        GridPrecision::F64,
+        &[Correlation::XX, Correlation::YY],
+        &[PolarizationCoordinate::StokesI],
+    );
+    let full_op = spheroidal_pol_operator(
+        256,
+        GridPrecision::F64,
+        &[Correlation::XY, Correlation::YX],
+        &[PolarizationCoordinate::StokesU],
+    );
+    assert!(half_op.supports_half_plane(ModeSet::DATA_PSF));
+    assert!(!full_op.supports_half_plane(ModeSet::DATA_PSF));
+    let rows = Rows::random(50, 17, half_op.geometry());
+    let half_domains = [planes(&half_op, &resampler, 1)];
+    let full_domains = [planes(&full_op, &resampler, 1)];
+    let half_demand = WaveDemand {
+        domains: &half_domains,
+        modes: ModeSet::DATA_PSF,
+        with_model: true,
+        native_spacing_hz: WIDTH_HZ,
+        workers: 1,
+        backend: BackendChoice::Cpu,
+        block: rows.maximum_block(),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+        stitched_bytes_per_channel: 0,
+    }
+    .bytes(1);
+    let full_demand = WaveDemand {
+        domains: &full_domains,
+        modes: ModeSet::DATA_PSF,
+        with_model: true,
+        native_spacing_hz: WIDTH_HZ,
+        workers: 1,
+        backend: BackendChoice::Cpu,
+        block: rows.maximum_block(),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+        stitched_bytes_per_channel: 0,
+    }
+    .bytes(1);
+    assert!(
+        half_demand * 100 <= full_demand * 65,
+        "expected >=35% WaveDemand reduction from half-plane gridding: half={half_demand} vs full={full_demand}"
     );
 }

@@ -50,6 +50,7 @@ mod edge;
 mod error;
 mod fft;
 mod geometry;
+mod half_plane;
 mod mosaic;
 mod native;
 mod operator;
@@ -61,8 +62,8 @@ mod weighting;
 mod wplanes;
 
 pub use accumulator::{
-    AccumulatorLayout, DeferredWork, DeviceCells, GridAccumulator, GridPrecision, GridScalar,
-    GridStorage, Mode, ModeSet, PlaneRange, Tile,
+    AccumulatorLayout, DeferredWork, DeviceCells, GridAccumulator, GridDomain, GridPrecision,
+    GridScalar, GridStorage, Mode, ModeSet, PlaneRange, Tile,
 };
 pub use aw::{
     AwCatalog, AwCatalogError, AwIndexing, AwLegacyFrequencyMap, AwPaRotation, Awp2, Awp2Sampling,
@@ -79,8 +80,8 @@ pub use continuum::{
     fit_and_subtract_continuum,
 };
 pub use convolution::{
-    CellHold, ConvolutionFunctionSet, DenseCell, GridEdge, ImageCorrection, KernelNormalisation,
-    MuellerRouting, RowContext, TapFootprint, TapLayout,
+    CellHold, ConvolutionFunctionSet, DenseCell, GridEdge, HermitianSymmetry, ImageCorrection,
+    KernelNormalisation, MuellerRouting, RowContext, TapFootprint, TapLayout,
 };
 pub use cpu::CpuBackend;
 pub use edge::{CellBox, Reach, clipped_kernel_sum};
@@ -98,8 +99,8 @@ pub use operator::{
 };
 pub use polarization::{FeedBasis, GridPolarization, PolarizationRouting, SumwtSource};
 pub use resample::{
-    NativeRow, PlacedRow, PredictionScratch, RowSpectrum, SpectralAxis, SpectralKernel,
-    SpectralResampler, WeightSlots,
+    CubeWeightEvaluator, NativeRow, PlacedRow, PredictionScratch, RowSpectrum, SpectralAxis,
+    SpectralKernel, SpectralResampler, WeightSlots,
 };
 pub use sample::{CfKey, Placement, SampleBlock, SampleBuffer};
 pub use spheroidal::{SPHEROIDAL_OVERSAMPLING, SPHEROIDAL_SUPPORT, Spheroidal, grdsf};
@@ -120,6 +121,13 @@ pub const FFT_PLAN_CACHE_BYTES: usize = casa_fft::PLAN_CACHE_BYTES;
 #[must_use]
 pub const fn grid_planning_bytes(cells: usize) -> u64 {
     casa_fft::planning_bytes::<f64>(cells)
+}
+
+/// Heap bytes planning the operator's real half-plane transform over
+/// `grid_shape = [nx, ny]` holds while FFTW plans it.
+#[must_use]
+pub const fn half_plane_planning_bytes(grid_shape: [usize; 2]) -> u64 {
+    casa_fft::planning_bytes::<f64>(grid_shape[1] * (grid_shape[0] / 2 + 1))
 }
 
 // CASA simulator GridFT BOX mode.

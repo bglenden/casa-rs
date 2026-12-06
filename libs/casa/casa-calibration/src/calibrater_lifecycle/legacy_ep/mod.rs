@@ -417,22 +417,9 @@ fn first_cross_row<'a>(
 
 pub(crate) fn legacy_vla_surface() -> MsResult<EvlaDishSurface> {
     use std::io::Read;
-    let relative = "nrao/VLA/VLA.surface";
-    let path = std::env::var_os("CASARS_EP_VLA_SURFACE")
-        .map(PathBuf::from)
-        .or_else(|| {
-            [
-                std::env::var_os("CASA_RS_MEASURESPATH").map(PathBuf::from),
-                std::env::var_os("HOME").map(|root| PathBuf::from(root).join(".casa/data")),
-            ]
-            .into_iter()
-            .flatten()
-            .map(|root| root.join(relative))
-            .find(|path| path.is_file())
-        })
-        .ok_or_else(|| {
-            invalid("legacy EP needs nrao/VLA/VLA.surface from the CASA runtime data")
-        })?;
+    let path = casa_measures::discover_vla_surface_file().ok_or_else(|| {
+        invalid("legacy EP needs nrao/VLA/VLA.surface from the CASA runtime data")
+    })?;
     let mut text = String::new();
     std::fs::File::open(path)
         .and_then(|file| file.take(1_048_577).read_to_string(&mut text))

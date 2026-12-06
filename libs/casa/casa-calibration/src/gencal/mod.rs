@@ -12,6 +12,7 @@ mod switched_power;
 pub(crate) mod tecim;
 mod tsys;
 
+pub use crate::calibration_service::GencalServiceOptions;
 pub use antpos_file::AntposInputError;
 pub use specify_tool::CalibrationSpecification;
 use spectral_axis::write_prior_spectral_axis;
@@ -319,6 +320,7 @@ pub fn gencal(request: &GencalRequest) -> Result<GencalReport, GencalError> {
         None,
         true,
         crate::output::CalibrationOutputMode::Update,
+        GencalServiceOptions::default(),
     )
 }
 
@@ -330,6 +332,7 @@ pub fn gencal_with_output_mode(
     ant_pos_time_limit: Option<i64>,
     uniform: bool,
     mode: crate::output::CalibrationOutputMode,
+    service: GencalServiceOptions<'_>,
 ) -> Result<GencalReport, GencalError> {
     generate_prior(
         request,
@@ -338,7 +341,7 @@ pub fn gencal_with_output_mode(
         ant_pos_time_limit,
         uniform,
         mode,
-        None,
+        (None, service),
     )
 }
 
@@ -349,7 +352,10 @@ fn generate_prior(
     ant_pos_time_limit: Option<i64>,
     uniform: bool,
     mode: crate::output::CalibrationOutputMode,
-    tool: Option<specify_tool::PriorCalibrationTool<'_>>,
+    (tool, service): (
+        Option<specify_tool::PriorCalibrationTool<'_>>,
+        GencalServiceOptions<'_>,
+    ),
 ) -> Result<GencalReport, GencalError> {
     if request.caltype == GencalType::Eop {
         return eop::generate(request, infile, mode);
@@ -358,14 +364,13 @@ fn generate_prior(
         return tecim::generate(request, infile, mode);
     }
     if request.caltype == GencalType::Jyperk {
-        return jyperk::calibrate(
-            request,
-            infile,
-            &jyperk::ServiceOptions::default(),
-            None,
-            mode,
-        )
-        .map_err(|error| GencalError::InvalidRequest(error.to_string()));
+        let options = jyperk::ServiceOptions {
+            primary_url: service.jyperk_url.map(str::to_owned),
+            ssl_cert_file: service.ssl_cert_file.map(Path::to_path_buf),
+            ..jyperk::ServiceOptions::default()
+        };
+        return jyperk::calibrate(request, infile, &options, None, mode)
+            .map_err(|error| GencalError::InvalidRequest(error.to_string()));
     }
     let path = &request.measurement_set;
     let manual_offsets = request.caltype == GencalType::AntposVla
@@ -440,7 +445,7 @@ fn generate_prior(
             Some(antpos_file::resolve(&ms, request, polarization, path)?)
         }
         (GencalType::Antpos, None, Some(limit)) if request.antenna.is_empty() => {
-            let positions = antpos_evla::resolve(&ms, request, limit)?;
+            let positions = antpos_evla::resolve(&ms, request, limit, service.ssl_cert_file)?;
             if positions.is_none() {
                 tracing::warn!("No offsets found. No caltable created.");
                 return Ok(GencalReport {

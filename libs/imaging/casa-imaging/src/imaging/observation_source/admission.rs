@@ -256,9 +256,11 @@ pub(crate) fn admit_batches(
     let mut keys = 0;
     let mut kept = 0;
     let mut pointing = 0;
+    let mut max_fields = 0;
     for (store, costs) in stores.iter().zip(&store_costs) {
         let store_keys = costs.iter().map(|cost| cost.times).sum::<usize>();
         keys += store_keys;
+        max_fields = max_fields.max(store.observation.catalogue().fields.len());
         kept += store.plan.cache_bound(store_keys)
             + store.selection.predicate_bytes()
             + survey::retained_bytes(store.selection, linear);
@@ -266,6 +268,7 @@ pub(crate) fn admit_batches(
             pointing += store.pointing_budget;
         }
     }
+    kept += max_fields * size_of::<u64>();
     let geometry = stores
         .iter()
         .map(|store| store.plan.geometry_bytes(rows, longest, widest))

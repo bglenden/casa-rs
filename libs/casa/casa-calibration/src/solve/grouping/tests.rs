@@ -329,3 +329,9 @@ fn median_with_even_mean_matches_casacore_partial_medians() {
     assert_eq!(median_with_even_mean(&mut [4.0, 0.0, 4.0, 4.0]), 4.0);
     assert_eq!(median_with_even_mean(&mut [2.0, 0.0]), 1.0);
 }
+
+#[test]
+fn overlap_inputs_respects_worker_limit_and_row_threshold() {
+    assert!(!overlap_inputs(256, Some(2)));
+    assert!(!overlap_inputs(512, Some(1)));
+}

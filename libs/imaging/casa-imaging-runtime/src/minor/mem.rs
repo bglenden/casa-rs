@@ -2,34 +2,14 @@
 //! Dense MEM minor-cycle execution and its retained model reservation.
 
 use casa_imaging_deconvolution::{
-    CycleControls, DenseModelPlane, MinorCycleView, PlaneShape, PlaneStatistics, peak_magnitude,
+    CycleControls, DenseModelPlane, MinorCycleView, PlaneStatistics, peak_magnitude,
 };
-use casa_imaging_model::{ModelSample, ReconstructionAlgorithm};
 
-use super::{Inputs, MinorCycleRunError, PlaneData, PlaneKey, Solved, coefficient, plane_pixels};
+use super::{
+    Inputs, MinorCycleRunError, PlaneData, PlaneKey, Solved, coefficient, dense_plane_bytes,
+    plane_pixels,
+};
 use crate::{Demand, HostResources, ResourcePolicy, admit};
-
-/// Allocate dense-result descriptors only for the dense solver; sparse
-/// solvers retain no empty dense-results allocation.
-pub(super) fn dense_result_slots(
-    algorithm: &ReconstructionAlgorithm,
-    planes: usize,
-) -> Vec<(PlaneKey, DenseModelPlane)> {
-    Vec::with_capacity(if matches!(algorithm, ReconstructionAlgorithm::Mem) {
-        planes
-    } else {
-        0
-    })
-}
-
-/// Bytes retained by one dense plane and the bounded model window applying it.
-pub(super) fn dense_result_bytes(shape: PlaneShape) -> u64 {
-    (shape.len() as u64)
-        .saturating_mul((size_of::<f64>() + size_of::<ModelSample>()) as u64)
-        .saturating_add(
-            (size_of::<DenseModelPlane>() + size_of::<(PlaneKey, DenseModelPlane)>()) as u64,
-        )
-}
 
 pub(super) fn solve_mem(
     inputs: &Inputs<'_>,
@@ -45,7 +25,7 @@ pub(super) fn solve_mem(
         policy,
         &Demand {
             phase: "minor-cycle dense results",
-            memory: dense_result_bytes(plane.shape),
+            memory: dense_plane_bytes(plane.shape),
         },
     )?;
     let (mut outcome, mut model, mem_alpha) =
@@ -60,18 +40,18 @@ pub(super) fn solve_mem(
         None => statistics.peak_no_mask,
     };
     let dense = if model.is_empty() {
-        None
+        Vec::new()
     } else {
         let physical = plane.physical()?;
         for (index, value) in model.iter_mut().enumerate() {
             *value = physical.apply(*value, index)?;
         }
-        Some(DenseModelPlane::new(
+        vec![DenseModelPlane::new(
             key.domain,
             coefficient(inputs, key, 0),
             key.polarization,
             model,
-        ))
+        )]
     };
     Ok(Solved {
         outcome,
@@ -87,13 +67,13 @@ pub(super) fn solve_mem(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use casa_imaging_deconvolution::PlaneShape;
 
     #[test]
-    fn only_mem_allocates_dense_result_slots() {
+    fn dense_plane_bytes_matches_mem_plane_header_and_pixels() {
         assert_eq!(
-            dense_result_slots(&ReconstructionAlgorithm::Hogbom, 7).capacity(),
-            0
+            dense_plane_bytes(PlaneShape::new(4, 3)),
+            12 * size_of::<f64>() as u64 + 2 * size_of::<DenseModelPlane>() as u64
         );
-        assert!(dense_result_slots(&ReconstructionAlgorithm::Mem, 7).capacity() >= 7);
     }
 }

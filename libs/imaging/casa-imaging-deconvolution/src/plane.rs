@@ -177,6 +177,79 @@ pub fn casacore_max_abs(values: &[f64], support: &Support) -> (usize, f64) {
     }
 }
 
+/// Parallel version of [`casacore_max_abs`] across column strips inside the
+/// current rayon pool when `lanes > 1` and `values` has at least `65_536`
+/// elements, preserving the exact `scans_before` tie order.
+pub(crate) fn casacore_max_abs_parallel(
+    values: &[f64],
+    support: &Support,
+    lanes: usize,
+) -> (usize, f64) {
+    use rayon::prelude::*;
+
+    let shape = support.shape();
+    let active = crate::scales::active_lanes(lanes, shape.nx);
+    if values.len() < 65_536 || active == 1 || shape.ny == 0 {
+        return casacore_max_abs(values, support);
+    }
+    let block_cols = shape.nx.div_ceil(active);
+    let block_len = block_cols * shape.ny;
+    let block_count = shape.nx.div_ceil(block_cols);
+    let support_slice = support.as_slice();
+    let (maximum, minimum) = (0..block_count)
+        .into_par_iter()
+        .map(|block| {
+            let start = block * block_len;
+            let end = (start + block_len).min(values.len());
+            let mut local_max = (0, f64::NEG_INFINITY);
+            let mut local_min = (0, f64::INFINITY);
+            for (offset, (&value, &supported)) in values[start..end]
+                .iter()
+                .zip(&support_slice[start..end])
+                .enumerate()
+            {
+                let index = start + offset;
+                let value = if supported { value } else { 0.0 };
+                if value > local_max.1
+                    || (value == local_max.1 && shape.scans_before(index, local_max.0))
+                {
+                    local_max = (index, value);
+                }
+                if value < local_min.1
+                    || (value == local_min.1 && shape.scans_before(index, local_min.0))
+                {
+                    local_min = (index, value);
+                }
+            }
+            (local_max, local_min)
+        })
+        .reduce(
+            || ((0, f64::NEG_INFINITY), (0, f64::INFINITY)),
+            |(max_a, min_a), (max_b, min_b)| {
+                let maximum = if max_b.1 > max_a.1
+                    || (max_b.1 == max_a.1 && shape.scans_before(max_b.0, max_a.0))
+                {
+                    max_b
+                } else {
+                    max_a
+                };
+                let minimum = if min_b.1 < min_a.1
+                    || (min_b.1 == min_a.1 && shape.scans_before(min_b.0, min_a.0))
+                {
+                    min_b
+                } else {
+                    min_a
+                };
+                (maximum, minimum)
+            },
+        );
+    if minimum.1.abs() > maximum.1.abs() {
+        minimum
+    } else {
+        maximum
+    }
+}
+
 /// The largest absolute value over the supported pixels; zero when none is.
 #[must_use]
 pub fn peak_magnitude(values: &[f64], support: &Support) -> f64 {
@@ -354,6 +427,28 @@ mod tests {
         assert_eq!(
             robust_noise(&values, &Support::new(shape, vec![false; 5])),
             None
+        );
+    }
+
+    #[test]
+    fn casacore_max_abs_parallel_matches_serial_with_ties_and_masks() {
+        let shape = PlaneShape::new(257, 260);
+        let values = (0..shape.len())
+            .map(|i| ((i % 97) as f64 - 48.0) * 0.25)
+            .collect::<Vec<_>>();
+        let support = Support::new(shape, (0..shape.len()).map(|i| i % 5 != 0).collect());
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let serial = casacore_max_abs(&values, &support);
+        let parallel = pool.install(|| casacore_max_abs_parallel(&values, &support, 4));
+        assert_eq!(parallel, serial);
+
+        let all_masked = Support::new(shape, vec![false; shape.len()]);
+        assert_eq!(
+            pool.install(|| casacore_max_abs_parallel(&values, &all_masked, 4)),
+            casacore_max_abs(&values, &all_masked)
         );
     }
 }

@@ -597,6 +597,23 @@ pub(crate) fn mosaic_pointing_on_image(geometry: &GridGeometry, offset_rad: [f64
     })
 }
 
+/// How a convolution-function set behaves under uv conjugate reflection
+/// `(x, y) -> (nx - x, ny - y)` for Hermitian half-plane gridding and
+/// prediction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HermitianSymmetry {
+    /// Cannot use half-plane gridding or real FFTs (e.g. legacy rotated pointing).
+    #[default]
+    None,
+    /// Kernel is point-symmetric (`K(-dx, -dy) = K(dx, dy)`) with no pointing
+    /// ramp (`Spheroidal`, `Boxcar`, `WPlanes`): reflection mirrors the
+    /// fine-offset indices `(ox, oy)` and conjugates the taps/weight.
+    Even,
+    /// Asymmetric or complex dense kernel: reflection mirrors taps `(sx - 1 - ix,
+    /// sy - 1 - iy)` with negated pointing gradient sign and conjugated taps.
+    General,
+}
+
 /// A kernel set: pure cell selection plus the taps, routing and correction
 /// the kernels read. Implementations: the standard spheroidal set, W-planes,
 /// the AW catalog and the mosaic primary beam.
@@ -784,6 +801,12 @@ pub trait ConvolutionFunctionSet: Send + Sync {
     /// ([`GridEdge`]); every set but the mosaic and W projection drops it.
     fn grid_edge(&self) -> GridEdge {
         GridEdge::Whole
+    }
+
+    /// How the set transforms under Hermitian conjugate reflection across the
+    /// uv centre, governing whether half-plane gridding and real FFTs apply.
+    fn hermitian_symmetry(&self) -> HermitianSymmetry {
+        HermitianSymmetry::None
     }
 
     /// Whether the weight image counts a sample whose support overruns the

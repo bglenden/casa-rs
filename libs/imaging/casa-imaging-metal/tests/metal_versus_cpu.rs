@@ -1222,3 +1222,105 @@ fn refused_before_the_device(defer: bool) {
     })));
     assert!(message.contains("MetalBackend::accumulator"), "{message}");
 }
+
+/// #765: verify the per-axis pointing ramp across both the single-lane
+/// row-recurrence kernel (`[25, 3]` within `THREAD_TAPS`) and wide or
+/// non-square SIMD threadgroup supports (`[131, 131]`, `[259, 3]`) for
+/// Data, Psf, Weight, Predict, and ResidualGrid.
+#[test]
+fn per_axis_pointing_ramp_wide_and_nonsquare_supports_match_the_cpu() {
+    for (image_shape, support, count) in [
+        ([64, 64], [25_u16, 3], 64_usize),
+        ([256, 256], [131_u16, 131], 24_usize),
+        ([512, 64], [259_u16, 3], 24_usize),
+    ] {
+        let mut rng = Rng::new(765 + u64::from(support[0]));
+        let operator = common::dense_support_operator(image_shape, support, 1, &mut rng);
+        let Some(mut metal) = metal(&operator) else {
+            return;
+        };
+        let keys = [CfKey::default()];
+        let tile = full(&operator);
+        let placed = placements(&operator, &keys, tile, count, 1, &mut rng);
+        let buffer = block(&placed, &mut rng);
+        grid_both(
+            &operator,
+            &mut metal,
+            &buffer,
+            tile,
+            ModeSet::ALL,
+            &format!("fallback grid {support:?}"),
+        );
+
+        let prepared = operator
+            .prepare_model(&model(&operator, &mut rng), ModelPrescale::Unit)
+            .expect("model");
+        let mut cpu_pred = vec![Complex32::default(); placed.len() * 2];
+        let mut metal_pred = vec![Complex32::default(); placed.len() * 2];
+        CpuBackend::new()
+            .apply(
+                &buffer.block(),
+                operator.cf(),
+                Work::Predict {
+                    model: &prepared,
+                    out: &mut cpu_pred,
+                },
+            )
+            .expect("cpu predict");
+        metal
+            .apply(
+                &buffer.block(),
+                operator.cf(),
+                Work::Predict {
+                    model: &prepared,
+                    out: &mut metal_pred,
+                },
+            )
+            .expect("metal predict");
+        assert_close(
+            &metal_pred,
+            &cpu_pred,
+            &format!("fallback predict {support:?}"),
+        );
+
+        let planes = PlaneRange::single(0);
+        let mut cpu_res = operator.accumulator(planes, None, ModeSet::DATA);
+        let mut metal_res =
+            MetalBackend::accumulator(operator.accumulator_layout(planes, None, ModeSet::DATA))
+                .expect("device");
+        let mut cpu_out = vec![Complex32::default(); placed.len() * 2];
+        let mut metal_out = vec![Complex32::default(); placed.len() * 2];
+        CpuBackend::new()
+            .apply(
+                &buffer.block(),
+                operator.cf(),
+                Work::ResidualGrid {
+                    model: &prepared,
+                    acc: &mut cpu_res,
+                    residual_out: Some(&mut cpu_out),
+                },
+            )
+            .expect("cpu residual");
+        metal
+            .apply(
+                &buffer.block(),
+                operator.cf(),
+                Work::ResidualGrid {
+                    model: &prepared,
+                    acc: &mut metal_res,
+                    residual_out: Some(&mut metal_out),
+                },
+            )
+            .expect("metal residual");
+        assert_close(
+            &metal_out,
+            &cpu_out,
+            &format!("fallback residual samples {support:?}"),
+        );
+        assert_same_grids(
+            &metal_res,
+            &cpu_res,
+            &format!("fallback residual grid {support:?}"),
+        );
+    }
+}

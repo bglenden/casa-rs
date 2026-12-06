@@ -21,6 +21,8 @@ mod layouts;
 #[cfg(unix)]
 #[path = "metadata.rs"]
 mod metadata;
+#[cfg(unix)]
+mod packed_mutation;
 #[path = "refusals.rs"]
 mod refusals;
 #[cfg(unix)]

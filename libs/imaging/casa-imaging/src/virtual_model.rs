@@ -378,8 +378,13 @@ fn write_machine(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| other(error.into()))?;
     for plane in 0..planes {
-        let grids =
-            imaging::prepare_model(operator, model, (0, None), PlaneRange::single(plane as u32))?;
+        let grids = imaging::prepare_model(
+            operator,
+            model,
+            (0, None),
+            PlaneRange::single(plane as u32),
+            false,
+        )?;
         for (term, image) in images.iter_mut().enumerate() {
             let cells = grids.block::<f64>(0, 0, term);
             let values = ArrayD::from_shape_fn(IxDyn(&[nx, ny, 1, 1]).f(), |index| {

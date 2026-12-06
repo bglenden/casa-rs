@@ -15,6 +15,7 @@ mod metadata;
 pub(super) mod packed;
 mod pointing;
 mod standard_scratch;
+mod tiled_update;
 pub(super) mod update;
 
 #[cfg(feature = "msv4")]

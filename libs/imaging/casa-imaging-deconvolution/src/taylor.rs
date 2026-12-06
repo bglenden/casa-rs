@@ -7,8 +7,11 @@ use casa_numerics::invert_symmetric_positive_definite;
 
 use crate::Error;
 use crate::patch::subtract_window;
-use crate::plane::{PlaneShape, Support, beam_patch, casacore_max_abs};
-use crate::scales::{ScaleBank, convolve_bytes, owned_plan_bytes, plane_bytes, spectrum_bytes};
+use crate::plane::{PlaneShape, Support, beam_patch, casacore_max_abs_parallel};
+use crate::scales::{
+    LANE_OVERHEAD_BYTES, PlaneFft, ScaleBank, active_lanes, owned_plan_bytes, plane_bytes,
+    planning_bytes, run_lanes, spectrum_bytes,
+};
 use crate::solver::{Candidate, Delta, MinorCycleView, Next, Solver, StepEnd};
 
 /// The scale-mask threshold of the multi-term cleaner (`setupUserMask`).
@@ -32,6 +35,7 @@ pub struct Taylor {
     scales: Vec<f64>,
     small_scale_bias: f64,
     fft_threads: usize,
+    convolution_lanes: usize,
 }
 
 impl Taylor {
@@ -45,6 +49,7 @@ impl Taylor {
             scales,
             small_scale_bias,
             fft_threads: 1,
+            convolution_lanes: 1,
         }
     }
 
@@ -53,6 +58,15 @@ impl Taylor {
     #[must_use]
     pub const fn with_fft_threads(mut self, threads: usize) -> Self {
         self.fft_threads = threads;
+        self
+    }
+
+    /// Bound the concurrent `(term, scale)` Hessian, right-hand-side, and mask
+    /// convolutions and plane scans executed on the active rayon worker pool
+    /// for a lone plane (#799).
+    #[must_use]
+    pub const fn with_convolution_lanes(mut self, lanes: usize) -> Self {
+        self.convolution_lanes = if lanes == 0 { 1 } else { lanes };
         self
     }
 
@@ -67,31 +81,31 @@ impl Taylor {
     }
 }
 
-/// Working state of one multi-term step.
-pub struct TaylorState {
+/// PSF-dependent products built once per PSF for [`Taylor`].
+pub struct TaylorPrepared {
     shape: PlaneShape,
     terms: usize,
-    threshold: f64,
+    scales: Vec<f64>,
+    small_scale_bias: f64,
+    fft_threads: usize,
+    psf_peak: [usize; 2],
     bank: ScaleBank,
     patch: usize,
-    /// Per scale, the inverse Hessian (row-major `terms × terms`) and its
-    /// first entry.
-    inverse: Vec<Vec<f64>>,
-    principal: f64,
     /// `PSF_{t1+t2} ⊛ scale_s1 ⊛ scale_s2` patches, `patch × patch`.
     hessian: Vec<Vec<f64>>,
-    /// Residual term `t` convolved with scale `s`, at `t · scales + s`.
-    rhs: Vec<Vec<f64>>,
-    /// The coefficients at every pixel, at `t · scales + s`.
-    coefficients: Vec<Vec<f64>>,
-    /// `Σ_t c_t R_t` per scale.
-    work: Vec<Vec<f64>>,
-    masks: Vec<Support>,
-    /// The region whose right-hand sides changed in the last update.
-    window: Option<([usize; 2], [usize; 2])>,
+    /// Per scale, the inverse Hessian (row-major `terms × terms`).
+    inverse: Vec<Vec<f64>>,
+    /// First entry of the point-scale normal matrix.
+    principal: f64,
 }
 
-impl TaylorState {
+impl TaylorPrepared {
+    /// Heap bytes retained by these prepared multi-term PSF products.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        taylor_prepared_bytes(&self.scales, self.shape, self.terms, self.fft_threads)
+    }
+
     fn scales(&self) -> usize {
         self.bank.len()
     }
@@ -104,19 +118,155 @@ impl TaylorState {
         let scale_pairs = self.scales() * (self.scales() + 1) / 2;
         (t1 * (t1 + 1) / 2 + t2) * scale_pairs + s1 * (s1 + 1) / 2 + s2
     }
+}
 
+fn filtered_scales(scales: &[f64], shape: PlaneShape) -> Vec<f64> {
+    scales
+        .iter()
+        .copied()
+        .filter(|size| *size <= (shape.nx / 2) as f64 && *size <= (shape.ny / 2) as f64)
+        .collect()
+}
+
+fn taylor_prepared_bytes(
+    scales: &[f64],
+    shape: PlaneShape,
+    terms: usize,
+    fft_threads: usize,
+) -> u64 {
+    let sizes = filtered_scales(scales, shape);
+    let scales_count = sizes.len() as u64;
+    let terms_u64 = terms as u64;
+    let patch = sizes
+        .last()
+        .map_or(0, |largest| beam_patch(*largest, shape)) as u64;
+    let patches = terms_u64 * (terms_u64 + 1) / 2 * scales_count * (scales_count + 1) / 2;
+    let hessian =
+        patches * (patch * patch * size_of::<f64>() as u64 + size_of::<Vec<f64>>() as u64);
+    let inverse = scales_count
+        * (terms_u64 * terms_u64 * size_of::<f64>() as u64 + size_of::<Vec<f64>>() as u64);
+    let bank = ScaleBank::resident_bytes(&sizes, shape) + owned_plan_bytes(fft_threads);
+    bank + hessian + inverse + size_of_val(scales) as u64
+}
+
+/// Working state of one multi-term step.
+pub struct TaylorState {
+    shape: PlaneShape,
+    terms: usize,
+    threshold: f64,
+    /// Residual term `t` convolved with scale `s`, at `t · scales + s`.
+    rhs: Vec<Vec<f64>>,
+    /// The coefficients at every pixel, at `t · scales + s`.
+    coefficients: Vec<Vec<f64>>,
+    /// `Σ_t c_t R_t` per scale.
+    work: Vec<Vec<f64>>,
+    masks: Vec<Support>,
+    /// The region whose right-hand sides changed in the last update.
+    window: Option<([usize; 2], [usize; 2])>,
+}
+
+impl TaylorState {
     /// `checkConvergence`'s principal residual: the point-scale residual's
     /// masked peak over the Hessian's first entry.
-    fn principal_peak(&self) -> f64 {
-        (casacore_max_abs(&self.rhs[0], &self.masks[0]).1 / self.principal).abs()
+    fn principal_peak(&self, prepared: &TaylorPrepared, lanes: usize) -> f64 {
+        (casacore_max_abs_parallel(&self.rhs[0], &self.masks[0], lanes).1 / prepared.principal)
+            .abs()
     }
 
     /// Recompute coefficients and work over `[low, high]` (inclusive).
-    fn solve_window(&mut self, low: [usize; 2], high: [usize; 2]) {
-        let scales = self.scales();
+    fn solve_window(
+        &mut self,
+        prepared: &TaylorPrepared,
+        low: [usize; 2],
+        high: [usize; 2],
+        lanes: usize,
+    ) {
+        use rayon::prelude::*;
+
+        let scales = prepared.scales();
         let shape = self.shape;
+        let x_len = high[0] - low[0] + 1;
+        let y_len = high[1] - low[1] + 1;
+        let active = active_lanes(lanes, x_len);
+        if x_len.saturating_mul(y_len) >= 65_536 && active > 1 {
+            let ny = shape.ny;
+            let start = low[0] * ny;
+            let end = (high[0] + 1) * ny;
+            let block_cols = x_len.div_ceil(active);
+            let block_len = block_cols * ny;
+            let block_count = x_len.div_ceil(block_cols);
+            let terms = self.terms;
+            for scale in 0..scales {
+                let inverse = &prepared.inverse[scale];
+                let rhs_terms: Vec<&[f64]> = (0..terms)
+                    .map(|t| &self.rhs[t * scales + scale][start..end])
+                    .collect();
+                let mut coeff_iters: Vec<_> = self
+                    .coefficients
+                    .iter_mut()
+                    .skip(scale)
+                    .step_by(scales)
+                    .take(terms)
+                    .map(|vec| vec[start..end].chunks_mut(block_len))
+                    .collect();
+                struct WindowChunk<'a> {
+                    block: usize,
+                    work: &'a mut [f64],
+                    coeffs: Vec<&'a mut [f64]>,
+                }
+                let mut chunks: Vec<WindowChunk<'_>> = Vec::with_capacity(block_count);
+                for (block, work_chunk) in self.work[scale][start..end]
+                    .chunks_mut(block_len)
+                    .enumerate()
+                {
+                    let mut term_chunks = Vec::with_capacity(terms);
+                    for iter in &mut coeff_iters {
+                        term_chunks.push(iter.next().expect("matching block count"));
+                    }
+                    chunks.push(WindowChunk {
+                        block,
+                        work: work_chunk,
+                        coeffs: term_chunks,
+                    });
+                }
+                chunks.into_par_iter().for_each(|chunk| {
+                    let block = chunk.block;
+                    let work_chunk = chunk.work;
+                    let mut coeff_chunks = chunk.coeffs;
+                    let cols = work_chunk.len() / ny;
+                    let col_offset = block * block_cols * ny;
+                    for col in 0..cols {
+                        let row_base = col * ny;
+                        let rhs_base = col_offset + row_base;
+                        for y in low[1]..=high[1] {
+                            let rhs_idx = rhs_base + y;
+                            let local_idx = row_base + y;
+                            let mut work = 0.0;
+                            for t1 in 0..terms {
+                                let coefficient = if terms == 1 {
+                                    inverse[0] * rhs_terms[0][rhs_idx]
+                                } else {
+                                    f64::from(
+                                        (0..terms)
+                                            .map(|t2| {
+                                                inverse[t1 * terms + t2] as f32
+                                                    * rhs_terms[t2][rhs_idx] as f32
+                                            })
+                                            .sum::<f32>(),
+                                    )
+                                };
+                                coeff_chunks[t1][local_idx] = coefficient;
+                                work += coefficient * rhs_terms[t1][rhs_idx];
+                            }
+                            work_chunk[local_idx] = work;
+                        }
+                    }
+                });
+            }
+            return;
+        }
         for scale in 0..scales {
-            let inverse = &self.inverse[scale];
+            let inverse = &prepared.inverse[scale];
             for x in low[0]..=high[0] {
                 for y in low[1]..=high[1] {
                     let index = shape.index(x, y);
@@ -148,81 +298,100 @@ impl TaylorState {
 }
 
 impl Solver for Taylor {
+    type Prepared = TaylorPrepared;
     type State = TaylorState;
 
-    fn initialize(
-        &self,
-        view: &MinorCycleView<'_>,
-        residual: &[Vec<f64>],
-        threshold: f64,
-    ) -> Result<TaylorState, Error> {
+    fn prepare(&self, view: &MinorCycleView<'_>) -> Result<TaylorPrepared, Error> {
         let shape = view.shape;
         let terms = self.terms;
         let sizes = self.sizes(shape);
         if sizes.is_empty() {
             return Err(Error::NoScale);
         }
-        let mut bank = ScaleBank::new(&sizes, self.small_scale_bias, shape, self.fft_threads)?;
+        let mut bank = ScaleBank::new(
+            &sizes,
+            self.small_scale_bias,
+            shape,
+            self.fft_threads,
+            self.convolution_lanes,
+        )?;
         let scales = bank.len();
         let patch = beam_patch(sizes[scales - 1], shape);
         if patch == 0 {
             return Err(Error::PlaneTooSmall);
         }
-        let [px, py] = shape.pixel(view.summary.peak());
-        let psf_spectra = view
-            .psf
-            .iter()
-            .map(|psf| bank.fft.forward(psf))
-            .collect::<Result<Vec<_>, _>>()?;
+        let psf_peak = shape.pixel(view.summary.peak());
+        let [px, py] = psf_peak;
+        let psf_spectra = if active_lanes(self.convolution_lanes, view.psf.len()) > 1 {
+            run_lanes(
+                self.convolution_lanes,
+                view.psf.len(),
+                || PlaneFft::new(shape, 1),
+                |lane_fft, idx| lane_fft.forward(&view.psf[idx]),
+            )?
+        } else {
+            view.psf
+                .iter()
+                .map(|psf| bank.fft.forward(psf))
+                .collect::<Result<Vec<_>, _>>()?
+        };
         let patch_shape = PlaneShape::new(patch, patch);
-        let mut hessian = Vec::new();
+        let job_count = terms * (terms + 1) / 2 * scales * (scales + 1) / 2;
+        let mut jobs = Vec::with_capacity(job_count);
         for t1 in 0..terms {
             for t2 in 0..=t1 {
                 for s1 in 0..scales {
                     for s2 in 0..=s1 {
-                        let full = bank.convolve(&psf_spectra[t1 + t2], &[s1, s2])?;
-                        let mut cut = vec![0.0; patch_shape.len()];
-                        for x in 0..patch {
-                            for y in 0..patch {
-                                let sx = (px + shape.nx + x - patch / 2) % shape.nx;
-                                let sy = (py + shape.ny + y - patch / 2) % shape.ny;
-                                cut[patch_shape.index(x, y)] = full[shape.index(sx, sy)];
-                            }
-                        }
-                        hessian.push(cut);
+                        jobs.push((t1 + t2, s1, s2));
                     }
                 }
             }
         }
+        let cut_patch = |real: &[f64], stride: usize, norm: f64| {
+            let mut cut = vec![0.0; patch_shape.len()];
+            for x in 0..patch {
+                let sx = (px + shape.nx + x - patch / 2) % shape.nx;
+                let real_row = &real[sx * stride..];
+                let dst = &mut cut[x * patch..][..patch];
+                for (y, out) in dst.iter_mut().enumerate() {
+                    let sy = (py + shape.ny + y - patch / 2) % shape.ny;
+                    *out = real_row[sy] * norm;
+                }
+            }
+            cut
+        };
+        let hessian = if active_lanes(self.convolution_lanes, jobs.len()) > 1 {
+            run_lanes(
+                self.convolution_lanes,
+                jobs.len(),
+                || PlaneFft::new(shape, 1),
+                |lane_fft, job| {
+                    let (psf_idx, s1, s2) = jobs[job];
+                    bank.convolve_real(lane_fft, &psf_spectra[psf_idx], &[s1, s2], cut_patch)
+                },
+            )?
+        } else {
+            let mut hessian = Vec::with_capacity(jobs.len());
+            for (psf_idx, s1, s2) in jobs {
+                let cut = bank.convolve_self_real(&psf_spectra[psf_idx], &[s1, s2], cut_patch)?;
+                hessian.push(cut);
+            }
+            hessian
+        };
         // The spectra served only the Hessian ([`Solver::working_bytes`]).
         drop(psf_spectra);
-        let rhs = residual
-            .iter()
-            .map(|term| {
-                let spectrum = bank.fft.forward(term)?;
-                (0..scales)
-                    .map(|scale| bank.convolve(&spectrum, &[scale]))
-                    .collect::<Result<Vec<_>, Error>>()
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-        let masks = bank.masks(view.support, SCALE_MASK_THRESHOLD, true)?;
-        let mut state = TaylorState {
+        let mut prepared = TaylorPrepared {
             shape,
             terms,
-            threshold,
+            scales: self.scales.clone(),
+            small_scale_bias: self.small_scale_bias,
+            fft_threads: self.fft_threads,
+            psf_peak,
             bank,
             patch,
-            inverse: Vec::new(),
-            principal: 0.0,
             hessian,
-            rhs,
-            coefficients: vec![vec![0.0; shape.len()]; terms * scales],
-            work: vec![vec![0.0; shape.len()]; scales],
-            masks,
-            window: None,
+            inverse: Vec::with_capacity(scales),
+            principal: 0.0,
         };
         let centre = patch_shape.index(patch / 2, patch / 2);
         for scale in 0..scales {
@@ -230,24 +399,111 @@ impl Solver for Taylor {
             for t1 in 0..terms {
                 for t2 in 0..terms {
                     normal[t1 * terms + t2] =
-                        state.hessian[state.hessian_index(t1, t2, scale, scale)][centre];
+                        prepared.hessian[prepared.hessian_index(t1, t2, scale, scale)][centre];
                 }
             }
-            state.inverse.push(invert_taylor_hessian(&normal, terms)?);
+            prepared
+                .inverse
+                .push(invert_taylor_hessian(&normal, terms)?);
             if scale == 0 {
-                state.principal = normal[0];
+                prepared.principal = normal[0];
             }
         }
-        Ok(state)
+        Ok(prepared)
+    }
+
+    fn prepared_matches(&self, prepared: &TaylorPrepared, view: &MinorCycleView<'_>) -> bool {
+        prepared.shape == view.shape
+            && prepared.terms == self.terms
+            && prepared.scales == self.scales
+            && prepared.small_scale_bias.to_bits() == self.small_scale_bias.to_bits()
+            && prepared.fft_threads == self.fft_threads
+            && prepared.psf_peak == view.shape.pixel(view.summary.peak())
+    }
+
+    fn prepared_bytes(&self, shape: PlaneShape, terms: usize) -> u64 {
+        taylor_prepared_bytes(&self.scales, shape, terms, self.fft_threads)
+    }
+
+    fn initialize(
+        &self,
+        prepared: &mut TaylorPrepared,
+        view: &MinorCycleView<'_>,
+        residual: &[Vec<f64>],
+        threshold: f64,
+    ) -> Result<TaylorState, Error> {
+        let shape = view.shape;
+        let terms = self.terms;
+        let scales = prepared.scales();
+        let rhs_jobs = terms * scales;
+        let rhs = if active_lanes(self.convolution_lanes, rhs_jobs) > 1 {
+            let residual_spectra = if active_lanes(self.convolution_lanes, terms) > 1 {
+                run_lanes(
+                    self.convolution_lanes,
+                    terms,
+                    || PlaneFft::new(shape, 1),
+                    |lane_fft, t| lane_fft.forward(&residual[t]),
+                )?
+            } else {
+                residual
+                    .iter()
+                    .map(|term| prepared.bank.fft.forward(term))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            let rhs = run_lanes(
+                self.convolution_lanes,
+                rhs_jobs,
+                || PlaneFft::new(shape, 1),
+                |lane_fft, job| {
+                    let term = job / scales;
+                    let scale = job % scales;
+                    prepared
+                        .bank
+                        .convolve_with(lane_fft, &residual_spectra[term], &[scale])
+                },
+            )?;
+            drop(residual_spectra);
+            rhs
+        } else {
+            residual
+                .iter()
+                .map(|term| {
+                    let spectrum = prepared.bank.fft.forward(term)?;
+                    (0..scales)
+                        .map(|scale| prepared.bank.convolve(&spectrum, &[scale]))
+                        .collect::<Result<Vec<_>, Error>>()
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        };
+        let masks = prepared.bank.masks(
+            view.support,
+            SCALE_MASK_THRESHOLD,
+            true,
+            self.convolution_lanes,
+        )?;
+        Ok(TaylorState {
+            shape,
+            terms,
+            threshold,
+            rhs,
+            coefficients: vec![vec![0.0; shape.len()]; terms * scales],
+            work: vec![vec![0.0; shape.len()]; scales],
+            masks,
+            window: None,
+        })
     }
 
     fn next(
         &self,
+        prepared: &mut TaylorPrepared,
         state: &mut TaylorState,
         _: &MinorCycleView<'_>,
         _: &mut [Vec<f64>],
     ) -> Result<Next, Error> {
-        let peak = state.principal_peak();
+        let peak = state.principal_peak(prepared, self.convolution_lanes);
         if !peak.is_finite() {
             return Err(Error::NonFinite);
         }
@@ -258,12 +514,16 @@ impl Solver for Taylor {
         let (low, high) = state
             .window
             .unwrap_or(([0, 0], [shape.nx - 1, shape.ny - 1]));
-        state.solve_window(low, high);
+        state.solve_window(prepared, low, high, self.convolution_lanes);
         let mut best = (-1.0e10_f64, 0_usize, 0_usize);
-        for scale in 0..state.scales() {
-            let (index, value) = casacore_max_abs(&state.work[scale], &state.masks[scale]);
-            if value * state.bank.bias[scale] > best.0 {
-                best = (value * state.bank.bias[scale], scale, index);
+        for scale in 0..prepared.scales() {
+            let (index, value) = casacore_max_abs_parallel(
+                &state.work[scale],
+                &state.masks[scale],
+                self.convolution_lanes,
+            );
+            if value * prepared.bank.bias[scale] > best.0 {
+                best = (value * prepared.bank.bias[scale], scale, index);
             }
         }
         let (_, scale, index) = best;
@@ -286,7 +546,7 @@ impl Solver for Taylor {
         fluxes: &mut Vec<f64>,
     ) {
         let Candidate::Pixel { index, scale, .. } = candidate;
-        let scales = state.scales();
+        let scales = state.work.len();
         fluxes.extend(
             (0..state.terms).map(|term| gain * state.coefficients[term * scales + scale][index]),
         );
@@ -294,6 +554,7 @@ impl Solver for Taylor {
 
     fn accept(
         &self,
+        prepared: &mut TaylorPrepared,
         state: &mut TaylorState,
         _: &MinorCycleView<'_>,
         _: &mut [Vec<f64>],
@@ -303,8 +564,8 @@ impl Solver for Taylor {
     ) -> Result<(), Error> {
         let Candidate::Pixel { index, scale, .. } = candidate;
         let shape = state.shape;
-        let scales = state.scales();
-        let half = state.patch / 2;
+        let scales = prepared.scales();
+        let half = prepared.patch / 2;
         let [x, y] = shape.pixel(index);
         let coefficients = (0..state.terms)
             .map(|term| state.coefficients[term * scales + scale][index])
@@ -315,7 +576,7 @@ impl Solver for Taylor {
                 && (0..extent as isize).contains(&(at as isize + d))
         };
         for (term, coefficient) in coefficients.iter().enumerate() {
-            for &(dx, dy, value) in &state.bank.functions[scale].samples {
+            for &(dx, dy, value) in &prepared.bank.functions[scale].samples {
                 if in_patch(x, dx, shape.nx) && in_patch(y, dy, shape.ny) {
                     let target =
                         shape.index((x as isize + dx) as usize, (y as isize + dy) as usize);
@@ -323,15 +584,15 @@ impl Solver for Taylor {
                 }
             }
         }
-        let patch_shape = PlaneShape::new(state.patch, state.patch);
+        let patch_shape = PlaneShape::new(prepared.patch, prepared.patch);
         for t1 in 0..state.terms {
             for other in 0..scales {
                 for (t2, coefficient) in coefficients.iter().enumerate() {
-                    let source = state.hessian_index(t1, t2, other, scale);
+                    let source = prepared.hessian_index(t1, t2, other, scale);
                     subtract_window(
                         &mut state.rhs[t1 * scales + other],
                         shape,
-                        &state.hessian[source],
+                        &prepared.hessian[source],
                         patch_shape,
                         [half, half],
                         [x, y],
@@ -352,13 +613,14 @@ impl Solver for Taylor {
 
     fn finalize(
         &self,
+        prepared: &mut TaylorPrepared,
         state: TaylorState,
         _: &MinorCycleView<'_>,
         residual: &mut [Vec<f64>],
         _: &Delta,
     ) -> Result<StepEnd, Error> {
-        let peak = state.principal_peak();
-        let scales = state.scales();
+        let peak = state.principal_peak(prepared, self.convolution_lanes);
+        let scales = prepared.scales();
         // The point-scale right-hand sides are the residuals the cleaner
         // leaves (`mtclean` copies them back).
         for (term, plane) in residual.iter_mut().enumerate() {
@@ -367,45 +629,92 @@ impl Solver for Taylor {
         Ok(StepEnd { peak, refreshes: 0 })
     }
 
-    /// The largest of the stages [`Solver::initialize`] passes through, of
-    /// which the last is what each step keeps (#738):
-    /// - building the bank (`ScaleBank::bytes`);
-    /// - cutting the Hessian patches: the bank, the `2T−1` PSF spectra and
-    ///   one convolution;
-    /// - the `T·S` right-hand sides: the bank and the Hessian beside the
-    ///   last residual term's spectrum and its convolution's product;
-    /// - the `S` masks: the bank, the Hessian and the right-hand sides
-    ///   beside the masks' construction;
-    /// - the step: the bank, the Hessian, the masks, and `2·T·S + S`
-    ///   right-hand-side, coefficient and work planes.
+    /// The largest of building [`TaylorPrepared`] and running a step beside
+    /// it (#738).
     fn working_bytes(&self, shape: PlaneShape, terms: usize) -> u64 {
         let sizes = self.sizes(shape);
-        let (scales, terms) = (sizes.len() as u64, terms as u64);
+        let (scales, terms_u64) = (sizes.len() as u64, terms as u64);
         let patch = sizes
             .last()
             .map_or(0, |largest| beam_patch(*largest, shape)) as u64;
-        let patches = terms * (terms + 1) / 2 * scales * (scales + 1) / 2;
-        let hessian = patches * patch * patch * size_of::<f64>() as u64;
-        let (plane, spectrum) = (plane_bytes(shape), spectrum_bytes(shape));
-        // The bank keeps its transform's own plans throughout.
+        let patches = terms_u64 * (terms_u64 + 1) / 2 * scales * (scales + 1) / 2;
+        let hessian =
+            patches * (patch * patch * size_of::<f64>() as u64 + size_of::<Vec<f64>>() as u64);
+        let spectrum = spectrum_bytes(shape);
         let bank = ScaleBank::resident_bytes(&sizes, shape) + owned_plan_bytes(self.fft_threads);
-        let masks = scales * shape.len() as u64;
-        let held = bank + hessian;
+        let lanes = self.convolution_lanes.max(1);
+        let active_hessian = (lanes as u64).min(patches).max(1);
+        let lane_extra = if lanes > 1 && patches > 1 {
+            active_hessian * LANE_OVERHEAD_BYTES
+        } else {
+            0
+        };
+        let psf_count = (2 * terms_u64).saturating_sub(1);
         [
-            ScaleBank::bytes(&sizes, shape, self.fft_threads),
-            bank + (2 * terms).saturating_sub(1) * spectrum + hessian + convolve_bytes(shape),
-            held + terms * scales * plane + 2 * spectrum,
-            held + terms * scales * plane + ScaleBank::masks_bytes(shape) + masks,
-            held + masks + (2 * terms * scales + scales) * plane,
+            ScaleBank::bytes(&sizes, shape, self.fft_threads, lanes),
+            bank + psf_count * spectrum + planning_bytes(shape) + lane_extra,
+            bank + psf_count * spectrum + hessian + active_hessian * spectrum + lane_extra,
+            self.prepared_bytes(shape, terms) + self.working_bytes_prepared(shape, terms),
         ]
         .into_iter()
         .max()
         .unwrap_or(0)
     }
 
+    /// Peak per-step working state beyond an already-built `TaylorPrepared`:
+    /// - building `T·S` right-hand sides beside the residual spectra and active
+    ///   lane product spectra;
+    /// - building `S` masks beside the right-hand sides;
+    /// - the step: masks plus `2·T·S + S` right-hand-side, coefficient and
+    ///   work planes.
+    fn working_bytes_prepared(&self, shape: PlaneShape, terms: usize) -> u64 {
+        let sizes = self.sizes(shape);
+        let (scales, terms_u64) = (sizes.len() as u64, terms as u64);
+        let (plane, spectrum) = (plane_bytes(shape), spectrum_bytes(shape));
+        let masks = scales * shape.len() as u64;
+        let vec_headers = 2 * terms_u64 * scales * size_of::<Vec<f64>>() as u64
+            + scales * (size_of::<Vec<f64>>() + size_of::<Support>()) as u64;
+        let lanes = self.convolution_lanes.max(1);
+        let rhs_jobs = terms_u64 * scales;
+        let active_rhs = (lanes as u64).min(rhs_jobs).max(1);
+        let rhs_spectra = if lanes > 1 && rhs_jobs > 1 {
+            terms_u64 + active_rhs
+        } else {
+            2
+        };
+        let lane_extra = if lanes > 1 {
+            (lanes as u64) * LANE_OVERHEAD_BYTES
+        } else {
+            0
+        };
+        [
+            terms_u64 * scales * plane + rhs_spectra * spectrum + lane_extra,
+            terms_u64 * scales * plane + ScaleBank::masks_bytes(shape, sizes.len(), lanes) + masks,
+            masks + (2 * terms_u64 * scales + scales) * plane + lane_extra,
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+            + vec_headers
+    }
+
     /// The largest scale's support.
     fn component_cells(&self, shape: PlaneShape) -> usize {
         ScaleBank::support_cells(&self.sizes(shape), shape)
+    }
+
+    /// Twice the largest active scale radius, wrapping across edges when scale 0
+    /// has nonzero extent and skips border pruning.
+    fn dilation_radius(&self, shape: PlaneShape) -> (usize, bool) {
+        let sizes = self.sizes(shape);
+        let max_scale = sizes
+            .iter()
+            .copied()
+            .filter(|scale| scale.is_finite())
+            .fold(0.0_f64, f64::max)
+            .max(0.0);
+        let wrap = sizes.first().is_some_and(|&scale| scale > 0.0);
+        (2 * (max_scale.ceil() as usize), wrap)
     }
 }
 

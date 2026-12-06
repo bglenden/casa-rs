@@ -49,6 +49,9 @@ pub struct NativeRowHeader {
     pub row_flag: bool,
     /// Per-row context for kernel-set cell selection.
     pub context: RowContext,
+    /// Zero-based index of this row within its partition and field, in source
+    /// arrival order (#1085).
+    pub field_row: u64,
     /// MeasurementSet address.
     pub address: RowAddress,
 }
@@ -127,6 +130,7 @@ impl BlockShape {
 /// and wrote.
 #[derive(Clone, Debug, Default)]
 pub struct NativeBlock {
+    partition: u32,
     domains: usize,
     rows: Vec<NativeRowHeader>,
     /// Row indices in locality order; empty in arrival order.
@@ -167,6 +171,7 @@ impl NativeBlock {
         let channels = shape.channels();
         let cells = sample_rows * channels * shape.correlations;
         Self {
+            partition: 0,
             domains: shape.domains,
             rows: Vec::with_capacity(shape.rows),
             order: Vec::with_capacity(shape.rows),
@@ -208,6 +213,7 @@ impl NativeBlock {
             domains > 0 && !channel_indices.is_empty() && !correlation_indices.is_empty(),
             "a native block projects on one domain and selects one channel and correlation"
         );
+        self.partition = 0;
         self.domains = domains;
         self.shared = false;
         self.rows.clear();
@@ -223,6 +229,11 @@ impl NativeBlock {
         self.correlation_indices.clear();
         self.correlation_indices
             .extend_from_slice(correlation_indices);
+    }
+
+    /// Identify which selected partition filled this block (#1085).
+    pub fn set_partition(&mut self, partition: u32) {
+        self.partition = partition;
     }
 
     /// [`Self::reset`] for rows that all have `frequencies_hz` and, in
@@ -427,6 +438,12 @@ impl NativeBlock {
         &self.rows[index]
     }
 
+    /// Selected partition ordinal of this block ([`Self::set_partition`]).
+    #[must_use]
+    pub const fn partition(&self) -> u32 {
+        self.partition
+    }
+
     /// Row `index` as the operator of image domain `domain` reads it.
     #[must_use]
     pub fn row(&self, domain: usize, index: usize) -> NativeRow<'_> {
@@ -490,6 +507,7 @@ mod tests {
                 field: 0,
                 spectral_window: 0,
             },
+            field_row: row,
             address: RowAddress {
                 physical_row: row,
                 data_description: 0,
