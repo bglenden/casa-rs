@@ -198,7 +198,7 @@ fn drain(pipeline: &Pipeline<'_>, lane: usize, work: Accumulation<'_>) {
     }
 }
 
-impl Wave<'_, '_> {
+impl Wave<'_, '_, '_> {
     /// Whether this wave pipelines its owners over its sets of chunks: a
     /// pass that can ([`crate::pass::pipelines_owners`]) with more than one
     /// set, unless it hands its blocks to a visibility sink, which writes

@@ -40,7 +40,7 @@ use num_complex::Complex32;
 
 use fixture::{
     Rows, Run, TestKernels, operator_of, operator_with, planes, prediction_block,
-    prediction_rows_at, prediction_shape, sparse_model, try_run, window_of_for,
+    prediction_rows_at, prediction_shape, sparse_model, try_run_on, window_of_for,
 };
 
 #[global_allocator]
@@ -411,10 +411,11 @@ fn a_pass_with_a_model_holds_at_most_its_admission_over_wide_native_spectra() {
             native_spacing_hz: 1.0e4,
             ..Run::initial()
         };
+        let team = WorkerTeam::new(workers).expect("team");
         let baseline = LIVE.load(Ordering::Relaxed);
         PEAK.store(baseline, Ordering::Relaxed);
         MEASURING.store(true, Ordering::Relaxed);
-        let result = try_run(&domains, &mut rows, &run);
+        let result = try_run_on(&domains, &mut rows, &run, &team);
         MEASURING.store(false, Ordering::Relaxed);
         let (images, summary) = result.expect("pass");
         assert!(summary.samples > 0 && !images.is_empty());
@@ -763,10 +764,11 @@ fn a_pipelined_pass_holds_at_most_its_admission_at_two_sets() {
             chunk_sets: 2,
             ..Run::initial()
         };
+        let team = WorkerTeam::new(workers).expect("team");
         let baseline = LIVE.load(Ordering::Relaxed);
         PEAK.store(baseline, Ordering::Relaxed);
         MEASURING.store(true, Ordering::Relaxed);
-        let result = try_run(&domains, &mut rows, &run);
+        let result = try_run_on(&domains, &mut rows, &run, &team);
         MEASURING.store(false, Ordering::Relaxed);
         let (images, summary) = result.expect("pass");
         assert!(summary.blocks > 1 && !images.is_empty());

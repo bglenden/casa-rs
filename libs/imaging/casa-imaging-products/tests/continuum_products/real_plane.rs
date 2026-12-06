@@ -165,11 +165,12 @@ fn product_publication_reads_float_planes_without_widening() {
     let planned = planned_for(&inputs, &ContinuumProductControls::default());
     let demand = demand(&planned, &inputs, ProductStoragePlan::new(1, 1).unwrap());
     let cells = (SHAPE[0] * SHAPE[1]) as u64;
-    let plane_scratch = 2 * size_of::<f32>()
-        + size_of::<bool>()
-        + size_of::<casa_imaging_model::ModelSample>()
-        + size_of::<num_complex::Complex64>()
-        + size_of::<f64>();
+    let plane_scratch = (size_of::<f32>() + size_of::<casa_imaging_model::ModelSample>()).max(
+        2 * size_of::<f32>()
+            + size_of::<bool>()
+            + size_of::<num_complex::Complex64>()
+            + size_of::<f64>(),
+    );
     assert_eq!(
         demand.algorithm_scratch_bytes(),
         cells * plane_scratch as u64

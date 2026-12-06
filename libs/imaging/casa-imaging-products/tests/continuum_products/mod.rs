@@ -8,6 +8,7 @@
 use std::mem::size_of;
 
 mod beam_grid;
+mod demand;
 #[allow(unused_imports)]
 use crate::common;
 mod mvc;
@@ -739,22 +740,15 @@ fn generic_generation_demand_charges_exact_owned_arrays() {
     assert_eq!(demand.maximum_window_validity_bytes(), maximum);
     assert_eq!(
         demand.algorithm_scratch_bytes(),
-        (SHAPE[0]
-            * SHAPE[1]
-            * (2 * size_of::<f32>()
-                + size_of::<bool>()
-                + size_of::<casa_imaging_model::ModelSample>())) as u64
+        (SHAPE[0] * SHAPE[1] * (size_of::<f32>() + size_of::<casa_imaging_model::ModelSample>()))
+            as u64
             + maximum * 5
             + size_of::<Option<casa_imaging_products::ProductWindow>>() as u64,
-        "resident primitives are borrowed while one real plane pair, validity, a model read and the output window are charged"
+        "resident primitives are borrowed while the tight model-conversion substage, residual plane, and output window are charged"
     );
     assert_eq!(
         demand.peak_residency_bytes(),
-        demand.retained_metadata_bytes()
-            + (demand.algorithm_scratch_bytes()
-                + size_of::<Option<casa_imaging_products::RestoringBeam>>() as u64)
-                .max(demand.beam_scratch_bytes())
-            + demand.writer_bytes()
+        demand::expected_generic_peak(&demand, 1, 1, false)
     );
     let generated = produce_continuum_members(
         &planned,
@@ -830,13 +824,15 @@ fn cube_generation_demand_retains_channel_beams_and_charges_common_fit_scratch()
                         as u64
             );
         }
-        assert_eq!(
-            demand.peak_residency_bytes(),
-            demand.retained_metadata_bytes()
-                + (demand.algorithm_scratch_bytes()
-                    + (2 * size_of::<Option<RestoringBeam>>()) as u64)
-                    .max(demand.beam_scratch_bytes())
-                + demand.writer_bytes()
+        let expected_peak = demand::expected_generic_peak(&demand, 2, 1, true);
+        assert_eq!(demand.peak_residency_bytes(), expected_peak);
+        assert!(
+            demand.peak_residency_bytes()
+                < demand.retained_metadata_bytes()
+                    + (demand.algorithm_scratch_bytes()
+                        + (2 * size_of::<Option<RestoringBeam>>()) as u64)
+                        .max(demand.beam_scratch_bytes())
+                    + demand.writer_bytes()
         );
 
         let parallel_demand =
@@ -852,11 +848,7 @@ fn cube_generation_demand_retains_channel_beams_and_charges_common_fit_scratch()
         );
         assert_eq!(
             parallel_demand.peak_residency_bytes(),
-            parallel_demand.retained_metadata_bytes()
-                + (parallel_demand.algorithm_scratch_bytes()
-                    + (2 * size_of::<Option<RestoringBeam>>()) as u64)
-                    .max(parallel_demand.beam_scratch_bytes())
-                + parallel_demand.writer_bytes()
+            demand::expected_generic_peak(&parallel_demand, 2, 2, true)
         );
         let parallel_output = ImageOutput::for_problem(&problem);
         let parallel = produce_continuum_members(

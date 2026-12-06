@@ -462,7 +462,9 @@ pub fn run_major_cycle(
                 }
             }
         }
-        for (domain, domain_images) in wave.finish(team)?.into_iter().enumerate() {
+        let gridded = wave.finish_gridding(team)?;
+        drop(models);
+        for (domain, domain_images) in gridded.finish(team)?.into_iter().enumerate() {
             images(domain, domain_images)?;
         }
     }

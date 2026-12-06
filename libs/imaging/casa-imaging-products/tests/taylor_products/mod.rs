@@ -808,10 +808,7 @@ fn taylor_generation_demand_charges_retained_families_and_algorithm_scratch() {
     // Two-term 8x8 fixture: retained families, residual/PB planes, normal solve.
     let taylor_workspace = 5_516 + 768 + 128;
     let spectrum = (SHAPE[0] * (SHAPE[1] / 2 + 1)) as u64;
-    let restoration_workspace = maximum * (4 + 4)
-        + spectrum * 2 * 16
-        + (spectrum + 64) * 16
-        + maximum * std::mem::size_of::<usize>() as u64;
+    let restoration_workspace = maximum * 4 + spectrum * 2 * 16 + (spectrum + 64) * 16;
     assert_eq!(
         demand.algorithm_scratch_bytes(),
         taylor_workspace + restoration_workspace + maximum * 10,

@@ -596,3 +596,81 @@ fn cpu_half_plane_reduces_grid_and_transform_demand() {
         "expected >=35% WaveDemand reduction from half-plane gridding: half={half_demand} vs full={full_demand}"
     );
 }
+
+/// #728: `WaveDemand::bytes` takes the maximum over Preparing, Gridding,
+/// Finishing and Appending rather than adding chunks and transforms onto the
+/// kept models and owner tiles, and grows monotonically with `planes`.
+#[test]
+fn wave_demand_separates_gridding_merging_transforming_and_appending() {
+    let continuum = operator(GridPrecision::F64, Basis::Constant);
+    let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
+    let rows = Rows::random(50, 17, continuum.geometry());
+    let domains = [PassDomain {
+        operator: &continuum,
+        resampler: &resampler,
+        partition: Partition::regions(&continuum, 4),
+    }];
+    let without_model = WaveDemand {
+        domains: &domains,
+        modes: ModeSet::DATA_PSF,
+        with_model: false,
+        native_spacing_hz: WIDTH_HZ,
+        workers: 4,
+        backend: BackendChoice::Cpu,
+        block: rows.maximum_block(),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 2,
+        stitched_bytes_per_channel: 0,
+    };
+    let with_model = WaveDemand {
+        with_model: true,
+        ..without_model
+    };
+    let one_owner = [PassDomain {
+        operator: &continuum,
+        resampler: &resampler,
+        partition: Partition::regions(&continuum, 1),
+    }];
+    let transform_floor = WaveDemand {
+        domains: &one_owner,
+        modes: ModeSet::DATA_PSF,
+        with_model: false,
+        native_spacing_hz: WIDTH_HZ,
+        workers: 1,
+        backend: BackendChoice::Cpu,
+        block: BlockShape::default(),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+        stitched_bytes_per_channel: 0,
+    }
+    .bytes(1);
+    let staged = with_model.bytes(1);
+    // Old demand added gridding (models + owner tiles + chunks) onto
+    // finishing (merged accumulator + transforms).
+    assert!(
+        staged < without_model.bytes(1) + transform_floor,
+        "staged demand ({staged}) must not stack finishing/transforming onto gridding ({})",
+        without_model.bytes(1)
+    );
+
+    let cube = operator(GridPrecision::F64, Basis::ChannelLocal { planes: 4 });
+    let cube_resampler = nearest_cube();
+    let cube_domains = [planes(&cube, &cube_resampler, 2)];
+    let cube_demand = WaveDemand {
+        domains: &cube_domains,
+        modes: ModeSet::DATA_PSF,
+        with_model: true,
+        native_spacing_hz: WIDTH_HZ,
+        workers: 2,
+        backend: BackendChoice::Cpu,
+        block: rows.maximum_block(),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+        stitched_bytes_per_channel: 0,
+    };
+    let bytes: Vec<u64> = (1..=4).map(|p| cube_demand.bytes(p)).collect();
+    assert!(
+        bytes.windows(2).all(|pair| pair[0] <= pair[1]),
+        "WaveDemand::bytes must be monotonic in planes: {bytes:?}"
+    );
+}

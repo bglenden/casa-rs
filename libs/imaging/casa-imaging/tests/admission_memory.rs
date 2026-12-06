@@ -848,10 +848,11 @@ fn the_batches_stay_within_their_admission() {
 }
 
 /// Products on fewer lanes than the run's workers (#763 review) hold at most
-/// what they were admitted. A dirty cube's products scratch grows with its
-/// lanes; the ceiling rises from 1 MiB until the cube runs on all four
-/// workers. Every run, refused or completed, keeps the law, and on some
-/// completed run the products took fewer lanes than the workers.
+/// what they were admitted. A 512² dirty cube's products scratch grows faster
+/// with its lanes than gridding grows with workers (#728); the ceiling rises
+/// from 1 MiB until the cube runs on all four workers. Every run, refused or
+/// completed, keeps the law, and on some completed run the products took fewer
+/// lanes than the workers.
 #[test]
 fn products_on_fewer_lanes_stay_within_their_admission() {
     if !alone("products_on_fewer_lanes_stay_within_their_admission") {
@@ -863,16 +864,17 @@ fn products_on_fewer_lanes_stay_within_their_admission() {
     let dirty = cube(
         &measurement_set,
         &root.path().join("dirty"),
-        json!({ "niter": 0 }),
+        json!({ "niter": 0, "imsize": 512 }),
     );
     let mut breaches = Vec::new();
     let mut fewer_lanes = None;
     let mut memory = 1 << 20;
-    for _ in 0..64 {
+    for _ in 0..96 {
         let label = format!("dirty cube at {memory} bytes");
         eprintln!("{label}");
         let measured = measure(&dirty, 4, memory);
         breaches.extend(admission_breach(&label, &measured));
+        let slack = memory.saturating_sub(held_by_process()).max(16 << 20);
         match &measured.outcome {
             Ok(outcome) => {
                 let summary = &outcome.summary;
@@ -882,7 +884,7 @@ fn products_on_fewer_lanes_stay_within_their_admission() {
                 if outcome.workers == 4 {
                     break;
                 }
-                memory += memory / 8;
+                memory += slack / 8;
             }
             Err(ApplicationDispatchError::Admission(Admission {
                 required,
@@ -890,7 +892,7 @@ fn products_on_fewer_lanes_stay_within_their_admission() {
                 ..
             })) => {
                 let gap = required - available;
-                memory += (gap + gap.div_ceil(3)).max(memory / 8);
+                memory += (gap + gap.div_ceil(3)).max(slack / 8);
             }
             Err(error) => panic!("only admission refuses a small ceiling: {error}"),
         }

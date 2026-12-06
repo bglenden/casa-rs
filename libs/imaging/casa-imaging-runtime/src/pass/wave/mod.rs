@@ -196,17 +196,17 @@ enum OwnerBackend<'w> {
 }
 
 /// One image domain's share of a wave.
-struct Domain<'w> {
+struct Domain<'p, 'm> {
     router: Router,
-    owners: Vec<Owner<'w>>,
-    model: Option<&'w PreparedModelGrids>,
+    owners: Vec<Owner<'p>>,
+    model: Option<&'m PreparedModelGrids>,
     /// The wave's gridding work by anchor row when the domain is split into
     /// regions ([`Router::owner_and_work`]), for later passes' boundaries
     /// ([`Partition::regions_balanced`]).
     row_work: Option<Vec<u64>>,
 }
 
-impl Domain<'_> {
+impl Domain<'_, '_> {
     /// Add the gridding work by anchor row `chunks` placed.
     fn add_row_work(&mut self, chunks: &[Chunk]) {
         if let Some(total) = &mut self.row_work {
@@ -656,10 +656,10 @@ pub(super) const fn prediction_bytes(block: BlockShape) -> u64 {
     (block.rows * block.channels() * block.correlations * size_of::<Complex32>()) as u64
 }
 
-pub(super) struct Wave<'w, 'p> {
+pub(super) struct Wave<'w, 'm, 'p> {
     pass: &'w MajorCyclePass<'p>,
     planes: PlaneRange,
-    domains: Vec<Domain<'w>>,
+    domains: Vec<Domain<'p, 'm>>,
     native_residuals: bool,
     check_spacing: bool,
     /// What each chunk was allocated for.
@@ -667,10 +667,10 @@ pub(super) struct Wave<'w, 'p> {
     chunks: Vec<Chunk>,
     /// Each domain's operator, resampler and model, when the pass has a
     /// model.
-    predicted: Vec<PredictionDomain<'w>>,
+    predicted: Vec<PredictionDomain<'m>>,
     /// The model at the block's native cells, which the wave forms on the
     /// same slices of chunks as it places.
-    prediction: BlockPrediction<'w>,
+    prediction: BlockPrediction<'p>,
     samples: u64,
     /// The pass's kept weights and whether an earlier pass filled them.
     weights: Option<(&'w WeightCache, bool)>,
@@ -685,6 +685,16 @@ pub(super) struct Wave<'w, 'p> {
     /// Wall time in the wave's stages: predicting the native model,
     /// placing samples on the chunks, and accumulating them by owner;
     /// reported beside a region pass's strips (#736).
+    stages: WaveStages,
+}
+
+/// A wave after gridding, prediction and weight-image flushing have completed
+/// and dropped their scratch buffers and model grids, leaving only each
+/// domain's accumulators to merge, transform and log (#728).
+pub(super) struct GriddedWave<'w, 'p> {
+    pass: &'w MajorCyclePass<'p>,
+    planes: PlaneRange,
+    domains: Vec<Vec<Owner<'p>>>,
     stages: WaveStages,
 }
 
@@ -724,7 +734,10 @@ struct WaveStages {
     pipelined: bool,
 }
 
-impl<'w, 'p> Wave<'w, 'p> {
+impl<'w, 'm, 'p> Wave<'w, 'm, 'p>
+where
+    'p: 'm,
+{
     /// A wave over `planes` with each domain's prepared `models`, forming
     /// residuals at native channels when `native_residuals`, on `workers`
     /// workers over blocks of at most `block`. It places with
@@ -732,7 +745,7 @@ impl<'w, 'p> Wave<'w, 'p> {
     pub(super) fn new(
         pass: &'w MajorCyclePass<'p>,
         planes: PlaneRange,
-        models: Option<&'w [PreparedModelGrids]>,
+        models: Option<&'m [PreparedModelGrids]>,
         native_residuals: bool,
         block: BlockShape,
         workers: usize,
@@ -1047,17 +1060,42 @@ impl<'w, 'p> Wave<'w, 'p> {
             .collect()
     }
 
-    /// Transform the accumulated grids into this wave's normal images, one
-    /// per domain.
-    pub(super) fn finish(mut self, team: &WorkerTeam) -> Result<Vec<NormalImages>, PassError> {
+    /// Complete pending prediction and device work, release chunk and
+    /// prediction buffers, flush each owner's weight sums, and strip the
+    /// borrowed prepared model grids so the caller can free them before
+    /// merging and transforming ([`GriddedWave::finish`]).
+    pub(super) fn finish_gridding(
+        self,
+        team: &WorkerTeam,
+    ) -> Result<GriddedWave<'w, 'p>, PassError> {
+        let Self {
+            pass,
+            planes,
+            mut domains,
+            mut prediction,
+            chunks,
+            predicted,
+            cube_block_weights,
+            cube_channel_map,
+            mut stages,
+            ..
+        } = self;
         // Metal owners leave their last grid work running on the device, and
         // Metal predictors their native models: complete both, and learn
-        // whether any failed, before any accumulator is read.
-        self.prediction.complete()?;
+        // whether any failed, before freeing gridding scratch or reading any
+        // accumulator.
+        prediction.complete()?;
+        drop((
+            chunks,
+            prediction,
+            predicted,
+            cube_block_weights,
+            cube_channel_map,
+        ));
         // The weight image's last summed contributions go to the grid first:
         // accumulation, which the stages count as such.
         let flushing = std::time::Instant::now();
-        for (domain, target) in self.domains.iter_mut().zip(self.pass.domains) {
+        for (domain, target) in domains.iter_mut().zip(pass.domains) {
             let summed = std::sync::Mutex::new([0_u64; 3]);
             team.for_each_mut(&mut domain.owners, |_, owner| {
                 let totals = owner.flush_weights(target)?;
@@ -1077,7 +1115,20 @@ impl<'w, 'p> Wave<'w, 'p> {
                 );
             }
         }
-        self.stages.accumulating += flushing.elapsed();
+        stages.accumulating += flushing.elapsed();
+        Ok(GriddedWave {
+            pass,
+            planes,
+            domains: domains.into_iter().map(|domain| domain.owners).collect(),
+            stages,
+        })
+    }
+}
+
+impl<'w, 'p> GriddedWave<'w, 'p> {
+    /// Merge region owners and transform the accumulated grids into this wave's
+    /// normal images, one per domain, dropping owners before their transforms.
+    pub(super) fn finish(self, team: &WorkerTeam) -> Result<Vec<NormalImages>, PassError> {
         let pass = self.pass;
         let planes = self.planes;
         let stages = self.stages;
@@ -1086,18 +1137,17 @@ impl<'w, 'p> Wave<'w, 'p> {
             .domains
             .into_iter()
             .zip(pass.domains)
-            .map(|(mut domain, target)| {
+            .map(|(mut owners, target)| {
                 let operator = target.operator;
                 match &target.partition {
                     Partition::Planes { .. } => {
-                        team.for_each_mut(&mut domain.owners, |_, owner| {
+                        team.for_each_mut(&mut owners, |_, owner| {
                             let acc = owner.acc.take().expect("each owner finishes once");
                             owner.images = Some(operator.finish(acc)?);
                             Ok::<_, PassError>(())
                         })?;
                         Ok(concatenate(
-                            domain
-                                .owners
+                            owners
                                 .into_iter()
                                 .map(|owner| owner.images.expect("every owner finished")),
                         ))
@@ -1106,10 +1156,10 @@ impl<'w, 'p> Wave<'w, 'p> {
                         // One owner's tile is the whole grid (`Partition::regions`
                         // gives a lone region every row): it is the sum, and
                         // `finish` refuses a tile. The charge keys on the same
-                        // count (`DomainStages`).
-                        if let [owner] = domain.owners.as_mut_slice() {
+                        // count (`DomainDemand`).
+                        if let [owner] = owners.as_mut_slice() {
                             let acc = owner.acc.take().expect("each owner finishes once");
-                            drop(domain.owners);
+                            drop(owners);
                             return Ok(operator.finish(acc)?);
                         }
                         // How evenly the strips shared the gridding (#736).
@@ -1119,8 +1169,7 @@ impl<'w, 'p> Wave<'w, 'p> {
                                 .iter()
                                 .map(|region| region.rows.clone())
                                 .collect::<Vec<_>>(),
-                            domain
-                                .owners
+                            owners
                                 .iter()
                                 .map(|owner| (owner.busy.as_secs_f64() * 10.0).round() / 10.0)
                                 .collect::<Vec<_>>(),
@@ -1136,11 +1185,11 @@ impl<'w, 'p> Wave<'w, 'p> {
                                 operator.accumulator(planes, None, pass.modes)
                             },
                         );
-                        for owner in &domain.owners {
+                        for owner in &owners {
                             merged
                                 .merge_from(owner.acc.as_ref().expect("owners hold their tiles"))?;
                         }
-                        drop(domain.owners);
+                        drop(owners);
                         Ok(operator.finish(merged)?)
                     }
                 }

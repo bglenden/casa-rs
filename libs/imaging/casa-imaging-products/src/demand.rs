@@ -262,6 +262,7 @@ impl PlannedContinuumGeneration {
         };
         let storage_plan = ProductStoragePlan::new(storage_plan.maximum_channels(), workers)?;
         let windows = shapes.channels.div_ceil(storage_plan.maximum_channels());
+        let window_workers = workers.min(maximum_windows);
         let fft_threads = storage_plan.fft_threads(windows);
         let restoration_plan_bytes = if restores && fft_threads > 1 {
             casa_fft::plan_pair_bytes(fft_threads) as u64
@@ -269,7 +270,7 @@ impl PlannedContinuumGeneration {
             0
         };
         let algorithm_scratch_bytes = checked_add(
-            self.algorithm_scratch_bytes(shapes, &bounds, workers.min(maximum_windows))?,
+            self.algorithm_scratch_bytes(shapes, &bounds, window_workers)?,
             restoration_plan_bytes,
             "threaded restoration FFT plan",
         )?;
@@ -310,21 +311,63 @@ impl PlannedContinuumGeneration {
                 "Taylor generation residency",
             )?
         } else {
-            let transient_bytes = checked_add(
-                algorithm_scratch_bytes,
-                member_beam_bytes,
-                "active member preparation",
-            )?
-            .max(beam_scratch_bytes);
-            checked_add(
+            // Fit beams, prepare each member's windows with the open writer,
+            // then flush completed windows through the full writer caches (#728).
+            let beam_fitting = checked_add(
+                retained_metadata_bytes,
+                beam_scratch_bytes,
+                "product beam fitting residency",
+            )?;
+            let writer_open_bytes =
+                writer.open_residency_bytes(self, bounds.window_payload, maximum_windows > 1)?;
+            let preparing_windows = checked_add(
                 checked_add(
                     retained_metadata_bytes,
-                    transient_bytes,
-                    "product generation residency",
+                    member_beam_bytes,
+                    "product preparation metadata",
                 )?,
-                writer_bytes,
-                "product generation and writer residency",
-            )?
+                checked_add(
+                    algorithm_scratch_bytes,
+                    writer_open_bytes,
+                    "product preparation scratch and open writer",
+                )?,
+                "product window preparation residency",
+            )?;
+            let saved_mask = self.shared_saved_mask_bytes();
+            let slots_bytes = checked_add(
+                checked_mul(
+                    checked_add(
+                        bounds.window_payload,
+                        bounds.window_validity,
+                        "window slot arrays",
+                    )?,
+                    window_workers as u64,
+                    "parallel write window slots",
+                )?,
+                checked_add(
+                    saved_mask,
+                    bytes_for::<Option<crate::ProductWindow>>(
+                        window_workers,
+                        "product window slots",
+                    )?,
+                    "saved mask and slot headers",
+                )?,
+                "product writing window slots",
+            )?;
+            let writing_windows = checked_add(
+                checked_add(
+                    retained_metadata_bytes,
+                    member_beam_bytes,
+                    "product writing metadata",
+                )?,
+                checked_add(
+                    slots_bytes,
+                    writer_bytes,
+                    "product writing slots and writer",
+                )?,
+                "product window writing residency",
+            )?;
+            beam_fitting.max(preparing_windows).max(writing_windows)
         };
         Ok(ContinuumGenerationDemand {
             storage_plan,
@@ -338,6 +381,14 @@ impl PlannedContinuumGeneration {
             maximum_window_validity_bytes: bounds.window_validity,
             peak_residency_bytes,
         })
+    }
+
+    fn shared_saved_mask_bytes(&self) -> u64 {
+        let saved_mask = self.saved_residual_mask_read_bytes.unwrap_or(0);
+        match self.saved_cube_pbcor_mask {
+            Some(crate::plan::SavedPbcorMask::Existing(bytes)) => saved_mask.max(bytes),
+            _ => saved_mask,
+        }
     }
 
     /// The largest member and window arrays, and the most windows a member
@@ -395,11 +446,7 @@ impl PlannedContinuumGeneration {
         } else {
             generic_scratch_bytes(self, shapes)?
         };
-        let saved_mask = self.saved_residual_mask_read_bytes.unwrap_or(0);
-        let saved_mask = match self.saved_cube_pbcor_mask {
-            Some(crate::plan::SavedPbcorMask::Existing(bytes)) => saved_mask.max(bytes),
-            _ => saved_mask,
-        };
+        let saved_mask = self.shared_saved_mask_bytes();
         // Taylor reads the saved PB while building the family and reads
         // its saved mask later, when writing a member. Generic publication
         // retains one saved mask across all its active product windows.
@@ -433,6 +480,15 @@ impl PlannedContinuumGeneration {
                 bytes_for::<Option<crate::ProductWindow>>(window_workers, "product window slots")?,
                 "parallel product slots",
             )?;
+            if generic_requires_restoration(self) {
+                let planning = shapes
+                    .model_planes
+                    .iter()
+                    .try_fold(0_u64, |maximum, &shape| {
+                        Ok::<_, ProductsError>(maximum.max(fft_planning_bytes(shape)?))
+                    })?;
+                bytes = checked_add(bytes, planning, "restoration FFT planning")?;
+            }
         }
         Ok(bytes)
     }
@@ -524,9 +580,13 @@ impl PlannedContinuumGeneration {
             for &shape in &shapes.model_planes {
                 let cells = checked_shape_values([shape[0], shape[1], 1, 1])?;
                 let input = bytes_for::<f32>(cells, "beam real PSF")?;
-                // Paged PSFs own the decoded complex plane while converting to
-                // f32; fitting then retains only f32 and the fit workspace.
-                let conversion = bytes_for::<Complex64>(cells, "beam complex PSF")?;
+                // Paged channel-local PSFs allocate a Complex64 plane while
+                // converting to f32; resident bases borrow their slices.
+                let conversion = if shapes.basis == NormalBasis::ChannelLocal {
+                    bytes_for::<Complex64>(cells, "beam complex PSF")?
+                } else {
+                    0
+                };
                 fitting_scratch = fitting_scratch.max(
                     checked_add(conversion, input, "beam input conversion")?.max(checked_add(
                         input,
@@ -550,6 +610,15 @@ impl PlannedContinuumGeneration {
     }
 }
 
+fn generic_requires_restoration(planned: &PlannedContinuumGeneration) -> bool {
+    planned.members().iter().any(|member| {
+        matches!(
+            member.role(),
+            ProductRole::RestoredImage(_) | ProductRole::PbCorrectedImage(_)
+        )
+    })
+}
+
 fn generic_scratch_bytes(
     planned: &PlannedContinuumGeneration,
     shapes: &Shapes<'_>,
@@ -558,12 +627,7 @@ fn generic_scratch_bytes(
         member.validity() != ProductValidityRule::All
             || matches!(member.storage().pixel_mask(), ProductPixelMask::Explicit(_))
     });
-    let requires_restoration = planned.members().iter().any(|member| {
-        matches!(
-            member.role(),
-            ProductRole::RestoredImage(_) | ProductRole::PbCorrectedImage(_)
-        )
-    });
+    let requires_restoration = generic_requires_restoration(planned);
     let rescale_residual = matches!(
         shapes.problem.products().restoring_beam(),
         RestoringBeamPolicy::Fixed(_) | RestoringBeamPolicy::Common
@@ -577,26 +641,6 @@ fn generic_scratch_bytes(
         } else {
             0
         };
-        // Normalization overlaps two real planes. PB validity can keep the
-        // member's values, a real PB plane and the support under construction.
-        let mut scratch = checked_add(
-            checked_mul(plane, 2, "generic real plane pair")?,
-            validity,
-            "generic planes and validity",
-        )?;
-        if requires_restoration {
-            // Keep the model, normalized residual and one additional real
-            // plane beside the convolution workspace.
-            scratch = scratch.max(checked_add(
-                checked_mul(plane, 3, "generic restoration planes")?,
-                fft_convolution_workspace_bytes(shape, rescale_residual)?,
-                "generic restoration scratch",
-            )?);
-        }
-        // A lane visits one domain, channel and polarization at a time.
-        // Constant-basis normal primitives borrow their resident arrays. A
-        // channel-local reader can instead own the selected field, including
-        // a decoded complex plane beside the sensitivity it widens to f64.
         let normal_read = if shapes.basis == NormalBasis::ChannelLocal {
             checked_add(
                 bytes_for::<Complex64>(cells, "paged normal input")?,
@@ -608,11 +652,51 @@ fn generic_scratch_bytes(
         };
         let model_read =
             bytes_for::<casa_imaging_model::ModelSample>(cells, "generic model input plane")?;
-        maximum = maximum.max(checked_add(
-            scratch,
-            checked_add(normal_read, model_read, "generic plane read buffers")?,
-            "generic loaded planes and algorithm scratch",
-        )?);
+        let cached_spectra = if requires_restoration {
+            let spectrum = casa_fft::RealFft2::<f64>::spectrum_len(shape)
+                .ok_or(ProductsError::ResourceDemandOverflow("FFT spectrum"))?;
+            let cached = if rescale_residual { 2 } else { 1 };
+            bytes_for::<Complex64>(
+                spectrum
+                    .checked_mul(cached)
+                    .ok_or(ProductsError::ResourceDemandOverflow("FFT spectra"))?,
+                "cached restoration spectra",
+            )?
+        } else {
+            0
+        };
+        // Substage 1: reading model plane (`model_real_plane`) while holding cached spectra.
+        let model_stage = checked_add(
+            checked_add(plane, model_read, "generic model plane and sample read")?,
+            cached_spectra,
+            "generic model read and cached spectra",
+        )?;
+        // Substage 2: reading/normalizing normal planes, PB correction, and validity checks.
+        let norm_planes = if requires_restoration { 3 } else { 2 };
+        let normal_stage = checked_add(
+            checked_add(
+                checked_mul(plane, norm_planes, "generic real planes")?,
+                validity,
+                "generic planes and validity",
+            )?,
+            checked_add(
+                normal_read,
+                cached_spectra,
+                "normal read and cached spectra",
+            )?,
+            "generic normalization and validity substage",
+        )?;
+        // Substage 3: restoration FFT convolution (excluding single-process planning).
+        let mut lane = model_stage.max(normal_stage);
+        if requires_restoration {
+            let restoration_stage = checked_add(
+                checked_mul(plane, 2, "generic restoration real planes")?,
+                fft_convolution_workspace_bytes(shape, rescale_residual)?,
+                "generic restoration convolution substage",
+            )?;
+            lane = lane.max(restoration_stage);
+        }
+        maximum = maximum.max(lane);
     }
     let beam_table = match planned.primary_beam_model {
         Some(
@@ -823,15 +907,31 @@ fn taylor_restoration_workspace_bytes(
     }
     // A fixed beam, or a common beam across multiple polarizations, can
     // smooth a residual while the last term's restoring spectrum is live.
+    // `fft_convolution_workspace_bytes` accounts for the rescaled output
+    // plane when `rescale_residual` holds, so Taylor charges one real plane
+    // for the restoring kernel / in-place restored residual.
     let rescale_residual = matches!(policy, RestoringBeamPolicy::Fixed(_))
         || (policy == RestoringBeamPolicy::Common && polarizations > 1);
-    let real_planes = if rescale_residual { 2 } else { 1 };
     checked_add(
-        checked_mul(plane, real_planes, "Taylor restoration planes")?,
-        fft_convolution_workspace_bytes(shape, rescale_residual)?,
-        "Taylor convolution scratch",
+        checked_add(
+            plane,
+            fft_convolution_workspace_bytes(shape, rescale_residual)?,
+            "Taylor convolution scratch",
+        )?,
+        fft_planning_bytes(shape)?,
+        "Taylor restoration FFT planning",
     )
     .map(Some)
+}
+
+fn fft_planning_bytes(shape: [usize; 2]) -> Result<u64, ProductsError> {
+    let spectrum = casa_fft::RealFft2::<f64>::spectrum_len(shape)
+        .ok_or(ProductsError::ResourceDemandOverflow("FFT spectrum"))?;
+    let _ = spectrum
+        .checked_add(64)
+        .and_then(|values| values.checked_mul(size_of::<Complex64>()))
+        .ok_or(ProductsError::ResourceDemandOverflow("FFTW planning"))?;
+    Ok(casa_fft::planning_bytes::<f64>(spectrum))
 }
 
 fn fft_convolution_workspace_bytes(
@@ -850,18 +950,12 @@ fn fft_convolution_workspace_bytes(
             .ok_or(ProductsError::ResourceDemandOverflow("FFT spectra"))?,
         "FFT spectra",
     )?;
-    let output = bytes_for::<f32>(cells, "FFT output plane")?;
-    let planning = spectrum
-        .checked_add(64)
-        .and_then(|values| values.checked_mul(size_of::<Complex64>()))
-        .and_then(|bytes| bytes.checked_add(cells.checked_mul(size_of::<usize>())?))
-        .ok_or(ProductsError::ResourceDemandOverflow("FFTW planning"))?;
-    checked_add(
-        checked_add(spectral_bytes, output, "FFT spectra and output")?,
-        u64::try_from(planning)
-            .map_err(|_| ProductsError::ResourceDemandOverflow("FFTW planning"))?,
-        "FFT convolution workspace",
-    )
+    let output = if rescale_residual {
+        bytes_for::<f32>(cells, "FFT output plane")?
+    } else {
+        0
+    };
+    checked_add(spectral_bytes, output, "FFT spectra and output")
 }
 
 fn checked_shape_values(shape: [usize; 4]) -> Result<usize, ProductsError> {
