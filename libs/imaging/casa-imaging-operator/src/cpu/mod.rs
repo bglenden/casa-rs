@@ -4,6 +4,7 @@
 
 mod dense;
 pub(crate) mod kernel;
+mod simd;
 
 use num_complex::{Complex, Complex32, Complex64};
 
@@ -124,7 +125,7 @@ impl CpuBackend {
         (samples * npol * size_of::<Complex32>()) as u64
     }
 
-    fn grid<T: GridScalar, const COMPENSATED: bool>(
+    fn grid<T: dense::DenseGridScalar, const COMPENSATED: bool>(
         &mut self,
         block: &SampleBlock<'_>,
         cf: &dyn ConvolutionFunctionSet,
@@ -200,7 +201,7 @@ impl CpuBackend {
         Ok(())
     }
 
-    fn predict<T: GridScalar>(
+    fn predict<T: dense::DenseGridScalar>(
         &mut self,
         block: &SampleBlock<'_>,
         cf: &dyn ConvolutionFunctionSet,
@@ -219,7 +220,7 @@ impl CpuBackend {
         }
     }
 
-    fn residual<T: GridScalar, const COMPENSATED: bool>(
+    fn residual<T: dense::DenseGridScalar, const COMPENSATED: bool>(
         &mut self,
         block: &SampleBlock<'_>,
         cf: &dyn ConvolutionFunctionSet,
@@ -346,7 +347,7 @@ impl CpuBackend {
     /// gather of a grid polarization through a Mueller plane depends on
     /// neither visibility polarization, so it is made once and added to
     /// each that the plane routes (both correlations of Stokes I).
-    fn predict_sample<T: GridScalar>(
+    fn predict_sample<T: dense::DenseGridScalar>(
         &mut self,
         cf: &dyn ConvolutionFunctionSet,
         model: &PredictionGrid<'_, T>,
@@ -611,7 +612,7 @@ impl CpuBackend {
 /// Mueller plane share its taps (both correlations of Stokes I), so their
 /// values are summed and spread once; `sumwt` still adds each one's weight.
 #[allow(clippy::too_many_arguments)]
-fn spread_sample<T: GridScalar, const COMPENSATED: bool>(
+fn spread_sample<T: dense::DenseGridScalar, const COMPENSATED: bool>(
     layout: &AccumulatorLayout,
     cells: &mut [Complex<T>],
     correction: &mut [Complex32],

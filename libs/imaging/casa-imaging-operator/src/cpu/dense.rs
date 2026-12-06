@@ -28,6 +28,37 @@ pub(super) struct DenseBlock<'t> {
     pub(super) conjugate: bool,
 }
 
+/// Grid element scalar supporting zero-copy inspection as a slice of
+/// [`Complex64`] cells for SIMD dense tap kernels (`#798`).
+pub(super) trait DenseGridScalar: GridScalar {
+    fn as_f64_slice(slice: &[Complex<Self>]) -> Option<&[Complex64]>;
+    fn as_f64_slice_mut(slice: &mut [Complex<Self>]) -> Option<&mut [Complex64]>;
+}
+
+impl DenseGridScalar for f64 {
+    #[inline(always)]
+    fn as_f64_slice(slice: &[Complex<Self>]) -> Option<&[Complex64]> {
+        Some(slice)
+    }
+
+    #[inline(always)]
+    fn as_f64_slice_mut(slice: &mut [Complex<Self>]) -> Option<&mut [Complex64]> {
+        Some(slice)
+    }
+}
+
+impl DenseGridScalar for f32 {
+    #[inline(always)]
+    fn as_f64_slice(_slice: &[Complex<Self>]) -> Option<&[Complex64]> {
+        None
+    }
+
+    #[inline(always)]
+    fn as_f64_slice_mut(_slice: &mut [Complex<Self>]) -> Option<&mut [Complex64]> {
+        None
+    }
+}
+
 /// Heap bytes allocated lazily per backend when a ramped dense kernel runs.
 pub(super) const RAMP_CACHE_BYTES: u64 = std::mem::size_of::<RampCacheInner>() as u64;
 
@@ -200,20 +231,20 @@ pub(super) fn oriented(tap: Complex32, conjugate: bool) -> Complex64 {
 }
 
 #[inline(always)]
-fn oriented_const<const CONJ: bool>(tap: Complex32) -> Complex64 {
+pub(super) fn oriented_const<const CONJ: bool>(tap: Complex32) -> Complex64 {
     let tap = Complex64::new(f64::from(tap.re), f64::from(tap.im));
     if CONJ { tap.conj() } else { tap }
 }
 
 /// `conj(oriented_const::<CONJ>(tap))`: conjugates when `!CONJ`.
 #[inline(always)]
-fn oriented_conj_const<const CONJ: bool>(tap: Complex32) -> Complex64 {
+pub(super) fn oriented_conj_const<const CONJ: bool>(tap: Complex32) -> Complex64 {
     let tap = Complex64::new(f64::from(tap.re), f64::from(tap.im));
     if CONJ { tap } else { tap.conj() }
 }
 
 #[inline(always)]
-pub(super) fn spread_dense<T: GridScalar, const COMPENSATED: bool>(
+pub(super) fn spread_dense<T: DenseGridScalar, const COMPENSATED: bool>(
     grid: &mut [Complex<T>],
     correction: &mut [Complex32],
     block: &DenseBlock<'_>,
@@ -244,8 +275,71 @@ pub(super) fn spread_dense<T: GridScalar, const COMPENSATED: bool>(
     }
 }
 
+#[cfg(test)]
+pub(super) fn spread_dense_scalar<T: GridScalar, const COMPENSATED: bool>(
+    grid: &mut [Complex<T>],
+    correction: &mut [Complex32],
+    block: &DenseBlock<'_>,
+    ramp: Option<PreparedRamp<'_>>,
+    value: Complex<T>,
+) {
+    match (ramp, block.conjugate) {
+        (Some(ramp), false) => {
+            spread_dense_scalar_mode::<T, true, false, COMPENSATED>(
+                grid, correction, block, ramp, value,
+            );
+        }
+        (Some(ramp), true) => {
+            spread_dense_scalar_mode::<T, true, true, COMPENSATED>(
+                grid, correction, block, ramp, value,
+            );
+        }
+        (None, false) => spread_dense_scalar_mode::<T, false, false, COMPENSATED>(
+            grid,
+            correction,
+            block,
+            PreparedRamp::NONE,
+            value,
+        ),
+        (None, true) => spread_dense_scalar_mode::<T, false, true, COMPENSATED>(
+            grid,
+            correction,
+            block,
+            PreparedRamp::NONE,
+            value,
+        ),
+    }
+}
+
 #[inline(always)]
 fn spread_dense_mode<
+    T: DenseGridScalar,
+    const RAMPED: bool,
+    const CONJ: bool,
+    const COMPENSATED: bool,
+>(
+    grid: &mut [Complex<T>],
+    correction: &mut [Complex32],
+    block: &DenseBlock<'_>,
+    ramp: PreparedRamp<'_>,
+    value: Complex<T>,
+) {
+    if !COMPENSATED
+        && let Some(grid_f64) = T::as_f64_slice_mut(grid)
+        && super::simd::try_spread_f64::<RAMPED, CONJ>(
+            grid_f64,
+            block,
+            ramp,
+            Complex64::new(value.re.into_f64(), value.im.into_f64()),
+        )
+    {
+        return;
+    }
+    spread_dense_scalar_mode::<T, RAMPED, CONJ, COMPENSATED>(grid, correction, block, ramp, value);
+}
+
+#[inline(always)]
+fn spread_dense_scalar_mode<
     T: GridScalar,
     const RAMPED: bool,
     const CONJ: bool,
@@ -447,7 +541,7 @@ fn spread_dense_multi_segment<
 /// Spread two Taylor-term planes `(grid0, grid1)` in one pass over the dense
 /// taps when compensation is disabled (`GridPrecision::F64`).
 #[inline(always)]
-pub(super) fn spread_dense_pair<T: GridScalar>(
+pub(super) fn spread_dense_pair<T: DenseGridScalar>(
     grid0: &mut [Complex<T>],
     grid1: &mut [Complex<T>],
     block: &DenseBlock<'_>,
@@ -481,8 +575,64 @@ pub(super) fn spread_dense_pair<T: GridScalar>(
     }
 }
 
+#[cfg(test)]
+pub(super) fn spread_dense_pair_scalar<T: GridScalar>(
+    grid0: &mut [Complex<T>],
+    grid1: &mut [Complex<T>],
+    block: &DenseBlock<'_>,
+    ramp: Option<PreparedRamp<'_>>,
+    value0: Complex64,
+    scale1: f64,
+) {
+    match (ramp, block.conjugate) {
+        (Some(ramp), false) => {
+            spread_dense_pair_scalar_mode::<T, true, false>(
+                grid0, grid1, block, ramp, value0, scale1,
+            );
+        }
+        (Some(ramp), true) => {
+            spread_dense_pair_scalar_mode::<T, true, true>(
+                grid0, grid1, block, ramp, value0, scale1,
+            );
+        }
+        (None, false) => spread_dense_pair_scalar_mode::<T, false, false>(
+            grid0,
+            grid1,
+            block,
+            PreparedRamp::NONE,
+            value0,
+            scale1,
+        ),
+        (None, true) => spread_dense_pair_scalar_mode::<T, false, true>(
+            grid0,
+            grid1,
+            block,
+            PreparedRamp::NONE,
+            value0,
+            scale1,
+        ),
+    }
+}
+
 #[inline(always)]
-fn spread_dense_pair_mode<T: GridScalar, const RAMPED: bool, const CONJ: bool>(
+fn spread_dense_pair_mode<T: DenseGridScalar, const RAMPED: bool, const CONJ: bool>(
+    grid0: &mut [Complex<T>],
+    grid1: &mut [Complex<T>],
+    block: &DenseBlock<'_>,
+    ramp: PreparedRamp<'_>,
+    value0: Complex64,
+    scale1: f64,
+) {
+    if let (Some(g0), Some(g1)) = (T::as_f64_slice_mut(grid0), T::as_f64_slice_mut(grid1))
+        && super::simd::try_spread_pair_f64::<RAMPED, CONJ>(g0, g1, block, ramp, value0, scale1)
+    {
+        return;
+    }
+    spread_dense_pair_scalar_mode::<T, RAMPED, CONJ>(grid0, grid1, block, ramp, value0, scale1);
+}
+
+#[inline(always)]
+fn spread_dense_pair_scalar_mode<T: GridScalar, const RAMPED: bool, const CONJ: bool>(
     grid0: &mut [Complex<T>],
     grid1: &mut [Complex<T>],
     block: &DenseBlock<'_>,
@@ -643,7 +793,7 @@ fn spread_dense_pair_multi_segment<T: GridScalar, const RAMPED: bool, const CONJ
 }
 
 #[inline(always)]
-pub(super) fn gather_dense<T: GridScalar>(
+pub(super) fn gather_dense<T: DenseGridScalar>(
     grid: &[Complex<T>],
     block: &DenseBlock<'_>,
     ramp: Option<PreparedRamp<'_>>,
@@ -656,8 +806,38 @@ pub(super) fn gather_dense<T: GridScalar>(
     }
 }
 
+#[cfg(test)]
+pub(super) fn gather_dense_scalar<T: GridScalar>(
+    grid: &[Complex<T>],
+    block: &DenseBlock<'_>,
+    ramp: Option<PreparedRamp<'_>>,
+) -> Complex64 {
+    match (ramp, block.conjugate) {
+        (Some(ramp), false) => gather_dense_scalar_mode::<T, true, false>(grid, block, ramp),
+        (Some(ramp), true) => gather_dense_scalar_mode::<T, true, true>(grid, block, ramp),
+        (None, false) => {
+            gather_dense_scalar_mode::<T, false, false>(grid, block, PreparedRamp::NONE)
+        }
+        (None, true) => gather_dense_scalar_mode::<T, false, true>(grid, block, PreparedRamp::NONE),
+    }
+}
+
 #[inline(always)]
-fn gather_dense_mode<T: GridScalar, const RAMPED: bool, const CONJ: bool>(
+fn gather_dense_mode<T: DenseGridScalar, const RAMPED: bool, const CONJ: bool>(
+    grid: &[Complex<T>],
+    block: &DenseBlock<'_>,
+    ramp: PreparedRamp<'_>,
+) -> Complex64 {
+    if let Some(grid_f64) = T::as_f64_slice(grid)
+        && let Some(sum) = super::simd::try_gather_f64::<RAMPED, CONJ>(grid_f64, block, ramp)
+    {
+        return sum;
+    }
+    gather_dense_scalar_mode::<T, RAMPED, CONJ>(grid, block, ramp)
+}
+
+#[inline(always)]
+fn gather_dense_scalar_mode<T: GridScalar, const RAMPED: bool, const CONJ: bool>(
     grid: &[Complex<T>],
     block: &DenseBlock<'_>,
     ramp: PreparedRamp<'_>,
@@ -783,7 +963,7 @@ fn gather_dense_multi_segment<T: GridScalar, const RAMPED: bool, const CONJ: boo
 /// Gather and combine two Taylor-term model planes `(grid0, grid1)` in a
 /// single pass over the dense taps.
 #[inline(always)]
-pub(super) fn gather_dense_pair<T: GridScalar>(
+pub(super) fn gather_dense_pair<T: DenseGridScalar>(
     grid0: &[Complex<T>],
     grid1: &[Complex<T>],
     block: &DenseBlock<'_>,
@@ -814,8 +994,57 @@ pub(super) fn gather_dense_pair<T: GridScalar>(
     }
 }
 
+#[cfg(test)]
+pub(super) fn gather_dense_pair_scalar<T: GridScalar>(
+    grid0: &[Complex<T>],
+    grid1: &[Complex<T>],
+    block: &DenseBlock<'_>,
+    ramp: Option<PreparedRamp<'_>>,
+    powers: [f64; 2],
+) -> Complex64 {
+    match (ramp, block.conjugate) {
+        (Some(ramp), false) => {
+            gather_dense_pair_scalar_mode::<T, true, false>(grid0, grid1, block, ramp, powers)
+        }
+        (Some(ramp), true) => {
+            gather_dense_pair_scalar_mode::<T, true, true>(grid0, grid1, block, ramp, powers)
+        }
+        (None, false) => gather_dense_pair_scalar_mode::<T, false, false>(
+            grid0,
+            grid1,
+            block,
+            PreparedRamp::NONE,
+            powers,
+        ),
+        (None, true) => gather_dense_pair_scalar_mode::<T, false, true>(
+            grid0,
+            grid1,
+            block,
+            PreparedRamp::NONE,
+            powers,
+        ),
+    }
+}
+
 #[inline(always)]
-fn gather_dense_pair_mode<T: GridScalar, const RAMPED: bool, const CONJ: bool>(
+fn gather_dense_pair_mode<T: DenseGridScalar, const RAMPED: bool, const CONJ: bool>(
+    grid0: &[Complex<T>],
+    grid1: &[Complex<T>],
+    block: &DenseBlock<'_>,
+    ramp: PreparedRamp<'_>,
+    powers: [f64; 2],
+) -> Complex64 {
+    if let (Some(g0), Some(g1)) = (T::as_f64_slice(grid0), T::as_f64_slice(grid1))
+        && let Some(sum) =
+            super::simd::try_gather_pair_f64::<RAMPED, CONJ>(g0, g1, block, ramp, powers)
+    {
+        return sum;
+    }
+    gather_dense_pair_scalar_mode::<T, RAMPED, CONJ>(grid0, grid1, block, ramp, powers)
+}
+
+#[inline(always)]
+fn gather_dense_pair_scalar_mode<T: GridScalar, const RAMPED: bool, const CONJ: bool>(
     grid0: &[Complex<T>],
     grid1: &[Complex<T>],
     block: &DenseBlock<'_>,

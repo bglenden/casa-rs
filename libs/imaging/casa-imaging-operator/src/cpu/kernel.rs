@@ -14,7 +14,8 @@
 use num_complex::{Complex, Complex32, Complex64};
 
 use super::dense::{
-    self, PreparedRamp, RampCache, dense_tile, dense_tile_index, fine_fraction, oriented,
+    self, DenseGridScalar, PreparedRamp, RampCache, dense_tile, dense_tile_index, fine_fraction,
+    oriented,
 };
 use crate::accumulator::{GridScalar, Tile};
 use crate::convolution::TapLayout;
@@ -25,7 +26,7 @@ use crate::geometry::CellLocation;
 /// `mueller`.
 #[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn spread<T: GridScalar, const COMPENSATED: bool>(
+pub(super) fn spread<T: DenseGridScalar, const COMPENSATED: bool>(
     grid: &mut [Complex<T>],
     correction: &mut [Complex32],
     tile: Tile,
@@ -46,7 +47,7 @@ pub(super) fn spread<T: GridScalar, const COMPENSATED: bool>(
 
 /// [`spread`] using a caller-prepared pointing ramp.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn spread_prepared<T: GridScalar, const COMPENSATED: bool>(
+pub(super) fn spread_prepared<T: DenseGridScalar, const COMPENSATED: bool>(
     grid: &mut [Complex<T>],
     correction: &mut [Complex32],
     tile: Tile,
@@ -124,7 +125,7 @@ pub(super) fn spread_prepared<T: GridScalar, const COMPENSATED: bool>(
 /// Spread two uncompensated Taylor-term grids `(grid0, grid1)` over dense taps
 /// using one pass over taps and a caller-prepared pointing ramp.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn spread_pair_prepared<T: GridScalar>(
+pub(super) fn spread_pair_prepared<T: DenseGridScalar>(
     grid0: &mut [Complex<T>],
     grid1: &mut [Complex<T>],
     tile: Tile,
@@ -173,7 +174,7 @@ pub(super) fn spread_pair_prepared<T: GridScalar>(
 /// [`spread`] adds each tap, so they take the values a whole support would
 /// give them.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn spread_clipped_prepared<T: GridScalar, const COMPENSATED: bool>(
+pub(super) fn spread_clipped_prepared<T: DenseGridScalar, const COMPENSATED: bool>(
     grid: &mut [Complex<T>],
     correction: &mut [Complex32],
     (tile, cells): (Tile, CellBox),
@@ -236,7 +237,7 @@ pub(super) fn spread_clipped_prepared<T: GridScalar, const COMPENSATED: bool>(
 
 /// `Σ conj(tap') · grid` over the support through Mueller plane `mueller`.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn gather<T: GridScalar>(
+pub(super) fn gather<T: DenseGridScalar>(
     grid: &[Complex<T>],
     tile: Tile,
     location: CellLocation,
@@ -252,7 +253,7 @@ pub(super) fn gather<T: GridScalar>(
 
 /// [`gather`] using a caller-prepared pointing ramp.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn gather_prepared<T: GridScalar>(
+pub(super) fn gather_prepared<T: DenseGridScalar>(
     grid: &[Complex<T>],
     tile: Tile,
     location: CellLocation,
@@ -310,7 +311,7 @@ pub(super) fn gather_prepared<T: GridScalar>(
 /// Gather and combine two Taylor-term planes `(grid0, grid1)` in one pass
 /// over dense taps using a caller-prepared pointing ramp.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn gather_pair_prepared<T: GridScalar>(
+pub(super) fn gather_pair_prepared<T: DenseGridScalar>(
     grid0: &[Complex<T>],
     grid1: &[Complex<T>],
     tile: Tile,
@@ -682,7 +683,7 @@ mod tests {
     /// through [`oriented`]. A zero gradient must be the unramped arithmetic
     /// exactly; otherwise each spread cell is within `spread_tolerance`
     /// and the gather within 1e-12 per tap.
-    fn ramp_case<T: GridScalar>(
+    fn ramp_case<T: DenseGridScalar>(
         (support, gradient, offsets, conjugate): ([usize; 2], [f32; 2], [u16; 2], bool),
         spread_tolerance: f64,
         origin_shift: u8,
