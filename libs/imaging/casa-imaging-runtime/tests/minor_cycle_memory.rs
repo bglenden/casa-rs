@@ -12,6 +12,7 @@
 //! held at one channel and 522,792 at 512 against 21,184 admitted at
 //! every count). A global allocator applies to this test binary alone.
 
+mod minor_cycle_memory_cases;
 #[path = "../../casa-imaging-deconvolution/tests/support/problems.rs"]
 mod problems;
 #[path = "../../casa-imaging-deconvolution/tests/support/synthetic_pass.rs"]
@@ -205,7 +206,7 @@ fn a_minor_cycle_holds_at_most_its_admission_whatever_its_planes() {
             &POLICY,
             &Demand {
                 phase: "minor cycle",
-                memory: run_bytes(&completion, &setup, &controls, &cache, 1),
+                memory: run_bytes(&completion, &masks, &setup, &controls, &cache, 1),
             },
         )
         .expect("admitted");
@@ -318,7 +319,7 @@ fn a_solve_measuring_through_a_beam_holds_at_most_its_admission() {
         &POLICY,
         &Demand {
             phase: "minor cycle",
-            memory: run_bytes(&completion, &setup, &controls, &cache, 1),
+            memory: run_bytes(&completion, &masks, &setup, &controls, &cache, 1),
         },
     )
     .expect("admitted");
@@ -907,17 +908,17 @@ fn measure_clark(
         residual_pixel_mask: false,
         pbmask: 0.0,
     };
-    let layout = MinorLayout::of(completion.normal_state());
-    let empty_budget = run_bytes_for(&layout, &setup, 0, 0, workers);
-    let component_budget = run_bytes_for(&layout, &setup, 300, 0, workers);
-    assert!(
-        component_budget > empty_budget,
-        "more possible components need a larger solve admission: {empty_budget} vs {component_budget}"
-    );
     let masks = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
         coordinate: problem.geometry().domains()[0].direction(),
     }])
     .expect("mask");
+    let layout = MinorLayout::of(completion.normal_state());
+    let empty_budget = run_bytes_for(&layout, &masks, &setup, 0, 0, workers);
+    let component_budget = run_bytes_for(&layout, &masks, &setup, 300, 0, workers);
+    assert!(
+        component_budget > empty_budget,
+        "more possible components need a larger solve admission: {empty_budget} vs {component_budget}"
+    );
     let controls = CycleControls {
         iterations: 300,
         threshold: 0.0,
@@ -935,7 +936,7 @@ fn measure_clark(
         &POLICY,
         &Demand {
             phase: "minor cycle",
-            memory: run_bytes(&completion, &setup, &controls, &cache, workers),
+            memory: run_bytes(&completion, &masks, &setup, &controls, &cache, workers),
         },
     )
     .expect("admit");
@@ -1141,8 +1142,8 @@ fn a_dense_mem_cycle_stays_within_solve_and_result_admissions() {
         let prepared = prepare_minor_cycle(&completion, &masks, &setup, &mut cache, &team).unwrap();
         let mut no_solver = setup.clone();
         no_solver.algorithm = ReconstructionAlgorithm::Dirty;
-        let planned = run_bytes(&completion, &setup, &controls, &cache, 1);
-        let base = run_bytes(&completion, &no_solver, &controls, &cache, 1);
+        let planned = run_bytes(&completion, &masks, &setup, &controls, &cache, 1);
+        let base = run_bytes(&completion, &masks, &no_solver, &controls, &cache, 1);
         assert_eq!(
             planned - base,
             casa_imaging_deconvolution::mem_plane_bytes(
@@ -1156,7 +1157,7 @@ fn a_dense_mem_cycle_stays_within_solve_and_result_admissions() {
             &POLICY,
             &Demand {
                 phase: "minor cycle",
-                memory: run_bytes(&completion, &setup, &controls, &cache, 1),
+                memory: run_bytes(&completion, &masks, &setup, &controls, &cache, 1),
             },
         )
         .unwrap();
@@ -1183,7 +1184,11 @@ fn a_dense_mem_cycle_stays_within_solve_and_result_admissions() {
         assert_eq!(outcome.dense.len(), channels);
         assert_eq!(
             outcome.results.memory(),
-            MinorLayout::of(completion.normal_state()).result_bytes(&setup, controls.iterations)
+            MinorLayout::of(completion.normal_state()).result_bytes(
+                &setup,
+                &masks,
+                controls.iterations
+            )
         );
     }
 }
@@ -1240,7 +1245,7 @@ fn cached_multiscale_and_mtmfs_fit_admission_and_match_fresh_solves() {
             &POLICY,
             &Demand {
                 phase: "minor cycle",
-                memory: run_bytes(&completion, &setup, &controls, &cache, 2),
+                memory: run_bytes(&completion, &masks, &setup, &controls, &cache, 2),
             },
         )
         .unwrap();
@@ -1353,7 +1358,7 @@ fn assert_cached_single_plane_cycles(
     // Cycle 1: cold solve builds and retains Prepared.
     let prepared =
         prepare_minor_cycle(&completion, &mask_plans, &setup, &mut cache, &team).unwrap();
-    let cold_admit = run_bytes(&completion, &setup, controls, &cache, workers);
+    let cold_admit = run_bytes(&completion, &mask_plans, &setup, controls, &cache, workers);
     ADMITTED.store(held(), Ordering::Relaxed);
     let mut solving = admit(
         &HOST,
@@ -1397,7 +1402,7 @@ fn assert_cached_single_plane_cycles(
     // Cycle 2: warm solve reuses Prepared with smaller solve admission.
     let prepared2 =
         prepare_minor_cycle(&completion, &mask_plans, &setup, &mut cache, &team).unwrap();
-    let warm_admit = run_bytes(&completion, &setup, controls, &cache, workers);
+    let warm_admit = run_bytes(&completion, &mask_plans, &setup, controls, &cache, workers);
     assert!(
         warm_admit < cold_admit,
         "{label} workers={workers}: warm admission {warm_admit} must be below cold {cold_admit}"

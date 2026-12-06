@@ -5,7 +5,9 @@
 use crate::Error;
 use crate::controller::{CycleControls, PlaneControl, PlaneStatistics, PlaneStop};
 use crate::plane::PlaneShape;
-use crate::solver::{Candidate, Delta, MinorCycleView, Next, Solver};
+use crate::solver::{
+    Candidate, DELTA_TERM_HEADER_BYTES, Delta, MinorCycleView, Next, Solver, delta_dense_threshold,
+};
 
 /// One model term of one accepted component, for diagnostics: a multi-term
 /// component gives one record per Taylor term.
@@ -78,12 +80,27 @@ pub fn solve_bytes<S: Solver>(
     components: usize,
     trace: usize,
 ) -> u64 {
+    solve_bytes_in_support(solver, shape, terms, components, trace, shape.len())
+}
+
+/// Like [`solve_bytes`], with updated pixels per term capped at `max_cells`
+/// (from static mask support dilation).
+#[must_use]
+pub fn solve_bytes_in_support<S: Solver>(
+    solver: &S,
+    shape: PlaneShape,
+    terms: usize,
+    components: usize,
+    trace: usize,
+    max_cells: usize,
+) -> u64 {
     solve_bytes_with_working(
         solver,
         shape,
         terms,
         components,
         trace,
+        max_cells,
         solver.working_bytes(shape, terms),
     )
 }
@@ -98,12 +115,27 @@ pub fn solve_bytes_prepared<S: Solver>(
     components: usize,
     trace: usize,
 ) -> u64 {
+    solve_bytes_prepared_in_support(solver, shape, terms, components, trace, shape.len())
+}
+
+/// Like [`solve_bytes_prepared`], with updated pixels per term capped at
+/// `max_cells` (from static mask support dilation).
+#[must_use]
+pub fn solve_bytes_prepared_in_support<S: Solver>(
+    solver: &S,
+    shape: PlaneShape,
+    terms: usize,
+    components: usize,
+    trace: usize,
+    max_cells: usize,
+) -> u64 {
     solve_bytes_with_working(
         solver,
         shape,
         terms,
         components,
         trace,
+        max_cells,
         solver.working_bytes_prepared(shape, terms),
     )
 }
@@ -114,13 +146,46 @@ fn solve_bytes_with_working<S: Solver>(
     terms: usize,
     components: usize,
     trace: usize,
+    max_cells: usize,
     working: u64,
 ) -> u64 {
-    let entries = 2 * update_entries(solver, shape, terms, components) as u64;
+    let cells = update_cells(solver, shape, components, max_cells);
     (terms * shape.len() * size_of::<f64>()) as u64
-        + entries * DELTA_ENTRY_BYTES
+        + delta_pair_bytes(shape, terms, cells)
         + (trace.next_power_of_two() * size_of::<Component>()) as u64
         + working
+}
+
+/// Peak heap bytes of the cycle's and step's [`Delta`] pair (including one
+/// term's sparse-to-dense promotion transient) when each term updates at most
+/// `cells_per_term` pixels.
+fn delta_pair_bytes(shape: PlaneShape, terms: usize, cells_per_term: usize) -> u64 {
+    let headers = 2 * (terms as u64) * DELTA_TERM_HEADER_BYTES;
+    if cells_per_term == 0 {
+        return headers;
+    }
+    let plane_len = shape.len();
+    if plane_len >= 36 && cells_per_term < delta_dense_threshold(plane_len) {
+        headers + 2 * (terms as u64) * (cells_per_term as u64) * DELTA_ENTRY_BYTES
+    } else {
+        let plane = (plane_len * size_of::<f64>()) as u64;
+        let promote = if plane_len >= 36 { plane } else { 0 };
+        headers + (2 * (terms as u64) * plane) + promote
+    }
+}
+
+/// Distinct pixels per term that `components` accepted components can touch at
+/// most on `shape`, capped at `max_cells` and at `shape.len()`.
+#[must_use]
+pub fn update_cells<S: Solver>(
+    solver: &S,
+    shape: PlaneShape,
+    components: usize,
+    max_cells: usize,
+) -> usize {
+    components
+        .saturating_mul(solver.component_cells(shape))
+        .min(max_cells.min(shape.len()))
 }
 
 /// Entries a [`Delta`] of `terms` terms holds at most after `components`
@@ -134,10 +199,7 @@ pub fn update_entries<S: Solver>(
     terms: usize,
     components: usize,
 ) -> usize {
-    let cells = components
-        .saturating_mul(solver.component_cells(shape))
-        .min(shape.len());
-    terms.saturating_mul(cells)
+    terms.saturating_mul(update_cells(solver, shape, components, shape.len()))
 }
 
 /// Run one plane's minor cycle with a fresh PSF preparation.
@@ -185,7 +247,7 @@ pub fn run_plane_prepared<S: Solver>(
     let start_peak = statistics.peak();
     let mut control = PlaneControl::new(cycle, statistics, start_peak);
     let mut outcome = PlaneOutcome {
-        delta: Delta::new(view.residual.len()),
+        delta: Delta::for_plane(view.residual.len(), view.shape.len()),
         iterations: 0,
         components: 0,
         absolute_flux: 0.0,
@@ -265,7 +327,7 @@ fn run_step<S: Solver>(
     outcome: &mut PlaneOutcome,
 ) -> Result<usize, Error> {
     let mut state = solver.initialize(prepared, view, residual, threshold)?;
-    let mut delta = Delta::new(residual.len());
+    let mut delta = Delta::for_plane(residual.len(), view.shape.len());
     let limit = budget + solver.extra_iterations();
     let mut components = 0;
     let mut charged_stop = 0;
@@ -302,7 +364,11 @@ fn run_step<S: Solver>(
     let end = solver.finalize(prepared, state, view, residual, &delta)?;
     outcome.peak = end.peak;
     outcome.refreshes += end.refreshes;
-    outcome.delta.merge(&delta);
+    if outcome.delta.is_empty() {
+        outcome.delta = delta;
+    } else {
+        outcome.delta.merge(&delta);
+    }
     outcome.components += components;
     let charged = components.min(budget) + charged_stop;
     outcome.iterations += charged;

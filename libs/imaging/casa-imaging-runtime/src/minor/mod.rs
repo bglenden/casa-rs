@@ -19,10 +19,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use casa_imaging_deconvolution::{
-    AutoMaskEvidence, AutoMaskPlane, AutoMaskSource, DenseModelPlane, FinalNormalState,
-    ImageDomainReconstructionMaskPlans, ImageDomainReconstructionMasks, MajorCycleCompletion,
-    MaskError, MaskPlaneKey, MaskSources, ModelGeneration, ModelLifecycle, ModelLifecycleError,
-    NoiseEstimate, NormalBasis, NormalStateError, SpectralChannelValidity, robust_noise,
+    AutoMaskEvidence, AutoMaskPlane, AutoMaskSource, DENSE_UPDATE_CHUNK_SAMPLES, DenseModelPlane,
+    FinalNormalState, ImageDomainReconstructionMaskPlans, ImageDomainReconstructionMasks,
+    MajorCycleCompletion, MaskError, MaskPlaneKey, MaskSources, ModelGeneration, ModelLifecycle,
+    ModelLifecycleError, NoiseEstimate, NormalBasis, NormalStateError, SpectralChannelValidity,
+    robust_noise,
 };
 use casa_imaging_deconvolution::{
     Clark, ClarkPrepared, Component, CycleControls, Delta, Hogbom, MinorCycleView, Multiscale,
@@ -31,7 +32,7 @@ use casa_imaging_deconvolution::{
     run_plane, run_plane_prepared,
 };
 use casa_imaging_model::{
-    HogbomIterationAccounting, ModelCell, ModelDeltaTerm, ModelSupport, ModelValue,
+    HogbomIterationAccounting, ModelCell, ModelDeltaTerm, ModelSample, ModelSupport, ModelValue,
     ReconstructionAlgorithm,
 };
 use casa_imaging_products::{
@@ -54,7 +55,7 @@ pub use layout::{
     MinorLayout, mask_bytes, prepare_bytes, prepare_bytes_for, psf_cache_bytes, run_bytes,
     run_bytes_for,
 };
-use mem::{dense_result_bytes, dense_result_slots, solve_mem};
+use mem::solve_mem;
 pub use prepare::{prepare_minor_cycle, prepare_minor_cycle_with_residual_masks};
 use psfs::{measure_psfs, saved_beam, saved_psf_beam, single_psf_peak};
 pub use rows::PlaneCycleRow;
@@ -215,6 +216,19 @@ impl PsfCache {
     }
 }
 
+/// Peak heap bytes one sparse `(index, ModelDeltaTerm)` entry holds across a
+/// solve, cycle merge, and model-lifecycle queuing (`168` bytes).
+pub const RESULT_TERM_BYTES: u64 = {
+    let entry = size_of::<(usize, ModelDeltaTerm)>();
+    let merged = 2 * entry;
+    let queued = size_of::<ModelDeltaTerm>() + ModelLifecycle::QUEUED_TERM_BYTES;
+    (if merged > queued { merged } else { queued }) as u64
+};
+
+/// Heap bytes retained per plane for up to [`TRACE`] traced components.
+const RESULT_TRACE_BYTES: u64 =
+    (TRACE * (size_of::<Component>() + size_of::<TracedComponent>())) as u64;
+
 /// Bytes the model terms of one solved plane hold, charged as the plane
 /// finishes ([`run_minor_cycle`]): for each of `terms` terms its record and
 /// its copy while the cycle merges every plane's terms in model order,
@@ -223,11 +237,31 @@ impl PsfCache {
 /// records.
 #[must_use]
 pub const fn result_bytes(terms: usize) -> u64 {
-    let entry = size_of::<(usize, ModelDeltaTerm)>();
-    let merged = 2 * entry;
-    let queued = size_of::<ModelDeltaTerm>() + ModelLifecycle::QUEUED_TERM_BYTES;
-    let per_term = if merged > queued { merged } else { queued };
-    (terms * per_term + TRACE * (size_of::<Component>() + size_of::<TracedComponent>())) as u64
+    (terms as u64)
+        .saturating_mul(RESULT_TERM_BYTES)
+        .saturating_add(RESULT_TRACE_BYTES)
+}
+
+/// Heap bytes held by one dense plane increment across a solve and cycle
+/// merge (`f64` plane moved without copy, plus its slot in `Solved::dense`
+/// and the merged `Vec<DenseModelPlane>`).
+#[must_use]
+pub const fn dense_plane_bytes(shape: PlaneShape) -> u64 {
+    (shape.len() as u64)
+        .saturating_mul(size_of::<f64>() as u64)
+        .saturating_add((2 * size_of::<DenseModelPlane>()) as u64)
+}
+
+/// Heap bytes held by the single `1 MiB`-bounded [`ModelSample`] window when
+/// [`ModelLifecycle::prepare_final_updates`] applies any dense planes.
+#[must_use]
+pub const fn dense_window_bytes(shape: PlaneShape) -> u64 {
+    let samples = if shape.len() < DENSE_UPDATE_CHUNK_SAMPLES {
+        shape.len()
+    } else {
+        DENSE_UPDATE_CHUNK_SAMPLES
+    };
+    (samples as u64).saturating_mul(size_of::<ModelSample>() as u64)
 }
 
 /// One minor cycle's masks and plane measurements.
@@ -506,8 +540,13 @@ pub fn run_minor_cycle(
             .map(|(_, _, solved)| solved.terms.len())
             .sum(),
     );
+    let mut dense = Vec::with_capacity(
+        results
+            .iter()
+            .map(|(_, _, solved)| solved.dense.len())
+            .sum(),
+    );
     let mut charge = Reservation::none();
-    let mut dense = dense_result_slots(&setup.algorithm, results.len());
     let mut mem_alpha = None;
     for (key, statistics, solved) in results {
         charge.join(solved.charge);
@@ -538,9 +577,7 @@ pub fn run_minor_cycle(
         if solved.mem_alpha.is_some() {
             mem_alpha = solved.mem_alpha;
         }
-        if let Some(plane) = solved.dense {
-            dense.push((key, plane));
-        }
+        dense.extend(solved.dense);
     }
     summary.planes.extend(blank.iter().map(|(key, statistics)| {
         let mut row = rows::blank_row(*key, statistics, controls);
@@ -551,10 +588,22 @@ pub fn run_minor_cycle(
         .planes
         .sort_unstable_by_key(|row| (row.domain, row.channel, row.polarization));
     terms.sort_unstable_by_key(|(index, _)| *index);
-    dense.sort_unstable_by_key(|(key, _)| *key);
-    let mut ordered_dense = Vec::with_capacity(dense.len());
-    ordered_dense.extend(dense.into_iter().map(|(_, plane)| plane));
-    let dense = ordered_dense;
+    dense.sort_unstable_by_key(|plane| (plane.domain(), plane.coefficient(), plane.polarization()));
+    if !dense.is_empty() {
+        let max_len = dense
+            .iter()
+            .map(|plane| plane.values().len())
+            .max()
+            .unwrap_or(0);
+        charge.join(admit(
+            host,
+            policy,
+            &Demand {
+                phase: "minor-cycle dense window",
+                memory: dense_window_bytes(PlaneShape::new(max_len, 1)),
+            },
+        )?);
+    }
     let mut ordered = Vec::with_capacity(terms.len());
     ordered.extend(terms.into_iter().map(|(_, term)| term));
     Ok(MinorCycleOutcome {
@@ -1102,7 +1151,7 @@ struct Solved {
     /// The residual's peak over the plane's pixels once the plane is done.
     peak_no_mask: f64,
     terms: Vec<(usize, ModelDeltaTerm)>,
-    dense: Option<DenseModelPlane>,
+    dense: Vec<DenseModelPlane>,
     mem_alpha: Option<f32>,
     trace: Vec<TracedComponent>,
     charge: Reservation,
@@ -1217,25 +1266,38 @@ fn solve(
         None => statistics.peak_no_mask,
     };
     drop(end_residual);
-    let delta = std::mem::take(&mut outcome.delta);
-    let entries = (0..delta.term_count())
-        .map(|term| delta.term(term).count())
-        .sum();
+    let mut delta = std::mem::take(&mut outcome.delta);
+    let (use_dense, sparse_entries, dense_count, admit_bytes) =
+        plan_delta_updates(&delta, plane.shape);
     let charge = admit(
         host,
         policy,
         &Demand {
             phase: "minor-cycle results",
-            memory: result_bytes(entries),
+            memory: admit_bytes,
         },
     )?;
-    let terms = model_terms(&delta, entries, &plane, inputs, key)?;
+    let mut terms = Vec::with_capacity(sparse_entries);
+    let mut dense = Vec::with_capacity(dense_count);
+    let physical = plane.physical()?;
+    for (term, &use_dense_term) in use_dense.iter().enumerate() {
+        encode_delta_term(
+            &mut delta,
+            term,
+            (key, coefficient(inputs, key, term)),
+            plane.shape,
+            &physical,
+            inputs,
+            use_dense_term,
+            (&mut terms, &mut dense),
+        )?;
+    }
     let trace = trace(&outcome.trace, &plane, inputs, key);
     Ok(Solved {
         outcome,
         peak_no_mask,
         terms,
-        dense: None,
+        dense,
         mem_alpha: None,
         trace,
         charge,
@@ -1271,29 +1333,70 @@ const fn coefficient(inputs: &Inputs<'_>, key: PlaneKey, term: usize) -> usize {
     if inputs.taylor { term } else { key.channel }
 }
 
-/// The plane's components as model terms keyed by model order, in a vector
-/// with room for `delta`'s `entries`.
-fn model_terms(
-    delta: &Delta,
-    entries: usize,
-    plane: &PlaneData,
-    inputs: &Inputs<'_>,
-    key: PlaneKey,
-) -> Result<Vec<(usize, ModelDeltaTerm)>, MinorCycleRunError> {
-    let mut terms = Vec::with_capacity(entries);
-    let physical = plane.physical()?;
+/// Decide per term whether `delta` is emitted sparsely or as a `DenseModelPlane`,
+/// returning `(use_dense, sparse_entries, dense_count, total_admitted_bytes)`.
+fn plan_delta_updates(delta: &Delta, shape: PlaneShape) -> (Vec<bool>, usize, usize, u64) {
+    let dense_cost = dense_plane_bytes(shape);
+    let mut use_dense = Vec::with_capacity(delta.term_count());
+    let mut sparse_entries = 0_usize;
+    let mut dense_count = 0_usize;
     for term in 0..delta.term_count() {
+        let count = delta.non_zero_count(term);
+        let dense = (count as u64).saturating_mul(RESULT_TERM_BYTES) > dense_cost;
+        if dense {
+            dense_count += 1;
+        } else {
+            sparse_entries += count;
+        }
+        use_dense.push(dense);
+    }
+    let memory = RESULT_TRACE_BYTES
+        .saturating_add((sparse_entries as u64).saturating_mul(RESULT_TERM_BYTES))
+        .saturating_add((dense_count as u64).saturating_mul(dense_cost));
+    (use_dense, sparse_entries, dense_count, memory)
+}
+
+/// Materialize one `delta` term into either `dense` (reusing an already promoted
+/// `Vec<f64>` in place) or canonical `terms`.
+#[allow(clippy::too_many_arguments)]
+fn encode_delta_term(
+    delta: &mut Delta,
+    term: usize,
+    (key, coeff): (PlaneKey, usize),
+    shape: PlaneShape,
+    physical: &Physical<'_>,
+    inputs: &Inputs<'_>,
+    use_dense: bool,
+    (terms, dense): (&mut Vec<(usize, ModelDeltaTerm)>, &mut Vec<DenseModelPlane>),
+) -> Result<(), MinorCycleRunError> {
+    if use_dense {
+        let values = if let Some(mut values) = delta.take_dense(term) {
+            for (index, flux) in values.iter_mut().enumerate() {
+                if *flux != 0.0 {
+                    *flux = physical.apply(*flux, index)?;
+                }
+            }
+            values
+        } else {
+            let mut values = vec![0.0; shape.len()];
+            for (index, flux) in delta.term(term) {
+                values[index] = physical.apply(flux, index)?;
+            }
+            values
+        };
+        dense.push(DenseModelPlane::new(
+            key.domain,
+            coeff,
+            key.polarization,
+            values,
+        ));
+    } else {
         for (index, flux) in delta.term(term) {
             let value = physical.apply(flux, index)?;
             if value == 0.0 {
                 continue;
             }
-            let cell = ModelCell::new(
-                key.domain,
-                coefficient(inputs, key, term),
-                key.polarization,
-                plane.shape.pixel(index),
-            );
+            let cell = ModelCell::new(key.domain, coeff, key.polarization, shape.pixel(index));
             let flat = inputs
                 .base
                 .shape()
@@ -1308,7 +1411,7 @@ fn model_terms(
             ));
         }
     }
-    Ok(terms)
+    Ok(())
 }
 
 fn trace(

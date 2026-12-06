@@ -69,7 +69,8 @@ pub use mask::{
 };
 pub(crate) use model_lifecycle::validate_model_value;
 pub use model_lifecycle::{
-    DenseModelPlane, ModelGeneration, ModelLifecycle, ModelLifecycleError, PreparedFinalModel,
+    DENSE_UPDATE_CHUNK_SAMPLES, DenseModelPlane, ModelGeneration, ModelLifecycle,
+    ModelLifecycleError, PreparedFinalModel,
 };
 pub use model_storage::{
     ModelSampleStorage, ModelSampleUpdate, ModelStorageFactory, ModelStoragePlan,
@@ -96,7 +97,8 @@ pub use controller::{
 };
 pub use driver::{
     Component, PlaneOutcome, blank_plane_stop, run_plane, run_plane_prepared, solve_bytes,
-    solve_bytes_prepared, update_entries,
+    solve_bytes_in_support, solve_bytes_prepared, solve_bytes_prepared_in_support, update_cells,
+    update_entries,
 };
 pub use hogbom::Hogbom;
 pub use mem::{MemStep, mem_plane_bytes, mem_step, mem_step_bytes, run_mem_plane};

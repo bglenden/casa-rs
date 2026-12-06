@@ -315,12 +315,15 @@ pub(crate) fn run(
     let minor = |workers: usize| {
         if cleaning {
             let cached = layout.solver_cache_bytes(&setup, workers);
-            let cycle_one = prepare_bytes_for(&layout, &mask_plans, &setup, true, workers)
-                .max(run_bytes_for(&layout, &setup, iterations, 0, workers));
-            let later_cycle = cached.saturating_add(
-                prepare_bytes_for(&layout, &mask_plans, &setup, false, workers)
-                    .max(run_bytes_for(&layout, &setup, iterations, cached, workers)),
+            let cycle_one = prepare_bytes_for(&layout, &mask_plans, &setup, true, workers).max(
+                run_bytes_for(&layout, &mask_plans, &setup, iterations, 0, workers),
             );
+            let later_cycle =
+                cached.saturating_add(
+                    prepare_bytes_for(&layout, &mask_plans, &setup, false, workers).max(
+                        run_bytes_for(&layout, &mask_plans, &setup, iterations, cached, workers),
+                    ),
+                );
             MinorDemand {
                 cycle: 2 * layout.mask_bytes(&mask_plans)
                     + layout.psf_cache_bytes()
@@ -435,7 +438,7 @@ fn refresh_demand(
             .saturating_add(support.saturating_mul(supports));
         return Some(RefreshDemand {
             masks: 2 * layout.mask_bytes(&inputs.masks) + layout.psf_cache_bytes(),
-            results: layout.result_bytes(setup, iterations),
+            results: layout.result_bytes(setup, &inputs.masks, iterations),
             records,
         });
     }
@@ -849,15 +852,7 @@ impl<'a> Run<'a> {
             drop(model);
             model = self.physical_generation(&start, &normal_state, response)?;
         }
-        let model = if dense.is_empty() {
-            self.lifecycle.prepare_final_model(model, terms)?
-        } else {
-            assert!(
-                terms.is_empty(),
-                "a minor cycle uses one model update representation"
-            );
-            self.lifecycle.prepare_final_dense_model(model, dense)?
-        };
+        let model = self.lifecycle.prepare_final_updates(model, terms, dense)?;
         let cycle = MajorCycle::refresh(
             self.problem,
             normal_state,

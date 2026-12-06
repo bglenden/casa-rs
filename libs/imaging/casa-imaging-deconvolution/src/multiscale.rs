@@ -301,9 +301,12 @@ impl Solver for Multiscale {
         if refreshed {
             // SDAlgorithmMSClean: the step's residual less the PSF convolved
             // with the step's model, by circular FFT.
-            let model = delta.dense(0, shape.len());
-            let mut spectrum = prepared.bank.fft.forward(&model)?;
-            drop(model);
+            let mut spectrum = if let Some(dense) = delta.as_dense(0, shape.len()) {
+                prepared.bank.fft.forward(dense)?
+            } else {
+                let model = delta.dense(0, shape.len());
+                prepared.bank.fft.forward(&model)?
+            };
             for (value, factor) in spectrum.iter_mut().zip(&prepared.psf_kernel_spectrum) {
                 *value *= factor;
             }
@@ -355,6 +358,19 @@ impl Solver for Multiscale {
     /// The largest scale's support.
     fn component_cells(&self, shape: PlaneShape) -> usize {
         ScaleBank::support_cells(&self.scales, shape)
+    }
+
+    /// Twice the largest scale radius: component placement and scatter each
+    /// span up to `ceil(max_scale)` inside a non-wrapping interior mask.
+    fn dilation_radius(&self, _shape: PlaneShape) -> (usize, bool) {
+        let max_scale = self
+            .scales
+            .iter()
+            .copied()
+            .filter(|scale| scale.is_finite())
+            .fold(0.0_f64, f64::max)
+            .max(0.0);
+        (2 * (max_scale.ceil() as usize), false)
     }
 }
 

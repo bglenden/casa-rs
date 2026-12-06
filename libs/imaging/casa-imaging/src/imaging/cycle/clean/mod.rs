@@ -136,6 +136,7 @@ pub(super) fn run(
                 "minor cycle",
                 run_bytes(
                     &outcome.scientific,
+                    &mask_plans,
                     &setup,
                     &cycle_controls,
                     &cache,
@@ -194,12 +195,11 @@ pub(super) fn run(
         let scientific = outcome.scientific;
         let major = run_phase(name, &cancel, diagnostics, summary, || {
             if let Some(state) = mvc.as_mut() {
-                assert!(minor.dense.is_empty(), "MVC uses sparse Taylor updates");
                 Ok(Major {
                     completion: state.refresh(
                         &mut run,
                         scientific,
-                        (minor.terms, minor.results),
+                        (minor.terms, minor.dense, minor.results),
                         last,
                     )?,
                     visibility: None,

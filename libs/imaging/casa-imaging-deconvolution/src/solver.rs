@@ -200,6 +200,13 @@ pub trait Solver {
     /// planes of `shape`: one for a point component, a scale's support for
     /// an extended one. It bounds the entries of a [`Delta`].
     fn component_cells(&self, shape: PlaneShape) -> usize;
+
+    /// Chebyshev dilation radius (and whether mask support can wrap across
+    /// image edges) mapping a clean mask to all pixels updates on `shape`
+    /// may touch.
+    fn dilation_radius(&self, _shape: PlaneShape) -> (usize, bool) {
+        (0, false)
+    }
 }
 
 /// How a step ended.
@@ -212,32 +219,141 @@ pub struct StepEnd {
     pub refreshes: usize,
 }
 
+/// Per-term storage inside [`Delta`], promoting from sparse map to a dense
+/// plane once occupied pixels reach [`delta_dense_threshold`].
+#[derive(Clone, Debug)]
+enum TermDelta {
+    Sparse(BTreeMap<usize, f64>),
+    Dense(Vec<f64>),
+}
+
+/// Heap bytes of one [`TermDelta`] container descriptor.
+pub(crate) const DELTA_TERM_HEADER_BYTES: u64 = size_of::<TermDelta>() as u64;
+
+/// Distinct pixel count at which a term promotes from sparse `BTreeMap` entries
+/// (`48` bytes each) to a dense `Vec<f64>` (`8` bytes per pixel), or `0` on
+/// tiny planes where dense storage is always at least as small.
+pub(crate) const fn delta_dense_threshold(plane_len: usize) -> usize {
+    if plane_len < 36 { 0 } else { plane_len / 6 }
+}
+
 /// The model update of a minor cycle: flux per storage index, per Taylor
-/// term.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// term. Each term starts sparse and promotes in place to a dense plane once
+/// its fill reaches one-sixth of the plane.
+#[derive(Clone, Debug, Default)]
 pub struct Delta {
-    terms: Vec<BTreeMap<usize, f64>>,
+    plane_len: Option<usize>,
+    terms: Vec<TermDelta>,
+}
+
+impl PartialEq for Delta {
+    fn eq(&self, other: &Self) -> bool {
+        self.term_count() == other.term_count()
+            && (0..self.term_count()).all(|term| self.term(term).eq(other.term(term)))
+    }
+}
+
+/// Iterator over non-zero `(index, flux)` pairs of one [`Delta`] term in
+/// ascending storage order.
+enum TermIter<'a> {
+    Sparse(std::collections::btree_map::Iter<'a, usize, f64>),
+    Dense(std::iter::Enumerate<std::slice::Iter<'a, f64>>),
+}
+
+impl Iterator for TermIter<'_> {
+    type Item = (usize, f64);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Sparse(iter) => iter
+                .find(|&(_, &flux)| flux != 0.0)
+                .map(|(&index, &flux)| (index, flux)),
+            Self::Dense(iter) => iter
+                .find(|&(_, &flux)| flux != 0.0)
+                .map(|(index, &flux)| (index, flux)),
+        }
+    }
 }
 
 impl Delta {
-    /// An empty update of `terms` terms.
+    /// An empty update of `terms` terms without automatic dense promotion.
     #[must_use]
     pub fn new(terms: usize) -> Self {
         Self {
-            terms: vec![BTreeMap::new(); terms],
+            plane_len: None,
+            terms: vec![TermDelta::Sparse(BTreeMap::new()); terms],
+        }
+    }
+
+    /// An empty update of `terms` terms on planes of `plane_len` pixels,
+    /// promoting each term to a dense `Vec<f64>` once fill exceeds 1/6.
+    #[must_use]
+    pub fn for_plane(terms: usize, plane_len: usize) -> Self {
+        Self {
+            plane_len: Some(plane_len),
+            terms: vec![TermDelta::Sparse(BTreeMap::new()); terms],
         }
     }
 
     /// Add `flux` at storage index `index` of term `term`.
     pub fn add(&mut self, term: usize, index: usize, flux: f64) {
-        *self.terms[term].entry(index).or_insert(0.0) += flux;
+        if flux == 0.0 {
+            return;
+        }
+        let plane_len = self.plane_len;
+        match &mut self.terms[term] {
+            TermDelta::Dense(values) => values[index] += flux,
+            TermDelta::Sparse(map) => {
+                if let Some(entry) = map.get_mut(&index) {
+                    *entry += flux;
+                } else if let Some(len) = plane_len
+                    && index < len
+                    && map.len() >= delta_dense_threshold(len)
+                {
+                    let mut dense = vec![0.0; len];
+                    for (&at, &existing) in &*map {
+                        dense[at] = existing;
+                    }
+                    dense[index] += flux;
+                    self.terms[term] = TermDelta::Dense(dense);
+                } else {
+                    map.insert(index, flux);
+                }
+            }
+        }
     }
 
     /// Add every flux of `other`.
     pub fn merge(&mut self, other: &Self) {
-        for (term, fluxes) in other.terms.iter().enumerate() {
-            for (&index, &flux) in fluxes {
-                self.add(term, index, flux);
+        for (term, other_term) in other.terms.iter().enumerate() {
+            match other_term {
+                TermDelta::Sparse(other_map) => {
+                    for (&index, &flux) in other_map {
+                        self.add(term, index, flux);
+                    }
+                }
+                TermDelta::Dense(other_dense) => match &mut self.terms[term] {
+                    TermDelta::Dense(self_dense) if self_dense.len() == other_dense.len() => {
+                        for (dst, &src) in self_dense.iter_mut().zip(other_dense) {
+                            *dst += src;
+                        }
+                    }
+                    TermDelta::Sparse(self_map)
+                        if self.plane_len.is_none()
+                            || self.plane_len == Some(other_dense.len()) =>
+                    {
+                        let mut dense = other_dense.clone();
+                        for (&index, &flux) in &*self_map {
+                            dense[index] += flux;
+                        }
+                        self.terms[term] = TermDelta::Dense(dense);
+                    }
+                    _ => {
+                        for (index, &flux) in other_dense.iter().enumerate() {
+                            self.add(term, index, flux);
+                        }
+                    }
+                },
             }
         }
     }
@@ -248,29 +364,118 @@ impl Delta {
         self.terms.len()
     }
 
+    /// Count of non-zero fluxes in `term`.
+    #[must_use]
+    pub fn non_zero_count(&self, term: usize) -> usize {
+        match &self.terms[term] {
+            TermDelta::Sparse(map) => map.values().filter(|&&flux| flux != 0.0).count(),
+            TermDelta::Dense(values) => values.iter().filter(|&&flux| flux != 0.0).count(),
+        }
+    }
+
+    /// Borrow `term`'s dense backing slice if it has already promoted to a
+    /// dense plane of `len` pixels.
+    #[must_use]
+    pub fn as_dense(&self, term: usize, len: usize) -> Option<&[f64]> {
+        match &self.terms[term] {
+            TermDelta::Dense(values) if values.len() == len => Some(values),
+            _ => None,
+        }
+    }
+
+    /// Take `term`'s dense backing vector if promoted, leaving an empty term.
+    pub fn take_dense(&mut self, term: usize) -> Option<Vec<f64>> {
+        let TermDelta::Dense(_) = &self.terms[term] else {
+            return None;
+        };
+        let TermDelta::Dense(values) =
+            std::mem::replace(&mut self.terms[term], TermDelta::Sparse(BTreeMap::new()))
+        else {
+            unreachable!();
+        };
+        Some(values)
+    }
+
     /// The non-zero fluxes of term `term` in storage order.
     pub fn term(&self, term: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
-        self.terms[term]
-            .iter()
-            .filter(|(_, flux)| **flux != 0.0)
-            .map(|(index, flux)| (*index, *flux))
+        match &self.terms[term] {
+            TermDelta::Sparse(map) => TermIter::Sparse(map.iter()),
+            TermDelta::Dense(values) => TermIter::Dense(values.iter().enumerate()),
+        }
     }
 
     /// Whether the update changes nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.terms
-            .iter()
-            .all(|fluxes| fluxes.values().all(|flux| *flux == 0.0))
+        self.terms.iter().all(|term| match term {
+            TermDelta::Sparse(map) => map.values().all(|flux| *flux == 0.0),
+            TermDelta::Dense(values) => values.iter().all(|flux| *flux == 0.0),
+        })
     }
 
     /// Term `term` as a dense plane of `len` pixels.
     #[must_use]
     pub fn dense(&self, term: usize, len: usize) -> Vec<f64> {
+        if let Some(values) = self.as_dense(term, len) {
+            return values.to_vec();
+        }
         let mut plane = vec![0.0; len];
         for (index, flux) in self.term(term) {
             plane[index] = flux;
         }
         plane
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delta_promotes_at_threshold_and_merges_sparse_and_dense() {
+        let len = 48; // threshold = 8
+        let mut left = Delta::for_plane(1, len);
+        for i in 0..8 {
+            left.add(0, i * 2, 1.5);
+        }
+        assert!(left.as_dense(0, len).is_none());
+        left.add(0, 17, 2.0);
+        assert!(left.as_dense(0, len).is_some());
+        assert_eq!(left.non_zero_count(0), 9);
+
+        let mut sparse = Delta::for_plane(1, len);
+        sparse.add(0, 2, -1.5);
+        sparse.add(0, 19, 4.0);
+        assert!(sparse.as_dense(0, len).is_none());
+
+        // Sparse <- Dense and Dense <- Sparse produce identical updates.
+        let mut s_into_d = left.clone();
+        s_into_d.merge(&sparse);
+        let mut d_into_s = sparse.clone();
+        d_into_s.merge(&left);
+        let mut reference = Delta::new(1);
+        for i in 0..8 {
+            reference.add(0, i * 2, 1.5);
+        }
+        reference.add(0, 17, 2.0);
+        reference.add(0, 2, -1.5);
+        reference.add(0, 19, 4.0);
+        assert_eq!(s_into_d, reference);
+        assert_eq!(d_into_s, reference);
+        assert_eq!(s_into_d.non_zero_count(0), 9);
+
+        let mut d_into_d = left.clone();
+        d_into_d.merge(&left);
+        assert_eq!(
+            d_into_d.dense(0, len),
+            left.dense(0, len)
+                .into_iter()
+                .map(|v| v * 2.0)
+                .collect::<Vec<_>>()
+        );
+
+        let taken = d_into_s.take_dense(0).expect("promoted");
+        assert_eq!(taken.len(), len);
+        assert!(d_into_s.is_empty());
     }
 }

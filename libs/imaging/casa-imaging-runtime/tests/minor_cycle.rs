@@ -1410,15 +1410,17 @@ fn mem_minor_cycle_carries_dense_casa_model_into_its_owner() {
     let minimum = 1024
         * (std::mem::size_of::<f64>() + std::mem::size_of::<casa_imaging_model::ModelSample>())
             as u64
-        + (std::mem::size_of::<casa_imaging_deconvolution::DenseModelPlane>()
-            + std::mem::size_of::<([usize; 3], casa_imaging_deconvolution::DenseModelPlane)>())
-            as u64;
+        + (2 * std::mem::size_of::<casa_imaging_deconvolution::DenseModelPlane>()) as u64;
     assert!(
         outcome.results.memory() >= minimum,
         "dense result and model window remain admitted"
     );
+    let masks = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
+        coordinate: problem.geometry().domains()[0].direction(),
+    }])
+    .expect("full-plane mask");
     let planned =
-        MinorLayout::of(completion.normal_state()).result_bytes(&setup(&problem, None), 1);
+        MinorLayout::of(completion.normal_state()).result_bytes(&setup(&problem, None), &masks, 1);
     assert_eq!(
         planned,
         outcome.results.memory(),

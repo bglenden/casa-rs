@@ -8,7 +8,8 @@
 use casa_imaging_deconvolution::{
     Clark, CycleControls, FinalNormalState, Hogbom, ImageDomainReconstructionMaskPlans,
     MajorCycleCompletion, Multiscale, NormalBasis, PlaneShape, PlaneStatistics, PlaneStop,
-    PsfSummary, Solver, Taylor,
+    PsfSummary, Solver, Taylor, solve_bytes_in_support, solve_bytes_prepared_in_support,
+    update_cells,
 };
 use casa_imaging_model::{
     CompiledProblem, HogbomIterationAccounting, ReconstructionAlgorithm, ReconstructionBasis,
@@ -185,20 +186,97 @@ impl MinorLayout {
         })
     }
 
-    /// Heap bytes the model terms of a minor cycle under `setup` hold, from
-    /// the solve until its refresh pass takes them: [`super::result_bytes`]
-    /// of every plane's update, cleaning at most `iterations`, at the most
-    /// entries its solver's components can make
-    /// ([`casa_imaging_deconvolution::update_entries`]). A multiscale
-    /// component makes an entry for each cell of its scale, not one (#778
-    /// review).
+    /// Heap bytes the model updates of a minor cycle under `setup` and
+    /// `masks` hold, from the solve until its refresh pass takes them:
+    /// per cleaned plane/term, the smaller of sparse [`super::RESULT_TERM_BYTES`]
+    /// entries (bounded by `iterations` and static dilated mask support) and
+    /// [`super::dense_plane_bytes`], plus one shared
+    /// [`super::dense_window_bytes`] when any plane may take dense encoding.
     #[must_use]
-    pub fn result_bytes(&self, setup: &MinorCycleSetup, iterations: usize) -> u64 {
-        if matches!(setup.algorithm, ReconstructionAlgorithm::Mem) {
-            return self.planes as u64 * super::dense_result_bytes(self.shape);
+    pub fn result_bytes(
+        &self,
+        setup: &MinorCycleSetup,
+        masks: &ImageDomainReconstructionMaskPlans,
+        iterations: usize,
+    ) -> u64 {
+        if self.planes == 0 {
+            return 0;
         }
-        let (_, _, entries) = solve_bound(self, setup, iterations, 1);
-        self.planes as u64 * super::result_bytes(entries)
+        if matches!(setup.algorithm, ReconstructionAlgorithm::Mem) {
+            return (self.planes as u64)
+                .saturating_mul(super::dense_plane_bytes(self.shape))
+                .saturating_add(super::dense_window_bytes(self.shape));
+        }
+        let taylor = is_taylor_layout(self, setup);
+        let per_domain_planes = self
+            .channels_and_polarizations
+            .0
+            .saturating_mul(self.channels_and_polarizations.1);
+        let use_domains = !self.domains.is_empty()
+            && (taylor || self.domains.len().saturating_mul(per_domain_planes) == self.planes);
+        let mut total = 0_u64;
+        let mut any_dense = false;
+        let mut max_dense_len = 0_usize;
+        if use_domains {
+            let domain_count = if taylor { 1 } else { self.domains.len() };
+            for (domain, &dims) in self.domains[..domain_count].iter().enumerate() {
+                let planes = if taylor {
+                    self.planes
+                } else {
+                    per_domain_planes
+                };
+                let domain_shape = PlaneShape::new(dims[0], dims[1]);
+                let (radius, wrap) = dilation_for_setup(setup, domain_shape, self.terms.0 as usize);
+                let mask_cells = masks.domain_dilated_support_cells(domain, dims, radius, wrap);
+                let cells = update_cells_for_setup(
+                    setup,
+                    domain_shape,
+                    self.terms.0 as usize,
+                    iterations + 1,
+                    mask_cells,
+                );
+                let sparse_term = (cells as u64).saturating_mul(super::RESULT_TERM_BYTES);
+                let dense_term = super::dense_plane_bytes(domain_shape);
+                let per_term = if sparse_term > dense_term {
+                    any_dense = true;
+                    max_dense_len = max_dense_len.max(domain_shape.len());
+                    dense_term
+                } else {
+                    sparse_term
+                };
+                total = total.saturating_add((planes as u64).saturating_mul(
+                    super::RESULT_TRACE_BYTES.saturating_add(self.terms.0.saturating_mul(per_term)),
+                ));
+            }
+        } else {
+            let (radius, wrap) = dilation_for_setup(setup, self.shape, self.terms.0 as usize);
+            let mask_cells =
+                masks.domain_dilated_support_cells(0, [self.shape.nx, self.shape.ny], radius, wrap);
+            let cells = update_cells_for_setup(
+                setup,
+                self.shape,
+                self.terms.0 as usize,
+                iterations + 1,
+                mask_cells,
+            );
+            let sparse_term = (cells as u64).saturating_mul(super::RESULT_TERM_BYTES);
+            let dense_term = super::dense_plane_bytes(self.shape);
+            let per_term = if sparse_term > dense_term {
+                any_dense = true;
+                max_dense_len = self.shape.len();
+                dense_term
+            } else {
+                sparse_term
+            };
+            total = (self.planes as u64).saturating_mul(
+                super::RESULT_TRACE_BYTES.saturating_add(self.terms.0.saturating_mul(per_term)),
+            );
+        }
+        if any_dense {
+            total =
+                total.saturating_add(super::dense_window_bytes(PlaneShape::new(max_dense_len, 1)));
+        }
+        total
     }
 
     /// Heap bytes the prepared solver PSF products a run caches across its
@@ -401,12 +479,13 @@ pub fn mask_bytes(
 /// besides each plane's terms ([`super::result_bytes`]): on each of the
 /// planes solved at once on `workers` (one when a single plane spreads over
 /// the team), the load and the solve
-/// ([`casa_imaging_deconvolution::solve_bytes`]), and a record of every
-/// plane. Prepared solver PSF products already in `cache` are charged with
-/// the cache, not here.
+/// ([`casa_imaging_deconvolution::solve_bytes_in_support`]), and a record of
+/// every plane. Prepared solver PSF products already in `cache` are charged
+/// with the cache, not here.
 #[must_use]
 pub fn run_bytes(
     completion: &MajorCycleCompletion,
+    masks: &ImageDomainReconstructionMaskPlans,
     setup: &MinorCycleSetup,
     controls: &CycleControls,
     cache: &PsfCache,
@@ -414,6 +493,7 @@ pub fn run_bytes(
 ) -> u64 {
     run_bytes_for(
         &MinorLayout::of(completion.normal_state()),
+        masks,
         setup,
         controls.iterations,
         cache.solver_cache_bytes(),
@@ -422,19 +502,22 @@ pub fn run_bytes(
 }
 
 /// [`run_bytes`] for a state of `layout`, cleaning at most `iterations` per
-/// plane beside `cached` bytes of prepared solver PSF products already held in
-/// `PsfCache`. A lone plane's scale transforms take the team's threads and
-/// own their plans (`scale_fft_threads`, #780 review).
+/// plane within `masks`, beside `cached` bytes of prepared solver PSF products
+/// already held in `PsfCache`. A lone plane's scale transforms take the team's
+/// threads and own their plans (`scale_fft_threads`, #780 review).
 #[must_use]
 pub fn run_bytes_for(
     layout: &MinorLayout,
+    masks: &ImageDomainReconstructionMaskPlans,
     setup: &MinorCycleSetup,
     iterations: usize,
     cached: u64,
     workers: usize,
 ) -> u64 {
     let fft_threads = super::scale_fft_threads(layout.planes, workers);
-    let (cold_solve, warm_solve, _) = solve_bound(layout, setup, iterations, fft_threads);
+    let max_cells = max_support_cells(layout, masks, setup);
+    let (cold_solve, warm_solve, _) =
+        solve_bound(layout, setup, iterations, max_cells, fft_threads);
     let solve = if layout.planes == 1 && cached > 0 {
         if cached >= layout.solver_cache_bytes(setup, workers) {
             warm_solve
@@ -460,19 +543,21 @@ pub fn run_bytes_for(
     let n_pol = layout.channels_and_polarizations.1;
     if matches!(setup.algorithm, ReconstructionAlgorithm::Clark) && matches!(n_pol, 2 | 4) {
         let polarized_solve = match n_pol {
-            2 => casa_imaging_deconvolution::solve_bytes(
+            2 => solve_bytes_in_support(
                 &casa_imaging_deconvolution::ClarkPolarized::<2>::new(),
                 layout.shape,
                 2,
                 iterations + 1,
                 TRACE,
+                max_cells,
             ),
-            4 => casa_imaging_deconvolution::solve_bytes(
+            4 => solve_bytes_in_support(
                 &casa_imaging_deconvolution::ClarkPolarized::<4>::new(),
                 layout.shape,
                 4,
                 iterations + 1,
                 TRACE,
+                max_cells,
             ),
             _ => unreachable!(),
         };
@@ -498,25 +583,110 @@ pub fn run_bytes_for(
     }
 }
 
+fn is_taylor_layout(layout: &MinorLayout, setup: &MinorCycleSetup) -> bool {
+    layout.terms.0 > 1 || matches!(setup.algorithm, ReconstructionAlgorithm::Mtmfs { .. })
+}
+
+fn dilation_for_setup(setup: &MinorCycleSetup, shape: PlaneShape, terms: usize) -> (usize, bool) {
+    match &setup.algorithm {
+        ReconstructionAlgorithm::Multiscale {
+            scales_px,
+            small_scale_bias,
+        } => Multiscale::new(scales_px.clone(), *small_scale_bias).dilation_radius(shape),
+        ReconstructionAlgorithm::Mtmfs {
+            scales_px,
+            small_scale_bias,
+        } => Taylor::new(terms, scales_px.clone(), *small_scale_bias).dilation_radius(shape),
+        _ => (0, false),
+    }
+}
+
+fn update_cells_for_setup(
+    setup: &MinorCycleSetup,
+    shape: PlaneShape,
+    terms: usize,
+    components: usize,
+    max_cells: usize,
+) -> usize {
+    match &setup.algorithm {
+        ReconstructionAlgorithm::Hogbom => update_cells(
+            &Hogbom::new(setup.accounting == HogbomIterationAccounting::CasaInclusive),
+            shape,
+            components,
+            max_cells,
+        ),
+        ReconstructionAlgorithm::Clark | ReconstructionAlgorithm::ClarkStokes => {
+            update_cells(&Clark::new(), shape, components, max_cells)
+        }
+        ReconstructionAlgorithm::Multiscale {
+            scales_px,
+            small_scale_bias,
+        } => update_cells(
+            &Multiscale::new(scales_px.clone(), *small_scale_bias),
+            shape,
+            components,
+            max_cells,
+        ),
+        ReconstructionAlgorithm::Mtmfs {
+            scales_px,
+            small_scale_bias,
+        } => update_cells(
+            &Taylor::new(terms, scales_px.clone(), *small_scale_bias),
+            shape,
+            components,
+            max_cells,
+        ),
+        _ => 0,
+    }
+}
+
+fn max_support_cells(
+    layout: &MinorLayout,
+    masks: &ImageDomainReconstructionMaskPlans,
+    setup: &MinorCycleSetup,
+) -> usize {
+    if layout.domains.is_empty() {
+        return layout.shape.len();
+    }
+    let domains = if is_taylor_layout(layout, setup) {
+        1
+    } else {
+        layout.domains.len()
+    };
+    (0..domains)
+        .map(|domain| {
+            let dims = layout.domains[domain];
+            let shape = PlaneShape::new(dims[0], dims[1]);
+            let (radius, wrap) = dilation_for_setup(setup, shape, layout.terms.0 as usize);
+            masks.domain_dilated_support_cells(domain, dims, radius, wrap)
+        })
+        .max()
+        .unwrap_or(0)
+        .min(layout.shape.len())
+}
+
 /// What `setup`'s solver holds for one plane of `layout`, cleaning at most
-/// `iterations` and so placing at most one more component: `(cold, warm,
-/// entries)` where `cold` is [`casa_imaging_deconvolution::solve_bytes`],
-/// `warm` is [`casa_imaging_deconvolution::solve_bytes_prepared`], and
-/// `entries` is [`casa_imaging_deconvolution::update_entries`].
+/// `iterations` within `max_cells` and so placing at most one more component:
+/// `(cold, warm, cells)` where `cold` is [`solve_bytes_in_support`], `warm` is
+/// [`solve_bytes_prepared_in_support`], and `cells` is [`update_cells`].
 fn solve_bound(
     layout: &MinorLayout,
     setup: &MinorCycleSetup,
     iterations: usize,
+    max_cells: usize,
     fft_threads: usize,
 ) -> (u64, u64, usize) {
-    fn bound<S: Solver>(solver: &S, layout: &MinorLayout, components: usize) -> (u64, u64, usize) {
+    fn bound<S: Solver>(
+        solver: &S,
+        layout: &MinorLayout,
+        components: usize,
+        max_cells: usize,
+    ) -> (u64, u64, usize) {
         let (shape, terms) = (layout.shape, layout.terms.0 as usize);
         (
-            casa_imaging_deconvolution::solve_bytes(solver, shape, terms, components, TRACE),
-            casa_imaging_deconvolution::solve_bytes_prepared(
-                solver, shape, terms, components, TRACE,
-            ),
-            casa_imaging_deconvolution::update_entries(solver, shape, terms, components),
+            solve_bytes_in_support(solver, shape, terms, components, TRACE, max_cells),
+            solve_bytes_prepared_in_support(solver, shape, terms, components, TRACE, max_cells),
+            update_cells(solver, shape, components, max_cells),
         )
     }
     let components = iterations + 1;
@@ -525,9 +695,11 @@ fn solve_bound(
             let mem = casa_imaging_deconvolution::mem_plane_bytes(layout.shape);
             (mem, mem, layout.shape.len())
         }
-        ReconstructionAlgorithm::Hogbom => bound(&Hogbom::new(false), layout, components),
+        ReconstructionAlgorithm::Hogbom => {
+            bound(&Hogbom::new(false), layout, components, max_cells)
+        }
         ReconstructionAlgorithm::Clark | ReconstructionAlgorithm::ClarkStokes => {
-            bound(&Clark::new(), layout, components)
+            bound(&Clark::new(), layout, components, max_cells)
         }
         ReconstructionAlgorithm::Multiscale {
             scales_px,
@@ -536,6 +708,7 @@ fn solve_bound(
             &Multiscale::new(scales_px.clone(), *small_scale_bias).with_fft_threads(fft_threads),
             layout,
             components,
+            max_cells,
         ),
         ReconstructionAlgorithm::Mtmfs {
             scales_px,
@@ -549,6 +722,7 @@ fn solve_bound(
             .with_fft_threads(fft_threads),
             layout,
             components,
+            max_cells,
         ),
         _ => (0, 0, 0),
     }
@@ -661,6 +835,23 @@ mod tests {
         }
     }
 
+    fn full_masks() -> ImageDomainReconstructionMaskPlans {
+        use casa_imaging_deconvolution::ReconstructionMaskPlan;
+        use casa_imaging_model::{
+            DirectionCoordinateSpec, DirectionFrame, Projection, SkyDirection,
+        };
+        let coordinate = DirectionCoordinateSpec::new(
+            Projection::Sin,
+            SkyDirection::new(DirectionFrame::J2000, 1.0, 0.5),
+            [1.0, 1.0],
+            [-1.0e-4, 1.0e-4],
+            [[1.0, 0.0], [0.0, 1.0]],
+            [180.0, 90.0],
+        );
+        ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane { coordinate }])
+            .expect("full mask plan")
+    }
+
     /// #780 review: a lone plane's scale transforms take the team's threads
     /// and own their plans, so its minor cycle charges the solver on that
     /// many threads; planes cleaned side by side transform on one thread
@@ -669,6 +860,7 @@ mod tests {
     fn a_lone_plane_charges_its_threaded_transforms() {
         let shape = PlaneShape::new(256, 256);
         let scales = vec![0.0, 5.0];
+        let masks = full_masks();
         let taylor = setup(ReconstructionAlgorithm::Mtmfs {
             scales_px: scales.clone(),
             small_scale_bias: 0.0,
@@ -692,7 +884,8 @@ mod tests {
         };
         assert!(solve(4) > solve(1), "four threads own their plans");
         assert_eq!(
-            run_bytes_for(&lone, &taylor, 100, 0, 4) - run_bytes_for(&lone, &taylor, 100, 0, 1),
+            run_bytes_for(&lone, &masks, &taylor, 100, 0, 4)
+                - run_bytes_for(&lone, &masks, &taylor, 100, 0, 1),
             solve(4) - solve(1)
         );
         let multiscale = setup(ReconstructionAlgorithm::Multiscale {
@@ -712,7 +905,81 @@ mod tests {
                     Solved,
                 )>()
                 + size_of::<PlaneStop>())) as u64;
-        let run = |workers| run_bytes_for(&side, &multiscale, 100, 0, workers) - records;
+        let run = |workers| run_bytes_for(&side, &masks, &multiscale, 100, 0, workers) - records;
         assert_eq!(run(4), 4 * run(1), "four one-thread solves at once");
+    }
+
+    #[test]
+    fn dense_and_masked_bounds_tighten_cube_multiscale_and_b3_mtmfs_charges() {
+        use casa_imaging_deconvolution::{MaskBox, ReconstructionMaskPlan};
+        use casa_imaging_model::{
+            DirectionCoordinateSpec, DirectionFrame, Projection, SkyDirection,
+        };
+        let coordinate = DirectionCoordinateSpec::new(
+            Projection::Sin,
+            SkyDirection::new(DirectionFrame::J2000, 1.0, 0.5),
+            [1.0, 1.0],
+            [-1.0e-4, 1.0e-4],
+            [[1.0, 0.0], [0.0, 1.0]],
+            [180.0, 90.0],
+        );
+        let full = full_masks();
+
+        // 1. 64-channel 1024^2 multiscale cube (scales 0, 5, 15, niter 10000):
+        // previously 64 * 1024^2 * 168 B ~ 11.27 GB; now < 550 MB (dense planes + 1 MiB window).
+        let cube = MinorLayout {
+            planes: 64,
+            shape: PlaneShape::new(1024, 1024),
+            domains: vec![[1024, 1024]],
+            channels_and_polarizations: (64, 1),
+            terms: (1, 1),
+            paged: true,
+        };
+        let cube_setup = setup(ReconstructionAlgorithm::Multiscale {
+            scales_px: vec![0.0, 5.0, 15.0],
+            small_scale_bias: 0.6,
+        });
+        let cube_results = cube.result_bytes(&cube_setup, &full, 10_000);
+        assert!(
+            cube_results < 550_000_000,
+            "64-ch 1024^2 multiscale result_bytes = {cube_results} bytes"
+        );
+
+        // 2. 4096^2 MT-MFS B3 (2 terms, scales 0, 5, 12, niter 2000):
+        // full plane result_bytes < 275 MB; 100x100 box < 8 MB and run_bytes drops > 270 MB.
+        let b3 = MinorLayout {
+            planes: 1,
+            shape: PlaneShape::new(4096, 4096),
+            domains: vec![[4096, 4096]],
+            channels_and_polarizations: (1, 1),
+            terms: (2, 3),
+            paged: false,
+        };
+        let b3_setup = setup(ReconstructionAlgorithm::Mtmfs {
+            scales_px: vec![0.0, 5.0, 12.0],
+            small_scale_bias: 0.6,
+        });
+        let b3_full_results = b3.result_bytes(&b3_setup, &full, 2_000);
+        assert!(
+            b3_full_results < 275_000_000,
+            "B3 full result_bytes = {b3_full_results} bytes"
+        );
+        let boxed = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::Boxes {
+            coordinate,
+            boxes: vec![MaskBox::new([2000, 2000], [2099, 2099]).expect("box")],
+        }])
+        .expect("boxed plan");
+        let b3_box_results = b3.result_bytes(&b3_setup, &boxed, 2_000);
+        assert!(
+            b3_box_results < 8_000_000,
+            "B3 100x100 box result_bytes = {b3_box_results} bytes"
+        );
+        let b3_full_run = run_bytes_for(&b3, &full, &b3_setup, 2_000, 0, 1);
+        let b3_box_run = run_bytes_for(&b3, &boxed, &b3_setup, 2_000, 0, 1);
+        assert!(
+            b3_full_run - b3_box_run > 270_000_000,
+            "B3 run_bytes drop = {} bytes",
+            b3_full_run - b3_box_run
+        );
     }
 }

@@ -921,3 +921,157 @@ fn dense_plane_checks_the_updated_model_bound() {
         Err(ModelLifecycleError::ModelValueBoundExceeded)
     ));
 }
+
+#[test]
+fn prepare_final_updates_mixes_dense_and_sparse_and_bounds_window_size() {
+    use std::sync::{Arc, atomic::Ordering::Relaxed};
+    let base_geom = geometry_2d(3, 2);
+    let geometry = GeometryInput::new(
+        base_geom.domains().to_vec(),
+        CentreLaws::new(
+            PhaseCentreLaw::Fixed(base_geom.domains()[0].direction().reference_direction()),
+            PointingCentreLaw::PhaseTrackingCentre,
+        ),
+        UvwCoordinateLaw::PhaseTrackingCentre,
+        SpectralCoordinateSpec::new(
+            FrequencyFrame::Topocentric,
+            FrequencyFrame::Topocentric,
+            SpectralFrameAnchor::NotApplicable,
+            SpectralWcs::Linear {
+                channels: 2,
+                reference_pixel: 0.0,
+                reference_frequency_hz: 1.4e9,
+                increment_hz: 1.0e6,
+            },
+            RestFrequency::NotApplicable,
+            DopplerConvention::NotApplicable,
+        ),
+    );
+    let spec = ProblemSpecification::new(
+        ScientificContract::new(
+            SpectralContract::new(SpectralSamplingLaw::IDENTITY, SpectralCoupling::Independent),
+            MeasurementEquationContract::new(
+                InstrumentResponse::Scalar,
+                DeclaredInnerProducts::new(
+                    ModelInnerProduct::HermitianEuclidean,
+                    VisibilityInnerProduct::HermitianEuclidean,
+                ),
+            ),
+        ),
+        ReconstructionContract::new(
+            ReconstructionBasis::ChannelLocal { channels: 2 },
+            ReconstructionAlgorithm::Dirty,
+            ReconstructionControls::new(0, 1.0, 0.0),
+            PolarizationContract::new(vec![PolarizationCoordinate::StokesI]),
+        ),
+        WeightingContract::new(WeightingScheme::Natural, WeightDensityScope::NotApplicable),
+        ProductRequirements::new(
+            vec![ProductKind::Psf],
+            ProductNormalization::UnitResponse,
+            RestoringBeamPolicy::None,
+            product_validity(),
+        ),
+        ObservationTransactionRequirements::new(ModelColumnWrite::Disabled),
+        NumericsContract::new(
+            vec![NumericPrecision::F64],
+            ReductionPolicy::UnorderedWithinBudget,
+            FiniteValuePolicy::RejectUnflaggedInput,
+            NumericalStage::ALL
+                .into_iter()
+                .map(|stage| (stage, StageErrorBudget::new(1.0e-7, 1.0e-3)))
+                .collect(),
+        ),
+    );
+    let compiled = compile(ProblemInput::new(
+        spec,
+        geometry,
+        common::observation_snapshot(1),
+        empty_requirements(NumericPrecision::F64),
+    ))
+    .expect("compile two-channel problem");
+    let owner = ModelLifecycle::new(&compiled, ModelStoragePlan::resident(4).unwrap());
+    let base = || owner.initial_empty().unwrap();
+    let dense_increments = vec![0.5, 0.0, -1.25, 2.0, 0.0, 0.25];
+    let sparse_updates = [
+        ModelDeltaTerm::new(ModelCell::new(0, 1, 0, [1, 0]), value(3.0)),
+        ModelDeltaTerm::new(ModelCell::new(0, 1, 0, [2, 1]), value(-0.75)),
+    ];
+    let mixed = owner
+        .prepare_final_updates(
+            base(),
+            sparse_updates,
+            [DenseModelPlane::new(0, 0, 0, dense_increments.clone())],
+        )
+        .unwrap();
+    let all_sparse_terms = (0..2)
+        .flat_map(|y| {
+            (0..3).filter_map({
+                let dense_increments = &dense_increments;
+                move |x| {
+                    let v = dense_increments[x * 2 + y];
+                    (v != 0.0)
+                        .then(|| ModelDeltaTerm::new(ModelCell::new(0, 0, 0, [x, y]), value(v)))
+                }
+            })
+        })
+        .chain(sparse_updates)
+        .collect::<Vec<_>>();
+    let reference = owner.prepare_final_model(base(), all_sparse_terms).unwrap();
+    let total = mixed.generation().sample_count();
+    let read_all = |model: &ModelGeneration| {
+        (0..total)
+            .map(|i| model.read_samples(i..i + 1).unwrap()[0])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        read_all(mixed.generation()),
+        read_all(reference.generation())
+    );
+
+    // Combined dense + sparse delta terms obey max_delta_terms (8).
+    let exceeding = [
+        ModelDeltaTerm::new(ModelCell::new(0, 1, 0, [0, 0]), value(1.0)),
+        ModelDeltaTerm::new(ModelCell::new(0, 1, 0, [1, 0]), value(1.0)),
+        ModelDeltaTerm::new(ModelCell::new(0, 1, 0, [2, 0]), value(1.0)),
+        ModelDeltaTerm::new(ModelCell::new(0, 1, 0, [0, 1]), value(1.0)),
+        ModelDeltaTerm::new(ModelCell::new(0, 1, 0, [1, 1]), value(1.0)),
+    ];
+    assert!(matches!(
+        owner.prepare_final_updates(
+            base(),
+            exceeding,
+            [DenseModelPlane::new(
+                0,
+                0,
+                0,
+                vec![1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+            )],
+        ),
+        Err(ModelLifecycleError::DeltaTermBoundExceeded { terms: 9, bound: 8 })
+    ));
+
+    // Dense updates never read or write more than DENSE_UPDATE_CHUNK_SAMPLES at once.
+    let chunk = casa_imaging_deconvolution::DENSE_UPDATE_CHUNK_SAMPLES;
+    let large_len = chunk + 123;
+    let large_reqs = ModelLifecycleRequirements::new(
+        ModelBounds::new(large_len, 8, 1.0e30, 1.0e30).unwrap(),
+        NumericPrecision::F64,
+    );
+    let large = problem(1, large_len, large_reqs, NumericPrecision::F64);
+    let counts = Arc::new(ModelIoCounts::default());
+    let paged_like = ModelLifecycle::new(
+        &large,
+        ModelStoragePlan::new(Arc::new(CountedModelFactory(counts.clone())), usize::MAX).unwrap(),
+    );
+    let base = paged_like.initial_empty().unwrap();
+    counts.largest_read.store(0, Relaxed);
+    counts.largest_write.store(0, Relaxed);
+    let mut vals = vec![0.0; large_len];
+    vals[0] = 0.5;
+    vals[large_len - 1] = -0.25;
+    let _ = paged_like
+        .prepare_final_updates(base, [], [DenseModelPlane::new(0, 0, 0, vals)])
+        .unwrap();
+    assert_eq!(counts.largest_read.load(Relaxed), chunk);
+    assert_eq!(counts.largest_write.load(Relaxed), chunk);
+}

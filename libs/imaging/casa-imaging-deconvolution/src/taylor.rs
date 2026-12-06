@@ -502,6 +502,20 @@ impl Solver for Taylor {
     fn component_cells(&self, shape: PlaneShape) -> usize {
         ScaleBank::support_cells(&self.sizes(shape), shape)
     }
+
+    /// Twice the largest active scale radius, wrapping across edges when scale 0
+    /// has nonzero extent and skips border pruning.
+    fn dilation_radius(&self, shape: PlaneShape) -> (usize, bool) {
+        let sizes = self.sizes(shape);
+        let max_scale = sizes
+            .iter()
+            .copied()
+            .filter(|scale| scale.is_finite())
+            .fold(0.0_f64, f64::max)
+            .max(0.0);
+        let wrap = sizes.first().is_some_and(|&scale| scale > 0.0);
+        (2 * (max_scale.ceil() as usize), wrap)
+    }
 }
 
 /// Invert the row-major Taylor Hessian at a PSF peak. The minor cycle

@@ -13,10 +13,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use casa_imaging_deconvolution::{
-    Clark, ClarkPolarized, CycleControls, Hogbom, MinorCycleView, Multiscale, PlaneShape,
-    PlaneStatistics, PsfSummary, Solver, Support, Taylor, mem_plane_bytes, mem_step,
-    mem_step_bytes, run_mem_plane, run_plane, run_plane_prepared, solve_bytes,
-    solve_bytes_prepared,
+    Clark, ClarkPolarized, CycleControls, Hogbom, MaskBox, MinorCycleView, Multiscale, PlaneShape,
+    PlaneStatistics, PsfSummary, ReconstructionMask, ReconstructionMaskPlan, Solver, Support,
+    Taylor, mem_plane_bytes, mem_step, mem_step_bytes, run_mem_plane, run_plane,
+    run_plane_prepared, solve_bytes, solve_bytes_in_support, solve_bytes_prepared,
+    solve_bytes_prepared_in_support,
 };
 
 #[global_allocator]
@@ -434,4 +435,162 @@ fn dense_mem_plane_holds_at_most_what_it_is_admitted() {
         held <= admitted,
         "MEM plane holds {held} bytes, admits {admitted}"
     );
+}
+
+#[test]
+fn dense_delta_and_masked_solve_hold_at_most_what_they_are_admitted() {
+    use casa_imaging_model::{DirectionCoordinateSpec, DirectionFrame, Projection, SkyDirection};
+    const TRACE: usize = 64;
+    let _measurement = MEASUREMENT.lock().expect("measurement lock");
+    let coord = DirectionCoordinateSpec::new(
+        Projection::Sin,
+        SkyDirection::new(DirectionFrame::J2000, 1.0, 0.5),
+        [1.0, 1.0],
+        [-1.0e-4, 1.0e-4],
+        [[1.0, 0.0], [0.0, 1.0]],
+        [180.0, 90.0],
+    );
+
+    // 1. Multi-step dense Delta promotion and merge under cold and prepared admissions.
+    let small = PlaneShape::new(97, 80);
+    for (label, cold_only, iterations) in [
+        ("multiscale 1-step", false, 300),
+        ("multiscale 2-step merge", true, 2500),
+    ] {
+        let solver = Multiscale::new(vec![0.0, 6.0, 24.0], 0.6);
+        let (held, admitted) = measure(&solver, small, 1, 1, iterations);
+        assert!(
+            held <= admitted,
+            "{label} cold: held {held} > admitted {admitted}"
+        );
+        if !cold_only {
+            let (prep, prep_admit, warm_held, warm_admit) =
+                measure_prepared(&solver, small, 1, 1, iterations);
+            assert!(prep <= prep_admit);
+            assert!(warm_held <= warm_admit);
+        }
+    }
+    let taylor = Taylor::new(2, vec![0.0, 6.0, 24.0], 0.6);
+    let (held, admitted) = measure(&taylor, small, 2, 3, 2500);
+    assert!(
+        held <= admitted,
+        "taylor 2-step merge: held {held} > admitted {admitted}"
+    );
+
+    // 2. Masked multiscale and MT-MFS (both interior box and wrapped edge box) fit solve_bytes_in_support.
+    let shape = PlaneShape::new(256, 256);
+    let (mut base_res, _) = sky(shape);
+    base_res[shape.index(4, 4)] += 2.0; // ensure edge box cleans too
+    for (label, bx, scales) in [
+        (
+            "interior multiscale",
+            MaskBox::new([68, 94], [84, 110]).unwrap(),
+            vec![0.0, 5.0, 12.0],
+        ),
+        (
+            "wrapped-scale0 taylor edge",
+            MaskBox::new([0, 0], [16, 16]).unwrap(),
+            vec![5.0, 12.0],
+        ),
+    ] {
+        let plan = ReconstructionMaskPlan::Boxes {
+            coordinate: coord,
+            boxes: vec![bx],
+        };
+        let mask = ReconstructionMask::from_boxes(coord, [shape.nx, shape.ny], [bx]).expect("mask");
+        let support = Support::new(shape, mask.plane(0, 0).expect("plane").to_vec());
+        let is_taylor = scales[0] > 0.0;
+        let (terms, psf_terms) = if is_taylor { (2, 3) } else { (1, 1) };
+        let residual = (0..terms)
+            .map(|t| {
+                base_res
+                    .iter()
+                    .map(|v| v * 0.5_f64.powi(t as i32))
+                    .collect()
+            })
+            .collect::<Vec<Vec<f64>>>();
+        let psf = (0..psf_terms).map(|t| psf(shape, t)).collect::<Vec<_>>();
+        let summary = PsfSummary::new(&psf[0], shape).expect("psf");
+        let stats = PlaneStatistics::measure(&residual[0], &support, &support, 0.0, false);
+        let view = MinorCycleView {
+            shape,
+            residual: &residual,
+            psf: &psf,
+            summary: &summary,
+            support: &support,
+        };
+        let controls = CycleControls {
+            iterations: 300,
+            threshold: 0.0,
+            threshold_reached: true,
+            gain: 0.1,
+            nsigma: 0.0,
+        };
+        let (radius, wrap, full_admit, masked_admit, warm_masked, outcome) = if is_taylor {
+            let solver = Taylor::new(terms, scales, 0.6);
+            let (radius, wrap) = solver.dilation_radius(shape);
+            let max_cells = plan.dilated_support_cells([shape.nx, shape.ny], radius, wrap);
+            let full_admit = solve_bytes(&solver, shape, terms, controls.iterations + 1, TRACE);
+            let masked_admit = solve_bytes_in_support(
+                &solver,
+                shape,
+                terms,
+                controls.iterations + 1,
+                TRACE,
+                max_cells,
+            );
+            let warm_masked = solve_bytes_prepared_in_support(
+                &solver,
+                shape,
+                terms,
+                controls.iterations + 1,
+                TRACE,
+                max_cells,
+            );
+            PEAK.store(0, Ordering::Relaxed);
+            BASELINE.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+            MEASURING.store(true, Ordering::Relaxed);
+            let out = run_plane(&solver, &view, &controls, &stats, TRACE).unwrap();
+            MEASURING.store(false, Ordering::Relaxed);
+            (radius, wrap, full_admit, masked_admit, warm_masked, out)
+        } else {
+            let solver = Multiscale::new(scales, 0.6);
+            let (radius, wrap) = solver.dilation_radius(shape);
+            let max_cells = plan.dilated_support_cells([shape.nx, shape.ny], radius, wrap);
+            let full_admit = solve_bytes(&solver, shape, terms, controls.iterations + 1, TRACE);
+            let masked_admit = solve_bytes_in_support(
+                &solver,
+                shape,
+                terms,
+                controls.iterations + 1,
+                TRACE,
+                max_cells,
+            );
+            let warm_masked = solve_bytes_prepared_in_support(
+                &solver,
+                shape,
+                terms,
+                controls.iterations + 1,
+                TRACE,
+                max_cells,
+            );
+            PEAK.store(0, Ordering::Relaxed);
+            BASELINE.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+            MEASURING.store(true, Ordering::Relaxed);
+            let out = run_plane(&solver, &view, &controls, &stats, TRACE).unwrap();
+            MEASURING.store(false, Ordering::Relaxed);
+            (radius, wrap, full_admit, masked_admit, warm_masked, out)
+        };
+        assert!(outcome.components > 0, "{label} should clean");
+        assert!(
+            masked_admit < full_admit,
+            "{label}: radius={radius} wrap={wrap} masked {masked_admit} should be < full {full_admit}"
+        );
+        let held = PEAK.load(Ordering::Relaxed);
+        assert!(
+            held <= masked_admit,
+            "{label}: held {held} > masked_admit {masked_admit}"
+        );
+        assert!(warm_masked <= masked_admit);
+    }
 }
