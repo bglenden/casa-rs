@@ -677,7 +677,7 @@ fn produce_taylor_members(
     storage_plan: ProductStoragePlan,
     output: &CasaImageWriter,
 ) -> Result<PublishedContinuumGeneration, ProductsError> {
-    let products = TaylorProducts::build(inputs, planned, output)?;
+    let products = TaylorProducts::build(inputs, planned, storage_plan, output)?;
     let fitted_beams = if planned.requires_beam() {
         products.fitted_beams()
     } else {

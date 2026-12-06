@@ -15,7 +15,10 @@ use crate::error::ProductsError;
 use crate::normalization::{
     MosaicSensitivity, ResidualFamily, normalize_plane, normalized_psf_value, psf_peak,
 };
-use crate::restore::{RestorationFft, rescale_residual_to_beam};
+use crate::restore::{
+    RestorationFft, can_skip_model_convolution, rescale_residual_to_beam_with_fft,
+    restore_model_plane,
+};
 use crate::source::ContinuumProductInputs;
 
 mod blank;
@@ -318,26 +321,40 @@ fn restored_terms(
     (fitted, beam): (RestoringBeam, RestoringBeam),
     shape: [usize; 2],
     cell_size_rad: [f64; 2],
+    fft_threads: usize,
+    restore_fft: &mut Option<RestorationFft>,
 ) -> Result<Vec<Vec<f32>>, ProductsError> {
-    let mut fft = RestorationFft::for_taylor(shape);
     model
         .iter()
         .zip(principal_residual)
         .map(|(model, residual)| {
-            let rescaled;
             let residual = if beam == fitted {
-                residual.as_slice()
+                residual.clone()
             } else {
-                rescaled = rescale_residual_to_beam(residual, shape, cell_size_rad, fitted, beam)?
-                    .into_values();
-                rescaled.as_slice()
+                let fft = restore_fft
+                    .get_or_insert_with(|| RestorationFft::for_taylor(shape, fft_threads));
+                rescale_residual_to_beam_with_fft(
+                    residual,
+                    shape,
+                    cell_size_rad,
+                    fitted,
+                    beam,
+                    fft,
+                )?
+                .into_values()
             };
-            let mut image = fft.convolve_beam(model, beam, cell_size_rad);
-            image
-                .iter_mut()
-                .zip(residual)
-                .for_each(|(image, residual)| *image += residual);
-            Ok(image)
+            if can_skip_model_convolution(model, &residual) {
+                return Ok(residual);
+            }
+            let fft =
+                restore_fft.get_or_insert_with(|| RestorationFft::for_taylor(shape, fft_threads));
+            Ok(restore_model_plane(
+                model,
+                residual,
+                &beam,
+                cell_size_rad,
+                fft,
+            ))
         })
         .collect()
 }
@@ -576,15 +593,16 @@ impl<'a> SolvedFamily<'a> {
         })
     }
 
-    /// Restore every term with `restoring_beam` (none when the products
-    /// restore nothing) and form the PB, PB-corrected and spectral-index
-    /// planes.
-    fn restore(
+    /// Form the PB, PB-corrected, spectral-index and CLEAN-mask planes from
+    /// already-restored terms.
+    #[allow(clippy::too_many_arguments)]
+    fn finish(
         self,
         inputs: &ContinuumProductInputs<'_>,
         state: &FinalNormalStateWindow<'_>,
         fitted_beam: Option<RestoringBeam>,
         restoring_beam: Option<RestoringBeam>,
+        restored: Vec<Vec<f32>>,
         planned: &crate::PlannedContinuumGeneration,
         output: &crate::CasaImageWriter,
     ) -> Result<TaylorPlane, ProductsError> {
@@ -602,16 +620,6 @@ impl<'a> SolvedFamily<'a> {
         let shape = state.shape();
         let cells = shape[0] * shape[1];
         let terms = state.coefficient_term_count();
-        let restored = match fitted_beam.zip(restoring_beam) {
-            Some(beams) => restored_terms(
-                &family.model,
-                &principal_residual,
-                beams,
-                shape,
-                inputs.cell_size_rad_for_domain(domain_role),
-            )?,
-            None => vec![vec![0.0; cells]; terms],
-        };
 
         let saved_beam = inputs.saved_mosaic_beam();
         let (pb0, primary_beam_validity, pb_corrected) = if let Some(beam) =
@@ -730,6 +738,7 @@ impl TaylorProducts {
     pub(crate) fn build(
         inputs: &ContinuumProductInputs<'_>,
         planned: &crate::PlannedContinuumGeneration,
+        storage_plan: crate::ProductStoragePlan,
         output: &crate::CasaImageWriter,
     ) -> Result<Self, ProductsError> {
         let primary_beam_model = planned.primary_beam_model;
@@ -753,18 +762,52 @@ impl TaylorProducts {
         let fits = solved.iter().map(|family| family.fit).collect::<Vec<_>>();
         let fitted = settle_beams(&fits, fits.len());
         let restoring = crate::generation::restoring_beams(inputs, &fitted)?;
-        let planes = solved
-            .into_iter()
+        let fft_threads = storage_plan.fft_threads(1);
+        let shape = state.shape();
+        let cells = shape[0] * shape[1];
+        let terms = state.coefficient_term_count();
+        let cell_size = inputs.cell_size_rad_for_domain(domain_role(state));
+        let mut restoration_fft = None;
+        let restored_by_polarization = solved
+            .iter()
             .enumerate()
             .map(|(polarization, family)| {
                 let beam = restoring.get(polarization).copied().flatten();
-                family.restore(inputs, state, fitted[polarization], beam, planned, output)
+                match fitted[polarization].zip(beam) {
+                    Some(beams) => restored_terms(
+                        &family.family.model,
+                        &family.principal_residual,
+                        beams,
+                        shape,
+                        cell_size,
+                        fft_threads,
+                        &mut restoration_fft,
+                    ),
+                    None => Ok(vec![vec![0.0; cells]; terms]),
+                }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
-            shape: state.shape(),
-            planes,
-        })
+        // Drop the restoration FFT and cached beam spectra before PB, alpha
+        // and mask construction allocate their planes.
+        drop(restoration_fft);
+        let planes = solved
+            .into_iter()
+            .zip(restored_by_polarization)
+            .enumerate()
+            .map(|(polarization, (family, restored))| {
+                let beam = restoring.get(polarization).copied().flatten();
+                family.finish(
+                    inputs,
+                    state,
+                    fitted[polarization],
+                    beam,
+                    restored,
+                    planned,
+                    output,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { shape, planes })
     }
 
     /// Each polarization's fitted beam, in the reconstruction's order.

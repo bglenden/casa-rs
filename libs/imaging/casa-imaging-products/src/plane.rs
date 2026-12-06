@@ -15,7 +15,10 @@ use crate::beam::RestoringBeam;
 use crate::error::ProductsError;
 use crate::normalization::{MosaicSensitivity, normalize_plane, normalized_psf_value, psf_peak};
 use crate::plan::{AnalyticPrimaryBeamModel, PlannedMember};
-use crate::restore::{RestorationFft, rescale_residual_to_beam, restore_model_plane};
+use crate::restore::{
+    RestorationFft, can_skip_model_convolution, rescale_residual_to_beam_with_fft,
+    restore_model_plane,
+};
 use crate::source::ContinuumProductInputs;
 
 pub(crate) struct PlaneMemberRequest<'request, 'inputs, 'plane> {
@@ -284,6 +287,7 @@ fn restored_plane(
             request.saved_cube_model_plane,
         )?
     };
+    let total_channels = inputs.normal_state().slab().total_channels();
     let cell_size = inputs.cell_size_rad_for_domain(member.axes().domain());
     let residual = if valid {
         let fitted_beam = fitted_beam.ok_or_else(unfitted)?;
@@ -293,18 +297,30 @@ fn restored_plane(
         } else {
             normalize_domain_plane(&residual, required_normalization(member), plane, inputs)?
         };
-        rescale_residual_to_beam(&residual, plane.shape(), cell_size, fitted_beam, beam)?
+        if fitted_beam == beam {
+            residual
+        } else {
+            let fft = restore_fft.get_or_insert_with(|| {
+                RestorationFft::new(plane.shape(), total_channels, fft_threads)
+            });
+            rescale_residual_to_beam_with_fft(
+                &residual,
+                plane.shape(),
+                cell_size,
+                fitted_beam,
+                beam,
+                fft,
+            )?
             .into_values()
+        }
     } else {
         vec![0.0; cells]
     };
-    let fft = restore_fft.get_or_insert_with(|| {
-        RestorationFft::new(
-            plane.shape(),
-            inputs.normal_state().slab().total_channels(),
-            fft_threads,
-        )
-    });
+    if can_skip_model_convolution(&model, &residual) {
+        return Ok(residual);
+    }
+    let fft = restore_fft
+        .get_or_insert_with(|| RestorationFft::new(plane.shape(), total_channels, fft_threads));
     Ok(restore_model_plane(&model, residual, &beam, cell_size, fft))
 }
 

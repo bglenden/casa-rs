@@ -229,12 +229,18 @@ impl PlannedContinuumGeneration {
     ) -> Result<ContinuumGenerationDemand, ProductsError> {
         let bounds = self.member_bounds(storage_plan)?;
         let maximum_windows = bounds.windows;
-        let restores = self.members().iter().any(|member| {
-            matches!(
-                member.role(),
-                ProductRole::RestoredImage(_) | ProductRole::PbCorrectedImage(_)
-            )
-        });
+        let restores = match shapes.basis {
+            NormalBasis::Taylor => {
+                self.requires_beam()
+                    && shapes.problem.products().restoring_beam() != RestoringBeamPolicy::None
+            }
+            _ => self.members().iter().any(|member| {
+                matches!(
+                    member.role(),
+                    ProductRole::RestoredImage(_) | ProductRole::PbCorrectedImage(_)
+                )
+            }),
+        };
         let beam_jobs = if self.requires_beam() {
             shapes
                 .domains
@@ -247,6 +253,7 @@ impl PlannedContinuumGeneration {
             0
         };
         let workers = match shapes.basis {
+            NormalBasis::Taylor if cfg!(unix) && restores => storage_plan.maximum_workers(),
             NormalBasis::Taylor => 1,
             _ if cfg!(unix) && maximum_windows == 1 && restores => storage_plan.maximum_workers(),
             _ => storage_plan
@@ -266,14 +273,19 @@ impl PlannedContinuumGeneration {
             restoration_plan_bytes,
             "threaded restoration FFT plan",
         )?;
+        let beam_workers = if matches!(shapes.basis, NormalBasis::Taylor) {
+            beam_jobs.min(1)
+        } else {
+            workers.min(beam_jobs)
+        };
         let (retained_metadata_bytes, member_beam_bytes, beam_scratch_bytes) =
-            self.metadata_demand(shapes, workers.min(beam_jobs))?;
+            self.metadata_demand(shapes, beam_workers)?;
         let writer_bytes =
             writer.residency_bytes(self, bounds.window_payload, bounds.window_validity)?;
         let peak_residency_bytes = if matches!(shapes.basis, NormalBasis::Taylor) {
             // The coupled family is built whole, then published member by
             // member: it peaks at the larger stage, not at their sum (#738).
-            let stages = taylor_stages(shapes, beam_scratch_bytes)?;
+            let stages = taylor_stages(shapes, beam_scratch_bytes, restoration_plan_bytes)?;
             let building = checked_add(
                 stages.building,
                 self.saved_mosaic_beam_read_bytes
@@ -636,16 +648,21 @@ struct TaylorStages {
 
 /// The stages of the coupled Taylor families, one per polarization (#738).
 /// Each reads its PSF and weight moments, residual and model terms and
-/// sensitivity, solves the principal residuals and fits the beam; then each
-/// restores its terms, and the PB, PB-corrected, spectral-index and mask
-/// planes come after the restoration's FFT workspace is gone. Building
-/// peaks at the largest of: the other polarizations' families (read or
-/// built, the built one larger) beside one's read family and principal
-/// residuals and the beam fit (`beam_scratch`) or restoration (its kernel,
-/// the restored terms and one FFT convolution's workspace); or every
+/// sensitivity, solves the principal residuals and fits the beam; then all
+/// polarizations restore their terms on one shared FFT plan, and the PB,
+/// PB-corrected, spectral-index and mask planes come after restoration's
+/// FFT workspace and plans are dropped. Building peaks at the largest of:
+/// the other polarizations' families (read or built, the built one larger)
+/// beside one's read family and principal residuals and the beam fit
+/// (`beam_scratch`) or restoration (its kernel, the restored terms, one
+/// FFT convolution's workspace, and any threaded FFT plan pair); or every
 /// family's retained planes beside one's principal residuals, PB0 source
 /// and normal solve.
-fn taylor_stages(shapes: &Shapes<'_>, beam_scratch: u64) -> Result<TaylorStages, ProductsError> {
+fn taylor_stages(
+    shapes: &Shapes<'_>,
+    beam_scratch: u64,
+    restoration_plan_bytes: u64,
+) -> Result<TaylorStages, ProductsError> {
     let parts = TaylorParts::of(shapes)?;
     let planes = |count: u64| checked_mul(count, parts.plane, "Taylor stage planes");
     let others = checked_mul(
@@ -668,6 +685,11 @@ fn taylor_stages(shapes: &Shapes<'_>, beam_scratch: u64) -> Result<TaylorStages,
     let mut building = checked_add(retained, parts.transient, "Taylor built family")?
         .max(checked_add(solved, beam_scratch, "Taylor beam fit")?);
     if let Some(restoration) = parts.restoration {
+        let restoration = checked_add(
+            restoration,
+            restoration_plan_bytes,
+            "Taylor restoration FFT plan",
+        )?;
         // The kernel and the workspace's output are in `restoration`; the
         // terms restored before the last are beside it.
         building = building.max(checked_add(
