@@ -26,7 +26,6 @@ use super::{
     CreationInput, CreationOptions, CreationReport, Destination, HistoryRow, Loss, PaddingRows,
     lockstep, losses, msv2_ephemeris, msv2_tables, occupancy, writing,
 };
-#[cfg(feature = "msv4")]
 use crate::MeasurementSet;
 use crate::OptionalMainColumn;
 use crate::observation_io::Msv2Observation;
