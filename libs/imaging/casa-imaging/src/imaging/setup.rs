@@ -34,12 +34,15 @@
 
 use std::path::Path;
 
-use casa_imaging_model::{CompiledProblem, ReconstructionBasis, WeightingScheme};
-use casa_imaging_operator::{BandwidthTaper, ModeSet, WeightingGeneration};
+use casa_imaging_model::{
+    CompiledProblem, ReconstructionBasis, WeightDensityScope, WeightingScheme,
+};
+use casa_imaging_operator::{BandwidthTaper, DensityCellRule, ModeSet, WeightingGeneration};
 use casa_imaging_runtime::pass::{
-    BackendChoice, BlockShape, BoundedSource, CHUNK_PLACEMENTS, Cancel, MeasuredRowWork, Partition,
-    PassDomain, WaveDemand, WorkerTeam, density_pass_bytes, needs_row_work, row_work_pass_bytes,
-    run_density_pass,
+    BackendChoice, BlockShape, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeDensityRule,
+    CubeWeightBacking, CubeWeightStore, MeasuredRowWork, Partition, PassDomain, WaveDemand,
+    WorkerTeam, density_pass_bytes, needs_row_work, per_field_cube_weight_pass_bytes,
+    row_work_pass_bytes, run_density_pass, run_per_field_cube_weight_pass,
 };
 use casa_imaging_runtime::{
     CoreAllocation, CubeState, Demand, HostResources, Reservation, ResourcePolicy, admit,
@@ -113,6 +116,7 @@ pub(super) struct SetupDemand<'r> {
     pub(super) stitch: &'r ChartStitch,
     /// The source's largest block.
     pub(super) block: BlockShape,
+    pub(super) partition_count: usize,
     pub(super) native_spacing_hz: f64,
     pub(super) backend: BackendChoice,
     /// The initial pass's modes.
@@ -212,8 +216,19 @@ impl SetupDemand<'_> {
             .iter()
             .map(|domain| domain.pending_kernel_bytes(streaming))
             .sum::<u64>();
-        let (weighing, weights) =
-            weights_bytes(self.problem, &self.domains[0], self.block, streaming)?;
+        let (weighing, weights, cube_wave) = if let Some(plan) = per_field_cube_plan(
+            self.problem,
+            &self.domains[0],
+            self.block,
+            (streaming, self.partition_count),
+            (self.spill_directory, self.free.saturating_sub(kernels)),
+        )? {
+            (plan.pass_bytes, plan.retained_bytes, plan.wave_bytes)
+        } else {
+            let (weighing, weights) =
+                weights_bytes(self.problem, &self.domains[0], self.block, streaming)?;
+            (weighing, weights, 0)
+        };
         let cube = if matches!(
             self.problem.reconstruction().basis(),
             ReconstructionBasis::ChannelLocal { .. }
@@ -273,16 +288,17 @@ impl SetupDemand<'_> {
         } else {
             (seeding, 0)
         };
-        let mut first =
-            wave(self.modes, self.start_model.is_some() && !self.reseeds).bytes(1) + first_seeding;
-        let mut refresh = refreshing.bytes(1) + refresh_seeding;
+        let mut first = wave(self.modes, self.start_model.is_some() && !self.reseeds).bytes(1)
+            + first_seeding
+            + cube_wave;
+        let mut refresh = refreshing.bytes(1) + refresh_seeding + cube_wave;
         // A run that cleans writes on its last refresh, or on a prediction
         // after it; one that does not, on its first major cycle
         // (`write_pass`), beside the seeding (#970 review). The pass that
         // writes holds every plane (#778 review).
         if let Some((modes, with_model, written)) = self.write {
             let demand = wave(modes, with_model);
-            let writing = demand.bytes(demand.planes()) + written;
+            let writing = demand.bytes(demand.planes()) + written + cube_wave;
             let cleans = self
                 .problem
                 .reconstruction()
@@ -392,6 +408,86 @@ impl StageCharges {
     }
 }
 
+/// Whether `problem` evaluates per-field cube density weights via
+/// [`run_per_field_cube_weight_pass`].
+pub(super) fn uses_per_field_cube_weights(problem: &CompiledProblem) -> bool {
+    problem.weighting().scheme().uses_density()
+        && matches!(
+            problem.weighting().density_scope(),
+            WeightDensityScope::PerFieldAndOutputChannel { .. }
+        )
+}
+
+/// Admitted memory charges and backing choice for a field-ordered per-field
+/// cube density pass (#1085).
+pub(super) struct PerFieldCubePlan {
+    pub(super) pass_bytes: u64,
+    pub(super) retained_bytes: u64,
+    pub(super) wave_bytes: u64,
+    pub(super) backing: CubeWeightBacking,
+    pub(super) max_entries: usize,
+}
+
+/// Plan the backing, pass peak, retained charge, and per-wave transient bytes
+/// for field-ordered per-field cube density weighting when `problem` uses it.
+pub(super) fn per_field_cube_plan(
+    problem: &CompiledProblem,
+    main: &DomainOperator,
+    block: BlockShape,
+    (workers, partition_count): (usize, usize),
+    (spill_directory, available_bytes): (&Path, u64),
+) -> Result<Option<PerFieldCubePlan>, ImagingError> {
+    if !uses_per_field_cube_weights(problem) {
+        return Ok(None);
+    }
+    let shape = density_shape(problem, &problem.geometry().domains()[0])?;
+    if shape.rule != DensityCellRule::Cube || shape.fields.is_none() {
+        return Ok(None);
+    }
+    let rows: u64 = problem
+        .observation()
+        .sources()
+        .iter()
+        .map(|source| source.selection().samples())
+        .sum();
+    let entries_u64 = rows.saturating_mul(block.channels() as u64);
+    let max_entries = usize::try_from(entries_u64).unwrap_or(usize::MAX);
+    let in_memory = usize::try_from(entries_u64).is_ok()
+        && entries_u64.saturating_mul(4) <= available_bytes / 8
+        && per_field_cube_weight_pass_bytes(
+            &main.resampler,
+            &shape,
+            block,
+            workers,
+            true,
+            max_entries,
+            partition_count,
+        )
+        .0 <= available_bytes;
+    let (pass_bytes, retained_bytes) = per_field_cube_weight_pass_bytes(
+        &main.resampler,
+        &shape,
+        block,
+        workers,
+        in_memory,
+        max_entries,
+        partition_count,
+    );
+    let backing = if in_memory {
+        CubeWeightBacking::InMemory
+    } else {
+        CubeWeightBacking::Spilled(spill_directory.to_path_buf())
+    };
+    let wave_bytes = CubeWeightStore::wave_bytes_for(!in_memory, block, workers);
+    Ok(Some(PerFieldCubePlan {
+        pass_bytes,
+        retained_bytes,
+        wave_bytes,
+        backing,
+        max_entries,
+    }))
+}
+
 /// The imaging weights' density pass on `workers` and the density grid it
 /// keeps, in bytes; none for natural and radial weighting, which grid no
 /// density.
@@ -414,25 +510,33 @@ fn weights_bytes(
 /// CASA's imaging weights for the run: the input weights (natural) or the
 /// density weights of one traversal on the main domain's cells, which every
 /// domain shares (`SynthesisImagerVi2::weight`), with the charge of the
-/// density grid the weights keep. The density pass is admitted under the
-/// run's `(host, policy)` before it allocates.
+/// density grid or stored cube weights kept across passes. The density pass
+/// is admitted under the run's `(host, policy)` before it allocates.
 pub(super) fn weighting(
     problem: &CompiledProblem,
     main: &DomainOperator,
     source: &mut dyn BoundedSource,
     team: &WorkerTeam,
     cancel: &Cancel,
-    (host, policy): (&HostResources, &ResourcePolicy),
-) -> Result<(WeightingGeneration, Reservation), ImagingError> {
+    (host, policy, spill_directory, plan_free): (&HostResources, &ResourcePolicy, &Path, u64),
+) -> Result<(WeightingGeneration, Option<CubeWeightStore>, Reservation), ImagingError> {
     let contract = problem.weighting();
     let taper = contract.uv_taper();
     let scheme = contract.scheme();
     match scheme {
         WeightingScheme::Natural => {
-            return Ok((WeightingGeneration::Natural { taper }, Reservation::none()));
+            return Ok((
+                WeightingGeneration::Natural { taper },
+                None,
+                Reservation::none(),
+            ));
         }
         WeightingScheme::Radial => {
-            return Ok((WeightingGeneration::Radial { taper }, Reservation::none()));
+            return Ok((
+                WeightingGeneration::Radial { taper },
+                None,
+                Reservation::none(),
+            ));
         }
         _ => {}
     }
@@ -441,6 +545,54 @@ pub(super) fn weighting(
         _ => None,
     };
     let shape = density_shape(problem, &problem.geometry().domains()[0])?;
+    if let Some(plan) = per_field_cube_plan(
+        problem,
+        main,
+        source.maximum_block(),
+        (team.workers(), source.partition_count()),
+        (spill_directory, plan_free),
+    )? {
+        let mut weights = admit(
+            host,
+            policy,
+            &Demand {
+                phase: "imaging weights",
+                memory: plan.pass_bytes,
+            },
+        )?;
+        let rule = match scheme {
+            WeightingScheme::Uniform => CubeDensityRule::Uniform { taper },
+            WeightingScheme::Briggs { robust }
+            | WeightingScheme::BriggsBandwidthTaper { robust } => CubeDensityRule::Briggs {
+                robust,
+                bandwidth,
+                taper,
+            },
+            WeightingScheme::BriggsAbsolute { robust, noise_jy } => {
+                CubeDensityRule::BriggsAbsolute {
+                    robust,
+                    noise_jy,
+                    taper,
+                }
+            }
+            WeightingScheme::Natural | WeightingScheme::Radial => {
+                unreachable!("natural and radial weighting returned above")
+            }
+        };
+        let store = run_per_field_cube_weight_pass(
+            &main.operator,
+            &main.resampler,
+            shape,
+            &rule,
+            plan.backing,
+            plan.max_entries,
+            source,
+            team,
+            cancel,
+        )?;
+        weights.retain(plan.retained_bytes);
+        return Ok((WeightingGeneration::StoredCube, Some(store), weights));
+    }
     let (pass, grid) = weights_bytes(problem, main, source.maximum_block(), team.workers())?;
     let mut weights = admit(
         host,
@@ -465,7 +617,7 @@ pub(super) fn weighting(
             WeightingGeneration::density(grid_values, None, None, taper)?
         }
     };
-    Ok((weighting, weights))
+    Ok((weighting, None, weights))
 }
 
 /// CASA `briggsbwtaper`'s fractional bandwidth, from the first and last

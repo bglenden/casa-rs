@@ -22,9 +22,9 @@ use casa_imaging_products::{
     AnalyticPrimaryBeam, FacetSumWeights, MinorCycleImageResponse, VisibilityProductCompletion,
 };
 use casa_imaging_runtime::pass::{
-    BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, MajorCyclePass, MeasuredRowWork,
-    ModelPreparation, Partition, PassDomain, PassError, PassSummary, Residency, VisibilitySink,
-    WaveDemand, WeightCache, WorkerTeams, model_uses_half_plane, needs_row_work,
+    BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeWeightStore, MajorCyclePass,
+    MeasuredRowWork, ModelPreparation, Partition, PassDomain, PassError, PassSummary, Residency,
+    VisibilitySink, WaveDemand, WeightCache, WorkerTeams, model_uses_half_plane, needs_row_work,
     row_work_pass_bytes, run_major_cycle, run_row_work_pass,
 };
 use casa_imaging_runtime::{
@@ -165,7 +165,11 @@ struct Run<'a> {
     source: Box<dyn BoundedSource + 'a>,
     separate_psf: Option<SeparatePsf>,
     weighting: WeightingGeneration,
-    /// The charge of the weighting's density grid, held with it.
+    /// Per-(row, native channel) stored cube weights when `mosweight` cube
+    /// weighting is active (#1085).
+    cube_weights: Option<CubeWeightStore>,
+    /// The charge of the weighting's density grid or stored cube weights, held
+    /// with it.
     _weights: Reservation,
     teams: &'a WorkerTeams,
     cancel: Cancel,
@@ -567,7 +571,6 @@ impl<'a> Run<'a> {
     ) -> Result<Self, ImagingError> {
         let problem = inputs.problem;
         let backend = inputs.backend;
-        let correlations = selected_correlations(problem)?;
         let route = inputs.source;
         let keys = route.keys();
         let (host, policy) = (inputs.host, inputs.policy);
@@ -581,22 +584,7 @@ impl<'a> Run<'a> {
         // One operator per chart: each image domain, or each facet of a
         // faceted one.
         let charts = charts(problem);
-        let mut domains = charts
-            .iter()
-            .map(|chart| {
-                domain_operator(
-                    problem,
-                    chart.extent(&problem.geometry().domains()[chart.domain])?,
-                    &correlations,
-                    backend,
-                    inputs.grid_precision,
-                    inputs.ft_padding,
-                    inputs.kernel_deployments(),
-                    &keys,
-                    admission,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut domains = open_domains(&inputs, &charts, &keys, admission)?;
         let weight_image = !psf_only && domains.iter().any(|domain| domain.weight_image);
         if inputs.visibility_write.is_some() && problem.geometry().domains().len() > 1 {
             return Err(ImagingError::Unsupported {
@@ -635,6 +623,7 @@ impl<'a> Run<'a> {
             domains: &domains,
             stitch: &stitch,
             block: source.maximum_block(),
+            partition_count: source.partition_count(),
             native_spacing_hz: native_spacing_hz(problem),
             backend,
             modes: initial,
@@ -697,6 +686,11 @@ impl<'a> Run<'a> {
         // An automatic AW cell cache takes what the chosen workers leave
         // free (#449). They include a cube's cache at its quarter, so what
         // the cells take comes back to the cube's sizing below (#719).
+        let kernels: u64 = domains
+            .iter()
+            .map(|d| d.pending_kernel_bytes(choice.cores.streaming_workers))
+            .sum();
+        let plan_free = demand.free.saturating_sub(kernels);
         let unraised = demand.free.saturating_sub(demand.bytes(choice.cores)?);
         let mut spare = unraised;
         for domain in &mut domains {
@@ -705,13 +699,13 @@ impl<'a> Run<'a> {
         let raised = unraised.saturating_sub(spare);
         let streaming = teams.streaming();
         let started = Instant::now();
-        let (weighting, weights) = setup::weighting(
+        let (weighting, cube_weights, weights) = setup::weighting(
             problem,
             &domains[0],
             source.as_mut(),
             streaming,
             &cancel,
-            (&host, &policy),
+            (&host, &policy, inputs.spill_directory, plan_free),
         )?;
         tracing::info!(
             "imaging weights: {} workers, {:.2} s",
@@ -746,6 +740,7 @@ impl<'a> Run<'a> {
             source,
             separate_psf: inputs.separate_psf,
             weighting,
+            cube_weights,
             _weights: weights,
             teams,
             cancel,
@@ -1014,8 +1009,11 @@ impl<'a> Run<'a> {
         writes: bool,
     ) -> Result<Admitted<PassPlan>, ImagingError> {
         let (image_reader, stitched_bytes_per_channel) = self.pass_image_bytes(modes);
-        let besides = besides + image_reader;
         let workers = self.teams.streaming().workers();
+        let cube_wave = self.cube_weights.as_ref().map_or(0, |store| {
+            store.wave_bytes(self.source.maximum_block(), workers)
+        });
+        let besides = besides + image_reader + cube_wave;
         let domains = pass_domains(&self.domains, workers, self.row_work(modes));
         let mut demand = WaveDemand {
             domains: &domains,
@@ -1063,7 +1061,7 @@ impl<'a> Run<'a> {
     /// sixteenth of the free memory; charged before they are allocated.
     /// Wider runs weigh every pass.
     fn keep_weights(&self, residency: Residency) -> Option<(WeightCache, Reservation)> {
-        if residency != Residency::All {
+        if residency != Residency::All || self.cube_weights.is_some() {
             return None;
         }
         let (samples, bytes) = kept_weight_bytes(
@@ -1210,6 +1208,7 @@ impl<'a> Run<'a> {
             backend: self.backend,
             metal_stage_timing: self.metal_stage_timing,
             weights: self.kept_weights.as_ref().map(|(cache, _)| cache),
+            cube_weights: self.cube_weights.as_ref(),
             chunk_placements,
             chunk_sets,
         };
@@ -1280,7 +1279,10 @@ fn kept_weight_bytes(
     channels: usize,
     free: u64,
 ) -> Option<(usize, u64)> {
-    if domains.len() != 1 || !domains[0].resampler.is_direct() {
+    if setup::uses_per_field_cube_weights(problem)
+        || domains.len() != 1
+        || !domains[0].resampler.is_direct()
+    {
         return None;
     }
     let rows = problem
@@ -1335,6 +1337,31 @@ pub(super) fn pass_domains<'d>(
                     }
                 }
             },
+        })
+        .collect()
+}
+
+fn open_domains(
+    inputs: &ImagingInputs<'_>,
+    charts: &[Chart],
+    keys: &super::observation_source::StoreKeys,
+    admission: KernelAdmission,
+) -> Result<Vec<DomainOperator>, ImagingError> {
+    let correlations = selected_correlations(inputs.problem)?;
+    charts
+        .iter()
+        .map(|chart| {
+            domain_operator(
+                inputs.problem,
+                chart.extent(&inputs.problem.geometry().domains()[chart.domain])?,
+                &correlations,
+                inputs.backend,
+                inputs.grid_precision,
+                inputs.ft_padding,
+                inputs.kernel_deployments(),
+                keys,
+                admission,
+            )
         })
         .collect()
 }

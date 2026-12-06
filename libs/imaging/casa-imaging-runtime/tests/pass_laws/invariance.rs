@@ -523,6 +523,7 @@ fn a_pipelined_pass_cancelled_midway_stops_within_a_block() {
         backend: BackendChoice::Cpu,
         metal_stage_timing: false,
         weights: None,
+        cube_weights: None,
         chunk_placements: 8,
         chunk_sets: 2,
     };
@@ -651,6 +652,7 @@ fn first_pass_row_work(
         backend: BackendChoice::Cpu,
         metal_stage_timing: false,
         weights,
+        cube_weights: None,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
     };
@@ -993,6 +995,7 @@ fn writing_pass(
         backend: BackendChoice::Cpu,
         metal_stage_timing: false,
         weights,
+        cube_weights: None,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
     };
@@ -1101,6 +1104,7 @@ fn a_cancelled_pass_stops_with_a_typed_error() {
         backend: BackendChoice::Cpu,
         metal_stage_timing: false,
         weights: None,
+        cube_weights: None,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
     };
@@ -1170,6 +1174,7 @@ fn a_pass_cancelled_midway_reads_no_further_block() {
         backend: BackendChoice::Cpu,
         metal_stage_timing: false,
         weights: None,
+        cube_weights: None,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
     };
@@ -1247,6 +1252,7 @@ fn a_source_failing_midway_fails_the_pass() {
         backend: BackendChoice::Cpu,
         metal_stage_timing: false,
         weights: None,
+        cube_weights: None,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
     };

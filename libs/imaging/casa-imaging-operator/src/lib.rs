@@ -99,8 +99,8 @@ pub use operator::{
 };
 pub use polarization::{FeedBasis, GridPolarization, PolarizationRouting, SumwtSource};
 pub use resample::{
-    NativeRow, PlacedRow, PredictionScratch, RowSpectrum, SpectralAxis, SpectralKernel,
-    SpectralResampler, WeightSlots,
+    CubeWeightEvaluator, NativeRow, PlacedRow, PredictionScratch, RowSpectrum, SpectralAxis,
+    SpectralKernel, SpectralResampler, WeightSlots,
 };
 pub use sample::{CfKey, Placement, SampleBlock, SampleBuffer};
 pub use spheroidal::{SPHEROIDAL_OVERSAMPLING, SPHEROIDAL_SUPPORT, Spheroidal, grdsf};

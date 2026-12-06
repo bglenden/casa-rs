@@ -19,6 +19,7 @@
 //! block prediction through [`BlockPredictor`].
 
 mod block;
+mod cube_weights;
 mod partition;
 mod prediction;
 mod row_work;
@@ -42,6 +43,10 @@ pub fn model_uses_half_plane(operator: &MeasurementOperator, backend: BackendCho
 
 pub use block::{BlockShape, DomainProjection, NativeBlock, NativeRowHeader, RowAddress};
 pub use casa_imaging_metal::{MetalNoiseRow, MetalNoiseTerm};
+pub use cube_weights::{
+    CubeDensityRule, CubeWeightBacking, CubeWeightStore, per_field_cube_weight_pass_bytes,
+    run_per_field_cube_weight_pass,
+};
 pub use partition::{PLACEMENT_WORK, Partition, Region, Residency, WEIGHT_SUM_WORK, WaveDemand};
 pub use prediction::{BlockPredictor, DeviceNoise, DomainModel, PredictionDomain};
 pub use row_work::{
@@ -132,6 +137,9 @@ pub enum PassError {
     /// a panic during accumulation propagate instead.
     #[error("an owner's accumulation panicked")]
     OwnerPanicked,
+    /// Spilled cube weight storage failed.
+    #[error("cube weight storage: {0}")]
+    WeightStore(#[from] std::io::Error),
 }
 
 /// What one traversal of a [`BoundedSource`] reads of each sample.
@@ -169,6 +177,30 @@ pub trait BoundedSource: Send {
         restrict: bool,
         content: SampleContent,
     ) -> Result<(), SourceError>;
+
+    /// Start a traversal restricted to rows of global field key `field`,
+    /// preserving each partition's row order and per-field row numbering
+    /// (#1085).
+    fn begin_for_field(
+        &mut self,
+        planes: PlaneRange,
+        restrict: bool,
+        content: SampleContent,
+        _field: u32,
+    ) -> Result<(), SourceError> {
+        self.begin(planes, restrict, content)
+    }
+
+    /// Number of selected partitions in this source (`1` by default).
+    fn partition_count(&self) -> usize {
+        1
+    }
+
+    /// Sorted native channel indices stored for `partition`, if known before
+    /// blocks are streamed.
+    fn partition_channels(&self, _partition: u32) -> Option<&[u32]> {
+        None
+    }
 
     /// Fill `block` with the next rows of the traversal; `Ok(false)` once
     /// the traversal is exhausted.
@@ -239,6 +271,9 @@ pub struct MajorCyclePass<'a> {
     /// The run's kept imaging weights, which a single-wave pass over one
     /// image domain fills or reads ([`WeightCache`]).
     pub weights: Option<&'a WeightCache>,
+    /// Precomputed per-(row, native channel) imaging weights of a per-field
+    /// cube density run ([`CubeWeightStore`], #1085).
+    pub cube_weights: Option<&'a CubeWeightStore>,
     /// Placements a row chunk takes at once: [`CHUNK_PLACEMENTS`], or what
     /// the pass's admission planned ([`WaveDemand::plan_chunks`]).
     pub chunk_placements: usize,

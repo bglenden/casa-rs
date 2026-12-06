@@ -41,7 +41,9 @@ use casa_imaging_runtime::pass::{
 };
 use casa_imaging_runtime::row_layout;
 use casa_ms::observation_io::UpdateSession;
-use casa_observation::{AccessRequest, BatchBuffers, Observation, ReadEvent, Traversal};
+use casa_observation::{
+    AccessRequest, BatchBuffers, FieldId, FieldSelection, Observation, ReadEvent, Traversal,
+};
 
 pub(crate) use admission::{Batching, StoreBatches, admit_batches};
 pub(crate) use keys::StoreKeys;
@@ -113,9 +115,9 @@ struct PartitionKey {
     partition: usize,
 }
 
-/// A partition and the ordinals of its selected channels a wave reads;
-/// `None` when none reaches the wave.
-type PartitionWindow = (PartitionKey, Option<Range<usize>>);
+/// A partition's global ordinal across stores, its key, and the ordinals of
+/// its selected channels a wave reads; `None` when none reaches the wave.
+type PartitionWindow = (u32, PartitionKey, Option<Range<usize>>);
 
 impl BatchRoute {
     /// The keys of the route's stores ([`StoreKeys`]): every store's
@@ -148,24 +150,24 @@ impl BatchRoute {
         })
     }
 
-    /// The request reading partition `key`'s channels `window` (ordinals of
-    /// its selected channels, or of those its density counts when it counts
-    /// others and doesn't read `values`), with the visibilities when `values`,
-    /// its batches holding the admitted times; and the layout of its blocks.
-    fn request(
+    /// The request reading partition `key`'s channels `window`, optionally
+    /// restricted to `field`; returns `Ok(None)` when `field` has no times in
+    /// the partition.
+    fn request_for_field(
         &self,
         key: PartitionKey,
         window: Range<usize>,
         values: bool,
         prediction: bool,
         single_time: bool,
-    ) -> Result<(AccessRequest, Layout), SourceError> {
+        field: Option<FieldId>,
+    ) -> Result<Option<(AccessRequest, Layout)>, SourceError> {
         let route = &self.stores[key.store];
         let partition = &route.selection.partitions[key.partition];
         let entry = route.observation().catalogue().partition(partition.id);
         let channels = partition.channels_for(values, prediction);
         let layout = Layout::new(partition, entry, &channels[window])?;
-        let probe = requests::payload(
+        let mut probe = requests::payload(
             (&route.selection, &route.plan),
             entry,
             partition,
@@ -173,7 +175,13 @@ impl BatchRoute {
             values,
             usize::MAX,
         );
+        if let Some(field_id) = field {
+            probe.fields = FieldSelection::Only(vec![field_id]);
+        }
         let estimate = route.observation().estimate(&probe)?;
+        if field.is_some() && estimate.partitions.first().is_none_or(|p| p.times == 0) {
+            return Ok(None);
+        }
         let held = estimate
             .partitions
             .first()
@@ -190,7 +198,24 @@ impl BatchRoute {
             batch_bytes: held.saturating_mul(times),
             ..probe
         };
-        Ok((request, layout))
+        Ok(Some((request, layout)))
+    }
+
+    /// The request reading partition `key`'s channels `window` (ordinals of
+    /// its selected channels, or of those its density counts when it counts
+    /// others and doesn't read `values`), with the visibilities when `values`,
+    /// its batches holding the admitted times; and the layout of its blocks.
+    fn request(
+        &self,
+        key: PartitionKey,
+        window: Range<usize>,
+        values: bool,
+        prediction: bool,
+        single_time: bool,
+    ) -> Result<(AccessRequest, Layout), SourceError> {
+        Ok(self
+            .request_for_field(key, window, values, prediction, single_time, None)?
+            .expect("an unfiltered field request always returns a request"))
     }
 
     /// The most bytes the write-back of a writing pass holds beside the
@@ -254,14 +279,17 @@ struct Stream<'a> {
     writing: bool,
     /// Whether a final write reads the parent imager's untuned selection.
     prediction: bool,
+    /// Optional single-field filter within a store (used for field-ordered
+    /// cube density weighting, #1085).
+    field_filter: Option<FieldId>,
     /// Each partition's selected channels the wave reads, as ordinals of
     /// its selected channels, store by store; `None` when none reaches the
     /// wave.
     windows: Vec<PartitionWindow>,
     /// The next partition to bind.
     next: usize,
-    /// The partition being read: its key, traversal and block layout.
-    current: Option<(PartitionKey, Traversal<'a>, Layout)>,
+    /// The partition being read: its ordinal, key, traversal and block layout.
+    current: Option<(u32, PartitionKey, Traversal<'a>, Layout)>,
     /// The geometry state carried from batch to batch of one store, and
     /// that store.
     geometry: (GeometryTraversal, Option<usize>),
@@ -300,6 +328,7 @@ pub(crate) struct ObservationSource<'a> {
     buffers: BatchBuffers,
     geometry: BatchGeometry,
     keep: Vec<bool>,
+    field_rows: Vec<u64>,
     scratch: PackScratch,
 }
 
@@ -316,6 +345,12 @@ impl<'a> ObservationSource<'a> {
         pointing_ramp: bool,
     ) -> Self {
         let layout = row_layout(problem);
+        let max_fields = route
+            .stores
+            .iter()
+            .map(|store| store.observation().catalogue().fields.len())
+            .max()
+            .unwrap_or(0);
         let pointing = if pointing_ramp {
             problem
                 .geometry()
@@ -352,6 +387,7 @@ impl<'a> ObservationSource<'a> {
             buffers: BatchBuffers::default(),
             geometry: BatchGeometry::default(),
             keep: Vec::new(),
+            field_rows: vec![0; max_fields],
             scratch: PackScratch::default(),
         }
     }
@@ -382,9 +418,11 @@ impl<'a> ObservationSource<'a> {
         let Some(bounds) = bounds else {
             return Ok(route
                 .partitions()
-                .map(|key| {
+                .enumerate()
+                .map(|(ordinal, key)| {
                     let partition = &route.stores[key.store].selection.partitions[key.partition];
-                    (key, Some(0..partition.channels.len()))
+                    let ordinal = u32::try_from(ordinal).expect("partitions fit u32");
+                    (ordinal, key, Some(0..partition.channels.len()))
                 })
                 .collect());
         };
@@ -396,7 +434,9 @@ impl<'a> ObservationSource<'a> {
         let surveys = self.surveyed(true)?;
         Ok(route
             .partitions()
-            .map(|key| {
+            .enumerate()
+            .map(|(ordinal, key)| {
+                let ordinal = u32::try_from(ordinal).expect("partitions fit u32");
                 let store = &route.stores[key.store];
                 let partition = &store.selection.partitions[key.partition];
                 let survey = &surveys[key.store][key.partition];
@@ -414,7 +454,7 @@ impl<'a> ObservationSource<'a> {
                         Some(partners) => partners.extend(window),
                         None => window,
                     });
-                (key, window)
+                (ordinal, key, window)
             })
             .collect())
     }
@@ -428,14 +468,14 @@ impl<'a> ObservationSource<'a> {
         let stores = &self.route.stores;
         windows
             .into_iter()
-            .flat_map(|(key, window)| {
+            .flat_map(|(ordinal, key, window)| {
                 let partition = &stores[key.store].selection.partitions[key.partition];
                 match &partition.density_channels {
                     Some(channels) => density_runs(channels, &partition.channels)
                         .into_iter()
-                        .map(|run| (key, Some(run)))
+                        .map(|run| (ordinal, key, Some(run)))
                         .collect(),
-                    None => vec![(key, window)],
+                    None => vec![(ordinal, key, window)],
                 }
             })
             .collect()
@@ -452,7 +492,7 @@ impl<'a> ObservationSource<'a> {
         let marked = |key: PartitionKey| {
             route.stores[key.store].selection.partitions[key.partition].density_only
         };
-        if !windows.iter().any(|(key, _)| marked(*key)) {
+        if !windows.iter().any(|(_, key, _)| marked(*key)) {
             return Ok(());
         }
         let Some(bounds) = self
@@ -463,7 +503,7 @@ impl<'a> ObservationSource<'a> {
             return Ok(());
         };
         let surveys = self.surveyed(true)?;
-        for (key, window) in windows.iter_mut().filter(|(key, _)| marked(*key)) {
+        for (_, key, window) in windows.iter_mut().filter(|(_, key, _)| marked(*key)) {
             let store = &route.stores[key.store];
             let partition = &store.selection.partitions[key.partition];
             let factors = surveys[key.store][key.partition]
@@ -510,13 +550,15 @@ impl<'a> ObservationSource<'a> {
 
     /// Bind partition `key`'s traversal of the wave's channels `window`,
     /// its batches holding the admitted times; a writing traversal queues
-    /// the request for its sink.
+    /// the request for its sink. Returns `Ok(None)` when `field_filter` has
+    /// no times in the partition.
     fn bind(
         &self,
         key: PartitionKey,
         window: Range<usize>,
         (content, writing, prediction): (SampleContent, bool, bool),
-    ) -> Result<(Traversal<'a>, Layout), SourceError> {
+        field_filter: Option<FieldId>,
+    ) -> Result<Option<(Traversal<'a>, Layout)>, SourceError> {
         let route: &'a BatchRoute = self.route;
         let partition = &route.stores[key.store].selection.partitions[key.partition];
         let single_time = self.packer.problem.visibility_transform().is_some()
@@ -526,7 +568,11 @@ impl<'a> ObservationSource<'a> {
         #[cfg(test)]
         let single_time = single_time || aggregation_probe::one_integration();
         let values = content == SampleContent::Visibilities;
-        let (request, layout) = route.request(key, window, values, prediction, single_time)?;
+        let Some((request, layout)) =
+            route.request_for_field(key, window, values, prediction, single_time, field_filter)?
+        else {
+            return Ok(None);
+        };
         #[cfg(test)]
         aggregation_probe::read_begin(
             key,
@@ -543,7 +589,7 @@ impl<'a> ObservationSource<'a> {
                 request,
             });
         }
-        Ok((traversal, layout))
+        Ok(Some((traversal, layout)))
     }
 
     /// The frequency bands that physically compact a row before resampling.
@@ -608,26 +654,33 @@ impl<'a> ObservationSource<'a> {
         loop {
             if stream.current.is_none() {
                 let Some(next) = (stream.next..stream.windows.len())
-                    .find(|index| stream.windows[*index].1.is_some())
+                    .find(|index| stream.windows[*index].2.is_some())
                 else {
                     return Ok(false);
                 };
-                let (key, window) = stream.windows[next].clone();
+                let (ordinal, key, window) = stream.windows[next].clone();
                 let window = window.expect("a window");
-                let (traversal, layout) = self.bind(
+                stream.next = next + 1;
+                let Some((traversal, layout)) = self.bind(
                     key,
                     window,
                     (stream.content, stream.writing, stream.prediction),
-                )?;
+                    stream.field_filter,
+                )?
+                else {
+                    continue;
+                };
                 if stream.geometry.1 != Some(key.store) {
                     // Each store's plan carries its own geometry state.
                     stream.geometry = (GeometryTraversal::default(), Some(key.store));
                 }
-                stream.next = next + 1;
-                stream.current = Some((key, traversal, layout));
+                self.field_rows.fill(0);
+                stream.current = Some((ordinal, key, traversal, layout));
                 self.hold_pointing(key)?;
             }
-            let (key, traversal, layout) = stream.current.as_mut().expect("a bound partition");
+            let (ordinal, key, traversal, layout) =
+                stream.current.as_mut().expect("a bound partition");
+            let (ordinal, key) = (*ordinal, *key);
             let route: &'a BatchRoute = self.route;
             let store = &route.stores[key.store];
             let partition = &store.selection.partitions[key.partition];
@@ -635,7 +688,7 @@ impl<'a> ObservationSource<'a> {
             let bands = self.compact_bands(partition, stream.content, stream.prediction);
             let Some(event) = traversal.next(&mut self.buffers)? else {
                 #[cfg(test)]
-                aggregation_probe::read_end(*key, traversal.counters());
+                aggregation_probe::read_end(key, traversal.counters());
                 stream.current = None;
                 continue;
             };
@@ -669,6 +722,19 @@ impl<'a> ObservationSource<'a> {
                     &mut self.scratch,
                 )?
                 else {
+                    if !stream.prediction
+                        && layout.channel_count() < partition.channels.len()
+                        && self.packer.any_selected_partition_channel(
+                            (&batch, key.store, partition),
+                            (bands, rule),
+                            0,
+                        )?
+                    {
+                        let per_time = batch.samples_per_time();
+                        for sample in (0..batch.samples()).filter(|sample| self.keep[*sample]) {
+                            self.field_rows[batch.field[sample / per_time].0 as usize] += 1;
+                        }
+                    }
                     continue;
                 };
                 Some(compact)
@@ -682,6 +748,7 @@ impl<'a> ObservationSource<'a> {
                     batch: &batch,
                     store: key.store,
                     partition,
+                    partition_ordinal: ordinal,
                     layout,
                     input_layout,
                     selection_bands: bands,
@@ -694,6 +761,7 @@ impl<'a> ObservationSource<'a> {
                     stream.writing,
                     stream.prediction,
                 ),
+                &mut self.field_rows,
                 &mut self.scratch,
                 out,
             )?;
@@ -746,7 +814,7 @@ impl BoundedSource for ObservationSource<'_> {
                 .write_back()
                 .is_some_and(WriteBack::parent_prediction);
         if prediction {
-            for (key, window) in &mut windows {
+            for (_, key, window) in &mut windows {
                 let partition = &self.route.stores[key.store].selection.partitions[key.partition];
                 if let Some(channels) = &partition.prediction_channels {
                     *window = (!channels.is_empty()).then_some(0..channels.len());
@@ -763,6 +831,64 @@ impl BoundedSource for ObservationSource<'_> {
             content,
             writing,
             prediction,
+            field_filter: None,
+            windows,
+            next: 0,
+            current: None,
+            geometry: (GeometryTraversal::default(), None),
+        }));
+        Ok(())
+    }
+
+    fn begin_for_field(
+        &mut self,
+        planes: PlaneRange,
+        restrict: bool,
+        content: SampleContent,
+        field_key: u32,
+    ) -> Result<(), SourceError> {
+        if !matches!(self.state, State::Idle) {
+            return Err("a traversal began before the previous one finished".into());
+        }
+        self.state = State::Failed;
+        let Some((target_store, local_field)) = self.packer.keys.resolve_field(field_key) else {
+            self.state = State::Streaming(Box::new(Stream {
+                content,
+                writing: false,
+                prediction: false,
+                field_filter: None,
+                windows: Vec::new(),
+                next: 0,
+                current: None,
+                geometry: (GeometryTraversal::default(), None),
+            }));
+            return Ok(());
+        };
+        let field_id = FieldId(local_field);
+        let selected = match &self.route.stores[target_store].selection.fields {
+            FieldSelection::All => true,
+            FieldSelection::Only(fields) => fields.contains(&field_id),
+        };
+        if !selected {
+            self.state = State::Streaming(Box::new(Stream {
+                content,
+                writing: false,
+                prediction: false,
+                field_filter: None,
+                windows: Vec::new(),
+                next: 0,
+                current: None,
+                geometry: (GeometryTraversal::default(), None),
+            }));
+            return Ok(());
+        }
+        let mut windows = self.windows(planes, restrict)?;
+        windows.retain(|(_, key, _)| key.store == target_store);
+        self.state = State::Streaming(Box::new(Stream {
+            content,
+            writing: false,
+            prediction: false,
+            field_filter: Some(field_id),
             windows,
             next: 0,
             current: None,
@@ -786,5 +912,25 @@ impl BoundedSource for ObservationSource<'_> {
 
     fn maximum_block(&self) -> BlockShape {
         self.maximum
+    }
+
+    fn partition_count(&self) -> usize {
+        self.route
+            .stores
+            .iter()
+            .map(|store| store.selection.partitions.len())
+            .sum()
+    }
+
+    fn partition_channels(&self, partition: u32) -> Option<&[u32]> {
+        let mut remaining = partition as usize;
+        for store in &self.route.stores {
+            let parts = &store.selection.partitions;
+            if let Some(selected) = parts.get(remaining) {
+                return Some(&selected.channels);
+            }
+            remaining -= parts.len();
+        }
+        None
     }
 }

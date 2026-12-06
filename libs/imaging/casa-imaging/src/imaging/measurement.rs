@@ -796,11 +796,13 @@ pub(crate) fn density_shape(
     let cells = problem.weighting().density_cells();
     let ([width, height], increment_rad, box_half_width) =
         density_cells(cells, rule, [width, height], increment);
-    // The grid is charged by its bytes ([`DensityGridShape::bytes`]): every
-    // field's planes, each numbered in `u32`.
-    fields
-        .as_ref()
-        .map_or(Some(planes), |fields| planes.checked_mul(fields.count()))
+    // The grid is charged by its bytes ([`DensityGridShape::bytes`]): for a
+    // per-field cube density (#1085) only one field's cube is held at once.
+    let grid_planes = match (&fields, rule) {
+        (Some(fields), DensityCellRule::Standard) => planes.checked_mul(fields.count()),
+        _ => Some(planes),
+    };
+    grid_planes
         .filter(|planes| u32::try_from(*planes).is_ok())
         .and_then(|planes| {
             width

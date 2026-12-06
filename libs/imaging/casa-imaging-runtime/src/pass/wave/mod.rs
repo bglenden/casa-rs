@@ -24,11 +24,12 @@ use casa_imaging_metal::MetalBackend;
 use casa_imaging_operator::{
     ConvolutionFunctionSet, CpuBackend, GridAccumulator, GridBackend, GridPrecision, Mode,
     NativeModel, NormalImages, Placement, PlaneRange, PreparedModelGrids, SampleBlock,
-    SampleBuffer, Work,
+    SampleBuffer, WeightSlots, Work,
 };
 use num_complex::Complex32;
 
 use super::block::{cell_of, row_at};
+use super::cube_weights::{BlockChannelMapping, CubeWeightStore};
 use super::partition::Router;
 use super::prediction::{BlockPrediction, PredictionDomain, PredictionShape};
 use super::{
@@ -229,6 +230,11 @@ struct Placer<'b, 'w, 'p> {
     shape: ChunkShape,
     /// The pass's kept weights, for the first domain.
     weights: Option<(&'w WeightCache, bool)>,
+    /// Precomputed per-(row, native channel) cube weights, if active.
+    cube_weights: Option<&'w CubeWeightStore>,
+    cube_block_weights: &'b [f32],
+    cube_channel_map: &'b [usize],
+    cube_mapping: BlockChannelMapping,
     /// The slot of the block's first sample.
     weight_base: usize,
     /// Rows of the domain's work histogram, when it is region-split.
@@ -286,6 +292,10 @@ impl Placer<'_, '_, '_> {
             native_residuals,
             shape,
             weights,
+            cube_weights,
+            cube_block_weights,
+            cube_channel_map,
+            cube_mapping,
             weight_base,
             grid_rows,
             block,
@@ -305,16 +315,33 @@ impl Placer<'_, '_, '_> {
         for position in chunk.rows.clone() {
             let row_index = row_at(block, ordered, position);
             let native = block.row(index, row_index);
-            let slots = weights.and_then(|(cache, filled)| {
-                cache.row(weight_base + row_index * channels, channels, filled)
-            });
-            let mut row_samples = 0;
-            let (owned, weight_owned, placed, row_work) = (
+            let header = block.header(row_index);
+            let (owned, weight_owned, placed, row_work, row_weights) = (
                 &mut chunk.owned,
                 &mut chunk.weight_owned,
                 &mut chunk.placed,
                 &mut chunk.row_work,
+                &mut chunk.row_weights,
             );
+            let slots = if let Some(store) = cube_weights {
+                let row_slice = if store.is_spilled() {
+                    &cube_block_weights[row_index * channels..(row_index + 1) * channels]
+                } else {
+                    store.row_in_memory(
+                        (block.partition(), header.context.field, header.field_row),
+                        cube_mapping,
+                        cube_channel_map,
+                        channels,
+                        row_weights,
+                    )
+                };
+                Some(WeightSlots::StoredCube(row_slice))
+            } else {
+                weights.and_then(|(cache, filled)| {
+                    cache.row(weight_base + row_index * channels, channels, filled)
+                })
+            };
+            let mut row_samples = 0;
             let mut keep = |placement: &Placement, values: &[Complex32], weights: &[f32]| {
                 row_samples += 1;
                 if !planes.contains(placement.plane) {
@@ -412,6 +439,9 @@ struct Chunk {
     /// region-partitioned domain ([`Router::owner_and_work`]); merged into
     /// the domain's after each slice.
     row_work: Vec<u64>,
+    /// Per-channel gather scratch when reading gathered channels from an
+    /// in-memory [`CubeWeightStore`] (#1085).
+    row_weights: Vec<f32>,
 }
 
 /// The largest chunk of a wave over blocks of `block`: at most
@@ -536,6 +566,10 @@ impl ChunkShape {
 
 impl Chunk {
     fn new(shape: ChunkShape) -> Self {
+        Self::with_cube_weights(shape, 0)
+    }
+
+    fn with_cube_weights(shape: ChunkShape, cube_channels: usize) -> Self {
         Self {
             rows: 0..0,
             owned: (0..shape.owners)
@@ -544,6 +578,7 @@ impl Chunk {
             weight_owned: SampleBuffer::with_capacity(shape.npol, shape.weight_placements()),
             placed: 0,
             row_work: Vec::with_capacity(shape.grid_rows),
+            row_weights: vec![0.0_f32; cube_channels],
         }
     }
 
@@ -639,6 +674,12 @@ pub(super) struct Wave<'w, 'p> {
     samples: u64,
     /// The pass's kept weights and whether an earlier pass filled them.
     weights: Option<(&'w WeightCache, bool)>,
+    /// Preloaded per-block weights when `pass.cube_weights` is spilled (#1085).
+    cube_block_weights: Vec<f32>,
+    /// Channel mapping buffer when reading from `pass.cube_weights`.
+    cube_channel_map: Vec<usize>,
+    /// Channel mapping for the active block.
+    cube_mapping: BlockChannelMapping,
     /// The slot of the next block's first sample.
     weight_base: usize,
     /// Wall time in the wave's stages: predicting the native model,
@@ -795,6 +836,19 @@ impl<'w, 'p> Wave<'w, 'p> {
                 0
             },
         )?;
+        let (cube_row_channels, cube_block_weights, cube_channel_map) = match pass.cube_weights {
+            Some(store) if store.is_spilled() => (
+                0,
+                vec![0.0_f32; block.rows * block.channels()],
+                Vec::with_capacity(block.channels()),
+            ),
+            Some(_) => (
+                block.channels(),
+                Vec::new(),
+                Vec::with_capacity(block.channels()),
+            ),
+            None => (0, Vec::new(), Vec::new()),
+        };
         Ok(Self {
             pass,
             planes,
@@ -802,11 +856,16 @@ impl<'w, 'p> Wave<'w, 'p> {
             native_residuals,
             check_spacing: false,
             shape,
-            chunks: (0..count).map(|_| Chunk::new(shape)).collect(),
+            chunks: (0..count)
+                .map(|_| Chunk::with_cube_weights(shape, cube_row_channels))
+                .collect(),
             predicted,
             prediction,
             samples: 0,
             weights: pass.weight_cache().map(|cache| (cache, cache.filled())),
+            cube_block_weights,
+            cube_channel_map,
+            cube_mapping: BlockChannelMapping::Empty,
             weight_base: 0,
             stages: WaveStages::default(),
         })
@@ -840,6 +899,17 @@ impl<'w, 'p> Wave<'w, 'p> {
         visibilities: Option<&mut VisibilitySink<'_>>,
     ) -> Result<(), PassError> {
         let rows = block.len();
+        if let Some(store) = self.pass.cube_weights {
+            self.cube_mapping = store.prepare_block_mapping(block, &mut self.cube_channel_map);
+            if store.is_spilled() {
+                store.load_spilled_block(
+                    block,
+                    self.cube_mapping,
+                    &self.cube_channel_map,
+                    &mut self.cube_block_weights,
+                )?;
+            }
+        }
         if self.check_spacing {
             let bound_hz = self.pass.native_spacing_hz;
             for row in 0..rows {
@@ -918,6 +988,10 @@ impl<'w, 'p> Wave<'w, 'p> {
             native_residuals: self.native_residuals,
             shape: self.shape,
             weights: self.weights.filter(|_| index == 0),
+            cube_weights: self.pass.cube_weights,
+            cube_block_weights: &self.cube_block_weights,
+            cube_channel_map: &self.cube_channel_map,
+            cube_mapping: self.cube_mapping,
             weight_base: self.weight_base,
             grid_rows: domain.row_work.as_ref().map(Vec::len),
             block,

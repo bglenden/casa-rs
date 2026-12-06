@@ -296,6 +296,7 @@ fn a_writing_pass_in_waves_is_a_typed_error() {
         backend: BackendChoice::Cpu,
         metal_stage_timing: false,
         weights: None,
+        cube_weights: None,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
     };
@@ -363,6 +364,7 @@ fn a_writing_pass_hands_each_row_its_own_prediction() {
             backend: BackendChoice::Cpu,
             metal_stage_timing: false,
             weights: None,
+            cube_weights: None,
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
         };

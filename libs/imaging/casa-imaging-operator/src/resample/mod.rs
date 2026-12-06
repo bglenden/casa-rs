@@ -19,9 +19,9 @@ mod reporting_axis_tests;
 mod spline;
 mod stencil;
 mod tabular;
+mod weights;
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use casa_core::measures::PreparedFrequencyConversion;
 use num_complex::{Complex32, Complex64};
@@ -29,6 +29,7 @@ use num_complex::{Complex32, Complex64};
 use self::fine_grid::{FineGrid, IntegralWidths};
 pub use self::prediction::{PlacedRow, PredictionScratch};
 use self::tabular::TabularAxis;
+pub use self::weights::{CubeWeightEvaluator, WeightSlots};
 use crate::accumulator::PlaneRange;
 use crate::convolution::{CellHold, ConvolutionFunctionSet, GridEdge, RowContext};
 use crate::error::OperatorError;
@@ -481,146 +482,7 @@ fn hand_flagged(row: &NativeRow<'_>, npol: usize, source: Source, pol: usize) ->
         }
 }
 
-/// Whether any selected correlation of `channel` of `row` is flagged.
-fn channel_flagged(row: &NativeRow<'_>, npol: usize, channel: usize) -> bool {
-    row.flags[channel * npol..(channel + 1) * npol]
-        .iter()
-        .any(|flag| *flag)
-}
-
-/// `Σ factor · weight(channel)` over a cubic stencil, where a flagged
-/// channel weighs nothing: CASA interpolates the imaging weights
-/// `VisImagingWeight` gave each channel, zero where it is flagged
-/// (`weightNatural` and its kin).
-fn cubic_weight(
-    row: &NativeRow<'_>,
-    npol: usize,
-    stencil: stencil::Stencil,
-    weight: impl Fn(usize) -> f32,
-) -> f32 {
-    stencil
-        .terms()
-        .filter(|(channel, _)| !channel_flagged(row, npol, *channel))
-        .map(|(channel, factor)| f64::from(weight(channel)) * factor)
-        .sum::<f64>() as f32
-}
-
-/// The unpolarized input weight of a density sample whose flags were
-/// tested: its channel's, for an interpolated pair the linear
-/// interpolation of the two channels', taking one end's own at that end,
-/// and for a cubic sample the cubic of its stencil's ([`cubic_weight`]).
-fn unflagged_weight(row: &NativeRow<'_>, npol: usize, source: Source) -> Option<f32> {
-    let weight = |channel| unpolarized_weight(row, npol, channel);
-    let weight = match source {
-        Source::Cubic { stencil, .. } => cubic_weight(row, npol, stencil, weight),
-        Source::Channel(channel) => weight(channel),
-        Source::Pair { left, right_factor } if right_factor <= f64::EPSILON => weight(left),
-        Source::Pair { left, right_factor } if right_factor >= 1.0 - f64::EPSILON => {
-            weight(left + 1)
-        }
-        Source::Pair { left, right_factor } => {
-            let (low, high) = (weight(left), weight(left + 1));
-            low + (high - low) * right_factor as f32
-        }
-    };
-    (weight.is_finite() && weight > 0.0).then_some(weight)
-}
-
-/// CASA's unpolarized input weight `(w_first + w_last)/2` of a native channel.
-fn unpolarized_weight(row: &NativeRow<'_>, npol: usize, channel: usize) -> f32 {
-    let weights = &row.weights[channel * npol..(channel + 1) * npol];
-    (weights[0] + weights[npol - 1]) / 2.0
-}
-
-/// The imaging weight of an unflagged sample at `placement`.
-///
-/// CASA weights native channels at their own frequencies: `u`, `v`, the
-/// density cell, the taper and the bandwidth-taper distance all use the
-/// channel's frequency. `FTMachine::interpolateFrequencyTogrid` then carries
-/// those weights to an output sample between two native channels: linearly
-/// (taking one end's weight at that end) for `VisImagingWeight`, and from
-/// the nearer channel for the cube Briggs weightor
-/// (`BriggsCubeWeightor::getWeightUniform`), whose density plane for a
-/// native channel is its rounded spectral pixel on the padded density axis
-/// `density_axis` (`FTMachine::matchChannel`); a channel off that axis
-/// weighs nothing. Under `mosweight` that plane is one of the row's field's
-/// ([`WeightingGeneration::density_plane`]).
-fn sample_weight(
-    weighting: &WeightingGeneration,
-    row: &NativeRow<'_>,
-    npol: usize,
-    source: Source,
-    placement: &Placement,
-    density_axis: Option<&SpectralAxis>,
-    (density_wavelength_scale, rest_aw_density): (f64, bool),
-) -> f32 {
-    let channel_weight = |channel: usize| {
-        let input = unpolarized_weight(row, npol, channel);
-        if !input.is_finite() {
-            return 0.0;
-        }
-        let frequency_hz = row.frequencies_hz[channel];
-        let plane = match density_axis {
-            Some(axis) => axis.nearest_channel(frequency_hz),
-            None => Some(placement.plane),
-        };
-        let Some(plane) = plane.and_then(|plane| weighting.density_plane(plane, row.context.field))
-        else {
-            return 0.0;
-        };
-        let scale = frequency_hz / SPEED_OF_LIGHT_M_PER_S;
-        // `VisImagingWeight` weighs, tapers and bins the MeasurementSet
-        // uvw. The cube weightor grids its density through an FTMachine,
-        // which rotates them to the phase centre first; CASA then looks
-        // rows up at the unrotated uvw, which casa-rs does not follow: the
-        // cube rule bins and looks up the rotated uvw (`docs/CASA (C++)
-        // bugs.md`).
-        let uvw_m = match density_axis {
-            Some(_) => row.uvw_m,
-            None => row.context.original_uvw_m.unwrap_or(row.uvw_m),
-        };
-        let native = Placement {
-            u: uvw_m[0] * scale,
-            v: uvw_m[1] * scale,
-            plane,
-            ..*placement
-        };
-        let density_uv = if density_axis.is_some() && rest_aw_density {
-            DensityUv::casa(
-                row.context.original_uvw_m.unwrap_or(uvw_m),
-                frequency_hz * row.context.native_frequency_ratio,
-            )
-        } else if density_axis.is_some() && density_wavelength_scale != 1.0 {
-            DensityUv::casa(
-                uvw_m.map(|metres| metres / density_wavelength_scale),
-                frequency_hz * density_wavelength_scale,
-            )
-        } else {
-            DensityUv::casa(uvw_m, frequency_hz)
-        };
-        weighting.imaging_weight(&native, density_uv, input)
-    };
-    match source {
-        Source::Pair { left, right_factor }
-        | Source::Cubic {
-            left, right_factor, ..
-        } if density_axis.is_some() => {
-            channel_weight(if right_factor > 0.5 { left + 1 } else { left })
-        }
-        Source::Cubic { stencil, .. } => cubic_weight(row, npol, stencil, channel_weight),
-        Source::Pair { left, right_factor } => {
-            if right_factor <= f64::EPSILON {
-                channel_weight(left)
-            } else if right_factor >= 1.0 - f64::EPSILON {
-                channel_weight(left + 1)
-            } else {
-                let (low, high) = (channel_weight(left), channel_weight(left + 1));
-                low + (high - low) * right_factor as f32
-            }
-        }
-        Source::Channel(channel) => channel_weight(channel),
-    }
-}
+use self::weights::{cube_source_channel, sample_weight, unflagged_weight};
 
 /// What placing one row's samples works out once: the pointing gradient,
 /// which is the row's; the set's one cell, when it has one
@@ -725,36 +587,6 @@ fn locate_sample(
         },
         location,
     ))
-}
-
-/// Imaging weights kept for a directly sampled row across passes, one slot
-/// per native channel holding the weight's bits, zero for a sample the pass
-/// skips (flagged, off the grid or weighing nothing).
-///
-/// A pass over empty slots weighs every sample and keeps its weight; a pass
-/// over `filled` ones reads the weight in place of the flag test and the
-/// density lookup. The weights depend only on the row, the channel and the
-/// run's frozen weighting, so a later pass reads what the first computed.
-/// Slots are atomics so the rows of a block fill theirs from several
-/// threads.
-#[derive(Clone, Copy, Debug)]
-pub struct WeightSlots<'a> {
-    /// The row's slots, one per native channel.
-    pub slots: &'a [AtomicU32],
-    /// Whether an earlier pass filled them.
-    pub filled: bool,
-}
-
-impl WeightSlots<'_> {
-    fn weight(self, channel: usize) -> f32 {
-        f32::from_bits(self.slots[channel].load(Ordering::Relaxed))
-    }
-
-    fn keep(self, channel: usize, weight: f32) {
-        if weight > 0.0 {
-            self.slots[channel].store(weight.to_bits(), Ordering::Relaxed);
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -995,6 +827,19 @@ impl SpectralResampler {
         }
     }
 
+    /// An evaluator of one row's per-native-channel imaging weights against
+    /// a cube density grid padded by `padding` planes per side (#1085).
+    pub fn cube_weight_evaluator(
+        &self,
+        padding: u32,
+    ) -> Result<CubeWeightEvaluator, OperatorError> {
+        Ok(CubeWeightEvaluator::new(
+            self.density_axis(padding)?,
+            self.density_wavelength_scale,
+            self.rest_aw_density,
+        ))
+    }
+
     /// This resampler over the padded density axis.
     fn over_density_axis(&self, padding: u32) -> Result<Self, OperatorError> {
         let axis = self.density_axis(padding)?;
@@ -1050,7 +895,8 @@ impl SpectralResampler {
     /// [`Self::place`], handing each placed sample with its values and
     /// weights to `sample` instead of a buffer, so a caller that routes
     /// samples among buffers copies each once. With `slots`, a directly
-    /// sampled row keeps or reads its samples' imaging weights there
+    /// sampled row keeps or reads its samples' imaging weights there, or a
+    /// cube pass supplies precomputed per-channel weights
     /// ([`WeightSlots`]).
     pub fn place_each(
         &self,
@@ -1117,15 +963,35 @@ impl SpectralResampler {
     ) -> Result<(), OperatorError> {
         let npol = operator.polarization().correlations().len();
         self.validate_row(operator, row, npol)?;
+        let stored_cube = match slots {
+            Some(WeightSlots::StoredCube(stored)) => {
+                if stored.len() != row.frequencies_hz.len() {
+                    return Err(OperatorError::Weighting {
+                        reason: "stored cube weights must match row channels",
+                    });
+                }
+                Some(stored)
+            }
+            _ => None,
+        };
+        if matches!(weighting, WeightingGeneration::StoredCube) && stored_cube.is_none() {
+            return Err(OperatorError::Weighting {
+                reason: "stored cube weighting requires per-row stored weights",
+            });
+        }
         if row.row_flag || is_autocorrelation(row) {
             return Ok(());
         }
         let cf = operator.cf();
         let geometry = operator.geometry();
-        let density_axis = weighting
-            .cube_padding()
-            .map(|padding| self.density_axis(padding))
-            .transpose()?;
+        let density_axis = if stored_cube.is_some() {
+            None
+        } else {
+            weighting
+                .cube_padding()
+                .map(|padding| self.density_axis(padding))
+                .transpose()?
+        };
         // One feed basis selects at most four correlations; per-row heap
         // buffers cost a measurable share of placement.
         let mut values = [Complex32::default(); 4];
@@ -1135,18 +1001,21 @@ impl SpectralResampler {
             return Ok(());
         };
         // A directly sampled row's slot per native channel; other samplings
-        // weigh every pass.
-        let slots = slots.filter(|_| self.sampling == Sampling::Direct);
+        // weigh every pass unless stored cube weights were supplied.
+        let direct_slots = match slots {
+            Some(slot @ WeightSlots::DirectCache { .. }) if self.sampling == Sampling::Direct => {
+                Some(slot)
+            }
+            _ => None,
+        };
         self.for_each_sample(row, |plane, frequency_hz, source| {
-            let slot = match (slots, source) {
-                (Some(slots), Source::Channel(channel)) => Some((slots, channel)),
+            let direct_slot = match (direct_slots, source) {
+                (Some(slot), Source::Channel(channel)) => Some((slot, channel)),
                 _ => None,
             };
             // A filled slot holds the weight this sample took, zero for a
             // flagged sample, one off the grid or one weighing nothing.
-            let kept = slot
-                .filter(|(slots, _)| slots.filled)
-                .map(|(slots, channel)| slots.weight(channel));
+            let kept = direct_slot.and_then(|(slot, channel)| slot.cached_weight(channel));
             match kept {
                 Some(weight) if weight <= 0.0 => return,
                 Some(_) => {}
@@ -1164,7 +1033,11 @@ impl SpectralResampler {
             ) else {
                 return;
             };
-            let weight = kept.unwrap_or_else(|| {
+            let weight = if let Some(stored) = stored_cube {
+                stored[cube_source_channel(source)]
+            } else if let Some(weight) = kept {
+                weight
+            } else {
                 let weight = sample_weight(
                     weighting,
                     row,
@@ -1174,11 +1047,11 @@ impl SpectralResampler {
                     density_axis.as_ref(),
                     (self.density_wavelength_scale, self.rest_aw_density),
                 );
-                if let Some((slots, channel)) = slot {
-                    slots.keep(channel, weight);
+                if let Some((slot, channel)) = direct_slot {
+                    slot.keep_cached(channel, weight);
                 }
                 weight
-            });
+            };
             if weight <= 0.0 {
                 return;
             }

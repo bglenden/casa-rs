@@ -597,3 +597,74 @@ fn t55_signed_primary_beam_limit_separates_pixels_search_support_and_stored_mask
         }
     }
 }
+
+/// #1085: `mosweight=True` on a multi-field cube holds only one field's `f64`
+/// density cube at a time, so a 6-field 256×256×8 cube (whose 6-field padded
+/// `f64` density cube alone exceeds 36 MiB) executes inside a 26 MiB run budget
+/// above process caches/measures and agrees with an unrestricted 4 GiB run.
+#[test]
+fn t55_mosweight_cube_runs_under_single_field_density_budget_and_matches_unrestricted() {
+    let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
+    let root = tempfile::tempdir().expect("test root");
+    let measurement_set =
+        synthetic_observation::multi_field_observation_as(root.path(), 8, 6, "ALMA");
+    let full_six_field_cube_bytes: u64 = 6 * 256 * 256 * (8 + 4) * 8;
+    let tight_run_budget: u64 = 26 << 20;
+    assert!(tight_run_budget < full_six_field_cube_bytes);
+
+    let make = |name: &str| {
+        request(
+            &measurement_set,
+            &root.path().join(name),
+            json!({
+                "niter": 0,
+                "imsize": 256,
+                "cell": format!("{}arcsec", synthetic_observation::CELL_ARCSEC),
+                "gridder": "mosaic",
+                "mosweight": true,
+                "weighting": "briggs",
+                "robust": 0.5,
+                "channel_count": 8,
+                "specmode": "cube",
+                "outframe": "TOPO",
+                "perchanweightdensity": true,
+            }),
+        )
+    };
+
+    let unrestricted_prefix = root.path().join("unrestricted");
+    let unrestricted = make("unrestricted");
+    casa_imaging::execute(
+        &unrestricted,
+        context_with(ResourcePolicy::Explicit {
+            workers: 1,
+            memory: 4 << 30,
+        }),
+    )
+    .expect("unrestricted multi-field mosweight cube");
+
+    let compile_resident =
+        casa_imaging_runtime::process_cache_bytes() + casa_ms::MEASURES_RUNTIME_BYTES as u64;
+    let tight_prefix = root.path().join("tight");
+    let tight = make("tight");
+    casa_imaging::execute(
+        &tight,
+        context_with(ResourcePolicy::Explicit {
+            workers: 1,
+            memory: compile_resident + tight_run_budget,
+        }),
+    )
+    .expect("tight-budget multi-field mosweight cube");
+
+    for suffix in [".residual", ".psf", ".sumwt"] {
+        let open = |prefix: &Path| {
+            let img = PagedImage::<f32>::open(prefix.with_extension(&suffix[1..])).unwrap();
+            let shape = img.shape().to_vec();
+            img.get_slice(&[0; 4], &shape)
+                .unwrap()
+                .into_raw_vec_and_offset()
+                .0
+        };
+        assert_real_agreement(&open(&unrestricted_prefix), &open(&tight_prefix));
+    }
+}
