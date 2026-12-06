@@ -98,11 +98,24 @@ impl DomainOperator {
         {
             let holders = workers.clamp(1, *ceiling);
             if *automatic {
-                charge.raise_within(holders, bound, spare);
+                let floor_bytes = bound.bytes() as u64;
+                let spare_before_bytes = *spare;
+                let charged_before_bytes = charge.bytes(holders, bound.bytes());
+                let charged_after_bytes = charge.raise_within(holders, bound, spare);
+                let every_bytes = charge.every_bytes();
+                let raised_bytes = bound.bytes().min(every_bytes as usize) as u64;
                 tracing::info!(
+                    target: "casa_imaging::aw_cell_cache",
+                    floor_bytes,
+                    raised_bytes,
+                    every_bytes,
+                    charged_before_bytes,
+                    charged_after_bytes,
+                    spare_before_bytes,
+                    holders = holders as u64,
                     "AW cell cache: {:.0} MB of {:.0} MB of cells resident at most (auto)",
-                    bound.bytes().min(charge.every_bytes() as usize) as f64 / 1e6,
-                    charge.every_bytes() as f64 / 1e6
+                    raised_bytes as f64 / 1e6,
+                    every_bytes as f64 / 1e6
                 );
             }
             let memory = charge.bytes(holders, bound.bytes());

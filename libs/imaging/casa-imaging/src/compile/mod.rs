@@ -953,6 +953,41 @@ struct AwPlan {
 /// it into the memory its workers leave (#449).
 const AUTOMATIC_CELL_CACHE_FLOOR: usize = 256 << 20;
 
+#[cfg(test)]
+static AUTOMATIC_CELL_CACHE_FLOOR_OVERRIDE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn automatic_cell_cache_floor() -> usize {
+    #[cfg(test)]
+    {
+        let overridden =
+            AUTOMATIC_CELL_CACHE_FLOOR_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
+        if overridden != 0 {
+            return overridden;
+        }
+    }
+    AUTOMATIC_CELL_CACHE_FLOOR
+}
+
+/// RAII test guard lowering `cf_resident_mb = auto`'s starting floor (#807).
+#[cfg(test)]
+pub(crate) struct AutomaticCellCacheFloorGuard(usize);
+
+#[cfg(test)]
+impl Drop for AutomaticCellCacheFloorGuard {
+    fn drop(&mut self) {
+        AUTOMATIC_CELL_CACHE_FLOOR_OVERRIDE.store(self.0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn override_automatic_cell_cache_floor(bytes: usize) -> AutomaticCellCacheFloorGuard {
+    assert!(bytes > 0, "automatic cell cache floor must be positive");
+    let previous =
+        AUTOMATIC_CELL_CACHE_FLOOR_OVERRIDE.swap(bytes, std::sync::atomic::Ordering::Relaxed);
+    AutomaticCellCacheFloorGuard(previous)
+}
+
 impl Deployment {
     /// Create every domain's output directory, settle the spill directory
     /// beside the main image, bring a native AW cache to the request's
@@ -1238,7 +1273,7 @@ fn aw_plan(
             Some(megabytes) => megabytes
                 .checked_mul(1 << 20)
                 .ok_or(PrepareError::CfResidentSize { megabytes })?,
-            None => AUTOMATIC_CELL_CACHE_FLOOR,
+            None => automatic_cell_cache_floor(),
         },
         automatic: aw.cf_resident_mb.is_none(),
     })
