@@ -2,6 +2,7 @@
 //! The CPU gridding backend: support-generic kernels over both tap layouts
 //! with a specialised seven-tap separable path.
 
+mod dense;
 pub(crate) mod kernel;
 
 use num_complex::{Complex, Complex32, Complex64};
@@ -46,6 +47,8 @@ pub struct CpuBackend {
     /// sample, a lock and a shared count for every set that pages its cells
     /// (AW), where two let a run of samples of one key fetch once (#449).
     prediction_hold: CellHold,
+    /// Reusable step phasors and x-factor tables for the pointing ramp.
+    ramp_cache: dense::RampCache,
 }
 
 /// Borrowed model and routing data that stays fixed throughout a block.
@@ -84,12 +87,14 @@ impl CpuBackend {
         }
     }
 
-    /// Bytes [`Self::for_prediction`] allocates beside its batch.
+    /// Bytes [`Self::for_prediction`] and the lazy pointing-ramp cache allocate
+    /// beside the backend's batch.
     #[must_use]
     pub const fn prediction_sample_bytes(npol: usize, terms: usize) -> u64 {
         (terms * size_of::<f64>()
             + 2 * npol * size_of::<Complex64>()
             + npol * size_of::<(u8, Complex64, Complex64)>()) as u64
+            + dense::RAMP_CACHE_BYTES
     }
 
     /// Bytes a gridding call holds while it spreads a placement whose
@@ -136,7 +141,12 @@ impl CpuBackend {
             .term_range(mode)
             .unwrap_or_else(|| panic!("accumulator holds no {mode:?} terms"));
         let rule = cf.normalisation();
-        let Self { powers, hold, .. } = self;
+        let Self {
+            powers,
+            hold,
+            ramp_cache,
+            ..
+        } = self;
         // A clipped spread's block, at most `(2h + 1)²` cells of the set's
         // largest half support `h`, allocated only when one is needed.
         let mut scratch = Vec::new();
@@ -184,6 +194,7 @@ impl CpuBackend {
                 block.values_of(index),
                 block.weights_of(index),
                 clip,
+                ramp_cache,
             );
         }
         Ok(())
@@ -258,6 +269,7 @@ impl CpuBackend {
                 powers,
                 residual,
                 hold,
+                ramp_cache,
                 ..
             } = self;
             let taps = cf.taps(placement.cf, hold);
@@ -295,6 +307,7 @@ impl CpuBackend {
                 residual,
                 weights,
                 clip,
+                ramp_cache,
             );
         }
     }
@@ -352,6 +365,7 @@ impl CpuBackend {
             norms,
             gathered,
             prediction_hold,
+            ramp_cache,
             ..
         } = self;
         prediction.fill(Complex64::default());
@@ -374,8 +388,14 @@ impl CpuBackend {
         } else {
             cf.prediction_pointing_rotation(placement.cf)
         };
+        let ramp = if rotated_pointing.is_none() {
+            ramp_cache.prepare(placement.gradient, location, &taps, origin_shift)
+        } else {
+            None
+        };
         let table = routes[usize::from(w_positive)];
         let plane = layout.planes().local(placement.plane);
+        let block_cells = layout.block_cells();
         spectral_powers(powers, placement.spectral, terms.len());
         if *divide {
             norms.fill(Complex64::default());
@@ -396,31 +416,51 @@ impl CpuBackend {
                         } else {
                             Complex64::default()
                         };
-                        for (power, term) in powers.iter().zip(terms.clone()) {
-                            let offset = layout.block_offset(plane, gpol, term);
-                            let grid = &cells[offset..offset + layout.block_cells()];
-                            if let Some(rotation) = rotated_pointing {
-                                let (value, kernel_sum) = kernel::gather_rotated_pointing::<T>(
-                                    grid,
-                                    layout.tile(),
-                                    location,
-                                    &taps,
-                                    mueller,
-                                    conjugate,
-                                    (placement.gradient, rotation),
-                                );
-                                sum += value * *power;
-                                norm = kernel_sum;
-                            } else {
-                                sum += kernel::gather::<T>(
-                                    grid,
-                                    layout.tile(),
-                                    location,
-                                    &taps,
-                                    mueller,
-                                    conjugate,
-                                    (placement.gradient, origin_shift),
-                                ) * *power;
+                        if rotated_pointing.is_none()
+                            && terms.len() == 2
+                            && powers.len() == 2
+                            && matches!(taps, TapLayout::Dense { .. })
+                        {
+                            let off0 = layout.block_offset(plane, gpol, terms.start);
+                            let off1 = layout.block_offset(plane, gpol, terms.start + 1);
+                            sum = kernel::gather_pair_prepared::<T>(
+                                &cells[off0..off0 + block_cells],
+                                &cells[off1..off1 + block_cells],
+                                layout.tile(),
+                                location,
+                                &taps,
+                                mueller,
+                                conjugate,
+                                ramp,
+                                [powers[0], powers[1]],
+                            );
+                        } else {
+                            for (power, term) in powers.iter().zip(terms.clone()) {
+                                let offset = layout.block_offset(plane, gpol, term);
+                                let grid = &cells[offset..offset + block_cells];
+                                if let Some(rotation) = rotated_pointing {
+                                    let (value, kernel_sum) = kernel::gather_rotated_pointing::<T>(
+                                        grid,
+                                        layout.tile(),
+                                        location,
+                                        &taps,
+                                        mueller,
+                                        conjugate,
+                                        (placement.gradient, rotation),
+                                    );
+                                    sum += value * *power;
+                                    norm = kernel_sum;
+                                } else {
+                                    sum += kernel::gather_prepared::<T>(
+                                        grid,
+                                        layout.tile(),
+                                        location,
+                                        &taps,
+                                        mueller,
+                                        conjugate,
+                                        ramp,
+                                    ) * *power;
+                                }
                             }
                         }
                         gathered.push((mueller, sum, norm));
@@ -587,6 +627,7 @@ fn spread_sample<T: GridScalar, const COMPENSATED: bool>(
     values: &[Complex32],
     weights: &[f32],
     mut clip: Option<Clip<'_, T>>,
+    ramp_cache: &mut dense::RampCache,
 ) {
     let w_positive = placement.w > 0.0;
     let conjugate = cf.adjoint_conjugates(placement.cf, mode, w_positive);
@@ -606,6 +647,7 @@ fn spread_sample<T: GridScalar, const COMPENSATED: bool>(
         Some(cells) => kernel::clipped_norm(taps, location, cells, mueller, conjugate),
         None => kernel::norm(taps, location, mueller, conjugate),
     };
+    let ramp = ramp_cache.prepare(placement.gradient, location, taps, origin_shift);
     for (gpol, row) in table.iter().enumerate() {
         // One value per Mueller plane this grid polarization takes.
         let mut planes = [(0_u8, Complex64::default()); 4];
@@ -646,6 +688,33 @@ fn spread_sample<T: GridScalar, const COMPENSATED: bool>(
             }
         }
         for &(mueller, base) in &planes[..used] {
+            if clip.is_none()
+                && !COMPENSATED
+                && terms.len() == 2
+                && powers.len() == 2
+                && powers[0] == 1.0
+                && matches!(taps, TapLayout::Dense { .. })
+            {
+                let off0 = layout.block_offset(plane, gpol, terms.start);
+                debug_assert_eq!(
+                    layout.block_offset(plane, gpol, terms.start + 1),
+                    off0 + block_cells
+                );
+                let (grid0, grid1) = cells[off0..off0 + 2 * block_cells].split_at_mut(block_cells);
+                kernel::spread_pair_prepared::<T>(
+                    grid0,
+                    grid1,
+                    layout.tile(),
+                    location,
+                    taps,
+                    mueller,
+                    conjugate,
+                    ramp,
+                    base,
+                    powers[1],
+                );
+                continue;
+            }
             for (power, term) in powers.iter().zip(terms.clone()) {
                 let value =
                     Complex::new(T::from_f64(base.re * power), T::from_f64(base.im * power));
@@ -657,7 +726,7 @@ fn spread_sample<T: GridScalar, const COMPENSATED: bool>(
                     &mut []
                 };
                 match clip.as_mut() {
-                    None => kernel::spread::<T, COMPENSATED>(
+                    None => kernel::spread_prepared::<T, COMPENSATED>(
                         grid,
                         correction,
                         layout.tile(),
@@ -665,17 +734,17 @@ fn spread_sample<T: GridScalar, const COMPENSATED: bool>(
                         taps,
                         mueller,
                         conjugate,
-                        placement.gradient,
-                        origin_shift,
+                        ramp,
                         value,
                     ),
-                    Some((scratch, cells)) => kernel::spread_clipped::<T, COMPENSATED>(
+                    Some((scratch, cells)) => kernel::spread_clipped_prepared::<T, COMPENSATED>(
                         grid,
                         correction,
                         (layout.tile(), *cells),
                         location,
                         taps,
-                        (mueller, conjugate, placement.gradient, origin_shift),
+                        (mueller, conjugate),
+                        ramp,
                         value,
                         scratch,
                     ),
