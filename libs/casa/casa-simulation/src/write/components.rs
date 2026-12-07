@@ -2,7 +2,7 @@
 //! The component lists' visibilities in a write batch: after the model
 //! images are predicted into DATA, each `predict(complist=…)` covering a
 //! row's scan adds its components' visibilities to the row
-//! ([`crate::predict::ComponentPrediction::add_rows`]), on the CPU whatever
+//! ([`crate::predict::ComponentPrediction::add_rows_channels`]), on the CPU whatever
 //! the backend, a run of rows per job on the team. The sum is the same for
 //! any worker count: each row is formed by one job, in the plan's order.
 

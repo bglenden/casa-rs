@@ -184,7 +184,7 @@ impl WorkerTeam {
     }
 
     /// Run `operation` across `0..count` using at most `max_lanes` concurrent
-    /// workers (including the calling thread when [`Self::waits_off_team`] is
+    /// workers (including the calling thread when `Self::waits_off_team` is
     /// true). Returns the first error in index order.
     ///
     /// # Errors

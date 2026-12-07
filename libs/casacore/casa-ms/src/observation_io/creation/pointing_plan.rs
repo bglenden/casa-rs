@@ -124,9 +124,10 @@ impl PointingPlan {
         let preserved = if empty_optional_schema {
             // The output clones the first input's empty description and
             // keywords, so also charge that metadata to the write.
-            let retained_bytes = table
+            let meta = table
                 .retained_read_metadata_bytes()
                 .ok_or_else(|| request_error("cannot account for empty MSv2 POINTING metadata"))?;
+            let retained_bytes = table.path().map_or(meta, table_opening_bytes);
             PreservedPlan {
                 retained_bytes,
                 stream_read_bytes: 0,
@@ -152,8 +153,12 @@ impl PointingPlan {
         observation: &crate::observation_io::Msv2Observation,
         table: &Table,
     ) -> PreservedPlan {
-        let retained_bytes = if let Some(meta) = table.retained_read_metadata_bytes() {
-            meta.saturating_add(table.path().map_or(0, table_opening_bytes))
+        let dir_bytes = table.path().map_or(0, storage_bytes);
+        let retained_bytes = if table.retained_read_metadata_bytes().is_some() {
+            table
+                .path()
+                .map_or(0, table_opening_bytes)
+                .saturating_add(dir_bytes / 1024)
                 .saturating_add(
                     observation
                         .catalogue()
@@ -171,7 +176,6 @@ impl PointingPlan {
             .column_accessor("NAME")
             .ok()
             .and_then(|column| column.standard_string_bucket_bytes());
-        let dir_bytes = table.path().map_or(0, storage_bytes);
         let string_bound = if let Some(bucket_bytes) = ssm_strings {
             let fixed_str = table
                 .schema()

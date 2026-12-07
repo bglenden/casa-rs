@@ -104,7 +104,7 @@ impl CpuBackend {
 
     /// Heap bytes the reversed-tap buffer may allocate when half-plane
     /// gridding or predicting with an asymmetric dense kernel whose largest
-    /// support exceeds [`kernel::REV_TAP_INLINE`].
+    /// support exceeds `kernel::REV_TAP_INLINE`.
     #[must_use]
     pub fn half_plane_scratch_bytes(cf: &dyn ConvolutionFunctionSet) -> u64 {
         if cf.hermitian_symmetry() != HermitianSymmetry::General {

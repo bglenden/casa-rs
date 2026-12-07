@@ -1069,7 +1069,7 @@ where
     }
 
     /// Each domain's gridding work by anchor row, when it is split into
-    /// regions; taken once, before [`Self::finish`].
+    /// regions; taken once, before [`Self::finish_gridding`].
     pub(super) fn take_row_work(&mut self) -> Vec<Option<Vec<u64>>> {
         self.domains
             .iter_mut()

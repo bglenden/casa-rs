@@ -4,7 +4,7 @@
 //! A step that predicts several fields under the primary beam holds its
 //! model's planes, and `close` prepares a field's grids, the beam centred
 //! on it, as its write reaches the field
-//! ([`crate::session::prediction::Prediction::prepare_field`]). The cache
+//! ([`crate::session::prediction::Prediction::prepare_field_range`]). The cache
 //! keeps as many sets as its admitted bytes hold, at least those of the
 //! segment being predicted. The write visits the scans in order and knows
 //! them all, so when a set must go the cache evicts the one used again
