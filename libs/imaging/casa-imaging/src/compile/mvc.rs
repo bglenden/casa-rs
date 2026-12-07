@@ -224,8 +224,13 @@ pub(super) fn prepare_taylor(inputs: TaylorInputs<'_>) -> Result<TaylorView, sup
     let domains = super::domains::prepare_domains(
         request,
         centre,
-        (&spectral.image, spectral.output_channels),
+        (
+            &spectral.image,
+            spectral.output_channels,
+            spectral.reference_frequency_hz,
+        ),
         (observation_info, object_name),
+        super::projection_inputs(&taylor_surveyed),
         super::domains::MaskPreparation::GeometryOnly,
     )?;
     let mut specification_inputs = super::specification_inputs(

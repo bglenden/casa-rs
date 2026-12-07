@@ -113,8 +113,6 @@ struct Shapes<'a> {
     /// The normal state's channel planes.
     channels: usize,
     polarizations: usize,
-    /// The normal state's plane: its primary domain's.
-    plane: [usize; 2],
     /// Reconstruction-coefficient terms and normal moments.
     terms: usize,
     moments: usize,
@@ -131,7 +129,6 @@ impl<'a> Shapes<'a> {
             domains: state.domain_count(),
             channels: state.channel_count(),
             polarizations: state.polarization_count(),
-            plane: state.shape(),
             terms: state.coefficient_term_count(),
             moments: state.normal_moment_count(),
             model_planes: inputs
@@ -147,7 +144,7 @@ impl<'a> Shapes<'a> {
     /// The shapes a run of `problem` completes with: the model it compiled
     /// (`ModelLifecycleContract::target`), and a normal state of one channel
     /// plane per model coefficient (one for a Taylor basis, whose terms and
-    /// `2·terms − 1` moments are its own) on the primary domain's plane.
+    /// `2·terms − 1` moments are its own).
     fn of_problem(problem: &'a CompiledProblem) -> Self {
         let model = problem.model_lifecycle().target();
         let model_planes: Vec<[usize; 2]> = model
@@ -168,7 +165,6 @@ impl<'a> Shapes<'a> {
             domains: model_planes.len(),
             channels,
             polarizations: model.polarizations(),
-            plane: model_planes[0],
             terms,
             moments,
             model_planes,
@@ -503,8 +499,10 @@ impl PlannedContinuumGeneration {
             0
         } else {
             match shapes.basis {
-                // One beam per polarization's family.
-                NormalBasis::Taylor => shapes.polarizations,
+                // One beam per polarization's family per image domain.
+                NormalBasis::Taylor => domains.checked_mul(shapes.polarizations).ok_or(
+                    ProductsError::ResourceDemandOverflow("generation beam count"),
+                )?,
                 _ => domains
                     .checked_mul(shapes.channels)
                     .and_then(|count| count.checked_mul(shapes.polarizations))
@@ -516,7 +514,14 @@ impl PlannedContinuumGeneration {
         let restoring_policy = shapes.problem.products().restoring_beam();
         let restoring = match (restoring_policy, shapes.basis) {
             (RestoringBeamPolicy::None, _) => 0,
-            (_, NormalBasis::Taylor) => shapes.polarizations,
+            (RestoringBeamPolicy::Common | RestoringBeamPolicy::Fixed(_), NormalBasis::Taylor) => {
+                domains
+            }
+            (RestoringBeamPolicy::PerPlane, NormalBasis::Taylor) => {
+                domains.checked_mul(shapes.polarizations).ok_or(
+                    ProductsError::ResourceDemandOverflow("generation beam count"),
+                )?
+            }
             _ => fitted,
         };
         let mut retained = checked_add(
@@ -710,16 +715,21 @@ fn generic_scratch_bytes(
 }
 
 fn taylor_scratch_bytes(shapes: &Shapes<'_>) -> Result<u64, ProductsError> {
-    let parts = TaylorParts::of(shapes)?;
-    checked_add(
-        checked_add(
-            parts.all_retained()?,
-            parts.transient,
-            "Taylor algorithm scratch",
-        )?,
-        parts.restoration.unwrap_or(0),
-        "Taylor restoration scratch",
-    )
+    let mut maximum = 0_u64;
+    for &shape in &shapes.model_planes {
+        let parts = TaylorParts::of_shape(shapes, shape)?;
+        let domain_bytes = checked_add(
+            checked_add(
+                parts.all_retained()?,
+                parts.transient,
+                "Taylor algorithm scratch",
+            )?,
+            parts.restoration.unwrap_or(0),
+            "Taylor restoration scratch",
+        )?;
+        maximum = maximum.max(domain_bytes);
+    }
+    Ok(maximum)
 }
 
 /// What the coupled Taylor family holds while `TaylorProducts::build`
@@ -735,54 +745,59 @@ struct TaylorStages {
 /// sensitivity, solves the principal residuals and fits the beam; then all
 /// polarizations restore their terms on one shared FFT plan, and the PB,
 /// PB-corrected, spectral-index and mask planes come after restoration's
-/// FFT workspace and plans are dropped. Building peaks at the largest of:
-/// the other polarizations' families (read or built, the built one larger)
-/// beside one's read family and principal residuals and the beam fit
-/// (`beam_scratch`) or restoration (its kernel, the restored terms, one
-/// FFT convolution's workspace, and any threaded FFT plan pair); or every
-/// family's retained planes beside one's principal residuals, PB0 source
-/// and normal solve.
+/// FFT workspace and plans are dropped. When imaging multiple domains,
+/// `produce_taylor_members` builds and drops one domain's families at a
+/// time, so stages peak at the largest domain's building/retained size.
 fn taylor_stages(
     shapes: &Shapes<'_>,
     beam_scratch: u64,
     restoration_plan_bytes: u64,
 ) -> Result<TaylorStages, ProductsError> {
-    let parts = TaylorParts::of(shapes)?;
-    let planes = |count: u64| checked_mul(count, parts.plane, "Taylor stage planes");
-    let others = checked_mul(
-        parts.retained,
-        parts.polarizations.saturating_sub(1),
-        "Taylor other polarizations",
-    )?;
-    // PSF and weight moments, residual and model terms, the sensitivity.
-    let read = checked_add(
-        planes(2 * parts.moments + 2 * parts.terms + 1)?,
-        checked_mul(parts.moments, size_of::<f32>() as u64, "Taylor sum weights")?,
-        "Taylor read family",
-    )?;
-    let solved = checked_add(
-        checked_add(read, planes(parts.terms)?, "Taylor principal residuals")?,
-        others,
-        "Taylor families beside one solved",
-    )?;
-    let retained = parts.all_retained()?;
-    let mut building = checked_add(retained, parts.transient, "Taylor built family")?
-        .max(checked_add(solved, beam_scratch, "Taylor beam fit")?);
-    if let Some(restoration) = parts.restoration {
-        let restoration = checked_add(
-            restoration,
-            restoration_plan_bytes,
-            "Taylor restoration FFT plan",
+    let mut max_building = 0_u64;
+    let mut max_retained = 0_u64;
+    for &shape in &shapes.model_planes {
+        let parts = TaylorParts::of_shape(shapes, shape)?;
+        let planes = |count: u64| checked_mul(count, parts.plane, "Taylor stage planes");
+        let others = checked_mul(
+            parts.retained,
+            parts.polarizations.saturating_sub(1),
+            "Taylor other polarizations",
         )?;
-        // The kernel and the workspace's output are in `restoration`; the
-        // terms restored before the last are beside it.
-        building = building.max(checked_add(
-            checked_add(solved, restoration, "Taylor restoration")?,
-            planes(parts.terms.saturating_sub(1))?,
-            "Taylor restored terms",
-        )?);
+        // PSF and weight moments, residual and model terms, the sensitivity.
+        let read = checked_add(
+            planes(2 * parts.moments + 2 * parts.terms + 1)?,
+            checked_mul(parts.moments, size_of::<f32>() as u64, "Taylor sum weights")?,
+            "Taylor read family",
+        )?;
+        let solved = checked_add(
+            checked_add(read, planes(parts.terms)?, "Taylor principal residuals")?,
+            others,
+            "Taylor families beside one solved",
+        )?;
+        let retained = parts.all_retained()?;
+        let mut building = checked_add(retained, parts.transient, "Taylor built family")?
+            .max(checked_add(solved, beam_scratch, "Taylor beam fit")?);
+        if let Some(restoration) = parts.restoration {
+            let restoration = checked_add(
+                restoration,
+                restoration_plan_bytes,
+                "Taylor restoration FFT plan",
+            )?;
+            // The kernel and the workspace's output are in `restoration`; the
+            // terms restored before the last are beside it.
+            building = building.max(checked_add(
+                checked_add(solved, restoration, "Taylor restoration")?,
+                planes(parts.terms.saturating_sub(1))?,
+                "Taylor restored terms",
+            )?);
+        }
+        max_building = max_building.max(building);
+        max_retained = max_retained.max(retained);
     }
-    Ok(TaylorStages { building, retained })
+    Ok(TaylorStages {
+        building: max_building,
+        retained: max_retained,
+    })
 }
 
 /// The pieces of the coupled Taylor families' demand.
@@ -806,8 +821,7 @@ struct TaylorParts {
 }
 
 impl TaylorParts {
-    fn of(shapes: &Shapes<'_>) -> Result<Self, ProductsError> {
-        let shape = shapes.plane;
+    fn of_shape(shapes: &Shapes<'_>, shape: [usize; 2]) -> Result<Self, ProductsError> {
         let cells = checked_shape_values([shape[0], shape[1], 1, 1])?;
         let terms = u64::try_from(shapes.terms)
             .map_err(|_| ProductsError::ResourceDemandOverflow("Taylor term count"))?;

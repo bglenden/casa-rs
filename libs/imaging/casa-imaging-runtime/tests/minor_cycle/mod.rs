@@ -8,6 +8,8 @@
 
 use crate::{problems, synthetic_pass};
 
+mod outliers;
+
 use casa_imaging_deconvolution::CycleControls;
 use casa_imaging_deconvolution::{
     ImageDomainReconstructionMaskPlans, MajorCycle, MajorCycleCompletion, PassImages,
@@ -1374,7 +1376,7 @@ fn joint_clark_counts_all_masks_but_uses_the_first_for_components() {
 #[test]
 fn mem_minor_cycle_carries_dense_casa_model_into_its_owner() {
     const FIXTURE: &[u8] =
-        include_bytes!("../../casa-imaging-deconvolution/tests/fixtures/mem_casa_676.f32le");
+        include_bytes!("../../../casa-imaging-deconvolution/tests/fixtures/mem_casa_676.f32le");
     let plane = |index: usize| {
         FIXTURE[index * 4096..(index + 1) * 4096]
             .as_chunks::<4>()

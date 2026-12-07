@@ -2,21 +2,21 @@
 
 use casa_imaging_model::{
     AxisOrder, CentreLaws, CompileGeometryError, CompileProblemError, DeclaredInnerProducts,
-    DirectionCoordinateSpec, DirectionFrame, DopplerConvention, Epoch, FacetLayout,
-    FiniteValuePolicy, FrequencyFrame, GeometryInput, ImageAxis, ImageDomainRole, ImageDomainSpec,
-    ImageShape, InstrumentResponse, ItrfPosition, MeasurementEquationContract,
+    DirectionCoordinateSpec, DirectionFrame, DomainGridderOverride, DopplerConvention, Epoch,
+    FacetLayout, FiniteValuePolicy, FrequencyFrame, GeometryInput, ImageAxis, ImageDomainRole,
+    ImageDomainSpec, ImageShape, InstrumentResponse, ItrfPosition, MeasurementEquationContract,
     MissingPointingPolicy, ModelColumnWrite, ModelInnerProduct, NumericPrecision, NumericalStage,
     NumericsContract, ObservationPointingLaw, ObservationTransactionRequirements, PhaseCentreLaw,
     PointingCentreLaw, PointingDirectionColumn, PointingDirectionSemantic, PointingExtrapolation,
     PointingInterpolation, PointingTimeSampling, PolarizationContract, PolarizationCoordinate,
     ProblemInput, ProblemSpecification, ProductKind, ProductNormalization, ProductRequirements,
     Projection, PsfPhaseCentreLaw, ReconstructionAlgorithm, ReconstructionBasis,
-    ReconstructionContract, ReconstructionControls, ReductionPolicy, RestFrequency,
-    RestoringBeamPolicy, ScientificContract, SkyDirection, SpectralContract,
+    ReconstructionContract, ReconstructionControls, ReductionPolicy, RequiredCapability,
+    RestFrequency, RestoringBeamPolicy, ScientificContract, SkyDirection, SpectralContract,
     SpectralCoordinateSpec, SpectralCoupling, SpectralFrameAnchor, SpectralSamplingLaw,
     SpectralWcs, StageErrorBudget, TimeScale, UvwAxes, UvwCoordinateLaw, UvwUnit,
-    VisibilityInnerProduct, VisibilityPhaseConvention, WeightDensityScope, WeightingContract,
-    WeightingScheme, compile,
+    VisibilityInnerProduct, VisibilityPhaseConvention, WProjectionContract, WeightDensityScope,
+    WeightingContract, WeightingScheme, compile,
 };
 
 #[allow(unused_imports)]
@@ -708,4 +708,30 @@ fn zero_major_limit_compiles_while_zero_minor_cycle_limit_is_rejected() {
         compile(request_with_reconstruction(geometry(), reconstruction(0))),
         Err(CompileProblemError::InvalidCapabilityCombination { .. })
     ));
+}
+
+#[test]
+fn domain_gridder_override_compiles_and_rejects_direction_dependent_override() {
+    let main = geometry().domains()[0].clone();
+    let outlier = main
+        .clone()
+        .with_role(ImageDomainRole::Outlier("out1".to_string()))
+        .with_gridder_override(DomainGridderOverride::WProjection(
+            WProjectionContract::new(150.0, Some(std::num::NonZeroUsize::new(8).unwrap())).unwrap(),
+        ));
+    let geometry_with_override = geometry().with_domains(vec![main, outlier]);
+    let compiled = compile(request(geometry_with_override)).expect("compile gridder override");
+    assert_eq!(
+        compiled.geometry().domains()[0].gridder_override(),
+        DomainGridderOverride::Inherit
+    );
+    assert!(matches!(
+        compiled.geometry().domains()[1].gridder_override(),
+        DomainGridderOverride::WProjection(_)
+    ));
+    assert!(
+        compiled
+            .required_capabilities()
+            .contains(&RequiredCapability::WProjection)
+    );
 }

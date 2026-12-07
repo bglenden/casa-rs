@@ -24,9 +24,6 @@ pub enum Unsupported {
     /// The major-cycle pass has no implementation of a capability the
     /// problem requires.
     Capability(RequiredCapability),
-    /// A Taylor basis reconstructs one image domain: the Taylor products
-    /// have no outlier fields.
-    MultiDomainTaylorBasis,
     /// The AWP2 route does not have a verified polarized Taylor combination.
     PolarizedTaylorKernelSet,
     /// The Metal backend needs a Metal device, which the host lacks.
@@ -65,9 +62,6 @@ impl fmt::Display for Unsupported {
                 formatter,
                 "the major-cycle pass has no implementation of {capability:?}"
             ),
-            Self::MultiDomainTaylorBasis => {
-                formatter.write_str("a Taylor basis reconstructs one image domain, no outliers")
-            }
             Self::PolarizedTaylorKernelSet => formatter.write_str(
                 "deconvolver='mtmfs' with gridder='awp2' currently images Stokes I only (#1071)",
             ),
@@ -255,13 +249,6 @@ pub fn check(
     if matches!(
         problem.reconstruction().basis(),
         ReconstructionBasis::Taylor { .. }
-    ) && problem.geometry().domains().len() != 1
-    {
-        unsupported.push(Unsupported::MultiDomainTaylorBasis);
-    }
-    if matches!(
-        problem.reconstruction().basis(),
-        ReconstructionBasis::Taylor { .. }
     ) && problem.reconstruction().polarization().coordinates()
         != [PolarizationCoordinate::StokesI]
         && !crate::imaging::polarized_taylor_kernel_set(problem)
@@ -272,7 +259,7 @@ pub fn check(
         .required_capabilities()
         .contains(&RequiredCapability::FacetedGeometry)
     {
-        let standard = crate::imaging::standard_kernel_set(problem);
+        let standard = crate::imaging::faceted_standard_kernel_set(problem);
         let basis = problem.reconstruction().basis();
         use PolarizationCoordinate::{StokesI, StokesQ, StokesU, StokesV};
         let coordinates = problem.reconstruction().polarization().coordinates();

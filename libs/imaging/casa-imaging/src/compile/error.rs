@@ -745,4 +745,38 @@ pub enum OutlierProblem {
     /// The mask circle's centre is outside its image or its radius negative.
     #[error("outlier circle mask exceeds its image domain")]
     MaskOutside,
+    /// An outlier field selects a mode that conflicts with the main field.
+    #[error(
+        "outlier image {ordinal} sets {key}={value:?}, which conflicts with the main field's {main:?}"
+    )]
+    HeterogeneousField {
+        /// The image, counted from zero.
+        ordinal: usize,
+        /// The conflicting field.
+        key: &'static str,
+        /// The outlier value.
+        value: String,
+        /// The main field value.
+        main: String,
+    },
+    /// An outlier field value is malformed or out of range.
+    #[error("outlier image {ordinal} has invalid {key}={value:?}: {reason}")]
+    InvalidField {
+        /// The image, counted from zero.
+        ordinal: usize,
+        /// The invalid field.
+        key: &'static str,
+        /// The supplied value.
+        value: String,
+        /// Why it is invalid.
+        reason: String,
+    },
+    /// An outlier mask string could not be parsed.
+    #[error("outlier image {ordinal} mask is invalid: {message}")]
+    InvalidMask {
+        /// The image, counted from zero.
+        ordinal: usize,
+        /// The mask error detail.
+        message: String,
+    },
 }

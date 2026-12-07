@@ -9,6 +9,7 @@ mod blank;
 #[allow(unused_imports)]
 use crate::common;
 mod facets;
+mod outliers;
 mod restoration;
 use common::observation::source;
 use common::synthetic_pass::{Scene, two_cycle_round};

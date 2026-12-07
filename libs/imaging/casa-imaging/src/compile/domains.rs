@@ -102,6 +102,8 @@ pub(super) struct PreparedImageDomain {
     /// CASA facets the first image field only (`SynthesisImager`'s
     /// `createFacetImageStoreList`); outliers are single.
     pub(super) facets: FacetLayout,
+    /// Optional per-domain gridder override for outliers.
+    pub(super) gridder: casa_imaging_model::DomainGridderOverride,
 }
 
 impl PreparedImageDomain {
@@ -120,6 +122,7 @@ impl PreparedImageDomain {
                 ImageAxis::Spectral,
             ]),
         )
+        .with_gridder_override(self.gridder)
     }
 
     /// Where the image writer writes this domain's images.
@@ -147,8 +150,9 @@ pub(super) enum MaskPreparation {
 pub(super) fn prepare_domains(
     request: &ImagingRequest,
     centre: &Centre,
-    (spectral, channels): (&ImageSpectralCoordinate, usize),
+    (spectral, channels, reference_frequency_hz): (&ImageSpectralCoordinate, usize, f64),
     (observation, object_name): (&ObsInfo, &str),
+    projection: ([f64; 2], super::survey::WRange),
     mask_preparation: MaskPreparation,
 ) -> Result<Vec<PreparedImageDomain>, PrepareError> {
     let polarizations = &request.stokes;
@@ -181,14 +185,18 @@ pub(super) fn prepare_domains(
         },
         outlier_start_model: None,
         facets,
+        gridder: casa_imaging_model::DomainGridderOverride::Inherit,
     }];
     if let Some(path) = request.outlierfile.as_deref() {
-        let mut outliers = read_outlier_domains(
-            path,
-            request.imsize,
-            request.cell,
-            request.task_workspace.as_deref(),
-        )?;
+        let outlier_context = super::outliers::OutlierContext {
+            request,
+            spectral,
+            channels,
+            reference_frequency_hz,
+            frequency_range: projection.0,
+            w_range: projection.1,
+        };
+        let mut outliers = read_outlier_domains(path, &outlier_context)?;
         if let Some(outputs) = &request.numbered_outlier_outputs {
             if outputs.len() != outliers.len()
                 || outliers
@@ -247,6 +255,7 @@ pub(super) fn prepare_domains(
                 },
                 outlier_start_model,
                 facets: FacetLayout::Single,
+                gridder: outlier.gridder,
             });
         }
     }
@@ -285,6 +294,38 @@ fn warn_inefficient_size(image_size: [usize; 2]) {
     }
 }
 
+pub(super) fn within_primary_beam(within: DomainMask, level: f64) -> DomainMask {
+    DomainMask::WithinPrimaryBeam {
+        within: Box::new(within),
+        level,
+    }
+}
+
+pub(super) fn named_with_pbmask(mask: DomainMask, pbmask: f64) -> DomainMask {
+    if pbmask > 0.0 {
+        within_primary_beam(mask, pbmask)
+    } else {
+        mask
+    }
+}
+
+pub(super) const fn automask_controls(request: &ImagingRequest) -> AutoMultithreshControls {
+    AutoMultithreshControls {
+        sidelobe_factor: request.sidelobethreshold,
+        noise_factor: request.noisethreshold,
+        low_noise_factor: request.lownoisethreshold,
+        negative_factor: request.negativethreshold,
+        minimum_beam_fraction: request.minbeamfrac,
+        smooth_factor: request.smoothfactor,
+        cut_threshold: request.cutthreshold,
+        grow_iterations: request.growiterations,
+        grow_prune: request.dogrowprune,
+        minimum_percent_change: request.minpercentchange,
+        noise: noise_estimate(request),
+        verbose: request.verbose,
+    }
+}
+
 /// The main domain's mask, on an image of `channels` channels on
 /// `spectral`: CASA auto-multithresh with tclean's controls, the pixels
 /// inside the primary beam (`usemask='pb'`), the user mask image or boxes
@@ -297,34 +338,11 @@ fn request_mask(
     spectral: &ImageSpectralCoordinate,
     channels: usize,
 ) -> Result<DomainMask, PrepareError> {
-    let within_beam = |within: DomainMask, level: f64| DomainMask::WithinPrimaryBeam {
-        within: Box::new(within),
-        level,
-    };
-    let named = |mask: DomainMask| {
-        if request.pbmask > 0.0 {
-            within_beam(mask, request.pbmask)
-        } else {
-            mask
-        }
-    };
+    let named = |mask| named_with_pbmask(mask, request.pbmask);
     Ok(match (request.usemask, request.mask_images.as_slice()) {
-        (UseMask::Pb, _) => within_beam(DomainMask::FullPlane, request.pbmask),
+        (UseMask::Pb, _) => within_primary_beam(DomainMask::FullPlane, request.pbmask),
         (UseMask::AutoMultithresh, _) => DomainMask::AutoMultithresh {
-            controls: AutoMultithreshControls {
-                sidelobe_factor: request.sidelobethreshold,
-                noise_factor: request.noisethreshold,
-                low_noise_factor: request.lownoisethreshold,
-                negative_factor: request.negativethreshold,
-                minimum_beam_fraction: request.minbeamfrac,
-                smooth_factor: request.smoothfactor,
-                cut_threshold: request.cutthreshold,
-                grow_iterations: request.growiterations,
-                grow_prune: request.dogrowprune,
-                minimum_percent_change: request.minpercentchange,
-                noise: noise_estimate(request),
-                verbose: request.verbose,
-            },
+            controls: automask_controls(request),
             previous: None,
         },
         (UseMask::User, paths) if !paths.is_empty() => {
@@ -357,7 +375,7 @@ fn request_mask(
 /// range misses every channel is left out, as CASA leaves its region out.
 /// Boxes over every channel are plain boxes; a box over part of a cube
 /// makes the mask one of a plane per channel ([`DomainMask::ChannelBoxes`]).
-fn user_boxes(
+pub(super) fn user_boxes(
     boxes: &[UserMaskBox],
     spectral: &ImageSpectralCoordinate,
     channels: usize,
@@ -371,7 +389,7 @@ fn user_boxes(
     })
 }
 
-fn mask_box_channels(
+pub(super) fn mask_box_channels(
     boxes: &[UserMaskBox],
     spectral: &ImageSpectralCoordinate,
     channels: usize,

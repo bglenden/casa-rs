@@ -5,18 +5,18 @@
 use super::{MaskPolygon, TcleanRefusal, sky_polygon};
 
 #[derive(Default)]
-pub(super) struct UserMask<'a> {
-    pub(super) boxes: Vec<String>,
-    pub(super) images: Vec<&'a str>,
-    pub(super) before_image: Option<usize>,
-    pub(super) polygon: Option<MaskPolygon>,
+pub(crate) struct UserMask<'a> {
+    pub(crate) boxes: Vec<String>,
+    pub(crate) images: Vec<&'a str>,
+    pub(crate) before_image: Option<usize>,
+    pub(crate) polygon: Option<MaskPolygon>,
 }
 
 /// A user mask from CRTF regions, a saved mask image, or both. The
 /// image's index in the compiled boxes preserves the list order for
 /// signed mask values. Consecutive text fragments are joined because
 /// the CLI can split a region at its commas.
-pub(super) fn user_mask<'a>(entries: &[&'a str]) -> Result<UserMask<'a>, TcleanRefusal> {
+pub(crate) fn user_mask<'a>(entries: &[&'a str]) -> Result<UserMask<'a>, TcleanRefusal> {
     let multiple_images = || {
         TcleanRefusal::not_yet(
             "mask",

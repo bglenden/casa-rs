@@ -295,6 +295,17 @@ pub enum FacetLayout {
     },
 }
 
+/// Per-domain direction-independent convolution kernel override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DomainGridderOverride {
+    /// Inherit the problem's measurement-equation gridder.
+    Inherit,
+    /// Grid this domain with the standard spheroidal kernel (`standard`/`gridft`).
+    Standard,
+    /// Grid this domain with W-projection kernels (`wproject`).
+    WProjection(crate::WProjectionContract),
+}
+
 /// Uncompiled user-visible image-domain specification.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageDomainSpec {
@@ -304,6 +315,7 @@ pub struct ImageDomainSpec {
     facets: FacetLayout,
     axes: AxisOrder,
     psf_phase_centre: PsfPhaseCentreLaw,
+    gridder: DomainGridderOverride,
 }
 
 impl ImageDomainSpec {
@@ -323,6 +335,7 @@ impl ImageDomainSpec {
             facets,
             axes,
             psf_phase_centre: PsfPhaseCentreLaw::ImageDomainReference,
+            gridder: DomainGridderOverride::Inherit,
         }
     }
 
@@ -360,6 +373,12 @@ impl ImageDomainSpec {
     #[must_use]
     pub const fn psf_phase_centre(&self) -> PsfPhaseCentreLaw {
         self.psf_phase_centre
+    }
+
+    /// Return the optional per-domain direction-independent gridder override.
+    #[must_use]
+    pub const fn gridder_override(&self) -> DomainGridderOverride {
+        self.gridder
     }
 
     /// Replace the role in an uncompiled specification.
@@ -401,6 +420,13 @@ impl ImageDomainSpec {
     #[must_use]
     pub const fn with_psf_phase_centre(mut self, psf_phase_centre: PsfPhaseCentreLaw) -> Self {
         self.psf_phase_centre = psf_phase_centre;
+        self
+    }
+
+    /// Replace the per-domain direction-independent gridder override.
+    #[must_use]
+    pub const fn with_gridder_override(mut self, gridder: DomainGridderOverride) -> Self {
+        self.gridder = gridder;
         self
     }
 }
@@ -815,6 +841,7 @@ pub struct CompiledImageDomain {
     facets: Box<[FacetWindow]>,
     axes: AxisOrder,
     psf_phase_centre: SkyDirection,
+    gridder: DomainGridderOverride,
 }
 
 impl CompiledImageDomain {
@@ -861,6 +888,12 @@ impl CompiledImageDomain {
     #[must_use]
     pub const fn psf_phase_centre(&self) -> SkyDirection {
         self.psf_phase_centre
+    }
+
+    /// Return the optional per-domain direction-independent gridder override.
+    #[must_use]
+    pub const fn gridder_override(&self) -> DomainGridderOverride {
+        self.gridder
     }
 }
 
@@ -1016,6 +1049,7 @@ pub(crate) fn compile_geometry(
             facets,
             axes: domain.axes,
             psf_phase_centre,
+            gridder: domain.gridder,
         });
     }
 

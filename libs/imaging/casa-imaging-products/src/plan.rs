@@ -502,6 +502,41 @@ impl PlannedContinuumGeneration {
             .any(|member| member.beam_rule != ProductBeamRule::None)
     }
 
+    /// The beams `member` carries from a generation's per-domain slices
+    /// `domain_fitted` and `domain_restoring`.
+    pub(crate) fn beams_for_domain_member(
+        &self,
+        member: &PlannedMember,
+        domain_fitted: &[Option<RestoringBeam>],
+        domain_restoring: &[Option<RestoringBeam>],
+    ) -> Box<[Option<RestoringBeam>]> {
+        if let ProductBeamRule::Inherit(source) = member.beam_rule
+            && let Some(source) = self.members.iter().find(|planned| planned.id == source)
+            && source.axes().domain() == member.axes().domain()
+        {
+            return self.beams_for_domain_member(source, domain_fitted, domain_restoring);
+        }
+        match member.beam_rule {
+            ProductBeamRule::None
+            | ProductBeamRule::Restoring(RestoringBeamPolicy::None)
+            | ProductBeamRule::Metadata(RestoringBeamPolicy::None) => Box::new([]),
+            ProductBeamRule::Fitted => domain_fitted.into(),
+            ProductBeamRule::Restoring(RestoringBeamPolicy::PerPlane)
+            | ProductBeamRule::Metadata(RestoringBeamPolicy::PerPlane)
+            | ProductBeamRule::Inherit(_) => domain_restoring.into(),
+            ProductBeamRule::Restoring(RestoringBeamPolicy::Common)
+            | ProductBeamRule::Metadata(RestoringBeamPolicy::Common) => {
+                vec![domain_restoring.iter().flatten().next().copied()].into_boxed_slice()
+            }
+            // CASA records the given beam as the image's one beam
+            // (`SIImageStore::restore`), whatever its planes hold.
+            ProductBeamRule::Restoring(RestoringBeamPolicy::Fixed(beam))
+            | ProductBeamRule::Metadata(RestoringBeamPolicy::Fixed(beam)) => {
+                vec![fixed_restoring_beam(beam).ok()].into_boxed_slice()
+            }
+        }
+    }
+
     /// The beams `member` carries: the generation's fitted or restoring
     /// beams for its domain, by its beam rule. A member that inherits its
     /// beams carries exactly its source's: CASA's `.image.pbcor` keeps the
@@ -537,25 +572,7 @@ impl PlannedContinuumGeneration {
             beams[domain * per_domain..(domain + 1) * per_domain].into()
         };
         let (fitted, restoring) = (slice(fitted), slice(restoring));
-        match member.beam_rule {
-            ProductBeamRule::None
-            | ProductBeamRule::Restoring(RestoringBeamPolicy::None)
-            | ProductBeamRule::Metadata(RestoringBeamPolicy::None) => Box::new([]),
-            ProductBeamRule::Fitted => fitted,
-            ProductBeamRule::Restoring(RestoringBeamPolicy::PerPlane)
-            | ProductBeamRule::Metadata(RestoringBeamPolicy::PerPlane)
-            | ProductBeamRule::Inherit(_) => restoring,
-            ProductBeamRule::Restoring(RestoringBeamPolicy::Common)
-            | ProductBeamRule::Metadata(RestoringBeamPolicy::Common) => {
-                vec![restoring.iter().flatten().next().copied()].into_boxed_slice()
-            }
-            // CASA records the given beam as the image's one beam
-            // (`SIImageStore::restore`), whatever its planes hold.
-            ProductBeamRule::Restoring(RestoringBeamPolicy::Fixed(beam))
-            | ProductBeamRule::Metadata(RestoringBeamPolicy::Fixed(beam)) => {
-                vec![fixed_restoring_beam(beam).ok()].into_boxed_slice()
-            }
-        }
+        self.beams_for_domain_member(member, &fitted, &restoring)
     }
 
     /// The metadata a generation of this plan leaves.

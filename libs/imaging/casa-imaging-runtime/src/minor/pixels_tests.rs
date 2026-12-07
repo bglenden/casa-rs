@@ -265,9 +265,18 @@ fn automatic_mask_reads_the_saved_taylor_residual_in_image_units() {
         pbmask: 0.0,
     };
     let read = |setup: &MinorCycleSetup| {
-        super::super::taylor_principal_residual(completion.normal_state(), setup, 0, peak)
-            .unwrap()
-            .0[peak]
+        super::super::taylor_principal_residual(
+            completion.normal_state(),
+            setup,
+            PlaneKey {
+                domain: 0,
+                channel: 0,
+                polarization: 0,
+            },
+            peak,
+        )
+        .unwrap()
+        .0[peak]
     };
     assert_eq!(read(&setup), 2.0);
     setup.saved_weighted_residual = false;

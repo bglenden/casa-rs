@@ -70,9 +70,9 @@ impl MinorLayout {
     }
 
     /// The layout the first major cycle of `problem` forms: a Taylor family
-    /// of `T` residual terms and `2T − 1` normal moments per polarization on
-    /// the first image domain, or a plane per polarization, image domain and
-    /// output channel, paged when there is a plane per channel.
+    /// of `T` residual terms and `2T − 1` normal moments per polarization and
+    /// image domain, or a plane per polarization, image domain and output
+    /// channel, paged when there is a plane per channel.
     #[must_use]
     pub fn planned(problem: &CompiledProblem) -> Self {
         let target = problem.model_lifecycle().target();
@@ -91,8 +91,8 @@ impl MinorLayout {
         let per_channel = target.polarizations() * domains.len();
         let (planes, shape, terms, paged, channels) = match problem.reconstruction().basis() {
             ReconstructionBasis::Taylor { terms } => (
-                target.polarizations(),
-                largest(&domains[..domains.len().min(1)]),
+                per_channel,
+                largest(&domains),
                 (terms as u64, (2 * terms).saturating_sub(1) as u64),
                 false,
                 1,
@@ -207,24 +207,18 @@ impl MinorLayout {
                 .saturating_mul(super::dense_plane_bytes(self.shape))
                 .saturating_add(super::dense_window_bytes(self.shape));
         }
-        let taylor = is_taylor_layout(self, setup);
         let per_domain_planes = self
             .channels_and_polarizations
             .0
             .saturating_mul(self.channels_and_polarizations.1);
         let use_domains = !self.domains.is_empty()
-            && (taylor || self.domains.len().saturating_mul(per_domain_planes) == self.planes);
+            && self.domains.len().saturating_mul(per_domain_planes) == self.planes;
         let mut total = 0_u64;
         let mut any_dense = false;
         let mut max_dense_len = 0_usize;
         if use_domains {
-            let domain_count = if taylor { 1 } else { self.domains.len() };
-            for (domain, &dims) in self.domains[..domain_count].iter().enumerate() {
-                let planes = if taylor {
-                    self.planes
-                } else {
-                    per_domain_planes
-                };
+            for (domain, &dims) in self.domains.iter().enumerate() {
+                let planes = per_domain_planes;
                 let domain_shape = PlaneShape::new(dims[0], dims[1]);
                 let (radius, wrap) = dilation_for_setup(setup, domain_shape, self.terms.0 as usize);
                 let mask_cells = masks.domain_dilated_support_cells(domain, dims, radius, wrap);
@@ -583,10 +577,6 @@ pub fn run_bytes_for(
     }
 }
 
-fn is_taylor_layout(layout: &MinorLayout, setup: &MinorCycleSetup) -> bool {
-    layout.terms.0 > 1 || matches!(setup.algorithm, ReconstructionAlgorithm::Mtmfs { .. })
-}
-
 fn dilation_for_setup(setup: &MinorCycleSetup, shape: PlaneShape, terms: usize) -> (usize, bool) {
     match &setup.algorithm {
         ReconstructionAlgorithm::Multiscale {
@@ -648,12 +638,7 @@ fn max_support_cells(
     if layout.domains.is_empty() {
         return layout.shape.len();
     }
-    let domains = if is_taylor_layout(layout, setup) {
-        1
-    } else {
-        layout.domains.len()
-    };
-    (0..domains)
+    (0..layout.domains.len())
         .map(|domain| {
             let dims = layout.domains[domain];
             let shape = PlaneShape::new(dims[0], dims[1]);
@@ -1065,5 +1050,63 @@ mod tests {
                 )
         );
         assert!(ms_four > ms_one);
+    }
+
+    #[test]
+    fn multidomain_taylor_layout_counts_all_domains() {
+        use casa_imaging_deconvolution::{MaskBox, ReconstructionMaskPlan};
+        use casa_imaging_model::{
+            DirectionCoordinateSpec, DirectionFrame, Projection, SkyDirection,
+        };
+        let coordinate = DirectionCoordinateSpec::new(
+            Projection::Sin,
+            SkyDirection::new(DirectionFrame::J2000, 1.0, 0.5),
+            [1.0, 1.0],
+            [-1.0e-4, 1.0e-4],
+            [[1.0, 0.0], [0.0, 1.0]],
+            [180.0, 90.0],
+        );
+        let single = MinorLayout {
+            planes: 1,
+            shape: PlaneShape::new(32, 32),
+            domains: vec![[32, 32]],
+            channels_and_polarizations: (1, 1),
+            terms: (2, 3),
+            paged: false,
+        };
+        let two = MinorLayout {
+            planes: 2,
+            shape: PlaneShape::new(64, 64),
+            domains: vec![[32, 32], [64, 64]],
+            channels_and_polarizations: (1, 1),
+            terms: (2, 3),
+            paged: false,
+        };
+        let taylor = setup(ReconstructionAlgorithm::Mtmfs {
+            scales_px: vec![0.0],
+            small_scale_bias: 0.6,
+        });
+        let single_mask =
+            ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
+                coordinate,
+            }])
+            .expect("single mask");
+        let two_masks = ImageDomainReconstructionMaskPlans::new([
+            ReconstructionMaskPlan::FullPlane { coordinate },
+            ReconstructionMaskPlan::Boxes {
+                coordinate,
+                boxes: vec![MaskBox::new([10, 10], [19, 19]).expect("box")],
+            },
+        ])
+        .expect("two masks");
+        assert!(
+            two.result_bytes(&taylor, &two_masks, 5)
+                > single.result_bytes(&taylor, &single_mask, 5),
+            "result_bytes must charge both Taylor domains"
+        );
+        assert!(
+            run_bytes_for(&two, &two_masks, &taylor, 5, 0, 1)
+                > run_bytes_for(&single, &single_mask, &taylor, 5, 0, 1)
+        );
     }
 }

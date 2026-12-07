@@ -677,108 +677,142 @@ fn produce_taylor_members(
     storage_plan: ProductStoragePlan,
     output: &CasaImageWriter,
 ) -> Result<PublishedContinuumGeneration, ProductsError> {
-    let products = TaylorProducts::build(inputs, planned, storage_plan, output)?;
-    let fitted_beams = if planned.requires_beam() {
-        products.fitted_beams()
-    } else {
-        Box::new([])
-    };
-    let restoring_beams = match inputs.problem().products().restoring_beam() {
-        RestoringBeamPolicy::None => Box::new([]),
-        RestoringBeamPolicy::PerPlane => products.restoring_beams(),
-        // One beam restores every Stokes plane, and the image records it
-        // alone, as `SDAlgorithmMSMFS::restore` sets one restoring beam.
-        RestoringBeamPolicy::Common | RestoringBeamPolicy::Fixed(_) => products
-            .restoring_beams()
-            .iter()
-            .copied()
-            .find(Option::is_some)
-            .into_iter()
-            .collect(),
-    };
+    let domains = inputs.problem().geometry().domains();
+    let policy = inputs.problem().products().restoring_beam();
+    let mut fitted_beams = Vec::new();
+    let mut restoring_beams = Vec::new();
+    let mut common_restoring = Vec::with_capacity(domains.len());
     let refresh_mvc_mask =
         inputs.taylor_primary_beam().is_some() && inputs.saved_mosaic_beam().is_some();
-    for member in &planned.members {
-        let beams = planned.beams_for_member(member, &fitted_beams, &restoring_beams);
-        if planned.refits_saved_psf_beams && member.role == ProductRole::Psf(ProductTerm::Taylor(0))
+    for (domain_ordinal, domain) in domains.iter().enumerate() {
+        let products =
+            TaylorProducts::build(inputs, domain_ordinal, planned, storage_plan, output)?;
+        let domain_fitted = if planned.requires_beam() {
+            products.fitted_beams()
+        } else {
+            Box::new([])
+        };
+        let domain_restoring: Box<[Option<RestoringBeam>]> = match policy {
+            RestoringBeamPolicy::None => Box::new([]),
+            RestoringBeamPolicy::PerPlane => products.restoring_beams(),
+            // One beam restores every Stokes plane, and the image records it
+            // alone, as `SDAlgorithmMSMFS::restore` sets one restoring beam.
+            RestoringBeamPolicy::Common | RestoringBeamPolicy::Fixed(_) => products
+                .restoring_beams()
+                .iter()
+                .copied()
+                .find(Option::is_some)
+                .into_iter()
+                .collect(),
+        };
+        fitted_beams.extend(domain_fitted.iter().copied());
+        match policy {
+            RestoringBeamPolicy::None => {}
+            RestoringBeamPolicy::PerPlane => {
+                restoring_beams.extend(domain_restoring.iter().copied());
+            }
+            RestoringBeamPolicy::Common | RestoringBeamPolicy::Fixed(_) => {
+                common_restoring.push(domain_restoring.first().copied().flatten());
+            }
+        }
+        for member in planned
+            .members
+            .iter()
+            .filter(|member| member.axes().domain() == domain.role())
         {
-            output.stage_saved_psf_beam(member, &beams)?;
-            continue;
-        }
-        let mut payload =
-            if let (ProductRole::SumWeights(ProductTerm::Taylor(moment)), Some(facets)) =
-                (member.role, inputs.facet_sum_weights(0))
+            let beams = planned.beams_for_domain_member(member, &domain_fitted, &domain_restoring);
+            if planned.refits_saved_psf_beams
+                && member.role == ProductRole::Psf(ProductTerm::Taylor(0))
             {
-                facet_moment_weights(
-                    member,
-                    inputs.normal_state().polarization_count(),
-                    moment,
-                    facets,
-                )
-            } else {
-                products.payload(member.role)?
+                output.stage_saved_psf_beam(member, &beams)?;
+                continue;
+            }
+            let mut payload =
+                if let (ProductRole::SumWeights(ProductTerm::Taylor(moment)), Some(facets)) =
+                    (member.role, inputs.facet_sum_weights(domain_ordinal))
+                {
+                    facet_moment_weights(
+                        member,
+                        inputs.normal_state().polarization_count(),
+                        moment,
+                        facets,
+                    )
+                } else {
+                    products.payload(member.role)?
+                };
+            // An ordinary Taylor PB is formed at one frequency and zeroed by
+            // `makePBImage`. MVC's supplied PB is the weighted cube PB: CASA
+            // preserves its values below pblimit while marking those pixels
+            // invalid. The other products still blank outside their support.
+            let supplied_pb = inputs.taylor_primary_beam().is_some()
+                && member.role == ProductRole::PrimaryBeam(ProductTerm::Taylor(0));
+            if member.validity != ProductValidityRule::All && !supplied_pb {
+                zero_invalid_plane_values(
+                    &mut payload,
+                    &products.validity(member.role, member.validity, refresh_mvc_mask)?,
+                );
+            }
+            let saved_residual_mask = match member.role {
+                ProductRole::RestoredImage(ProductTerm::Taylor(term))
+                    if planned.saved_residual_mask_read_bytes.is_some() =>
+                {
+                    Some(output.saved_residual_mask(
+                        member.axes().domain(),
+                        ProductTerm::Taylor(term),
+                        true,
+                        false,
+                    )?)
+                }
+                _ => None,
             };
-        // An ordinary Taylor PB is formed at one frequency and zeroed by
-        // `makePBImage`. MVC's supplied PB is the weighted cube PB: CASA
-        // preserves its values below pblimit while marking those pixels
-        // invalid. The other products still blank outside their support.
-        let supplied_pb = inputs.taylor_primary_beam().is_some()
-            && member.role == ProductRole::PrimaryBeam(ProductTerm::Taylor(0));
-        if member.validity != ProductValidityRule::All && !supplied_pb {
-            zero_invalid_plane_values(
-                &mut payload,
-                &products.validity(member.role, member.validity, refresh_mvc_mask)?,
-            );
-        }
-        let saved_residual_mask = match member.role {
-            ProductRole::RestoredImage(ProductTerm::Taylor(term))
-                if planned.saved_residual_mask_read_bytes.is_some() =>
-            {
-                Some(output.saved_residual_mask(
-                    member.axes().domain(),
-                    ProductTerm::Taylor(term),
-                    true,
-                    false,
-                )?)
+            let mask_override = saved_residual_mask
+                .as_ref()
+                .map(|mask| mask.as_ref().map(|_| "mask0"));
+            let validity = match (saved_residual_mask, member.storage.pixel_mask()) {
+                (Some(Some(mask)), _) => mask,
+                (Some(None), _)
+                | (None, ProductPixelMask::Absent)
+                | (
+                    None,
+                    ProductPixelMask::Explicit(
+                        ProductValidityRule::All | ProductValidityRule::FinalNormalState,
+                    ),
+                ) => vec![true; member.payload_values],
+                (None, ProductPixelMask::Explicit(rule)) => {
+                    products.validity(member.role, rule, refresh_mvc_mask)?
+                }
+            };
+            if payload.len() != member.payload_values || validity.len() != member.payload_values {
+                return Err(ProductsError::PayloadLengthMismatch {
+                    expected: member.payload_values,
+                    actual: payload.len().max(validity.len()),
+                });
             }
-            _ => None,
-        };
-        let mask_override = saved_residual_mask
-            .as_ref()
-            .map(|mask| mask.as_ref().map(|_| "mask0"));
-        let validity = match (saved_residual_mask, member.storage.pixel_mask()) {
-            (Some(Some(mask)), _) => mask,
-            (Some(None), _)
-            | (None, ProductPixelMask::Absent)
-            | (
-                None,
-                ProductPixelMask::Explicit(
-                    ProductValidityRule::All | ProductValidityRule::FinalNormalState,
-                ),
-            ) => vec![true; member.payload_values],
-            (None, ProductPixelMask::Explicit(rule)) => {
-                products.validity(member.role, rule, refresh_mvc_mask)?
-            }
-        };
-        if payload.len() != member.payload_values || validity.len() != member.payload_values {
-            return Err(ProductsError::PayloadLengthMismatch {
-                expected: member.payload_values,
-                actual: payload.len().max(validity.len()),
-            });
+            let layout = storage_plan.layout(member.axes())?;
+            let image = output.begin(
+                member,
+                layout,
+                &beams,
+                planned.uses_weight_image,
+                mask_override,
+            )?;
+            let mut writer = ProductMemberWriter::new(layout, image);
+            writer.write_coupled(&payload, &validity)?;
+            writer.finish()?;
         }
-        let layout = storage_plan.layout(member.axes())?;
-        let image = output.begin(
-            member,
-            layout,
-            &beams,
-            planned.uses_weight_image,
-            mask_override,
-        )?;
-        let mut writer = ProductMemberWriter::new(layout, image);
-        writer.write_coupled(&payload, &validity)?;
-        writer.finish()?;
     }
-    Ok(planned.published(fitted_beams, restoring_beams))
+    let restoring_beams = match policy {
+        RestoringBeamPolicy::None => Box::new([]),
+        RestoringBeamPolicy::PerPlane => restoring_beams.into_boxed_slice(),
+        RestoringBeamPolicy::Common | RestoringBeamPolicy::Fixed(_) => {
+            if common_restoring.iter().any(Option::is_some) {
+                common_restoring.into_boxed_slice()
+            } else {
+                Box::new([])
+            }
+        }
+    };
+    Ok(planned.published(fitted_beams.into_boxed_slice(), restoring_beams))
 }
 
 /// CASA's Taylor sum-weight image has one pixel per facet for this moment.

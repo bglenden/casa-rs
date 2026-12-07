@@ -423,6 +423,21 @@ impl ImageDomainReconstructionMaskPlans {
         &self.plans[0]
     }
 
+    /// Borrow one domain's plan by canonical domain ordinal.
+    #[must_use]
+    pub fn domain(&self, ordinal: usize) -> Option<&ReconstructionMaskPlan> {
+        self.plans.get(ordinal)
+    }
+
+    /// Whether `ordinal`'s mask is CASA's automatic mask.
+    #[must_use]
+    pub fn domain_is_automatic(&self, ordinal: usize) -> bool {
+        matches!(
+            self.plans.get(ordinal),
+            Some(ReconstructionMaskPlan::AutoMultithresh { .. })
+        )
+    }
+
     /// Whether some domain's mask is CASA's automatic mask.
     #[must_use]
     pub fn automatic(&self) -> bool {

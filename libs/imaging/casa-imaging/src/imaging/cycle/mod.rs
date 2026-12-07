@@ -14,7 +14,7 @@ use std::time::Instant;
 use casa_imaging_deconvolution::{CleanStop, Controller, NormalStoragePlan, ResidualStatistics};
 use casa_imaging_deconvolution::{
     ImageDomainReconstructionMaskPlans, MajorCycle, MajorCycleCompletion, ModelGeneration,
-    ModelLifecycle, ModelStoragePlan, PassAppender, ReconstructionMaskPlan, ReconstructionMaskSet,
+    ModelLifecycle, ModelStoragePlan, PassAppender, ReconstructionMaskSet,
 };
 use casa_imaging_model::{CompiledProblem, ModelDeltaTerm, UncorrectedImageMaskPolicy};
 use casa_imaging_operator::{Basis, GridPrecision, ModeSet, PlaneRange, WeightingGeneration};
@@ -421,10 +421,7 @@ fn refresh_demand(
             .map_or(inputs.problem, |view| view.taylor_problem)
             .reconstruction()
             .controls();
-        let dynamic = matches!(
-            inputs.masks.primary(),
-            ReconstructionMaskPlan::AutoMultithresh { .. }
-        );
+        let dynamic = inputs.masks.automatic();
         // A refresh spends at least one iteration. A cycle that spends
         // none ends the run, so it can occur only before the last planned
         // iteration has been spent. This bounds metadata for a static mask
@@ -534,10 +531,7 @@ fn minor_setup<'a>(
         saved_weighted_residual: false,
         nsigma: controls.noise_sigma().unwrap_or(0.0),
         noise: controls.noise_estimate(),
-        automask: matches!(
-            masks.primary(),
-            ReconstructionMaskPlan::AutoMultithresh { .. }
-        ),
+        automask: masks.automatic(),
         primary_beam,
         residual_pixel_mask: problem.products().validity().uncorrected_mask()
             == UncorrectedImageMaskPolicy::PrimaryBeam,
@@ -584,6 +578,11 @@ impl<'a> Run<'a> {
         // One operator per chart: each image domain, or each facet of a
         // faceted one.
         let charts = charts(problem);
+        let weight_domain = setup::weighting_domain_index(problem);
+        let weight_chart = charts
+            .iter()
+            .position(|chart| chart.domain == weight_domain)
+            .unwrap_or(0);
         let mut domains = open_domains(&inputs, &charts, &keys, admission)?;
         let weight_image = !psf_only && domains.iter().any(|domain| domain.weight_image);
         if inputs.visibility_write.is_some() && problem.geometry().domains().len() > 1 {
@@ -621,6 +620,7 @@ impl<'a> Run<'a> {
         let demand = SetupDemand {
             problem,
             domains: &domains,
+            weight_chart,
             stitch: &stitch,
             block: source.maximum_block(),
             partition_count: source.partition_count(),
@@ -701,7 +701,7 @@ impl<'a> Run<'a> {
         let started = Instant::now();
         let (weighting, cube_weights, weights) = setup::weighting(
             problem,
-            &domains[0],
+            &domains[weight_chart],
             source.as_mut(),
             streaming,
             &cancel,
@@ -1157,14 +1157,19 @@ impl<'a> Run<'a> {
         if self.kept_weights.is_none() {
             self.kept_weights = self.keep_weights(residency);
         }
-        if self.domains.len() > 1
-            && self
-                .problem
-                .science()
-                .measurement_equation()
-                .w_projection()
-                .is_some()
-        {
+        let has_w_kernels = self
+            .problem
+            .science()
+            .measurement_equation()
+            .w_projection()
+            .is_some()
+            || self.problem.geometry().domains().iter().any(|domain| {
+                matches!(
+                    domain.gridder_override(),
+                    casa_imaging_model::DomainGridderOverride::WProjection(_)
+                )
+            });
+        if self.domains.len() > 1 && has_w_kernels {
             for domain in &self.domains {
                 tracing::debug!(
                     target: "casa_imaging::w_kernel_in_pass",
@@ -1357,9 +1362,11 @@ fn open_domains(
     charts
         .iter()
         .map(|chart| {
+            let domain = &inputs.problem.geometry().domains()[chart.domain];
             domain_operator(
                 inputs.problem,
-                chart.extent(&inputs.problem.geometry().domains()[chart.domain])?,
+                domain,
+                chart.extent(domain)?,
                 &correlations,
                 inputs.backend,
                 inputs.grid_precision,

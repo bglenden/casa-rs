@@ -108,11 +108,37 @@ pub(super) fn fit_workers<E>(
     ))
 }
 
+/// Index of the image domain with strictly largest pixel area (`nx * ny`),
+/// breaking ties in favor of the earliest domain (`Main`), matching CASA's
+/// `SynthesisImagerVi2::weight` `itsMaxShape`/`itsMaxCoordSys`.
+pub(crate) fn weighting_domain_index(problem: &CompiledProblem) -> usize {
+    problem
+        .geometry()
+        .domains()
+        .iter()
+        .enumerate()
+        .fold(
+            (0_usize, 0_usize),
+            |(best_idx, best_area), (idx, domain)| {
+                let [nx, ny] = domain.shape().pixels();
+                let area = nx.saturating_mul(ny);
+                if area > best_area {
+                    (idx, area)
+                } else {
+                    (best_idx, best_area)
+                }
+            },
+        )
+        .0
+}
+
 /// The charges of a run's setup and first cycles that grow with its
 /// workers, from the operators and source the run has opened.
 pub(super) struct SetupDemand<'r> {
     pub(super) problem: &'r CompiledProblem,
     pub(super) domains: &'r [DomainOperator],
+    /// Index in `domains` of [`weighting_domain_index`]'s chart.
+    pub(super) weight_chart: usize,
     pub(super) stitch: &'r ChartStitch,
     /// The source's largest block.
     pub(super) block: BlockShape,
@@ -218,15 +244,19 @@ impl SetupDemand<'_> {
             .sum::<u64>();
         let (weighing, weights, cube_wave) = if let Some(plan) = per_field_cube_plan(
             self.problem,
-            &self.domains[0],
+            &self.domains[self.weight_chart],
             self.block,
             (streaming, self.partition_count),
             (self.spill_directory, self.free.saturating_sub(kernels)),
         )? {
             (plan.pass_bytes, plan.retained_bytes, plan.wave_bytes)
         } else {
-            let (weighing, weights) =
-                weights_bytes(self.problem, &self.domains[0], self.block, streaming)?;
+            let (weighing, weights) = weights_bytes(
+                self.problem,
+                &self.domains[self.weight_chart],
+                self.block,
+                streaming,
+            )?;
             (weighing, weights, 0)
         };
         let cube = if matches!(
@@ -440,7 +470,10 @@ pub(super) fn per_field_cube_plan(
     if !uses_per_field_cube_weights(problem) {
         return Ok(None);
     }
-    let shape = density_shape(problem, &problem.geometry().domains()[0])?;
+    let shape = density_shape(
+        problem,
+        &problem.geometry().domains()[weighting_domain_index(problem)],
+    )?;
     if shape.rule != DensityCellRule::Cube || shape.fields.is_none() {
         return Ok(None);
     }
@@ -500,7 +533,10 @@ fn weights_bytes(
     if !problem.weighting().scheme().uses_density() {
         return Ok((0, 0));
     }
-    let shape = density_shape(problem, &problem.geometry().domains()[0])?;
+    let shape = density_shape(
+        problem,
+        &problem.geometry().domains()[weighting_domain_index(problem)],
+    )?;
     Ok((
         density_pass_bytes(&main.resampler, &shape, block, workers),
         shape.bytes(),
@@ -508,7 +544,7 @@ fn weights_bytes(
 }
 
 /// CASA's imaging weights for the run: the input weights (natural) or the
-/// density weights of one traversal on the main domain's cells, which every
+/// density weights of one traversal on the max-area domain's cells, which every
 /// domain shares (`SynthesisImagerVi2::weight`), with the charge of the
 /// density grid or stored cube weights kept across passes. The density pass
 /// is admitted under the run's `(host, policy)` before it allocates.
@@ -544,7 +580,10 @@ pub(super) fn weighting(
         WeightingScheme::BriggsBandwidthTaper { .. } => Some(bandwidth_taper(problem)?),
         _ => None,
     };
-    let shape = density_shape(problem, &problem.geometry().domains()[0])?;
+    let shape = density_shape(
+        problem,
+        &problem.geometry().domains()[weighting_domain_index(problem)],
+    )?;
     if let Some(plan) = per_field_cube_plan(
         problem,
         main,

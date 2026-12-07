@@ -94,10 +94,9 @@ impl<'a> ContinuumProductInputs<'a> {
                         && normal.coefficient_term_count() == terms
                         && normal.normal_moment_count() == 2 * terms - 1
                         && model.coefficients() == terms
-                        && model.polarizations() == normal.polarization_count()
-                        && domains.len() == 1,
+                        && model.polarizations() == normal.polarization_count(),
                     "a Taylor completion has its problem's terms, 2·terms − 1 moments, \
-                     polarizations and one domain"
+                     and polarizations"
                 );
             }
             NormalBasis::Constant | NormalBasis::ChannelLocal => {
@@ -140,13 +139,14 @@ impl<'a> ContinuumProductInputs<'a> {
     ///
     /// # Errors
     ///
-    /// The completion is not a Taylor family, the plane has the wrong size,
-    /// or it contains a negative or non-finite value.
+    /// The completion is not a single-domain Taylor family, the plane has
+    /// the wrong size, or it contains a negative or non-finite value.
     pub fn with_taylor_primary_beam(
         mut self,
         beam: &'a [f32],
     ) -> Result<Self, crate::ProductsError> {
-        if self.normal_state.basis() != NormalBasis::Taylor {
+        if self.normal_state.basis() != NormalBasis::Taylor || self.normal_state.domain_count() != 1
+        {
             return Err(crate::ProductsError::InvalidTaylorPrimaryBeam);
         }
         let [width, height] = self.normal_state.shape();

@@ -4,8 +4,9 @@
 
 use casa_core::Correlation;
 use casa_imaging_model::{
-    AntennaResponseClass, CompiledImageDomain, CompiledProblem, DensityCells, FrequencyFrame,
-    InstrumentModel, NativeSpacingSelection, ReconstructionBasis, SpectralKernel, SpectralWcs,
+    AntennaResponseClass, CompiledImageDomain, CompiledProblem, DensityCells,
+    DomainGridderOverride, FrequencyFrame, InstrumentModel, NativeSpacingSelection,
+    ReconstructionBasis, SpectralKernel, SpectralWcs, WProjectionContract,
 };
 use casa_imaging_operator::{
     AiryDish, AwCatalog, Awp2Sampling, Basis, CacheBound, CacheCharge, ConvolutionFunctionSet,
@@ -218,40 +219,51 @@ pub(crate) const fn precision(
     }
 }
 
-/// Whether the problem grids with the standard kernel set, the one facets
-/// take.
+/// Whether every image domain grids with the standard kernel set.
 pub(crate) fn standard_kernel_set(problem: &CompiledProblem) -> bool {
-    kernel_set_kind(problem) == KernelSetKind::Standard
+    problem
+        .geometry()
+        .domains()
+        .iter()
+        .all(|domain| domain_kernel_set_kind(problem, domain) == KernelSetKind::Standard)
 }
 
-/// Whether the installed gridder images polarized Taylor families.
+/// Whether faceted domains grid with the standard kernel set.
+pub(crate) fn faceted_standard_kernel_set(problem: &CompiledProblem) -> bool {
+    problem
+        .geometry()
+        .domains()
+        .iter()
+        .filter(|domain| domain.facets().len() > 1)
+        .all(|domain| domain_kernel_set_kind(problem, domain) == KernelSetKind::Standard)
+}
+
+/// Whether the installed gridders image polarized Taylor families across
+/// all domains.
 pub(crate) fn polarized_taylor_kernel_set(problem: &CompiledProblem) -> bool {
-    matches!(
-        kernel_set_kind(problem),
-        KernelSetKind::Standard
-            | KernelSetKind::Mosaic
-            | KernelSetKind::WPlanes
-            | KernelSetKind::Aw
-    )
+    problem.geometry().domains().iter().all(|domain| {
+        matches!(
+            domain_kernel_set_kind(problem, domain),
+            KernelSetKind::Standard
+                | KernelSetKind::Mosaic
+                | KernelSetKind::WPlanes
+                | KernelSetKind::Aw
+        )
+    })
 }
 
-/// Whether the Metal backend grids the problem's kernel set: the standard
-/// spheroidal set, and the mosaic primary beams (#787). The mosaic's PSF
-/// and prediction cells are its imaging cells, and its weight cells share
-/// their support, so Metal's one tap route per mode serves it. Its weight
-/// image keeps f32 precision because the weight owner sums it by
-/// contribution first (#792). Each Metal backend of a pass copies the
-/// cells it meets to the device, which the wave demand admits per backend
-/// (`casa_imaging_metal::kernel_bytes`, #793 review). W-planes and the AW
-/// catalog run on the CPU until #653's rows for them.
+/// Whether the Metal backend grids the problem's kernel sets across all
+/// domains: the standard spheroidal set, and the mosaic primary beams (#787).
 pub(crate) fn metal_kernel_set(problem: &CompiledProblem) -> bool {
-    match kernel_set_kind(problem) {
-        KernelSetKind::Standard => true,
-        // Metal predicts with the cells it grids with, which a mosaic's
-        // conjugate beams part.
-        KernelSetKind::Mosaic => !mosaic_conjugate_beams(problem),
-        KernelSetKind::WPlanes | KernelSetKind::Aw | KernelSetKind::Awp2 => false,
-    }
+    problem.geometry().domains().iter().all(|domain| {
+        match domain_kernel_set_kind(problem, domain) {
+            KernelSetKind::Standard => true,
+            // Metal predicts with the cells it grids with, which a mosaic's
+            // conjugate beams part.
+            KernelSetKind::Mosaic => !mosaic_conjugate_beams(problem),
+            KernelSetKind::WPlanes | KernelSetKind::Aw | KernelSetKind::Awp2 => false,
+        }
+    })
 }
 
 /// Whether the problem's mosaic grids with its conjugate beams.
@@ -262,17 +274,19 @@ fn mosaic_conjugate_beams(problem: &CompiledProblem) -> bool {
         .mosaic_conjugate_beams()
 }
 
-/// Whether the problem's kernel set grids several MeasurementSets: the
+/// Whether the problem's kernel sets grid several MeasurementSets: the
 /// standard set and the W planes, which key no row on its MeasurementSet,
 /// and the mosaic set, which keys its beams on each row's window key and
 /// dish classes over every MeasurementSet ([`StoreKeys`]). The AW catalog
 /// keys its cells on the first MeasurementSet's frequencies and first
 /// cross-correlation sample.
 pub(crate) fn multi_store_kernel_set(problem: &CompiledProblem) -> bool {
-    matches!(
-        kernel_set_kind(problem),
-        KernelSetKind::Standard | KernelSetKind::WPlanes | KernelSetKind::Mosaic
-    )
+    problem.geometry().domains().iter().all(|domain| {
+        matches!(
+            domain_kernel_set_kind(problem, domain),
+            KernelSetKind::Standard | KernelSetKind::WPlanes | KernelSetKind::Mosaic
+        )
+    })
 }
 
 /// Which kernel set the compiled problem's measurement equation names.
@@ -316,8 +330,19 @@ fn kernel_set_kind(problem: &CompiledProblem) -> KernelSetKind {
     }
 }
 
+fn domain_kernel_set_kind(
+    problem: &CompiledProblem,
+    domain: &CompiledImageDomain,
+) -> KernelSetKind {
+    match domain.gridder_override() {
+        DomainGridderOverride::Inherit => kernel_set_kind(problem),
+        DomainGridderOverride::Standard => KernelSetKind::Standard,
+        DomainGridderOverride::WProjection(_) => KernelSetKind::WPlanes,
+    }
+}
+
 /// The operator of a chart of `extent` (an image domain, or one of its
-/// facets) with the kernel set the problem names: the
+/// facets) with the kernel set the domain names: the
 /// standard spheroidal set, W-projection planes sized by the W contract,
 /// the mosaic primary beams of the selected windows, or the AW catalog of
 /// `aw_catalog`, in the requested precision or the one `backend` grids at.
@@ -331,6 +356,7 @@ fn kernel_set_kind(problem: &CompiledProblem) -> KernelSetKind {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn domain_operator(
     problem: &CompiledProblem,
+    domain: &CompiledImageDomain,
     extent: ImageExtent,
     correlations: &[Correlation],
     backend: BackendChoice,
@@ -340,7 +366,12 @@ pub(crate) fn domain_operator(
     keys: &StoreKeys,
     admission: KernelAdmission<'_>,
 ) -> Result<DomainOperator, ImagingError> {
-    let kind = kernel_set_kind(problem);
+    let kind = domain_kernel_set_kind(problem, domain);
+    let w_contract = match domain.gridder_override() {
+        DomainGridderOverride::Inherit => problem.science().measurement_equation().w_projection(),
+        DomainGridderOverride::Standard => None,
+        DomainGridderOverride::WProjection(contract) => Some(contract),
+    };
     // Each CASA facet's GridFT pads its own facet grid.
     let padding = match kind {
         KernelSetKind::Standard => {
@@ -374,6 +405,7 @@ pub(crate) fn domain_operator(
     let (cf, kernels) = kernel_set(
         problem,
         kind,
+        w_contract,
         (&geometry, &polarization),
         deployment,
         keys,
@@ -450,6 +482,7 @@ fn w_kernel_set(
 fn kernel_set(
     problem: &CompiledProblem,
     kind: KernelSetKind,
+    w_contract: Option<WProjectionContract>,
     (geometry, polarization): (&GridGeometry, &PolarizationRouting),
     (aw_catalog, awp2): (Option<(&AwCatalogDeployment, f64)>, Option<&Awp2Deployment>),
     keys: &StoreKeys,
@@ -465,11 +498,7 @@ fn kernel_set(
             )
         }
         KernelSetKind::WPlanes => {
-            let contract = problem
-                .science()
-                .measurement_equation()
-                .w_projection()
-                .expect("the kind names a W contract");
+            let contract = w_contract.expect("the kind names a W contract");
             let count = match (contract.planes(), contract.statistics()) {
                 (Some(planes), _) => WPlaneCount::Fixed(planes.get() as u32),
                 (None, Some(statistics)) => WPlaneCount::Auto {

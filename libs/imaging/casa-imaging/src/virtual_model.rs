@@ -334,6 +334,7 @@ fn write_machine(
     let correlations = imaging::selected_correlations(problem)?;
     let built = imaging::domain_operator(
         problem,
+        domain,
         imaging::image_extent(domain)?,
         &correlations,
         BackendChoice::Cpu,

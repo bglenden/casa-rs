@@ -262,11 +262,17 @@ pub(crate) fn prepare_with_input(
         .fields
         .get(stores[0].survey.earliest_field_id)
         .map_or("", |field| field.name.as_str());
+    let projection = projection_inputs(surveyed);
     let mut domains = domains::prepare_domains(
         request,
         &centre,
-        (&spectral.image, spectral.output_channels),
+        (
+            &spectral.image,
+            spectral.output_channels,
+            spectral.reference_frequency_hz,
+        ),
         (&observation_info, object_name),
+        projection,
         domains::MaskPreparation::ForRun,
     )?;
     let mut deployment = deployment(
@@ -375,15 +381,7 @@ pub(crate) fn prepare_with_input(
         outlier_models: continuation.outlier_models,
         outlier_psfs: continuation.outlier_psfs,
         existing: continuation.existing,
-        minor_cycle_image_response: match &request.gridder {
-            Gridder::Mosaic { .. } | Gridder::Awproject(_) | Gridder::Awp2 { .. } => {
-                Some(MinorCycleImageResponse::new(
-                    specification::normalization(request),
-                    specification::primary_beam_validity(request)?,
-                )?)
-            }
-            Gridder::Standard { .. } | Gridder::Wproject { .. } => None,
-        },
+        minor_cycle_image_response: minor_cycle_image_response(request)?,
         snapshot,
         observation: OpenedObservation {
             stores,
@@ -396,6 +394,20 @@ pub(crate) fn prepare_with_input(
         virtual_model,
         deployment,
         survey: survey_charge,
+    })
+}
+
+fn minor_cycle_image_response(
+    request: &ImagingRequest,
+) -> Result<Option<MinorCycleImageResponse>, PrepareError> {
+    Ok(match &request.gridder {
+        Gridder::Mosaic { .. } | Gridder::Awproject(_) | Gridder::Awp2 { .. } => {
+            Some(MinorCycleImageResponse::new(
+                specification::normalization(request),
+                specification::primary_beam_validity(request)?,
+            )?)
+        }
+        Gridder::Standard { .. } | Gridder::Wproject { .. } => None,
     })
 }
 
@@ -483,10 +495,12 @@ fn survey_observation(
         row_selection,
         image_row_epoch: request.specmode == SpecMode::Cube
             && request.outframe == FrequencyRef::TOPO,
-        w_range: matches!(
-            request.gridder,
-            Gridder::Wproject { .. } | Gridder::Awproject(_)
-        ) || matches!(request.gridder, Gridder::Awp2 { wprojplanes: Some(count), .. } if count.get() > 1),
+        w_range: request.outlierfile.is_some()
+            || matches!(
+                request.gridder,
+                Gridder::Wproject { .. } | Gridder::Awproject(_)
+            )
+            || matches!(request.gridder, Gridder::Awp2 { wprojplanes: Some(count), .. } if count.get() > 1),
         track_pb_antennas: request.vis.len() == 1
             && request.specmode == SpecMode::Mfs
             && matches!(request.gridder, Gridder::Standard { .. })
@@ -609,6 +623,25 @@ fn continuum_selection(
     ))
 }
 
+/// Frequency range and W range across every selected MeasurementSet for
+/// domain and equation W/AW projection contracts.
+fn projection_inputs(surveyed: &Surveyed<'_>) -> ([f64; 2], survey::WRange) {
+    let frequency_range = projection_frequency_range(surveyed.stores.iter().flat_map(|store| {
+        store
+            .survey
+            .spectral_windows
+            .iter()
+            .flat_map(|window| window.frequencies_hz.iter().copied())
+    }));
+    let w = surveyed
+        .stores
+        .iter()
+        .map(|store| store.survey.w)
+        .reduce(survey::WRange::union)
+        .expect("a request images at least one MeasurementSet");
+    (frequency_range, w)
+}
+
 /// The specification's inputs beyond the request: the instrument, the
 /// W and AW projections over the observed W range of every store, the
 /// cube's density padding and the continuum transform.
@@ -619,21 +652,7 @@ fn specification_inputs(
     primary_beam: bool,
     continuum_transform: Option<SequentialContinuumTransform>,
 ) -> Result<SpecificationInputs, PrepareError> {
-    let frequency_range = || {
-        projection_frequency_range(surveyed.stores.iter().flat_map(|store| {
-            store
-                .survey
-                .spectral_windows
-                .iter()
-                .flat_map(|window| window.frequencies_hz.iter().copied())
-        }))
-    };
-    let w = surveyed
-        .stores
-        .iter()
-        .map(|store| store.survey.w)
-        .reduce(survey::WRange::union)
-        .expect("a request images at least one MeasurementSet");
+    let (frequency_range, w) = projection_inputs(surveyed);
     let density_fields = match request.gridder {
         Gridder::Mosaic {
             mosweight: true, ..
@@ -651,13 +670,13 @@ fn specification_inputs(
         w_projection: match &request.gridder {
             Gridder::Wproject { wprojplanes, .. } => Some(specification::w_projection(
                 *wprojplanes,
-                frequency_range(),
+                frequency_range,
                 w,
             )?),
             _ => None,
         },
         aw_projection: match &request.gridder {
-            Gridder::Awproject(aw) => Some(specification::aw_projection(aw, frequency_range(), w)?),
+            Gridder::Awproject(aw) => Some(specification::aw_projection(aw, frequency_range, w)?),
             _ => None,
         },
         mosaic_conjugate_beams: matches!(

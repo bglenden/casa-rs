@@ -38,7 +38,7 @@ pub use defaults::default_tclean_parameters;
 #[cfg(test)]
 pub(crate) use defaults::merge_tclean_defaults;
 pub(crate) use sky_polygon::MaskPolygon;
-use user_mask::{UserMask, user_mask};
+pub(crate) use user_mask::{UserMask, user_mask};
 
 /// The issue that tracks the projections casa-rs does not image in yet.
 const PROJECTION_ISSUE: u32 = 1101;
