@@ -18,28 +18,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
         if !plan.array_columns.is_empty()
             || (plan.correlation_count == 0 && plan.channel_count == 0)
         {
-            let mut writers = HashMap::with_capacity(plan.array_columns.len());
-            for column in &plan.array_columns {
-                let mut writer = StreamingTiledShapeWriter::create(
-                    output.join(format!(".casa-rs.{}.table.f.tmp", column.name)),
-                    column.value_type,
-                    column.layouts(),
-                    plan.array_column_memory_budget_bytes,
-                    false,
-                )
-                .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                if let Some(default) = plan
-                    .columns
-                    .iter()
-                    .find(|plan| plan.name == column.name)
-                    .and_then(|plan| plan.tile_shape.as_ref())
-                {
-                    writer
-                        .set_default_tile_shape(default.clone())
-                        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                }
-                writers.insert(column.name.clone(), writer);
-            }
+            let writers = ArrayWriters::create(&output, &plan)?;
             let scalar_writers =
                 ScalarWriters::create(&output, plan.row_count, &plan.scalar_columns)?;
             return Ok(Self {
@@ -325,7 +304,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 let finalize_started = Instant::now();
                 let mut columns = Vec::with_capacity(plan.array_columns.len());
                 for column in &plan.array_columns {
-                    let writer = writers.remove(&column.name).ok_or_else(|| {
+                    let writer = writers.take(&column.name).ok_or_else(|| {
                         MeasurementSetWriteError::InvalidPlan(format!(
                             "missing variable-array writer for {}",
                             column.name
@@ -535,11 +514,8 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 "variable-array cells require a variable-array creation session".to_string(),
             ));
         };
-        writers.get_mut(column).ok_or_else(|| {
-            MeasurementSetWriteError::InvalidPlan(format!(
-                "column {column} is not owned by this variable-array session"
-            ))
-        })
+        let id = writers.id(column)?;
+        writers.writer_mut(id)
     }
 
     /// Start a bounded selected-row mutation of `measurement_set` in place.

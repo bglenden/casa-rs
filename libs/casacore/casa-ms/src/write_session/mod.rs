@@ -30,11 +30,14 @@ use thiserror::Error;
 
 use crate::{MeasurementSet, MsSelectionIoBudget, SubtableColumnOverrides};
 
+mod arrays;
 mod scalars;
 mod variable_budget;
 mod visibility_columns;
 mod visibility_destination;
 
+pub use arrays::ArrayColumnId;
+use arrays::ArrayWriters;
 pub use scalars::ScalarColumnId;
 use scalars::ScalarWriters;
 pub use visibility_columns::VisibilityColumns;
@@ -815,7 +818,7 @@ enum MeasurementSetWriteSessionState<'lock> {
     },
     VariableArrayCreation {
         output: PathBuf,
-        writers: HashMap<String, StreamingTiledShapeWriter>,
+        writers: ArrayWriters,
         scalar_writers: ScalarWriters,
         started_at: Instant,
     },

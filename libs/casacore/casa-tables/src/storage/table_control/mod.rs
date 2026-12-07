@@ -109,6 +109,7 @@ pub(crate) struct TableDatContents {
     pub names_on_file: std::collections::HashMap<String, String>,
     pub(super) asdm: super::asdm_stman::Managers,
     pub(super) standard: super::standard_stman::StandardReadMetadata,
+    pub(super) incremental: super::incremental_stman::IncrementalReadMetadata,
 }
 
 impl TableDatContents {
@@ -430,6 +431,7 @@ impl TableDatContents {
             .capacity()
             .checked_add(asdm_bytes)?
             .checked_add(self.standard.retained_heap_bytes()?)?
+            .checked_add(self.incremental.retained_heap_bytes()?)?
             .checked_add(table_desc.version.capacity())?
             .checked_add(table_desc.comment.capacity())?
             .checked_add(table_desc.table_keywords.retained_heap_bytes()?)?
@@ -549,6 +551,7 @@ impl TableDatContents {
             names_on_file: std::collections::HashMap::new(),
             asdm: Default::default(),
             standard: Default::default(),
+            incremental: Default::default(),
         }
     }
     /// Build `TableDatContents` with both a storage manager DM and virtual engine DMs.
@@ -1026,6 +1029,7 @@ impl TableDatContents {
             names_on_file: std::collections::HashMap::new(),
             asdm: Default::default(),
             standard: Default::default(),
+            incremental: Default::default(),
         }
     }
 }

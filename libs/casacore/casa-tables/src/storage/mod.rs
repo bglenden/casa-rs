@@ -152,6 +152,8 @@ impl RetainedTableReadMetadata {
         }
         table_dat.asdm.retain_indexes()?;
         table_dat.standard = standard_stman::StandardReadMetadata::open(table_path, &table_dat);
+        table_dat.incremental =
+            incremental_stman::IncrementalReadMetadata::open(table_path, &table_dat);
         let tiled = TiledReadMetadata::open(table_path, &table_dat.column_set.data_managers)?;
         Ok(Self { table_dat, tiled })
     }

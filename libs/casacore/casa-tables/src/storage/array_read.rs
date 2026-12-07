@@ -1166,6 +1166,7 @@ impl CompositeStorage {
                 let axis0_count = incremental_stman::fill_ism_f64_array_rows(
                     &table_path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", dm.seq_nr)),
                     &dm.data,
+                    table_dat.incremental.get(dm.seq_nr),
                     &group_columns,
                     target,
                     request.selected_rows,

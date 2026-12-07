@@ -168,15 +168,17 @@ fn ism_element_size(dt: CasacoreDataType) -> usize {
 // ---------------------------------------------------------------------------
 
 mod read;
+mod retained;
 mod write;
 
-pub(crate) use read::fill_ism_f64_array_rows;
+pub(in crate::storage) use read::fill_ism_f64_array_rows;
 pub(crate) use read::read_ism_file_columns;
-pub(crate) use read::read_ism_required_scalar_columns_rows;
-pub(crate) use read::read_ism_required_scalar_columns_rows_reusing;
+pub(in crate::storage) use read::read_ism_required_scalar_columns_rows;
+pub(in crate::storage) use read::read_ism_required_scalar_columns_rows_reusing;
 pub(crate) use read::read_ism_scalar_column;
-pub(crate) use read::read_ism_scalar_column_rows;
+pub(in crate::storage) use read::read_ism_scalar_column_rows;
 use read::*;
+pub(in crate::storage) use retained::{IncrementalReadMetadata, RetainedIsmLayout};
 pub(crate) use write::refuse_ism_indirect_fixed_arrays;
 pub(crate) use write::save_ism_file_scalar_columns_sparse_rows_in_place;
 pub(crate) use write::write_ism_file_indexed;
@@ -184,6 +186,11 @@ pub(crate) use write::write_ism_file_scalar_columns;
 pub(super) use write::write_ism_scalar_columns_with_layout;
 pub(super) use write::write_ism_with_layout;
 use write::*;
+
+#[cfg(all(test, unix))]
+thread_local! {
+    static INDEX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn parse_ism_header(file: &mut (impl Read + Seek)) -> Result<IsmHeader, StorageError> {
     file.seek(SeekFrom::Start(0))?;
@@ -276,6 +283,8 @@ fn parse_ism_index(
     file: &mut (impl Read + Seek),
     header: &IsmHeader,
 ) -> Result<IsmIndex, StorageError> {
+    #[cfg(all(test, unix))]
+    INDEX_READS.set(INDEX_READS.get() + 1);
     let index_offset = ISM_HEADER_SIZE + (header.nr_buckets as u64) * (header.bucket_size as u64);
     file.seek(SeekFrom::Start(index_offset))?;
 
