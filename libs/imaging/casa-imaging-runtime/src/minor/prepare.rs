@@ -43,24 +43,7 @@ pub fn prepare_minor_cycle_with_residual_masks(
     check_residual_masks(normal, &residual_masks);
     let base = completion.final_model();
     let taylor = is_taylor(normal);
-    for beams in [&setup.psf_beams, &setup.mask_beams]
-        .into_iter()
-        .chain(&setup.outlier_psf_beams)
-        .flatten()
-    {
-        let channels = if taylor {
-            1
-        } else {
-            normal.slab().total_channels()
-        };
-        let expected = channels * normal.polarization_count();
-        if beams.len() != expected {
-            return Err(MinorCycleRunError::SavedBeamGridLength {
-                expected,
-                actual: beams.len(),
-            });
-        }
-    }
+    check_saved_beam_grids(normal, setup, taylor)?;
     let keys = plane_keys(normal, taylor);
     let share_beam = pixels::reads_beam(setup)
         && setup.primary_beam.is_some()
@@ -74,40 +57,18 @@ pub fn prepare_minor_cycle_with_residual_masks(
     if pixels::reads_beam(setup) && setup.nsigma > 0.0 && cache.beams.is_none() {
         cache.beams = Some(pixels::domain_beams(normal, base, setup, taylor, &keys)?);
     }
-    // A mask cut to the primary beam reads each plane's `.pb`.
-    let roles = base.shape().domain_roles();
-    let beam = |key: MaskPlaneKey, level: f32| {
-        pixels::plane_beam(
-            normal,
-            setup,
-            (roles, absolute(normal, taylor, key), taylor),
-            level,
-        )
-    };
-    let (masks, auto_masks) = if mask_plans.automatic() {
-        // An automatic mask smooths by its channel block's common beam and
-        // thresholds by the image's sidelobe level, so every plane's PSF is
-        // measured first.
-        measure_psfs(normal, base, taylor, cache, &keys, setup, team)?;
-        channel::Automatic {
-            normal,
-            base,
-            setup,
-            taylor,
-            cache,
-            plans: mask_plans,
-            team,
-            measurements: &measurements,
-            share_beam,
-        }
-        .materialize()?
-    } else {
-        let sources = MaskSources {
-            auto: None,
-            beam: Some(&beam),
-        };
-        mask_plans.materialize(base, normal, &sources)?
-    }
+    let (masks, auto_masks) = materialize_masks(
+        normal,
+        base,
+        mask_plans,
+        setup,
+        taylor,
+        cache,
+        &keys,
+        team,
+        &measurements,
+        share_beam,
+    )?
     .into_parts();
     let inputs = Inputs {
         normal,
@@ -157,6 +118,7 @@ pub fn prepare_minor_cycle_with_residual_masks(
         }
         let summary = shared.summarize_loaded(normal, base, setup, *key, &plane)?;
         let pixels = plane_pixels(&inputs, *key, &plane)?;
+        let domain_automask = mask_plans.domain_is_automatic(key.domain);
         let mut statistics = PlaneStatistics::measure(
             &plane.residual[0],
             &plane.support,
@@ -164,14 +126,19 @@ pub fn prepare_minor_cycle_with_residual_masks(
                 .residual_mask(*key)
                 .unwrap_or_else(|| pixels.residual_mask(setup.residual_pixel_mask)),
             0.0,
-            setup.automask,
+            domain_automask,
         );
         if setup.nsigma > 0.0 {
             let domain_beam = shared
                 .beams
                 .as_deref()
                 .is_none_or(|beams| beams[key.domain]);
-            let measured = pixels.noise(setup, mask_plans.completed_major_cycles(), domain_beam);
+            let measured = pixels.noise(
+                setup,
+                domain_automask,
+                mask_plans.completed_major_cycles(),
+                domain_beam,
+            );
             statistics.noise = match setup.noise {
                 NoiseEstimate::Fast => robust_noise(&plane.residual[0], measured),
                 NoiseEstimate::Robust => {
@@ -212,7 +179,12 @@ pub fn prepare_minor_cycle_with_residual_masks(
         else {
             blank.push((
                 key,
-                rows::blank_statistics(normal, &masks, key, setup.automask),
+                rows::blank_statistics(
+                    normal,
+                    &masks,
+                    key,
+                    mask_plans.domain_is_automatic(key.domain),
+                ),
             ));
             continue;
         };
@@ -238,6 +210,84 @@ pub fn prepare_minor_cycle_with_residual_masks(
         residual_masks,
         statistics,
     })
+}
+
+fn check_saved_beam_grids(
+    normal: &FinalNormalState,
+    setup: &MinorCycleSetup<'_>,
+    taylor: bool,
+) -> Result<(), MinorCycleRunError> {
+    for beams in [&setup.psf_beams, &setup.mask_beams]
+        .into_iter()
+        .chain(&setup.outlier_psf_beams)
+        .flatten()
+    {
+        let channels = if taylor {
+            1
+        } else {
+            normal.slab().total_channels()
+        };
+        let expected = channels * normal.polarization_count();
+        if beams.len() != expected {
+            return Err(MinorCycleRunError::SavedBeamGridLength {
+                expected,
+                actual: beams.len(),
+            });
+        }
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper factoring mask materialization out of prepare_minor_cycle"
+)]
+fn materialize_masks(
+    normal: &FinalNormalState,
+    base: &casa_imaging_deconvolution::ModelGeneration,
+    mask_plans: &ImageDomainReconstructionMaskPlans,
+    setup: &MinorCycleSetup<'_>,
+    taylor: bool,
+    cache: &mut PsfCache,
+    keys: &[PlaneKey],
+    team: &WorkerTeam,
+    measurements: &std::sync::Mutex<Vec<Option<Measured>>>,
+    share_beam: bool,
+) -> Result<casa_imaging_deconvolution::ImageDomainMaskMaterialization, MinorCycleRunError> {
+    // A mask cut to the primary beam reads each plane's `.pb`.
+    let roles = base.shape().domain_roles();
+    let beam = |key: MaskPlaneKey, level: f32| {
+        pixels::plane_beam(
+            normal,
+            setup,
+            (roles, absolute(normal, taylor, key), taylor),
+            level,
+        )
+    };
+    if mask_plans.automatic() {
+        // An automatic mask smooths by its channel block's common beam and
+        // thresholds by the image's sidelobe level, so every plane's PSF is
+        // measured first.
+        measure_psfs(normal, base, taylor, cache, keys, setup, team)?;
+        channel::Automatic {
+            normal,
+            base,
+            setup,
+            taylor,
+            cache,
+            plans: mask_plans,
+            team,
+            measurements,
+            share_beam,
+        }
+        .materialize()
+    } else {
+        let sources = MaskSources {
+            auto: None,
+            beam: Some(&beam),
+        };
+        Ok(mask_plans.materialize(base, normal, &sources)?)
+    }
 }
 
 fn check_residual_masks(normal: &FinalNormalState, residual_masks: &[Option<Support>]) {

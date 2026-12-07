@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// Payload source when cloning a single-column tiled manager.
+pub(crate) enum CloneTiledPayload<'a> {
+    CopySource,
+    FillComplex32(crate::TiledComplex32Fill<'a>),
+}
+
+/// Payload source when directly patching whole 2-D `Complex32` tiled rows.
+pub(crate) enum TiledComplex32RowFill<'a> {
+    Slice(&'a [casa_core::Complex32]),
+    Constant(casa_core::Complex32),
+}
+
 /// Retire edited managers after publication or a partial write failure.
 struct TileManagerInvalidation<'a> {
     table: &'a Path,
@@ -153,6 +165,83 @@ impl<'a> TableWritePlan<'a> {
             source_column,
             target_column,
             target_data_manager_name,
+            CloneTiledPayload::CopySource,
+            self.write_lock,
+        )
+    }
+
+    /// Install a newly added single-column `Complex32` tiled column from an
+    /// existing source column's layout while writing a deterministic
+    /// per-row correlation pattern directly into the new `.tsm` files.
+    #[doc(hidden)]
+    pub fn add_tiled_column_clone_complex32_filled(
+        &mut self,
+        source_column: &str,
+        target_column: &str,
+        target_data_manager_name: &str,
+        fill: crate::TiledComplex32Fill<'_>,
+    ) -> Result<(), TableError> {
+        self.table.persist_added_tiled_column_clone_in_place(
+            source_column,
+            target_column,
+            target_data_manager_name,
+            CloneTiledPayload::FillComplex32(fill),
+            self.write_lock,
+        )
+    }
+
+    /// Directly patch a 2-D `Complex32` channel window in an eligible
+    /// single-column `TiledShapeStMan` or `TiledColumnStMan` manager without
+    /// allocating full-cell `ArrayValue` buffers or rewriting `table.dat`.
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires the
+    /// general `save_selected_rows` path.
+    #[doc(hidden)]
+    pub fn patch_tiled_complex32_window(
+        &mut self,
+        column: &str,
+        patch: &crate::TiledComplex32WindowPatch<'_>,
+    ) -> Result<bool, TableError> {
+        self.table
+            .patch_tiled_complex32_window_in_place(column, patch, self.write_lock)
+    }
+
+    /// Directly patch whole 2-D `Complex32` cells for `rows` in `[row][channel][correlation]` order.
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
+    #[doc(hidden)]
+    pub fn patch_tiled_complex32_rows(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        values: &[casa_core::Complex32],
+    ) -> Result<bool, TableError> {
+        self.table.patch_tiled_complex32_column_in_place(
+            column,
+            rows,
+            cell_shape,
+            TiledComplex32RowFill::Slice(values),
+            self.write_lock,
+        )
+    }
+
+    /// Directly patch whole 2-D `Complex32` cells for `rows` with one repeated constant value.
+    ///
+    /// Returns `Ok(false)` when the destination or table state requires `save_selected_rows`.
+    #[doc(hidden)]
+    pub fn patch_tiled_complex32_constant(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        value: casa_core::Complex32,
+    ) -> Result<bool, TableError> {
+        self.table.patch_tiled_complex32_column_in_place(
+            column,
+            rows,
+            cell_shape,
+            TiledComplex32RowFill::Constant(value),
             self.write_lock,
         )
     }
@@ -861,6 +950,7 @@ impl Table {
         source_column: &str,
         target_column: &str,
         target_data_manager_name: &str,
+        payload: CloneTiledPayload<'_>,
         lock: Option<&crate::TableWriteLock>,
     ) -> Result<(), TableError> {
         if self.kind != TableKind::Plain {
@@ -893,103 +983,19 @@ impl Table {
 
         let auto_unlock = self.begin_plan_write("save_added_tiled_column_clone", lock)?;
         let result = (|| {
-            let control_path = source_path.join(crate::storage::TABLE_CONTROL_FILE);
-            let mut table_dat =
-                match crate::storage::table_control::read_table_dat_dispatch(&control_path)? {
-                    crate::storage::table_control::TableDatResult::Plain(table_dat) => table_dat,
-                    _ => {
-                        return Err(TableError::Storage(
-                            "cloning a tiled column in place only supports plain tables"
-                                .to_string(),
-                        ));
-                    }
-                };
-            table_dat.require_separate_storage_for_write()?;
+            let mut table_dat = super::tiled_clone::read_plain_table_dat_for_clone(&source_path)?;
             let persisted_rows = self.require_persisted_rows(&source_path, &table_dat)?;
             table_dat.set_row_count(persisted_rows);
-
-            if table_dat
-                .table_desc
-                .columns
-                .iter()
-                .any(|desc| desc.col_name == target_column)
-            {
-                return Err(TableError::Storage(format!(
-                    "column \"{target_column}\" already exists on disk"
-                )));
-            }
-
-            let source_desc = table_dat
-                .table_desc
-                .columns
-                .iter()
-                .find(|desc| desc.col_name == source_column)
-                .cloned()
-                .ok_or_else(|| TableError::SchemaColumnUnknown {
-                    column: source_column.to_string(),
-                })?;
-            let source_plain_column = table_dat
-                .column_set
-                .columns
-                .iter()
-                .find(|entry| entry.original_name == source_column)
-                .cloned()
-                .ok_or_else(|| {
-                    TableError::Storage(format!(
-                        "column \"{source_column}\" is not bound to an on-disk data manager"
-                    ))
-                })?;
-            let source_dm = table_dat
-                .column_set
-                .data_managers
-                .iter()
-                .find(|entry| entry.seq_nr == source_plain_column.dm_seq_nr)
-                .cloned()
-                .ok_or_else(|| {
-                    TableError::Storage(format!(
-                        "data manager {} for column \"{source_column}\" is missing",
-                        source_plain_column.dm_seq_nr
-                    ))
-                })?;
-            if !matches!(
-                source_dm.type_name.as_str(),
-                "TiledColumnStMan" | "TiledShapeStMan" | "TiledCellStMan" | "TiledDataStMan"
-            ) {
-                return Err(TableError::Storage(format!(
-                    "column \"{source_column}\" is stored in {}, not a tiled data manager",
-                    source_dm.type_name
-                )));
-            }
-            let source_group_columns = table_dat
-                .column_set
-                .columns
-                .iter()
-                .filter(|entry| entry.dm_seq_nr == source_plain_column.dm_seq_nr)
-                .count();
-            if source_group_columns != 1 {
-                return Err(TableError::Storage(format!(
-                    "column \"{source_column}\" shares data manager {} with {source_group_columns} columns; clone currently supports single-column tiled managers",
-                    source_plain_column.dm_seq_nr
-                )));
-            }
-
-            let mut target_desc =
-                crate::storage::table_control::ColumnDescContents::from_column_schema(
-                    &target_schema_column,
-                );
-            if source_desc.require_primitive_type()? != target_desc.require_primitive_type()? {
-                return Err(TableError::Storage(format!(
-                    "cannot clone \"{source_column}\" into \"{target_column}\" with a different primitive type"
-                )));
-            }
-            target_desc.data_manager_type = source_dm.type_name.clone();
-            target_desc.data_manager_group = target_data_manager_name.to_string();
-            if let Some(keywords) = self.inner.column_keywords(target_column) {
-                target_desc.keywords = keywords.clone();
-            } else {
-                target_desc.keywords = source_desc.keywords.clone();
-            }
-
+            let (source_dm, target_desc) = super::tiled_clone::prepare_tiled_clone_metadata(
+                &table_dat,
+                source_column,
+                target_column,
+                &target_schema_column,
+                target_data_manager_name,
+                self.inner.column_keywords(target_column),
+                matches!(payload, CloneTiledPayload::FillComplex32(_)),
+            )?;
+            let source_seq_nr = source_dm.seq_nr;
             let target_seq_nr = table_dat
                 .column_set
                 .data_managers
@@ -999,12 +1005,26 @@ impl Table {
                 .map_or(0, |seq| seq + 1);
             let control = StagedTableDat::for_existing_table(&source_path)?;
             self.note_persisted_write(&source_path);
-            crate::storage::tiled_stman::clone_tiled_manager_files(
-                &source_path,
-                source_plain_column.dm_seq_nr,
-                target_seq_nr,
-                target_data_manager_name,
-            )?;
+            match payload {
+                CloneTiledPayload::CopySource => {
+                    crate::storage::tiled_stman::clone_tiled_manager_files(
+                        &source_path,
+                        source_seq_nr,
+                        target_seq_nr,
+                        target_data_manager_name,
+                    )?;
+                }
+                CloneTiledPayload::FillComplex32(fill) => {
+                    crate::storage::tiled_stman::clone_tiled_manager_complex32_filled(
+                        &source_path,
+                        source_seq_nr,
+                        target_seq_nr,
+                        target_data_manager_name,
+                        persisted_rows as usize,
+                        fill,
+                    )?;
+                }
+            }
 
             table_dat.table_desc.columns.push(target_desc);
             table_dat
@@ -1019,7 +1039,7 @@ impl Table {
                 crate::storage::table_control::DataManagerEntry {
                     type_name: source_dm.type_name.clone(),
                     seq_nr: target_seq_nr,
-                    data: source_dm.data.clone(),
+                    data: source_dm.data,
                 },
             );
             table_dat.column_set.seq_count = table_dat
@@ -1041,6 +1061,180 @@ impl Table {
             self.inner.refresh_read_metadata(table_dat)
         })();
         if result.is_ok() {
+            self.observe_guard_publication(lock);
+        }
+        self.finish_write_operation(auto_unlock, result)
+    }
+
+    pub(crate) fn patch_tiled_complex32_window_in_place(
+        &mut self,
+        column: &str,
+        patch: &crate::TiledComplex32WindowPatch<'_>,
+        lock: Option<&crate::TableWriteLock>,
+    ) -> Result<bool, TableError> {
+        self.require_column(column)?;
+        self.validate_unique_selected_rows(
+            patch.present.iter().map(|&(_, row)| row),
+            patch.present.len(),
+        )?;
+        self.patch_single_column_tiled_complex32_in_place(
+            column,
+            "patch tiled window",
+            lock,
+            |source_path, group, metadata| {
+                crate::storage::tiled_stman::prepare_tiled_column_complex32_window(
+                    source_path,
+                    group.seq_nr,
+                    &group.dm_type,
+                    &metadata.tiled,
+                    patch,
+                )
+            },
+            |prepared| prepared.apply(patch),
+        )
+    }
+
+    pub(crate) fn patch_tiled_complex32_column_in_place(
+        &mut self,
+        column: &str,
+        rows: &[usize],
+        cell_shape: [usize; 2],
+        fill: TiledComplex32RowFill<'_>,
+        lock: Option<&crate::TableWriteLock>,
+    ) -> Result<bool, TableError> {
+        self.require_column(column)?;
+        self.validate_unique_selected_rows(rows.iter().copied(), rows.len())?;
+        if let TiledComplex32RowFill::Slice(values) = fill
+            && cell_shape[0] > 0
+            && cell_shape[1] > 0
+        {
+            let expected = cell_shape[0]
+                .checked_mul(cell_shape[1])
+                .and_then(|cell| cell.checked_mul(rows.len()))
+                .ok_or_else(|| {
+                    TableError::Storage("tiled Complex32 patch size overflowed".to_string())
+                })?;
+            if values.len() != expected {
+                return Err(TableError::Storage(format!(
+                    "tiled Complex32 patch expected {expected} samples, got {}",
+                    values.len()
+                )));
+            }
+        }
+        self.patch_single_column_tiled_complex32_in_place(
+            column,
+            "patch tiled rows",
+            lock,
+            |source_path, group, metadata| {
+                crate::storage::tiled_stman::prepare_tiled_column_complex32_rows(
+                    source_path,
+                    group.seq_nr,
+                    &group.dm_type,
+                    &metadata.tiled,
+                    rows,
+                    cell_shape,
+                )
+            },
+            |prepared| match fill {
+                TiledComplex32RowFill::Slice(values) => prepared.apply_slice(values),
+                TiledComplex32RowFill::Constant(value) => prepared.apply_constant(value),
+            },
+        )
+    }
+
+    fn validate_unique_selected_rows(
+        &self,
+        rows: impl Iterator<Item = usize> + Clone,
+        count: usize,
+    ) -> Result<(), TableError> {
+        let mut prev: Option<usize> = None;
+        let mut monotonic = true;
+        for row in rows.clone() {
+            self.require_row_index_without_loading_rows(row)?;
+            if prev.is_some_and(|p| p >= row) {
+                monotonic = false;
+            }
+            prev = Some(row);
+        }
+        if monotonic {
+            return Ok(());
+        }
+        let mut seen = std::collections::HashSet::with_capacity(count);
+        for row in rows {
+            if !seen.insert(row) {
+                return Err(TableError::Storage(format!("duplicate selected row {row}")));
+            }
+        }
+        Ok(())
+    }
+
+    fn patch_single_column_tiled_complex32_in_place<P>(
+        &mut self,
+        column: &str,
+        operation: &str,
+        lock: Option<&crate::TableWriteLock>,
+        prepare: impl FnOnce(
+            &Path,
+            &crate::storage::DataManagerInfo,
+            &crate::storage::RetainedTableReadMetadata,
+        ) -> Result<Option<P>, crate::storage::StorageError>,
+        apply: impl FnOnce(P) -> Result<(), crate::storage::StorageError>,
+    ) -> Result<bool, TableError> {
+        if self.kind != TableKind::Plain
+            || self.virtual_columns.contains(column)
+            || !self.virtual_bindings.is_empty()
+            || self.inner.rows_are_loaded()
+            || self.inner.rows_reshaped()
+            || self
+                .inner
+                .pending_array_cells(column)
+                .is_some_and(|pending| !pending.is_empty())
+        {
+            return Ok(false);
+        }
+        let Some(source_path) = self.source_path.clone() else {
+            return Ok(false);
+        };
+        let Some(group) = self
+            .dm_info
+            .iter()
+            .find(|dm| {
+                dm.columns.len() == 1
+                    && dm.columns[0] == column
+                    && matches!(dm.dm_type.as_str(), "TiledShapeStMan" | "TiledColumnStMan")
+            })
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        let auto_unlock = self.begin_plan_write(operation, lock)?;
+        let result = (|| {
+            let prepared = {
+                let Some(metadata) = self.inner.retained_read_metadata()? else {
+                    return Ok(false);
+                };
+                if metadata.table_dat.uses_multifile() {
+                    return Ok(false);
+                }
+                self.require_persisted_rows(&source_path, &metadata.table_dat)?;
+                prepare(&source_path, &group, metadata)?
+            };
+            let Some(prepared) = prepared else {
+                return Ok(false);
+            };
+            StagedTableDat::verify_existing_regular(&source_path)?;
+            self.note_persisted_write(&source_path);
+            let managers = [group];
+            let cache_invalidation = TileManagerInvalidation {
+                table: &source_path,
+                managers: &managers,
+            };
+            apply(prepared)?;
+            drop(cache_invalidation);
+            self.inner.invalidate_cached_array_column(column);
+            Ok(true)
+        })();
+        if matches!(result, Ok(true)) {
             self.observe_guard_publication(lock);
         }
         self.finish_write_operation(auto_unlock, result)

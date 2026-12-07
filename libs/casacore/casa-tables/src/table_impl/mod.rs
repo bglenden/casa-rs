@@ -287,6 +287,7 @@ pub(crate) struct TableImpl {
     lazy_rows: Option<LazyRowsSource>,
     persisted_row_count: usize,
     keywords: RecordValue,
+    private_keywords: RecordValue,
     column_keywords: HashMap<String, RecordValue>,
     schema: Option<TableSchema>,
     /// Counts the changes made to rows, cells, keywords and the schema
@@ -442,6 +443,7 @@ impl TableImpl {
         if let Some(schema) = &self.schema {
             bytes = bytes.checked_add(schema.retained_heap_bytes()?)?;
         }
+        bytes = bytes.checked_add(self.private_keywords.retained_heap_bytes()?)?;
         Some(bytes)
     }
 
@@ -463,6 +465,7 @@ impl TableImpl {
             lazy_rows: None,
             persisted_row_count: 0,
             keywords: RecordValue::default(),
+            private_keywords: RecordValue::default(),
             column_keywords: HashMap::new(),
             schema: None,
             generation: 0,
@@ -487,6 +490,7 @@ impl TableImpl {
             lazy_rows: None,
             persisted_row_count,
             keywords: RecordValue::default(),
+            private_keywords: RecordValue::default(),
             column_keywords: HashMap::new(),
             schema: None,
             generation: 0,
@@ -517,6 +521,7 @@ impl TableImpl {
             lazy_rows: None,
             persisted_row_count,
             keywords,
+            private_keywords: RecordValue::default(),
             column_keywords,
             schema,
             generation: 0,
@@ -553,6 +558,7 @@ impl TableImpl {
             }),
             persisted_row_count: row_count,
             keywords,
+            private_keywords: RecordValue::default(),
             column_keywords,
             schema,
             generation: 0,
@@ -577,12 +583,30 @@ impl TableImpl {
             lazy_rows: None,
             persisted_row_count: row_count,
             keywords,
+            private_keywords: RecordValue::default(),
             column_keywords,
             schema,
             generation: 0,
             dirty: None,
             rows_reshaped: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn with_private_keywords(mut self, private_keywords: RecordValue) -> Self {
+        self.private_keywords = private_keywords;
+        self
+    }
+
+    pub(crate) fn private_keywords(&self) -> &RecordValue {
+        &self.private_keywords
+    }
+
+    pub(crate) fn rename_column_in_hypercolumns(&mut self, old: &str, new: &str) {
+        crate::storage::hypercolumn::rename_in_hypercolumns(&mut self.private_keywords, old, new);
+    }
+
+    pub(crate) fn remove_column_from_hypercolumns(&mut self, name: &str) {
+        crate::storage::hypercolumn::remove_from_hypercolumns(&mut self.private_keywords, &[name]);
     }
 
     pub(crate) fn add_row(&mut self, row: RecordValue) -> Result<(), TableError> {

@@ -167,6 +167,41 @@ impl ReconstructionMaskPlan {
         }
     }
 
+    /// Upper bound on pixels that minor-cycle updates within this mask may
+    /// touch on a plane of `shape` (`[nx, ny]`) under Chebyshev dilation of
+    /// `radius` pixels (wrapping across image edges when `wrap` is true).
+    ///
+    /// Full-plane and automatic masks keep all `nx * ny` pixels; static box
+    /// and reprojected masks (including when intersected with a primary beam)
+    /// return their exact or bounded dilated support area.
+    #[must_use]
+    pub fn dilated_support_cells(&self, shape: [usize; 2], radius: usize, wrap: bool) -> usize {
+        let len = shape[0].saturating_mul(shape[1]);
+        if len == 0 {
+            return 0;
+        }
+        match self {
+            Self::FullPlane { .. } | Self::AutoMultithresh { .. } => len,
+            Self::Boxes { boxes, .. } => dilated_boxes_cells(boxes, shape, radius, wrap),
+            Self::WithinPrimaryBeam { within, .. } => {
+                within.dilated_support_cells(shape, radius, wrap)
+            }
+            Self::Reprojected {
+                planes, support, ..
+            } => {
+                let count = planes.count();
+                if count == 0 || support.len() != count.saturating_mul(len) {
+                    return len;
+                }
+                support
+                    .chunks_exact(len)
+                    .map(|plane| dilated_plane_cells(plane, shape, radius, wrap))
+                    .max()
+                    .unwrap_or(0)
+            }
+        }
+    }
+
     /// Materialize the mask of domain `domain`, `shape` pixels with
     /// `planes` planes, at this boundary.
     fn materialize<E>(
@@ -388,6 +423,21 @@ impl ImageDomainReconstructionMaskPlans {
         &self.plans[0]
     }
 
+    /// Borrow one domain's plan by canonical domain ordinal.
+    #[must_use]
+    pub fn domain(&self, ordinal: usize) -> Option<&ReconstructionMaskPlan> {
+        self.plans.get(ordinal)
+    }
+
+    /// Whether `ordinal`'s mask is CASA's automatic mask.
+    #[must_use]
+    pub fn domain_is_automatic(&self, ordinal: usize) -> bool {
+        matches!(
+            self.plans.get(ordinal),
+            Some(ReconstructionMaskPlan::AutoMultithresh { .. })
+        )
+    }
+
     /// Whether some domain's mask is CASA's automatic mask.
     #[must_use]
     pub fn automatic(&self) -> bool {
@@ -536,6 +586,42 @@ impl ImageDomainReconstructionMaskPlans {
                     cells * planes * size_of::<bool>() as u64 + rows
                 })
                 .sum::<u64>()
+    }
+
+    /// Upper bound on pixels that minor-cycle updates within domain `domain`'s
+    /// mask may touch on a plane of `shape` (`[nx, ny]`) under Chebyshev
+    /// dilation of `radius` pixels (wrapping across edges when `wrap` is true).
+    #[must_use]
+    pub fn domain_dilated_support_cells(
+        &self,
+        domain: usize,
+        shape: [usize; 2],
+        radius: usize,
+        wrap: bool,
+    ) -> usize {
+        self.plans.get(domain).map_or_else(
+            || shape[0].saturating_mul(shape[1]),
+            |plan| plan.dilated_support_cells(shape, radius, wrap),
+        )
+    }
+
+    /// Maximum [`Self::domain_dilated_support_cells`] over domains for which
+    /// `domain_shape` returns `Some(shape)`.
+    #[must_use]
+    pub fn max_dilated_support_cells_for(
+        &self,
+        domain_shape: impl Fn(usize) -> Option<[usize; 2]>,
+        radius: usize,
+        wrap: bool,
+    ) -> usize {
+        self.plans
+            .iter()
+            .enumerate()
+            .filter_map(|(ordinal, plan)| {
+                domain_shape(ordinal).map(|shape| plan.dilated_support_cells(shape, radius, wrap))
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     /// Heap bytes [`Self::materialize`] holds at most against `normal`
@@ -698,6 +784,153 @@ impl ImageDomainReconstructionMasks {
     }
 }
 
+fn dilated_boxes_cells(boxes: &[MaskBox], shape: [usize; 2], radius: usize, wrap: bool) -> usize {
+    let [nx, ny] = shape;
+    if nx == 0 || ny == 0 {
+        return 0;
+    }
+    let upper = shape.map(|length| i64::try_from(length - 1).unwrap_or(i64::MAX));
+    let mut total = 0_usize;
+    for region in boxes {
+        let blc = region.blc().map(|value| value.max(0));
+        let trc = [region.trc()[0].min(upper[0]), region.trc()[1].min(upper[1])];
+        if blc[0] > trc[0] || blc[1] > trc[1] {
+            continue;
+        }
+        let [x0, y0] = blc.map(|value| usize::try_from(value).expect("clipped pixel index"));
+        let [x1, y1] = trc.map(|value| usize::try_from(value).expect("clipped pixel index"));
+        let (w, h) = if wrap {
+            (
+                (x1 - x0 + 1)
+                    .saturating_add(radius.saturating_mul(2))
+                    .min(nx),
+                (y1 - y0 + 1)
+                    .saturating_add(radius.saturating_mul(2))
+                    .min(ny),
+            )
+        } else {
+            (
+                x1.saturating_add(radius).min(nx - 1) - x0.saturating_sub(radius) + 1,
+                y1.saturating_add(radius).min(ny - 1) - y0.saturating_sub(radius) + 1,
+            )
+        };
+        total = total.saturating_add(w.saturating_mul(h));
+    }
+    total.min(nx.saturating_mul(ny))
+}
+
+fn dilated_plane_cells(plane: &[bool], [nx, ny]: [usize; 2], radius: usize, wrap: bool) -> usize {
+    let len = nx.saturating_mul(ny);
+    if len == 0 {
+        return 0;
+    }
+    if radius == 0 {
+        return plane.iter().filter(|&&set| set).count();
+    }
+    if radius >= nx.saturating_sub(1) && radius >= ny.saturating_sub(1) {
+        return if plane.iter().any(|&set| set) { len } else { 0 };
+    }
+    let mut col_hits = vec![0_u32; ny];
+    if wrap && radius.saturating_mul(2).saturating_add(1) >= nx {
+        for x in 0..nx {
+            add_column(&mut col_hits, &plane[x * ny..(x + 1) * ny]);
+        }
+        return count_dilated_column(&col_hits, radius, true).saturating_mul(nx);
+    }
+    if wrap {
+        for x in (nx - radius..nx).chain(0..=radius) {
+            add_column(&mut col_hits, &plane[x * ny..(x + 1) * ny]);
+        }
+    } else {
+        for x in 0..=radius.min(nx - 1) {
+            add_column(&mut col_hits, &plane[x * ny..(x + 1) * ny]);
+        }
+    }
+    let mut total = 0_usize;
+    for x in 0..nx {
+        total = total.saturating_add(count_dilated_column(&col_hits, radius, wrap));
+        if x + 1 == nx {
+            break;
+        }
+        if wrap {
+            let sub_x = (x + nx - radius) % nx;
+            let add_x = (x + radius + 1) % nx;
+            sub_column(&mut col_hits, &plane[sub_x * ny..(sub_x + 1) * ny]);
+            add_column(&mut col_hits, &plane[add_x * ny..(add_x + 1) * ny]);
+        } else {
+            if let Some(sub_x) = x.checked_sub(radius) {
+                sub_column(&mut col_hits, &plane[sub_x * ny..(sub_x + 1) * ny]);
+            }
+            let add_x = x + radius + 1;
+            if add_x < nx {
+                add_column(&mut col_hits, &plane[add_x * ny..(add_x + 1) * ny]);
+            }
+        }
+    }
+    total
+}
+
+fn add_column(col_hits: &mut [u32], column: &[bool]) {
+    for (hit, &set) in col_hits.iter_mut().zip(column) {
+        *hit += u32::from(set);
+    }
+}
+
+fn sub_column(col_hits: &mut [u32], column: &[bool]) {
+    for (hit, &set) in col_hits.iter_mut().zip(column) {
+        *hit -= u32::from(set);
+    }
+}
+
+fn count_dilated_column(col_hits: &[u32], radius: usize, wrap: bool) -> usize {
+    let ny = col_hits.len();
+    if ny == 0 {
+        return 0;
+    }
+    if wrap && radius.saturating_mul(2).saturating_add(1) >= ny {
+        return if col_hits.iter().any(|&hits| hits > 0) {
+            ny
+        } else {
+            0
+        };
+    }
+    let mut win_hits = 0_usize;
+    if wrap {
+        for &hits in &col_hits[ny - radius..ny] {
+            win_hits += usize::from(hits > 0);
+        }
+        for &hits in &col_hits[..=radius] {
+            win_hits += usize::from(hits > 0);
+        }
+    } else {
+        for &hits in &col_hits[..=radius.min(ny - 1)] {
+            win_hits += usize::from(hits > 0);
+        }
+    }
+    let mut count = 0_usize;
+    for y in 0..ny {
+        if win_hits > 0 {
+            count += 1;
+        }
+        if y + 1 == ny {
+            break;
+        }
+        if wrap {
+            win_hits -= usize::from(col_hits[(y + ny - radius) % ny] > 0);
+            win_hits += usize::from(col_hits[(y + radius + 1) % ny] > 0);
+        } else {
+            if let Some(sub_y) = y.checked_sub(radius) {
+                win_hits -= usize::from(col_hits[sub_y] > 0);
+            }
+            let add_y = y + radius + 1;
+            if add_y < ny {
+                win_hits += usize::from(col_hits[add_y] > 0);
+            }
+        }
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -826,6 +1059,132 @@ mod tests {
             plan.materialize::<MaskError>(0, ([2, 2], planes), &MaskSources::default())
                 .unwrap_err(),
             MaskError::NoPrimaryBeam
+        );
+    }
+
+    fn brute_force_dilated(
+        plane: &[bool],
+        [nx, ny]: [usize; 2],
+        radius: usize,
+        wrap: bool,
+    ) -> usize {
+        let mut out = vec![false; nx * ny];
+        for x in 0..nx {
+            for y in 0..ny {
+                if !plane[x * ny + y] {
+                    continue;
+                }
+                for dx in -(radius as isize)..=(radius as isize) {
+                    for dy in -(radius as isize)..=(radius as isize) {
+                        let tx = x as isize + dx;
+                        let ty = y as isize + dy;
+                        let (cx, cy) = if wrap {
+                            (
+                                tx.rem_euclid(nx as isize) as usize,
+                                ty.rem_euclid(ny as isize) as usize,
+                            )
+                        } else if (0..nx as isize).contains(&tx) && (0..ny as isize).contains(&ty) {
+                            (tx as usize, ty as usize)
+                        } else {
+                            continue;
+                        };
+                        out[cx * ny + cy] = true;
+                    }
+                }
+            }
+        }
+        out.into_iter().filter(|&b| b).count()
+    }
+
+    #[test]
+    fn dilated_support_cells_bounds_static_and_beam_cut_masks_accurately() {
+        let shape = [20, 16];
+        let full = ReconstructionMaskPlan::FullPlane { coordinate: grid() };
+        assert_eq!(full.dilated_support_cells(shape, 5, false), 320);
+
+        let auto = ReconstructionMaskPlan::AutoMultithresh {
+            coordinate: grid(),
+            controls: controls(),
+            completed_major_cycles: 0,
+            cycle_threshold_reached: false,
+            previous: None,
+            stopped_channels: Box::new([]),
+        };
+        assert_eq!(auto.dilated_support_cells(shape, 5, false), 320);
+
+        // Single box in interior, edge-clipped box, and out-of-bounds box.
+        let inner = ReconstructionMaskPlan::Boxes {
+            coordinate: grid(),
+            boxes: vec![MaskBox::new([8, 6], [9, 7]).unwrap()],
+        };
+        assert_eq!(inner.dilated_support_cells(shape, 2, false), 6 * 6);
+        let edge = ReconstructionMaskPlan::Boxes {
+            coordinate: grid(),
+            boxes: vec![MaskBox::new([0, 0], [1, 1]).unwrap()],
+        };
+        assert_eq!(edge.dilated_support_cells(shape, 2, false), 4 * 4);
+        assert_eq!(edge.dilated_support_cells(shape, 2, true), 6 * 6);
+        let outside = ReconstructionMaskPlan::Boxes {
+            coordinate: grid(),
+            boxes: vec![MaskBox::new([25, 25], [30, 30]).unwrap()],
+        };
+        assert_eq!(outside.dilated_support_cells(shape, 4, true), 0);
+
+        // Brute-force parity across wrap=false/true, empty, edge, multi-plane, and large radius.
+        let mut p0 = vec![false; 20 * 16];
+        p0[2] = true; // corner/edge [0, 2]
+        p0[10 * 16 + 8] = true;
+        let mut p1 = vec![false; 20 * 16];
+        p1[19 * 16 + 15] = true;
+        let planes = MaskPlanes::new(2, 1).unwrap();
+        let mut support = p0.clone();
+        support.extend_from_slice(&p1);
+        let reproj = ReconstructionMaskPlan::Reprojected {
+            coordinate: grid(),
+            planes,
+            support: support.into(),
+        };
+        for wrap in [false, true] {
+            for radius in [0, 1, 3, 7, 12, 25] {
+                let expected = brute_force_dilated(&p0, shape, radius, wrap)
+                    .max(brute_force_dilated(&p1, shape, radius, wrap));
+                assert_eq!(
+                    reproj.dilated_support_cells(shape, radius, wrap),
+                    expected,
+                    "wrap={wrap} radius={radius}"
+                );
+            }
+        }
+
+        // WithinPrimaryBeam monotonicity against cycle 2 Reprojected subset.
+        let beam_cut = ReconstructionMaskPlan::within_primary_beam(inner.clone(), 0.2).unwrap();
+        let (made, _) = beam_cut
+            .materialize::<MaskError>(
+                0,
+                (shape, MaskPlanes::new(1, 1).unwrap()),
+                &MaskSources {
+                    auto: None,
+                    beam: Some(&|_, _| {
+                        let mut pb = vec![false; 20 * 16];
+                        pb[8 * 16 + 6] = true;
+                        Ok(Some(pb))
+                    }),
+                },
+            )
+            .unwrap();
+        let cycle2 = beam_cut.next_cycle(&made, None, 1, false);
+        assert!(
+            cycle2.dilated_support_cells(shape, 3, true)
+                <= beam_cut.dilated_support_cells(shape, 3, true)
+        );
+
+        let plans = ImageDomainReconstructionMaskPlans::new([inner, outside]).unwrap();
+        assert_eq!(plans.domain_dilated_support_cells(0, shape, 2, false), 36);
+        assert_eq!(plans.domain_dilated_support_cells(1, shape, 2, false), 0);
+        assert_eq!(plans.domain_dilated_support_cells(2, shape, 2, false), 320);
+        assert_eq!(
+            plans.max_dilated_support_cells_for(|d| (d < 2).then_some(shape), 2, false),
+            36
         );
     }
 }

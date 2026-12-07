@@ -69,11 +69,35 @@ impl TableImpl {
             .map(|data| &data.table_dat)
     }
 
+    pub(crate) fn retained_read_metadata(
+        &self,
+    ) -> Result<Option<&RetainedTableReadMetadata>, TableError> {
+        let Some(source) = &self.lazy_rows else {
+            return Ok(None);
+        };
+        source.try_read_plain_metadata()
+    }
+
+    pub(crate) fn invalidate_cached_array_column(&mut self, column: &str) {
+        if let Some(values) = self.loaded_array_columns.get_mut(column) {
+            *values = OnceLock::new();
+        }
+        if let Some(values) = self.buffered_array_cells.get_mut(column) {
+            *values = OnceLock::new();
+        }
+    }
+
     pub(crate) fn standard_array_workspace_bytes(&self, column: &str) -> Result<usize, TableError> {
         let source = self.metadata_source(column)?;
         CompositeStorage
             .standard_array_workspace_bytes(&source.path, source.plain_table_dat()?, column)
             .map_err(TableError::from)
+    }
+
+    pub(crate) fn standard_string_bucket_bytes(&self, column: &str) -> Option<usize> {
+        let source = self.lazy_rows.as_ref()?;
+        let table_dat = source.read_metadata.get().map(|data| &data.table_dat)?;
+        CompositeStorage.standard_string_bucket_bytes(&source.path, table_dat, column)
     }
 
     pub(crate) fn standard_array_cells_with_shape(

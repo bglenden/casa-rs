@@ -304,6 +304,7 @@ impl ConcatTable {
             rows: all_rows,
             undefined_cells: all_undef,
             keywords: self.keywords.clone(),
+            private_keywords: RecordValue::default(),
             column_keywords: self.column_keywords.clone(),
             schema: Some(self.schema.clone()),
             table_info: crate::storage::TableInfo::default(),

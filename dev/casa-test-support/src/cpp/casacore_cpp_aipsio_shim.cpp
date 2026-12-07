@@ -13,6 +13,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -37,13 +38,23 @@ enum ByteOrderTag : std::uint8_t {
     ORDER_LITTLE = 1,
 };
 
+template <typename Io>
+std::shared_ptr<casacore::TypeIO> make_canonical_io(
+    const std::shared_ptr<casacore::MemoryIO>& memory) {
+    if constexpr (std::is_constructible_v<Io, const std::shared_ptr<casacore::MemoryIO>&>) {
+        return std::make_shared<Io>(memory);
+    } else {
+        return std::make_shared<Io>(memory.get(), 4096, false);
+    }
+}
+
 std::shared_ptr<casacore::TypeIO> make_type_io(
     const std::shared_ptr<casacore::MemoryIO>& memory,
     std::uint8_t byte_order) {
     if (byte_order == ORDER_LITTLE) {
-        return std::make_shared<casacore::LECanonicalIO>(memory);
+        return make_canonical_io<casacore::LECanonicalIO>(memory);
     }
-    return std::make_shared<casacore::CanonicalIO>(memory);
+    return make_canonical_io<casacore::CanonicalIO>(memory);
 }
 
 std::uint16_t read_u16_le(const std::uint8_t* data) {

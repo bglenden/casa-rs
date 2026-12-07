@@ -3,7 +3,7 @@
 //! file in a casacore MultiFile container.
 
 use std::fs::{self, File, Metadata};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use casa_aipsio::AipsIo;
@@ -41,7 +41,9 @@ impl DataFile {
     }
 
     pub(super) fn aips(path: impl AsRef<Path>) -> io::Result<AipsIo> {
-        Ok(AipsIo::new_read_only(Self::open(path)?))
+        Ok(AipsIo::new_read_only(BufferedDataFile(BufReader::new(
+            Self::open(path)?,
+        ))))
     }
 
     pub(super) fn read_all(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
@@ -206,6 +208,30 @@ impl Seek for DataFile {
 }
 
 impl Write for DataFile {
+    fn write(&mut self, _data: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct BufferedDataFile(BufReader<DataFile>);
+
+impl Read for BufferedDataFile {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.0.read(bytes)
+    }
+}
+
+impl Seek for BufferedDataFile {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.0.seek(position)
+    }
+}
+
+impl Write for BufferedDataFile {
     fn write(&mut self, _data: &[u8]) -> io::Result<usize> {
         Err(io::Error::from(io::ErrorKind::PermissionDenied))
     }

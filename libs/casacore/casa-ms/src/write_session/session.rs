@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use super::*;
+use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
 impl<'lock> MeasurementSetWriteSession<'lock> {
     /// Start the physical column writers described by `plan`.
@@ -17,28 +18,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
         if !plan.array_columns.is_empty()
             || (plan.correlation_count == 0 && plan.channel_count == 0)
         {
-            let mut writers = HashMap::with_capacity(plan.array_columns.len());
-            for column in &plan.array_columns {
-                let mut writer = StreamingTiledShapeWriter::create(
-                    output.join(format!(".casa-rs.{}.table.f.tmp", column.name)),
-                    column.value_type,
-                    column.layouts(),
-                    plan.array_column_memory_budget_bytes,
-                    false,
-                )
-                .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                if let Some(default) = plan
-                    .columns
-                    .iter()
-                    .find(|plan| plan.name == column.name)
-                    .and_then(|plan| plan.tile_shape.as_ref())
-                {
-                    writer
-                        .set_default_tile_shape(default.clone())
-                        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                }
-                writers.insert(column.name.clone(), writer);
-            }
+            let writers = ArrayWriters::create(&output, &plan)?;
             let scalar_writers =
                 ScalarWriters::create(&output, plan.row_count, &plan.scalar_columns)?;
             return Ok(Self {
@@ -324,7 +304,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 let finalize_started = Instant::now();
                 let mut columns = Vec::with_capacity(plan.array_columns.len());
                 for column in &plan.array_columns {
-                    let writer = writers.remove(&column.name).ok_or_else(|| {
+                    let writer = writers.take(&column.name).ok_or_else(|| {
                         MeasurementSetWriteError::InvalidPlan(format!(
                             "missing variable-array writer for {}",
                             column.name
@@ -534,11 +514,8 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 "variable-array cells require a variable-array creation session".to_string(),
             ));
         };
-        writers.get_mut(column).ok_or_else(|| {
-            MeasurementSetWriteError::InvalidPlan(format!(
-                "column {column} is not owned by this variable-array session"
-            ))
-        })
+        let id = writers.id(column)?;
+        writers.writer_mut(id)
     }
 
     /// Start a bounded selected-row mutation of `measurement_set` in place.
@@ -870,14 +847,9 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                     column.name
                 ))
             })?;
-            if column.values.len() != batch.row_indices.len() {
-                return Err(MeasurementSetWriteError::InvalidPlan(format!(
-                    "mutation column {} has {} values for {} rows",
-                    column.name,
-                    column.values.len(),
-                    batch.row_indices.len()
-                )));
-            }
+            column
+                .values
+                .validate_shape(&column.name, batch.row_indices.len())?;
             let column_bytes = mutation_values_bytes(&column.values)?;
             let maximum_column_bytes = plan_column
                 .bytes_per_row
@@ -902,58 +874,22 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
         }
 
         let write_started = Instant::now();
-        let column_names = columns_bytes
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>();
-        let mut writer = measurement_set
-            .main_table_mut()
-            .row_accessor_mut()
-            .prepare(&column_names)
-            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-        // The batch's values move into the table's rows: a batch is written
-        // once, so no cell is copied.
-        for column in batch.columns {
-            let slot = writer.column_index(&column.name).ok_or_else(|| {
-                MeasurementSetWriteError::Column(format!(
-                    "prepared mutation slot missing for {}",
-                    column.name
-                ))
-            })?;
-            match column.values {
-                MeasurementSetMutationColumnValues::Scalars(values) => {
-                    for (&row, value) in batch.row_indices.iter().zip(values) {
-                        writer
-                            .seek(row)
-                            .and_then(|()| writer.set_value_at(slot, Value::Scalar(value)))
-                            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                    }
-                }
-                MeasurementSetMutationColumnValues::Arrays(values) => {
-                    for (&row, value) in batch.row_indices.iter().zip(values) {
-                        writer
-                            .seek(row)
-                            .and_then(|()| writer.set_value_at(slot, Value::Array(value)))
-                            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-                    }
-                }
-            }
-        }
-        writer
-            .flush()
-            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-        drop(writer);
         let guard = write_lock.guard();
         guard.record_write();
-        measurement_set
-            .main_table_mut()
-            .prepare_write()
-            .using_write_lock(Some(guard))
-            .save_selected_rows(&column_names, &batch.row_indices)
-            .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
-        measurement_set
-            .main_table_mut()
-            .discard_persisted_cell_updates(&column_names, &batch.row_indices);
+        let fallback_columns = write_direct_tiled_mutation_columns(
+            measurement_set,
+            &*guard,
+            &batch.row_indices,
+            batch.columns,
+        )?;
+        if !fallback_columns.is_empty() {
+            write_fallback_mutation_columns(
+                measurement_set,
+                &*guard,
+                &batch.row_indices,
+                fallback_columns,
+            )?;
+        }
         *write_seconds += write_started.elapsed().as_secs_f64();
         *bytes_written = bytes_written
             .checked_add(batch_bytes)
@@ -1074,4 +1010,136 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
         };
         Ok((telemetry, owned))
     }
+}
+
+fn write_direct_tiled_mutation_columns(
+    measurement_set: &mut MeasurementSet,
+    guard: &TableWriteLock,
+    row_indices: &[usize],
+    columns: Vec<MeasurementSetMutationColumnBatch>,
+) -> Result<Vec<MeasurementSetMutationColumnBatch>, MeasurementSetWriteError> {
+    let mut fallback = Vec::new();
+    for column in columns {
+        match column.values {
+            MeasurementSetMutationColumnValues::Complex32Grid { cell_shape, values } => {
+                let applied = measurement_set
+                    .main_table_mut()
+                    .prepare_write()
+                    .using_write_lock(Some(guard))
+                    .patch_tiled_complex32_rows(&column.name, row_indices, cell_shape, &values)
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                if !applied {
+                    let samples = cell_shape[0] * cell_shape[1];
+                    let shape = IxDyn(&cell_shape).f();
+                    let arrays = values
+                        .chunks_exact(samples)
+                        .map(|row| {
+                            ArrayValue::Complex32(
+                                ArrayD::from_shape_vec(shape.clone(), row.to_vec())
+                                    .expect("validated Complex32Grid row length"),
+                            )
+                        })
+                        .collect();
+                    fallback.push(MeasurementSetMutationColumnBatch {
+                        name: column.name,
+                        values: MeasurementSetMutationColumnValues::Arrays(arrays),
+                    });
+                }
+            }
+            MeasurementSetMutationColumnValues::Complex32Constant {
+                cell_shape,
+                value,
+                row_count,
+            } => {
+                let applied = measurement_set
+                    .main_table_mut()
+                    .prepare_write()
+                    .using_write_lock(Some(guard))
+                    .patch_tiled_complex32_constant(&column.name, row_indices, cell_shape, value)
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                if !applied {
+                    let samples = cell_shape[0] * cell_shape[1];
+                    let cell = ArrayValue::Complex32(
+                        ArrayD::from_shape_vec(IxDyn(&cell_shape).f(), vec![value; samples])
+                            .expect("validated Complex32Constant shape"),
+                    );
+                    fallback.push(MeasurementSetMutationColumnBatch {
+                        name: column.name,
+                        values: MeasurementSetMutationColumnValues::Arrays(vec![cell; row_count]),
+                    });
+                }
+            }
+            other => fallback.push(MeasurementSetMutationColumnBatch {
+                name: column.name,
+                values: other,
+            }),
+        }
+    }
+    Ok(fallback)
+}
+
+fn write_fallback_mutation_columns(
+    measurement_set: &mut MeasurementSet,
+    guard: &TableWriteLock,
+    row_indices: &[usize],
+    fallback: Vec<MeasurementSetMutationColumnBatch>,
+) -> Result<(), MeasurementSetWriteError> {
+    let column_names: Vec<String> = fallback.iter().map(|col| col.name.clone()).collect();
+    let column_refs: Vec<&str> = column_names.iter().map(String::as_str).collect();
+    for column in &fallback {
+        if matches!(column.values, MeasurementSetMutationColumnValues::Arrays(_)) {
+            measurement_set
+                .main_table_mut()
+                .reserve_array_cell_updates(&column.name, row_indices.len());
+        }
+    }
+    let mut writer = measurement_set
+        .main_table_mut()
+        .row_accessor_mut()
+        .prepare(&column_refs)
+        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+    for column in fallback {
+        let slot = writer.column_index(&column.name).ok_or_else(|| {
+            MeasurementSetWriteError::Column(format!(
+                "prepared mutation slot missing for {}",
+                column.name
+            ))
+        })?;
+        match column.values {
+            MeasurementSetMutationColumnValues::Scalars(values) => {
+                for (&row, value) in row_indices.iter().zip(values) {
+                    writer
+                        .seek(row)
+                        .and_then(|()| writer.set_value_at(slot, Value::Scalar(value)))
+                        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                }
+            }
+            MeasurementSetMutationColumnValues::Arrays(values) => {
+                for (&row, value) in row_indices.iter().zip(values) {
+                    writer
+                        .seek(row)
+                        .and_then(|()| writer.set_value_at(slot, Value::Array(value)))
+                        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                }
+            }
+            MeasurementSetMutationColumnValues::Complex32Grid { .. }
+            | MeasurementSetMutationColumnValues::Complex32Constant { .. } => {
+                unreachable!("direct Complex32 columns already resolved")
+            }
+        }
+    }
+    writer
+        .flush()
+        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+    drop(writer);
+    measurement_set
+        .main_table_mut()
+        .prepare_write()
+        .using_write_lock(Some(guard))
+        .save_selected_rows(&column_refs, row_indices)
+        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+    measurement_set
+        .main_table_mut()
+        .discard_persisted_cell_updates(&column_refs, row_indices);
+    Ok(())
 }

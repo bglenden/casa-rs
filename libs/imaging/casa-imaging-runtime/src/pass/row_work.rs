@@ -183,6 +183,8 @@ pub fn run_row_work_pass(
     source: &mut dyn BoundedSource,
     team: &WorkerTeam,
     cancel: &Cancel,
+    modes: casa_imaging_operator::ModeSet,
+    backend: super::BackendChoice,
 ) -> Result<MeasuredRowWork, PassError> {
     let Some(main) = domains.first() else {
         return Err(PassError::NoDomains);
@@ -193,7 +195,11 @@ pub fn run_row_work_pass(
         .map_err(PassError::Source)?;
     let routers = domains
         .iter()
-        .map(|domain| Router::new(&domain.partition, planes))
+        .map(|domain| {
+            let half_plane =
+                super::partition::domain_uses_half_plane(domain.operator, modes, backend);
+            Router::new(&domain.partition, planes, half_plane)
+        })
         .collect::<Vec<_>>();
     let mut totals = domains
         .iter()
@@ -221,7 +227,7 @@ pub fn run_row_work_pass(
             )
         })
         .collect::<Vec<_>>();
-    stream_blocks(source, cancel, false, |block| {
+    stream_blocks(source, cancel, false, Some(team), |block| {
         for (index, (domain, router)) in domains.iter().zip(&routers).enumerate() {
             let Some(total) = &mut totals[index] else {
                 continue;

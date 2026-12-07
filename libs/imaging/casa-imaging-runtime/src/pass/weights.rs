@@ -51,7 +51,7 @@ impl WeightCache {
     ) -> Option<WeightSlots<'_>> {
         self.slots
             .get(offset..offset.checked_add(channels)?)
-            .map(|slots| WeightSlots { slots, filled })
+            .map(|slots| WeightSlots::DirectCache { slots, filled })
     }
 
     /// Mark the slots filled once a pass has met every sample.

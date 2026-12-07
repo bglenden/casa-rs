@@ -946,7 +946,7 @@ impl CalibraterLifecycle {
     /// Returns an error without an open dataset or configured solver, or
     /// when the solve fails.
     pub fn solve(&self) -> Result<CalibrationSolveResult, CalibraterLifecycleError> {
-        self.solve_configured(None)
+        self.solve_configured(None, crate::solve::control::SolveControl::default())
     }
 
     /// Configure a direct total-power sky or double-circle gain solve.
@@ -1044,6 +1044,7 @@ impl CalibraterLifecycle {
     fn solve_configured(
         &self,
         activity: Option<&mut crate::solve_stats::ToolSolveActivity>,
+        control: crate::solve::control::SolveControl<'_>,
     ) -> Result<CalibrationSolveResult, CalibraterLifecycleError> {
         let equation = self.equation()?;
         let (mut request, mode, mut bandpass, spline_mode, invalid_mode, tf) =
@@ -1151,7 +1152,7 @@ impl CalibraterLifecycle {
                 legacy_iterator: self.legacy_iterator,
                 invalid_mode,
                 tf,
-                ..Default::default()
+                control,
             },
         )?)
     }
@@ -1165,7 +1166,10 @@ impl CalibraterLifecycle {
     ///
     /// # Errors
     /// Returns an error if the current equation cannot be solved.
-    pub fn solve_tool(&mut self) -> Result<(), CalibraterLifecycleError> {
+    pub fn solve_tool(
+        &mut self,
+        options: crate::solve::SolveExecutionOptions<'_>,
+    ) -> Result<(), CalibraterLifecycleError> {
         let equation = self.equation()?;
         if let Some(ConfiguredSolve::SingleDish(solver)) = &equation.solve {
             if !self.legacy_iterator && solver.gain_controls().is_some() {
@@ -1195,7 +1199,10 @@ impl CalibraterLifecycle {
             self.last_solve_stats = None;
         }
         let mut activity = crate::solve_stats::ToolSolveActivity::default();
-        let solved = match self.solve_configured(Some(&mut activity)) {
+        let solved = match self.solve_configured(
+            Some(&mut activity),
+            crate::solve::control::SolveControl::from_options(options),
+        ) {
             Ok(solved) => solved,
             Err(error) => {
                 self.reset(true, true)?;

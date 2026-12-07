@@ -554,6 +554,28 @@ impl GeometryPlan {
         self.grid_in_lsrk
     }
 
+    /// Scale mapping `domain_spectral`'s grid coordinate into the batch
+    /// geometry's row-frequency coordinate (`1.0` when identical to the main
+    /// domain or when grids are already evaluated in LSRK).
+    pub fn domain_resampler_frequency_scale(
+        &self,
+        domain_spectral: &SpectralCoordinateSpec,
+    ) -> Result<f64, BatchGeometryError> {
+        let Some(main_lsrk) = self.output_in_lsrk else {
+            return Ok(1.0);
+        };
+        if domain_spectral.has_source_lsrk_grid() {
+            return Ok(1.0);
+        }
+        let Some(domain_lsrk) = output_in_lsrk(domain_spectral, &self.frames)? else {
+            return Ok(1.0);
+        };
+        if domain_lsrk == main_lsrk {
+            return Ok(1.0);
+        }
+        Ok(domain_lsrk / self.grid_in_lsrk)
+    }
+
     /// Whether [`Self::apply`] needs the batch's pointing samples.
     #[must_use]
     pub fn reads_pointing(&self) -> bool {

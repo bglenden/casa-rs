@@ -32,6 +32,8 @@ pub struct PassSummary {
     /// Bytes the per-field model grids could hold, and the sets prepared.
     pub grid_bytes: u64,
     pub grid_preparations: u64,
+    /// Number of channel-band passes executed.
+    pub channel_bands: u64,
 }
 
 impl Visit for PassSummary {
@@ -46,6 +48,7 @@ impl Visit for PassSummary {
             "peak_reserved_bytes" => self.peak_reserved_bytes = value,
             "grid_bytes" => self.grid_bytes = value,
             "grid_preparations" => self.grid_preparations = value,
+            "channel_bands" => self.channel_bands = value,
             _ => {}
         }
     }

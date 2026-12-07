@@ -465,6 +465,7 @@ impl CompositeStorage {
             rows,
             undefined_cells,
             keywords,
+            private_keywords: table_dat.table_desc.private_keywords.clone(),
             column_keywords,
             schema: Some(schema),
             table_info,
@@ -571,6 +572,7 @@ impl CompositeStorage {
 
         let row_count = table_dat.effective_row_count(table_path, row_hint) as usize;
         let dm_info = extract_dm_info(table_path, &table_dat);
+        let private_keywords = table_dat.table_desc.private_keywords.clone();
         let retained_read_metadata = Some(RetainedTableReadMetadata::open(table_path, table_dat)?);
 
         Ok(StorageSnapshot {
@@ -578,6 +580,7 @@ impl CompositeStorage {
             rows: Vec::new(),
             undefined_cells: Vec::new(),
             keywords,
+            private_keywords,
             column_keywords,
             schema: Some(schema),
             table_info: load_table_info(table_path),
@@ -758,6 +761,7 @@ impl CompositeStorage {
             rows,
             undefined_cells,
             keywords,
+            private_keywords: RecordValue::default(),
             column_keywords,
             schema,
             table_info: load_table_info(path),
@@ -825,6 +829,7 @@ impl CompositeStorage {
             rows: all_rows,
             undefined_cells,
             keywords,
+            private_keywords: RecordValue::default(),
             column_keywords,
             schema,
             table_info,

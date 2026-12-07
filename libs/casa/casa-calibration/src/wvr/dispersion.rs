@@ -8,10 +8,10 @@ use super::WvrError;
 pub(super) struct DispersionTable(Vec<(f64, f64)>);
 
 impl DispersionTable {
-    pub fn reference_path() -> Result<PathBuf, WvrError> {
+    pub fn reference_path(explicit_dir: Option<&Path>) -> Result<PathBuf, WvrError> {
         let filename = "libair-ddefault.csv";
-        if let Some(directory) = std::env::var_os("WVRGCAL_DISPDIR") {
-            let explicit = PathBuf::from(directory).join(filename);
+        if let Some(directory) = explicit_dir {
+            let explicit = directory.join(filename);
             if explicit.is_file() {
                 return Ok(explicit);
             }
@@ -64,5 +64,21 @@ impl DispersionTable {
                 "Frequency {frequency} Hz lies outside the WVR dispersion table"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_path_prefers_explicit_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let expected = dir.path().join("libair-ddefault.csv");
+        std::fs::write(&expected, b"183.31e9,1.0\n").unwrap();
+        assert_eq!(
+            DispersionTable::reference_path(Some(dir.path())).unwrap(),
+            expected
+        );
     }
 }

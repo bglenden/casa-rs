@@ -37,9 +37,13 @@ pub(crate) struct Pipeline {
 pub(crate) struct Device {
     pub device: Retained<ProtocolObject<dyn MTLDevice>>,
     pub queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    pub max_tg_bytes: usize,
     pub spread: Pipeline,
+    pub spread_single: Pipeline,
     pub predict: Pipeline,
+    pub predict_single: Pipeline,
     pub residual: Pipeline,
+    pub residual_single: Pipeline,
     pub native: Pipeline,
     /// The cell noise (`casa_numerics::cell_noise`).
     pub noise: Pipeline,
@@ -120,10 +124,15 @@ impl Device {
                 state,
             }
         };
+        let max_tg_bytes = device.maxThreadgroupMemoryLength();
         Some(Self {
+            max_tg_bytes,
             spread: pipeline("spread"),
+            spread_single: pipeline("spread_single"),
             predict: pipeline("predict"),
+            predict_single: pipeline("predict_single"),
             residual: pipeline("residual"),
+            residual_single: pipeline("residual_single"),
             native: pipeline("native_model"),
             noise: pipeline(cell_noise::METAL_KERNEL),
             fold: pipeline("fold_grid"),

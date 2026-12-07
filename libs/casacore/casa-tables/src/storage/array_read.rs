@@ -427,6 +427,7 @@ impl CompositeStorage {
             rows,
             undefined_cells,
             keywords: RecordValue::default(),
+            private_keywords: RecordValue::default(),
             column_keywords: HashMap::new(),
             schema: None,
             table_info: TableInfo::default(),
@@ -578,6 +579,7 @@ impl CompositeStorage {
                 read_ssm_array_column_rows(
                     &data_path,
                     &dm.data,
+                    table_dat.standard.get(dm.seq_nr),
                     &group_col_descs,
                     target_col_idx,
                     selected_rows,
@@ -1062,15 +1064,22 @@ impl CompositeStorage {
                     crate::table::SelectedArray1D::new(shape.row_count, shape.axis0_count, values),
                 ))
             }
-            "TiledColumnStMan" | "TiledShapeStMan" => tiled_stman::load_tiled_column_rows_1d_typed(
-                table_path,
-                read_metadata,
-                dm,
-                &table_dat.table_desc,
-                &bound_cols,
-                desc_idx,
-                request.selected_rows,
-            ),
+            "TiledColumnStMan" | "TiledShapeStMan" => {
+                if let Some(cells) = tiled_stman::load_tiled_column_rows_1d_typed(
+                    table_path,
+                    read_metadata,
+                    dm,
+                    &table_dat.table_desc,
+                    &bound_cols,
+                    desc_idx,
+                    request.selected_rows,
+                )? {
+                    Ok(cells)
+                } else {
+                    self.whole_cell_read(table_path, table_dat, column, request.selected_rows)
+                        .load_1d()
+                }
+            }
             // The managers `selected_cells::cell_read_footprint` reports as
             // `WholeCells`.
             _ => self
@@ -1085,7 +1094,7 @@ impl CompositeStorage {
         table_dat: &TableDatContents,
         read_metadata: &TiledReadMetadata,
         request: SelectedArray1DRead<'_>,
-        destination: SelectedArray1DCellsMut<'_>,
+        mut destination: SelectedArray1DCellsMut<'_>,
     ) -> Result<SelectedArray1DShape, StorageError> {
         let column = request.column;
         let desc_idx = table_dat
@@ -1157,6 +1166,7 @@ impl CompositeStorage {
                 let axis0_count = incremental_stman::fill_ism_f64_array_rows(
                     &table_path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", dm.seq_nr)),
                     &dm.data,
+                    table_dat.incremental.get(dm.seq_nr),
                     &group_columns,
                     target,
                     request.selected_rows,
@@ -1167,16 +1177,23 @@ impl CompositeStorage {
                     axis0_count,
                 })
             }
-            "TiledColumnStMan" | "TiledShapeStMan" => tiled_stman::fill_tiled_column_rows_1d_typed(
-                table_path,
-                read_metadata,
-                dm,
-                &table_dat.table_desc,
-                &bound_cols,
-                desc_idx,
-                request.selected_rows,
-                destination,
-            ),
+            "TiledColumnStMan" | "TiledShapeStMan" => {
+                if let Some(shape) = tiled_stman::fill_tiled_column_rows_1d_typed(
+                    table_path,
+                    read_metadata,
+                    dm,
+                    &table_dat.table_desc,
+                    &bound_cols,
+                    desc_idx,
+                    request.selected_rows,
+                    destination.reborrow(),
+                )? {
+                    Ok(shape)
+                } else {
+                    self.whole_cell_read(table_path, table_dat, column, request.selected_rows)
+                        .fill_1d(destination)
+                }
+            }
             // The managers `selected_cells::cell_read_footprint` reports as
             // `WholeCells`.
             _ => self
@@ -1226,8 +1243,13 @@ pub(crate) fn load_standard_record_rows(
             StorageError::FormatMismatch(format!("record column '{column}' has no description"))
         })?;
     let file = path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", manager.seq_nr));
-    standard_stman::read_ssm_record_column_rows(&file, &manager.data, &descriptions, index, rows)?
-        .ok_or_else(|| {
-            StorageError::FormatMismatch(format!("column '{column}' has no stored records"))
-        })
+    standard_stman::read_ssm_record_column_rows(
+        &file,
+        &manager.data,
+        table.standard.get(manager.seq_nr),
+        &descriptions,
+        index,
+        rows,
+    )?
+    .ok_or_else(|| StorageError::FormatMismatch(format!("column '{column}' has no stored records")))
 }

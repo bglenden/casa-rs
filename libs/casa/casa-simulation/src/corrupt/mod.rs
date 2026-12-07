@@ -398,56 +398,67 @@ impl ScanNoise<'_> {
         }
     }
 
-    /// Add this application's noise to the cell of MAIN row `row`, whose
-    /// antennas, airmasses and integration time are `inputs`:
-    /// `correlations × channels` samples, correlation fastest. An
-    /// autocorrelation row gets real draws only; samples past the last
-    /// whole channel are left alone ([`CellNoise::add_to_row`]). A
-    /// `tsys-atm` term's σ differs by channel: `scratch` reads it from the
-    /// batch's antenna scales.
-    pub(crate) fn add_to_row(
+    /// Add this application's noise to channels from `first_channel` of the
+    /// cell of MAIN row `row`.
+    pub(crate) fn add_to_row_channels(
         &self,
         (row, inputs): (u64, &RowNoise),
         (autocorrelation, correlations): (bool, usize),
+        first_channel: usize,
         cell: &mut [Complex32],
         scratch: &mut NoiseScratch<'_>,
     ) {
-        let sigma =
-            match &self.level {
-                ScanLevel::Simple(sigma_jy) => *sigma_jy,
-                ScanLevel::TsysManual(model) => model.sigma(inputs),
-                ScanLevel::TsysAtm {
-                    model,
-                    window_id,
-                    window,
-                } => {
-                    let sigma = scratch.row_sigma((model, *window_id, window), inputs);
-                    // The draws of a unit term, scaled channel by channel, as
-                    // CASA's `T` scales its unit `ANoise`.
-                    CellNoise::new(self.key, 1.0).add_to_row_scaled(
-                        row,
-                        autocorrelation,
-                        correlations,
-                        sigma,
-                        cell,
-                    );
-                    return;
-                }
-                ScanLevel::Snapshot { .. } => {
-                    match self.fixed_sigma(inputs, scratch) {
-                        FixedSigma::Uniform(sigma) => CellNoise::new(self.key, sigma).add_to_row(
+        let sigma = match &self.level {
+            ScanLevel::Simple(sigma_jy) => *sigma_jy,
+            ScanLevel::TsysManual(model) => model.sigma(inputs),
+            ScanLevel::TsysAtm {
+                model,
+                window_id,
+                window,
+            } => {
+                let sigma = scratch.row_sigma((model, *window_id, window), inputs);
+                // The draws of a unit term, scaled channel by channel, as
+                // CASA's `T` scales its unit `ANoise`.
+                CellNoise::new(self.key, 1.0).add_to_row_channels_scaled(
+                    row,
+                    autocorrelation,
+                    correlations,
+                    first_channel,
+                    sigma,
+                    cell,
+                );
+                return;
+            }
+            ScanLevel::Snapshot { .. } => {
+                match self.fixed_sigma(inputs, scratch) {
+                    FixedSigma::Uniform(sigma) => CellNoise::new(self.key, sigma)
+                        .add_to_row_channels(
                             row,
                             autocorrelation,
                             correlations,
+                            first_channel,
                             cell,
                         ),
-                        FixedSigma::Channels(sigma) => CellNoise::new(self.key, 1.)
-                            .add_to_row_scaled(row, autocorrelation, correlations, sigma, cell),
-                    }
-                    return;
+                    FixedSigma::Channels(sigma) => CellNoise::new(self.key, 1.)
+                        .add_to_row_channels_scaled(
+                            row,
+                            autocorrelation,
+                            correlations,
+                            first_channel,
+                            sigma,
+                            cell,
+                        ),
                 }
-            };
-        CellNoise::new(self.key, sigma).add_to_row(row, autocorrelation, correlations, cell);
+                return;
+            }
+        };
+        CellNoise::new(self.key, sigma).add_to_row_channels(
+            row,
+            autocorrelation,
+            correlations,
+            first_channel,
+            cell,
+        );
     }
 }
 

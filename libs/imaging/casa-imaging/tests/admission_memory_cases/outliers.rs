@@ -192,3 +192,47 @@ pub(super) fn record_read(event: &tracing::Event<'_>, counter: &AtomicU64) {
         counter.store(read.admitted, Ordering::Relaxed);
     }
 }
+
+#[test]
+fn multidomain_mtmfs_stays_within_admission() {
+    if !alone("outliers::multidomain_mtmfs_stays_within_admission") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let ms = observation(root.path(), 4);
+    warm(&ms, root.path());
+    let outlier = root.path().join("mtmfs-outlier");
+    let definition = root.path().join("mtmfs-outliers.txt");
+    std::fs::write(
+        &definition,
+        format!(
+            "imagename={}\nimsize=512\nphasecenter=J2000 18h00m00s -23d00m10s\n",
+            outlier.display()
+        ),
+    )
+    .unwrap();
+    let req = request(
+        &ms,
+        &root.path().join("mtmfs-main"),
+        256,
+        json!({
+            "deconvolver": "mtmfs",
+            "nterms": 2,
+            "scales": [0, 5],
+            "niter": 5,
+            "cycleniter": 2,
+            "nmajor": 2,
+            "outlierfile": definition,
+            "stage_timing": true,
+        }),
+    );
+    let mut breaches = Vec::new();
+    let measured = check(&mut breaches, "multidomain mtmfs", &req, 2, AMPLE);
+    breaches.extend(over_charge("multidomain mtmfs", &measured));
+    assert!(breaches.is_empty(), "{}", breaches.join("\n"));
+    let outcome = measured
+        .outcome
+        .as_ref()
+        .expect("multidomain mtmfs completed");
+    assert!(outcome.total_actual_minor_iterations > 0);
+}

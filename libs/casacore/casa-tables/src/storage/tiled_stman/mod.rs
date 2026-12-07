@@ -113,6 +113,7 @@ fn duration_ms_f64(duration: Duration) -> f64 {
 }
 
 mod assemble_tiles;
+mod clone_filled;
 mod columns;
 mod file_cache;
 mod file_io;
@@ -120,6 +121,7 @@ mod header;
 mod read_session;
 mod save_columns;
 mod shared_cache;
+mod slice_patch;
 mod sparse_rows;
 mod streamed_complex;
 mod streamed_primitive;
@@ -130,6 +132,8 @@ mod typed_2d;
 mod typed_array;
 
 use assemble_tiles::*;
+pub use clone_filled::TiledComplex32Fill;
+pub(crate) use clone_filled::clone_tiled_manager_complex32_filled;
 pub(crate) use columns::collect_tiled_scalar_columns;
 pub(crate) use columns::load_tiled_column_rows;
 pub(crate) use columns::load_tiled_columns;
@@ -159,6 +163,9 @@ pub(crate) use shared_cache::{
     advance_table_cache_write_generation, evict_shared_tile_cache_for_table,
     invalidate_shared_tile_cache_for_manager, invalidate_shared_tile_cache_for_table,
 };
+pub use slice_patch::TiledComplex32WindowPatch;
+pub(crate) use slice_patch::prepare_tiled_column_complex32_rows;
+pub(crate) use slice_patch::prepare_tiled_column_complex32_window;
 pub(crate) use sparse_rows::save_tiled_columns_sparse_rows_in_place;
 pub(crate) use sparse_rows::save_tiled_single_column_rows_in_place;
 use sparse_rows::*;
@@ -280,6 +287,9 @@ use selected_cells::load_selected_rows_from_touched_cubes;
 pub(crate) use selected_cells::{batch_read_buffer_bytes, cell_read_buffer_bytes};
 mod selected_tiles;
 use selected_tiles::{SelectedTiles, copy_pixels};
+mod coord_columns;
+mod metadata_shapes;
+pub(crate) mod packed_update;
 pub(crate) mod shape_append;
 mod shape_cube;
 mod spec;
@@ -291,14 +301,11 @@ use shape_cube::{DirectShapeCubeWriter, ShapeCubeWorkingSet};
 pub(crate) use spec::tiled_spec;
 mod tile_columns;
 use tile_columns::{
-    TileColumns, bound_tile_layout, in_tile_order, rows_reached, tile_columns, tile_target,
-    untiled_column_error, writer_tile_order,
+    TileColumns, TiledColumnRole, bound_tile_layout, column_target, rows_reached, tile_columns,
+    tile_target, writer_tile_order,
 };
 mod undefined_column;
 pub use undefined_column::install_undefined_tiled_shape_column;
-
-mod metadata_shapes;
-pub(crate) mod packed_update;
 
 /// Construct the path to a TSM data file.
 fn tsm_data_path(table_path: &Path, dm_seq_nr: u32, file_seq_nr: u32) -> std::path::PathBuf {

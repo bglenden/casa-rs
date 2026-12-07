@@ -60,6 +60,8 @@ pub struct SkyModel {
     /// The most the image's tile cache holds once a plane is read
     /// ([`Self::cache_bytes`]).
     cache_bytes: u64,
+    /// Tile cache limit applied when opening payload pixels.
+    cache_limit: usize,
     /// Optional finite focus distance from the image's miscellaneous record.
     pub(crate) distance_m: f64,
 }
@@ -326,6 +328,7 @@ impl SkyModel {
             frequency_increment_hz: coordinates.coordinate(2).increment()[0] * hz_per_unit,
             coordinates,
             cache_bytes,
+            cache_limit: MODEL_CACHE_BYTES,
             distance_m,
         })
     }
@@ -334,6 +337,29 @@ impl SkyModel {
     /// are read, in bytes.
     pub(crate) fn cache_bytes(&self) -> u64 {
         self.cache_bytes
+    }
+
+    /// Close any open payload image, releasing its tile cache, and limit future
+    /// reads to `max_cache_bytes`.
+    pub(crate) fn with_cache_limit(mut self, max_cache_bytes: usize) -> Result<Self, PredictError> {
+        let header =
+            PagedImage::<f32>::read_header(&self.path, max_cache_bytes).map_err(|source| {
+                PredictError::Image {
+                    path: self.path.display().to_string(),
+                    source,
+                }
+            })?;
+        self.cache_limit = max_cache_bytes;
+        self.cache_bytes = header.read_buffer_bytes as u64;
+        self.close_payload();
+        Ok(self)
+    }
+
+    /// Close the open payload image, releasing its tile cache between passes.
+    pub(crate) fn close_payload(&self) {
+        if let Pixels::Image(image) = &self.pixels {
+            *image.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
     }
 
     /// The image's path.
@@ -487,7 +513,7 @@ impl SkyModel {
         let mut input = image.lock().unwrap_or_else(PoisonError::into_inner);
         if input.is_none() {
             *input = Some(
-                PagedImage::open_with_cache(&self.path, MODEL_CACHE_BYTES).map_err(|source| {
+                PagedImage::open_with_cache(&self.path, self.cache_limit).map_err(|source| {
                     PredictError::Image {
                         path: self.path.display().to_string(),
                         source,
@@ -561,6 +587,7 @@ impl SkyModel {
             frequency_increment_hz: self.frequency_increment_hz,
             coordinates: self.coordinates.clone(),
             cache_bytes: 0,
+            cache_limit: 0,
             distance_m: self.distance_m,
         })
     }

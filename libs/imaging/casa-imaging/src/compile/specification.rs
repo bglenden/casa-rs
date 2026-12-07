@@ -122,6 +122,25 @@ pub(super) fn specification(
     // its own, and its model is already in apparent units.
     let mvc_taylor = request.specmode == SpecMode::Mfs
         && (request.mvc_output_channels.is_some() || request.mvc_auto_channels);
+    if request.specmode == SpecMode::Mfs
+        && !mvc_taylor
+        && request.deconvolver == Deconvolver::Mtmfs
+        && request.pbcor
+        && matches!(
+            request.gridder,
+            Gridder::Standard { .. } | Gridder::Mosaic { .. }
+        )
+    {
+        tracing::warn!(
+            "For specmode='mfs' and deconvolver='mtmfs', the option of pbcor=True divides each \
+             restored Taylor coefficient image by the pb.tt0 image. This correction ignores the \
+             frequency-dependence of the primary beam and does not correct for PB spectral index. \
+             It is scientifically valid only for small fractional bandwidths. For more accurate \
+             wideband primary beam correction (if needed), please use one of the following \
+             options : (1) specmode='mvc' with gridder='standard' or 'mosaic' with pbcor=True,  \
+             (2) conjbeams=True and wbawp=True with gridder='awproject' and pbcor=True."
+        );
+    }
     let algorithm = reconstruction_algorithm(request);
     let basis = match request.deconvolver {
         Deconvolver::Mtmfs => ReconstructionBasis::Taylor {
@@ -436,13 +455,11 @@ fn requested_products(
         products.push(ProductKind::PrimaryBeam);
     }
     if request.pbcor && restored {
+        // CASA 6.7.6.14 (`SIImageStoreMultiTerm::pbcor`, CAS-13814) divides
+        // every restored Taylor term by `.pb.tt0` for all telescopes and does
+        // not call `calculateAlphaBeta("pbcor")` (no `.alpha.pbcor` or
+        // `.beta.pbcor`).
         products.push(ProductKind::PbCorrectedImage);
-        // Ordinary mosaic MT-MFS can derive the beam's spectral index from
-        // the Taylor weights. MVC has only the common cube-derived PB and
-        // SIImageStoreMultiTerm::pbcor divides both terms by that same PB.
-        if spectral_index && weight_image && matches!(request.gridder, Gridder::Mosaic { .. }) {
-            products.push(ProductKind::PbCorrectedSpectralIndex);
-        }
     }
     products
 }
@@ -963,7 +980,7 @@ mod tests {
     }
 
     #[test]
-    fn a_corrected_mosaic_mtmfs_writes_the_corrected_spectral_index() {
+    fn a_corrected_mosaic_mtmfs_writes_pb_corrected_terms_without_corrected_spectral_index() {
         let products = products(serde_json::json!({
             "deconvolver": "mtmfs",
             "nterms": 2,
@@ -971,16 +988,27 @@ mod tests {
             "gridder": "mosaic",
             "pbcor": true,
         }));
-        for product in [ProductKind::Weight, ProductKind::PbCorrectedSpectralIndex] {
-            assert!(products.contains(&product));
+        for product in [
+            ProductKind::Weight,
+            ProductKind::PrimaryBeam,
+            ProductKind::PbCorrectedImage,
+            ProductKind::SpectralIndex,
+            ProductKind::SpectralIndexError,
+        ] {
+            assert!(products.contains(&product), "{product:?}");
         }
-        assert!(!products.contains(&ProductKind::Sensitivity));
+        for absent in [
+            ProductKind::PbCorrectedSpectralIndex,
+            ProductKind::Sensitivity,
+        ] {
+            assert!(!products.contains(&absent), "{absent:?}");
+        }
     }
 
     /// One Taylor term, or a polarization other than Stokes I alone, writes
-    /// the family (`.tt0`, ...) and no spectral index, corrected or not:
-    /// `calculateAlphaBeta` needs `itsNTerms > 1` and `isOnlyStokesI`
-    /// (CASA's `test_onefield_mtmfs_nterms1` and `test_stokes_mtmfs_Q`).
+    /// the family (`.tt0`, ...) and no spectral index: `calculateAlphaBeta`
+    /// needs `itsNTerms > 1` and `isOnlyStokesI` (CASA's
+    /// `test_onefield_mtmfs_nterms1` and `test_stokes_mtmfs_Q`).
     #[test]
     fn one_taylor_term_or_a_polarized_family_writes_no_spectral_index() {
         for (nterms, stokes, indexed) in [
@@ -1005,17 +1033,17 @@ mod tests {
             ] {
                 assert!(products.contains(&product), "{product:?}");
             }
-            for product in [
-                ProductKind::SpectralIndex,
-                ProductKind::SpectralIndexError,
-                ProductKind::PbCorrectedSpectralIndex,
-            ] {
+            for product in [ProductKind::SpectralIndex, ProductKind::SpectralIndexError] {
                 assert_eq!(
                     products.contains(&product),
                     indexed,
                     "{nterms} terms of {stokes}: {product:?}"
                 );
             }
+            assert!(
+                !products.contains(&ProductKind::PbCorrectedSpectralIndex),
+                "{nterms} terms of {stokes}: PbCorrectedSpectralIndex"
+            );
         }
     }
 }

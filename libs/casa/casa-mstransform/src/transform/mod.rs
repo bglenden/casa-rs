@@ -19,8 +19,9 @@ use casa_core::cancellation::Cancellation;
 use casa_core::{ArrayValue, PrimitiveType, RecordValue, ScalarValue, Value};
 use casa_tables::streamed_tiled::StreamedTiledShapeValueType;
 use casa_tables::{
-    ColumnOverrides, ColumnType, DataManagerKind, StreamedScalarType, Table, TableError, TableInfo,
-    TableOptions,
+    ColumnOverrides, ColumnType, DataManagerKind, RequiredScalarColumnDestination,
+    RequiredScalarColumnValuesMut, SelectedArray1DCellsMut, SelectedArray2DCellsMut,
+    StreamedScalarType, StreamedScalarValues, Table, TableError, TableInfo, TableOptions,
 };
 use ndarray::{ArrayD, Axis, IxDyn, ShapeBuilder, Slice};
 use schemars::JsonSchema;
@@ -38,9 +39,10 @@ use casa_ms::selection::{
 };
 use casa_ms::subtables::SubTable;
 use casa_ms::{
-    MeasurementSetArrayColumnPlan, MeasurementSetArrayShapePlan, MeasurementSetColumnStorage,
-    MeasurementSetScalarColumnPlan, MeasurementSetWritePlan, MeasurementSetWriteResources,
-    MeasurementSetWriteSession, MeasurementSetWriteTelemetry,
+    ArrayColumnId, MeasurementSetArrayColumnPlan, MeasurementSetArrayShapePlan,
+    MeasurementSetColumnStorage, MeasurementSetScalarColumnPlan, MeasurementSetWritePlan,
+    MeasurementSetWriteResources, MeasurementSetWriteSession, MeasurementSetWriteTelemetry,
+    ScalarColumnId,
 };
 use casa_ms::{measurement_set_main_table_bindings, measurement_set_table_options};
 

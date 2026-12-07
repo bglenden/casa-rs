@@ -6,6 +6,7 @@ use casa_core::{ArrayValue, ScalarValue};
 
 mod full_save;
 mod persist_rows;
+mod tiled_clone;
 
 type SparseArrayColumns<'a> = Vec<Option<Vec<(usize, Option<&'a ArrayValue>)>>>;
 type SparseScalarRowValues = Vec<(usize, Option<ScalarValue>)>;
@@ -141,7 +142,8 @@ impl Table {
                 snapshot.schema,
                 options.path.clone(),
                 snapshot.retained_read_metadata,
-            ),
+            )
+            .with_private_keywords(snapshot.private_keywords),
             source_path: Some(options.path.clone()),
             kind: TableKind::Plain,
             virtual_columns: virtual_cols,
@@ -197,7 +199,8 @@ impl Table {
                 snapshot.keywords,
                 snapshot.column_keywords,
                 snapshot.schema,
-            ),
+            )
+            .with_private_keywords(snapshot.private_keywords),
             source_path: Some(options.path.clone()),
             kind: TableKind::Plain,
             virtual_columns: snapshot.virtual_columns,
@@ -233,7 +236,8 @@ impl Table {
                 snapshot.keywords,
                 snapshot.column_keywords,
                 snapshot.schema,
-            ),
+            )
+            .with_private_keywords(snapshot.private_keywords),
             source_path: None,
             kind: TableKind::Plain,
             virtual_columns: snapshot.virtual_columns,
@@ -305,6 +309,7 @@ impl Table {
                 self.inner.rows()?,
                 self.inner.undefined_cells()?,
                 self.inner.keywords(),
+                self.inner.private_keywords(),
                 self.inner.all_column_keywords(),
                 self.inner.schema(),
                 &self.table_info,
@@ -348,7 +353,8 @@ impl Table {
             snapshot.keywords,
             snapshot.column_keywords,
             snapshot.schema,
-        );
+        )
+        .with_private_keywords(snapshot.private_keywords);
         table.table_info = snapshot.table_info;
         table.virtual_columns = snapshot.virtual_columns;
         table.virtual_bindings = snapshot.virtual_bindings;
@@ -442,6 +448,7 @@ impl Table {
             rows: Vec::new(),
             undefined_cells: Vec::new(),
             keywords: self.inner.keywords().clone(),
+            private_keywords: self.inner.private_keywords().clone(),
             column_keywords: self.inner.all_column_keywords().clone(),
             schema: self.inner.schema().cloned(),
             table_info: self.table_info.clone(),
@@ -558,6 +565,7 @@ impl Table {
                 self.inner.rows()?,
                 self.inner.undefined_cells()?,
                 self.inner.keywords(),
+                self.inner.private_keywords(),
                 self.inner.all_column_keywords(),
                 self.inner.schema(),
                 &self.table_info,
@@ -644,6 +652,7 @@ impl Table {
                 self.inner.rows()?,
                 self.inner.undefined_cells()?,
                 self.inner.keywords(),
+                self.inner.private_keywords(),
                 self.inner.all_column_keywords(),
                 self.inner.schema(),
                 &self.table_info,
@@ -1178,6 +1187,7 @@ impl Table {
                 &[],
                 &[],
                 self.inner.keywords(),
+                self.inner.private_keywords(),
                 self.inner.all_column_keywords(),
                 self.inner.schema(),
                 &self.table_info,

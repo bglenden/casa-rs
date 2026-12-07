@@ -17,16 +17,19 @@ pub(super) fn weight_sums_bytes(npol: usize) -> u64 {
 
 use std::ops::Range;
 use std::sync::PoisonError;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
-use casa_imaging_metal::MetalBackend;
+use casa_imaging_metal::{DeviceKernels, MetalBackend};
 use casa_imaging_operator::{
     ConvolutionFunctionSet, CpuBackend, GridAccumulator, GridBackend, GridPrecision, Mode,
     NativeModel, NormalImages, Placement, PlaneRange, PreparedModelGrids, SampleBlock,
-    SampleBuffer, Work,
+    SampleBuffer, WeightSlots, Work,
 };
 use num_complex::Complex32;
 
 use super::block::{cell_of, row_at};
+use super::cube_weights::{BlockChannelMapping, CubeWeightStore};
 use super::partition::Router;
 use super::prediction::{BlockPrediction, PredictionDomain, PredictionShape};
 use super::{
@@ -183,23 +186,27 @@ fn weight_grid<'a>(
 /// so each device dispatch is a slice's worth of samples rather than one
 /// chunk's, and leaves it running while the workers place the next slice
 /// ([`MetalBackend::with_deferred_grid_completion`]).
+#[allow(
+    clippy::large_enum_variant,
+    reason = "each pass uses one backend throughout; keeping CpuBackend inline avoids extra heap allocations"
+)]
 enum OwnerBackend<'w> {
     Cpu(CpuBackend),
     Metal(Box<MetalBackend<'w>>),
 }
 
 /// One image domain's share of a wave.
-struct Domain<'w> {
+struct Domain<'p, 'm> {
     router: Router,
-    owners: Vec<Owner<'w>>,
-    model: Option<&'w PreparedModelGrids>,
+    owners: Vec<Owner<'p>>,
+    model: Option<&'m PreparedModelGrids>,
     /// The wave's gridding work by anchor row when the domain is split into
     /// regions ([`Router::owner_and_work`]), for later passes' boundaries
     /// ([`Partition::regions_balanced`]).
     row_work: Option<Vec<u64>>,
 }
 
-impl Domain<'_> {
+impl Domain<'_, '_> {
     /// Add the gridding work by anchor row `chunks` placed.
     fn add_row_work(&mut self, chunks: &[Chunk]) {
         if let Some(total) = &mut self.row_work {
@@ -223,6 +230,11 @@ struct Placer<'b, 'w, 'p> {
     shape: ChunkShape,
     /// The pass's kept weights, for the first domain.
     weights: Option<(&'w WeightCache, bool)>,
+    /// Precomputed per-(row, native channel) cube weights, if active.
+    cube_weights: Option<&'w CubeWeightStore>,
+    cube_block_weights: &'b [f32],
+    cube_channel_map: &'b [usize],
+    cube_mapping: BlockChannelMapping,
     /// The slot of the block's first sample.
     weight_base: usize,
     /// Rows of the domain's work histogram, when it is region-split.
@@ -238,6 +250,39 @@ impl Placer<'_, '_, '_> {
     /// pass grids the weight image on one owner; each chunk's gridding work
     /// by anchor row beside them.
     fn place(&self, team: &WorkerTeam, chunks: &mut [Chunk]) -> Result<(), PassError> {
+        let route_weight = self.pass.modes.weight && self.router.weight_owner().is_some();
+        team.for_each_mut(chunks, |_, chunk| self.place_chunk(route_weight, chunk))
+    }
+
+    /// Place `chunks` using detached scoped tasks so placement returns as soon
+    /// as all chunks finish without stalling behind stolen outer owner drains,
+    /// returning the [`PlacingStages`] wall-time split (#811).
+    fn place_pipelined(
+        &self,
+        team: &WorkerTeam,
+        chunks: &mut [Chunk],
+    ) -> Result<PlacingStages, PassError> {
+        let route_weight = self.pass.modes.weight && self.router.weight_owner().is_some();
+        let dispatched = Instant::now();
+        let first_start_ns = AtomicU64::new(u64::MAX);
+        let last_end_ns = AtomicU64::new(0);
+        team.for_each_mut_detached(chunks, |_, chunk| {
+            let start_ns = elapsed_ns(dispatched);
+            first_start_ns.fetch_min(start_ns, Ordering::Relaxed);
+            let result = self.place_chunk(route_weight, chunk);
+            let end_ns = elapsed_ns(dispatched);
+            last_end_ns.fetch_max(end_ns, Ordering::Relaxed);
+            result
+        })?;
+        let total_ns = elapsed_ns(dispatched);
+        Ok(placing_stages(
+            first_start_ns.load(Ordering::Relaxed),
+            last_end_ns.load(Ordering::Relaxed),
+            total_ns,
+        ))
+    }
+
+    fn place_chunk(&self, route_weight: bool, chunk: &mut Chunk) -> Result<(), PassError> {
         let Self {
             pass,
             target,
@@ -247,6 +292,10 @@ impl Placer<'_, '_, '_> {
             native_residuals,
             shape,
             weights,
+            cube_weights,
+            cube_block_weights,
+            cube_channel_map,
+            cube_mapping,
             weight_base,
             grid_rows,
             block,
@@ -254,87 +303,118 @@ impl Placer<'_, '_, '_> {
             ordered,
         } = *self;
         let channels = block.channels();
-        // With region owners the weight image has one owner, which must see
-        // every placement; plane owners grid their own samples' weights.
-        let route_weight = pass.modes.weight && router.weight_owner().is_some();
-        team.for_each_mut(chunks, |_, chunk| {
-            chunk.placed = 0;
-            chunk.owned[..owners]
-                .iter_mut()
-                .for_each(SampleBuffer::clear);
-            chunk.weight_owned.clear();
-            chunk.row_work.clear();
-            if let Some(rows) = grid_rows {
-                chunk.row_work.resize(rows, 0);
-            }
-            for position in chunk.rows.clone() {
-                let row_index = row_at(block, ordered, position);
-                let native = block.row(index, row_index);
-                let slots = weights.and_then(|(cache, filled)| {
-                    cache.row(weight_base + row_index * channels, channels, filled)
-                });
-                let mut row_samples = 0;
-                let (owned, weight_owned, placed, row_work) = (
-                    &mut chunk.owned,
-                    &mut chunk.weight_owned,
-                    &mut chunk.placed,
-                    &mut chunk.row_work,
-                );
-                let mut keep = |placement: &Placement, values: &[Complex32], weights: &[f32]| {
-                    row_samples += 1;
-                    if !planes.contains(placement.plane) {
-                        return None;
-                    }
-                    if route_weight {
-                        weight_owned.push(*placement, values, weights);
-                    }
-                    *placed += 1;
-                    let (owner, work) = router.owner_and_work(target.operator, placement);
-                    if let Some((row, work)) = work
-                        && let Some(total) = row_work.get_mut(row)
-                    {
-                        *total += work;
-                    }
-                    Some(owner)
-                };
-                if native_residuals {
-                    target.resampler.place_each_sourced(
-                        target.operator,
-                        pass.weighting,
-                        &native,
-                        cell_of(position, channels),
-                        slots,
-                        |placement, values, weights, source| {
-                            if let Some(owner) = keep(&placement, values, weights) {
-                                owned[owner].push_sourced(placement, values, weights, source);
-                            }
-                        },
-                    )?;
+        chunk.placed = 0;
+        chunk.owned[..owners]
+            .iter_mut()
+            .for_each(SampleBuffer::clear);
+        chunk.weight_owned.clear();
+        chunk.row_work.clear();
+        if let Some(rows) = grid_rows {
+            chunk.row_work.resize(rows, 0);
+        }
+        for position in chunk.rows.clone() {
+            let row_index = row_at(block, ordered, position);
+            let native = block.row(index, row_index);
+            let header = block.header(row_index);
+            let (owned, weight_owned, placed, row_work, row_weights) = (
+                &mut chunk.owned,
+                &mut chunk.weight_owned,
+                &mut chunk.placed,
+                &mut chunk.row_work,
+                &mut chunk.row_weights,
+            );
+            let slots = if let Some(store) = cube_weights {
+                let row_slice = if store.is_spilled() {
+                    &cube_block_weights[row_index * channels..(row_index + 1) * channels]
                 } else {
-                    target.resampler.place_each(
-                        target.operator,
-                        pass.weighting,
-                        &native,
-                        slots,
-                        |placement, values, weights| {
-                            if let Some(owner) = keep(&placement, values, weights) {
-                                owned[owner].push(placement, values, weights);
-                            }
-                        },
-                    )?;
+                    store.row_in_memory(
+                        (block.partition(), header.context.field, header.field_row),
+                        cube_mapping,
+                        cube_channel_map,
+                        channels,
+                        row_weights,
+                    )
+                };
+                Some(WeightSlots::StoredCube(row_slice))
+            } else {
+                weights.and_then(|(cache, filled)| {
+                    cache.row(weight_base + row_index * channels, channels, filled)
+                })
+            };
+            let mut row_samples = 0;
+            let mut keep = |placement: &Placement, values: &[Complex32], weights: &[f32]| {
+                row_samples += 1;
+                if !planes.contains(placement.plane) {
+                    return None;
                 }
-                debug_assert!(
-                    row_samples <= shape.row,
-                    "a row places within the chunk's per-row bound"
-                );
+                if route_weight {
+                    weight_owned.push(*placement, values, weights);
+                }
+                *placed += 1;
+                let (owner, work) = router.owner_and_work(target.operator, placement);
+                if let Some((row, work)) = work
+                    && let Some(total) = row_work.get_mut(row)
+                {
+                    *total += work;
+                }
+                Some(owner)
+            };
+            if native_residuals {
+                target.resampler.place_each_sourced(
+                    target.operator,
+                    pass.weighting,
+                    &native,
+                    cell_of(position, channels),
+                    slots,
+                    |placement, values, weights, source| {
+                        if let Some(owner) = keep(&placement, values, weights) {
+                            owned[owner].push_sourced(placement, values, weights, source);
+                        }
+                    },
+                )?;
+            } else {
+                target.resampler.place_each(
+                    target.operator,
+                    pass.weighting,
+                    &native,
+                    slots,
+                    |placement, values, weights| {
+                        if let Some(owner) = keep(&placement, values, weights) {
+                            owned[owner].push(placement, values, weights);
+                        }
+                    },
+                )?;
             }
             debug_assert!(
-                chunk.placed as usize <= shape.placements
-                    && chunk.capacity_bytes() == shape.bytes(),
-                "a chunk places within the placements it was allocated for"
+                row_samples <= shape.row,
+                "a row places within the chunk's per-row bound"
             );
-            Ok::<_, PassError>(())
-        })
+        }
+        debug_assert!(
+            chunk.placed as usize <= shape.placements && chunk.capacity_bytes() == shape.bytes(),
+            "a chunk places within the placements it was allocated for"
+        );
+        Ok(())
+    }
+}
+
+fn elapsed_ns(since: Instant) -> u64 {
+    since.elapsed().as_nanos().min(u64::MAX as u128) as u64
+}
+
+fn placing_stages(first_start_ns: u64, last_end_ns: u64, total_ns: u64) -> PlacingStages {
+    if first_start_ns == u64::MAX {
+        return PlacingStages {
+            thread_wait: Duration::from_nanos(total_ns),
+            ..PlacingStages::default()
+        };
+    }
+    let start = first_start_ns.min(total_ns);
+    let end = last_end_ns.clamp(start, total_ns);
+    PlacingStages {
+        thread_wait: Duration::from_nanos(start),
+        work_span: Duration::from_nanos(end - start),
+        join_stall: Duration::from_nanos(total_ns - end),
     }
 }
 
@@ -359,6 +439,9 @@ struct Chunk {
     /// region-partitioned domain ([`Router::owner_and_work`]); merged into
     /// the domain's after each slice.
     row_work: Vec<u64>,
+    /// Per-channel gather scratch when reading gathered channels from an
+    /// in-memory [`CubeWeightStore`] (#1085).
+    row_weights: Vec<f32>,
 }
 
 /// The largest chunk of a wave over blocks of `block`: at most
@@ -483,6 +566,10 @@ impl ChunkShape {
 
 impl Chunk {
     fn new(shape: ChunkShape) -> Self {
+        Self::with_cube_weights(shape, 0)
+    }
+
+    fn with_cube_weights(shape: ChunkShape, cube_channels: usize) -> Self {
         Self {
             rows: 0..0,
             owned: (0..shape.owners)
@@ -491,6 +578,7 @@ impl Chunk {
             weight_owned: SampleBuffer::with_capacity(shape.npol, shape.weight_placements()),
             placed: 0,
             row_work: Vec::with_capacity(shape.grid_rows),
+            row_weights: vec![0.0_f32; cube_channels],
         }
     }
 
@@ -568,10 +656,10 @@ pub(super) const fn prediction_bytes(block: BlockShape) -> u64 {
     (block.rows * block.channels() * block.correlations * size_of::<Complex32>()) as u64
 }
 
-pub(super) struct Wave<'w, 'p> {
+pub(super) struct Wave<'w, 'm, 'p> {
     pass: &'w MajorCyclePass<'p>,
     planes: PlaneRange,
-    domains: Vec<Domain<'w>>,
+    domains: Vec<Domain<'p, 'm>>,
     native_residuals: bool,
     check_spacing: bool,
     /// What each chunk was allocated for.
@@ -579,13 +667,19 @@ pub(super) struct Wave<'w, 'p> {
     chunks: Vec<Chunk>,
     /// Each domain's operator, resampler and model, when the pass has a
     /// model.
-    predicted: Vec<PredictionDomain<'w>>,
+    predicted: Vec<PredictionDomain<'m>>,
     /// The model at the block's native cells, which the wave forms on the
     /// same slices of chunks as it places.
-    prediction: BlockPrediction<'w>,
+    prediction: BlockPrediction<'p>,
     samples: u64,
     /// The pass's kept weights and whether an earlier pass filled them.
     weights: Option<(&'w WeightCache, bool)>,
+    /// Preloaded per-block weights when `pass.cube_weights` is spilled (#1085).
+    cube_block_weights: Vec<f32>,
+    /// Channel mapping buffer when reading from `pass.cube_weights`.
+    cube_channel_map: Vec<usize>,
+    /// Channel mapping for the active block.
+    cube_mapping: BlockChannelMapping,
     /// The slot of the next block's first sample.
     weight_base: usize,
     /// Wall time in the wave's stages: predicting the native model,
@@ -594,23 +688,56 @@ pub(super) struct Wave<'w, 'p> {
     stages: WaveStages,
 }
 
+/// A wave after gridding, prediction and weight-image flushing have completed
+/// and dropped their scratch buffers and model grids, leaving only each
+/// domain's accumulators to merge, transform and log (#728).
+pub(super) struct GriddedWave<'w, 'p> {
+    pass: &'w MajorCyclePass<'p>,
+    planes: PlaneRange,
+    domains: Vec<Vec<Owner<'p>>>,
+    stages: WaveStages,
+}
+
+/// Wall-time breakdown of placing slices across a pipelined team (#811):
+/// `thread_wait` (dispatch to first chunk start), `work_span` (first chunk
+/// start to last chunk finish), and `join_stall` (last chunk finish to
+/// placement return).
+#[derive(Clone, Copy, Default)]
+pub(super) struct PlacingStages {
+    pub(super) thread_wait: Duration,
+    pub(super) work_span: Duration,
+    pub(super) join_stall: Duration,
+}
+
+impl PlacingStages {
+    pub(super) fn add(&mut self, other: Self) {
+        self.thread_wait += other.thread_wait;
+        self.work_span += other.work_span;
+        self.join_stall += other.join_stall;
+    }
+}
+
 /// Wall time of a wave's stages ([`Wave::stages`]), as the placing thread
 /// sees them. With one set of chunks, `placing` is the placement and
 /// `accumulating` the owners' accumulation, slice by slice. When the owners
 /// are pipelined (`pipelined`), they accumulate while the placer places
-/// and reads. Then `placing` also counts waits for a free team thread,
-/// including drains a waiting thread steals. `accumulating` is only the
-/// placer's wait for a free set and for the last sets. The owners' own
-/// accumulation times are in the region owners' log line.
+/// and reads; `placing_parts` breaks down thread waits before chunk work,
+/// the chunk work span, and any post-work join stall (#811). `accumulating`
+/// is only the placer's wait for a free set and for the last sets. The
+/// owners' own accumulation times are in the region owners' log line.
 #[derive(Clone, Copy, Default)]
 struct WaveStages {
     predicting: std::time::Duration,
     placing: std::time::Duration,
+    placing_parts: PlacingStages,
     accumulating: std::time::Duration,
     pipelined: bool,
 }
 
-impl<'w, 'p> Wave<'w, 'p> {
+impl<'w, 'm, 'p> Wave<'w, 'm, 'p>
+where
+    'p: 'm,
+{
     /// A wave over `planes` with each domain's prepared `models`, forming
     /// residuals at native channels when `native_residuals`, on `workers`
     /// workers over blocks of at most `block`. It places with
@@ -618,7 +745,7 @@ impl<'w, 'p> Wave<'w, 'p> {
     pub(super) fn new(
         pass: &'w MajorCyclePass<'p>,
         planes: PlaneRange,
-        models: Option<&'w [PreparedModelGrids]>,
+        models: Option<&'m [PreparedModelGrids]>,
         native_residuals: bool,
         block: BlockShape,
         workers: usize,
@@ -632,25 +759,39 @@ impl<'w, 'p> Wave<'w, 'p> {
             count,
             pass.chunk_placements,
         );
+        let metal_kernels = (pass.backend == BackendChoice::Metal)
+            .then(|| {
+                pass.domains
+                    .iter()
+                    .map(|domain| DeviceKernels::new(domain.operator.cf()))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
         let domains = pass
             .domains
             .iter()
             .enumerate()
             .map(|(index, domain)| {
-                let router = Router::new(&domain.partition, planes);
                 let operator = domain.operator;
+                let half_plane =
+                    super::partition::domain_uses_half_plane(operator, pass.modes, pass.backend);
+                let router = Router::new(&domain.partition, planes, half_plane);
                 let weight_owner = router.weight_owner();
+                let domain_kernels = metal_kernels.as_ref().map(|kernels| &kernels[index]);
                 let owners = (0..router.owners())
                     .map(|owner| {
-                        let (range, tile) = router.target(&domain.partition, planes, owner);
+                        let (range, tile) =
+                            router.target(operator, &domain.partition, planes, owner);
                         let weights = (pass.modes.weight
                             && weight_owner.is_none_or(|holder| holder == owner))
                         .then(|| WeightSums::new(block.correlations, WEIGHT_GROUPS));
                         Ok(match pass.backend {
                             BackendChoice::Cpu => Owner {
-                                acc: Some(
-                                    pass.summing(operator.accumulator(range, tile, pass.modes)),
-                                ),
+                                acc: Some(pass.summing(if half_plane {
+                                    operator.accumulator_half_plane(range, tile, pass.modes)
+                                } else {
+                                    operator.accumulator(range, tile, pass.modes)
+                                })),
                                 backend: OwnerBackend::Cpu(CpuBackend::new()),
                                 images: None,
                                 busy: std::time::Duration::ZERO,
@@ -662,13 +803,18 @@ impl<'w, 'p> Wave<'w, 'p> {
                                     GridPrecision::F32,
                                     "Metal grids are f32 (D2)"
                                 );
+                                let kernels = domain_kernels
+                                    .expect("Metal waves create shared DeviceKernels");
                                 Owner {
                                     acc: Some(pass.summing(MetalBackend::accumulator(
                                         operator.accumulator_layout(range, tile, pass.modes),
                                     )?)),
                                     backend: OwnerBackend::Metal(Box::new(
-                                        MetalBackend::new(operator.cf(), pass.metal_stage_timing)?
-                                            .with_deferred_grid_completion(),
+                                        MetalBackend::with_kernels(
+                                            kernels,
+                                            pass.metal_stage_timing,
+                                        )?
+                                        .with_deferred_grid_completion(),
                                     )),
                                     images: None,
                                     busy: std::time::Duration::ZERO,
@@ -708,6 +854,8 @@ impl<'w, 'p> Wave<'w, 'p> {
                 .iter()
                 .map(|domain| (domain.operator, domain.resampler)),
             pass.backend,
+            pass.model.is_some(),
+            metal_kernels.as_deref(),
             pass.metal_stage_timing,
             shape.prediction(count),
             false,
@@ -717,6 +865,20 @@ impl<'w, 'p> Wave<'w, 'p> {
                 0
             },
         )?;
+        drop(metal_kernels);
+        let (cube_row_channels, cube_block_weights, cube_channel_map) = match pass.cube_weights {
+            Some(store) if store.is_spilled() => (
+                0,
+                vec![0.0_f32; block.rows * block.channels()],
+                Vec::with_capacity(block.channels()),
+            ),
+            Some(_) => (
+                block.channels(),
+                Vec::new(),
+                Vec::with_capacity(block.channels()),
+            ),
+            None => (0, Vec::new(), Vec::new()),
+        };
         Ok(Self {
             pass,
             planes,
@@ -724,11 +886,16 @@ impl<'w, 'p> Wave<'w, 'p> {
             native_residuals,
             check_spacing: false,
             shape,
-            chunks: (0..count).map(|_| Chunk::new(shape)).collect(),
+            chunks: (0..count)
+                .map(|_| Chunk::with_cube_weights(shape, cube_row_channels))
+                .collect(),
             predicted,
             prediction,
             samples: 0,
             weights: pass.weight_cache().map(|cache| (cache, cache.filled())),
+            cube_block_weights,
+            cube_channel_map,
+            cube_mapping: BlockChannelMapping::Empty,
             weight_base: 0,
             stages: WaveStages::default(),
         })
@@ -762,6 +929,17 @@ impl<'w, 'p> Wave<'w, 'p> {
         visibilities: Option<&mut VisibilitySink<'_>>,
     ) -> Result<(), PassError> {
         let rows = block.len();
+        if let Some(store) = self.pass.cube_weights {
+            self.cube_mapping = store.prepare_block_mapping(block, &mut self.cube_channel_map);
+            if store.is_spilled() {
+                store.load_spilled_block(
+                    block,
+                    self.cube_mapping,
+                    &self.cube_channel_map,
+                    &mut self.cube_block_weights,
+                )?;
+            }
+        }
         if self.check_spacing {
             let bound_hz = self.pass.native_spacing_hz;
             for row in 0..rows {
@@ -840,6 +1018,10 @@ impl<'w, 'p> Wave<'w, 'p> {
             native_residuals: self.native_residuals,
             shape: self.shape,
             weights: self.weights.filter(|_| index == 0),
+            cube_weights: self.pass.cube_weights,
+            cube_block_weights: &self.cube_block_weights,
+            cube_channel_map: &self.cube_channel_map,
+            cube_mapping: self.cube_mapping,
             weight_base: self.weight_base,
             grid_rows: domain.row_work.as_ref().map(Vec::len),
             block,
@@ -887,7 +1069,7 @@ impl<'w, 'p> Wave<'w, 'p> {
     }
 
     /// Each domain's gridding work by anchor row, when it is split into
-    /// regions; taken once, before [`Self::finish`].
+    /// regions; taken once, before [`Self::finish_gridding`].
     pub(super) fn take_row_work(&mut self) -> Vec<Option<Vec<u64>>> {
         self.domains
             .iter_mut()
@@ -895,17 +1077,42 @@ impl<'w, 'p> Wave<'w, 'p> {
             .collect()
     }
 
-    /// Transform the accumulated grids into this wave's normal images, one
-    /// per domain.
-    pub(super) fn finish(mut self, team: &WorkerTeam) -> Result<Vec<NormalImages>, PassError> {
+    /// Complete pending prediction and device work, release chunk and
+    /// prediction buffers, flush each owner's weight sums, and strip the
+    /// borrowed prepared model grids so the caller can free them before
+    /// merging and transforming ([`GriddedWave::finish`]).
+    pub(super) fn finish_gridding(
+        self,
+        team: &WorkerTeam,
+    ) -> Result<GriddedWave<'w, 'p>, PassError> {
+        let Self {
+            pass,
+            planes,
+            mut domains,
+            mut prediction,
+            chunks,
+            predicted,
+            cube_block_weights,
+            cube_channel_map,
+            mut stages,
+            ..
+        } = self;
         // Metal owners leave their last grid work running on the device, and
         // Metal predictors their native models: complete both, and learn
-        // whether any failed, before any accumulator is read.
-        self.prediction.complete()?;
+        // whether any failed, before freeing gridding scratch or reading any
+        // accumulator.
+        prediction.complete()?;
+        drop((
+            chunks,
+            prediction,
+            predicted,
+            cube_block_weights,
+            cube_channel_map,
+        ));
         // The weight image's last summed contributions go to the grid first:
         // accumulation, which the stages count as such.
         let flushing = std::time::Instant::now();
-        for (domain, target) in self.domains.iter_mut().zip(self.pass.domains) {
+        for (domain, target) in domains.iter_mut().zip(pass.domains) {
             let summed = std::sync::Mutex::new([0_u64; 3]);
             team.for_each_mut(&mut domain.owners, |_, owner| {
                 let totals = owner.flush_weights(target)?;
@@ -925,7 +1132,20 @@ impl<'w, 'p> Wave<'w, 'p> {
                 );
             }
         }
-        self.stages.accumulating += flushing.elapsed();
+        stages.accumulating += flushing.elapsed();
+        Ok(GriddedWave {
+            pass,
+            planes,
+            domains: domains.into_iter().map(|domain| domain.owners).collect(),
+            stages,
+        })
+    }
+}
+
+impl<'w, 'p> GriddedWave<'w, 'p> {
+    /// Merge region owners and transform the accumulated grids into this wave's
+    /// normal images, one per domain, dropping owners before their transforms.
+    pub(super) fn finish(self, team: &WorkerTeam) -> Result<Vec<NormalImages>, PassError> {
         let pass = self.pass;
         let planes = self.planes;
         let stages = self.stages;
@@ -934,18 +1154,17 @@ impl<'w, 'p> Wave<'w, 'p> {
             .domains
             .into_iter()
             .zip(pass.domains)
-            .map(|(mut domain, target)| {
+            .map(|(mut owners, target)| {
                 let operator = target.operator;
                 match &target.partition {
                     Partition::Planes { .. } => {
-                        team.for_each_mut(&mut domain.owners, |_, owner| {
+                        team.for_each_mut(&mut owners, |_, owner| {
                             let acc = owner.acc.take().expect("each owner finishes once");
                             owner.images = Some(operator.finish(acc)?);
                             Ok::<_, PassError>(())
                         })?;
                         Ok(concatenate(
-                            domain
-                                .owners
+                            owners
                                 .into_iter()
                                 .map(|owner| owner.images.expect("every owner finished")),
                         ))
@@ -954,11 +1173,11 @@ impl<'w, 'p> Wave<'w, 'p> {
                         // One owner's tile is the whole grid (`Partition::regions`
                         // gives a lone region every row): it is the sum, and
                         // `finish` refuses a tile. The charge keys on the same
-                        // count (`DomainStages`).
-                        if let [owner] = domain.owners.as_mut_slice() {
+                        // count (`DomainDemand`).
+                        if let [owner] = owners.as_mut_slice() {
                             let acc = owner.acc.take().expect("each owner finishes once");
-                            drop(domain.owners);
-                            return Ok(operator.finish(acc)?);
+                            drop(owners);
+                            return Ok(operator.finish_with(acc, team)?);
                         }
                         // How evenly the strips shared the gridding (#736).
                         tracing::info!(
@@ -967,30 +1186,44 @@ impl<'w, 'p> Wave<'w, 'p> {
                                 .iter()
                                 .map(|region| region.rows.clone())
                                 .collect::<Vec<_>>(),
-                            domain
-                                .owners
+                            owners
                                 .iter()
                                 .map(|owner| (owner.busy.as_secs_f64() * 10.0).round() / 10.0)
                                 .collect::<Vec<_>>(),
                         );
-                        let mut merged =
-                            pass.summing(operator.accumulator(planes, None, pass.modes));
-                        for owner in &domain.owners {
-                            merged
-                                .merge_from(owner.acc.as_ref().expect("owners hold their tiles"))?;
-                        }
-                        drop(domain.owners);
-                        Ok(operator.finish(merged)?)
+                        let mut merged = pass.summing(
+                            if super::partition::domain_uses_half_plane(
+                                operator,
+                                pass.modes,
+                                pass.backend,
+                            ) {
+                                operator.accumulator_half_plane(planes, None, pass.modes)
+                            } else {
+                                operator.accumulator(planes, None, pass.modes)
+                            },
+                        );
+                        let sources: Vec<&GridAccumulator> = owners
+                            .iter()
+                            .map(|owner| owner.acc.as_ref().expect("owners hold their tiles"))
+                            .collect();
+                        merged.merge_from_all_with(&sources, team)?;
+                        drop(sources);
+                        drop(owners);
+                        Ok(operator.finish_with(merged, team)?)
                     }
                 }
             })
             .collect::<Result<Vec<_>, PassError>>()?;
         if stages.pipelined {
             tracing::info!(
-                "wave stages (owners pipelined): predicting {:.1} s, placing with thread \
-                 waits {:.1} s, waiting for owners {:.1} s, transforming {:.1} s",
+                "wave stages (owners pipelined): predicting {:.1} s, placing {:.1} s \
+                 (thread wait {:.1} s, work {:.1} s, join stall {:.1} s), waiting for owners \
+                 {:.1} s, transforming {:.1} s",
                 stages.predicting.as_secs_f64(),
                 stages.placing.as_secs_f64(),
+                stages.placing_parts.thread_wait.as_secs_f64(),
+                stages.placing_parts.work_span.as_secs_f64(),
+                stages.placing_parts.join_stall.as_secs_f64(),
                 stages.accumulating.as_secs_f64(),
                 transforming.elapsed().as_secs_f64(),
             );

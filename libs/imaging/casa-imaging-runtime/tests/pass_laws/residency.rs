@@ -296,6 +296,7 @@ fn a_writing_pass_in_waves_is_a_typed_error() {
         backend: BackendChoice::Cpu,
         metal_stage_timing: false,
         weights: None,
+        cube_weights: None,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
     };
@@ -363,6 +364,7 @@ fn a_writing_pass_hands_each_row_its_own_prediction() {
             backend: BackendChoice::Cpu,
             metal_stage_timing: false,
             weights: None,
+            cube_weights: None,
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
         };
@@ -436,13 +438,54 @@ fn rows_wider_apart_than_the_planned_spacing_are_refused_in_waves() {
     );
 }
 
-/// #793 review (Astra 1): on Metal a wave's demand charges each owner's
-/// backend its ring and its copies of the kernel cells it meets, at most
-/// the whole set ([`casa_imaging_metal::kernel_bytes`]), and each chunk's
-/// predictors theirs; the CPU demand charges neither.
+fn spheroidal_pol_operator(
+    image: usize,
+    precision: GridPrecision,
+    corrs: &[casa_core::Correlation],
+    stokes: &[casa_imaging_model::PolarizationCoordinate],
+) -> casa_imaging_operator::MeasurementOperator {
+    use casa_imaging_operator::{
+        GridGeometry, GridPadding, ImageExtent, MeasurementOperator, PaddingFactor,
+        PolarizationRouting, Spheroidal,
+    };
+    let geometry = GridGeometry::new(
+        ImageExtent {
+            shape: [image, image],
+            increment_rad: [-1.0e-5, 1.0e-5],
+            reference_pixel: [image / 2, image / 2],
+        },
+        GridPadding::CasaComposite(PaddingFactor::TCLEAN),
+    )
+    .expect("geometry");
+    let polarization = PolarizationRouting::compile(corrs, stokes).expect("routing");
+    let cf = Spheroidal::new(&geometry, &polarization);
+    MeasurementOperator::new(
+        geometry,
+        Basis::Constant,
+        polarization,
+        Box::new(cf),
+        precision,
+    )
+}
+
+/// #794: on Metal a wave's demand charges each owner's backend its ring and
+/// shares one [`casa_imaging_metal::DeviceKernels`] copy per domain
+/// ([`casa_imaging_metal::kernel_bytes`]) across all owners and chunk
+/// predictors; the CPU demand charges neither. Standalone
+/// [`casa_imaging_runtime::BlockPredictor::bytes_for`] likewise charges one
+/// shared kernel copy per domain across all prediction chunks.
 #[test]
-fn metal_owners_and_predictors_are_charged_their_kernel_copies() {
-    let operator = operator(GridPrecision::F32, Basis::Constant);
+fn metal_owners_and_predictors_are_shared_one_kernel_copy_per_domain() {
+    use casa_core::Correlation;
+    use casa_imaging_model::PolarizationCoordinate;
+    // Cross-hand routing forces full-plane grids on both CPU and Metal so the
+    // exact Metal-vs-CPU ring, shared kernel copy, and extra accumulator difference holds.
+    let operator = spheroidal_pol_operator(
+        IMAGE,
+        GridPrecision::F32,
+        &[Correlation::XY, Correlation::YX],
+        &[PolarizationCoordinate::StokesU],
+    );
     let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
     let rows = Rows::random(50, 17, operator.geometry());
     let owners = 3;
@@ -488,13 +531,205 @@ fn metal_owners_and_predictors_are_charged_their_kernel_copies() {
         .fold((0, 0), |(metal, cpu), (m, c)| (metal + m, cpu + c));
     assert_eq!(
         metal + cpu_corrections,
-        cpu + owners as u64 * (ring + kernels) + metal_corrections,
-        "each owner's ring and kernel copies"
+        cpu + owners as u64 * ring + kernels + metal_corrections,
+        "each owner's ring plus one shared kernel store per domain"
     );
-    let with_model = demand(BackendChoice::Metal, true).bytes(1);
+
+    // Varying only the CF set's cell footprint (1 vs 20,000 cells) across
+    // 3 owners and 4 workers (`16` prediction chunks) grows both `WaveDemand`
+    // (with model) and `BlockPredictor::bytes_for` by exactly 1x the kernel
+    // footprint delta, not `(owners + chunks) * Δkernels`.
+    let keyed = |cells| {
+        super::fixture::operator_with(
+            IMAGE,
+            GridPrecision::F32,
+            Basis::Constant,
+            move |geometry, polarization| {
+                Box::new(
+                    super::fixture::TestKernels::new(geometry, polarization, true, None)
+                        .keyed_on_w(cells),
+                )
+            },
+        )
+    };
+    let small_op = keyed(1);
+    let large_op = keyed(20_000);
+    let small_kernels = casa_imaging_metal::kernel_bytes(small_op.cf());
+    let large_kernels = casa_imaging_metal::kernel_bytes(large_op.cf());
+    assert!(large_kernels > small_kernels + (1 << 20));
+    let keyed_demand = |op: &casa_imaging_operator::MeasurementOperator| {
+        let domains = [PassDomain {
+            operator: op,
+            resampler: &resampler,
+            partition: Partition::regions(op, owners),
+        }];
+        WaveDemand {
+            domains: &domains,
+            modes: ModeSet::DATA_PSF,
+            with_model: true,
+            native_spacing_hz: WIDTH_HZ,
+            workers: 4,
+            backend: BackendChoice::Metal,
+            block: rows.maximum_block(),
+            chunk_placements: CHUNK_PLACEMENTS,
+            chunk_sets: 1,
+            stitched_bytes_per_channel: 0,
+        }
+        .bytes(1)
+    };
+    assert_eq!(
+        keyed_demand(&large_op) - keyed_demand(&small_op),
+        large_kernels - small_kernels,
+        "WaveDemand shares one DeviceKernels copy across owners and chunk predictors"
+    );
+    for workers in [1, 4] {
+        let pred = |op: &casa_imaging_operator::MeasurementOperator| {
+            casa_imaging_runtime::pass::BlockPredictor::bytes_for(
+                std::iter::once((op, &resampler)),
+                BackendChoice::Metal,
+                rows.maximum_block(),
+                workers,
+            )
+        };
+        assert_eq!(
+            pred(&large_op) - pred(&small_op),
+            large_kernels - small_kernels,
+            "BlockPredictor({workers}w) shares one DeviceKernels copy across all chunks"
+        );
+    }
+}
+
+/// #824: Hermitian half-plane gridding reduces both grid/model storage and
+/// FFT/transform demand on CPU compared with a full-plane operator of matching
+/// grid polarization count.
+#[test]
+fn cpu_half_plane_reduces_grid_and_transform_demand() {
+    use casa_core::Correlation;
+    use casa_imaging_model::PolarizationCoordinate;
+    let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
+    let half_op = spheroidal_pol_operator(
+        256,
+        GridPrecision::F64,
+        &[Correlation::XX, Correlation::YY],
+        &[PolarizationCoordinate::StokesI],
+    );
+    let full_op = spheroidal_pol_operator(
+        256,
+        GridPrecision::F64,
+        &[Correlation::XY, Correlation::YX],
+        &[PolarizationCoordinate::StokesU],
+    );
+    assert!(half_op.supports_half_plane(ModeSet::DATA_PSF));
+    assert!(!full_op.supports_half_plane(ModeSet::DATA_PSF));
+    let rows = Rows::random(50, 17, half_op.geometry());
+    let half_domains = [planes(&half_op, &resampler, 1)];
+    let full_domains = [planes(&full_op, &resampler, 1)];
+    let half_demand = WaveDemand {
+        domains: &half_domains,
+        modes: ModeSet::DATA_PSF,
+        with_model: true,
+        native_spacing_hz: WIDTH_HZ,
+        workers: 1,
+        backend: BackendChoice::Cpu,
+        block: rows.maximum_block(),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+        stitched_bytes_per_channel: 0,
+    }
+    .bytes(1);
+    let full_demand = WaveDemand {
+        domains: &full_domains,
+        modes: ModeSet::DATA_PSF,
+        with_model: true,
+        native_spacing_hz: WIDTH_HZ,
+        workers: 1,
+        backend: BackendChoice::Cpu,
+        block: rows.maximum_block(),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+        stitched_bytes_per_channel: 0,
+    }
+    .bytes(1);
     assert!(
-        with_model >= metal + 2 * kernels,
-        "two workers' chunks each keep a predictor with its kernel copies: \
-         {with_model} against {metal} + 2 × {kernels}"
+        half_demand * 100 <= full_demand * 65,
+        "expected >=35% WaveDemand reduction from half-plane gridding: half={half_demand} vs full={full_demand}"
+    );
+}
+
+/// #728: `WaveDemand::bytes` takes the maximum over Preparing, Gridding,
+/// Finishing and Appending rather than adding chunks and transforms onto the
+/// kept models and owner tiles, and grows monotonically with `planes`.
+#[test]
+fn wave_demand_separates_gridding_merging_transforming_and_appending() {
+    let continuum = operator(GridPrecision::F64, Basis::Constant);
+    let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
+    let rows = Rows::random(50, 17, continuum.geometry());
+    let domains = [PassDomain {
+        operator: &continuum,
+        resampler: &resampler,
+        partition: Partition::regions(&continuum, 4),
+    }];
+    let without_model = WaveDemand {
+        domains: &domains,
+        modes: ModeSet::DATA_PSF,
+        with_model: false,
+        native_spacing_hz: WIDTH_HZ,
+        workers: 4,
+        backend: BackendChoice::Cpu,
+        block: rows.maximum_block(),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 2,
+        stitched_bytes_per_channel: 0,
+    };
+    let with_model = WaveDemand {
+        with_model: true,
+        ..without_model
+    };
+    let one_owner = [PassDomain {
+        operator: &continuum,
+        resampler: &resampler,
+        partition: Partition::regions(&continuum, 1),
+    }];
+    let transform_floor = WaveDemand {
+        domains: &one_owner,
+        modes: ModeSet::DATA_PSF,
+        with_model: false,
+        native_spacing_hz: WIDTH_HZ,
+        workers: 1,
+        backend: BackendChoice::Cpu,
+        block: BlockShape::default(),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+        stitched_bytes_per_channel: 0,
+    }
+    .bytes(1);
+    let staged = with_model.bytes(1);
+    // Old demand added gridding (models + owner tiles + chunks) onto
+    // finishing (merged accumulator + transforms).
+    assert!(
+        staged < without_model.bytes(1) + transform_floor,
+        "staged demand ({staged}) must not stack finishing/transforming onto gridding ({})",
+        without_model.bytes(1)
+    );
+
+    let cube = operator(GridPrecision::F64, Basis::ChannelLocal { planes: 4 });
+    let cube_resampler = nearest_cube();
+    let cube_domains = [planes(&cube, &cube_resampler, 2)];
+    let cube_demand = WaveDemand {
+        domains: &cube_domains,
+        modes: ModeSet::DATA_PSF,
+        with_model: true,
+        native_spacing_hz: WIDTH_HZ,
+        workers: 2,
+        backend: BackendChoice::Cpu,
+        block: rows.maximum_block(),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+        stitched_bytes_per_channel: 0,
+    };
+    let bytes: Vec<u64> = (1..=4).map(|p| cube_demand.bytes(p)).collect();
+    assert!(
+        bytes.windows(2).all(|pair| pair[0] <= pair[1]),
+        "WaveDemand::bytes must be monotonic in planes: {bytes:?}"
     );
 }

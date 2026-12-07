@@ -78,6 +78,8 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         timeout: task.integer("timeout")?,
         attempts: task.integer("retry")?,
         delay: task.integer("retry_wait_time")?,
+        primary_url: super::jyperk_url(),
+        ssl_cert_file: super::ssl_cert_file(),
     };
     let backup_hosts = standalone.then(|| task.texts("backup_hosts")).transpose()?;
     let calibration = jyperk::calibrate(

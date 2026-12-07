@@ -303,6 +303,7 @@ impl CompositeStorage {
                     loaded.extend(read_ism_required_scalar_columns_rows(
                         &data_path,
                         &dm.data,
+                        table_dat.incremental.get(dm.seq_nr),
                         &all_descs,
                         &requested,
                         selected_rows,
@@ -410,6 +411,7 @@ impl CompositeStorage {
                         read_ism_required_scalar_columns_rows_reusing(
                             &data_path,
                             &dm.data,
+                            table_dat.incremental.get(dm.seq_nr),
                             &all_descs,
                             &requested,
                             selected_rows,
@@ -1075,6 +1077,7 @@ impl CompositeStorage {
                 if let Some(values) = read_ism_scalar_column_rows(
                     &data_path,
                     &dm.data,
+                    table_dat.incremental.get(dm.seq_nr),
                     &group_col_descs,
                     target_col_idx,
                     selected_rows,

@@ -8,17 +8,14 @@ use std::sync::Arc;
 use casa_observation::TimeRuns;
 use casa_observation::{
     AccessRequest, BatchArrays, BatchBuffers, BatchHeader, Catalogue, IoCounters, NaturalBlocks,
-    ObservationError, PartitionEstimate, PartitionId, ResolvedRequest, Roles, Sharing,
-    SigmaFallback, Step, VisibilityCursor, WeightRequest, WeightRule, WeightSource,
+    ObservationError, PartitionEstimate, PartitionId, ReadExecutor, ResolvedRequest, Roles,
+    Sharing, SigmaFallback, Step, VisibilityCursor, WeightRequest, WeightRule, WeightSource,
     times_per_batch,
 };
 #[cfg(unix)]
 use casa_observation::{Estimate, Traversal};
 use num_complex::Complex32;
-use zarrs::array::{
-    Array, ArrayBytesDecodeIntoTarget, ArrayBytesFixedDisjointView, ArrayMetadata, ArraySubset,
-    CodecOptions,
-};
+use zarrs::array::{Array, ArraySubset, CodecOptions};
 use zarrs::storage::ReadableStorageTraits;
 
 use super::metadata::{chunk_bytes, invalid, storage};
@@ -29,7 +26,9 @@ use super::store::ReplacingStore;
 use crate::observation_io::grouping::GroupIndex;
 
 mod chunk_rows;
+mod decode;
 use chunk_rows::{BatchDecoder, CachedRows, Variable, cache_layouts};
+use decode::{ArrayTarget, IntoDecodeArray, push_time_chunk_jobs, run_decode_jobs};
 
 impl Msv4Observation {
     /// The transient codec memory needed by the largest chunk a payload
@@ -489,6 +488,13 @@ fn estimate_with_times(
             };
         }
     }
+    let io_staging_bytes = if resolved.times.is_empty() {
+        0
+    } else {
+        variables.iter().try_fold(0_usize, |most, &(_, array, _)| {
+            Ok::<_, ObservationError>(most.max(chunk_staging_bytes(array)?))
+        })?
+    };
     let chunk = arrays.values.chunk_shape(&[0, 0, 0, 0]).map_err(storage)?;
     let estimate = PartitionEstimate {
         partition: id,
@@ -500,7 +506,8 @@ fn estimate_with_times(
         bytes_per_time,
         scratch_bytes_per_sample,
         chunk_row_cache_bytes: cache_bytes,
-        io_staging_bytes: 0,
+        io_staging_bytes,
+        decode_lane_bytes: io_staging_bytes,
         times_per_batch,
         batches,
         decode_units,
@@ -513,6 +520,10 @@ fn estimate_with_times(
         padded_fraction: 0.0,
     };
     Ok((estimate, resolved))
+}
+
+fn chunk_staging_bytes<S>(array: &Array<S>) -> Result<usize, ObservationError> {
+    Ok(chunk_bytes(array)?.saturating_mul(2).saturating_add(4096))
 }
 
 /// The array subset of times `rows` and, for a cube, channels `channels`.
@@ -553,55 +564,6 @@ fn chunk_cost<S: ?Sized>(
         elements += shape.iter().map(|n| n.get() as usize).product::<usize>();
     }
     Ok((units, elements))
-}
-
-/// Decode `subset` of `array`, whose Zarr data type must be `data_type`,
-/// straight into `destination`, whose length is the subset's element
-/// count: zarrs writes each chunk's selected elements into place, with no
-/// intermediate whole-subset copy. The decode copies bytes, so the type
-/// check here (and the layout check at opening) is what makes the bytes
-/// `T`s.
-fn decode_bytes<S: ReadableStorageTraits + ?Sized + 'static>(
-    array: &Array<S>,
-    data_type: &str,
-    element_bytes: usize,
-    subset: &ArraySubset,
-    destination: &mut [u8],
-    options: &CodecOptions,
-) -> Result<(), ObservationError> {
-    let ArrayMetadata::V3(metadata) = array.metadata() else {
-        return Err(invalid("not a Zarr v3 array"));
-    };
-    if metadata.data_type.name() != data_type
-        || array.data_type().fixed_size() != Some(element_bytes)
-        || destination.len() != subset.num_elements_usize() * element_bytes
-    {
-        return Err(invalid(format!(
-            "decode of {} into {data_type} elements",
-            metadata.data_type.name()
-        )));
-    }
-    let shape: Vec<u64> = subset.shape().to_vec();
-    let cells = unsafe_cell_slice::UnsafeCellSlice::new(destination);
-    // SAFETY: the view covers the whole destination, which this function
-    // borrows exclusively, so no other view of these bytes exists; the
-    // element size is the array's, checked above.
-    let mut view = unsafe {
-        ArrayBytesFixedDisjointView::new(
-            cells,
-            element_bytes,
-            &shape,
-            ArraySubset::new_with_shape(shape.clone()),
-        )
-    }
-    .map_err(storage)?;
-    array
-        .retrieve_array_subset_into_opt(
-            subset,
-            ArrayBytesDecodeIntoTarget::Fixed(&mut view),
-            options,
-        )
-        .map_err(storage)
 }
 
 /// Keep products `keep` of every `[channel][stored]` cell of `source`.
@@ -657,6 +619,7 @@ impl Msv4Cursor<'_> {
         &mut self,
         buffers: &mut BatchBuffers,
         rows: Range<usize>,
+        executor: Option<&dyn ReadExecutor>,
     ) -> Result<(), ObservationError> {
         let dataset = self.dataset;
         let arrays = self.arrays;
@@ -677,7 +640,7 @@ impl Msv4Cursor<'_> {
             let scans = dataset.scans.as_ref().expect("checked at binding");
             batch.scan.extend_from_slice(&scans[rows.clone()]);
         }
-        let decoded = self.decode_batch(batch, &rows);
+        let decoded = self.decode_batch(batch, &rows, executor);
         let allocated = self.chunk_rows.bytes();
         debug_assert!(allocated <= self.estimate.chunk_row_cache_bytes);
         self.counters.peak_chunk_row_cache_bytes =
@@ -715,14 +678,124 @@ impl Msv4Cursor<'_> {
         &mut self,
         batch: &mut BatchArrays,
         rows: &Range<usize>,
+        executor: Option<&dyn ReadExecutor>,
+    ) -> Result<(), ObservationError> {
+        if self.estimate.chunk_row_cache_bytes == 0 {
+            self.decode_direct(batch, rows, executor)?;
+        } else {
+            self.decode_cached(batch, rows, executor)?;
+        }
+        self.finish_decoded_batch(batch)
+    }
+
+    fn decode_direct(
+        &mut self,
+        batch: &mut BatchArrays,
+        rows: &Range<usize>,
+        executor: Option<&dyn ReadExecutor>,
     ) -> Result<(), ObservationError> {
         let (dataset, arrays) = (self.dataset, self.arrays);
         let roles = self.roles;
-        let stored = arrays.values.shape()[3] as usize;
+        let keep = self.resolved.correlations.indices();
+        let scratch = &mut self.scratch;
+        let mut scheduler = JobScheduler {
+            channels: &self.channels,
+            rows,
+            counters: &mut self.counters,
+            jobs: Vec::new(),
+        };
+        if roles.values {
+            let target = match keep {
+                None => &mut batch.values,
+                Some(_) => &mut scratch.values,
+            };
+            scheduler.push(Variable::Values, &arrays.values, target)?;
+        }
+        let weights_in_place = roles.weights && keep.is_none();
+        if roles.weights || roles.flags {
+            let target = if weights_in_place {
+                &mut batch.weights
+            } else {
+                &mut scratch.weights
+            };
+            #[cfg(unix)]
+            let held = self.held_summary.as_ref().map(|held| &held.weights);
+            #[cfg(not(unix))]
+            let held = None::<&Array<ReadStore>>;
+            match held {
+                Some(array) => scheduler.push(Variable::Weights, array, target)?,
+                None => scheduler.push(Variable::Weights, &arrays.weights, target)?,
+            }
+        }
+        if roles.flags {
+            #[cfg(unix)]
+            let held = self
+                .held_summary
+                .as_ref()
+                .and_then(|held| held.flags.as_ref());
+            #[cfg(not(unix))]
+            let held = None::<&Array<ReadStore>>;
+            match held {
+                Some(array) => scheduler.push(Variable::Flags, array, &mut scratch.flag_bytes)?,
+                None => scheduler.push(Variable::Flags, &arrays.flags, &mut scratch.flag_bytes)?,
+            }
+        }
+        if roles.uvw {
+            #[cfg(unix)]
+            let held = self.held_uvw.as_deref();
+            #[cfg(not(unix))]
+            let held = None::<&Array<ReadStore>>;
+            match held {
+                Some(array) => scheduler.push(Variable::Uvw, array, &mut batch.uvw)?,
+                None => scheduler.push(Variable::Uvw, &arrays.uvw, &mut batch.uvw)?,
+            }
+        }
+        #[cfg(unix)]
+        let held_exposure = self
+            .held_summary
+            .as_ref()
+            .and_then(|held| held.exposure.as_ref());
+        #[cfg(not(unix))]
+        let held_exposure = None::<&Array<ReadStore>>;
+        for (wanted, array, held, variable, target) in [
+            (
+                roles.time_centroid,
+                dataset.centroid.as_ref(),
+                None,
+                Variable::Centroid,
+                &mut batch.centroid_offsets_s,
+            ),
+            (
+                roles.exposure,
+                dataset.exposure.as_ref(),
+                held_exposure,
+                Variable::Exposure,
+                &mut batch.exposure_s,
+            ),
+        ] {
+            if let (true, Some(array)) = (wanted, array) {
+                match held {
+                    Some(array) => scheduler.push(variable, array, target)?,
+                    None => scheduler.push(variable, array, target)?,
+                }
+            }
+        }
+        run_decode_jobs(scheduler.jobs, &self.observation.options, executor)
+    }
+
+    fn decode_cached(
+        &mut self,
+        batch: &mut BatchArrays,
+        rows: &Range<usize>,
+        executor: Option<&dyn ReadExecutor>,
+    ) -> Result<(), ObservationError> {
+        let (dataset, arrays) = (self.dataset, self.arrays);
+        let roles = self.roles;
         let keep = self.resolved.correlations.indices();
         let scratch = &mut self.scratch;
         let mut decoder = BatchDecoder {
             options: &self.observation.options,
+            executor,
             channels: &self.channels,
             rows,
             next_time: self.resolved.times.next_from(rows.end),
@@ -735,15 +808,7 @@ impl Msv4Cursor<'_> {
                 Some(_) => &mut scratch.values,
             };
             decoder.read(Variable::Values, &arrays.values, target)?;
-            if let Some(keep) = keep {
-                gather(&scratch.values, stored, keep, &mut batch.values);
-                decoder.counters.copied_elements += batch.values.len();
-            }
         }
-        // The stored weights come first whenever flags are read: XRADIO pads
-        // a cell no row filled with NaN and leaves its FLAG false, so a
-        // non-finite stored weight marks an absent acquisition, and every
-        // delivered flag carries it.
         let weights_in_place = roles.weights && keep.is_none();
         if roles.weights || roles.flags {
             let target = if weights_in_place {
@@ -772,44 +837,6 @@ impl Msv4Cursor<'_> {
                 Some(array) => decoder.read(Variable::Flags, array, &mut scratch.flag_bytes)?,
                 None => decoder.read(Variable::Flags, &arrays.flags, &mut scratch.flag_bytes)?,
             }
-            let weights: &[f32] = if weights_in_place {
-                &batch.weights
-            } else {
-                &scratch.weights
-            };
-            let flag = |byte: u8, weight: f32| match byte {
-                0 => Ok(!weight.is_finite()),
-                1 => Ok(true),
-                _ => Err(invalid(format!("FLAG byte {byte} is not a boolean"))),
-            };
-            let cells = scratch
-                .flag_bytes
-                .chunks_exact(stored)
-                .zip(weights.chunks_exact(stored));
-            match keep {
-                None => fold_full_flags(&scratch.flag_bytes, weights, &mut batch.flags)?,
-                Some(keep) if self.resolved.flags_from_all => {
-                    for (bytes, weights) in cells {
-                        let mut any = false;
-                        for (&byte, &weight) in bytes.iter().zip(weights) {
-                            any |= flag(byte, weight)?;
-                        }
-                        batch.flags.extend(std::iter::repeat_n(any, keep.len()));
-                    }
-                }
-                Some(keep) => {
-                    for (bytes, weights) in cells {
-                        for &product in keep {
-                            batch.flags.push(flag(bytes[product], weights[product])?);
-                        }
-                    }
-                }
-            }
-            decoder.counters.copied_elements += scratch.flag_bytes.len();
-        }
-        if let (true, Some(keep)) = (roles.weights, keep) {
-            gather(&scratch.weights, stored, keep, &mut batch.weights);
-            decoder.counters.copied_elements += batch.weights.len();
         }
         if roles.uvw {
             #[cfg(unix)]
@@ -853,6 +880,108 @@ impl Msv4Cursor<'_> {
         }
         Ok(())
     }
+
+    fn finish_decoded_batch(&mut self, batch: &mut BatchArrays) -> Result<(), ObservationError> {
+        let roles = self.roles;
+        let stored = self.arrays.values.shape()[3] as usize;
+        let keep = self.resolved.correlations.indices();
+        let scratch = &mut self.scratch;
+        if let (true, Some(keep)) = (roles.values, keep) {
+            gather(&scratch.values, stored, keep, &mut batch.values);
+            self.counters.copied_elements += batch.values.len();
+        }
+        // The stored weights come first whenever flags are read: XRADIO pads
+        // a cell no row filled with NaN and leaves its FLAG false, so a
+        // non-finite stored weight marks an absent acquisition, and every
+        // delivered flag carries it.
+        let weights_in_place = roles.weights && keep.is_none();
+        if roles.flags {
+            let weights: &[f32] = if weights_in_place {
+                &batch.weights
+            } else {
+                &scratch.weights
+            };
+            let flag = |byte: u8, weight: f32| match byte {
+                0 => Ok(!weight.is_finite()),
+                1 => Ok(true),
+                _ => Err(invalid(format!("FLAG byte {byte} is not a boolean"))),
+            };
+            let cells = scratch
+                .flag_bytes
+                .chunks_exact(stored)
+                .zip(weights.chunks_exact(stored));
+            match keep {
+                None => fold_full_flags(&scratch.flag_bytes, weights, &mut batch.flags)?,
+                Some(keep) if self.resolved.flags_from_all => {
+                    for (bytes, weights) in cells {
+                        let mut any = false;
+                        for (&byte, &weight) in bytes.iter().zip(weights) {
+                            any |= flag(byte, weight)?;
+                        }
+                        batch.flags.extend(std::iter::repeat_n(any, keep.len()));
+                    }
+                }
+                Some(keep) => {
+                    for (bytes, weights) in cells {
+                        for &product in keep {
+                            batch.flags.push(flag(bytes[product], weights[product])?);
+                        }
+                    }
+                }
+            }
+            self.counters.copied_elements += scratch.flag_bytes.len();
+        }
+        if let (true, Some(keep)) = (roles.weights, keep) {
+            gather(&scratch.weights, stored, keep, &mut batch.weights);
+            self.counters.copied_elements += batch.weights.len();
+        }
+        Ok(())
+    }
+}
+
+struct JobScheduler<'a, 'b> {
+    channels: &'b Range<usize>,
+    rows: &'b Range<usize>,
+    counters: &'b mut IoCounters,
+    jobs: Vec<decode::ChunkSliceJob<'a>>,
+}
+
+impl<'a> JobScheduler<'a, '_> {
+    fn push<T, S>(
+        &mut self,
+        variable: Variable,
+        array: &'a Array<S>,
+        target: &'a mut Vec<T>,
+    ) -> Result<(), ObservationError>
+    where
+        T: bytemuck::Pod + Default,
+        S: ReadableStorageTraits + ?Sized,
+        Array<S>: IntoDecodeArray,
+    {
+        let width = size_of::<T>();
+        let selected = subset(array, self.rows.clone(), self.channels, variable.extent());
+        let elements = selected.num_elements_usize();
+        self.counters.read_calls += 1;
+        self.counters.decode_units += chunk_cost(array, &selected)?.0;
+        if target.capacity() < elements {
+            *target = Vec::new();
+            target.reserve_exact(elements);
+        }
+        target.resize(elements, T::default());
+        let destination = bytemuck::cast_slice_mut(target.as_mut_slice());
+        push_time_chunk_jobs(
+            ArrayTarget {
+                array: array.as_decode_array(),
+                data_type: variable.data_type(),
+                element_bytes: width,
+                extent: variable.extent(),
+            },
+            self.rows,
+            self.channels,
+            destination,
+            &mut self.jobs,
+        )
+    }
 }
 
 impl VisibilityCursor for Msv4Cursor<'_> {
@@ -878,6 +1007,14 @@ impl VisibilityCursor for Msv4Cursor<'_> {
     }
 
     fn fill(&mut self, buffers: &mut BatchBuffers) -> Result<(), ObservationError> {
+        self.fill_with(buffers, None)
+    }
+
+    fn fill_with(
+        &mut self,
+        buffers: &mut BatchBuffers,
+        executor: Option<&dyn ReadExecutor>,
+    ) -> Result<(), ObservationError> {
         let Some(rows) = self
             .resolved
             .times
@@ -887,7 +1024,7 @@ impl VisibilityCursor for Msv4Cursor<'_> {
                 reason: "fill after the end of the traversal".to_string(),
             });
         };
-        self.fill_batch(buffers, rows.clone())?;
+        self.fill_batch(buffers, rows.clone(), executor)?;
         self.next_time = rows.end;
         self.counters.batches += 1;
         Ok(())

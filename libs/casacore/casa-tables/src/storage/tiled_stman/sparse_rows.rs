@@ -119,7 +119,7 @@ pub(super) fn save_tiled_column_group_rows_sparse_in_place(
         sparse_columns,
         header.big_endian,
         &tiles.header.col_data_types,
-        &tiles.tile_index,
+        &tiles.roles,
         cube,
         &row_patches,
     )?;
@@ -173,7 +173,7 @@ pub(super) fn save_tiled_cell_group_rows_sparse_in_place(
             sparse_columns,
             header.big_endian,
             &tiles.header.col_data_types,
-            &tiles.tile_index,
+            &tiles.roles,
             &cube_with_row_axis,
             &[SparseTiledCubeRowPatch {
                 global_row_idx: row_idx,
@@ -261,7 +261,7 @@ pub(super) fn save_tiled_data_group_rows_sparse_in_place(
             sparse_columns,
             header.big_endian,
             &tiles.header.col_data_types,
-            &tiles.tile_index,
+            &tiles.roles,
             cube,
             &row_patches,
         )?;
@@ -357,7 +357,7 @@ pub(super) fn save_tiled_shape_group_rows_sparse_in_place(
             sparse_columns,
             header.big_endian,
             &tiles.header.col_data_types,
-            &tiles.tile_index,
+            &tiles.roles,
             cube,
             &row_patches,
         )?;
@@ -694,9 +694,8 @@ fn encode_sparse_tiled_cell<'a>(
 
 /// Patch the changed rows of one hypercube in place.
 ///
-/// `col_data_types` lists the tile columns in tile order. `tile_index` maps
-/// each bound column of `col_descs` and `sparse_columns` to its tile
-/// column ([`TileColumns::tile_index`]).
+/// `col_data_types` lists the tile columns in tile order. `roles` classifies
+/// each bound column of `col_descs` and `sparse_columns` ([`TileColumns::roles`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn patch_tiled_cube_sparse_rows(
     table_path: &Path,
@@ -705,7 +704,7 @@ pub(super) fn patch_tiled_cube_sparse_rows(
     sparse_columns: &[Option<SparseArrayRowValues<'_>>],
     big_endian: bool,
     col_data_types: &[CasacoreDataType],
-    tile_index: &[Option<usize>],
+    roles: &[TiledColumnRole],
     cube: &TsmCubeInfo,
     row_patches: &[SparseTiledCubeRowPatch],
 ) -> Result<(), StorageError> {
@@ -756,9 +755,9 @@ pub(super) fn patch_tiled_cube_sparse_rows(
         let Some(sparse_values) = sparse_values else {
             continue;
         };
-        let tile = match tile_index.get(col_idx) {
-            Some(Some(tile)) => *tile,
-            Some(None) => {
+        let tile = match roles.get(col_idx) {
+            Some(&TiledColumnRole::Data(tile)) => tile,
+            Some(&TiledColumnRole::Coord { .. } | &TiledColumnRole::Id) => {
                 return Err(StorageError::FormatMismatch(format!(
                     "tiled sparse save cannot change id or coordinate column {}",
                     col_descs[col_idx].col_name

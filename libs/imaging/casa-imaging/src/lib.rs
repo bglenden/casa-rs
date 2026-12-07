@@ -16,6 +16,8 @@
 //! </details>
 
 pub mod availability;
+#[cfg(test)]
+mod aw_auto_raise_law;
 mod compile;
 #[cfg(test)]
 mod counting_heap;

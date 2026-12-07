@@ -438,6 +438,7 @@ fn column_keywords_roundtrip_in_table_dat() {
         names_on_file: std::collections::HashMap::new(),
         asdm: Default::default(),
         standard: Default::default(),
+        incremental: Default::default(),
     };
 
     let dir = test_dir("col_kw_rt");

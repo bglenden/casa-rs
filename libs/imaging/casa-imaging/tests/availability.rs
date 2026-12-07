@@ -6,12 +6,12 @@ use casa_imaging::{
 };
 use casa_imaging_model::{
     AwProjectionContract, AxisOrder, CentreLaws, CompiledProblem, DeclaredInnerProducts,
-    DirectionCoordinateSpec, DirectionFrame, DopplerConvention, FacetLayout, FiniteValuePolicy,
-    FrequencyFrame, GeometryInput, ImageAxis, ImageDomainRole, ImageDomainSpec, ImageShape,
-    InstrumentModel, InstrumentResponse, MeasurementEquationContract, MissingPointingPolicy,
-    ModelColumnWrite, ModelInnerProduct, NumericPrecision, NumericalStage, NumericsContract,
-    ObservationPointingLaw, ObservationTransactionRequirements, PhaseCentreLaw, PointingCentreLaw,
-    PointingDirectionColumn, PointingDirectionSemantic, PointingExtrapolation,
+    DirectionCoordinateSpec, DirectionFrame, DomainGridderOverride, DopplerConvention, FacetLayout,
+    FiniteValuePolicy, FrequencyFrame, GeometryInput, ImageAxis, ImageDomainRole, ImageDomainSpec,
+    ImageShape, InstrumentModel, InstrumentResponse, MeasurementEquationContract,
+    MissingPointingPolicy, ModelColumnWrite, ModelInnerProduct, NumericPrecision, NumericalStage,
+    NumericsContract, ObservationPointingLaw, ObservationTransactionRequirements, PhaseCentreLaw,
+    PointingCentreLaw, PointingDirectionColumn, PointingDirectionSemantic, PointingExtrapolation,
     PointingInterpolation, PointingTimeSampling, PolarizationContract, PolarizationCoordinate,
     ProblemInput, ProblemSpecification, ProductKind, ProductNormalization, ProductRequirements,
     Projection, ReconstructionAlgorithm, ReconstructionBasis, ReconstructionContract,
@@ -153,7 +153,7 @@ fn a_polarized_taylor_basis_grids_with_standard_mosaic_and_w_kernels() {
 }
 
 #[test]
-fn a_taylor_basis_images_one_domain() {
+fn a_taylor_basis_supports_outliers() {
     let taylor = || ProblemFixture {
         basis: ReconstructionBasis::Taylor { terms: 2 },
         algorithm: ReconstructionAlgorithm::Mtmfs {
@@ -168,7 +168,23 @@ fn a_taylor_basis_images_one_domain() {
         ..taylor()
     }
     .compile();
-    assert_exactly_unsupported(on_cpu(&problem), [Unsupported::MultiDomainTaylorBasis]);
+    assert!(on_cpu(&problem).is_ok());
+}
+
+#[test]
+fn standard_main_with_wproject_outlier_runs_on_cpu_only() {
+    let contract = WProjectionContract::new(100.0, None).expect("W contract");
+    let problem = ProblemFixture {
+        outlier: true,
+        outlier_gridder: DomainGridderOverride::WProjection(contract),
+        ..ProblemFixture::standard()
+    }
+    .compile();
+    assert!(on_cpu(&problem).is_ok());
+    assert_exactly_unsupported(
+        check(&problem, BackendChoice::Metal, None, &host(true)),
+        [Unsupported::KernelSetOnMetal],
+    );
 }
 
 #[test]
@@ -701,6 +717,7 @@ struct ProblemFixture {
     instrument_model: Option<InstrumentModel>,
     products: Vec<ProductKind>,
     outlier: bool,
+    outlier_gridder: DomainGridderOverride,
     model_column_write: ModelColumnWrite,
     /// The main domain's pixels and cell (radians), x then y.
     image: ([usize; 2], [f64; 2]),
@@ -730,6 +747,7 @@ impl ProblemFixture {
             instrument_model: None,
             products: vec![ProductKind::Psf],
             outlier: false,
+            outlier_gridder: DomainGridderOverride::Inherit,
             model_column_write: ModelColumnWrite::Disabled,
             image: ([512, 512], [4.848_136_811_095_36e-6; 2]),
         }
@@ -792,20 +810,23 @@ impl ProblemFixture {
             axes.clone(),
         )];
         if self.outlier {
-            domains.push(ImageDomainSpec::new(
-                ImageDomainRole::Outlier("east".into()),
-                ImageShape::new(64, 64),
-                DirectionCoordinateSpec::new(
-                    Projection::Sin,
-                    SkyDirection::new(DirectionFrame::J2000, 1.01, -0.5),
-                    [31.0, 31.0],
-                    [-4.848_136_811_095_36e-6, 4.848_136_811_095_36e-6],
-                    [[1.0, 0.0], [0.0, 1.0]],
-                    [180.0, 0.0],
-                ),
-                FacetLayout::Single,
-                axes,
-            ));
+            domains.push(
+                ImageDomainSpec::new(
+                    ImageDomainRole::Outlier("east".into()),
+                    ImageShape::new(64, 64),
+                    DirectionCoordinateSpec::new(
+                        Projection::Sin,
+                        SkyDirection::new(DirectionFrame::J2000, 1.01, -0.5),
+                        [31.0, 31.0],
+                        [-4.848_136_811_095_36e-6, 4.848_136_811_095_36e-6],
+                        [[1.0, 0.0], [0.0, 1.0]],
+                        [180.0, 0.0],
+                    ),
+                    FacetLayout::Single,
+                    axes,
+                )
+                .with_gridder_override(self.outlier_gridder),
+            );
         }
         let geometry = GeometryInput::new(
             domains,

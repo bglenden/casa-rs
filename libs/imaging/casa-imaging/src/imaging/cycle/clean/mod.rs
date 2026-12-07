@@ -45,11 +45,13 @@ pub(super) fn run(
         restart_mask_refresh(&run, &mut setup, mvc.is_some());
     let mut controller = Controller::new(&controls);
     let mut cache = psf_cache(run.forms, &outcome.scientific);
-    // What outlives each minor cycle: the masks it forms (the latest, and the
-    // one an automatic mask evolves from, every holder sharing a
-    // generation's support), the PSF summaries it measures and a Clark
-    // refresh it caches.
+    // What outlives each minor cycle until the run stops cleaning: the masks it
+    // forms (the latest, and the one an automatic mask evolves from, every
+    // holder sharing a generation's support), the PSF summaries it measures, and
+    // the prepared solver PSF products kept in `cache` (charged separately in
+    // `solver_cache_charge` and dropped before products).
     let mut held = Reservation::none();
+    let mut solver_cache_charge = Reservation::none();
     // tclean skips the major cycle after a minor cycle that cleans nothing,
     // updates the mask and still asks `hasConverged` for the stop it reports.
     let mut cleaned_nothing = false;
@@ -129,11 +131,12 @@ pub(super) fn run(
         let started = Instant::now();
         let name = format!("minor cycle {ordinal}");
         let (minor, next_plans) = run_phase(name, &cancel, diagnostics, summary, || {
-            let cached = cache.refresh_bytes(&outcome.scientific);
+            let cached = cache.solver_cache_bytes();
             let mut solving = run.admit(
                 "minor cycle",
                 run_bytes(
                     &outcome.scientific,
+                    &mask_plans,
                     &setup,
                     &cycle_controls,
                     &cache,
@@ -150,10 +153,7 @@ pub(super) fn run(
                 run.teams.compute(),
                 (&run.host, &run.policy),
             )?;
-            let refresh = cache.refresh_bytes(&outcome.scientific);
-            if refresh > cached {
-                held.join(solving.split(refresh - cached));
-            }
+            reconcile_solver_cache(&cache, cached, &mut solver_cache_charge, &mut solving);
             let plans = next_masks(
                 &mask_plans,
                 &minor,
@@ -195,12 +195,11 @@ pub(super) fn run(
         let scientific = outcome.scientific;
         let major = run_phase(name, &cancel, diagnostics, summary, || {
             if let Some(state) = mvc.as_mut() {
-                assert!(minor.dense.is_empty(), "MVC uses sparse Taylor updates");
                 Ok(Major {
                     completion: state.refresh(
                         &mut run,
                         scientific,
-                        (minor.terms, minor.results),
+                        (minor.terms, minor.dense, minor.results),
                         last,
                     )?,
                     visibility: None,
@@ -221,6 +220,33 @@ pub(super) fn run(
         outcome.visibility_products = major.visibility;
         outcome.major_cycle_count += 1;
     }
+    drop((cache, solver_cache_charge));
+    finish_clean(&mut run, outcome, mvc, held, &cancel, diagnostics, summary)
+}
+
+fn reconcile_solver_cache(
+    cache: &PsfCache,
+    before: u64,
+    charge: &mut Reservation,
+    solving: &mut Reservation,
+) {
+    let after = cache.solver_cache_bytes();
+    if after > before {
+        charge.join(solving.split(after - before));
+    } else if after < before {
+        drop(charge.split(before - after));
+    }
+}
+
+fn finish_clean(
+    run: &mut Run<'_>,
+    mut outcome: ImagingOutcome,
+    mvc: Option<MvcState>,
+    held: Reservation,
+    cancel: &Cancel,
+    diagnostics: Diagnostics,
+    summary: &mut RunSummary,
+) -> Result<ImagingOutcome, ImagingError> {
     summary.stop = outcome.stop;
     if let Some(state) = mvc {
         let (cube, taylor) = state.finish(outcome.scientific);
@@ -228,8 +254,8 @@ pub(super) fn run(
         outcome.mvc_taylor = Some(taylor);
     }
     if run.visibility_write.is_some() && outcome.visibility_products.is_none() {
-        outcome = run_phase("model prediction", &cancel, diagnostics, summary, || {
-            predict_final_model(&mut run, outcome)
+        outcome = run_phase("model prediction", cancel, diagnostics, summary, || {
+            predict_final_model(run, outcome)
         })?;
     }
     outcome.planes_per_wave = run.planes_per_wave;

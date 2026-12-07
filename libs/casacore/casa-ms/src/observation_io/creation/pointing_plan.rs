@@ -18,14 +18,14 @@
 //! MSv4 has no name for, rows beyond the reader's bound) is lost whole, as
 //! a reported loss, rather than refused part way through writing. Each read
 //! is checked against the budget with the catalog's own bound, and an MSv2
-//! destination's gathered rows with the writer's. A single MSv4 input keeps
-//! compact samples and generates the output cells during save. Preserved
-//! MSv2 rows and the other multi-input paths still hold their table rows
-//! until save (#950).
+//! destination's gathered rows with the writer's. Both compact gathered
+//! samples and preserved MSv2 `POINTING` tables stream through column
+//! overrides during save rather than retaining row records in memory.
 
 use std::path::Path;
 use std::slice;
 
+use casa_core::ScalarValue;
 use casa_core::measures::direction::DirectionRef;
 use casa_observation::{
     AntennaId, Observation, ObservationError, PartitionId, PointingDirection, PointingRequest,
@@ -36,20 +36,32 @@ use super::Loss;
 use super::lockstep::{Sizing, WEIGHTS};
 use super::losses::Store;
 use super::memory::grid_bytes;
-use super::msv2_pointing::gathered_bytes;
+use super::msv2_pointing::{
+    ARRAY_BLOCK_BYTES, ARRAY_BLOCK_ROWS, GENERATED_TABLE_WORKSPACE_BYTES, SCALAR_BLOCK_ROWS,
+    gathered_bytes,
+};
 use super::pointing_scan::{self, Partition, Scan};
-use crate::observation_io::msv2::{POLYNOMIAL_TERMS, scan_rows};
+use crate::observation_io::msv2::{
+    POLYNOMIAL_TERMS, scan_rows, storage_bytes, table_opening_bytes,
+};
 use crate::observation_io::update::{request_error, storage};
 use crate::schema::SubtableId;
 use crate::selected_pointing::catalog_peak_bytes;
+
+#[derive(Clone, Copy, Debug)]
+struct PreservedPlan {
+    retained_bytes: usize,
+    stream_read_bytes: usize,
+}
 
 /// What a conversion carries of the source's pointing: the reads that
 /// carry it, each in the time system of its partition.
 #[derive(Debug, Default)]
 pub struct PointingPlan {
     /// An MSv2-to-MSv2 copy preserves every required pointing column and
-    /// row, including those outside MAIN's time span or unused antennas.
-    preserved_bytes: Option<usize>,
+    /// row via streaming overrides, including those outside MAIN's time
+    /// span or unused antennas.
+    preserved: Option<PreservedPlan>,
     /// The first MSv2's empty table can carry its optional column schema.
     empty_optional_schema: bool,
     reads: Vec<PointingRequest>,
@@ -109,17 +121,27 @@ impl PointingPlan {
                 }
             }
         };
-        let preserved_bytes = if empty_optional_schema {
+        let preserved = if empty_optional_schema {
             // The output clones the first input's empty description and
             // keywords, so also charge that metadata to the write.
-            table
+            let meta = table
                 .retained_read_metadata_bytes()
-                .ok_or_else(|| request_error("cannot account for empty MSv2 POINTING metadata"))?
+                .ok_or_else(|| request_error("cannot account for empty MSv2 POINTING metadata"))?;
+            let retained_bytes = table.path().map_or(meta, table_opening_bytes);
+            PreservedPlan {
+                retained_bytes,
+                stream_read_bytes: 0,
+            }
+        } else if rows == 0 {
+            PreservedPlan {
+                retained_bytes: 0,
+                stream_read_bytes: 0,
+            }
         } else {
-            observation.pointing_loaded_bytes()
+            Self::preserved_plan(observation, table)
         };
         Ok(Self {
-            preserved_bytes: Some(preserved_bytes),
+            preserved: Some(preserved),
             empty_optional_schema,
             gathered: (rows, 0),
             frame,
@@ -127,32 +149,139 @@ impl PointingPlan {
         })
     }
 
+    fn preserved_plan(
+        observation: &crate::observation_io::Msv2Observation,
+        table: &Table,
+    ) -> PreservedPlan {
+        let dir_bytes = table.path().map_or(0, storage_bytes);
+        let retained_bytes = if table.retained_read_metadata_bytes().is_some() {
+            table
+                .path()
+                .map_or(0, table_opening_bytes)
+                .saturating_add(dir_bytes / 1024)
+                .saturating_add(
+                    observation
+                        .catalogue()
+                        .antennas
+                        .len()
+                        .saturating_mul(size_of::<i32>()),
+                )
+        } else {
+            observation.pointing_loaded_bytes()
+        };
+        let scalar_fixed = SCALAR_BLOCK_ROWS
+            .saturating_mul(size_of::<Option<ScalarValue>>() + 24)
+            .saturating_add(128 << 10);
+        let ssm_strings = table
+            .column_accessor("NAME")
+            .ok()
+            .and_then(|column| column.standard_string_bucket_bytes());
+        let string_bound = if let Some(bucket_bytes) = ssm_strings {
+            let fixed_str = table
+                .schema()
+                .and_then(|schema| schema.column("NAME"))
+                .map_or(0, |column| column.max_length() as usize)
+                .saturating_mul(SCALAR_BLOCK_ROWS);
+            bucket_bytes.saturating_add(fixed_str)
+        } else {
+            dir_bytes.saturating_mul(2)
+        };
+        let dm_info = table.data_manager_info();
+        let array_cols: Vec<_> = ["DIRECTION", "TARGET"]
+            .into_iter()
+            .filter(|&col| table.schema().is_some_and(|s| s.contains_column(col)))
+            .collect();
+        let ssm_ws = array_cols
+            .iter()
+            .filter_map(|col| {
+                table
+                    .column_accessor(col)
+                    .ok()
+                    .and_then(|accessor| accessor.standard_array_workspace_bytes().ok())
+            })
+            .max()
+            .unwrap_or(160 << 10);
+        let scalar_read = scalar_fixed
+            .saturating_add(ssm_ws)
+            .saturating_add(string_bound);
+        let tile_ws = array_cols
+            .iter()
+            .filter_map(|col| table.array_column_tile_bytes(col).ok().flatten())
+            .max()
+            .unwrap_or(0)
+            .saturating_mul(2);
+        let all_ssm = array_cols.iter().all(|col| {
+            dm_info
+                .iter()
+                .any(|dm| dm.dm_type == "StandardStMan" && dm.columns.iter().any(|c| c == col))
+        });
+        let array_payload = if all_ssm {
+            ARRAY_BLOCK_BYTES
+        } else {
+            ARRAY_BLOCK_BYTES.max(dir_bytes)
+        };
+        let array_read = ssm_ws
+            .saturating_add(tile_ws)
+            .saturating_add(array_payload)
+            .saturating_add(ARRAY_BLOCK_ROWS.saturating_mul(128));
+        PreservedPlan {
+            retained_bytes,
+            stream_read_bytes: scalar_read.max(array_read),
+        }
+    }
+
     pub(super) fn empty_optional_schema(&self) -> bool {
         self.empty_optional_schema
     }
 
     pub(super) fn preserved(&self) -> bool {
-        self.preserved_bytes.is_some()
+        self.preserved.is_some()
     }
 
-    /// Output records and their serialization, including arbitrary strings.
-    pub(super) fn table_bytes(&self) -> usize {
-        self.gathered.0 * super::msv2_pointing::TABLE_ROW_BYTES
-            + 2 * self.preserved_bytes.unwrap_or(0)
+    /// Empty table description copied from an empty MSv2 with optional columns.
+    pub(super) fn empty_schema_bytes(&self) -> usize {
+        if self.empty_optional_schema {
+            self.preserved
+                .map_or(0, |preserved| preserved.retained_bytes)
+        } else {
+            0
+        }
     }
 
-    /// The compact rows and coefficients kept by a generated POINTING
-    /// table, plus StandardStMan's buckets and one encoded cell.
-    pub(super) fn generated_table_bytes(&self) -> usize {
-        let (rows, coefficients) = self.gathered;
-        if rows == 0 {
+    /// Bytes retained between `msv2_pointing::write` and save for this input.
+    pub(super) fn retained_bytes(&self) -> usize {
+        if self.empty_optional_schema {
+            0
+        } else if let Some(preserved) = self.preserved {
+            preserved.retained_bytes
+        } else {
+            gathered_bytes(self.gathered.0, self.gathered.1)
+        }
+    }
+
+    /// Transient peak while preparing this input's pointing stream.
+    pub(super) fn gather_peak(&self) -> usize {
+        if self.empty_optional_schema {
+            0
+        } else if let Some(preserved) = self.preserved {
+            preserved.retained_bytes
+        } else {
+            self.peak
+        }
+    }
+
+    /// Workspace held while saving this input's streamed `POINTING` columns.
+    pub(super) fn save_workspace_bytes(&self) -> usize {
+        if self.empty_optional_schema || self.gathered.0 == 0 {
             return 0;
         }
+        if let Some(preserved) = self.preserved {
+            return GENERATED_TABLE_WORKSPACE_BYTES.saturating_add(preserved.stream_read_bytes);
+        }
+        let (rows, coefficients) = self.gathered;
         // The plan allocates the maximum coefficient count for every row.
         let cell_coefficients = coefficients / rows;
-        super::msv2_pointing::gathered_bytes(rows, coefficients)
-            + super::msv2_pointing::GENERATED_TABLE_WORKSPACE_BYTES
-            + 2 * cell_coefficients * std::mem::size_of::<f64>()
+        GENERATED_TABLE_WORKSPACE_BYTES.saturating_add(2 * cell_coefficients * size_of::<f64>())
     }
     /// The one frame of the directions an MSv2 destination's reads carry.
     pub(super) fn frame(&self) -> Option<DirectionRef> {
@@ -175,12 +304,6 @@ impl PointingPlan {
     /// coefficients.
     pub(super) fn gathered(&self) -> (usize, usize) {
         self.gathered
-    }
-
-    /// The most an MSv2 destination's gathering holds: the gathered samples
-    /// beside its largest read.
-    pub(super) fn peak(&self) -> usize {
-        self.peak + self.preserved_bytes.unwrap_or(0)
     }
 }
 

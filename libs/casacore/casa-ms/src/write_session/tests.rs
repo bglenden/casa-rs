@@ -431,3 +431,128 @@ fn uncommitted_create_target_is_detectably_incomplete() {
             .is_some_and(|name| name.contains("casa-rs-incomplete"))
     );
 }
+
+#[test]
+fn selected_row_mutation_accounts_for_tiled_column_buffer_and_tile_alignment() {
+    let columns = vec![MeasurementSetWriteColumnPlan {
+        name: "DATA".to_string(),
+        bytes_per_row: 64,
+        mode: MeasurementSetColumnWriteMode::Replace,
+        storage_manager: MeasurementSetColumnStorage::Persisted,
+        tile_shape: Some(vec![2, 4, 5]),
+        create_source_column: None,
+    }];
+    let plan = MeasurementSetWritePlan::selected_row_mutation(
+        (0..27).collect(),
+        columns.clone(),
+        MeasurementSetWriteResources {
+            available_bytes: 2_560,
+            maximum_live_batches: 1,
+            tiled_column_buffer_bytes: 1_280,
+        },
+    )
+    .expect("selected_row_mutation plan");
+    assert_eq!(plan.tiled_column_buffer_bytes(), 1_280);
+    assert_eq!(plan.batch_rows(), 20);
+    assert!(plan.batch_rows().is_multiple_of(5));
+    assert_eq!(plan.batch_bytes(), 1_280);
+    assert_eq!(plan.maximum_resident_bytes(), 2_560);
+
+    let err = MeasurementSetWritePlan::selected_row_mutation(
+        vec![0, 1],
+        columns,
+        MeasurementSetWriteResources {
+            available_bytes: 1_279,
+            maximum_live_batches: 1,
+            tiled_column_buffer_bytes: 1_280,
+        },
+    )
+    .expect_err("budget below fixed tiled buffer must fail");
+    assert!(
+        err.to_string().contains("tiled column buffers require"),
+        "{err}"
+    );
+}
+
+#[test]
+fn variable_array_batches_stay_near_target_under_large_budget() {
+    let row_count = 325_080usize;
+    let vis_tile = crate::ms::casa_visibility_tile_shape(2, 256, "VLA");
+    let weight_tile = crate::ms::casa_weight_tile_shape(&vis_tile);
+    let uvw_tile = crate::ms::casa_uvw_tile_shape(&vis_tile);
+    let tile_rows = vis_tile[2];
+    let arrays = vec![
+        MeasurementSetArrayColumnPlan {
+            name: "DATA".to_string(),
+            value_type: StreamedTiledShapeValueType::Complex32,
+            shapes: vec![MeasurementSetArrayShapePlan {
+                cell_shape: vec![2, 256],
+                row_count,
+                tile_shape: vis_tile.clone(),
+            }],
+            storage_manager: MeasurementSetColumnStorage::TiledShape,
+        },
+        MeasurementSetArrayColumnPlan {
+            name: "FLAG".to_string(),
+            value_type: StreamedTiledShapeValueType::Bool,
+            shapes: vec![MeasurementSetArrayShapePlan {
+                cell_shape: vec![2, 256],
+                row_count,
+                tile_shape: vis_tile,
+            }],
+            storage_manager: MeasurementSetColumnStorage::TiledShape,
+        },
+        MeasurementSetArrayColumnPlan {
+            name: "UVW".to_string(),
+            value_type: StreamedTiledShapeValueType::Float64,
+            shapes: vec![MeasurementSetArrayShapePlan {
+                cell_shape: vec![3],
+                row_count,
+                tile_shape: uvw_tile,
+            }],
+            storage_manager: MeasurementSetColumnStorage::TiledColumn,
+        },
+        MeasurementSetArrayColumnPlan {
+            name: "WEIGHT".to_string(),
+            value_type: StreamedTiledShapeValueType::Float32,
+            shapes: vec![MeasurementSetArrayShapePlan {
+                cell_shape: vec![2],
+                row_count,
+                tile_shape: weight_tile.clone(),
+            }],
+            storage_manager: MeasurementSetColumnStorage::TiledShape,
+        },
+        MeasurementSetArrayColumnPlan {
+            name: "SIGMA".to_string(),
+            value_type: StreamedTiledShapeValueType::Float32,
+            shapes: vec![MeasurementSetArrayShapePlan {
+                cell_shape: vec![2],
+                row_count,
+                tile_shape: weight_tile,
+            }],
+            storage_manager: MeasurementSetColumnStorage::TiledShape,
+        },
+    ];
+    let available_bytes = 2 * 1024 * 1024 * 1024;
+    let plan = MeasurementSetWritePlan::variable_array_creation(
+        row_count,
+        arrays,
+        standard_main_scalar_column_plans(),
+        MeasurementSetWriteResources {
+            available_bytes,
+            maximum_live_batches: 2,
+            tiled_column_buffer_bytes: STREAMING_TILED_COLUMN_BUFFER_BYTES,
+        },
+    )
+    .expect("variable array plan");
+
+    let band_bytes = tile_rows * plan.bytes_per_row;
+    assert!(plan.batch_rows.is_multiple_of(tile_rows));
+    assert!(plan.batch_bytes <= TARGET_BATCH_BYTES.max(band_bytes));
+    assert!(plan.batch_bytes < row_count * plan.bytes_per_row / 10);
+    assert!(
+        plan.maximum_resident_bytes < 128 * 1024 * 1024,
+        "expected bounded resident bytes < 128 MiB, got {}",
+        plan.maximum_resident_bytes
+    );
+}

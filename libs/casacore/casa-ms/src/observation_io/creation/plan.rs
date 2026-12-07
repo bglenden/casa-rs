@@ -26,7 +26,6 @@ use super::{
     CreationInput, CreationOptions, CreationReport, Destination, HistoryRow, Loss, PaddingRows,
     lockstep, losses, msv2_ephemeris, msv2_tables, occupancy, writing,
 };
-#[cfg(feature = "msv4")]
 use crate::MeasurementSet;
 use crate::OptionalMainColumn;
 use crate::observation_io::Msv2Observation;
@@ -469,7 +468,7 @@ impl CreationPlan {
                 antennas: &map.antennas,
             })
             .collect();
-        let generated_subtables = msv2_pointing::write(&mut ms, &pointed)?;
+        let generated_pointing = msv2_pointing::write(&mut ms, &pointed)?;
         // CASA starts from the first input's SOURCE, including its virtual
         // model pointers. The retained records are carried by SourceRecord.
         if let Some(source) = self
@@ -539,8 +538,10 @@ impl CreationPlan {
                 report.samples += read.samples;
             }
         }
-        report.rows = main.finish(&mut ms, &generated_subtables)?;
-        drop(generated_subtables);
+        let finished = main.finish(&mut ms, generated_pointing.subtables());
+        generated_pointing.check()?;
+        report.rows = finished?;
+        drop(generated_pointing);
         msv2_ephemeris::write_tables(staging, catalogue, &self.creation_date)?;
         Ok(report)
     }

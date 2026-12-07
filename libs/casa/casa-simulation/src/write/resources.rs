@@ -61,7 +61,7 @@ const UNBOUNDED_WRITER_BYTES: usize = 1 << 50;
 /// their shadow flags and elevations, and for `tsys-manual` noise their
 /// airmasses (and elevations at a moved pointing's phase centre), with room
 /// for the measures frames.
-const ANTENNA_SCRATCH_BYTES: u64 = 64;
+pub(super) const ANTENNA_SCRATCH_BYTES: u64 = 64;
 
 /// The MAIN table `close` writes.
 #[derive(Debug, Clone, Copy)]

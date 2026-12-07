@@ -238,6 +238,16 @@ impl SelectedArray1DCellsMut<'_> {
             Self::Complex64(_) => PrimitiveType::Complex64,
         }
     }
+
+    pub(crate) fn reborrow(&mut self) -> SelectedArray1DCellsMut<'_> {
+        match self {
+            Self::Bool(values) => SelectedArray1DCellsMut::Bool(values),
+            Self::Float32(values) => SelectedArray1DCellsMut::Float32(values),
+            Self::Float64(values) => SelectedArray1DCellsMut::Float64(values),
+            Self::Complex32(values) => SelectedArray1DCellsMut::Complex32(values),
+            Self::Complex64(values) => SelectedArray1DCellsMut::Complex64(values),
+        }
+    }
 }
 
 /// Typed selected 2-D array cells for MS visibility-column primitive types.

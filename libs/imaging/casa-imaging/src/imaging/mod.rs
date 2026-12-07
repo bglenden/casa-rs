@@ -18,13 +18,13 @@ pub(crate) use cycle::plane_bounds;
 pub(crate) use cycle::{Forms, ImagingInputs, MvcCycleSpec, SeparatePsf, form_separate_psf, run};
 pub(crate) use images::prepare_model;
 pub(crate) use measurement::{
-    KernelAdmission, domain_operator, image_extent, metal_kernel_set, multi_store_kernel_set,
-    polarized_taylor_kernel_set, reference_frequency_hz, row_samples, selected_correlations,
-    standard_kernel_set,
+    KernelAdmission, domain_operator, faceted_standard_kernel_set, image_extent, metal_kernel_set,
+    multi_store_kernel_set, polarized_taylor_kernel_set, reference_frequency_hz, row_samples,
+    selected_correlations, standard_kernel_set,
 };
 pub(crate) use observation_source::{
     BatchRoute, Batching, PartitionSelection, RouteStore, SelectedPartition, StoreBatches,
-    StoreKeys, StoreRoute, WriteBack, admit_batches,
+    StoreKeys, StoreRoute, TeamReadExecutor, WriteBack, admit_batches,
 };
 #[cfg(test)]
 pub(crate) use observation_source::{ObservationSource, pointing_direction};

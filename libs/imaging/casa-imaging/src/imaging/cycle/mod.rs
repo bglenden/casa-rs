@@ -14,7 +14,7 @@ use std::time::Instant;
 use casa_imaging_deconvolution::{CleanStop, Controller, NormalStoragePlan, ResidualStatistics};
 use casa_imaging_deconvolution::{
     ImageDomainReconstructionMaskPlans, MajorCycle, MajorCycleCompletion, ModelGeneration,
-    ModelLifecycle, ModelStoragePlan, PassAppender, ReconstructionMaskPlan, ReconstructionMaskSet,
+    ModelLifecycle, ModelStoragePlan, PassAppender, ReconstructionMaskSet,
 };
 use casa_imaging_model::{CompiledProblem, ModelDeltaTerm, UncorrectedImageMaskPolicy};
 use casa_imaging_operator::{Basis, GridPrecision, ModeSet, PlaneRange, WeightingGeneration};
@@ -22,10 +22,10 @@ use casa_imaging_products::{
     AnalyticPrimaryBeam, FacetSumWeights, MinorCycleImageResponse, VisibilityProductCompletion,
 };
 use casa_imaging_runtime::pass::{
-    BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, MajorCyclePass, MeasuredRowWork,
-    ModelPreparation, Partition, PassDomain, PassError, PassSummary, Residency, VisibilitySink,
-    WaveDemand, WeightCache, WorkerTeams, needs_row_work, row_work_pass_bytes, run_major_cycle,
-    run_row_work_pass,
+    BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeWeightStore, MajorCyclePass,
+    MeasuredRowWork, ModelPreparation, Partition, PassDomain, PassError, PassSummary, Residency,
+    VisibilitySink, WaveDemand, WeightCache, WorkerTeams, model_uses_half_plane, needs_row_work,
+    row_work_pass_bytes, run_major_cycle, run_row_work_pass,
 };
 use casa_imaging_runtime::{
     Admitted, CubeState, Demand, Diagnostics, HostResources, MinorCycleOutcome, MinorCycleSetup,
@@ -41,7 +41,7 @@ use super::measurement::{
 };
 use super::observation_source::PlaneBounds;
 use super::observation_source::{BatchRoute, ObservationSource};
-use super::setup::{self, RefreshDemand, SetupDemand, WorkerChoice};
+use super::setup::{self, MinorDemand, RefreshDemand, SetupDemand, WorkerChoice};
 use super::visibility_write::{VisibilityWriteTarget, VisibilityWriter};
 use super::{ImagingError, trace};
 use crate::compile::StartModel;
@@ -165,7 +165,11 @@ struct Run<'a> {
     source: Box<dyn BoundedSource + 'a>,
     separate_psf: Option<SeparatePsf>,
     weighting: WeightingGeneration,
-    /// The charge of the weighting's density grid, held with it.
+    /// Per-(row, native channel) stored cube weights when `mosweight` cube
+    /// weighting is active (#1085).
+    cube_weights: Option<CubeWeightStore>,
+    /// The charge of the weighting's density grid or stored cube weights, held
+    /// with it.
     _weights: Reservation,
     teams: &'a WorkerTeams,
     cancel: Cancel,
@@ -314,12 +318,24 @@ pub(crate) fn run(
     let iterations = Controller::new(&controls).cycle_iterations();
     let minor = |workers: usize| {
         if cleaning {
-            2 * layout.mask_bytes(&mask_plans)
-                + layout.psf_cache_bytes()
-                + prepare_bytes_for(&layout, &mask_plans, &setup, true, workers)
-                    .max(run_bytes_for(&layout, &setup, iterations, 0, workers))
+            let cached = layout.solver_cache_bytes(&setup, workers);
+            let cycle_one = prepare_bytes_for(&layout, &mask_plans, &setup, true, workers).max(
+                run_bytes_for(&layout, &mask_plans, &setup, iterations, 0, workers),
+            );
+            let later_cycle =
+                cached.saturating_add(
+                    prepare_bytes_for(&layout, &mask_plans, &setup, false, workers).max(
+                        run_bytes_for(&layout, &mask_plans, &setup, iterations, cached, workers),
+                    ),
+                );
+            MinorDemand {
+                cycle: 2 * layout.mask_bytes(&mask_plans)
+                    + layout.psf_cache_bytes()
+                    + cycle_one.max(later_cycle),
+                cached,
+            }
         } else {
-            0
+            MinorDemand::default()
         }
     };
     let refresh = refresh_demand(&inputs, cleaning.then_some((&layout, &setup, iterations)));
@@ -405,10 +421,7 @@ fn refresh_demand(
             .map_or(inputs.problem, |view| view.taylor_problem)
             .reconstruction()
             .controls();
-        let dynamic = matches!(
-            inputs.masks.primary(),
-            ReconstructionMaskPlan::AutoMultithresh { .. }
-        );
+        let dynamic = inputs.masks.automatic();
         // A refresh spends at least one iteration. A cycle that spends
         // none ends the run, so it can occur only before the last planned
         // iteration has been spent. This bounds metadata for a static mask
@@ -426,8 +439,7 @@ fn refresh_demand(
             .saturating_add(support.saturating_mul(supports));
         return Some(RefreshDemand {
             masks: 2 * layout.mask_bytes(&inputs.masks) + layout.psf_cache_bytes(),
-            cached: layout.refresh_bytes(setup),
-            results: layout.result_bytes(setup, iterations),
+            results: layout.result_bytes(setup, &inputs.masks, iterations),
             records,
         });
     }
@@ -437,7 +449,6 @@ fn refresh_demand(
             .refreshes_without_cleaning(inputs.visibility_write.is_some()))
     .then_some(RefreshDemand {
         masks: 0,
-        cached: 0,
         results: 0,
         records: 0,
     })
@@ -520,10 +531,7 @@ fn minor_setup<'a>(
         saved_weighted_residual: false,
         nsigma: controls.noise_sigma().unwrap_or(0.0),
         noise: controls.noise_estimate(),
-        automask: matches!(
-            masks.primary(),
-            ReconstructionMaskPlan::AutoMultithresh { .. }
-        ),
+        automask: masks.automatic(),
         primary_beam,
         residual_pixel_mask: problem.products().validity().uncorrected_mask()
             == UncorrectedImageMaskPolicy::PrimaryBeam,
@@ -551,13 +559,12 @@ impl<'a> Run<'a> {
     /// holds beside its wave. `chosen` receives the choice as it is made.
     fn open(
         inputs: ImagingInputs<'a>,
-        (minor, refresh): (&dyn Fn(usize) -> u64, Option<RefreshDemand>),
+        (minor, refresh): (&dyn Fn(usize) -> MinorDemand, Option<RefreshDemand>),
         chosen: &mut Option<WorkerChoice>,
         psf_only: bool,
     ) -> Result<Self, ImagingError> {
         let problem = inputs.problem;
         let backend = inputs.backend;
-        let correlations = selected_correlations(problem)?;
         let route = inputs.source;
         let keys = route.keys();
         let (host, policy) = (inputs.host, inputs.policy);
@@ -571,22 +578,13 @@ impl<'a> Run<'a> {
         // One operator per chart: each image domain, or each facet of a
         // faceted one.
         let charts = charts(problem);
-        let mut domains = charts
+        let weight_domain = setup::weighting_domain_index(problem);
+        let weight_chart = charts
             .iter()
-            .map(|chart| {
-                domain_operator(
-                    problem,
-                    chart.extent(&problem.geometry().domains()[chart.domain])?,
-                    &correlations,
-                    backend,
-                    inputs.grid_precision,
-                    inputs.ft_padding,
-                    inputs.kernel_deployments(),
-                    &keys,
-                    admission,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .position(|chart| chart.domain == weight_domain)
+            .unwrap_or(0);
+        let domain_scales = domain_scales(problem, route)?;
+        let mut domains = open_domains(&inputs, &charts, &domain_scales, &keys, admission)?;
         let weight_image = !psf_only && domains.iter().any(|domain| domain.weight_image);
         if inputs.visibility_write.is_some() && problem.geometry().domains().len() > 1 {
             return Err(ImagingError::Unsupported {
@@ -602,7 +600,7 @@ impl<'a> Run<'a> {
             problem,
             route,
             planes,
-            plane_bounds(problem),
+            plane_bounds_for(problem, &domain_scales),
             pointing_ramp,
         ));
         let stitch = ChartStitch::new(problem, charts.clone());
@@ -623,8 +621,10 @@ impl<'a> Run<'a> {
         let demand = SetupDemand {
             problem,
             domains: &domains,
+            weight_chart,
             stitch: &stitch,
             block: source.maximum_block(),
+            partition_count: source.partition_count(),
             native_spacing_hz: native_spacing_hz(problem),
             backend,
             modes: initial,
@@ -687,6 +687,11 @@ impl<'a> Run<'a> {
         // An automatic AW cell cache takes what the chosen workers leave
         // free (#449). They include a cube's cache at its quarter, so what
         // the cells take comes back to the cube's sizing below (#719).
+        let kernels: u64 = domains
+            .iter()
+            .map(|d| d.pending_kernel_bytes(choice.cores.streaming_workers))
+            .sum();
+        let plan_free = demand.free.saturating_sub(kernels);
         let unraised = demand.free.saturating_sub(demand.bytes(choice.cores)?);
         let mut spare = unraised;
         for domain in &mut domains {
@@ -695,13 +700,13 @@ impl<'a> Run<'a> {
         let raised = unraised.saturating_sub(spare);
         let streaming = teams.streaming();
         let started = Instant::now();
-        let (weighting, weights) = setup::weighting(
+        let (weighting, cube_weights, weights) = setup::weighting(
             problem,
-            &domains[0],
+            &domains[weight_chart],
             source.as_mut(),
             streaming,
             &cancel,
-            (&host, &policy),
+            (&host, &policy, inputs.spill_directory, plan_free),
         )?;
         tracing::info!(
             "imaging weights: {} workers, {:.2} s",
@@ -736,6 +741,7 @@ impl<'a> Run<'a> {
             source,
             separate_psf: inputs.separate_psf,
             weighting,
+            cube_weights,
             _weights: weights,
             teams,
             cancel,
@@ -842,15 +848,7 @@ impl<'a> Run<'a> {
             drop(model);
             model = self.physical_generation(&start, &normal_state, response)?;
         }
-        let model = if dense.is_empty() {
-            self.lifecycle.prepare_final_model(model, terms)?
-        } else {
-            assert!(
-                terms.is_empty(),
-                "a minor cycle uses one model update representation"
-            );
-            self.lifecycle.prepare_final_dense_model(model, dense)?
-        };
+        let model = self.lifecycle.prepare_final_updates(model, terms, dense)?;
         let cycle = MajorCycle::refresh(
             self.problem,
             normal_state,
@@ -1012,8 +1010,11 @@ impl<'a> Run<'a> {
         writes: bool,
     ) -> Result<Admitted<PassPlan>, ImagingError> {
         let (image_reader, stitched_bytes_per_channel) = self.pass_image_bytes(modes);
-        let besides = besides + image_reader;
         let workers = self.teams.streaming().workers();
+        let cube_wave = self.cube_weights.as_ref().map_or(0, |store| {
+            store.wave_bytes(self.source.maximum_block(), workers)
+        });
+        let besides = besides + image_reader + cube_wave;
         let domains = pass_domains(&self.domains, workers, self.row_work(modes));
         let mut demand = WaveDemand {
             domains: &domains,
@@ -1061,7 +1062,7 @@ impl<'a> Run<'a> {
     /// sixteenth of the free memory; charged before they are allocated.
     /// Wider runs weigh every pass.
     fn keep_weights(&self, residency: Residency) -> Option<(WeightCache, Reservation)> {
-        if residency != Residency::All {
+        if residency != Residency::All || self.cube_weights.is_some() {
             return None;
         }
         let (samples, bytes) = kept_weight_bytes(
@@ -1094,12 +1095,15 @@ impl<'a> Run<'a> {
                 row_work_pass_bytes(&domains, team.workers(), self.weight_image),
             )?;
             let started = Instant::now();
+            let initial_modes = self.initial_modes();
             let work = run_row_work_pass(
                 &domains,
                 &self.weighting,
                 self.source.as_mut(),
                 team,
                 &self.cancel,
+                initial_modes,
+                self.backend,
             )?;
             tracing::info!(
                 "imaging region row work: measured in {:.2} s",
@@ -1154,14 +1158,19 @@ impl<'a> Run<'a> {
         if self.kept_weights.is_none() {
             self.kept_weights = self.keep_weights(residency);
         }
-        if self.domains.len() > 1
-            && self
-                .problem
-                .science()
-                .measurement_equation()
-                .w_projection()
-                .is_some()
-        {
+        let has_w_kernels = self
+            .problem
+            .science()
+            .measurement_equation()
+            .w_projection()
+            .is_some()
+            || self.problem.geometry().domains().iter().any(|domain| {
+                matches!(
+                    domain.gridder_override(),
+                    casa_imaging_model::DomainGridderOverride::WProjection(_)
+                )
+            });
+        if self.domains.len() > 1 && has_w_kernels {
             for domain in &self.domains {
                 tracing::debug!(
                     target: "casa_imaging::w_kernel_in_pass",
@@ -1184,11 +1193,14 @@ impl<'a> Run<'a> {
         let prepare = |chart: usize, planes: PlaneRange| {
             let generation = model.expect("the closure is installed only with a model");
             let Chart { domain, window } = charts[chart];
+            let operator = &self.domains[chart].operator;
             prepare_model(
-                &self.domains[chart].operator,
+                operator,
                 generation,
                 (domain, window),
                 planes,
+                model_uses_half_plane(operator, self.backend),
+                Some(team),
             )
             .map_err(|error| PassError::Model(Box::new(error)))
         };
@@ -1203,6 +1215,7 @@ impl<'a> Run<'a> {
             backend: self.backend,
             metal_stage_timing: self.metal_stage_timing,
             weights: self.kept_weights.as_ref().map(|(cache, _)| cache),
+            cube_weights: self.cube_weights.as_ref(),
             chunk_placements,
             chunk_sets,
         };
@@ -1215,6 +1228,7 @@ impl<'a> Run<'a> {
             predictions,
             write: &mut write,
         });
+        let compute_team = self.teams.compute();
         Ok(run_major_cycle(
             &pass,
             self.source.as_mut(),
@@ -1225,7 +1239,10 @@ impl<'a> Run<'a> {
                 let gridded_sum = refills_saved_sums.then(|| images.data_sumwt(0, 0, 0));
                 let images = self
                     .stitch
-                    .accept(chart, pass_images(chart, &images, initial, basis))
+                    .accept(
+                        chart,
+                        pass_images(chart, &images, initial, basis, Some(compute_team)),
+                    )
                     .map_err(|error| PassError::Images(error.into()))?;
                 match images {
                     Some(mut images) => {
@@ -1247,11 +1264,12 @@ impl<'a> Run<'a> {
                             )
                             .map_err(|error| PassError::Images(Box::new(error)))?;
                         }
-                        let appended = match gridded_sum {
-                            Some(sum) => state.append_with_scalar_weight(images, sum),
-                            None => state.append(images),
-                        }
-                        .map_err(|error| PassError::Images(Box::new(error)));
+                        let appended = compute_team
+                            .install(|| match gridded_sum {
+                                Some(sum) => state.append_with_scalar_weight(images, sum),
+                                None => state.append(images),
+                            })
+                            .map_err(|error| PassError::Images(Box::new(error)));
                         drop(separate);
                         appended
                     }
@@ -1273,7 +1291,10 @@ fn kept_weight_bytes(
     channels: usize,
     free: u64,
 ) -> Option<(usize, u64)> {
-    if domains.len() != 1 || !domains[0].resampler.is_direct() {
+    if setup::uses_per_field_cube_weights(problem)
+        || domains.len() != 1
+        || !domains[0].resampler.is_direct()
+    {
         return None;
     }
     let rows = problem
@@ -1332,6 +1353,49 @@ pub(super) fn pass_domains<'d>(
         .collect()
 }
 
+fn domain_scales(problem: &CompiledProblem, route: &BatchRoute) -> Result<Vec<f64>, ImagingError> {
+    problem
+        .geometry()
+        .domains()
+        .iter()
+        .map(|domain| {
+            route.stores[0]
+                .plan
+                .domain_resampler_frequency_scale(problem.geometry().domain_spectral(domain))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| ImagingError::Observation(Box::new(error)))
+}
+
+fn open_domains(
+    inputs: &ImagingInputs<'_>,
+    charts: &[Chart],
+    domain_scales: &[f64],
+    keys: &super::observation_source::StoreKeys,
+    admission: KernelAdmission,
+) -> Result<Vec<DomainOperator>, ImagingError> {
+    let correlations = selected_correlations(inputs.problem)?;
+    charts
+        .iter()
+        .map(|chart| {
+            let domain = &inputs.problem.geometry().domains()[chart.domain];
+            domain_operator(
+                inputs.problem,
+                domain,
+                chart.extent(domain)?,
+                domain_scales[chart.domain],
+                &correlations,
+                inputs.backend,
+                inputs.grid_precision,
+                inputs.ft_padding,
+                inputs.kernel_deployments(),
+                keys,
+                admission,
+            )
+        })
+        .collect()
+}
+
 /// The next cycle's mask plans: automask evolves from the masks just used,
 /// and knows whether the cycle cleaned to the global threshold.
 fn next_masks(
@@ -1386,21 +1450,47 @@ fn writes_initially(problem: &CompiledProblem, forms: Forms) -> bool {
 /// The gridding-frame frequency envelope of a plane range of a channel-local
 /// basis: from the low edge of its first channel to the high edge of its
 /// last.
+#[cfg(test)]
 pub(crate) fn plane_bounds(problem: &CompiledProblem) -> Option<PlaneBounds> {
+    let scales = vec![1.0; problem.geometry().domains().len()];
+    plane_bounds_for(problem, &scales)
+}
+
+fn plane_bounds_for(problem: &CompiledProblem, domain_scales: &[f64]) -> Option<PlaneBounds> {
     if !matches!(
         problem.reconstruction().basis(),
         casa_imaging_model::ReconstructionBasis::ChannelLocal { .. }
     ) {
         return None;
     }
-    let [reference_pixel, reference_frequency_hz, increment_hz] =
-        problem.geometry().spectral().linear_grid()?;
-    let centre = move |channel: u32| {
-        reference_frequency_hz + (f64::from(channel) - reference_pixel) * increment_hz
-    };
+    let grids = problem
+        .geometry()
+        .domains()
+        .iter()
+        .enumerate()
+        .map(|(index, domain)| {
+            let [reference_pixel, reference_frequency_hz, increment_hz] =
+                problem.geometry().domain_spectral(domain).linear_grid()?;
+            let scale = domain_scales.get(index).copied().unwrap_or(1.0);
+            Some((
+                reference_pixel,
+                reference_frequency_hz * scale,
+                increment_hz * scale,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
     Some(Box::new(move |planes: PlaneRange| {
-        let half = increment_hz.abs() / 2.0;
-        let [first, last] = [centre(planes.start), centre(planes.end - 1)];
-        [first.min(last) - half, first.max(last) + half]
+        let mut min_hz = f64::INFINITY;
+        let mut max_hz = f64::NEG_INFINITY;
+        for &(reference_pixel, reference_frequency_hz, increment_hz) in &grids {
+            let centre = |channel: u32| {
+                reference_frequency_hz + (f64::from(channel) - reference_pixel) * increment_hz
+            };
+            let half = increment_hz.abs() / 2.0;
+            let [first, last] = [centre(planes.start), centre(planes.end - 1)];
+            min_hz = min_hz.min(first.min(last) - half);
+            max_hz = max_hz.max(first.max(last) + half);
+        }
+        [min_hz, max_hz]
     }))
 }

@@ -1259,6 +1259,10 @@ impl ConvolutionFunctionSet for AwCatalog {
     fn weighs_samples_off_the_grid(&self) -> bool {
         true
     }
+
+    fn hermitian_symmetry(&self) -> crate::convolution::HermitianSymmetry {
+        crate::convolution::HermitianSymmetry::General
+    }
 }
 
 /// CASA imports PA buffers in ascending header order. A new angle within

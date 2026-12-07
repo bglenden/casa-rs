@@ -3,7 +3,6 @@
 use super::*;
 use crate::lookup::interpolate_gain_amplitude_phase;
 use std::fs;
-use std::sync::{Mutex, OnceLock};
 
 use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_core::measures::position::MPosition;
@@ -19,11 +18,6 @@ use crate::model::{
     CalibrationColumnSummary, CalibrationKeywordSummary, CalibrationSubtableSummary,
     CalibrationTableSummary,
 };
-
-fn perf_env_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
 
 fn row(fields: Vec<RecordField>) -> RecordValue {
     RecordValue::new(fields)
@@ -72,15 +66,11 @@ pub(super) fn empty_cal_summary(path: PathBuf) -> CalibrationTableSummary {
 }
 
 #[test]
-fn calibration_perf_tracer_from_env_writes_jsonl_and_summary_log() {
-    let _guard = perf_env_lock().lock().expect("perf env lock");
+fn calibration_perf_tracer_writes_jsonl_and_summary_log() {
+    assert!(!CalibrationPerfTracer::new(None).is_enabled());
     let tempdir = TempDir::new().expect("tempdir");
-    unsafe {
-        std::env::set_var(PERF_ENV, "1");
-        std::env::set_var(PERF_DIR_ENV, tempdir.path());
-    }
 
-    let mut tracer = CalibrationPerfTracer::from_env();
+    let mut tracer = CalibrationPerfTracer::new(Some(tempdir.path()));
     assert!(tracer.is_enabled());
     tracer.write_event(&CalibrationPerfEvent {
         kind: CalibrationPerfEventKind::ApplyCompleted,
@@ -118,11 +108,6 @@ fn calibration_perf_tracer_from_env_writes_jsonl_and_summary_log() {
     });
     drop(tracer);
 
-    unsafe {
-        std::env::remove_var(PERF_ENV);
-        std::env::remove_var(PERF_DIR_ENV);
-    }
-
     let mut json_paths = fs::read_dir(tempdir.path())
         .expect("read perf dir")
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -152,12 +137,7 @@ fn calibration_perf_tracer_from_env_writes_jsonl_and_summary_log() {
 
 #[test]
 fn calibration_perf_tracer_emits_plan_and_completion_metadata() {
-    let _guard = perf_env_lock().lock().expect("perf env lock");
     let tempdir = TempDir::new().expect("tempdir");
-    unsafe {
-        std::env::set_var(PERF_ENV, "1");
-        std::env::set_var(PERF_DIR_ENV, tempdir.path());
-    }
 
     let cal_path = tempdir.path().join("gain.cal");
     let spw_plan = crate::plan::SpectralWindowPlan {
@@ -266,15 +246,10 @@ fn calibration_perf_tracer_emits_plan_and_completion_metadata() {
         },
     };
 
-    let mut tracer = CalibrationPerfTracer::from_env();
+    let mut tracer = CalibrationPerfTracer::new(Some(tempdir.path()));
     tracer.emit_apply_plan_summary("/tmp/input.ms", &report.plan, summary);
     tracer.emit_apply_completed("/tmp/input.ms", &report, 55, summary);
     drop(tracer);
-
-    unsafe {
-        std::env::remove_var(PERF_ENV);
-        std::env::remove_var(PERF_DIR_ENV);
-    }
 
     let json_path = fs::read_dir(tempdir.path())
         .expect("read perf dir")

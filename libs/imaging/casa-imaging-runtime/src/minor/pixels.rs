@@ -226,10 +226,11 @@ impl PlanePixels<'_> {
     pub(super) fn noise(
         &self,
         setup: &MinorCycleSetup<'_>,
+        automask: bool,
         completed: usize,
         domain_beam: bool,
     ) -> &Support {
-        if !(setup.automask && completed > 0) {
+        if !(automask && completed > 0) {
             return self.robust_rms(domain_beam);
         }
         match self.within_beam() {
@@ -382,7 +383,8 @@ pub(super) fn plane_beam(
     };
     let (sensitivity, sum_weight) = if taylor {
         let window = normal.read_window(normal.slab().core_range())?;
-        let principal = window
+        let domain = window.domain(key.domain).expect("valid domain");
+        let principal = domain
             .normal_moment(0, key.polarization)
             .expect("a Taylor family has its zeroth moment");
         (

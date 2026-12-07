@@ -2,7 +2,7 @@
 //! The component lists' visibilities in a write batch: after the model
 //! images are predicted into DATA, each `predict(complist=…)` covering a
 //! row's scan adds its components' visibilities to the row
-//! ([`crate::predict::ComponentPrediction::add_rows`]), on the CPU whatever
+//! ([`crate::predict::ComponentPrediction::add_rows_channels`]), on the CPU whatever
 //! the backend, a run of rows per job on the team. The sum is the same for
 //! any worker count: each row is formed by one job, in the plan's order.
 
@@ -37,7 +37,7 @@ pub(super) fn add_components(
     (scans, rows): (&[Scan], &[RowGeometry]),
     plan: &DataPlan,
     runs: &[(usize, usize, usize)],
-    (data, samples): (&mut [Complex32], usize),
+    (data, samples, channel_range): (&mut [Complex32], usize, std::ops::Range<usize>),
 ) -> SimulatorResult<()> {
     let predicted = |scan| plan.components_for_scan(scan).next().is_some();
     // As many jobs as there are, at most a run's plus one every `JOB_ROWS`
@@ -79,9 +79,10 @@ pub(super) fn add_components(
         return team.for_each_mut(&mut jobs, |worker, job| {
             for components in plan.components_for_scan(job.index) {
                 components
-                    .add_rows(
+                    .add_rows_channels(
                         job.index,
                         job.rows.iter().map(|row| (row.uvw_m, row.time_s)),
+                        channel_range.clone(),
                         job.cells,
                         None,
                         worker,
@@ -116,9 +117,10 @@ pub(super) fn add_components(
                     continue;
                 }
                 components
-                    .add_rows(
+                    .add_rows_channels(
                         job.index,
                         job.rows.iter().map(|row| (row.uvw_m, row.time_s)),
+                        channel_range.clone(),
                         job.cells,
                         job.beam,
                         slot,

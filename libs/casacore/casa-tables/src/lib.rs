@@ -296,6 +296,8 @@ pub use storage::{
     TiledArrayStorageLayout, TiledFileIoStats, set_table_cache_budget_bytes,
     streamed_scalar_columns_resident_bytes, table_cache_budget_bytes,
 };
+#[doc(hidden)]
+pub use storage::{TiledComplex32Fill, TiledComplex32WindowPatch};
 
 /// Encode and install streamed tiled columns.
 pub mod streamed_tiled {

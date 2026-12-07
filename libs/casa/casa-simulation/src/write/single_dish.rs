@@ -17,8 +17,10 @@ pub(super) fn add_single_dish(
     (scans, rows): (&[Scan], &[RowGeometry]),
     plan: &DataPlan,
     runs: &[(usize, usize, usize)],
-    (data, samples): (&mut [Complex32], usize),
+    (data, correlations, channel_range): (&mut [Complex32], usize, std::ops::Range<usize>),
 ) {
+    let samples = correlations * channel_range.len();
+    let sample_range = channel_range.start * correlations..channel_range.end * correlations;
     for &(scan, start, count) in runs {
         let window = scans[scan].data_description_id;
         for prediction in plan.single_dish_for_scan(scan) {
@@ -31,9 +33,12 @@ pub(super) fn add_single_dish(
                 }
                 let values =
                     prediction.samples_at(scan, window, geometry.time_s, geometry.antenna1);
+                let Some(slice) = values.get(sample_range.clone()) else {
+                    continue;
+                };
                 for (cell, value) in data[row * samples..(row + 1) * samples]
                     .iter_mut()
-                    .zip(values)
+                    .zip(slice)
                 {
                     *cell += *value;
                 }

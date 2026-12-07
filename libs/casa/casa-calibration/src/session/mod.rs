@@ -6,7 +6,6 @@ pub(crate) mod scan_timing;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use casa_core::cancellation::Cancellation;
 use casa_ms::{
     MeasurementSet, MsError, MsSelection, MsSelectionError, MsSelectionIoBudget,
     ResolvedMsSelection, ResolvedMsSelectionRow,
@@ -186,18 +185,23 @@ pub fn solve_calibration_with_output_mode(
     request: CalibrationSolveRequest,
     mode: crate::output::CalibrationOutputMode,
 ) -> Result<CalibrationSolveResult, CalibrationError> {
-    solve_calibration_with_cancellation(dataset, request, mode, None)
+    solve_calibration_with_options(
+        dataset,
+        request,
+        mode,
+        crate::solve::SolveExecutionOptions::default(),
+    )
 }
 
-/// Execute a gain or bandpass solve with cooperative cancellation.
+/// Execute a gain or bandpass solve with host runtime controls.
 ///
-/// The optional token can stop calculation or discard a privately staged
-/// product. A publication accepted by the final check runs to completion.
-pub fn solve_calibration_with_cancellation(
+/// The optional cancellation token can stop calculation or discard a privately
+/// staged product. A publication accepted by the final check runs to completion.
+pub fn solve_calibration_with_options(
     dataset: CalibrationDataset<'_>,
     request: CalibrationSolveRequest,
     mode: crate::output::CalibrationOutputMode,
-    cancellation: Option<&Cancellation>,
+    options: crate::solve::SolveExecutionOptions<'_>,
 ) -> Result<CalibrationSolveResult, CalibrationError> {
     solve_calibration_with_activity(
         dataset,
@@ -205,7 +209,7 @@ pub fn solve_calibration_with_cancellation(
         mode,
         None,
         ToolSolveOptions {
-            control: SolveControl(cancellation),
+            control: SolveControl::from_options(options),
             ..Default::default()
         },
     )

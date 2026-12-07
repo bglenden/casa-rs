@@ -877,6 +877,10 @@ impl ConvolutionFunctionSet for Awp2 {
             ),
         )
     }
+
+    fn hermitian_symmetry(&self) -> crate::convolution::HermitianSymmetry {
+        crate::convolution::HermitianSymmetry::General
+    }
 }
 
 fn invalid(reason: &'static str) -> OperatorError {

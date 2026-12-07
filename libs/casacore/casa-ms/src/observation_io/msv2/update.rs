@@ -36,10 +36,11 @@ use num_complex::Complex32;
 
 use super::index::NO_ROW;
 use super::standard_scratch::StandardScratch;
+use super::tiled_update;
 use super::{Msv2Observation, OpenOptions};
 use crate::column_def::build_table_schema;
 use crate::observation_io::update::{Claim, Unit, request_error, storage};
-use crate::schema::main_table::{VisibilityDataColumn, initial_model_visibility};
+use crate::schema::main_table::VisibilityDataColumn;
 use crate::{
     MeasurementSet, MeasurementSetColumnStorage, MeasurementSetColumnWriteMode,
     MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch,
@@ -247,7 +248,6 @@ impl Msv2Update {
         // since the session opened. Its rows are those it opened with
         // (`hold`), which its grids place (`preflight`).
         refuse_unbounded(ms.main_table(), &self.observation, targets)?;
-        let seeding = seeds_model(ms.main_table(), targets);
         let mut corrected = self
             .independent_corrected(ms.main_table(), targets)?
             .map(|scratch| scratch.stage(ms.main_table()))
@@ -267,11 +267,16 @@ impl Msv2Update {
             if let Some(scratch) = independent {
                 seeded +=
                     scratch.install(ms.main_table_mut(), lock.as_mut().expect("MAIN is locked"))?;
+            } else if target.variable == "MODEL_DATA" && creates(ms.main_table(), target) {
+                seeded += tiled_update::install_seeded_tiled_model(
+                    ms.main_table_mut(),
+                    lock.as_mut().expect("MAIN is locked"),
+                    &self.observation,
+                )?;
             }
         }
-        // Install the columns the session creates, their storage and
-        // values cloned from DATA, with a session of no rows; a MODEL_DATA
-        // installed now is then seeded with CASA's initial model.
+        // Install any remaining created columns whose values start from DATA
+        // (such as tiled CORRECTED_DATA) with a session of no rows.
         mutate(
             ms,
             lock,
@@ -281,10 +286,7 @@ impl Msv2Update {
             &[],
             |_, _| Ok(()),
         )?;
-        if !seeding || seeded != 0 {
-            return Ok(seeded);
-        }
-        seed_model(ms, lock, &self.observation, seed_bytes(request))
+        Ok(seeded)
     }
 
     fn independent_corrected(
@@ -306,8 +308,9 @@ impl Msv2Update {
     /// of the largest batch, its cell of each target as many as
     /// [`CELL_COPIES`] times over and the row lists of the batch and its
     /// mutation, and two of each column's tiles; or, when it creates and
-    /// seeds `MODEL_DATA`, a seeding batch ([`seed_bytes`]), whichever is
-    /// more; and the staging every write holds ([`WRITE_STAGING_BYTES`]).
+    /// seeds `MODEL_DATA`, the staged tiles and any mixed-partition row map;
+    /// whichever is more; and the staging every write holds
+    /// ([`WRITE_STAGING_BYTES`]).
     pub(in crate::observation_io) fn write_bytes(
         &self,
         request: &AccessRequest,
@@ -364,18 +367,8 @@ impl Msv2Update {
                 .unwrap_or(0);
             tiles += staged;
             if target.variable == "MODEL_DATA" && creates(main, target) {
-                let cell = catalogue
-                    .partitions
-                    .iter()
-                    .map(|entry| {
-                        entry.correlations.len()
-                            * entry.frequencies_hz.len()
-                            * size_of::<Complex32>()
-                    })
-                    .max()
-                    .unwrap_or(0);
-                // A seeding batch and the tiles its save stages.
-                seeding = seed_bytes(request).max(seed_row_bytes(cell)) + staged;
+                seeding = staged
+                    .saturating_add(tiled_update::mixed_model_seed_map_bytes(&self.observation));
             }
         }
         // The corrected reader and scratch writer release their working
@@ -525,8 +518,9 @@ fn mutate(
         MeasurementSetWriteResources {
             available_bytes: rows.len().max(1).saturating_mul(bytes_per_row.max(1)),
             maximum_live_batches: 1,
-            tiled_column_buffer_bytes:
-                casa_tables::streamed_tiled::STREAMING_TILED_COLUMN_BUFFER_BYTES,
+            // `mutate()` sizes `available_bytes` strictly for one batch of rows
+            // and accounts for write staging separately in `UpdateEstimate`.
+            tiled_column_buffer_bytes: 0,
         },
     )
     .map_err(storage)?;
@@ -597,18 +591,6 @@ const CELL_COPIES: usize = 4;
 /// under MAIN's lock and the table descriptions a mutation session reads.
 const WRITE_STAGING_BYTES: usize = 1 << 20;
 
-/// The most bytes a seeding batch holds: what one of the traversal's
-/// batches may (`request.batch_bytes`), up to 64 MiB.
-fn seed_bytes(request: &AccessRequest) -> usize {
-    request.batch_bytes.min(64 << 20)
-}
-
-/// Bytes one seeded row holds while its batch is written: its cell in the
-/// batch and in the table's row, and their entries.
-fn seed_row_bytes(cell_bytes: usize) -> usize {
-    2 * (cell_bytes + size_of::<ArrayValue>()) + 3 * size_of::<usize>()
-}
-
 /// Refuse a MAIN whose rows the session's grids do not all place: a
 /// `MODEL_DATA` the session creates is seeded in every row its grids place,
 /// and a row outside them would keep the `DATA` it was cloned from.
@@ -636,88 +618,6 @@ fn require_placed(
         )));
     }
     Ok(())
-}
-
-/// Write CASA's initial model ([`initial_model_visibility`]) into every
-/// row of a `MODEL_DATA` just installed, as CASA initializes the column
-/// when it adds it; returns the cells written. The install cloned `DATA`'s
-/// storage and values (the layout casacore is known to read, as applycal
-/// installs `CORRECTED_DATA`) and every cell is overwritten here, so once
-/// this returns no row of the model holds `DATA`; a pass then writes its
-/// own values over the seed. Each partition's rows are seeded in batches
-/// of at most `budget` bytes ([`seed_row_bytes`]), one mutation session a
-/// batch, so the seeding holds no list of MAIN's rows. Every MAIN row lies
-/// in one partition's grid ([`require_placed`], checked when the session
-/// opens).
-fn seed_model(
-    ms: &mut MeasurementSet,
-    lock: &mut Option<TableWriteLock>,
-    observation: &Msv2Observation,
-    budget: usize,
-) -> Result<usize, ObservationError> {
-    let catalogue = observation.catalogue();
-    let mut seeded = 0;
-    for (entry, partition) in catalogue.partitions.iter().zip(&observation.partitions) {
-        let shape = [entry.correlations.len(), entry.frequencies_hz.len()];
-        let cell_bytes = (shape[0] * shape[1] * size_of::<Complex32>()).max(1);
-        let seed = ArrayValue::Complex32(ArrayD::from_shape_fn(IxDyn(&shape), |at| {
-            initial_model_visibility(entry.correlations[at[0]].casacore_code())
-        }));
-        let rows_per_batch = (budget / seed_row_bytes(cell_bytes)).max(1);
-        let mut rows = partition
-            .grid
-            .cells
-            .iter()
-            .filter(|row| **row != NO_ROW)
-            .map(|row| *row as usize);
-        loop {
-            let batch: Vec<usize> = rows.by_ref().take(rows_per_batch).collect();
-            if batch.is_empty() {
-                break;
-            }
-            let plan = MeasurementSetWritePlan::selected_row_mutation(
-                batch.clone(),
-                vec![MeasurementSetWriteColumnPlan {
-                    name: "MODEL_DATA".to_string(),
-                    bytes_per_row: cell_bytes,
-                    mode: MeasurementSetColumnWriteMode::Replace,
-                    storage_manager: MeasurementSetColumnStorage::Persisted,
-                    tile_shape: None,
-                    create_source_column: None,
-                }],
-                MeasurementSetWriteResources {
-                    available_bytes: batch.len() * cell_bytes,
-                    maximum_live_batches: 1,
-                    tiled_column_buffer_bytes:
-                        casa_tables::streamed_tiled::STREAMING_TILED_COLUMN_BUFFER_BYTES,
-                },
-            )
-            .map_err(storage)?;
-            let held = lock.take().expect("MAIN's write lock is held");
-            let mut session =
-                MeasurementSetWriteSession::start_selected_row_mutation_holding(ms, plan, held)
-                    .map_err(storage)?;
-            seeded += batch.len();
-            session
-                .write_mutation_batch(
-                    ms,
-                    MeasurementSetMutationBatch {
-                        columns: vec![MeasurementSetMutationColumnBatch {
-                            name: "MODEL_DATA".to_string(),
-                            values: MeasurementSetMutationColumnValues::Arrays(vec![
-                                seed.clone();
-                                batch.len()
-                            ]),
-                        }],
-                        row_indices: batch,
-                    },
-                )
-                .map_err(storage)?;
-            let (_, held) = session.finish_mutation_holding().map_err(storage)?;
-            *lock = Some(held);
-        }
-    }
-    Ok(seeded)
 }
 
 /// The scratch column `target` writes, if any, and whether the session
@@ -771,7 +671,9 @@ fn clear(
 /// applycal adds `CORRECTED_DATA`. `CORRECTED_DATA`'s storage is installed
 /// by the updater's mutation, cloned from `DATA` values included, as CASA
 /// seeds it, so rows a pass skips read as uncorrected; `MODEL_DATA` is
-/// installed and seeded with CASA's initial model by [`seed_model`].
+/// installed and seeded directly with CASA's initial model by
+/// [`tiled_update::install_seeded_tiled_model`] (or [`StandardScratch`] when
+/// `DATA` uses `StandardStMan`).
 fn add_column(ms: &mut MeasurementSet, target: &ResolvedTarget) -> Result<(), ObservationError> {
     let Some((column, true)) = scratch(ms, target)? else {
         return Ok(());
@@ -905,49 +807,86 @@ impl Msv2Updater<'_> {
         let mut writer = self.update.writer();
         writer.hold(&self.update.path, self.update.rows)?;
         let Writer { ms, lock, .. } = &mut *writer;
-        let mut columns = Vec::with_capacity(self.columns.len());
-        for (column, value) in self.columns.iter().zip(values) {
-            let (cells, read) = column_cells(ms, column, value, &present, &window)?;
-            self.report.units_read += read;
-            columns.push(cells);
-        }
-        let rows: Vec<usize> = present.iter().map(|(_, row)| *row).collect();
-        mutate(
-            ms,
-            lock,
-            observation,
-            &self.request,
-            &self.targets,
-            &rows,
-            |session, writer| {
-                let mut written = 0;
-                while written < rows.len() {
-                    let end = written + session.next_mutation_rows().map_err(storage)?.len();
-                    let batch_columns = self
-                        .columns
-                        .iter()
-                        .zip(&mut columns)
-                        .map(|(column, cells)| MeasurementSetMutationColumnBatch {
-                            name: column.name.clone(),
-                            values: MeasurementSetMutationColumnValues::Arrays(
-                                cells.drain(..end - written).collect(),
-                            ),
-                        })
-                        .collect();
-                    session
-                        .write_mutation_batch(
-                            writer,
-                            MeasurementSetMutationBatch {
-                                row_indices: rows[written..end].to_vec(),
-                                columns: batch_columns,
-                            },
-                        )
-                        .map_err(storage)?;
-                    written = end;
+        if !present.is_empty() {
+            let mut fallbacks: Vec<(&Column, &PatchValues<'_>)> = Vec::new();
+            let mut fallback_targets: Vec<ResolvedTarget> = Vec::new();
+            for ((column, target), value) in self.columns.iter().zip(&self.targets).zip(values) {
+                if matches!(value, PatchValues::Visibilities { .. }) {
+                    let applied = match tiled_update::try_patch_tiled_visibilities(
+                        ms.main_table_mut(),
+                        lock.as_mut().expect("MAIN is locked"),
+                        &column.name,
+                        value,
+                        &present,
+                        &window,
+                    ) {
+                        Ok(applied) => applied,
+                        Err(error) => {
+                            if let Some(mut held) = lock.take() {
+                                held.record_write();
+                                drop(held);
+                            }
+                            return Err(error);
+                        }
+                    };
+                    if applied {
+                        let read = present
+                            .iter()
+                            .filter(|(sample, _)| !covers_whole(column, value, *sample, &window))
+                            .count();
+                        self.report.units_read += read;
+                        continue;
+                    }
                 }
-                Ok(())
-            },
-        )?;
+                fallbacks.push((column, value));
+                fallback_targets.push(target.clone());
+            }
+            if !fallbacks.is_empty() {
+                let mut columns = Vec::with_capacity(fallbacks.len());
+                for &(column, value) in &fallbacks {
+                    let (cells, read) = column_cells(ms, column, value, &present, &window)?;
+                    self.report.units_read += read;
+                    columns.push(cells);
+                }
+                let rows: Vec<usize> = present.iter().map(|(_, row)| *row).collect();
+                mutate(
+                    ms,
+                    lock,
+                    observation,
+                    &self.request,
+                    &fallback_targets,
+                    &rows,
+                    |session, writer| {
+                        let mut written = 0;
+                        while written < rows.len() {
+                            let end =
+                                written + session.next_mutation_rows().map_err(storage)?.len();
+                            let batch_columns = fallbacks
+                                .iter()
+                                .zip(&mut columns)
+                                .map(|((column, _), cells)| MeasurementSetMutationColumnBatch {
+                                    name: column.name.clone(),
+                                    values: MeasurementSetMutationColumnValues::Arrays(
+                                        cells.drain(..end - written).collect(),
+                                    ),
+                                })
+                                .collect();
+                            session
+                                .write_mutation_batch(
+                                    writer,
+                                    MeasurementSetMutationBatch {
+                                        row_indices: rows[written..end].to_vec(),
+                                        columns: batch_columns,
+                                    },
+                                )
+                                .map_err(storage)?;
+                            written = end;
+                        }
+                        Ok(())
+                    },
+                )?;
+            }
+        }
         self.report.batches += 1;
         self.report.samples += present.len();
         self.report.unaddressed += unaddressed;
@@ -1003,13 +942,13 @@ fn product_indices(
 }
 
 /// The part of a MAIN cell a batch covers.
-struct Window<'a> {
-    first_channel: usize,
-    channels: usize,
-    products: &'a [usize],
-    correlations: usize,
+pub(super) struct Window<'a> {
+    pub(super) first_channel: usize,
+    pub(super) channels: usize,
+    pub(super) products: &'a [usize],
+    pub(super) correlations: usize,
     /// Every channel and product of the cell.
-    whole: bool,
+    pub(super) whole: bool,
 }
 
 /// Refuse, before anything is written, a change the store cannot make:

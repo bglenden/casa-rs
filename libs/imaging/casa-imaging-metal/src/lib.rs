@@ -41,11 +41,11 @@ mod unavailable;
 use casa_imaging_operator::ConvolutionFunctionSet;
 
 #[cfg(all(target_os = "macos", not(coverage)))]
-pub use backend::MetalBackend;
+pub use backend::{DeviceKernels, MetalBackend};
 /// The rows and noise terms [`MetalBackend::add_cell_noise`] reads.
 pub use casa_numerics::cell_noise::{MetalNoiseRow, MetalNoiseTerm};
 #[cfg(not(all(target_os = "macos", not(coverage))))]
-pub use unavailable::MetalBackend;
+pub use unavailable::{DeviceKernels, MetalBackend};
 
 /// The `tracing` target of the event a backend made with stage timing logs
 /// when it drops: its dispatches, samples and sub-blocks, the kernel cells
@@ -104,14 +104,15 @@ const HOST_TABLE_BYTES: u64 = 256;
 /// map's first allocation.
 const KERNEL_BASE_BYTES: u64 = 1024;
 
-/// The most memory one backend holds for its copies of `cf`'s kernel
-/// cells, which a pass admits for every backend it makes (#793 review):
+/// The most memory one [`DeviceKernels`] store (shared across every
+/// [`MetalBackend`] in a pass serving `cf`, #794) holds for its copies of
+/// `cf`'s kernel cells:
 /// the taps of every cell the set can lend, in a device arena reserved
 /// whole from the set's footprint at the first upload, so it never grows
 /// past them; a device table record per cell; and the host's norm tables
-/// and table map ([`ConvolutionFunctionSet::tap_footprint`]). A backend
-/// that meets only some cells holds less; `MetalBackend::kernel_bytes_held`
-/// says how much.
+/// and table map ([`ConvolutionFunctionSet::tap_footprint`]). A store that
+/// meets only some cells holds less; [`DeviceKernels::bytes_held`] says how
+/// much.
 #[must_use]
 pub fn kernel_bytes(cf: &dyn ConvolutionFunctionSet) -> u64 {
     let footprint = cf.tap_footprint();

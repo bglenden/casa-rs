@@ -13,20 +13,24 @@
 //! writers without a separate target write it.
 
 use std::mem::size_of;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use casa_core::measures::direction::DirectionRef;
 use casa_core::measures::{EpochView, MjdHighPrec};
-use casa_core::{ArrayValue, ScalarValue, Value};
+use casa_core::{ArrayValue, PrimitiveType, ScalarValue};
 use casa_measures::table_measures::{MeasureType, TableMeasDesc};
 use casa_observation::{AntennaId, Observation, ObservationError, PointingSeries};
-use casa_tables::{ColumnOverrides, GeneratedArrayColumn, GeneratedScalarColumn, Table};
+use casa_tables::{
+    ColumnOverrides, ColumnType, GeneratedArrayColumn, GeneratedScalarColumn, Table, TableOptions,
+};
 use ndarray::{ArrayD, ArrayView1};
 
 use super::pointing_plan::PointingPlan;
-use crate::observation_io::update::storage;
+use crate::observation_io::msv2::storage_bytes;
+use crate::observation_io::update::{request_error, storage};
 use crate::schema::{self, SubtableId};
-use crate::subtable_rows::{b, f, i, row_from_defs, s, subtable_mut};
+use crate::subtable_rows::subtable_mut;
 use crate::{MeasurementSet, SubtableColumnOverrides};
 
 /// One gathered `POINTING` row, its times in MJD seconds; its coefficients,
@@ -45,12 +49,133 @@ struct Row {
     terms: usize,
 }
 
-/// About the bytes a `POINTING` row holds in the created MeasurementSet's
-/// table until it is saved (#950), as the counting laws measure it.
-pub(super) const TABLE_ROW_BYTES: usize = 2_560;
-
 /// StandardStMan's buckets and metadata when generating the POINTING cells.
 pub(super) const GENERATED_TABLE_WORKSPACE_BYTES: usize = 64 << 10;
+
+/// Rows read per block from a preserved scalar column in POINTING.
+pub(super) const SCALAR_BLOCK_ROWS: usize = 512;
+
+/// Maximum rows read per block from a preserved array column in POINTING.
+pub(super) const ARRAY_BLOCK_ROWS: usize = 512;
+
+/// Payload byte cap per block when probing large preserved array columns.
+pub(super) const ARRAY_BLOCK_BYTES: usize = 256 << 10;
+
+/// Directory storage byte threshold above which non-SSM scalar `NAME` reads
+/// fall back to single-row blocks.
+const LARGE_NON_SSM_NAME_BYTES: usize = 64 << 10;
+
+/// SSM indirect array file bytes per row above which preserved array reads
+/// probe cell shapes before reading a block (`256 * 512 = 128 KiB <= ARRAY_BLOCK_BYTES`).
+const PROBE_ARRAY_FILE_BYTES_PER_ROW: usize = 256;
+
+/// Generated `POINTING` column overrides and the deferred failure state for
+/// streaming cell generators invoked during `save_with_column_overrides`.
+pub(super) struct GeneratedPointing {
+    subtables: SubtableColumnOverrides,
+    failure: Arc<Failure>,
+}
+
+impl GeneratedPointing {
+    fn empty() -> Self {
+        Self {
+            subtables: SubtableColumnOverrides::new(),
+            failure: Arc::new(Failure::default()),
+        }
+    }
+
+    pub(super) fn subtables(&self) -> &SubtableColumnOverrides {
+        &self.subtables
+    }
+
+    pub(super) fn check(&self) -> Result<(), ObservationError> {
+        match self.failure.take() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Failure {
+    failed: AtomicBool,
+    error: Mutex<Option<ObservationError>>,
+}
+
+impl Failure {
+    fn is_failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
+    fn record(&self, error: ObservationError) {
+        let mut guard = self.error.lock().expect("pointing failure mutex");
+        if guard.is_none() {
+            *guard = Some(error);
+            self.failed.store(true, Ordering::Release);
+        }
+    }
+
+    fn take(&self) -> Option<ObservationError> {
+        self.error.lock().expect("pointing failure mutex").take()
+    }
+}
+
+enum Slot<T> {
+    Ready(Option<T>),
+    Taken,
+}
+
+struct RowBlock<T> {
+    segment: usize,
+    first: usize,
+    slots: Vec<Slot<T>>,
+}
+
+impl<T> RowBlock<T> {
+    fn new() -> Self {
+        Self {
+            segment: 0,
+            first: 0,
+            slots: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.slots = Vec::new();
+    }
+
+    fn take(
+        &mut self,
+        segment: usize,
+        row: usize,
+        load: impl FnOnce() -> Result<Vec<Option<T>>, ObservationError>,
+    ) -> Result<Option<T>, ObservationError> {
+        if self.segment == segment && row >= self.first && row - self.first < self.slots.len() {
+            let index = row - self.first;
+            if let Slot::Ready(value) = std::mem::replace(&mut self.slots[index], Slot::Taken) {
+                if index + 1 == self.slots.len() {
+                    self.clear();
+                }
+                return Ok(value);
+            }
+        }
+        let loaded = load()?;
+        let len = loaded.len();
+        let mut iter = loaded.into_iter().map(Slot::Ready);
+        let first = match iter.next() {
+            Some(Slot::Ready(value)) => value,
+            _ => None,
+        };
+        if len <= 1 {
+            self.clear();
+            return Ok(first);
+        }
+        self.segment = segment;
+        self.first = row;
+        self.slots = std::iter::once(Slot::Taken).chain(iter).collect();
+        Ok(first)
+    }
+}
 
 /// The bytes the writer holds for `samples` gathered samples of
 /// `coefficients` coefficients in all: it reserves exactly that and
@@ -93,111 +218,517 @@ impl Gathered {
     }
 }
 
+struct Preserved {
+    rows: usize,
+    table: Arc<Table>,
+    antennas: Vec<i32>,
+    scalar_rows: usize,
+    name_rows: usize,
+    probe_shapes: [bool; 2],
+}
+
+impl Preserved {
+    fn open(source: &Table, antennas: &[i32]) -> Result<Self, ObservationError> {
+        let valid_antenna = source
+            .schema()
+            .and_then(|s| s.column("ANTENNA_ID"))
+            .is_some_and(|col| {
+                matches!(col.column_type(), ColumnType::Scalar)
+                    && col.data_type() == Some(PrimitiveType::Int32)
+            });
+        if !valid_antenna {
+            return Err(request_error("POINTING ANTENNA_ID is not int32"));
+        }
+        let path = source
+            .path()
+            .ok_or_else(|| request_error("preserved MSv2 POINTING table has no path"))?;
+        let table = Arc::new(Table::open(TableOptions::new(path)).map_err(storage)?);
+        let rows = source.row_count();
+        let dm_info = table.data_manager_info();
+        let manager_for = |name: &str| {
+            dm_info
+                .iter()
+                .find(|dm| dm.columns.iter().any(|col| col == name))
+        };
+        let total_storage = storage_bytes(path);
+        let name_dm = manager_for("NAME");
+        let large_non_ssm_name = name_dm.is_some_and(|dm| dm.dm_type != "StandardStMan")
+            && total_storage > LARGE_NON_SSM_NAME_BYTES;
+        let name_rows = if large_non_ssm_name {
+            1
+        } else {
+            SCALAR_BLOCK_ROWS
+        };
+        let shares_large_ism = large_non_ssm_name
+            && name_dm.is_some_and(|dm| dm.dm_type == "IncrementalStMan" && dm.columns.len() > 1);
+        let scalar_rows = if shares_large_ism {
+            1
+        } else {
+            SCALAR_BLOCK_ROWS
+        };
+        let probe_array = |name: &str| match manager_for(name) {
+            Some(dm) if dm.dm_type == "StandardStMan" => {
+                let indirect = path.join(format!("table.f{}i", dm.seq_nr));
+                std::fs::metadata(indirect).is_ok_and(|meta| {
+                    meta.len() > (rows.saturating_mul(PROBE_ARRAY_FILE_BYTES_PER_ROW) as u64)
+                })
+            }
+            Some(_) => true,
+            None => false,
+        };
+        let probe_shapes = [probe_array("DIRECTION"), probe_array("TARGET")];
+        Ok(Self {
+            rows,
+            table,
+            antennas: antennas.to_vec(),
+            scalar_rows,
+            name_rows,
+            probe_shapes,
+        })
+    }
+
+    fn has_column(&self, column: &str) -> bool {
+        self.table
+            .schema()
+            .is_some_and(|schema| schema.contains_column(column))
+    }
+
+    fn read_scalar_block(
+        &self,
+        column: &str,
+        local_row: usize,
+        block_size: usize,
+    ) -> Result<Vec<Option<ScalarValue>>, ObservationError> {
+        let end = self.rows.min(local_row.saturating_add(block_size));
+        let indices: Vec<usize> = (local_row..end).collect();
+        self.table
+            .column_accessor(column)
+            .map_err(storage)?
+            .scalar_cells_owned_for_rows(&indices)
+            .map_err(storage)
+    }
+
+    fn read_array_block(
+        &self,
+        column: &str,
+        array_index: usize,
+        local_row: usize,
+    ) -> Result<Vec<Option<ArrayValue>>, ObservationError> {
+        let accessor = self.table.column_accessor(column).map_err(storage)?;
+        let count = if self.probe_shapes[array_index] {
+            let candidates: Vec<usize> = (local_row..self.rows.min(local_row + 64)).collect();
+            let shapes = accessor
+                .array_shapes_uncached(&candidates)
+                .map_err(storage)?;
+            let max_cell = shapes
+                .iter()
+                .flatten()
+                .map(|shape| shape.iter().copied().fold(8usize, usize::saturating_mul))
+                .max()
+                .unwrap_or(16)
+                .max(16);
+            (ARRAY_BLOCK_BYTES / max_cell).clamp(1, candidates.len())
+        } else {
+            (self.rows - local_row).min(ARRAY_BLOCK_ROWS)
+        };
+        let indices: Vec<usize> = (local_row..local_row + count).collect();
+        accessor
+            .array_cells_owned_uncached(&indices)
+            .map_err(storage)
+    }
+}
+
+enum Segment {
+    Preserved(Preserved),
+    Gathered { gathered: Gathered, terms: usize },
+}
+
+impl Segment {
+    fn rows(&self) -> usize {
+        match self {
+            Self::Preserved(preserved) => preserved.rows,
+            Self::Gathered { gathered, .. } => gathered.rows.len(),
+        }
+    }
+}
+
+struct Sources {
+    starts: Vec<usize>,
+    segments: Vec<Segment>,
+    total_rows: usize,
+}
+
+impl Sources {
+    fn new(segments: Vec<Segment>) -> Self {
+        let mut starts = Vec::with_capacity(segments.len());
+        let mut total_rows = 0usize;
+        for segment in &segments {
+            starts.push(total_rows);
+            total_rows += segment.rows();
+        }
+        Self {
+            starts,
+            segments,
+            total_rows,
+        }
+    }
+
+    fn locate(&self, row: usize) -> (usize, &Segment, usize) {
+        let index = self.starts.partition_point(|&start| start <= row) - 1;
+        (index, &self.segments[index], row - self.starts[index])
+    }
+
+    fn all_gathered(&self) -> bool {
+        self.segments
+            .iter()
+            .all(|segment| matches!(segment, Segment::Gathered { .. }))
+    }
+}
+
 /// Write `inputs`' pointing, as their plans carry it, into `ms`'s
 /// `POINTING`, input after input, each input's antennas as the output
-/// numbers them. Reads of one input that hold the same sample (an MSv4's
-/// datasets each hold their antennas' pointing) write it once: a sample is
-/// the k-th at its antenna and time, and different samples there are
-/// refused. Samples of different inputs are all written. Every input's
-/// directions must be in one frame.
+/// numbers them. Preserved MSv2 rows and gathered MSv4 rows both stream
+/// through `SubtableColumnOverrides` during save rather than retaining
+/// row records in memory. Every input's directions must be in one frame.
 pub(super) fn write(
     ms: &mut MeasurementSet,
     inputs: &[Pointed<'_>],
-) -> Result<SubtableColumnOverrides, ObservationError> {
+) -> Result<GeneratedPointing, ObservationError> {
     if let Some(first) = inputs.first()
         && first.plan.empty_optional_schema()
     {
-        // CASA starts with the first table's description. No inputs in
-        // this plan supply rows, so its optional columns remain empty.
-        let source = first
-            .msv2
-            .expect("preserved MSv2 pointing")
-            .measurement_set()
-            .subtable(SubtableId::Pointing)
-            .expect("planned POINTING schema");
-        let schema = source.schema().expect("planned schema");
-        let mut table = Table::with_schema(schema.clone());
-        *table.keywords_mut() = source.keywords().clone();
-        table.set_info(source.info().clone());
-        for column in schema.columns() {
-            if let Some(keywords) = source.column_keywords(column.name()) {
-                table.set_column_keywords(column.name(), keywords.clone());
-            }
-        }
-        *subtable_mut(ms, SubtableId::Pointing).map_err(storage)? = table;
-        return Ok(SubtableColumnOverrides::new());
+        return copy_empty_optional_schema(ms, first);
     }
-    if let [input] = inputs
-        && !input.plan.preserved()
-    {
-        return generated(ms, input);
-    }
-    // Preserving MSv2 storage decorations belongs here, inside its adapter's
-    // writer; no task reads or reconstructs pointing payload itself.
+    let mut segments = Vec::with_capacity(inputs.len());
+    let mut had_rows = false;
+    let mut frame = None;
     for input in inputs {
         if input.plan.preserved() {
-            copy_msv2(ms, input)?;
-        } else {
-            write_series(ms, std::slice::from_ref(input))?;
+            if let Some(segment) = prepare_preserved(ms, input, had_rows, &mut frame)? {
+                segments.push(Segment::Preserved(segment));
+                had_rows = true;
+            }
+        } else if let Some(segment) = prepare_gathered(ms, input, &mut frame)? {
+            segments.push(segment);
+            had_rows = true;
         }
     }
-    Ok(SubtableColumnOverrides::new())
+    if segments.is_empty() {
+        return Ok(GeneratedPointing::empty());
+    }
+    let sources = Arc::new(Sources::new(segments));
+    let failure = Arc::new(Failure::default());
+    let columns = if sources.all_gathered() {
+        gathered_only_overrides(&sources)
+    } else {
+        streamed_overrides(&sources, &failure)
+    };
+    let mut subtables = SubtableColumnOverrides::new();
+    subtables.insert(SubtableId::Pointing, columns);
+    Ok(GeneratedPointing { subtables, failure })
 }
 
-/// Move the compact MSv4 rows and coefficients into the subtable's column
-/// generators. The existing StandardStMan writer requests cells as it writes
-/// each column, so neither the rows nor the encoded array cells accumulate.
-fn generated(
+fn copy_empty_optional_schema(
+    ms: &mut MeasurementSet,
+    first: &Pointed<'_>,
+) -> Result<GeneratedPointing, ObservationError> {
+    // CASA starts with the first table's description. No inputs in
+    // this plan supply rows, so its optional columns remain empty.
+    let source = first
+        .msv2
+        .expect("preserved MSv2 pointing")
+        .measurement_set()
+        .subtable(SubtableId::Pointing)
+        .expect("planned POINTING schema");
+    let schema = source.schema().expect("planned schema");
+    let mut table = Table::with_schema(schema.clone());
+    *table.keywords_mut() = source.keywords().clone();
+    table.set_info(source.info().clone());
+    for column in schema.columns() {
+        if let Some(keywords) = source.column_keywords(column.name()) {
+            table.set_column_keywords(column.name(), keywords.clone());
+        }
+    }
+    *subtable_mut(ms, SubtableId::Pointing).map_err(storage)? = table;
+    Ok(GeneratedPointing::empty())
+}
+
+fn prepare_preserved(
     ms: &mut MeasurementSet,
     input: &Pointed<'_>,
-) -> Result<SubtableColumnOverrides, ObservationError> {
-    let mut subtables = SubtableColumnOverrides::new();
-    let (gathered, frame) = gather_input(input)?;
-    let Some(frame) = frame else {
-        return Ok(subtables);
+    had_rows: bool,
+    frame: &mut Option<DirectionRef>,
+) -> Result<Option<Preserved>, ObservationError> {
+    let source = input
+        .msv2
+        .expect("preserved MSv2 pointing")
+        .measurement_set();
+    let Some(source) = source.subtable(SubtableId::Pointing) else {
+        return Ok(None);
     };
+    if source.row_count() == 0 {
+        return Ok(None);
+    }
+    if let Some(own_frame) = input.plan.frame() {
+        if frame.is_some_and(|known| known != own_frame) {
+            return Err(ObservationError::Unsupported {
+                what: "writing MSv2 pointing of inputs in different frames",
+            });
+        }
+        *frame = Some(own_frame);
+    }
+    let table = subtable_mut(ms, SubtableId::Pointing).map_err(storage)?;
+    for column in schema::pointing::REQUIRED_COLUMNS {
+        if let Some(keywords) = source.column_keywords(column.name) {
+            if had_rows && table.column_keywords(column.name) != Some(keywords) {
+                return Err(request_error(
+                    "POINTING column metadata differs between inputs (#939)",
+                ));
+            }
+            table.set_column_keywords(column.name, keywords.clone());
+        }
+    }
+    Ok(Some(Preserved::open(source, input.antennas)?))
+}
+
+fn prepare_gathered(
+    ms: &mut MeasurementSet,
+    input: &Pointed<'_>,
+    frame: &mut Option<DirectionRef>,
+) -> Result<Option<Segment>, ObservationError> {
+    let (gathered, own_frame) = gather_input(input)?;
+    let Some(own_frame) = own_frame else {
+        return Ok(None);
+    };
+    if frame.is_some_and(|known| known != own_frame) {
+        return Err(ObservationError::Unsupported {
+            what: "writing MSv2 pointing of inputs in different frames",
+        });
+    }
+    *frame = Some(own_frame);
     write_frame(
         subtable_mut(ms, SubtableId::Pointing).map_err(storage)?,
-        frame,
+        own_frame,
     )?;
-    let row_count = gathered.rows.len();
+    if gathered.rows.is_empty() {
+        return Ok(None);
+    }
     let terms = gathered.terms();
-    let gathered = Arc::new(gathered);
-    let mut columns = ColumnOverrides::for_row_count(row_count);
+    Ok(Some(Segment::Gathered { gathered, terms }))
+}
+
+fn gathered_scalar(segment: &Segment, local_row: usize, column: &str) -> ScalarValue {
+    let Segment::Gathered { gathered, terms } = segment else {
+        unreachable!("gathered scalar extracted from preserved segment");
+    };
+    let row = &gathered.rows[local_row];
+    match column {
+        "ANTENNA_ID" => ScalarValue::Int32(row.antenna.0 as i32),
+        "TIME" => ScalarValue::Float64(f64::from_bits(row.time_bits)),
+        "INTERVAL" => ScalarValue::Float64(row.interval_s),
+        "TIME_ORIGIN" => ScalarValue::Float64(row.origin_s),
+        "NAME" => ScalarValue::String(String::new()),
+        "NUM_POLY" => ScalarValue::Int32(*terms as i32 - 1),
+        "TRACKING" => ScalarValue::Bool(true),
+        _ => unreachable!("unknown gathered pointing column {column}"),
+    }
+}
+
+fn gathered_only_overrides(sources: &Arc<Sources>) -> ColumnOverrides {
+    let total_rows = sources.total_rows;
+    let mut columns = ColumnOverrides::for_row_count(total_rows);
     for (name, value) in [
         ("NAME", ScalarValue::String(String::new())),
-        ("NUM_POLY", ScalarValue::Int32(terms as i32 - 1)),
         ("TRACKING", ScalarValue::Bool(true)),
     ] {
         columns.insert_generated_scalar(
             name,
-            GeneratedScalarColumn::constant(row_count, Some(value)),
+            GeneratedScalarColumn::constant(total_rows, Some(value)),
         );
     }
-    let mut scalar = |name, extract: fn(&Row) -> ScalarValue| {
-        let gathered = Arc::clone(&gathered);
-        columns.insert_generated_scalar(
-            name,
-            GeneratedScalarColumn::new(row_count, move |row| Some(extract(&gathered.rows[row]))),
-        );
+    let first_terms = match sources.segments.first() {
+        Some(Segment::Gathered { terms, .. }) => Some(*terms),
+        _ => None,
     };
-    scalar("ANTENNA_ID", |row| ScalarValue::Int32(row.antenna.0 as i32));
-    scalar("TIME", |row| {
-        ScalarValue::Float64(f64::from_bits(row.time_bits))
-    });
-    scalar("INTERVAL", |row| ScalarValue::Float64(row.interval_s));
-    scalar("TIME_ORIGIN", |row| ScalarValue::Float64(row.origin_s));
-    for column in ["DIRECTION", "TARGET"] {
-        let gathered = Arc::clone(&gathered);
-        columns.insert_generated_array(
-            column,
-            GeneratedArrayColumn::new(row_count, move |row| {
-                Some(gathered.direction(&gathered.rows[row], terms))
+    if let Some(terms) = first_terms
+        && sources
+            .segments
+            .iter()
+            .all(|segment| matches!(segment, Segment::Gathered { terms: t, .. } if *t == terms))
+    {
+        columns.insert_generated_scalar(
+            "NUM_POLY",
+            GeneratedScalarColumn::constant(total_rows, Some(ScalarValue::Int32(terms as i32 - 1))),
+        );
+    } else {
+        let sources = Arc::clone(sources);
+        columns.insert_generated_scalar(
+            "NUM_POLY",
+            GeneratedScalarColumn::new(total_rows, move |row| {
+                let (_, segment, local_row) = sources.locate(row);
+                Some(gathered_scalar(segment, local_row, "NUM_POLY"))
             }),
         );
     }
-    subtables.insert(SubtableId::Pointing, columns);
-    Ok(subtables)
+    for name in ["ANTENNA_ID", "TIME", "INTERVAL", "TIME_ORIGIN"] {
+        let sources = Arc::clone(sources);
+        columns.insert_generated_scalar(
+            name,
+            GeneratedScalarColumn::new(total_rows, move |row| {
+                let (_, segment, local_row) = sources.locate(row);
+                Some(gathered_scalar(segment, local_row, name))
+            }),
+        );
+    }
+    for column in ["DIRECTION", "TARGET"] {
+        let sources = Arc::clone(sources);
+        columns.insert_generated_array(
+            column,
+            GeneratedArrayColumn::new(total_rows, move |row| {
+                let (_, segment, local_row) = sources.locate(row);
+                let Segment::Gathered { gathered, terms } = segment else {
+                    unreachable!("gathered array extracted from preserved segment");
+                };
+                Some(gathered.direction(&gathered.rows[local_row], *terms))
+            }),
+        );
+    }
+    columns
+}
+
+fn antenna_id_override(sources: &Arc<Sources>, failure: &Arc<Failure>) -> GeneratedScalarColumn {
+    let total_rows = sources.total_rows;
+    let sources = Arc::clone(sources);
+    let failure = Arc::clone(failure);
+    let block = Mutex::new(RowBlock::<ScalarValue>::new());
+    GeneratedScalarColumn::new(total_rows, move |row| {
+        if failure.is_failed() {
+            return None;
+        }
+        let (seg_idx, segment, local_row) = sources.locate(row);
+        let mut guard = block.lock().expect("pointing ANTENNA_ID block");
+        match segment {
+            Segment::Gathered { .. } => {
+                guard.clear();
+                Some(gathered_scalar(segment, local_row, "ANTENNA_ID"))
+            }
+            Segment::Preserved(preserved) => {
+                let cell = match guard.take(seg_idx, local_row, || {
+                    preserved.read_scalar_block("ANTENNA_ID", local_row, preserved.scalar_rows)
+                }) {
+                    Ok(cell) => cell,
+                    Err(error) => {
+                        failure.record(error);
+                        return None;
+                    }
+                };
+                let id = match cell {
+                    Some(ScalarValue::Int32(id)) => id,
+                    _ => {
+                        failure.record(request_error("POINTING ANTENNA_ID is not int32"));
+                        return None;
+                    }
+                };
+                if id < 0 {
+                    Some(ScalarValue::Int32(id))
+                } else if let Some(&mapped) = preserved.antennas.get(id as usize) {
+                    Some(ScalarValue::Int32(mapped))
+                } else {
+                    failure.record(request_error("POINTING names an unknown antenna"));
+                    None
+                }
+            }
+        }
+    })
+}
+
+fn streamed_overrides(sources: &Arc<Sources>, failure: &Arc<Failure>) -> ColumnOverrides {
+    let total_rows = sources.total_rows;
+    let mut columns = ColumnOverrides::for_row_count(total_rows);
+    columns.insert_generated_scalar("ANTENNA_ID", antenna_id_override(sources, failure));
+    for name in [
+        "INTERVAL",
+        "NAME",
+        "NUM_POLY",
+        "TIME",
+        "TIME_ORIGIN",
+        "TRACKING",
+    ] {
+        let sources = Arc::clone(sources);
+        let failure = Arc::clone(failure);
+        let block = Mutex::new(RowBlock::<ScalarValue>::new());
+        columns.insert_generated_scalar(
+            name,
+            GeneratedScalarColumn::new(total_rows, move |row| {
+                if failure.is_failed() {
+                    return None;
+                }
+                let (seg_idx, segment, local_row) = sources.locate(row);
+                let mut guard = block.lock().expect("pointing scalar block");
+                match segment {
+                    Segment::Gathered { .. } => {
+                        guard.clear();
+                        Some(gathered_scalar(segment, local_row, name))
+                    }
+                    Segment::Preserved(preserved) => {
+                        if !preserved.has_column(name) {
+                            return None;
+                        }
+                        let block_size = if name == "NAME" {
+                            preserved.name_rows
+                        } else {
+                            preserved.scalar_rows
+                        };
+                        match guard.take(seg_idx, local_row, || {
+                            preserved.read_scalar_block(name, local_row, block_size)
+                        }) {
+                            Ok(value) => value,
+                            Err(error) => {
+                                failure.record(error);
+                                None
+                            }
+                        }
+                    }
+                }
+            }),
+        );
+    }
+    for (array_index, name) in ["DIRECTION", "TARGET"].into_iter().enumerate() {
+        let sources = Arc::clone(sources);
+        let failure = Arc::clone(failure);
+        let block = Mutex::new(RowBlock::<ArrayValue>::new());
+        columns.insert_generated_array(
+            name,
+            GeneratedArrayColumn::new(total_rows, move |row| {
+                if failure.is_failed() {
+                    return None;
+                }
+                let (seg_idx, segment, local_row) = sources.locate(row);
+                let mut guard = block.lock().expect("pointing array block");
+                match segment {
+                    Segment::Gathered { gathered, terms } => {
+                        guard.clear();
+                        Some(gathered.direction(&gathered.rows[local_row], *terms))
+                    }
+                    Segment::Preserved(preserved) => {
+                        if !preserved.has_column(name) {
+                            return None;
+                        }
+                        match guard.take(seg_idx, local_row, || {
+                            preserved.read_array_block(name, array_index, local_row)
+                        }) {
+                            Ok(value) => value,
+                            Err(error) => {
+                                failure.record(error);
+                                None
+                            }
+                        }
+                    }
+                }
+            }),
+        );
+    }
+    columns
 }
 
 fn write_frame(table: &mut Table, frame: DirectionRef) -> Result<(), ObservationError> {
@@ -206,98 +737,6 @@ fn write_frame(table: &mut Table, frame: DirectionRef) -> Result<(), Observation
             TableMeasDesc::new_fixed(column, MeasureType::Direction, frame.as_str())
                 .write(table)
                 .map_err(storage)?;
-        }
-    }
-    Ok(())
-}
-
-fn copy_msv2(ms: &mut MeasurementSet, input: &Pointed<'_>) -> Result<(), ObservationError> {
-    let source = input
-        .msv2
-        .expect("preserved MSv2 pointing")
-        .measurement_set();
-    let Some(source) = source.subtable(SubtableId::Pointing) else {
-        return Ok(());
-    };
-    let table = subtable_mut(ms, SubtableId::Pointing).map_err(storage)?;
-    if source.row_count() == 0 {
-        return Ok(());
-    }
-    for column in schema::pointing::REQUIRED_COLUMNS {
-        if let Some(keywords) = source.column_keywords(column.name) {
-            if table.row_count() > 0 && table.column_keywords(column.name) != Some(keywords) {
-                return Err(crate::observation_io::update::request_error(
-                    "POINTING column metadata differs between inputs (#939)",
-                ));
-            }
-            table.set_column_keywords(column.name, keywords.clone());
-        }
-    }
-    for row in source.rows().map_err(storage)? {
-        let mut row = row.clone();
-        let antenna = match row.get("ANTENNA_ID") {
-            Some(casa_core::Value::Scalar(casa_core::ScalarValue::Int32(id))) => *id,
-            _ => {
-                return Err(crate::observation_io::update::request_error(
-                    "POINTING ANTENNA_ID is not int32",
-                ));
-            }
-        };
-        // -1 is CASA's all-antennas row, which remains -1.
-        if antenna >= 0 {
-            let mapped = *input.antennas.get(antenna as usize).ok_or_else(|| {
-                crate::observation_io::update::request_error("POINTING names an unknown antenna")
-            })?;
-            *row.get_mut("ANTENNA_ID").expect("checked antenna") = i(mapped);
-        }
-        table.add_row(row).map_err(storage)?;
-    }
-    Ok(())
-}
-
-fn write_series(ms: &mut MeasurementSet, inputs: &[Pointed<'_>]) -> Result<(), ObservationError> {
-    let mut gathered = Vec::with_capacity(inputs.len());
-    let mut frame = None;
-    for input in inputs {
-        let (own, own_frame) = gather_input(input)?;
-        if let Some(own_frame) = own_frame {
-            if frame.is_some_and(|known| known != own_frame) {
-                return Err(ObservationError::Unsupported {
-                    what: "writing MSv2 pointing of inputs in different frames",
-                });
-            }
-            frame = Some(own_frame);
-        }
-        gathered.push(own);
-    }
-    let Some(frame) = frame else {
-        return Ok(());
-    };
-    let terms = gathered
-        .iter()
-        .flat_map(|own| own.rows.iter().map(|row| row.terms))
-        .max()
-        .unwrap_or(1);
-    let table = subtable_mut(ms, SubtableId::Pointing).map_err(storage)?;
-    write_frame(table, frame)?;
-    for own in &gathered {
-        for row in &own.rows {
-            let direction = Value::Array(own.direction(row, terms));
-            let values = row_from_defs(
-                schema::pointing::REQUIRED_COLUMNS,
-                &[
-                    ("ANTENNA_ID", i(row.antenna.0 as i32)),
-                    ("TIME", f(f64::from_bits(row.time_bits))),
-                    ("INTERVAL", f(row.interval_s)),
-                    ("NAME", s("")),
-                    ("NUM_POLY", i(terms as i32 - 1)),
-                    ("TIME_ORIGIN", f(row.origin_s)),
-                    ("DIRECTION", direction.clone()),
-                    ("TARGET", direction),
-                    ("TRACKING", b(true)),
-                ],
-            );
-            table.add_row(values).map_err(storage)?;
         }
     }
     Ok(())

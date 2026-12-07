@@ -202,15 +202,16 @@ pub(super) fn transform_array_write_plan(
             + 5 * std::mem::size_of::<usize>(),
         storage_alignment_rows: None,
     };
-    let (flag_category_shapes, largest_input_category) = plan_flag_category_shapes(
-        input,
-        selected_rows,
-        selected_ddids,
-        &dimensions,
-        correlations.is_some() || polarization.is_some(),
-        (groups, metadata_budget, metadata_work),
-        (combined, regrid),
-    )?;
+    let (flag_category_shapes, largest_input_category, flag_category_defined) =
+        plan_flag_category_shapes(
+            input,
+            selected_rows,
+            selected_ddids,
+            &dimensions,
+            correlations.is_some() || polarization.is_some(),
+            (groups, metadata_budget, metadata_work),
+            (combined, regrid),
+        )?;
     let io_error = |error: MsSelectionError| MsTransformError::WriteMeasurementSet {
         path: input_path.display().to_string(),
         reason: error.to_string(),
@@ -233,7 +234,7 @@ pub(super) fn transform_array_write_plan(
     let raw_row_count = source_time_groups.map_or(source_count, |groups| {
         groups.iter().map(|group| group.rows.len()).sum()
     });
-    let input_batch_rows = transform_input_batch_rows(
+    let mut input_batch_rows = transform_input_batch_rows(
         raw_row_count,
         resources,
         dimensions.values(),
@@ -245,6 +246,47 @@ pub(super) fn transform_array_write_plan(
         metadata_work,
     )
     .map_err(io_error)?;
+    input_batch_rows.flag_category_defined = flag_category_defined;
+    let columns = build_transform_array_columns(
+        (&shapes, flag_category_shapes, weight_shapes, lag_shapes),
+        (spectra, visibility, regrid),
+        (output_rows, tile.as_ref()),
+    );
+    let writer = MeasurementSetWritePlan::variable_array_creation(
+        output_rows,
+        columns,
+        transform_scalar_column_plans(output_schema),
+        resources,
+    )
+    .map_err(|error| MsTransformError::WriteMeasurementSet {
+        path: input_path.display().to_string(),
+        reason: error.to_string(),
+    })?;
+    let writer = if let Some(tile) = tile {
+        writer.with_array_default_tiles(|name| tile.default_for(name))
+    } else {
+        writer
+    };
+    Ok((writer, input_batch_rows))
+}
+
+fn build_transform_array_columns(
+    (shapes, flag_category_shapes, weight_shapes, lag_shapes): (
+        &[MeasurementSetArrayShapePlan],
+        Vec<MeasurementSetArrayShapePlan>,
+        Vec<MeasurementSetArrayShapePlan>,
+        Vec<MeasurementSetArrayShapePlan>,
+    ),
+    (spectra, visibility, regrid): (
+        &SpectrumProjection,
+        &VisibilityColumns,
+        Option<&regrid::Plan>,
+    ),
+    (output_rows, tile): (usize, Option<&output_layout::OutputTiling>),
+) -> Vec<MeasurementSetArrayColumnPlan> {
+    if output_rows == 0 {
+        return Vec::new();
+    }
     let visibility_tile = shapes
         .first()
         .map(|shape| shape.tile_shape.clone())
@@ -253,7 +295,7 @@ pub(super) fn transform_array_write_plan(
         MeasurementSetArrayColumnPlan {
             name: "FLAG".to_string(),
             value_type: StreamedTiledShapeValueType::Bool,
-            shapes: shapes.clone(),
+            shapes: shapes.to_vec(),
             storage_manager: MeasurementSetColumnStorage::TiledShape,
         },
         MeasurementSetArrayColumnPlan {
@@ -289,7 +331,7 @@ pub(super) fn transform_array_write_plan(
         columns.push(MeasurementSetArrayColumnPlan {
             name: name.to_string(),
             value_type: StreamedTiledShapeValueType::Float32,
-            shapes: shapes.clone(),
+            shapes: shapes.to_vec(),
             storage_manager: MeasurementSetColumnStorage::TiledShape,
         });
     }
@@ -298,7 +340,7 @@ pub(super) fn transform_array_write_plan(
         let shapes = if independent_lag && column.source == OptionalMainColumn::LagData {
             lag_shapes.clone()
         } else {
-            shapes.clone()
+            shapes.to_vec()
         };
         columns.push(MeasurementSetArrayColumnPlan {
             name: column.output.name().to_string(),
@@ -307,28 +349,10 @@ pub(super) fn transform_array_write_plan(
             storage_manager: MeasurementSetColumnStorage::TiledShape,
         });
     }
-    if output_rows == 0 {
-        columns.clear();
-    }
     if let Some(tile) = tile {
         tile.apply(&mut columns);
     }
-    let writer = MeasurementSetWritePlan::variable_array_creation(
-        output_rows,
-        columns,
-        transform_scalar_column_plans(output_schema),
-        resources,
-    )
-    .map_err(|error| MsTransformError::WriteMeasurementSet {
-        path: input_path.display().to_string(),
-        reason: error.to_string(),
-    })?;
-    let writer = if let Some(tile) = tile {
-        writer.with_array_default_tiles(|name| tile.default_for(name))
-    } else {
-        writer
-    };
-    Ok((writer, input_batch_rows))
+    columns
 }
 
 pub(super) const STANDARD_SPECTRA: [&str; 2] = ["WEIGHT_SPECTRUM", "SIGMA_SPECTRUM"];
@@ -557,6 +581,7 @@ pub(super) fn keep_unflagged_rows(
 pub(super) struct TransformInputBatches {
     pub(super) admitted: usize,
     pub(super) visibility: usize,
+    pub(super) flag_category_defined: bool,
 }
 
 impl TransformInputBatches {
@@ -635,6 +660,7 @@ pub(super) fn transform_input_batch_rows<'a>(
     Ok(TransformInputBatches {
         admitted: plan.rows_per_block,
         visibility: work.read_rows(target_rows, bytes_per_row).min(target_rows),
+        flag_category_defined: false,
     })
 }
 
@@ -650,7 +676,7 @@ pub(super) fn plan_flag_category_shapes(
         TimeWork<'_>,
     ),
     (combined, regrid): (Option<CombinedArrayRows<'_>>, Option<&regrid::Plan>),
-) -> Result<(Vec<MeasurementSetArrayShapePlan>, usize), MsTransformError> {
+) -> Result<(Vec<MeasurementSetArrayShapePlan>, usize, bool), MsTransformError> {
     let main = input.main_table();
     let default_categories = match main
         .column_keywords("FLAG_CATEGORY")
@@ -689,6 +715,9 @@ pub(super) fn plan_flag_category_shapes(
     } else {
         optional_array_shapes(input, selected_rows, groups, "FLAG_CATEGORY", budget, work)?
     };
+    let any_defined = shapes
+        .iter()
+        .any(|shape| shape.as_deref().is_some_and(|dims| !dims.contains(&0)));
     for (index, ((original, ddid), &row)) in shapes
         .into_iter()
         .zip(selected_ddids)
@@ -744,7 +773,7 @@ pub(super) fn plan_flag_category_shapes(
             }
         })
         .collect();
-    Ok((plans, largest_input))
+    Ok((plans, largest_input, any_defined))
 }
 
 pub(super) fn plan_lag_shapes(

@@ -59,7 +59,11 @@ impl<'a> MvcState<'a> {
         &mut self,
         run: &mut Run<'_>,
         taylor: MajorCycleCompletion,
-        (terms, results): (Vec<ModelDeltaTerm>, Reservation),
+        (terms, dense, results): (
+            Vec<ModelDeltaTerm>,
+            Vec<casa_imaging_deconvolution::DenseModelPlane>,
+            Reservation,
+        ),
         last: bool,
     ) -> Result<MajorCycleCompletion, ImagingError> {
         let shape = taylor.normal_state().shape();
@@ -72,7 +76,7 @@ impl<'a> MvcState<'a> {
             ModelLifecycle::new(self.spec.taylor_problem, ModelStoragePlan::resident(cells)?);
         let (old_normal, model) = taylor.into_parts();
         drop(old_normal);
-        let prepared = lifecycle.prepare_final_model(model, terms)?;
+        let prepared = lifecycle.prepare_final_updates(model, terms, dense)?;
         let cube = self.cube.as_ref().ok_or(ImagingError::Unsupported {
             reason: "MVC cube state is absent",
         })?;

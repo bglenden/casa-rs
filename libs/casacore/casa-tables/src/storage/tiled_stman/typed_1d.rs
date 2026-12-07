@@ -11,11 +11,11 @@ pub(crate) fn load_tiled_column_rows_1d_typed(
     bound_cols: &[(usize, &PlainColumnEntry)],
     target_desc_idx: usize,
     selected_rows: &[usize],
-) -> Result<SelectedArray1DCells, StorageError> {
+) -> Result<Option<SelectedArray1DCells>, StorageError> {
     let TiledReadHeader {
         variant, header, ..
     } = read_metadata.header(dm.seq_nr)?;
-    let (tile_header, target_col_idx) = tile_target(
+    let (tiles, bound_idx) = column_target(
         variant,
         Cow::Borrowed(header),
         table_desc,
@@ -23,8 +23,19 @@ pub(crate) fn load_tiled_column_rows_1d_typed(
         target_desc_idx,
         (dm.seq_nr, selected_rows),
     )?;
-    let header = &*tile_header;
     let col_desc = &table_desc.columns[target_desc_idx];
+    let target_col_idx = match tiles.roles[bound_idx] {
+        TiledColumnRole::Data(tile) => tile,
+        TiledColumnRole::Coord { .. } => return Ok(None),
+        TiledColumnRole::Id => {
+            return Err(StorageError::FormatMismatch(format!(
+                "column '{}' is a {} id column, not a 1-D array column",
+                col_desc.col_name,
+                variant.manager_name()
+            )));
+        }
+    };
+    let header = &*tiles.header;
     let dt = header.col_data_types[target_col_idx];
     let elem_size = tile_element_size(dt);
     if elem_size == 0 {
@@ -65,6 +76,7 @@ pub(crate) fn load_tiled_column_rows_1d_typed(
                 selected_rows.len(),
                 patches_by_cube,
             )
+            .map(Some)
         }
         TiledVariant::Shape {
             nr_used_row_map,
@@ -87,7 +99,8 @@ pub(crate) fn load_tiled_column_rows_1d_typed(
                 cube_map,
                 pos_map,
             },
-        ),
+        )
+        .map(Some),
         _ => Err(StorageError::FormatMismatch(format!(
             "typed selected 1-D reads for column {} require TiledColumnStMan or TiledShapeStMan",
             col_desc.col_name
@@ -105,11 +118,11 @@ pub(crate) fn fill_tiled_column_rows_1d_typed(
     target_desc_idx: usize,
     selected_rows: &[usize],
     destination: SelectedArray1DCellsMut<'_>,
-) -> Result<SelectedArray1DShape, StorageError> {
+) -> Result<Option<SelectedArray1DShape>, StorageError> {
     let TiledReadHeader {
         variant, header, ..
     } = read_metadata.header(dm.seq_nr)?;
-    let (tile_header, target_col_idx) = tile_target(
+    let (tiles, bound_idx) = column_target(
         variant,
         Cow::Borrowed(header),
         table_desc,
@@ -117,8 +130,19 @@ pub(crate) fn fill_tiled_column_rows_1d_typed(
         target_desc_idx,
         (dm.seq_nr, selected_rows),
     )?;
-    let header = &*tile_header;
     let col_desc = &table_desc.columns[target_desc_idx];
+    let target_col_idx = match tiles.roles[bound_idx] {
+        TiledColumnRole::Data(tile) => tile,
+        TiledColumnRole::Coord { .. } => return Ok(None),
+        TiledColumnRole::Id => {
+            return Err(StorageError::FormatMismatch(format!(
+                "column '{}' is a {} id column, not a 1-D array column",
+                col_desc.col_name,
+                variant.manager_name()
+            )));
+        }
+    };
+    let header = &*tiles.header;
     let dt = header.col_data_types[target_col_idx];
     let elem_size = tile_element_size(dt);
     if elem_size == 0 {
@@ -159,6 +183,7 @@ pub(crate) fn fill_tiled_column_rows_1d_typed(
                 patches_by_cube,
                 destination,
             )
+            .map(Some)
         }
         TiledVariant::Shape {
             nr_used_row_map,
@@ -182,7 +207,8 @@ pub(crate) fn fill_tiled_column_rows_1d_typed(
                 pos_map,
             },
             destination,
-        ),
+        )
+        .map(Some),
         _ => Err(StorageError::FormatMismatch(format!(
             "typed selected 1-D reads for column {} require TiledColumnStMan or TiledShapeStMan",
             col_desc.col_name

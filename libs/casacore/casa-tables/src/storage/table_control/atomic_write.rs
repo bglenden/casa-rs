@@ -58,6 +58,17 @@ impl<'a> StagedTableDat<'a> {
         Self::prepare(table, table.join(TABLE_CONTROL_FILE), true)
     }
 
+    pub(crate) fn verify_existing_regular(table: &Path) -> Result<(), StorageError> {
+        if !table.exists() {
+            return Err(StorageError::MissingPath(table.to_path_buf()));
+        }
+        let destination = table.join(TABLE_CONTROL_FILE);
+        if existing_access(&destination)?.is_none() {
+            return Err(StorageError::MissingControlFile(destination));
+        }
+        Ok(())
+    }
+
     pub(super) fn prepare(
         table: &'a Path,
         destination: PathBuf,

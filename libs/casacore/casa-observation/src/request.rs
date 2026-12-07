@@ -627,10 +627,15 @@ pub struct PartitionEstimate {
     pub scratch_bytes_per_sample: usize,
     /// Fixed budget for decoded storage retained between adjacent batches.
     pub chunk_row_cache_bytes: usize,
-    /// Tiled MSv2 storage scratch while it reads a batch. Callers reserve
-    /// this beside the payload and cursor allocation governed by
-    /// [`AccessRequest::batch_bytes`]. Other readers supply zero here.
+    /// Storage-layer decode scratch while a single lane reads a batch
+    /// (MSv2 tiled storage scratch or MSv4 chunk decode staging). Callers
+    /// reserve this beside the payload and cursor allocation governed by
+    /// [`AccessRequest::batch_bytes`].
     pub io_staging_bytes: usize,
+    /// Marginal transient staging memory per additional parallel chunk-decode
+    /// worker beyond the calling thread (`0` for adapters that decode
+    /// serially, such as MSv2).
+    pub decode_lane_bytes: usize,
     /// Whole times per full batch under the budget.
     pub times_per_batch: usize,
     /// Batches in the traversal.

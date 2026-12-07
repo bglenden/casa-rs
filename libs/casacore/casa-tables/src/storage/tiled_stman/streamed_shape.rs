@@ -293,10 +293,18 @@ impl StreamingTiledShapeWriter {
         values: &[bool],
     ) -> Result<(), StorageError> {
         self.require_value_type(StreamedTiledShapeValueType::Bool)?;
-        let assemble_started = Instant::now();
-        let encoded: Vec<u8> = values.iter().map(|&value| u8::from(value)).collect();
-        self.assemble_seconds += assemble_started.elapsed().as_secs_f64();
-        self.push_encoded_row(cell_shape, &encoded)
+        self.push_encoded_row(cell_shape, tile_values_as_bytes(values))
+    }
+
+    /// Append `row_count` boolean cells packed `[row][cell...]` in casacore axis order.
+    pub fn push_bool_rows(
+        &mut self,
+        cell_shape: &[usize],
+        row_count: usize,
+        values: &[bool],
+    ) -> Result<(), StorageError> {
+        self.require_value_type(StreamedTiledShapeValueType::Bool)?;
+        self.push_encoded_rows(cell_shape, row_count, tile_values_as_bytes(values))
     }
 
     pub fn push_f32_row(
@@ -305,6 +313,9 @@ impl StreamingTiledShapeWriter {
         values: &[f32],
     ) -> Result<(), StorageError> {
         self.require_value_type(StreamedTiledShapeValueType::Float32)?;
+        if self.big_endian == cfg!(target_endian = "big") {
+            return self.push_encoded_row(cell_shape, tile_values_as_bytes(values));
+        }
         let assemble_started = Instant::now();
         let mut encoded = vec![0u8; values.len() * 4];
         for (idx, &value) in values.iter().enumerate() {
@@ -318,6 +329,27 @@ impl StreamingTiledShapeWriter {
         self.push_encoded_row(cell_shape, &encoded)
     }
 
+    /// Append `row_count` Float32 cells packed `[row][cell...]` in casacore axis order.
+    pub fn push_f32_rows(
+        &mut self,
+        cell_shape: &[usize],
+        row_count: usize,
+        values: &[f32],
+    ) -> Result<(), StorageError> {
+        self.require_value_type(StreamedTiledShapeValueType::Float32)?;
+        if self.big_endian == cfg!(target_endian = "big") {
+            return self.push_encoded_rows(cell_shape, row_count, tile_values_as_bytes(values));
+        }
+        let big_endian = self.big_endian;
+        self.push_be_chunked_rows(cell_shape, row_count, values, 4, move |dst, value| {
+            if big_endian {
+                write_f32_be(dst, value);
+            } else {
+                write_f32_le(dst, value);
+            }
+        })
+    }
+
     /// Append one Int32 cell in casacore axis order.
     pub fn push_i32_row(
         &mut self,
@@ -325,6 +357,9 @@ impl StreamingTiledShapeWriter {
         values: &[i32],
     ) -> Result<(), StorageError> {
         self.require_value_type(StreamedTiledShapeValueType::Int32)?;
+        if self.big_endian == cfg!(target_endian = "big") {
+            return self.push_encoded_row(cell_shape, tile_values_as_bytes(values));
+        }
         let assemble_started = Instant::now();
         let mut encoded = Vec::with_capacity(size_of_val(values));
         for &value in values {
@@ -344,6 +379,9 @@ impl StreamingTiledShapeWriter {
         values: &[f64],
     ) -> Result<(), StorageError> {
         self.require_value_type(StreamedTiledShapeValueType::Float64)?;
+        if self.big_endian == cfg!(target_endian = "big") {
+            return self.push_encoded_row(cell_shape, tile_values_as_bytes(values));
+        }
         let assemble_started = Instant::now();
         let mut encoded = vec![0u8; values.len() * 8];
         for (idx, &value) in values.iter().enumerate() {
@@ -355,6 +393,27 @@ impl StreamingTiledShapeWriter {
         }
         self.assemble_seconds += assemble_started.elapsed().as_secs_f64();
         self.push_encoded_row(cell_shape, &encoded)
+    }
+
+    /// Append `row_count` Float64 cells packed `[row][cell...]` in casacore axis order.
+    pub fn push_f64_rows(
+        &mut self,
+        cell_shape: &[usize],
+        row_count: usize,
+        values: &[f64],
+    ) -> Result<(), StorageError> {
+        self.require_value_type(StreamedTiledShapeValueType::Float64)?;
+        if self.big_endian == cfg!(target_endian = "big") {
+            return self.push_encoded_rows(cell_shape, row_count, tile_values_as_bytes(values));
+        }
+        let big_endian = self.big_endian;
+        self.push_be_chunked_rows(cell_shape, row_count, values, 8, move |dst, value| {
+            if big_endian {
+                write_f64_be(dst, value);
+            } else {
+                write_f64_le(dst, value);
+            }
+        })
     }
 
     pub fn push_complex32_row(
@@ -375,22 +434,53 @@ impl StreamingTiledShapeWriter {
         self.push_encoded_row(cell_shape, &encoded)
     }
 
+    /// Append `row_count` Complex32 cells packed `[row][cell...]` in casacore axis order.
+    pub fn push_complex32_rows(
+        &mut self,
+        cell_shape: &[usize],
+        row_count: usize,
+        values: &[Complex32],
+    ) -> Result<(), StorageError> {
+        self.require_value_type(StreamedTiledShapeValueType::Complex32)?;
+        if self.big_endian == cfg!(target_endian = "big") {
+            return self.push_encoded_rows(cell_shape, row_count, tile_values_as_bytes(values));
+        }
+        let big_endian = self.big_endian;
+        self.push_be_chunked_rows(cell_shape, row_count, values, 8, move |dst, value| {
+            write_complex32_component_bytes(dst, value, big_endian);
+        })
+    }
+
     /// Append an undefined variable-shape cell using casacore's dummy cube 0.
     pub fn push_undefined_row(&mut self) -> Result<(), StorageError> {
-        if self.rows_written >= self.row_count {
+        self.push_undefined_rows(1)
+    }
+
+    /// Append `row_count` undefined variable-shape cells using casacore's dummy cube 0.
+    pub fn push_undefined_rows(&mut self, row_count: usize) -> Result<(), StorageError> {
+        let end = self.rows_written.checked_add(row_count).ok_or_else(|| {
+            StorageError::FormatMismatch("streamed TiledShape row count overflows usize".into())
+        })?;
+        if end > self.row_count {
             return Err(StorageError::FormatMismatch(format!(
                 "streamed TiledShape writer received too many rows: expected {}",
                 self.row_count
             )));
         }
-        let global_row = self.rows_written as u32;
-        let position = if self.cube_map.last() == Some(&0) {
+        if row_count == 0 {
+            return Ok(());
+        }
+        let first_global_row = self.rows_written as u32;
+        let first_position = if self.cube_map.last() == Some(&0) {
             self.pos_map.last().copied().unwrap_or(0).saturating_add(1)
         } else {
             0
         };
-        self.append_row_mapping(global_row, 0, position)?;
-        self.rows_written += 1;
+        let count = u32::try_from(row_count).map_err(|_| {
+            StorageError::FormatMismatch("streamed TiledShape row count exceeds u32::MAX".into())
+        })?;
+        self.append_row_mapping_run(first_global_row, 0, first_position, count)?;
+        self.rows_written = end;
         Ok(())
     }
 
@@ -477,12 +567,62 @@ impl StreamingTiledShapeWriter {
         }
     }
 
+    fn push_be_chunked_rows<T: Copy>(
+        &mut self,
+        cell_shape: &[usize],
+        row_count: usize,
+        values: &[T],
+        elem_bytes: usize,
+        mut write_elem: impl FnMut(&mut [u8], T),
+    ) -> Result<(), StorageError> {
+        let cell_nelem = cell_shape.iter().product::<usize>();
+        let expected_elems = row_count.checked_mul(cell_nelem).ok_or_else(|| {
+            StorageError::FormatMismatch("streamed TiledShape batch size overflows usize".into())
+        })?;
+        if row_count == 0 || cell_nelem == 0 {
+            return self.push_encoded_rows(cell_shape, row_count, &[]);
+        }
+        if values.len() != expected_elems {
+            return Err(StorageError::FormatMismatch(format!(
+                "streamed TiledShape batch has {} bytes, expected {} for {row_count} rows of shape {cell_shape:?}",
+                values.len() * elem_bytes,
+                expected_elems * elem_bytes,
+            )));
+        }
+        let row_bytes = cell_nelem * elem_bytes;
+        let chunk_rows = (65_536 / row_bytes.max(1)).clamp(1, row_count);
+        let mut encoded = vec![0u8; chunk_rows * row_bytes];
+        for rows in values.chunks(chunk_rows * cell_nelem) {
+            let rows_in_chunk = rows.len() / cell_nelem;
+            let bytes = rows_in_chunk * row_bytes;
+            let assemble_started = Instant::now();
+            for (idx, &value) in rows.iter().enumerate() {
+                write_elem(&mut encoded[idx * elem_bytes..], value);
+            }
+            self.assemble_seconds += assemble_started.elapsed().as_secs_f64();
+            self.push_encoded_rows(cell_shape, rows_in_chunk, &encoded[..bytes])?;
+        }
+        Ok(())
+    }
+
     fn push_encoded_row(
         &mut self,
         cell_shape: &[usize],
         encoded: &[u8],
     ) -> Result<(), StorageError> {
-        if self.rows_written >= self.row_count {
+        self.push_encoded_rows(cell_shape, 1, encoded)
+    }
+
+    fn push_encoded_rows(
+        &mut self,
+        cell_shape: &[usize],
+        row_count: usize,
+        encoded: &[u8],
+    ) -> Result<(), StorageError> {
+        let total_rows = self.rows_written.checked_add(row_count).ok_or_else(|| {
+            StorageError::FormatMismatch("streamed TiledShape row count overflows usize".into())
+        })?;
+        if total_rows > self.row_count {
             return Err(StorageError::FormatMismatch(format!(
                 "streamed TiledShape writer received too many rows: expected {}",
                 self.row_count
@@ -494,44 +634,66 @@ impl StreamingTiledShapeWriter {
             ))
         })?;
         let cube = &mut self.cubes[cube_index];
-        if cube.rows_written >= cube.row_count {
+        let cube_rows = cube.rows_written.checked_add(row_count).ok_or_else(|| {
+            StorageError::FormatMismatch("streamed TiledShape cube row count overflows".into())
+        })?;
+        if cube_rows > cube.row_count {
             return Err(StorageError::FormatMismatch(format!(
                 "streamed TiledShape received too many rows for shape {cell_shape:?}: expected {}",
                 cube.row_count
             )));
         }
-        let expected_bytes =
-            cube.cell_shape.iter().product::<usize>() * self.value_type.elem_size();
+        let row_bytes = cube.cell_shape.iter().product::<usize>() * self.value_type.elem_size();
+        let expected_bytes = row_bytes.checked_mul(row_count).ok_or_else(|| {
+            StorageError::FormatMismatch("streamed TiledShape batch byte size overflows".into())
+        })?;
         if encoded.len() != expected_bytes {
             return Err(StorageError::FormatMismatch(format!(
                 "streamed TiledShape row has {} bytes, expected {expected_bytes} for shape {cell_shape:?}",
                 encoded.len()
             )));
         }
+        if row_count == 0 {
+            return Ok(());
+        }
 
-        let global_row = self.rows_written as u32;
-        let pos_in_cube = cube.rows_written as u32;
+        let first_global_row = self.rows_written as u32;
+        let first_pos_in_cube = cube.rows_written as u32;
+        let count = u32::try_from(row_count).map_err(|_| {
+            StorageError::FormatMismatch("streamed TiledShape batch exceeds u32::MAX".into())
+        })?;
         let write_started = Instant::now();
-        cube.write_row(self.value_type, encoded, &mut self.tile_row)?;
+        cube.write_rows(self.value_type, row_count, encoded, &mut self.tile_row)?;
         self.write_seconds += write_started.elapsed().as_secs_f64();
-        self.rows_written += 1;
-        self.append_row_mapping(global_row, (cube_index + 1) as u32, pos_in_cube)?;
+        self.rows_written = total_rows;
+        self.append_row_mapping_run(
+            first_global_row,
+            (cube_index + 1) as u32,
+            first_pos_in_cube,
+            count,
+        )?;
         Ok(())
     }
 
-    fn append_row_mapping(
+    fn append_row_mapping_run(
         &mut self,
-        global_row: u32,
+        first_global_row: u32,
         cube: u32,
-        position: u32,
+        first_position: u32,
+        count: u32,
     ) -> Result<(), StorageError> {
+        if count == 0 {
+            return Ok(());
+        }
+        let last_global_row = first_global_row + (count - 1);
+        let last_position = first_position + (count - 1);
         let extends_last = self.row_map.last().is_some_and(|&last_row| {
             self.cube_map.last() == Some(&cube)
-                && last_row + 1 == global_row
+                && last_row + 1 == first_global_row
                 && self
                     .pos_map
                     .last()
-                    .is_some_and(|&last_pos| last_pos + 1 == position)
+                    .is_some_and(|&last_pos| last_pos + 1 == first_position)
         });
         let map_entries_after = self.row_map.len() + usize::from(!extends_last);
         let map_bytes_after = map_entries_after
@@ -548,12 +710,12 @@ impl StreamingTiledShapeWriter {
             )));
         }
         if extends_last {
-            *self.row_map.last_mut().expect("checked row-map entry") = global_row;
-            *self.pos_map.last_mut().expect("checked position entry") = position;
+            *self.row_map.last_mut().expect("checked row-map entry") = last_global_row;
+            *self.pos_map.last_mut().expect("checked position entry") = last_position;
         } else {
-            self.row_map.push(global_row);
+            self.row_map.push(last_global_row);
             self.cube_map.push(cube);
-            self.pos_map.push(position);
+            self.pos_map.push(last_position);
         }
         self.max_resident_bytes = self
             .max_resident_bytes

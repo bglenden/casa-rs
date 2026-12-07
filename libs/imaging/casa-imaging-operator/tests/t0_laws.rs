@@ -680,3 +680,274 @@ fn boxcar_kernel_is_adjoint_in_both_precisions() {
         adjoint_operator_law(operator, precision, 1, 1.);
     }
 }
+
+struct ScopedRunner(usize);
+
+impl casa_imaging_operator::TaskRunner for ScopedRunner {
+    fn run_mut<T: Send, E: Send>(
+        &self,
+        items: &mut [T],
+        op: impl Fn(usize, &mut T) -> Result<(), E> + Send + Sync,
+    ) -> Result<(), E> {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        if self.0 <= 1 || items.len() <= 1 {
+            return items
+                .iter_mut()
+                .enumerate()
+                .try_for_each(|(i, item)| op(i, item));
+        }
+        let next = AtomicUsize::new(0);
+        let first_err: Mutex<Option<(usize, E)>> = Mutex::new(None);
+        let worker_slots: Vec<Mutex<Option<(usize, &mut T)>>> = items
+            .iter_mut()
+            .enumerate()
+            .map(|(i, item)| Mutex::new(Some((i, item))))
+            .collect();
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..self.0.min(worker_slots.len()) {
+                handles.push(scope.spawn(|| {
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::AcqRel);
+                        if idx >= worker_slots.len() {
+                            break;
+                        }
+                        if let Some((i, item)) = worker_slots[idx].lock().unwrap().take()
+                            && let Err(err) = op(i, item)
+                        {
+                            let mut guard = first_err.lock().unwrap();
+                            if guard.as_ref().is_none_or(|(prev, _)| i < *prev) {
+                                *guard = Some((i, err));
+                            }
+                        }
+                    }
+                }));
+            }
+            for handle in handles {
+                handle.join().expect("worker joined");
+            }
+        });
+        first_err
+            .into_inner()
+            .unwrap()
+            .map_or(Ok(()), |(_, err)| Err(err))
+    }
+
+    fn parallelism(&self) -> usize {
+        self.0
+    }
+}
+
+fn assert_normal_images_bit_exact(label: &str, left: &NormalImages, right: &NormalImages) {
+    assert_eq!(left.first_plane, right.first_plane, "{label}: first_plane");
+    assert_eq!(left.pols, right.pols, "{label}: pols");
+    assert_eq!(left.data_terms, right.data_terms, "{label}: data_terms");
+    assert_eq!(left.psf_terms, right.psf_terms, "{label}: psf_terms");
+    assert_eq!(left.planes.len(), right.planes.len(), "{label}: planes len");
+    for (p, (lp, rp)) in left.planes.iter().zip(&right.planes).enumerate() {
+        for (k, (a, b)) in lp
+            .data
+            .iter()
+            .chain(&lp.psf)
+            .chain(&lp.weight)
+            .zip(rp.data.iter().chain(&rp.psf).chain(&rp.weight))
+            .enumerate()
+        {
+            assert_eq!(a.shape(), b.shape(), "{label} plane {p} image {k}");
+            assert!(
+                a.iter()
+                    .zip(b.iter())
+                    .all(|(x, y)| x.to_bits() == y.to_bits()),
+                "{label} plane {p} image {k}: bit mismatch"
+            );
+        }
+        assert_eq!(lp.sumwt.len(), rp.sumwt.len(), "{label} plane {p} sumwt");
+        assert!(
+            lp.sumwt
+                .iter()
+                .zip(&rp.sumwt)
+                .all(|(x, y)| x.to_bits() == y.to_bits()),
+            "{label} plane {p}: sumwt bit mismatch"
+        );
+    }
+}
+
+#[test]
+fn parallel_merge_finish_and_prepare_model_match_serial_bit_for_bit() {
+    use casa_imaging_operator::GridAccumulator;
+    let runner = ScopedRunner(4);
+    let stokes_iq = [
+        PolarizationCoordinate::StokesI,
+        PolarizationCoordinate::StokesQ,
+    ];
+    let configs = [
+        (
+            "taylor iq f64",
+            GridPrecision::F64,
+            Basis::Taylor {
+                terms: 2,
+                reference_hz: 1.0e9,
+            },
+            ModeSet::DATA_PSF,
+            &stokes_iq[..],
+        ),
+        (
+            "taylor iq f32",
+            GridPrecision::F32,
+            Basis::Taylor {
+                terms: 2,
+                reference_hz: 1.0e9,
+            },
+            ModeSet::DATA_PSF,
+            &stokes_iq[..],
+        ),
+        (
+            "constant single-image i f64",
+            GridPrecision::F64,
+            Basis::Constant,
+            ModeSet::DATA,
+            &STOKES_I[..],
+        ),
+        (
+            "cube 5-plane i f32",
+            GridPrecision::F32,
+            Basis::ChannelLocal { planes: 5 },
+            ModeSet::DATA_PSF,
+            &STOKES_I[..],
+        ),
+    ];
+    for (label, precision, basis, modes, requested) in configs {
+        let operator = operator(precision, basis, &XX_YY, requested);
+        let geom = operator.geometry();
+        let [nx, ny] = geom.grid_shape();
+        let planes = basis.planes();
+        let mut rng = Rng::new(736);
+        let placed = placements(geom, 400, planes, &mut rng);
+        let (values, weights) = samples(&placed, 2, &mut rng);
+
+        // Split placements into three overlapping strips matching region owners.
+        let split1 = ny / 3;
+        let split2 = (2 * ny) / 3;
+        let halo = 4;
+        let tiles = [
+            Tile {
+                origin: [0, 0],
+                shape: [nx, split1 + halo],
+            },
+            Tile {
+                origin: [0, split1 - halo],
+                shape: [nx, split2 - split1 + 2 * halo],
+            },
+            Tile {
+                origin: [0, split2 - halo],
+                shape: [nx, ny - split2 + halo],
+            },
+        ];
+        let mut owners = Vec::new();
+        for (which, tile) in tiles.iter().enumerate() {
+            let owned: Vec<_> = placed
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    let y = geom.locate(p.u, p.v, 100).y as usize;
+                    let owner = if y < split1 {
+                        0
+                    } else if y < split2 {
+                        1
+                    } else {
+                        2
+                    };
+                    owner == which
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let sub_placed: Vec<_> = owned.iter().map(|&i| placed[i]).collect();
+            let sub_vals: Vec<_> = owned
+                .iter()
+                .flat_map(|&i| values[i * 2..i * 2 + 2].iter().copied())
+                .collect();
+            let sub_wts: Vec<_> = owned
+                .iter()
+                .flat_map(|&i| weights[i * 2..i * 2 + 2].iter().copied())
+                .collect();
+            let sub_buf = buffer(&sub_placed, &sub_vals, &sub_wts, 2);
+            let mut acc = operator.accumulator(PlaneRange::new(0, planes), Some(*tile), modes);
+            let mut backend = CpuBackend::new();
+            for mode in [Mode::Data, Mode::Psf, Mode::Weight] {
+                if modes.contains(mode) {
+                    backend
+                        .apply(
+                            &sub_buf.block(),
+                            operator.cf(),
+                            Work::Grid {
+                                mode,
+                                acc: &mut acc,
+                            },
+                        )
+                        .expect("grid");
+                }
+            }
+            owners.push(acc);
+        }
+
+        let mut serial_merged = operator.accumulator(PlaneRange::new(0, planes), None, modes);
+        for owner in &owners {
+            serial_merged.merge_from(owner).expect("serial merge");
+        }
+        let mut parallel_merged = operator.accumulator(PlaneRange::new(0, planes), None, modes);
+        let owner_refs: Vec<&GridAccumulator> = owners.iter().collect();
+        parallel_merged
+            .merge_from_all_with(&owner_refs, &runner)
+            .expect("parallel merge");
+        assert_eq!(serial_merged, parallel_merged, "{label}: merge equality");
+
+        // Invalid merge leaves target untouched and unallocated.
+        let wrong = operator.accumulator(PlaneRange::new(0, planes), None, ModeSet::DATA);
+        let fresh = operator.accumulator(PlaneRange::new(0, planes), None, modes);
+        let mut check_invalid = operator.accumulator(PlaneRange::new(0, planes), None, modes);
+        if modes != ModeSet::DATA {
+            assert!(
+                check_invalid
+                    .merge_from_all_with(&[&owners[0], &wrong], &runner)
+                    .is_err()
+            );
+            assert_eq!(
+                check_invalid, fresh,
+                "{label}: invalid merge left target clean"
+            );
+        }
+
+        let serial_img = operator.finish(serial_merged).expect("serial finish");
+        let parallel_img = operator
+            .finish_with(parallel_merged, &runner)
+            .expect("parallel finish");
+        assert_normal_images_bit_exact(label, &serial_img, &parallel_img);
+
+        let model = ModelImages {
+            first_plane: 0,
+            planes: (0..planes)
+                .map(|_| ModelPlane {
+                    images: (0..basis.data_terms() * requested.len())
+                        .map(|_| Array2::from_shape_fn((IMAGE, IMAGE), |_| rng.signed() as f32))
+                        .collect(),
+                })
+                .collect(),
+        };
+        let prescale_planes: Vec<_> = (0..planes)
+            .map(|_| Array2::from_shape_fn((IMAGE, IMAGE), |_| 0.75 + 0.1 * rng.signed() as f32))
+            .collect();
+        for prescale in [ModelPrescale::Unit, ModelPrescale::Planes(&prescale_planes)] {
+            let serial_model = operator
+                .prepare_model(&model, prescale)
+                .expect("serial prepare");
+            let parallel_model = operator
+                .prepare_model_with(&model, prescale, &runner)
+                .expect("parallel prepare");
+            assert_eq!(
+                serial_model, parallel_model,
+                "{label}: prepare_model equality"
+            );
+        }
+    }
+}

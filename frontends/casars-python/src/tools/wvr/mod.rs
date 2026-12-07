@@ -110,6 +110,7 @@ impl PyWvr {
             max_distance_meters: maxdistm,
             minimum_neighbors: usize::try_from(minnumants).unwrap_or(usize::MAX),
             minimum_good_fraction: mingoodfrac,
+            dispersion_dir: std::env::var_os("WVRGCAL_DISPDIR").map(PathBuf::from),
         };
         let logfile = if logfile.is_empty() {
             "wvrgcal.log"

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! What writing a plan holds, admitted when the plan is made: beside what
 //! the plan keeps, the resident subtables and `HISTORY` until the save,
-//! plus the largest of the pointing gather (each input's in turn), the MAIN
-//! writers with one batch of every selected group and generated `POINTING`
-//! columns, and the largest ephemeris table, written once they are done.
-//! Every input
+//! plus the largest of the pointing gather/openings (each input's in turn),
+//! the MAIN writers with one batch of every selected group, retained
+//! `POINTING` stream sources, and streamed `POINTING` save workspace, and
+//! the largest ephemeris table, written once they are done. Every input
 //! partition's batch must hold one integration; the MAIN writers assemble
 //! their tile bands in memory when the budget holds them, and otherwise
 //! write each tile row in place.
@@ -116,30 +116,29 @@ pub(super) fn admit(
         .unwrap_or(0);
     let rows = msv2_rows::held_bytes(samples, cell);
     let held = CREATED_TABLES_BYTES + subtables_bytes(catalogue) + history_table_bytes(history);
-    let reads = pointing.iter().map(PointingPlan::peak).max().unwrap_or(0);
     // The ephemeris tables are written once MAIN's writers are done.
     let ephemerides = msv2_ephemeris::tables_bytes(catalogue);
-    let (materialized_pointing, generated_pointing) = match pointing {
-        [plan] if !plan.preserved() => {
-            // Gathering's peak already includes the compact rows that
-            // subsequently move into the column generators.
-            (0, plan.generated_table_bytes())
-        }
-        _ => (
-            pointing
-                .iter()
-                .map(PointingPlan::table_bytes)
-                .sum::<usize>(),
-            0,
-        ),
-    };
+    let empty_pointing_schema: usize = pointing.iter().map(PointingPlan::empty_schema_bytes).sum();
+    let mut retained_pointing = 0usize;
+    let mut pointing_gather_peak = 0usize;
+    for plan in pointing {
+        pointing_gather_peak =
+            pointing_gather_peak.max(retained_pointing.saturating_add(plan.gather_peak()));
+        retained_pointing = retained_pointing.saturating_add(plan.retained_bytes());
+    }
+    pointing_gather_peak = pointing_gather_peak.max(retained_pointing);
+    let pointing_save_workspace = pointing
+        .iter()
+        .map(PointingPlan::save_workspace_bytes)
+        .max()
+        .unwrap_or(0);
     let writing = |plan: &MeasurementSetWritePlan| {
         let writer = plan.maximum_resident_bytes() + rows;
         (
             writer,
-            held + materialized_pointing
-                + reads
-                    .max(writer + batch + generated_pointing)
+            held + empty_pointing_schema
+                + pointing_gather_peak
+                    .max(writer + retained_pointing + batch.max(pointing_save_workspace))
                     .max(ephemerides),
         )
     };

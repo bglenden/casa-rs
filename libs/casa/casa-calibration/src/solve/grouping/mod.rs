@@ -142,7 +142,7 @@ pub(crate) fn build_solve_groups_with_control(
         } else {
             SpectralWeights::new(ms, &ordered, options.combine)?
         };
-    let pipelined = overlap_inputs(ordered.len());
+    let pipelined = overlap_inputs(ordered.len(), control.max_workers);
     let batch_rows = 256;
     #[cfg(feature = "solve-test-hooks")]
     let batch_rows = if crate::solve_test_hooks::small_batches() {
@@ -269,13 +269,9 @@ pub(crate) fn build_solve_groups_with_control(
 pub(super) type BucketedRow<'a> = (&'a SelectedSolveRow, SolveBaseKey, SolveBucketKey);
 
 /// One reader and the calling accumulation thread, within the CPU budget.
-fn overlap_inputs(rows: usize) -> bool {
+fn overlap_inputs(rows: usize, max_workers: Option<usize>) -> bool {
     let available = std::thread::available_parallelism().map_or(1, usize::from);
-    let requested = std::env::var("RAYON_NUM_THREADS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(available);
+    let requested = max_workers.filter(|n| *n > 0).unwrap_or(available);
     rows > 256 && available.min(requested) >= 2
 }
 

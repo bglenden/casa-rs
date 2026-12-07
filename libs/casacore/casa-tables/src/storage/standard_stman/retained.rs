@@ -73,22 +73,33 @@ pub(in crate::storage) struct StandardReadMetadata {
     managers: HashMap<u32, RetainedScalarLayout>,
 }
 
+fn string_buckets_size(header: &SsmHeader, indices: &[SsmIndex]) -> usize {
+    if header.last_string_bucket < 0 {
+        return 0;
+    }
+    let data_buckets: usize = indices.iter().map(|index| index.bucket_number.len()).sum();
+    let non_string = data_buckets
+        .saturating_add(header.nr_idx_buckets as usize)
+        .saturating_add(header.nr_free_buckets as usize);
+    let string_buckets = (header.nr_buckets as usize).saturating_sub(non_string);
+    string_buckets.saturating_mul(header.bucket_size as usize)
+}
+
+pub(in crate::storage) fn string_bucket_bytes_from_file(path: &Path) -> Option<usize> {
+    let mut file = DataFile::open(path).ok()?;
+    let header = parse_ssm_header(&mut file).ok()?;
+    if header.last_string_bucket < 0 {
+        return Some(0);
+    }
+    let indices = parse_ssm_indices(&mut file, &header).ok()?;
+    Some(string_buckets_size(&header, &indices))
+}
+
 impl StandardReadMetadata {
     pub(in crate::storage) fn open(table: &Path, layout: &TableDatContents) -> Self {
         let mut retained = Self::default();
-        let scalar_bindings = layout
-            .column_set
-            .columns
-            .iter()
-            .zip(&layout.table_desc.columns)
-            .filter(|(_, descriptor)| !descriptor.is_array && !descriptor.is_record())
-            .map(|(binding, _)| binding.dm_seq_nr);
         for manager in &layout.column_set.data_managers {
-            if manager.type_name != "StandardStMan"
-                || !scalar_bindings
-                    .clone()
-                    .any(|sequence| sequence == manager.seq_nr)
-            {
+            if manager.type_name != "StandardStMan" {
                 continue;
             }
             let path = table.join(format!("{TABLE_DATA_FILE_PREFIX}{}", manager.seq_nr));
@@ -118,6 +129,11 @@ impl StandardReadMetadata {
         self.managers.get(&manager)
     }
 
+    pub(in crate::storage) fn string_bucket_bytes(&self, manager: u32) -> Option<usize> {
+        let layout = &self.managers.get(&manager)?.layout;
+        Some(string_buckets_size(&layout.header, &layout.indices))
+    }
+
     pub(in crate::storage) fn retained_heap_bytes(&self) -> Option<usize> {
         let entries = self
             .managers
@@ -133,7 +149,8 @@ impl StandardReadMetadata {
 mod tests {
     use std::path::Path;
 
-    use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+    use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+    use ndarray::ArrayD;
 
     use crate::{ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
 
@@ -209,5 +226,170 @@ mod tests {
             .expect("replace the manager file");
         assert_eq!(cells(&[3, 1]), expected(&[103, 101]));
         assert!(INDEX_READS.get() > parses, "replacement uses a fresh index");
+    }
+
+    #[test]
+    fn string_bucket_bytes_tracks_inline_and_long_strings() {
+        let root = tempfile::tempdir().expect("test directory");
+        let inline_path = root.path().join("inline");
+        let long_path = root.path().join("long");
+        let schema = TableSchema::new(vec![ColumnSchema::scalar("name", PrimitiveType::String)])
+            .expect("schema");
+
+        let mut inline = Table::with_schema(schema.clone());
+        for row in 0..4 {
+            inline
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "name",
+                    Value::Scalar(ScalarValue::String(format!("r{row}"))),
+                )]))
+                .expect("inline row");
+        }
+        inline
+            .save(TableOptions::new(&inline_path).with_data_manager(DataManagerKind::StandardStMan))
+            .expect("save inline");
+        let fresh_inline = Table::open(TableOptions::new(&inline_path)).expect("open fresh inline");
+        assert_eq!(
+            fresh_inline
+                .column_accessor("name")
+                .unwrap()
+                .standard_string_bucket_bytes(),
+            Some(0)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1_050));
+        let reopened_inline = Table::open(TableOptions::new(&inline_path)).expect("open inline");
+        assert_eq!(
+            reopened_inline
+                .column_accessor("name")
+                .unwrap()
+                .standard_string_bucket_bytes(),
+            Some(0)
+        );
+
+        let long_len = 40_000;
+        let mut long = Table::with_schema(schema);
+        long.add_row(RecordValue::new(vec![RecordField::new(
+            "name",
+            Value::Scalar(ScalarValue::String("s".repeat(long_len))),
+        )]))
+        .expect("long row");
+        long.save(TableOptions::new(&long_path).with_data_manager(DataManagerKind::StandardStMan))
+            .expect("save long");
+        let fresh_long = Table::open(TableOptions::new(&long_path)).expect("open fresh long");
+        let fresh_buckets = fresh_long
+            .column_accessor("name")
+            .unwrap()
+            .standard_string_bucket_bytes()
+            .expect("fresh SSM string bucket bytes");
+        assert!(fresh_buckets >= long_len);
+        assert_eq!(fresh_buckets % 32_768, 0);
+        std::thread::sleep(std::time::Duration::from_millis(1_050));
+        let reopened_long = Table::open(TableOptions::new(&long_path)).expect("open long");
+        let bucket_bytes = reopened_long
+            .column_accessor("name")
+            .unwrap()
+            .standard_string_bucket_bytes()
+            .expect("SSM string bucket bytes");
+        assert_eq!(bucket_bytes, fresh_buckets);
+    }
+
+    #[test]
+    fn selected_indirect_array_reads_reuse_retained_layout() {
+        let root = tempfile::tempdir().expect("test directory");
+        let path = root.path().join("indirect");
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::array_variable("dir", PrimitiveType::Float64, Some(2)),
+        ])
+        .expect("schema");
+        let mut table = Table::with_schema(schema);
+        for row in 0..8 {
+            let cell = ArrayValue::Float64(
+                ArrayD::from_shape_vec(vec![2, 1], vec![row as f64, -(row as f64)]).unwrap(),
+            );
+            table
+                .add_row(RecordValue::new(vec![
+                    RecordField::new("id", Value::Scalar(ScalarValue::Int32(row))),
+                    RecordField::new("dir", Value::Array(cell)),
+                ]))
+                .expect("row");
+        }
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .expect("save indirect");
+        std::thread::sleep(std::time::Duration::from_millis(1_050));
+        let opened = Table::open(TableOptions::new(&path)).expect("open indirect");
+        let column = opened.column_accessor("dir").unwrap();
+        let expected = |rows: &[usize]| {
+            rows.iter()
+                .map(|&row| {
+                    Some(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(vec![2, 1], vec![row as f64, -(row as f64)])
+                            .unwrap(),
+                    ))
+                })
+                .collect::<Vec<_>>()
+        };
+        let parses = INDEX_READS.get();
+        assert_eq!(
+            column.array_cells_owned_uncached(&[0, 1, 2, 3]).unwrap(),
+            expected(&[0, 1, 2, 3])
+        );
+        assert_eq!(
+            column.array_cells_owned_uncached(&[4, 5, 6, 7]).unwrap(),
+            expected(&[4, 5, 6, 7])
+        );
+        assert_eq!(
+            INDEX_READS.get(),
+            parses,
+            "retained SSM index avoids re-parsing on repeated array blocks"
+        );
+    }
+
+    #[test]
+    fn record_only_standard_manager_reuses_retained_layout() {
+        let root = tempfile::tempdir().expect("test directory");
+        let path = root.path().join("record_only");
+        let schema =
+            TableSchema::new(vec![ColumnSchema::record("details")]).expect("record schema");
+        let mut table = Table::with_schema(schema);
+        for row in 0..4_i32 {
+            let entry = RecordValue::new(vec![RecordField::new(
+                "row",
+                Value::Scalar(ScalarValue::Int32(row)),
+            )]);
+            table
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "details",
+                    Value::Record(entry),
+                )]))
+                .expect("record row");
+        }
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .expect("save record-only StandardStMan");
+        std::thread::sleep(std::time::Duration::from_millis(1_050));
+        let opened = Table::open(TableOptions::new(&path)).expect("open record-only");
+        assert!(opened.can_project_rows().unwrap());
+        let parses = INDEX_READS.get();
+        let first = opened.to_memory_rows(&[0, 1]).unwrap();
+        let second = opened.to_memory_rows(&[2, 3]).unwrap();
+        assert_eq!(
+            INDEX_READS.get(),
+            parses,
+            "retained SSM index avoids re-parsing on record-only batches"
+        );
+        for (idx, row) in [0_usize, 1].into_iter().enumerate() {
+            assert_eq!(
+                first.record_cell(idx, "details").unwrap(),
+                table.record_cell(row, "details").unwrap()
+            );
+        }
+        for (idx, row) in [2_usize, 3].into_iter().enumerate() {
+            assert_eq!(
+                second.record_cell(idx, "details").unwrap(),
+                table.record_cell(row, "details").unwrap()
+            );
+        }
     }
 }

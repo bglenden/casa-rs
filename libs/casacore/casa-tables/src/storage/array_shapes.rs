@@ -122,6 +122,36 @@ impl CompositeStorage {
         )
     }
 
+    pub(crate) fn standard_string_bucket_bytes(
+        &self,
+        table_path: &Path,
+        table: &TableDatContents,
+        column: &str,
+    ) -> Option<usize> {
+        let dm_seq_nr = table
+            .column_set
+            .columns
+            .iter()
+            .find(|entry| entry.original_name == column)?
+            .dm_seq_nr;
+        let manager = table
+            .column_set
+            .data_managers
+            .iter()
+            .find(|dm| dm.seq_nr == dm_seq_nr)?;
+        if manager.type_name != "StandardStMan" {
+            return None;
+        }
+        if let Some(bytes) = table.standard.string_bucket_bytes(dm_seq_nr) {
+            return Some(bytes);
+        }
+        if table.uses_multifile() {
+            return None;
+        }
+        let data_path = table_path.join(format!("{TABLE_DATA_FILE_PREFIX}{dm_seq_nr}"));
+        standard_stman::string_bucket_bytes_from_file(&data_path)
+    }
+
     pub(crate) fn standard_array_cells_with_shape(
         &self,
         table_path: &Path,

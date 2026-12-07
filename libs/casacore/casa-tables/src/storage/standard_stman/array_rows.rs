@@ -2,6 +2,7 @@
 //! Selected SSM array payloads and metadata share column and bucket registration.
 use casa_core::RecordValue;
 
+use super::retained::{RetainedScalarLayout, SelectedScalarLayout};
 use super::*;
 
 pub(super) trait ReadCell {
@@ -118,9 +119,10 @@ impl ReadCell for Records {
     }
 }
 
-pub(crate) fn read_ssm_record_column_rows(
+pub(in crate::storage) fn read_ssm_record_column_rows(
     file_path: &Path,
     dm_blob: &[u8],
+    retained: Option<&RetainedScalarLayout>,
     col_descs: &[&ColumnDescContents],
     target_col_idx: usize,
     selected_rows: &[usize],
@@ -134,6 +136,7 @@ pub(crate) fn read_ssm_record_column_rows(
     read(
         file_path,
         dm_blob,
+        retained,
         col_descs,
         target_col_idx,
         selected_rows,
@@ -204,6 +207,7 @@ pub(crate) fn read_ssm_array_rows_with_shape(
     read(
         file_path,
         dm_blob,
+        None,
         col_descs,
         target_col_idx,
         selected_rows,
@@ -230,9 +234,10 @@ pub(crate) fn selected_array_workspace_bytes(
         .saturating_add(64 << 10))
 }
 
-pub(crate) fn read_ssm_array_column_rows(
+pub(in crate::storage) fn read_ssm_array_column_rows(
     file_path: &Path,
     dm_blob: &[u8],
+    retained: Option<&RetainedScalarLayout>,
     col_descs: &[&ColumnDescContents],
     target_col_idx: usize,
     selected_rows: &[usize],
@@ -241,12 +246,20 @@ pub(crate) fn read_ssm_array_column_rows(
         && desc.is_array
         && is_ssm_variable_string(desc)
     {
-        return read_string_array_rows(file_path, dm_blob, desc, target_col_idx, selected_rows)
-            .map(Some);
+        return read_string_array_rows(
+            file_path,
+            dm_blob,
+            retained,
+            desc,
+            target_col_idx,
+            selected_rows,
+        )
+        .map(Some);
     }
     read(
         file_path,
         dm_blob,
+        retained,
         col_descs,
         target_col_idx,
         selected_rows,
@@ -257,6 +270,7 @@ pub(crate) fn read_ssm_array_column_rows(
 fn read_string_array_rows(
     file_path: &Path,
     dm_blob: &[u8],
+    retained: Option<&RetainedScalarLayout>,
     desc: &ColumnDescContents,
     column_idx: usize,
     selected_rows: &[usize],
@@ -265,11 +279,20 @@ fn read_string_array_rows(
         return Ok(Vec::new());
     }
     let mut file = DataFile::open(file_path)?;
-    let header = parse_ssm_header(&mut file)?;
-    let dm_info = parse_ssm_dm_blob(dm_blob)?;
-    let indices = parse_ssm_indices(&mut file, &header)?;
-    let (offset, index_nr) = selected_binding(&dm_info, desc, column_idx)?;
-    let index = selected_index(&indices, index_nr, desc)?;
+    let parsed;
+    let SelectedScalarLayout {
+        header,
+        dm_info,
+        indices,
+    } = match retained.and_then(|layout| layout.for_file(&file)) {
+        Some(layout) => layout,
+        None => {
+            parsed = SelectedScalarLayout::read(&mut file, dm_blob)?;
+            &parsed
+        }
+    };
+    let (offset, index_nr) = selected_binding(dm_info, desc, column_idx)?;
+    let index = selected_index(indices, index_nr, desc)?;
     let mut requests: Vec<_> = selected_rows.iter().copied().enumerate().collect();
     requests.sort_unstable_by_key(|&(_, row)| row);
     let mut values = vec![None; selected_rows.len()];
@@ -286,7 +309,7 @@ fn read_string_array_rows(
         let rows = selected[selected.len() - 1].1 - first_row + 1;
         let ColumnRawData::Int32(locators) = read_column_from_buckets(
             &mut file,
-            &header,
+            header,
             index,
             offset,
             CasacoreDataType::TpInt,
@@ -305,7 +328,7 @@ fn read_string_array_rows(
                 .expect("three SSM string references");
             values[slot] = match read_ssm_string_array_value(
                 &mut file,
-                &header,
+                header,
                 &mut buckets,
                 bucket,
                 offset,
@@ -352,6 +375,7 @@ pub(crate) fn read_ssm_array_column_shapes(
     read(
         file_path,
         dm_blob,
+        None,
         col_descs,
         target_col_idx,
         selected_rows,
@@ -362,6 +386,7 @@ pub(crate) fn read_ssm_array_column_shapes(
 pub(super) fn read<R: ReadCell>(
     file_path: &Path,
     dm_blob: &[u8],
+    retained: Option<&RetainedScalarLayout>,
     col_descs: &[&ColumnDescContents],
     target_col_idx: usize,
     selected_rows: &[usize],
@@ -370,10 +395,6 @@ pub(super) fn read<R: ReadCell>(
     if selected_rows.is_empty() {
         return Ok(Some(Vec::new()));
     }
-
-    let mut file = DataFile::open(file_path)?;
-    let header = parse_ssm_header(&mut file)?;
-    let dm_info = parse_ssm_dm_blob(dm_blob)?;
 
     if target_col_idx >= col_descs.len() {
         return Err(StorageError::FormatMismatch(format!(
@@ -385,26 +406,47 @@ pub(super) fn read<R: ReadCell>(
         return Ok(None);
     }
 
-    let (column_offset, index_nr) = selected_binding(&dm_info, col_desc, target_col_idx)?;
+    let mut file = DataFile::open(file_path)?;
+    let retained_layout = retained.and_then(|layout| layout.for_file(&file));
+    let header_owned;
+    let dm_info_owned;
+    let (header, dm_info) = match retained_layout {
+        Some(layout) => (&layout.header, &layout.dm_info),
+        None => {
+            header_owned = parse_ssm_header(&mut file)?;
+            dm_info_owned = parse_ssm_dm_blob(dm_blob)?;
+            (&header_owned, &dm_info_owned)
+        }
+    };
+
+    let (column_offset, index_nr) = selected_binding(dm_info, col_desc, target_col_idx)?;
     let indirect = is_ssm_indirect(col_desc);
-    if let [row] = selected_rows
+    if retained_layout.is_none()
+        && let [row] = selected_rows
         && indirect
         && R::SHAPE_ONLY
     {
         let (mut file, bucket, first) =
-            index::single_row_bucket(file, &header, index_nr, *row as u64)?;
-        let position = indirect_offset_position(&header, column_offset, col_desc, *row, first)?;
+            index::single_row_bucket(file, header, index_nr, *row as u64)?;
+        let position = indirect_offset_position(header, column_offset, col_desc, *row, first)?;
         let mut bytes = [0; 8];
-        read_bucket_range(&mut file, &header, bucket, position, &mut bytes)?;
-        let offset = decode_offset(&header, bytes);
-        let mut reader = open_indirect_array(file_path, &header)?;
+        read_bucket_range(&mut file, header, bucket, position, &mut bytes)?;
+        let offset = decode_offset(header, bytes);
+        let mut reader = open_indirect_array(file_path, header)?;
         let data_type =
             CasacoreDataType::from_primitive_type(col_desc.require_primitive_type()?, false);
         let shape = cells.indirect(reader.as_mut(), offset, data_type, col_desc, (*row, 0))?;
         return Ok(Some(vec![shape]));
     }
-    let indices = parse_ssm_indices(&mut file, &header)?;
-    let index = selected_index(&indices, index_nr, col_desc)?;
+    let indices_owned;
+    let indices = match retained_layout {
+        Some(layout) => &layout.indices,
+        None => {
+            indices_owned = parse_ssm_indices(&mut file, header)?;
+            &indices_owned
+        }
+    };
+    let index = selected_index(indices, index_nr, col_desc)?;
     let nrelem = if indirect {
         1
     } else if col_desc.nrdim > 0 && !col_desc.shape.is_empty() {
@@ -423,11 +465,11 @@ pub(super) fn read<R: ReadCell>(
     requests.sort_unstable();
     if indirect {
         let indirect = IndirectColumn {
-            header: &header,
+            header,
             index,
             desc: col_desc,
             column_offset,
-            array_file: open_indirect_array(file_path, &header)?,
+            array_file: open_indirect_array(file_path, header)?,
             data_type: if col_desc.is_record() {
                 CasacoreDataType::TpUChar
             } else {
@@ -449,7 +491,7 @@ pub(super) fn read<R: ReadCell>(
         let nrrow = group[group.len() - 1].0 - first_row + 1;
         let raw = read_column_from_buckets(
             &mut file,
-            &header,
+            header,
             index,
             column_offset,
             col_desc.data_type,

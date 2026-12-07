@@ -15,6 +15,7 @@ mod metadata;
 pub(super) mod packed;
 mod pointing;
 mod standard_scratch;
+mod tiled_update;
 pub(super) mod update;
 
 #[cfg(feature = "msv4")]
@@ -41,6 +42,7 @@ use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut
 
 use super::{OpenOptions, heap};
 use crate::{MeasurementSet, MsError};
+pub(in crate::observation_io) use held::{storage_bytes, table_opening_bytes};
 use index::{Grid, Index, PartitionKey, ROWS_PER_CHUNK};
 pub use main_rows::{
     MainRowKeys, Msv2ScanSample, Msv2ScanSamples, visit_msv2_main_rows, visit_msv2_scan_samples,
@@ -1010,6 +1012,7 @@ impl Msv2Observation {
             scratch_bytes_per_sample,
             chunk_row_cache_bytes: 0,
             io_staging_bytes,
+            decode_lane_bytes: 0,
             times_per_batch,
             batches: if times_per_batch == 0 {
                 0

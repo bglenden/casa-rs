@@ -41,9 +41,10 @@ pub use crate::selected_data::SelectedData;
 pub use crate::session::resolve_casa_calibration_selection;
 pub use crate::session::{
     CalibrationDataset, CalibrationError, CalibrationSolveRequest, CalibrationSolveResult,
-    solve_calibration, solve_calibration_with_cancellation, solve_calibration_with_output_mode,
+    solve_calibration, solve_calibration_with_options, solve_calibration_with_output_mode,
 };
 pub use crate::solve_stats::{AntennaSolveStats, SolveCounts, SolveStats, WindowSolveStats};
+pub use control::SolveExecutionOptions;
 pub use fringe::{FringeControls, FringeCorrelation};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -952,7 +953,7 @@ fn solve_gain_rows_with_settings(
             false,
             control,
         )?;
-        trace::trace_group(&base_key, &bucket_key, &group, request);
+        trace::trace_group(control.trace_path, &base_key, &bucket_key, &group, request);
         let Some(group_rows) = solve_group_with_stats(
             group,
             &context.available_antennas,
@@ -966,6 +967,7 @@ fn solve_gain_rows_with_settings(
             continue;
         };
         trace::trace_solution_rows(
+            control.trace_path,
             &base_key,
             &bucket_key,
             &group_rows,

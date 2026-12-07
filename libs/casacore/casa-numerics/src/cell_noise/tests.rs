@@ -855,3 +855,54 @@ fn philox_words(noise: &CellNoise, row: u64, channels: usize, correlations: usiz
     }
     folded
 }
+
+#[test]
+fn channel_slice_matches_full_row_bit_for_bit() {
+    const TOTAL_CHANNELS: usize = 37;
+    const SPLITS: [std::ops::Range<usize>; 3] = [0..7, 7..23, 23..37];
+    let noise = CellNoise::new(key(20_261, 4), 0.35);
+    let scales: Vec<f32> = (0..TOTAL_CHANNELS)
+        .map(|ch| 0.5 + ch as f32 * 0.03)
+        .collect();
+    for (correlations, autocorrelation) in [(1, false), (2, false), (4, false), (2, true)] {
+        let mut full = vec![Complex32::new(1.25, -0.75); TOTAL_CHANNELS * correlations];
+        let mut banded = full.clone();
+        noise.add_to_row(17, autocorrelation, correlations, &mut full);
+        for range in SPLITS {
+            let slice = &mut banded[range.start * correlations..range.end * correlations];
+            noise.add_to_row_channels(17, autocorrelation, correlations, range.start, slice);
+        }
+        assert_eq!(
+            bits(&banded),
+            bits(&full),
+            "unscaled mismatch for {correlations} correlations, autocorrelation={autocorrelation}"
+        );
+
+        let mut full_scaled = vec![Complex32::new(-0.5, 0.25); TOTAL_CHANNELS * correlations];
+        let mut banded_scaled = full_scaled.clone();
+        noise.add_to_row_scaled(19, autocorrelation, correlations, &scales, &mut full_scaled);
+        for range in SPLITS {
+            let slice = &mut banded_scaled[range.start * correlations..range.end * correlations];
+            noise.add_to_row_channels_scaled(
+                19,
+                autocorrelation,
+                correlations,
+                range.start,
+                &scales,
+                slice,
+            );
+        }
+        assert_eq!(
+            bits(&banded_scaled),
+            bits(&full_scaled),
+            "scaled mismatch for {correlations} correlations, autocorrelation={autocorrelation}"
+        );
+    }
+}
+
+fn bits(samples: &[Complex32]) -> Vec<[u32; 2]> {
+    samples
+        .iter()
+        .map(|s| [s.re.to_bits(), s.im.to_bits()])
+        .collect()
+}
