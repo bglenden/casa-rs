@@ -770,7 +770,9 @@ impl Observation {
             self.assert_spectral_axis(suffix, product, contract.spectral);
         }
         for (suffix, product) in &products.opened {
-            let term0 = !suffix.ends_with(".tt1") && !suffix.ends_with(".tt2");
+            let term0 = !suffix.contains(".tt")
+                || suffix.ends_with(".tt0")
+                || suffix.ends_with(".tt0.pbcor");
             if suffix.starts_with(".psf") && term0 {
                 for channel in 0..product.channels() {
                     let peak = product
@@ -825,6 +827,8 @@ impl Observation {
         for (image, corrected) in [
             (".image", ".image.pbcor"),
             (".image.tt0", ".image.tt0.pbcor"),
+            (".image.tt1", ".image.tt1.pbcor"),
+            (".image.tt2", ".image.tt2.pbcor"),
         ] {
             if let Some(corrected) = products.opened.get(corrected) {
                 assert_pb_corrected(products.get(image), pb, corrected, &support);

@@ -390,9 +390,9 @@ pub fn check(
     }
 }
 
-/// Scientific capabilities of the major-cycle pass. The
-/// primary-beam-corrected spectral index and full-Mueller responses have no
-/// implementation.
+/// Scientific capabilities of the major-cycle pass. Full-Mueller responses
+/// have no implementation, and CASA 6.7.6.14 disabled `.alpha.pbcor`
+/// (`PbCorrectedSpectralIndex`, CAS-13814), so `tclean` does not request it.
 const fn supports_capability(capability: RequiredCapability) -> bool {
     matches!(
         capability,

@@ -96,7 +96,7 @@ fn summed_beam_power(x_px: f64) -> f64 {
         .sum()
 }
 
-fn evla_setup() -> Setup {
+pub(super) fn evla_setup() -> Setup {
     let spacing_rad = f64::from(SPACING_PX) * GEOMETRY.cell_rad()[0];
     Setup {
         telescope: "EVLA".to_string(),
