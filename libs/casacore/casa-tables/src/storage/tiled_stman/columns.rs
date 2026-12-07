@@ -967,7 +967,7 @@ pub(super) fn load_tiled_cell_stman(
     tiles: &TileColumns<'_>,
     col_descs: &[&ColumnDescContents],
     rows: &mut [RecordValue],
-    _undefined_cells: &mut [HashSet<String>],
+    undefined_cells: &mut [HashSet<String>],
     nrrow: usize,
 ) -> Result<(), StorageError> {
     let header = &*tiles.header;
@@ -1037,6 +1037,17 @@ pub(super) fn load_tiled_cell_stman(
                         col_desc.col_name
                     )));
                 }
+            }
+        }
+    }
+
+    // The cells no hypercube holds are undefined.
+    for (row, undefined) in rows.iter_mut().zip(undefined_cells.iter_mut()).take(nrrow) {
+        for col_desc in col_descs {
+            if row.get(&col_desc.col_name).is_none()
+                && let Some(value) = super::super::undefined_indirect_cell(col_desc, undefined)
+            {
+                row.push(RecordField::new(col_desc.col_name.clone(), value));
             }
         }
     }

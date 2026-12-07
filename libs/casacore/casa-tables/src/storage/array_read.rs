@@ -1243,8 +1243,13 @@ pub(crate) fn load_standard_record_rows(
             StorageError::FormatMismatch(format!("record column '{column}' has no description"))
         })?;
     let file = path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", manager.seq_nr));
-    standard_stman::read_ssm_record_column_rows(&file, &manager.data, &descriptions, index, rows)?
-        .ok_or_else(|| {
-            StorageError::FormatMismatch(format!("column '{column}' has no stored records"))
-        })
+    standard_stman::read_ssm_record_column_rows(
+        &file,
+        &manager.data,
+        table.standard.get(manager.seq_nr),
+        &descriptions,
+        index,
+        rows,
+    )?
+    .ok_or_else(|| StorageError::FormatMismatch(format!("column '{column}' has no stored records")))
 }

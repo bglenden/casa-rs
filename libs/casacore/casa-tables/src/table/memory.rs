@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use std::borrow::Cow;
+
 use super::*;
 use crate::storage::load_standard_record_rows;
 use crate::storage::table_control::{TableDatContents, TableDatResult, read_table_dat_dispatch};
@@ -15,6 +17,28 @@ impl Table {
             self.inner.rows()?.to_vec(),
             self.inner.undefined_cells()?.to_vec(),
         ))
+    }
+
+    /// Whether [`Self::to_memory_rows`] can read selected rows directly from
+    /// storage without loading every row of the table into memory.
+    pub fn can_project_rows(&self) -> Result<bool, TableError> {
+        let Some(schema) = self.schema() else {
+            return Ok(false);
+        };
+        let Some(path) = self.path() else {
+            return Ok(false);
+        };
+        if self.inner.rows_are_loaded() {
+            return Ok(false);
+        }
+        let has_records = schema
+            .columns()
+            .iter()
+            .any(|column| column.column_type() == &ColumnType::Record);
+        if !has_records {
+            return self.can_project_copy();
+        }
+        Ok(self.record_projection_descriptor(schema, path)?.is_some())
     }
 
     /// Copy the given rows and table metadata into an independent memory
@@ -50,26 +74,10 @@ impl Table {
             }
             None
         } else {
-            if self.table_kind() != TableKind::Plain
-                || !matches!(self.data_manager_info(), [manager] if manager.dm_type == "StandardStMan")
-            {
+            let Some(table) = self.record_projection_descriptor(schema, path)? else {
                 return self.memory_copy_from_rows(indices);
-            }
-            match read_table_dat_dispatch(&path.join("table.dat"))? {
-                TableDatResult::Plain(table)
-                    if can_project_plain_copy(&table)
-                        && schema.columns().iter().all(|column| {
-                            table
-                                .table_desc
-                                .columns
-                                .iter()
-                                .any(|stored| stored.col_name == column.name())
-                        }) =>
-                {
-                    Some(table)
-                }
-                _ => return self.memory_copy_from_rows(indices),
-            }
+            };
+            Some(table)
         };
         let mut rows = (0..indices.len())
             .map(|_| RecordValue::new(Vec::with_capacity(schema.columns().len())))
@@ -93,7 +101,7 @@ impl Table {
                 ColumnType::Record => load_standard_record_rows(
                     path,
                     record_table
-                        .as_ref()
+                        .as_deref()
                         .expect("record columns have a plain descriptor"),
                     name,
                     indices,
@@ -106,13 +114,61 @@ impl Table {
                 if let Some(value) = value {
                     row.push(RecordField::new(name, value));
                 } else if column.options().undefined
-                    || (has_records && matches!(column.column_type(), ColumnType::Array(_)))
+                    || matches!(column.column_type(), ColumnType::Array(_))
                 {
                     undefined.insert(name.to_owned());
                 }
             }
         }
         Ok(self.memory_copy(rows, undefined))
+    }
+
+    fn record_projection_descriptor(
+        &self,
+        schema: &TableSchema,
+        path: &Path,
+    ) -> Result<Option<Cow<'_, TableDatContents>>, TableError> {
+        if self.table_kind() != TableKind::Plain {
+            return Ok(None);
+        }
+        let table = match self.inner.retained_copy_descriptor() {
+            Some(descriptor) => Cow::Borrowed(descriptor),
+            None => match read_table_dat_dispatch(&path.join("table.dat"))? {
+                TableDatResult::Plain(descriptor) => Cow::Owned(descriptor),
+                TableDatResult::Ref(_) | TableDatResult::Concat(_) => return Ok(None),
+            },
+        };
+        if !can_project_plain_copy(&table) {
+            return Ok(None);
+        }
+        let all_columns_stored = schema.columns().iter().all(|column| {
+            table
+                .table_desc
+                .columns
+                .iter()
+                .any(|stored| stored.col_name == column.name())
+        });
+        if !all_columns_stored {
+            return Ok(None);
+        }
+        let records_standard = schema
+            .columns()
+            .iter()
+            .filter(|column| column.column_type() == &ColumnType::Record)
+            .all(|column| {
+                let Some(binding) = table
+                    .column_set
+                    .columns
+                    .iter()
+                    .find(|entry| entry.original_name == column.name())
+                else {
+                    return false;
+                };
+                table.column_set.data_managers.iter().any(|manager| {
+                    manager.seq_nr == binding.dm_seq_nr && manager.type_name == "StandardStMan"
+                })
+            });
+        Ok(records_standard.then_some(table))
     }
 
     fn memory_copy_from_rows(&self, indices: &[usize]) -> Result<Self, TableError> {
@@ -334,8 +390,10 @@ mod tests {
         table.save(options.clone()).unwrap();
         let saved = Table::open(options).unwrap();
         assert!(!saved.inner.has_loaded_rows());
+        assert!(!saved.can_project_rows().unwrap());
         let copied = saved.to_memory_rows(&[1, 0, 1]).unwrap();
         assert!(saved.inner.has_loaded_rows());
+        assert!(!copied.can_project_rows().unwrap());
         for (row, (first, second)) in [(15, 42), (8, 21), (15, 42)].into_iter().enumerate() {
             for (name, value) in [("first", first), ("second", second)] {
                 assert_eq!(
@@ -344,5 +402,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn selected_memory_rows_project_standard_records_with_tiled_cell_arrays() {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::record("details"),
+            ColumnSchema::array_variable("labels", PrimitiveType::String, Some(1)),
+            ColumnSchema::array_variable("optional_params", PrimitiveType::Float64, Some(1)),
+        ])
+        .unwrap();
+        let mut source = Table::with_schema(schema);
+        for row in 0..8 {
+            let mut values = RecordValue::new(vec![
+                RecordField::new("id", Value::Scalar(ScalarValue::Int32(row))),
+                RecordField::new(
+                    "labels",
+                    Value::Array(ArrayValue::from_string_vec(vec![format!("c{row}")])),
+                ),
+            ]);
+            if row % 2 == 0 {
+                let entry = RecordValue::new(vec![RecordField::new(
+                    "idx",
+                    Value::Scalar(ScalarValue::Float64(row as f64 * 0.5)),
+                )]);
+                values.push(RecordField::new("details", Value::Record(entry)));
+                values.push(RecordField::new(
+                    "optional_params",
+                    Value::Array(ArrayValue::from_f64_vec(vec![row as f64 + 0.25])),
+                ));
+            }
+            source.add_row(values).unwrap();
+        }
+        let disk = tempfile::tempdir().unwrap();
+        let mut bindings = HashMap::new();
+        bindings.insert(
+            "optional_params".to_string(),
+            ColumnBinding {
+                data_manager: DataManagerKind::TiledCellStMan,
+                tile_shape: Some(vec![1]),
+            },
+        );
+        source
+            .prepare_write()
+            .save_with_bindings(
+                TableOptions::new(disk.path()).with_data_manager(DataManagerKind::StandardStMan),
+                &bindings,
+            )
+            .unwrap();
+        let table = Table::open(TableOptions::new(disk.path())).unwrap();
+        assert!(table.can_project_rows().unwrap());
+        let indices = [5, 0, 5, 3, 2, 7];
+        let projected = table.to_memory_rows(&indices).unwrap();
+        assert!(!table.inner.has_loaded_rows());
+        for (target, row) in indices.into_iter().enumerate() {
+            assert_eq!(projected.row(target).unwrap(), table.row(row).unwrap());
+            assert_eq!(
+                projected.undefined_cells().unwrap()[target],
+                table.undefined_cells().unwrap()[row]
+            );
+            assert_eq!(
+                projected
+                    .is_cell_defined(target, "optional_params")
+                    .unwrap(),
+                table.is_cell_defined(row, "optional_params").unwrap()
+            );
+        }
+        assert!(table.inner.has_loaded_rows());
+        assert!(!table.can_project_rows().unwrap());
     }
 }

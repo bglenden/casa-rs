@@ -769,10 +769,9 @@ pub(crate) fn save_ssm_file_scalar_columns_sparse_rows_in_place(
 
 mod array_rows;
 mod fixed_arrays;
-pub(in crate::storage) use array_rows::read_ssm_array_column_rows;
+pub(in crate::storage) use array_rows::{read_ssm_array_column_rows, read_ssm_record_column_rows};
 pub(crate) use array_rows::{
-    read_ssm_array_column_shapes, read_ssm_array_rows_with_shape, read_ssm_record_column_rows,
-    selected_array_workspace_bytes,
+    read_ssm_array_column_shapes, read_ssm_array_rows_with_shape, selected_array_workspace_bytes,
 };
 pub(crate) use fixed_arrays::read_fixed_2d_cells;
 

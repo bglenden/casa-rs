@@ -46,9 +46,9 @@ impl ComponentList {
 
     /// The most [`Self::read_table`] holds while it reads the list at
     /// `path`, bytes, known from the table's description before it reads:
-    /// the row-backed layout and the component list formed from it. This
-    /// estimate also covers the batched StandardStMan reader. A memory
-    /// budget admits it before the read.
+    /// retained table metadata, the formed component list, one active row batch
+    /// for projectable layouts (or all native rows otherwise), and the table's
+    /// file payloads. A memory budget admits it before the read.
     ///
     /// # Errors
     ///

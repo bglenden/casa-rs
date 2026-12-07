@@ -5,7 +5,7 @@ use std::path::Path;
 
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_measures::table_measures::MeasureType;
-use casa_tables::{Table, TableKind, TableOptions};
+use casa_tables::{Table, TableOptions};
 use num_complex::Complex64;
 
 use super::measures::{MeasureColumn, array_f64, cell, cell_error, quantity, quantum_units};
@@ -38,10 +38,14 @@ const REQUIRED_COLUMNS: [&str; 10] = [
     LABEL,
 ];
 
-/// Bytes charged to a row while a component list is read, beside the bytes
-/// on disk. The row-backed path holds about 9.5 to 9.8 KB per native row
-/// alongside the component being formed (the simulator's counting law, #841).
+/// Bytes charged to a row while it lives materialized in memory (used for one
+/// active batch when batched, or all rows when unbatched).
 const READ_ROW_BYTES: u64 = 10 * 1024;
+
+/// Bytes charged per formed `SkyComponent` beside variable payloads covered
+/// by the table's files (`size_of::<SkyComponent>()` plus fixed strings and
+/// allocator overhead).
+const FORMED_COMPONENT_BYTES: u64 = 1024;
 
 /// Keep the source rows for at most this many components at a time.
 const READ_BATCH_ROWS: usize = 256;
@@ -51,12 +55,14 @@ pub(crate) fn read_component_list(path: &Path) -> Result<ComponentList, Componen
     let table = open(path)?;
     let reader = ListReader::attach(&table, path)?;
     let count = table.row_count();
-    // TiledCellStMan's per-row cube header is expensive to reparse in
-    // batches. Keep the single full read used for that layout.
-    if count <= READ_BATCH_ROWS
-        || table.table_kind() != TableKind::Plain
-        || !matches!(table.data_manager_info(), [manager] if manager.dm_type == "StandardStMan")
-    {
+    let can_batch = count > READ_BATCH_ROWS
+        && table
+            .can_project_rows()
+            .map_err(|source| ComponentListError::Table {
+                path: path.to_path_buf(),
+                source,
+            })?;
+    if !can_batch {
         return (0..count).map(|row| reader.component(row)).collect();
     }
     let mut components = Vec::with_capacity(count);
@@ -86,15 +92,15 @@ pub(crate) fn read_component_list(path: &Path) -> Result<ComponentList, Componen
     Ok(components.into())
 }
 
-/// The most reading the list at `path` holds: [`READ_ROW_BYTES`] a row and
-/// the table's files.
+/// The most reading the list at `path` holds: retained metadata, the formed
+/// components, one active batch (or all rows if unbatched), and file payloads.
 pub(crate) fn read_bytes(path: &Path) -> Result<u64, ComponentListError> {
-    let rows = Table::open(TableOptions::new(path))
-        .map_err(|source| ComponentListError::Table {
-            path: path.to_path_buf(),
-            source,
-        })?
-        .row_count() as u64;
+    let table_error = |source| ComponentListError::Table {
+        path: path.to_path_buf(),
+        source,
+    };
+    let table = Table::open(TableOptions::new(path)).map_err(table_error)?;
+    let rows = table.row_count() as u64;
     let on_disk: u64 = std::fs::read_dir(path)
         .into_iter()
         .flatten()
@@ -102,7 +108,20 @@ pub(crate) fn read_bytes(path: &Path) -> Result<u64, ComponentListError> {
         .filter(std::fs::Metadata::is_file)
         .map(|metadata| metadata.len())
         .sum();
-    Ok(rows * READ_ROW_BYTES + on_disk)
+    let retained = table.retained_read_metadata_bytes().unwrap_or(0) as u64;
+    let can_batch =
+        rows > READ_BATCH_ROWS as u64 && table.can_project_rows().map_err(table_error)?;
+    if can_batch {
+        Ok(retained
+            .saturating_mul(2)
+            .saturating_add(rows.saturating_mul(FORMED_COMPONENT_BYTES))
+            .saturating_add((READ_BATCH_ROWS as u64).saturating_mul(READ_ROW_BYTES))
+            .saturating_add(on_disk.saturating_mul(2)))
+    } else {
+        Ok(retained
+            .saturating_add(rows.saturating_mul(READ_ROW_BYTES))
+            .saturating_add(on_disk.saturating_mul(2)))
+    }
 }
 
 /// Open the table read-only, holding casacore's read lock while it is read

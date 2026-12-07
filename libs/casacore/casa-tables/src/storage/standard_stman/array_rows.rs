@@ -119,9 +119,10 @@ impl ReadCell for Records {
     }
 }
 
-pub(crate) fn read_ssm_record_column_rows(
+pub(in crate::storage) fn read_ssm_record_column_rows(
     file_path: &Path,
     dm_blob: &[u8],
+    retained: Option<&RetainedScalarLayout>,
     col_descs: &[&ColumnDescContents],
     target_col_idx: usize,
     selected_rows: &[usize],
@@ -135,7 +136,7 @@ pub(crate) fn read_ssm_record_column_rows(
     read(
         file_path,
         dm_blob,
-        None,
+        retained,
         col_descs,
         target_col_idx,
         selected_rows,

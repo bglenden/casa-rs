@@ -98,19 +98,8 @@ pub(in crate::storage) fn string_bucket_bytes_from_file(path: &Path) -> Option<u
 impl StandardReadMetadata {
     pub(in crate::storage) fn open(table: &Path, layout: &TableDatContents) -> Self {
         let mut retained = Self::default();
-        let scalar_bindings = layout
-            .column_set
-            .columns
-            .iter()
-            .zip(&layout.table_desc.columns)
-            .filter(|(_, descriptor)| !descriptor.is_array && !descriptor.is_record())
-            .map(|(binding, _)| binding.dm_seq_nr);
         for manager in &layout.column_set.data_managers {
-            if manager.type_name != "StandardStMan"
-                || !scalar_bindings
-                    .clone()
-                    .any(|sequence| sequence == manager.seq_nr)
-            {
+            if manager.type_name != "StandardStMan" {
                 continue;
             }
             let path = table.join(format!("{TABLE_DATA_FILE_PREFIX}{}", manager.seq_nr));
@@ -355,5 +344,52 @@ mod tests {
             parses,
             "retained SSM index avoids re-parsing on repeated array blocks"
         );
+    }
+
+    #[test]
+    fn record_only_standard_manager_reuses_retained_layout() {
+        let root = tempfile::tempdir().expect("test directory");
+        let path = root.path().join("record_only");
+        let schema =
+            TableSchema::new(vec![ColumnSchema::record("details")]).expect("record schema");
+        let mut table = Table::with_schema(schema);
+        for row in 0..4_i32 {
+            let entry = RecordValue::new(vec![RecordField::new(
+                "row",
+                Value::Scalar(ScalarValue::Int32(row)),
+            )]);
+            table
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "details",
+                    Value::Record(entry),
+                )]))
+                .expect("record row");
+        }
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .expect("save record-only StandardStMan");
+        std::thread::sleep(std::time::Duration::from_millis(1_050));
+        let opened = Table::open(TableOptions::new(&path)).expect("open record-only");
+        assert!(opened.can_project_rows().unwrap());
+        let parses = INDEX_READS.get();
+        let first = opened.to_memory_rows(&[0, 1]).unwrap();
+        let second = opened.to_memory_rows(&[2, 3]).unwrap();
+        assert_eq!(
+            INDEX_READS.get(),
+            parses,
+            "retained SSM index avoids re-parsing on record-only batches"
+        );
+        for (idx, row) in [0_usize, 1].into_iter().enumerate() {
+            assert_eq!(
+                first.record_cell(idx, "details").unwrap(),
+                table.record_cell(row, "details").unwrap()
+            );
+        }
+        for (idx, row) in [2_usize, 3].into_iter().enumerate() {
+            assert_eq!(
+                second.record_cell(idx, "details").unwrap(),
+                table.record_cell(row, "details").unwrap()
+            );
+        }
     }
 }
