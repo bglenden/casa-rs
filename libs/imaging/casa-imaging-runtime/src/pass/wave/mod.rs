@@ -20,7 +20,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use casa_imaging_metal::MetalBackend;
+use casa_imaging_metal::{DeviceKernels, MetalBackend};
 use casa_imaging_operator::{
     ConvolutionFunctionSet, CpuBackend, GridAccumulator, GridBackend, GridPrecision, Mode,
     NativeModel, NormalImages, Placement, PlaneRange, PreparedModelGrids, SampleBlock,
@@ -759,6 +759,14 @@ where
             count,
             pass.chunk_placements,
         );
+        let metal_kernels = (pass.backend == BackendChoice::Metal)
+            .then(|| {
+                pass.domains
+                    .iter()
+                    .map(|domain| DeviceKernels::new(domain.operator.cf()))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
         let domains = pass
             .domains
             .iter()
@@ -769,6 +777,7 @@ where
                     super::partition::domain_uses_half_plane(operator, pass.modes, pass.backend);
                 let router = Router::new(&domain.partition, planes, half_plane);
                 let weight_owner = router.weight_owner();
+                let domain_kernels = metal_kernels.as_ref().map(|kernels| &kernels[index]);
                 let owners = (0..router.owners())
                     .map(|owner| {
                         let (range, tile) =
@@ -794,13 +803,18 @@ where
                                     GridPrecision::F32,
                                     "Metal grids are f32 (D2)"
                                 );
+                                let kernels = domain_kernels
+                                    .expect("Metal waves create shared DeviceKernels");
                                 Owner {
                                     acc: Some(pass.summing(MetalBackend::accumulator(
                                         operator.accumulator_layout(range, tile, pass.modes),
                                     )?)),
                                     backend: OwnerBackend::Metal(Box::new(
-                                        MetalBackend::new(operator.cf(), pass.metal_stage_timing)?
-                                            .with_deferred_grid_completion(),
+                                        MetalBackend::with_kernels(
+                                            kernels,
+                                            pass.metal_stage_timing,
+                                        )?
+                                        .with_deferred_grid_completion(),
                                     )),
                                     images: None,
                                     busy: std::time::Duration::ZERO,
@@ -840,6 +854,8 @@ where
                 .iter()
                 .map(|domain| (domain.operator, domain.resampler)),
             pass.backend,
+            pass.model.is_some(),
+            metal_kernels.as_deref(),
             pass.metal_stage_timing,
             shape.prediction(count),
             false,
@@ -849,6 +865,7 @@ where
                 0
             },
         )?;
+        drop(metal_kernels);
         let (cube_row_channels, cube_block_weights, cube_channel_map) = match pass.cube_weights {
             Some(store) if store.is_spilled() => (
                 0,

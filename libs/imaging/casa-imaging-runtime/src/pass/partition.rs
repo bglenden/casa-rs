@@ -525,9 +525,8 @@ impl WaveDemand<'_> {
 
         let owner_scratch = if self.backend == BackendChoice::Metal {
             let npol = operator.polarization().correlations().len();
-            domain.partition.owners() as u64
-                * (casa_imaging_metal::ring_bytes(npol)
-                    + casa_imaging_metal::kernel_bytes(operator.cf()))
+            domain.partition.owners() as u64 * casa_imaging_metal::ring_bytes(npol)
+                + casa_imaging_metal::kernel_bytes(operator.cf())
         } else if self.backend == BackendChoice::Cpu
             && (acc_half_plane || (self.with_model && model_half_plane))
         {

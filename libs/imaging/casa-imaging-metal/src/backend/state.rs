@@ -32,6 +32,7 @@ pub(super) struct Usage {
     /// wall time.
     pub(super) gpu: f64,
     pub(super) gpu_span: Option<(f64, f64)>,
+    pub(super) uploaded_cells: u64,
     pub(super) failed: bool,
 }
 
@@ -46,21 +47,6 @@ impl Usage {
             }));
         }
     }
-}
-
-/// A growing device array of kernel values.
-pub(super) struct Arena {
-    pub(super) buffer: Buffer,
-    pub(super) used: usize,
-}
-
-/// What a backend reserves for its kernel copies at their first upload,
-/// from the set's declared footprint: the taps of every cell in one arena
-/// (a set lends one tap layout), and a table record per cell.
-#[derive(Clone, Copy)]
-pub(super) struct Reserve {
-    pub(super) taps: usize,
-    pub(super) tables: usize,
 }
 
 /// One ring slot: the buffers of one sub-block and the command using them.

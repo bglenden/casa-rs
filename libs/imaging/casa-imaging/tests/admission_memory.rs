@@ -44,6 +44,8 @@ mod synthetic_observation;
 
 #[path = "admission_memory_cases/aw.rs"]
 mod aw;
+#[path = "admission_memory_cases/metal.rs"]
+mod metal;
 #[path = "admission_memory_cases/mosaic_cube_restart.rs"]
 mod mosaic_cube_restart;
 #[path = "admission_memory_cases/outliers.rs"]
@@ -66,6 +68,8 @@ static LIVE: AtomicU64 = AtomicU64::new(0);
 static MEASURING: AtomicBool = AtomicBool::new(false);
 /// `LIVE` when the measured run started.
 static BASELINE: AtomicU64 = AtomicU64::new(0);
+/// Metal device bytes live when the measured run started.
+static DEVICE_BASELINE: AtomicU64 = AtomicU64::new(0);
 /// The largest `LIVE − BASELINE`.
 static PEAK: AtomicI64 = AtomicI64::new(0);
 /// The largest `LIVE − BASELINE − reserved`.
@@ -100,6 +104,10 @@ const HOST: HostResources = HostResources {
     performance_cores: 64,
     available_memory: 1 << 50,
     metal: false,
+};
+const HOST_METAL: HostResources = HostResources {
+    metal: true,
+    ..HOST
 };
 
 // SAFETY: every method forwards to `System` with the caller's arguments and
@@ -164,7 +172,9 @@ fn observe(live: u64) {
     RESERVED_PEAK.fetch_max(reserved, Ordering::Relaxed);
     PHASE_RESERVED.fetch_max(reserved, Ordering::Relaxed);
     let reserved = reserved as i64;
-    let used = live as i64 - BASELINE.load(Ordering::Relaxed) as i64;
+    let device =
+        casa_imaging_metal::device_bytes() as i64 - DEVICE_BASELINE.load(Ordering::Relaxed) as i64;
+    let used = live as i64 - BASELINE.load(Ordering::Relaxed) as i64 + device;
     PEAK.fetch_max(used, Ordering::Relaxed);
     PHASE_PEAK.fetch_max(used, Ordering::Relaxed);
     let at = STARTED
@@ -321,7 +331,11 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for PhaseRecorder {
         }
         let mut name = PhaseName(None);
         event.record(&mut name);
-        let used = LIVE.load(Ordering::Relaxed) as i64 - BASELINE.load(Ordering::Relaxed) as i64;
+        let live = LIVE.load(Ordering::Relaxed);
+        observe(live);
+        let device = casa_imaging_metal::device_bytes() as i64
+            - DEVICE_BASELINE.load(Ordering::Relaxed) as i64;
+        let used = live as i64 - BASELINE.load(Ordering::Relaxed) as i64 + device;
         let reserved = held_by_process().saturating_sub(FIXED.load(Ordering::Relaxed));
         let measure = PhaseMeasure {
             name: name.0.unwrap_or_default(),
@@ -333,10 +347,12 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for PhaseRecorder {
 }
 
 /// Run `request` on `workers` workers under a `ceiling`-byte policy,
-/// measuring its heap from the call on.
+/// measuring its heap (and live Metal device buffers) from the call on.
 fn measure(request: &ImagingRequest, workers: usize, ceiling: u64) -> Measured {
-    // The process holds its caches' charge from its first run, the warming,
-    // on.
+    measure_on(request, workers, ceiling, false)
+}
+
+fn measure_on(request: &ImagingRequest, workers: usize, ceiling: u64, metal: bool) -> Measured {
     let process = held_by_process();
     assert_eq!(
         process,
@@ -354,8 +370,9 @@ fn measure(request: &ImagingRequest, workers: usize, ceiling: u64) -> Measured {
     LAST[0].store(0, Ordering::Relaxed);
     LAST[1].store(0, Ordering::Relaxed);
     let started = *STARTED.get_or_init(Instant::now);
+    let host = if metal { HOST_METAL } else { HOST };
     let context = RunContext {
-        host: HOST,
+        host,
         ..imaging::context(ResourcePolicy::Explicit {
             workers,
             memory: ceiling,
@@ -371,11 +388,18 @@ fn measure(request: &ImagingRequest, workers: usize, ceiling: u64) -> Measured {
     );
     PHASE_PEAK.store(0, Ordering::Relaxed);
     PHASE_RESERVED.store(0, Ordering::Relaxed);
+    let device_baseline = casa_imaging_metal::device_bytes();
+    DEVICE_BASELINE.store(device_baseline, Ordering::Relaxed);
     BASELINE.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
     MEASURING.store(true, Ordering::Relaxed);
     let outcome =
         tracing::subscriber::with_default(recorder, || casa_imaging::execute(request, context));
     MEASURING.store(false, Ordering::Relaxed);
+    assert_eq!(
+        casa_imaging_metal::device_bytes(),
+        device_baseline,
+        "no Metal device buffers outlive a run"
+    );
     let phases = phases.lock().expect("phases").clone();
     let measured = Measured {
         peak: PEAK.load(Ordering::Relaxed),
@@ -388,20 +412,20 @@ fn measure(request: &ImagingRequest, workers: usize, ceiling: u64) -> Measured {
     measured
 }
 
-/// Run `measurement_set` once unmeasured, so that the process caches are
-/// charged and the table cache holds its tiles before a measured run takes
-/// its baseline; its size on disk bounds what a measured run can add to
-/// the table cache, and stays in the comparison.
 fn warm(measurement_set: &Path, root: &Path) {
+    warm_with(measurement_set, root, false);
+}
+
+fn warm_with(measurement_set: &Path, root: &Path, metal: bool) {
+    let controls = if metal {
+        json!({ "niter": 0, "backend": "gpu", "gridder": "mosaic" })
+    } else {
+        json!({ "niter": 0 })
+    };
     casa_imaging::execute(
-        &request(
-            measurement_set,
-            &root.join("warm"),
-            64,
-            json!({ "niter": 0 }),
-        ),
+        &request(measurement_set, &root.join("warm"), 64, controls),
         RunContext {
-            host: HOST,
+            host: if metal { HOST_METAL } else { HOST },
             ..imaging::context(ResourcePolicy::Explicit {
                 workers: 1,
                 memory: AMPLE,
@@ -524,8 +548,19 @@ fn check(
     workers: usize,
     ceiling: u64,
 ) -> Measured {
+    check_on(breaches, label, request, workers, ceiling, false)
+}
+
+fn check_on(
+    breaches: &mut Vec<String>,
+    label: &str,
+    request: &ImagingRequest,
+    workers: usize,
+    ceiling: u64,
+    metal: bool,
+) -> Measured {
     eprintln!("{label}");
-    let measured = measure(request, workers, ceiling);
+    let measured = measure_on(request, workers, ceiling, metal);
     if let Err(error) = &measured.outcome {
         breaches.push(format!("{label}: {error}"));
     }

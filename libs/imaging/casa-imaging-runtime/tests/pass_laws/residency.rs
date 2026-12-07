@@ -468,16 +468,18 @@ fn spheroidal_pol_operator(
     )
 }
 
-/// #793 review (Astra 1): on Metal a wave's demand charges each owner's
-/// backend its ring and its copies of the kernel cells it meets, at most
-/// the whole set ([`casa_imaging_metal::kernel_bytes`]), and each chunk's
-/// predictors theirs; the CPU demand charges neither.
+/// #794: on Metal a wave's demand charges each owner's backend its ring and
+/// shares one [`casa_imaging_metal::DeviceKernels`] copy per domain
+/// ([`casa_imaging_metal::kernel_bytes`]) across all owners and chunk
+/// predictors; the CPU demand charges neither. Standalone
+/// [`casa_imaging_runtime::BlockPredictor::bytes_for`] likewise charges one
+/// shared kernel copy per domain across all prediction chunks.
 #[test]
-fn metal_owners_and_predictors_are_charged_their_kernel_copies() {
+fn metal_owners_and_predictors_are_shared_one_kernel_copy_per_domain() {
     use casa_core::Correlation;
     use casa_imaging_model::PolarizationCoordinate;
     // Cross-hand routing forces full-plane grids on both CPU and Metal so the
-    // exact Metal-vs-CPU ring, kernel copy, and extra accumulator difference holds.
+    // exact Metal-vs-CPU ring, shared kernel copy, and extra accumulator difference holds.
     let operator = spheroidal_pol_operator(
         IMAGE,
         GridPrecision::F32,
@@ -529,15 +531,72 @@ fn metal_owners_and_predictors_are_charged_their_kernel_copies() {
         .fold((0, 0), |(metal, cpu), (m, c)| (metal + m, cpu + c));
     assert_eq!(
         metal + cpu_corrections,
-        cpu + owners as u64 * (ring + kernels) + metal_corrections,
-        "each owner's ring and kernel copies"
+        cpu + owners as u64 * ring + kernels + metal_corrections,
+        "each owner's ring plus one shared kernel store per domain"
     );
-    let with_model = demand(BackendChoice::Metal, true).bytes(1);
-    assert!(
-        with_model >= metal + 2 * kernels,
-        "two workers' chunks each keep a predictor with its kernel copies: \
-         {with_model} against {metal} + 2 × {kernels}"
+
+    // Varying only the CF set's cell footprint (1 vs 20,000 cells) across
+    // 3 owners and 4 workers (`16` prediction chunks) grows both `WaveDemand`
+    // (with model) and `BlockPredictor::bytes_for` by exactly 1x the kernel
+    // footprint delta, not `(owners + chunks) * Δkernels`.
+    let keyed = |cells| {
+        super::fixture::operator_with(
+            IMAGE,
+            GridPrecision::F32,
+            Basis::Constant,
+            move |geometry, polarization| {
+                Box::new(
+                    super::fixture::TestKernels::new(geometry, polarization, true, None)
+                        .keyed_on_w(cells),
+                )
+            },
+        )
+    };
+    let small_op = keyed(1);
+    let large_op = keyed(20_000);
+    let small_kernels = casa_imaging_metal::kernel_bytes(small_op.cf());
+    let large_kernels = casa_imaging_metal::kernel_bytes(large_op.cf());
+    assert!(large_kernels > small_kernels + (1 << 20));
+    let keyed_demand = |op: &casa_imaging_operator::MeasurementOperator| {
+        let domains = [PassDomain {
+            operator: op,
+            resampler: &resampler,
+            partition: Partition::regions(op, owners),
+        }];
+        WaveDemand {
+            domains: &domains,
+            modes: ModeSet::DATA_PSF,
+            with_model: true,
+            native_spacing_hz: WIDTH_HZ,
+            workers: 4,
+            backend: BackendChoice::Metal,
+            block: rows.maximum_block(),
+            chunk_placements: CHUNK_PLACEMENTS,
+            chunk_sets: 1,
+            stitched_bytes_per_channel: 0,
+        }
+        .bytes(1)
+    };
+    assert_eq!(
+        keyed_demand(&large_op) - keyed_demand(&small_op),
+        large_kernels - small_kernels,
+        "WaveDemand shares one DeviceKernels copy across owners and chunk predictors"
     );
+    for workers in [1, 4] {
+        let pred = |op: &casa_imaging_operator::MeasurementOperator| {
+            casa_imaging_runtime::pass::BlockPredictor::bytes_for(
+                std::iter::once((op, &resampler)),
+                BackendChoice::Metal,
+                rows.maximum_block(),
+                workers,
+            )
+        };
+        assert_eq!(
+            pred(&large_op) - pred(&small_op),
+            large_kernels - small_kernels,
+            "BlockPredictor({workers}w) shares one DeviceKernels copy across all chunks"
+        );
+    }
 }
 
 /// #824: Hermitian half-plane gridding reduces both grid/model storage and

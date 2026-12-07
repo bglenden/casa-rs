@@ -17,7 +17,7 @@
 use std::ops::{Deref, Range};
 use std::sync::Arc;
 
-use casa_imaging_metal::{MetalBackend, MetalNoiseRow, MetalNoiseTerm};
+use casa_imaging_metal::{DeviceKernels, MetalBackend, MetalNoiseRow, MetalNoiseTerm};
 use casa_imaging_operator::{
     CpuBackend, DeviceNativeCells, GridPrecision, MeasurementOperator, NativeModel, NativeTarget,
     PredictionScratch, PreparedModelGrids, SpectralResampler,
@@ -169,14 +169,13 @@ pub(super) struct BlockPrediction<'w> {
 
 impl<'w> BlockPrediction<'w> {
     /// Bytes [`Self::new`] holds for the domains of `domains` on `backend`
-    /// with chunks of `shape`, apart from the store: each chunk's batch
+    /// with chunks of `shape`, apart from the store and any shared kernel
+    /// table store: each chunk's batch
     /// ([`SpectralResampler::prediction_scratch_bytes`]) and, `with_model`,
-    /// its predictors' own. On the CPU a predictor keeps its batch's
-    /// predictions ([`CpuBackend::batch_bytes`]); on Metal a ring, the
-    /// batch's predictions and its own copies of the kernel cells it meets
-    /// ([`casa_imaging_metal::ring_bytes`],
-    /// [`casa_imaging_metal::batch_bytes`],
-    /// [`casa_imaging_metal::kernel_bytes`]; #793 review).
+    /// its predictors' own (`CpuBackend::batch_bytes`; on Metal, each chunk
+    /// predictor's [`casa_imaging_metal::ring_bytes`] and
+    /// [`casa_imaging_metal::batch_bytes`], while the wave shares one
+    /// [`DeviceKernels`] copy per domain across owners and predictors, #794).
     pub(super) fn bytes<'d>(
         domains: impl Iterator<Item = (&'d MeasurementOperator, &'d SpectralResampler)> + Clone,
         backend: BackendChoice,
@@ -211,13 +210,9 @@ impl<'w> BlockPrediction<'w> {
                         .sum::<u64>()
             }
             BackendChoice::Metal if with_model => {
-                let kernels = domains
-                    .map(|(operator, _)| casa_imaging_metal::kernel_bytes(operator.cf()))
-                    .sum::<u64>();
                 domain_count
                     * (casa_imaging_metal::ring_bytes(shape.npol)
                         + casa_imaging_metal::batch_bytes(shape.npol, predicted))
-                    + kernels
             }
             BackendChoice::Cpu | BackendChoice::Metal => 0,
         };
@@ -225,44 +220,70 @@ impl<'w> BlockPrediction<'w> {
     }
 
     /// Chunks of `shape` for the domains of `domains`, each with a predictor
-    /// per domain on `backend` (with `stage_timing`, a Metal predictor logs
-    /// its usage when it drops), and a store of `cells` native cells: in
-    /// device memory on Metal, in host memory, which grows to the block,
-    /// otherwise.
+    /// per domain on `backend` when `with_model` (sharing `shared_kernels` on
+    /// Metal when provided, or allocating one [`DeviceKernels`] per domain
+    /// across chunks otherwise; with `stage_timing`, a Metal predictor logs its
+    /// usage when it drops), and a store of `cells` native cells: in device
+    /// memory on Metal, in host memory, which grows to the block, otherwise.
     ///
     /// With `allocate_batches` a CPU predictor's batch is allocated once, at
     /// its largest, as a [`super::BlockPredictor`], which predicts every
     /// block, needs. A wave leaves it to grow with the blocks it predicts,
     /// as it always has: a fused-residual or pipelined pass never predicts
     /// through it.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         domains: impl Iterator<Item = (&'w MeasurementOperator, &'w SpectralResampler)> + Clone,
         backend: BackendChoice,
+        with_model: bool,
+        shared_kernels: Option<&[DeviceKernels<'w>]>,
         stage_timing: bool,
         shape: PredictionShape,
         allocate_batches: bool,
         cells: usize,
     ) -> Result<Self, PassError> {
         let samples = shape.predicted(domains.clone().map(|(_, resampler)| resampler));
+        let owned_kernels =
+            (with_model && backend == BackendChoice::Metal && shared_kernels.is_none())
+                .then(|| {
+                    domains
+                        .clone()
+                        .map(|(operator, _)| DeviceKernels::new(operator.cf()))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+        let metal_kernels = shared_kernels.or(owned_kernels.as_deref());
         // Records of exactly the chunks and domains, as `record_bytes`
         // charges them: collecting fallibly would size them by growth.
         let mut chunks = Vec::with_capacity(shape.chunks);
         for _ in 0..shape.chunks {
-            let mut predictors = Vec::with_capacity(domains.clone().count());
-            for (operator, _) in domains.clone() {
-                predictors.push(match backend {
-                    BackendChoice::Cpu if allocate_batches => {
-                        Predictor::Cpu(CpuBackend::for_prediction(
-                            operator.polarization().correlations().len(),
-                            operator.basis().data_terms(),
-                            samples,
-                        ))
-                    }
-                    BackendChoice::Cpu => Predictor::Cpu(CpuBackend::new()),
-                    BackendChoice::Metal => {
-                        Predictor::Metal(Box::new(MetalBackend::new(operator.cf(), stage_timing)?))
-                    }
-                });
+            let mut predictors = if with_model {
+                Vec::with_capacity(domains.clone().count())
+            } else {
+                Vec::new()
+            };
+            if with_model {
+                for (index, (operator, _)) in domains.clone().enumerate() {
+                    predictors.push(match backend {
+                        BackendChoice::Cpu if allocate_batches => {
+                            Predictor::Cpu(CpuBackend::for_prediction(
+                                operator.polarization().correlations().len(),
+                                operator.basis().data_terms(),
+                                samples,
+                            ))
+                        }
+                        BackendChoice::Cpu => Predictor::Cpu(CpuBackend::new()),
+                        BackendChoice::Metal => {
+                            let kernels = &metal_kernels
+                                .expect("Metal prediction creates or receives shared kernels")
+                                [index];
+                            Predictor::Metal(Box::new(MetalBackend::with_kernels(
+                                kernels,
+                                stage_timing,
+                            )?))
+                        }
+                    });
+                }
             }
             chunks.push(PredictionChunk {
                 rows: 0..0,
@@ -520,11 +541,11 @@ impl<'w> BlockPredictor<'w> {
     /// for the same arguments: each chunk's prediction batch and record,
     /// each chunk's backend per domain with what it keeps
     /// ([`CpuBackend::batch_bytes`] and its per-sample buffers; on Metal
-    /// [`casa_imaging_metal::ring_bytes`], [`casa_imaging_metal::batch_bytes`]
-    /// and [`casa_imaging_metal::kernel_bytes`]), on Metal the model at the
-    /// largest block's native cells in device memory, and a call's hand-off
-    /// of the chunks to the team. The rows, the model grids and the output
-    /// are the caller's.
+    /// [`casa_imaging_metal::ring_bytes`], [`casa_imaging_metal::batch_bytes`],
+    /// and one shared [`casa_imaging_metal::kernel_bytes`] store per domain, #794),
+    /// on Metal the model at the largest block's native cells in device memory,
+    /// and a call's hand-off of the chunks to the team. The rows, the model
+    /// grids and the output are the caller's.
     #[must_use]
     pub fn bytes(
         domains: &[PredictionDomain<'_>],
@@ -558,12 +579,20 @@ impl<'w> BlockPredictor<'w> {
             block,
             workers,
         );
+        let kernels = match backend {
+            BackendChoice::Cpu => 0,
+            BackendChoice::Metal => domains
+                .clone()
+                .map(|(operator, _)| casa_imaging_metal::kernel_bytes(operator.cf()))
+                .sum::<u64>(),
+        };
         let store = match backend {
             BackendChoice::Cpu => 0,
             BackendChoice::Metal => super::wave::prediction_bytes(block),
         };
         BlockPrediction::bytes(domains.clone(), backend, true, shape)
             + BlockPrediction::record_bytes(domains, backend, shape.chunks)
+            + kernels
             + (count * size_of::<PredictionDomain<'_>>()) as u64
             + store
     }
@@ -632,6 +661,8 @@ impl<'w> BlockPredictor<'w> {
                 .iter()
                 .map(|domain| (domain.operator, domain.resampler)),
             backend,
+            true,
+            None,
             stage_timing,
             shape,
             true,
