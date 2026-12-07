@@ -84,68 +84,19 @@ pub(super) fn publish_transform(
     for name in spectra_output {
         output_column_overrides.insert_deferred(name);
     }
-    for (index, (&input_row, ddid)) in output_input_rows[..selected_output_rows]
-        .iter()
-        .zip(&output_input_ddids[..selected_output_rows])
-        .enumerate()
-    {
-        if index.is_multiple_of(4096) {
-            options.check_cancelled()?;
-        }
-        let compact = regrid
-            .as_ref()
-            .and_then(|plan| plan.output_description(input_row))
-            .or_else(|| compact_metadata.ddid_map.get(ddid).copied())
-            .ok_or_else(|| MsTransformError::SpectralMetadata {
-                path: request.output_ms.display().to_string(),
-                reason: format!(
-                    "selected DATA_DESC_ID {ddid} was not present in compacted metadata"
-                ),
-            })?;
-        for part in 0..copies_per_row {
-            let id = compact
-                .checked_mul(copies_per_row as i32)
-                .and_then(|id| id.checked_add(part as i32))
-                .and_then(|id| id.checked_add(ddi_offset))
-                .ok_or_else(|| {
-                    MsTransformError::Spectrum(
-                        "Output data-description ID exceeds the index limit.".into(),
-                    )
-                })?;
-            write_session
-                .push_scalar_row("DATA_DESC_ID", Some(ScalarValue::Int32(id)))
-                .map_err(|error| MsTransformError::WriteMeasurementSet {
-                    path: request.output_ms.display().to_string(),
-                    reason: error.to_string(),
-                })?;
-        }
-    }
-    for (index, field_id) in selected_field_ids_for_metadata[..selected_output_rows]
-        .iter()
-        .enumerate()
-    {
-        if index.is_multiple_of(4096) {
-            options.check_cancelled()?;
-        }
-        let compact = match &field_id_map {
-            Some(ids) => ids.get(field_id).copied().ok_or_else(|| {
-                MsTransformError::SpectralMetadata {
-                    path: request.output_ms.display().to_string(),
-                    reason: format!(
-                        "selected FIELD_ID {field_id} was not present in compacted FIELD metadata"
-                    ),
-                }
-            })?,
-            None => *field_id,
-        };
-        for _ in 0..copies_per_row {
-            write_session
-                .push_scalar_row("FIELD_ID", Some(ScalarValue::Int32(compact)))
-                .map_err(|error| MsTransformError::WriteMeasurementSet {
-                    path: request.output_ms.display().to_string(),
-                    reason: error.to_string(),
-                })?;
-        }
+    if selected_output_rows > 0 {
+        stage_remapped_ddid_and_field_ids(
+            &mut write_session,
+            &request.output_ms,
+            (
+                output_input_rows,
+                output_input_ddids,
+                selected_field_ids_for_metadata,
+            ),
+            (selected_output_rows, copies_per_row, ddi_offset),
+            (field_id_map, regrid, compact_metadata),
+            options,
+        )?;
     }
     options.check_cancelled()?;
     let output_options = measurement_set_table_options(&request.output_ms);
@@ -241,4 +192,103 @@ pub(super) fn publish_transform(
         retained_mms: None,
         write_telemetry,
     })
+}
+
+fn stage_remapped_ddid_and_field_ids(
+    write_session: &mut MeasurementSetWriteSession,
+    output_ms: &Path,
+    (output_input_rows, output_input_ddids, field_ids): (&[usize], &[i32], &[i32]),
+    (selected_output_rows, copies_per_row, ddi_offset): (usize, usize, i32),
+    (field_id_map, regrid, compact_metadata): (
+        &Option<BTreeMap<i32, i32>>,
+        Option<&regrid::Plan>,
+        &CompactSpectralMetadata,
+    ),
+    options: &MsTransformTaskOptions,
+) -> Result<(), MsTransformError> {
+    let write_error =
+        |error: casa_ms::MeasurementSetWriteError| MsTransformError::WriteMeasurementSet {
+            path: output_ms.display().to_string(),
+            reason: error.to_string(),
+        };
+    let ddid_col = write_session
+        .scalar_column("DATA_DESC_ID")
+        .map_err(write_error)?;
+    let field_col = write_session
+        .scalar_column("FIELD_ID")
+        .map_err(write_error)?;
+    let chunk_cap = 4096usize.saturating_mul(copies_per_row.max(1));
+    let mut ids_buf = Vec::with_capacity(chunk_cap);
+    for (index, (&input_row, ddid)) in output_input_rows[..selected_output_rows]
+        .iter()
+        .zip(&output_input_ddids[..selected_output_rows])
+        .enumerate()
+    {
+        if index.is_multiple_of(4096) {
+            if !ids_buf.is_empty() {
+                write_session
+                    .push_scalar_column(ddid_col, StreamedScalarValues::Int32(&ids_buf))
+                    .map_err(write_error)?;
+                ids_buf.clear();
+            }
+            options.check_cancelled()?;
+        }
+        let compact = regrid
+            .as_ref()
+            .and_then(|plan| plan.output_description(input_row))
+            .or_else(|| compact_metadata.ddid_map.get(ddid).copied())
+            .ok_or_else(|| MsTransformError::SpectralMetadata {
+                path: output_ms.display().to_string(),
+                reason: format!(
+                    "selected DATA_DESC_ID {ddid} was not present in compacted metadata"
+                ),
+            })?;
+        for part in 0..copies_per_row {
+            let id = compact
+                .checked_mul(copies_per_row as i32)
+                .and_then(|id| id.checked_add(part as i32))
+                .and_then(|id| id.checked_add(ddi_offset))
+                .ok_or_else(|| {
+                    MsTransformError::Spectrum(
+                        "Output data-description ID exceeds the index limit.".into(),
+                    )
+                })?;
+            ids_buf.push(id);
+        }
+    }
+    if !ids_buf.is_empty() {
+        write_session
+            .push_scalar_column(ddid_col, StreamedScalarValues::Int32(&ids_buf))
+            .map_err(write_error)?;
+        ids_buf.clear();
+    }
+    for (index, field_id) in field_ids[..selected_output_rows].iter().enumerate() {
+        if index.is_multiple_of(4096) {
+            if !ids_buf.is_empty() {
+                write_session
+                    .push_scalar_column(field_col, StreamedScalarValues::Int32(&ids_buf))
+                    .map_err(write_error)?;
+                ids_buf.clear();
+            }
+            options.check_cancelled()?;
+        }
+        let compact = match field_id_map {
+            Some(ids) => ids.get(field_id).copied().ok_or_else(|| {
+                MsTransformError::SpectralMetadata {
+                    path: output_ms.display().to_string(),
+                    reason: format!(
+                        "selected FIELD_ID {field_id} was not present in compacted FIELD metadata"
+                    ),
+                }
+            })?,
+            None => *field_id,
+        };
+        ids_buf.extend(std::iter::repeat_n(compact, copies_per_row));
+    }
+    if !ids_buf.is_empty() {
+        write_session
+            .push_scalar_column(field_col, StreamedScalarValues::Int32(&ids_buf))
+            .map_err(write_error)?;
+    }
+    Ok(())
 }

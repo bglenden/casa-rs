@@ -2,13 +2,15 @@
 
 use super::*;
 
+mod fast_arrays;
 mod publication;
 mod row_order;
 mod selection;
 use publication::{OutputRows, OutputSpectra, OutputWrite, publish_transform};
 use row_order::{RowOrderInput, order_rows};
 use selection::{
-    PreparedSpectralInput, SelectedInput, SelectedSpectra, filter_selected_rows,
+    PreparedSpectraProjection, PreparedSpectralInput, SelectedInput, SelectedSpectra,
+    SpectraProjectionInput, filter_selected_rows, prepare_spectra_projection,
     prepare_spectral_input, row_selection_error, select_input, select_spectra,
 };
 
@@ -238,79 +240,30 @@ pub(super) fn mstransform_staged(
     );
     options.check_cancelled()?;
     let stage_started_at = Instant::now();
-    let float_convolution = convolving && request.data_column == TransformDataColumn::FloatData;
-    let read_spectral_weights = polarization.is_some()
-        || matches!(
-            &operation,
-            Some(SpectralOperation { kernel: SpectrumOperator::Baseline(kernel), .. })
-                if kernel.reads_spectral_weights()
-        );
-    let mut spectra = if legacy {
-        SpectrumProjection::partition(input.main_table(), first_selected_row, averaging_time)
-    } else if legacy_grid.is_some() {
-        Ok(SpectrumProjection::existing(input.main_table()))
-    } else {
-        SpectrumProjection::resolve(
-            input.main_table(),
-            first_selected_row,
-            grammar,
-            options.use_weight_spectrum,
-            (
-                task_average,
-                averaging_time,
-                convolving || combination.is_some() || regrid.is_some(),
-                hanning,
-            ),
-            &visibility,
-        )
-    }
-    .map_err(|source| MsTransformError::MutateMeasurementSet {
-        path: request.input_ms.display().to_string(),
-        source: Box::new(source),
+    let PreparedSpectraProjection {
+        spectra,
+        float_convolution,
+        read_spectral_weights,
+        writes_rows,
+    } = prepare_spectra_projection(SpectraProjectionInput {
+        input: &input,
+        request,
+        grammar,
+        options,
+        visibility: &visibility,
+        operation: operation.as_ref(),
+        first_selected_row,
+        legacy,
+        has_legacy_grid: legacy_grid.is_some(),
+        convolving,
+        task_average,
+        averaging_time,
+        hanning,
+        has_polarization: polarization.is_some(),
+        has_continuum: continuum.is_some(),
+        has_combination: combination.is_some(),
+        has_regrid: regrid.is_some(),
     })?;
-    if float_convolution && !averaging_time && polarization.is_none() {
-        spectra.source.clear();
-    }
-    if continuum.is_some() {
-        for name in STANDARD_SPECTRA {
-            if !spectra.source.contains(&name)
-                && input
-                    .main_table()
-                    .schema()
-                    .is_some_and(|schema| schema.contains_column(name))
-            {
-                spectra.source.push(name);
-            }
-        }
-    }
-    if read_spectral_weights
-        && !spectra.source.contains(&"WEIGHT_SPECTRUM")
-        && input
-            .main_table()
-            .schema()
-            .is_some_and(|schema| schema.contains_column("WEIGHT_SPECTRUM"))
-    {
-        spectra.source.push("WEIGHT_SPECTRUM");
-    }
-
-    let mut writes_rows = true;
-    if let Some(SpectralOperation {
-        kernel: SpectrumOperator::Baseline(kernel),
-        ..
-    }) = operation.as_ref()
-    {
-        writes_rows = kernel.writes_rows();
-        if kernel.updates_weight() || !writes_rows {
-            if !averaging_time && !read_spectral_weights {
-                spectra.source.clear();
-            }
-            spectra.fill_standard = false;
-            spectra.propagate_weights = false;
-            if kernel.omit_spectral_weights() {
-                spectra.output.clear();
-            }
-        }
-    }
     let partitions = regrid.as_ref().and_then(regrid::Plan::split).cloned();
     let copies_per_row = partitions.as_ref().map_or(1, regrid::Partitions::count);
     let selected_output_rows = if writes_rows {
@@ -527,6 +480,7 @@ pub(super) fn mstransform_staged(
         ),
         write_resources,
     )?;
+    let flag_category_defined = input_batches.flag_category_defined;
     let (batch_rows, scalar_batch_rows) = input_batches.output_batches(
         &write_plan,
         combination.as_deref(),
@@ -539,6 +493,37 @@ pub(super) fn mstransform_staged(
             path: request.output_ms.display().to_string(),
             reason: error.to_string(),
         })?;
+    let mut fast_arrays = fast_arrays::FastArrayPath::try_new(
+        &fast_arrays::FastArrayConfig {
+            writes_rows,
+            copies_per_row,
+            averaging_time,
+            has_combination: combination.is_some(),
+            has_combined_grid: combined_grid.is_some(),
+            has_regrid: regrid.is_some(),
+            has_legacy_grid: legacy_grid.is_some(),
+            legacy_direct_band,
+            hanning,
+            has_operation: operation.is_some(),
+            has_continuum: continuum.is_some(),
+            has_polarization: polarization.is_some(),
+            has_correlations: correlations.is_some(),
+            has_input_view: input_view.is_some(),
+            float_convolution,
+            read_spectral_weights,
+            flag_category_defined,
+            spectra_source_empty: spectra.source.is_empty(),
+            spectra_output_empty: spectra.output.is_empty(),
+            propagate_weights: spectra.propagate_weights,
+            task_average,
+            legacy_channel_averaging,
+            splitting,
+            legacy,
+            grammar,
+        },
+        &visibility,
+        &write_session,
+    );
     let stage_started_at = Instant::now();
     let partitioned_rows;
     let scalar_input_rows = if copies_per_row == 1 {
@@ -605,14 +590,37 @@ pub(super) fn mstransform_staged(
         #[cfg(feature = "transform-test-hooks")]
         test_hooks::notify(test_hooks::Checkpoint::VisibilityBatchStarted(batch_start));
         let batch_end = (batch_start + batch_rows.max(1)).min(row_count);
-        let input_rows = &output_input_rows[batch_start..batch_end];
+        let fast_pushed = fast_arrays
+            .as_mut()
+            .map(|fast| {
+                fast.stage_batch(
+                    input.main_table(),
+                    (
+                        &output_input_rows[batch_start..batch_end],
+                        &output_input_ddids[batch_start..batch_end],
+                    ),
+                    (&ddid_to_spw, &channel_bins),
+                    &visibility,
+                    &mut touched_spws,
+                    (&mut write_session, &request.output_ms),
+                )
+            })
+            .transpose()?
+            .unwrap_or(0);
+        if fast_pushed == batch_end - batch_start {
+            #[cfg(feature = "transform-test-hooks")]
+            test_hooks::notify(test_hooks::Checkpoint::VisibilityBatchStaged(batch_start));
+            continue;
+        }
+        let fallback_start = batch_start + fast_pushed;
+        let input_rows = &output_input_rows[fallback_start..batch_end];
         let mut combined_scalars = Vec::new();
         let (mut input_block, mut group_times) = if let (Some(grid), Some(groups)) =
             (&combined_grid, &combination)
         {
             let result = combine::read_batch(
                 grid,
-                &groups[batch_start..batch_end],
+                &groups[fallback_start..batch_end],
                 &input,
                 (&selected_rows, &selected_ddids),
                 (&channel_selection, &ddid_to_spw, correlations.as_ref()),
@@ -622,7 +630,7 @@ pub(super) fn mstransform_staged(
             combined_scalars = result.exposure_flags;
             (result.arrays, result.coordinates)
         } else if let (Some(projection), Some(groups)) = (&mut time_projection, &time_groups) {
-            let plans = groups[batch_start..batch_end]
+            let plans = groups[fallback_start..batch_end]
                 .iter()
                 .map(|group| {
                     let description = group.first.description;
@@ -662,7 +670,7 @@ pub(super) fn mstransform_staged(
             })?;
             (block, Vec::new())
         };
-        let descriptions = &output_input_ddids[batch_start..batch_end];
+        let descriptions = &output_input_ddids[fallback_start..batch_end];
         if grammar == RowGrammar::Transform
             && !averaging_time
             && !read_spectral_weights
@@ -673,7 +681,7 @@ pub(super) fn mstransform_staged(
             input_block.resolve_buffer_spectra(
                 row_spectrum_names,
                 &mut spectrum_available,
-                &starts_visibility_buffer[batch_start..batch_end],
+                &starts_visibility_buffer[fallback_start..batch_end],
                 input_rows,
                 &request.input_ms,
             )?;
@@ -751,7 +759,7 @@ pub(super) fn mstransform_staged(
             if averaging_time && batch_offset % time_work::COMPUTE_ROWS == 0 {
                 time_work.check()?;
             }
-            let row_index = batch_start + batch_offset;
+            let row_index = fallback_start + batch_offset;
             let write_error =
                 |source: casa_ms::MeasurementSetWriteError| MsTransformError::WriteMeasurementSet {
                     path: request.output_ms.display().to_string(),
