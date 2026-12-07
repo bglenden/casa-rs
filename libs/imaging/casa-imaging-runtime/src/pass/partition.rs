@@ -491,7 +491,7 @@ impl WaveDemand<'_> {
         };
         let [width, height] = operator.geometry().image().shape;
         let image_cells = (width * height) as u64;
-        let grid_cells = operator.geometry().cells() as u64;
+        let grid_cells = operator.geometry().cells();
         let gpols = operator.polarization().grid_pols() as u64;
         let basis = operator.basis();
         let pols = operator.polarization().requested().len() as u64;
@@ -505,23 +505,23 @@ impl WaveDemand<'_> {
             }) as u64;
         let images = terms * pols * image_cells * size_of::<f32>() as u64 * planes_u64;
         let normal = normal_bytes(operator, self.modes.psf) * planes_u64;
-        let at_once = match &domain.partition {
-            Partition::Planes { owners } => (*owners).min(self.workers),
-            Partition::Regions { .. } => 1,
-        } as u64;
-        let plane_transform = if acc_half_plane {
-            let [nx, ny] = operator.geometry().grid_shape();
-            let half_cells = ((nx / 2 + 1) * ny) as u64;
-            half_cells * 16 + gpols * image_cells * 8
-        } else {
-            grid_cells * 16 + gpols * image_cells * 16
+        let complex_bytes = match precision {
+            GridPrecision::F32 => 8_u64,
+            GridPrecision::F64 => 16_u64,
         };
-        let planning = if acc_half_plane {
-            half_plane_planning_bytes(operator.geometry().grid_shape())
+        let [nx, ny] = operator.geometry().grid_shape();
+        let half_cells = ((nx / 2 + 1) * ny) as u64;
+        let transforms = if acc_half_plane {
+            let at_once = match &domain.partition {
+                Partition::Planes { owners } => (*owners).min(self.workers),
+                Partition::Regions { .. } => self.workers.min((terms * planes_u64) as usize).max(1),
+            } as u64;
+            let accum_planes = if gpols > 1 { pols.min(gpols) } else { 0 };
+            let plane_transform = half_cells * complex_bytes + accum_planes * image_cells * 8;
+            half_plane_planning_bytes([nx, ny]) + at_once * plane_transform
         } else {
-            grid_planning_bytes(operator.geometry().cells())
+            grid_planning_bytes(grid_cells)
         };
-        let transforms = planning + at_once * plane_transform;
 
         let owner_scratch = if self.backend == BackendChoice::Metal {
             let npol = operator.polarization().correlations().len();
@@ -592,13 +592,11 @@ impl WaveDemand<'_> {
                 * u64::from(model_planes)
                 + sample_read;
             let model_fft = if model_half_plane {
-                let [nx, ny] = operator.geometry().grid_shape();
-                let half_cells = ((nx / 2 + 1) * ny) as u64;
-                let complex_bytes = match precision {
-                    GridPrecision::F32 => 8,
-                    GridPrecision::F64 => 16,
-                };
-                half_cells * complex_bytes + half_plane_planning_bytes([nx, ny])
+                let model_blocks = (model_planes as usize)
+                    .saturating_mul(basis.data_terms())
+                    .saturating_mul(gpols as usize);
+                let model_lanes = self.workers.min(model_blocks).max(1) as u64;
+                model_lanes * half_cells * complex_bytes + half_plane_planning_bytes([nx, ny])
             } else {
                 grid_planning_bytes(operator.geometry().cells())
             };

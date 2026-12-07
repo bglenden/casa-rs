@@ -384,6 +384,7 @@ fn write_machine(
             (0, None),
             PlaneRange::single(plane as u32),
             false,
+            None,
         )?;
         for (term, image) in images.iter_mut().enumerate() {
             let cells = grids.block::<f64>(0, 0, term);

@@ -91,6 +91,7 @@ pub(super) fn write_model(
                 (chart.domain, chart.window),
                 planes,
                 casa_imaging_runtime::pass::model_uses_half_plane(&domain.operator, run.backend),
+                Some(team),
             )
         })
         .collect::<Result<Vec<_>, _>>()?;

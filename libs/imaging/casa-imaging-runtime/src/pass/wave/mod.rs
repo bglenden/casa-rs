@@ -1177,7 +1177,7 @@ impl<'w, 'p> GriddedWave<'w, 'p> {
                         if let [owner] = owners.as_mut_slice() {
                             let acc = owner.acc.take().expect("each owner finishes once");
                             drop(owners);
-                            return Ok(operator.finish(acc)?);
+                            return Ok(operator.finish_with(acc, team)?);
                         }
                         // How evenly the strips shared the gridding (#736).
                         tracing::info!(
@@ -1202,12 +1202,14 @@ impl<'w, 'p> GriddedWave<'w, 'p> {
                                 operator.accumulator(planes, None, pass.modes)
                             },
                         );
-                        for owner in &owners {
-                            merged
-                                .merge_from(owner.acc.as_ref().expect("owners hold their tiles"))?;
-                        }
+                        let sources: Vec<&GridAccumulator> = owners
+                            .iter()
+                            .map(|owner| owner.acc.as_ref().expect("owners hold their tiles"))
+                            .collect();
+                        merged.merge_from_all_with(&sources, team)?;
+                        drop(sources);
                         drop(owners);
-                        Ok(operator.finish(merged)?)
+                        Ok(operator.finish_with(merged, team)?)
                     }
                 }
             })

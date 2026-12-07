@@ -49,6 +49,7 @@ mod dense;
 mod edge;
 mod error;
 mod fft;
+mod finish;
 mod geometry;
 mod half_plane;
 mod mosaic;
@@ -56,6 +57,7 @@ mod native;
 mod operator;
 mod polarization;
 mod resample;
+mod runner;
 mod sample;
 mod spheroidal;
 mod weighting;
@@ -102,6 +104,7 @@ pub use resample::{
     CubeWeightEvaluator, NativeRow, PlacedRow, PredictionScratch, RowSpectrum, SpectralAxis,
     SpectralKernel, SpectralResampler, WeightSlots,
 };
+pub use runner::TaskRunner;
 pub use sample::{CfKey, Placement, SampleBlock, SampleBuffer};
 pub use spheroidal::{SPHEROIDAL_OVERSAMPLING, SPHEROIDAL_SUPPORT, Spheroidal, grdsf};
 pub use weighting::{

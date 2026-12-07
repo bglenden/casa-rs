@@ -402,7 +402,24 @@ impl PassNormalState {
         // coverage, a Taylor family's moment by moment), else the scalar
         // `sumwt`.
         let sensitivity = match &weight {
+            Some(weight) if parallel_enabled(weight.len()) => {
+                use rayon::prelude::*;
+                let mut out = Vec::with_capacity(weight.len());
+                weight
+                    .par_iter()
+                    .map(|&value| f64::from(value))
+                    .collect_into_vec(&mut out);
+                out.into_boxed_slice()
+            }
             Some(weight) => weight.iter().map(|value| f64::from(*value)).collect(),
+            None if cells > 0 && parallel_enabled(sum_weights.len().saturating_mul(cells)) => {
+                use rayon::prelude::*;
+                let mut out = vec![0.0_f64; sum_weights.len() * cells];
+                out.par_chunks_mut(cells)
+                    .zip(sum_weights.par_iter())
+                    .for_each(|(plane, &value)| plane.fill(value));
+                out.into_boxed_slice()
+            }
             None => sum_weights
                 .iter()
                 .flat_map(|weight| std::iter::repeat_n(*weight, cells))
@@ -433,13 +450,25 @@ impl PassNormalState {
     }
 }
 
+fn parallel_enabled(len: usize) -> bool {
+    len >= 65_536 && rayon::current_thread_index().is_some() && rayon::current_num_threads() > 1
+}
+
+fn slice_all_finite(values: &[f32]) -> bool {
+    if parallel_enabled(values.len()) {
+        use rayon::prelude::*;
+        values
+            .par_chunks(65_536)
+            .all(|chunk| chunk.iter().all(|value| value.is_finite()))
+    } else {
+        values.iter().all(|value| value.is_finite())
+    }
+}
+
 /// Whether every image value and `sumwt` of `images` is finite.
 fn all_finite(images: &PassImages) -> bool {
-    images.residual.iter().all(|value| value.is_finite())
-        && images
-            .psf
-            .as_ref()
-            .is_none_or(|psf| psf.iter().all(|value| value.is_finite()))
+    slice_all_finite(&images.residual)
+        && images.psf.as_ref().is_none_or(|psf| slice_all_finite(psf))
         && images.sum_weights.iter().all(|weight| weight.is_finite())
         && images
             .published_sum_weights
@@ -448,7 +477,7 @@ fn all_finite(images: &PassImages) -> bool {
         && images
             .weight
             .as_ref()
-            .is_none_or(|weight| weight.iter().all(|value| value.is_finite()))
+            .is_none_or(|weight| slice_all_finite(weight))
 }
 
 /// A plane whose accumulated weight is zero is unmapped whether or not
@@ -464,10 +493,20 @@ fn validity(sum_weight: f64, published_sum_weight: f64) -> SpectralChannelValidi
 }
 
 fn widen(values: &[f32]) -> Box<[Complex64]> {
-    values
-        .iter()
-        .map(|value| Complex64::new(f64::from(*value), 0.0))
-        .collect()
+    if parallel_enabled(values.len()) {
+        use rayon::prelude::*;
+        let mut out = Vec::with_capacity(values.len());
+        values
+            .par_iter()
+            .map(|&value| Complex64::new(f64::from(value), 0.0))
+            .collect_into_vec(&mut out);
+        out.into_boxed_slice()
+    } else {
+        values
+            .iter()
+            .map(|value| Complex64::new(f64::from(*value), 0.0))
+            .collect()
+    }
 }
 
 /// The coefficient basis of `problem`. A constant or Taylor basis needs a

@@ -9,6 +9,7 @@ use num_traits::Float;
 
 use crate::error::OperatorError;
 use crate::geometry::GridGeometry;
+use crate::runner::{SerialRunner, TaskRunner};
 
 /// Arithmetic precision of a grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -807,6 +808,11 @@ impl GridAccumulator {
         &self.storage
     }
 
+    /// The cells, mutably.
+    pub(crate) fn storage_mut(&mut self) -> &mut GridStorage {
+        &mut self.storage
+    }
+
     /// `sumwt` per block, indexed by [`AccumulatorLayout::block_index`].
     #[must_use]
     pub fn sumwt(&self) -> &[f64] {
@@ -838,11 +844,7 @@ impl GridAccumulator {
         self.correction.fill(Complex32::default());
     }
 
-    /// Add `other`'s cells and `sumwt` into this accumulator.
-    ///
-    /// Both must share geometry, planes, polarizations, terms and precision;
-    /// `other`'s tile must lie inside this one.
-    pub fn merge_from(&mut self, other: &GridAccumulator) -> Result<(), OperatorError> {
+    fn validate_merge_source(&self, other: &GridAccumulator) -> Result<(), OperatorError> {
         let mine = &self.layout;
         let theirs = &other.layout;
         if mine.geometry != theirs.geometry {
@@ -871,31 +873,119 @@ impl GridAccumulator {
                 reason: "tile lies outside the target",
             });
         }
+        Ok(())
+    }
+
+    /// Add `other`'s cells and `sumwt` into this accumulator.
+    ///
+    /// Both must share geometry, planes, polarizations, terms and precision;
+    /// `other`'s tile must lie inside this one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::AccumulatorLayout`] when `other` does not match
+    /// this accumulator's layout or precision or lies outside its tile.
+    pub fn merge_from(&mut self, other: &GridAccumulator) -> Result<(), OperatorError> {
+        self.merge_from_all_with(&[other], &SerialRunner)
+    }
+
+    /// Add every source accumulator's cells and `sumwt` into this accumulator in
+    /// slice order, using `runner` to merge disjoint grid bands in parallel.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::AccumulatorLayout`] when any source does not match
+    /// this accumulator's layout or precision or lies outside its tile.
+    pub fn merge_from_all_with(
+        &mut self,
+        sources: &[&GridAccumulator],
+        runner: &impl TaskRunner,
+    ) -> Result<(), OperatorError> {
+        for other in sources {
+            self.validate_merge_source(other)?;
+        }
+        if sources.is_empty() {
+            return Ok(());
+        }
         // The production region merge writes a host accumulator. Explicit
         // generic device destinations still synchronize through cells_mut;
         // ordinary Metal owners never allocate a host correction here.
         self.prepare_correction();
         let mine = &self.layout;
         match self.storage.precision() {
-            GridPrecision::F32 => add_tiles::<f32, true>(
-                f32::cells_mut(&mut self.storage),
-                f32::cells(&other.storage),
-                &mut self.correction,
-                &other.correction,
-                mine,
-                theirs,
-            ),
-            GridPrecision::F64 => add_tiles::<f64, false>(
-                f64::cells_mut(&mut self.storage),
-                f64::cells(&other.storage),
-                &mut self.correction,
-                &other.correction,
-                mine,
-                theirs,
-            ),
+            GridPrecision::F32 => {
+                let target = f32::cells_mut(&mut self.storage);
+                if runner.parallelism() <= 1 {
+                    for &other in sources {
+                        add_tiles::<f32, true>(
+                            target,
+                            f32::cells(&other.storage),
+                            &mut self.correction,
+                            &other.correction,
+                            mine,
+                            &other.layout,
+                        );
+                    }
+                } else {
+                    let tile_sources: Vec<_> = sources
+                        .iter()
+                        .map(|other| {
+                            TileSource::new(
+                                f32::cells(&other.storage),
+                                &other.correction,
+                                mine,
+                                &other.layout,
+                            )
+                        })
+                        .collect();
+                    add_tiles_parallel::<f32, true>(
+                        target,
+                        &mut self.correction,
+                        mine,
+                        &tile_sources,
+                        runner,
+                    )?;
+                }
+            }
+            GridPrecision::F64 => {
+                let target = f64::cells_mut(&mut self.storage);
+                if runner.parallelism() <= 1 {
+                    for &other in sources {
+                        add_tiles::<f64, false>(
+                            target,
+                            f64::cells(&other.storage),
+                            &mut self.correction,
+                            &other.correction,
+                            mine,
+                            &other.layout,
+                        );
+                    }
+                } else {
+                    let tile_sources: Vec<_> = sources
+                        .iter()
+                        .map(|other| {
+                            TileSource::new(
+                                f64::cells(&other.storage),
+                                &other.correction,
+                                mine,
+                                &other.layout,
+                            )
+                        })
+                        .collect();
+                    add_tiles_parallel::<f64, false>(
+                        target,
+                        &mut self.correction,
+                        mine,
+                        &tile_sources,
+                        runner,
+                    )?;
+                }
+            }
         }
-        for (target, source) in self.sumwt.iter_mut().zip(&other.sumwt) {
-            *target += source;
+        for other in sources {
+            for (target, source) in self.sumwt.iter_mut().zip(&other.sumwt) {
+                *target += source;
+            }
         }
         Ok(())
     }
@@ -940,6 +1030,135 @@ impl GridAccumulator {
             cells: T::cells_mut(&mut self.storage),
             correction: &mut self.correction,
             sumwt,
+        }
+    }
+}
+
+struct TileSource<'a, T: GridScalar> {
+    cells: &'a [Complex<T>],
+    correction: &'a [Complex32],
+    dx: usize,
+    dy: usize,
+    shape: [usize; 2],
+    block_cells: usize,
+}
+
+impl<'a, T: GridScalar> TileSource<'a, T> {
+    fn new(
+        cells: &'a [Complex<T>],
+        correction: &'a [Complex32],
+        mine: &AccumulatorLayout,
+        theirs: &AccumulatorLayout,
+    ) -> Self {
+        Self {
+            cells,
+            correction,
+            dx: theirs.tile.origin[0] - mine.tile.origin[0],
+            dy: theirs.tile.origin[1] - mine.tile.origin[1],
+            shape: theirs.tile.shape,
+            block_cells: theirs.block_cells(),
+        }
+    }
+}
+
+struct MergeBand<'a, T: GridScalar> {
+    block: usize,
+    y_start: usize,
+    y_end: usize,
+    target: &'a mut [Complex<T>],
+    correction: &'a mut [Complex32],
+}
+
+fn add_tiles_parallel<T: GridScalar, const COMPENSATED: bool>(
+    target: &mut [Complex<T>],
+    correction: &mut [Complex32],
+    mine: &AccumulatorLayout,
+    sources: &[TileSource<'_, T>],
+    runner: &impl TaskRunner,
+) -> Result<(), OperatorError> {
+    let blocks = mine.blocks();
+    if blocks == 0 {
+        return Ok(());
+    }
+    let [target_nx, target_ny] = mine.tile.shape;
+    let parallelism = runner.parallelism().max(1);
+    let bands_per_block = if blocks >= parallelism * 2 {
+        1
+    } else {
+        (parallelism * 4).div_ceil(blocks).clamp(1, target_ny)
+    };
+    let mut bands = Vec::with_capacity(blocks * bands_per_block);
+    let mut target_rest = target;
+    let mut corr_rest = if COMPENSATED { correction } else { &mut [] };
+    for block in 0..blocks {
+        for band in 0..bands_per_block {
+            let y_start = band * target_ny / bands_per_block;
+            let y_end = (band + 1) * target_ny / bands_per_block;
+            let band_cells = (y_end - y_start) * target_nx;
+            let (target_band, rest) = target_rest.split_at_mut(band_cells);
+            target_rest = rest;
+            let corr_band = if COMPENSATED {
+                let (band_c, rest_c) = corr_rest.split_at_mut(band_cells);
+                corr_rest = rest_c;
+                band_c
+            } else {
+                &mut []
+            };
+            bands.push(MergeBand {
+                block,
+                y_start,
+                y_end,
+                target: target_band,
+                correction: corr_band,
+            });
+        }
+    }
+    debug_assert!(target_rest.is_empty());
+    debug_assert!(!COMPENSATED || corr_rest.is_empty());
+    runner.run_mut(&mut bands, |_, band| {
+        for source in sources {
+            add_source_band::<T, COMPENSATED>(band, source, target_nx);
+        }
+        Ok(())
+    })
+}
+
+fn add_source_band<T: GridScalar, const COMPENSATED: bool>(
+    band: &mut MergeBand<'_, T>,
+    source: &TileSource<'_, T>,
+    target_nx: usize,
+) {
+    let [source_nx, source_ny] = source.shape;
+    let y0 = band.y_start.max(source.dy);
+    let y1 = band.y_end.min(source.dy + source_ny);
+    if y0 >= y1 {
+        return;
+    }
+    let src_start = band.block * source.block_cells;
+    let source_block = &source.cells[src_start..src_start + source.block_cells];
+    let has_corr = COMPENSATED && !source.correction.is_empty();
+    let source_corr = if has_corr {
+        &source.correction[src_start..src_start + source.block_cells]
+    } else {
+        &[]
+    };
+    for ty in y0..y1 {
+        let sy = ty - source.dy;
+        let local_offset = (ty - band.y_start) * target_nx + source.dx;
+        let target_row = &mut band.target[local_offset..][..source_nx];
+        let source_row = &source_block[sy * source_nx..][..source_nx];
+        for (x, (cell, value)) in target_row.iter_mut().zip(source_row).enumerate() {
+            let target_index = local_offset + x;
+            crate::compensation::add::<T, COMPENSATED>(cell, band.correction, target_index, *value);
+            if has_corr {
+                let low = source_corr[sy * source_nx + x];
+                crate::compensation::add::<T, COMPENSATED>(
+                    cell,
+                    band.correction,
+                    target_index,
+                    Complex::new(T::from_f32(low.re), T::from_f32(low.im)),
+                );
+            }
         }
     }
 }

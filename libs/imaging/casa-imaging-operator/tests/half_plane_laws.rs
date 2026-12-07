@@ -842,3 +842,191 @@ fn half_plane_exclusions() {
     assert!(aw_op.supports_half_plane(ModeSet::DATA_PSF));
     assert!(!aw_op.supports_half_plane(ModeSet::ALL));
 }
+
+struct HalfPlaneScopedRunner(usize);
+
+impl casa_imaging_operator::TaskRunner for HalfPlaneScopedRunner {
+    fn run_mut<T: Send, E: Send>(
+        &self,
+        items: &mut [T],
+        op: impl Fn(usize, &mut T) -> Result<(), E> + Send + Sync,
+    ) -> Result<(), E> {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        if self.0 <= 1 || items.len() <= 1 {
+            return items
+                .iter_mut()
+                .enumerate()
+                .try_for_each(|(i, item)| op(i, item));
+        }
+        let next = AtomicUsize::new(0);
+        let first_err: Mutex<Option<(usize, E)>> = Mutex::new(None);
+        let worker_slots: Vec<Mutex<Option<(usize, &mut T)>>> = items
+            .iter_mut()
+            .enumerate()
+            .map(|(i, item)| Mutex::new(Some((i, item))))
+            .collect();
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..self.0.min(worker_slots.len()) {
+                handles.push(scope.spawn(|| {
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::AcqRel);
+                        if idx >= worker_slots.len() {
+                            break;
+                        }
+                        if let Some((i, item)) = worker_slots[idx].lock().unwrap().take()
+                            && let Err(err) = op(i, item)
+                        {
+                            let mut guard = first_err.lock().unwrap();
+                            if guard.as_ref().is_none_or(|(prev, _)| i < *prev) {
+                                *guard = Some((i, err));
+                            }
+                        }
+                    }
+                }));
+            }
+            for handle in handles {
+                handle.join().expect("worker joined");
+            }
+        });
+        first_err
+            .into_inner()
+            .unwrap()
+            .map_or(Ok(()), |(_, err)| Err(err))
+    }
+
+    fn parallelism(&self) -> usize {
+        self.0
+    }
+}
+
+#[test]
+fn parallel_half_plane_finish_and_prepare_model_match_serial_bit_for_bit() {
+    let runner = HalfPlaneScopedRunner(4);
+    let configs = [
+        (
+            "gpol1 stokes i f64 taylor",
+            GridPrecision::F64,
+            Basis::Taylor {
+                terms: 2,
+                reference_hz: 1.0e9,
+            },
+            &XX_YY[..],
+            &STOKES_I[..],
+            1_usize,
+        ),
+        (
+            "gpol2 stokes iq f32 taylor",
+            GridPrecision::F32,
+            Basis::Taylor {
+                terms: 2,
+                reference_hz: 1.0e9,
+            },
+            &XX_YY[..],
+            &STOKES_IQ[..],
+            2_usize,
+        ),
+        (
+            "gpol1 stokes i f32 cube5",
+            GridPrecision::F32,
+            Basis::ChannelLocal { planes: 5 },
+            &XX_YY[..],
+            &STOKES_I[..],
+            1_usize,
+        ),
+    ];
+    for (label, precision, basis, corrs, requested, expected_gpols) in configs {
+        let operator = common::operator(precision, basis, corrs, requested);
+        assert_eq!(
+            operator.polarization().grid_pols(),
+            expected_gpols,
+            "{label}"
+        );
+        assert!(operator.supports_half_plane(ModeSet::DATA_PSF), "{label}");
+        let geom = operator.geometry();
+        let planes = basis.planes();
+        let mut rng = Rng::new(7362);
+        let placed = placements(geom, 300, planes, &mut rng);
+        let (values, weights) = samples(&placed, corrs.len(), &mut rng);
+        let block = buffer(&placed, &values, &weights, corrs.len());
+
+        let mut backend = CpuBackend::new();
+        let mut acc =
+            operator.accumulator_half_plane(PlaneRange::new(0, planes), None, ModeSet::DATA_PSF);
+        for mode in [Mode::Data, Mode::Psf] {
+            backend
+                .apply(
+                    &block.block(),
+                    operator.cf(),
+                    Work::Grid {
+                        mode,
+                        acc: &mut acc,
+                    },
+                )
+                .expect("grid");
+        }
+        let acc_clone = acc.clone();
+        let serial_img = operator.finish(acc).expect("serial half finish");
+        let parallel_img = operator
+            .finish_with(acc_clone, &runner)
+            .expect("parallel half finish");
+        assert_eq!(serial_img.first_plane, parallel_img.first_plane);
+        assert_eq!(serial_img.pols, parallel_img.pols);
+        for (p, (sp, pp)) in serial_img
+            .planes
+            .iter()
+            .zip(&parallel_img.planes)
+            .enumerate()
+        {
+            for (k, (a, b)) in sp
+                .data
+                .iter()
+                .chain(&sp.psf)
+                .chain(&sp.weight)
+                .zip(pp.data.iter().chain(&pp.psf).chain(&pp.weight))
+                .enumerate()
+            {
+                assert!(
+                    a.iter()
+                        .zip(b.iter())
+                        .all(|(x, y)| x.to_bits() == y.to_bits()),
+                    "{label} plane {p} image {k}: bit mismatch"
+                );
+            }
+            assert!(
+                sp.sumwt
+                    .iter()
+                    .zip(&pp.sumwt)
+                    .all(|(x, y)| x.to_bits() == y.to_bits()),
+                "{label} plane {p}: sumwt mismatch"
+            );
+        }
+
+        let model = ModelImages {
+            first_plane: 0,
+            planes: (0..planes)
+                .map(|_| ModelPlane {
+                    images: (0..basis.data_terms() * requested.len())
+                        .map(|_| Array2::from_shape_fn((IMAGE, IMAGE), |_| rng.signed() as f32))
+                        .collect(),
+                })
+                .collect(),
+        };
+        let prescale: Vec<_> = (0..planes)
+            .map(|_| Array2::from_shape_fn((IMAGE, IMAGE), |_| 0.5 + 0.1 * rng.signed() as f32))
+            .collect();
+        for factor in [ModelPrescale::Unit, ModelPrescale::Planes(&prescale)] {
+            let serial_model = operator
+                .prepare_model_half_plane(&model, factor)
+                .expect("serial half prepare");
+            let parallel_model = operator
+                .prepare_model_half_plane_with(&model, factor, &runner)
+                .expect("parallel half prepare");
+            assert_eq!(
+                serial_model, parallel_model,
+                "{label}: prepare_model equality"
+            );
+        }
+    }
+}

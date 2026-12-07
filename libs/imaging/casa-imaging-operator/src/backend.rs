@@ -92,6 +92,11 @@ impl PreparedModelGrids {
         self.layout.bytes(self.storage.precision()) as u64
     }
 
+    pub(crate) fn cells_mut<T: GridScalar>(&mut self) -> &mut [Complex<T>] {
+        drop(self.device.take());
+        T::cells_mut(&mut self.storage)
+    }
+
     /// Every plane's grids, in plane order, each for
     /// [`MeasurementOperator::fill_model_plane`](crate::MeasurementOperator::fill_model_plane):
     /// the planes are disjoint, so they can be filled at once on several

@@ -1194,6 +1194,7 @@ impl<'a> Run<'a> {
                 (domain, window),
                 planes,
                 model_uses_half_plane(operator, self.backend),
+                Some(team),
             )
             .map_err(|error| PassError::Model(Box::new(error)))
         };
@@ -1221,6 +1222,7 @@ impl<'a> Run<'a> {
             predictions,
             write: &mut write,
         });
+        let compute_team = self.teams.compute();
         Ok(run_major_cycle(
             &pass,
             self.source.as_mut(),
@@ -1231,7 +1233,10 @@ impl<'a> Run<'a> {
                 let gridded_sum = refills_saved_sums.then(|| images.data_sumwt(0, 0, 0));
                 let images = self
                     .stitch
-                    .accept(chart, pass_images(chart, &images, initial, basis))
+                    .accept(
+                        chart,
+                        pass_images(chart, &images, initial, basis, Some(compute_team)),
+                    )
                     .map_err(|error| PassError::Images(error.into()))?;
                 match images {
                     Some(mut images) => {
@@ -1253,11 +1258,12 @@ impl<'a> Run<'a> {
                             )
                             .map_err(|error| PassError::Images(Box::new(error)))?;
                         }
-                        let appended = match gridded_sum {
-                            Some(sum) => state.append_with_scalar_weight(images, sum),
-                            None => state.append(images),
-                        }
-                        .map_err(|error| PassError::Images(Box::new(error)));
+                        let appended = compute_team
+                            .install(|| match gridded_sum {
+                                Some(sum) => state.append_with_scalar_weight(images, sum),
+                                None => state.append(images),
+                            })
+                            .map_err(|error| PassError::Images(Box::new(error)));
                         drop(separate);
                         appended
                     }

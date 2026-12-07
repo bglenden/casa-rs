@@ -314,6 +314,20 @@ impl casa_imaging_products::ProductWindowExecutor for WorkerTeam {
     }
 }
 
+impl casa_imaging_operator::TaskRunner for WorkerTeam {
+    fn run_mut<T: Send, E: Send>(
+        &self,
+        items: &mut [T],
+        op: impl Fn(usize, &mut T) -> Result<(), E> + Send + Sync,
+    ) -> Result<(), E> {
+        self.for_each_mut(items, op)
+    }
+
+    fn parallelism(&self) -> usize {
+        self.workers()
+    }
+}
+
 impl std::fmt::Debug for WorkerTeam {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WorkerTeam")

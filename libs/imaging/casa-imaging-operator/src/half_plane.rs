@@ -241,32 +241,45 @@ pub(crate) fn write_shifted_real<T: GridScalar>(
 
 /// Apply optional `ImageCorrection` and crop the image extent from FFTW's
 /// unshifted real inverse output buffer `spectrum` (`ny × (nx / 2 + 1)`
-/// complex slots = `2 * (nx / 2 + 1)` real stride).
+/// complex slots = `2 * (nx / 2 + 1)` real stride) into `out`.
+pub(crate) fn crop_real_into_slice<T: GridScalar>(
+    geometry: &GridGeometry,
+    correction: &ImageCorrection,
+    spectrum: &[Complex<T>],
+    correct: bool,
+    out: &mut [f64],
+) {
+    let [nx, ny] = geometry.grid_shape();
+    let (cx, cy) = (nx / 2, ny / 2);
+    let spec_nx = cx + 1;
+    let [ix, iy] = geometry.image_origin();
+    let [width, height] = geometry.image().shape;
+    for y in 0..height {
+        let gy = iy + y;
+        let m = if gy < cy { gy + cy } else { gy - cy };
+        let row = &spectrum[m * spec_nx..][..spec_nx];
+        let dst = &mut out[y * width..][..width];
+        for (x, slot) in dst.iter_mut().enumerate() {
+            let gx = ix + x;
+            let l = if gx < cx { gx + cx } else { gx - cx };
+            let cell = row[l >> 1];
+            let raw = if (l & 1) == 0 { cell.re } else { cell.im }.into_f64();
+            let factor = if correct { correction.at(gx, gy) } else { 1.0 };
+            *slot = raw * factor;
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn cropped_real_image<T: GridScalar>(
     geometry: &GridGeometry,
     correction: &ImageCorrection,
     spectrum: &[Complex<T>],
     correct: bool,
 ) -> Vec<f64> {
-    let [nx, ny] = geometry.grid_shape();
-    let (cx, cy) = (nx / 2, ny / 2);
-    let spec_nx = cx + 1;
-    let [ix, iy] = geometry.image_origin();
     let [width, height] = geometry.image().shape;
-    let mut image = Vec::with_capacity(width * height);
-    for y in 0..height {
-        let gy = iy + y;
-        let m = if gy < cy { gy + cy } else { gy - cy };
-        let row = &spectrum[m * spec_nx..][..spec_nx];
-        for x in 0..width {
-            let gx = ix + x;
-            let l = if gx < cx { gx + cx } else { gx - cx };
-            let cell = row[l >> 1];
-            let raw = if (l & 1) == 0 { cell.re } else { cell.im }.into_f64();
-            let factor = if correct { correction.at(gx, gy) } else { 1.0 };
-            image.push(raw * factor);
-        }
-    }
+    let mut image = vec![0.0_f64; width * height];
+    crop_real_into_slice(geometry, correction, spectrum, correct, &mut image);
     image
 }
 
