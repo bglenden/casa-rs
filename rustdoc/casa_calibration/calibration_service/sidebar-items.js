@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["agent"]};
+window.SIDEBAR_ITEMS = {"fn":["agent"],"struct":["GencalServiceOptions"]};

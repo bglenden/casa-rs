@@ -3,14 +3,14 @@
 final normal state and model it carries come from the same reconciliation.
 Binding them checks once that they have the problem’s shape; product
 generation then indexes them without checking again.</p>
-</div></details><h2 id="implementations" class="section-header">Implementations<a href="#implementations" class="anchor">§</a></h2><div id="implementations-list"><details class="toggle implementors-toggle" open><summary><section id="impl-ContinuumProductInputs%3C'a%3E" class="impl"><a class="src rightside" href="../src/casa_imaging_products/source.rs.html#60-557">Source</a><a href="#impl-ContinuumProductInputs%3C'a%3E" class="anchor">§</a><h3 class="code-header">impl&lt;'a&gt; <a class="struct" href="struct.ContinuumProductInputs.html" title="struct casa_imaging_products::ContinuumProductInputs">ContinuumProductInputs</a>&lt;'a&gt;</h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.from_major_cycle" class="method"><a class="src rightside" href="../src/casa_imaging_products/source.rs.html#67-131">Source</a><h4 class="code-header">pub fn <a href="#method.from_major_cycle" class="fn">from_major_cycle</a>(
+</div></details><h2 id="implementations" class="section-header">Implementations<a href="#implementations" class="anchor">§</a></h2><div id="implementations-list"><details class="toggle implementors-toggle" open><summary><section id="impl-ContinuumProductInputs%3C'a%3E" class="impl"><a class="src rightside" href="../src/casa_imaging_products/source.rs.html#60-557">Source</a><a href="#impl-ContinuumProductInputs%3C'a%3E" class="anchor">§</a><h3 class="code-header">impl&lt;'a&gt; <a class="struct" href="struct.ContinuumProductInputs.html" title="struct casa_imaging_products::ContinuumProductInputs">ContinuumProductInputs</a>&lt;'a&gt;</h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.from_major_cycle" class="method"><a class="src rightside" href="../src/casa_imaging_products/source.rs.html#67-130">Source</a><h4 class="code-header">pub fn <a href="#method.from_major_cycle" class="fn">from_major_cycle</a>(
     problem: &amp;'a CompiledProblem,
     join: &amp;'a MajorCycleCompletion,
 ) -&gt; Self</h4></section></summary><div class="docblock"><p>Bind the completion of a run of <code>problem</code>.</p>
 <h5 id="panics"><a class="doc-anchor" href="#panics">§</a>Panics</h5>
 <p>If the completion does not have <code>problem</code>’s image domains, their
 shapes, planes and Taylor terms: it came from another problem’s run.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.with_taylor_primary_beam" class="method"><a class="src rightside" href="../src/casa_imaging_products/source.rs.html#145-170">Source</a><h4 class="code-header">pub fn <a href="#method.with_taylor_primary_beam" class="fn">with_taylor_primary_beam</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.with_taylor_primary_beam" class="method"><a class="src rightside" href="../src/casa_imaging_products/source.rs.html#144-170">Source</a><h4 class="code-header">pub fn <a href="#method.with_taylor_primary_beam" class="fn">with_taylor_primary_beam</a>(
     self,
     beam: &amp;'a [<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.f32.html">f32</a>],
 ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;Self, <a class="enum" href="enum.ProductsError.html" title="enum casa_imaging_products::ProductsError">ProductsError</a>&gt;</h4></section></summary><div class="docblock"><p>Bind a precomputed primary beam for a Taylor family, in x-major order.</p>
@@ -20,8 +20,8 @@ planes. CASA MVC retains its values below the PB cutoff while masking
 those pixels. The caller retains and accounts for the borrowed plane
 until generation ends.</p>
 <h5 id="errors"><a class="doc-anchor" href="#errors">§</a>Errors</h5>
-<p>The completion is not a Taylor family, the plane has the wrong size,
-or it contains a negative or non-finite value.</p>
+<p>The completion is not a single-domain Taylor family, the plane has
+the wrong size, or it contains a negative or non-finite value.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.with_cube_taylor_primary_beam" class="method"><a class="src rightside" href="../src/casa_imaging_products/source.rs.html#182-211">Source</a><h4 class="code-header">pub fn <a href="#method.with_cube_taylor_primary_beam" class="fn">with_cube_taylor_primary_beam</a>(
     self,
     beam: &amp;'a [<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.f32.html">f32</a>],

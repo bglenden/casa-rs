@@ -183,113 +183,119 @@
 <a href=#183 id=183 data-nosnippet>183</a>    source: <span class="kw-2">&amp;mut </span><span class="kw">dyn </span>BoundedSource,
 <a href=#184 id=184 data-nosnippet>184</a>    team: <span class="kw-2">&amp;</span>WorkerTeam,
 <a href=#185 id=185 data-nosnippet>185</a>    cancel: <span class="kw-2">&amp;</span>Cancel,
-<a href=#186 id=186 data-nosnippet>186</a>) -&gt; <span class="prelude-ty">Result</span>&lt;MeasuredRowWork, PassError&gt; {
-<a href=#187 id=187 data-nosnippet>187</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(main) = domains.first() <span class="kw">else </span>{
-<a href=#188 id=188 data-nosnippet>188</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(PassError::NoDomains);
-<a href=#189 id=189 data-nosnippet>189</a>    };
-<a href=#190 id=190 data-nosnippet>190</a>    <span class="kw">let </span>planes = PlaneRange::new(<span class="number">0</span>, main.operator.basis().planes());
-<a href=#191 id=191 data-nosnippet>191</a>    source
-<a href=#192 id=192 data-nosnippet>192</a>        .begin(planes, <span class="bool-val">false</span>, SampleContent::FlagsAndWeights)
-<a href=#193 id=193 data-nosnippet>193</a>        .map_err(PassError::Source)<span class="question-mark">?</span>;
-<a href=#194 id=194 data-nosnippet>194</a>    <span class="kw">let </span>routers = domains
-<a href=#195 id=195 data-nosnippet>195</a>        .iter()
-<a href=#196 id=196 data-nosnippet>196</a>        .map(|domain| Router::new(<span class="kw-2">&amp;</span>domain.partition, planes))
-<a href=#197 id=197 data-nosnippet>197</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#198 id=198 data-nosnippet>198</a>    <span class="kw">let </span><span class="kw-2">mut </span>totals = domains
-<a href=#199 id=199 data-nosnippet>199</a>        .iter()
-<a href=#200 id=200 data-nosnippet>200</a>        .map(|domain| {
-<a href=#201 id=201 data-nosnippet>201</a>            <span class="kw">let </span>rows = measured_rows(domain);
-<a href=#202 id=202 data-nosnippet>202</a>            (rows &gt; <span class="number">0</span>).then(|| <span class="macro">vec!</span>[<span class="number">0_u64</span>; rows])
-<a href=#203 id=203 data-nosnippet>203</a>        })
-<a href=#204 id=204 data-nosnippet>204</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#205 id=205 data-nosnippet>205</a>    <span class="kw">let </span>count = team.workers() * CHUNKS_PER_WORKER;
-<a href=#206 id=206 data-nosnippet>206</a>    <span class="comment">// Each chunk's histogram holds the widest domain's rows from the start,
-<a href=#207 id=207 data-nosnippet>207</a>    // so a later, taller domain never grows it ([`row_work_pass_bytes`]).
-<a href=#208 id=208 data-nosnippet>208</a>    </span><span class="kw">let </span>widest = domains.iter().map(measured_rows).max().unwrap_or(<span class="number">0</span>);
-<a href=#209 id=209 data-nosnippet>209</a>    <span class="kw">let </span><span class="kw-2">mut </span>modes = <span class="macro">vec!</span>[ModeWork::default(); domains.len()];
-<a href=#210 id=210 data-nosnippet>210</a>    <span class="comment">// Each chunk counts, per domain, the weight-image groups its rows start
-<a href=#211 id=211 data-nosnippet>211</a>    // (`GroupCount`), kept across slices as the weight owner's table is.
-<a href=#212 id=212 data-nosnippet>212</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>chunks = (<span class="number">0</span>..count)
-<a href=#213 id=213 data-nosnippet>213</a>        .map(|<span class="kw">_</span>| {
-<a href=#214 id=214 data-nosnippet>214</a>            (
-<a href=#215 id=215 data-nosnippet>215</a>                <span class="number">0</span>..<span class="number">0</span>,
-<a href=#216 id=216 data-nosnippet>216</a>                <span class="macro">vec!</span>[<span class="number">0_u64</span>; widest],
-<a href=#217 id=217 data-nosnippet>217</a>                ModeWork::default(),
-<a href=#218 id=218 data-nosnippet>218</a>                (<span class="number">0</span>..domains.len())
-<a href=#219 id=219 data-nosnippet>219</a>                    .map(|<span class="kw">_</span>| GroupCount::new(COUNTED_GROUPS))
-<a href=#220 id=220 data-nosnippet>220</a>                    .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;(),
-<a href=#221 id=221 data-nosnippet>221</a>            )
-<a href=#222 id=222 data-nosnippet>222</a>        })
-<a href=#223 id=223 data-nosnippet>223</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#224 id=224 data-nosnippet>224</a>    stream_blocks(source, cancel, <span class="bool-val">false</span>, |block| {
-<a href=#225 id=225 data-nosnippet>225</a>        <span class="kw">for </span>(index, (domain, router)) <span class="kw">in </span>domains.iter().zip(<span class="kw-2">&amp;</span>routers).enumerate() {
-<a href=#226 id=226 data-nosnippet>226</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(total) = <span class="kw-2">&amp;mut </span>totals[index] <span class="kw">else </span>{
-<a href=#227 id=227 data-nosnippet>227</a>                <span class="kw">continue</span>;
-<a href=#228 id=228 data-nosnippet>228</a>            };
-<a href=#229 id=229 data-nosnippet>229</a>            <span class="kw">let </span>cf = domain.operator.cf();
-<a href=#230 id=230 data-nosnippet>230</a>            <span class="kw">for </span>slice <span class="kw">in </span>slices(block.len(), count, CHUNK_ROWS) {
-<a href=#231 id=231 data-nosnippet>231</a>                <span class="kw">let </span><span class="kw-2">mut </span>used = <span class="number">0</span>;
-<a href=#232 id=232 data-nosnippet>232</a>                <span class="kw">for </span>((range, <span class="kw">_</span>, <span class="kw">_</span>, <span class="kw">_</span>), rows) <span class="kw">in </span>chunks.iter_mut().zip(chunk_ranges(slice, count)) {
-<a href=#233 id=233 data-nosnippet>233</a>                    <span class="kw-2">*</span>range = rows;
-<a href=#234 id=234 data-nosnippet>234</a>                    used += <span class="number">1</span>;
-<a href=#235 id=235 data-nosnippet>235</a>                }
-<a href=#236 id=236 data-nosnippet>236</a>                <span class="kw">let </span>rows = total.len();
-<a href=#237 id=237 data-nosnippet>237</a>                team.for_each_mut(<span class="kw-2">&amp;mut </span>chunks[..used], |<span class="kw">_</span>, (range, work, other, counts)| {
-<a href=#238 id=238 data-nosnippet>238</a>                    <span class="kw">let </span>work = <span class="kw-2">&amp;mut </span>work[..rows];
-<a href=#239 id=239 data-nosnippet>239</a>                    work.fill(<span class="number">0</span>);
-<a href=#240 id=240 data-nosnippet>240</a>                    <span class="kw-2">*</span>other = ModeWork::default();
-<a href=#241 id=241 data-nosnippet>241</a>                    <span class="kw">let </span>groups = <span class="kw-2">&amp;mut </span>counts[index];
-<a href=#242 id=242 data-nosnippet>242</a>                    <span class="comment">// In the block's locality order, as a pass places them:
-<a href=#243 id=243 data-nosnippet>243</a>                    // a baseline's rows share kernel cells, which a set that
-<a href=#244 id=244 data-nosnippet>244</a>                    // pages its cells (AW) would otherwise reload row by row.
-<a href=#245 id=245 data-nosnippet>245</a>                    </span><span class="kw">for </span>position <span class="kw">in </span>range.clone() {
-<a href=#246 id=246 data-nosnippet>246</a>                        domain.resampler.place_each(
-<a href=#247 id=247 data-nosnippet>247</a>                            domain.operator,
-<a href=#248 id=248 data-nosnippet>248</a>                            weighting,
-<a href=#249 id=249 data-nosnippet>249</a>                            <span class="kw-2">&amp;</span>block.row(index, block.ordered_row(position)),
-<a href=#250 id=250 data-nosnippet>250</a>                            <span class="prelude-val">None</span>,
-<a href=#251 id=251 data-nosnippet>251</a>                            |placement, <span class="kw">_</span>, <span class="kw">_</span>| {
-<a href=#252 id=252 data-nosnippet>252</a>                                <span class="kw">if </span>!planes.contains(placement.plane) {
-<a href=#253 id=253 data-nosnippet>253</a>                                    <span class="kw">return</span>;
-<a href=#254 id=254 data-nosnippet>254</a>                                }
-<a href=#255 id=255 data-nosnippet>255</a>                                <span class="kw">let </span>(<span class="kw">_</span>, placed) =
-<a href=#256 id=256 data-nosnippet>256</a>                                    router.owner_and_work(domain.operator, <span class="kw-2">&amp;</span>placement);
-<a href=#257 id=257 data-nosnippet>257</a>                                <span class="kw">if let </span><span class="prelude-val">Some</span>((anchor, taps)) = placed
-<a href=#258 id=258 data-nosnippet>258</a>                                    &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(cell) = work.get_mut(anchor)
-<a href=#259 id=259 data-nosnippet>259</a>                                {
-<a href=#260 id=260 data-nosnippet>260</a>                                    <span class="kw-2">*</span>cell += taps;
-<a href=#261 id=261 data-nosnippet>261</a>                                    other.data += taps;
-<a href=#262 id=262 data-nosnippet>262</a>                                    other.psf += placement_work(cf.psf_half_support(placement.cf));
-<a href=#263 id=263 data-nosnippet>263</a>                                    <span class="kw">if let </span><span class="prelude-val">Some</span>(support) = cf.weight_half_support(placement.cf) {
-<a href=#264 id=264 data-nosnippet>264</a>                                        other.weight += WEIGHT_SUM_WORK;
-<a href=#265 id=265 data-nosnippet>265</a>                                        <span class="kw">if </span>groups
-<a href=#266 id=266 data-nosnippet>266</a>                                            .starts(<span class="kw-2">&amp;</span>placement, (cf, domain.operator.geometry()))
-<a href=#267 id=267 data-nosnippet>267</a>                                        {
-<a href=#268 id=268 data-nosnippet>268</a>                                            other.weight += placement_work(support);
-<a href=#269 id=269 data-nosnippet>269</a>                                        }
-<a href=#270 id=270 data-nosnippet>270</a>                                    }
-<a href=#271 id=271 data-nosnippet>271</a>                                }
-<a href=#272 id=272 data-nosnippet>272</a>                            },
-<a href=#273 id=273 data-nosnippet>273</a>                        )<span class="question-mark">?</span>;
-<a href=#274 id=274 data-nosnippet>274</a>                    }
-<a href=#275 id=275 data-nosnippet>275</a>                    <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, PassError&gt;(())
-<a href=#276 id=276 data-nosnippet>276</a>                })<span class="question-mark">?</span>;
-<a href=#277 id=277 data-nosnippet>277</a>                <span class="kw">for </span>(<span class="kw">_</span>, work, other, <span class="kw">_</span>) <span class="kw">in </span><span class="kw-2">&amp;</span>chunks[..used] {
-<a href=#278 id=278 data-nosnippet>278</a>                    <span class="kw">for </span>(total, work) <span class="kw">in </span>total.iter_mut().zip(work) {
-<a href=#279 id=279 data-nosnippet>279</a>                        <span class="kw-2">*</span>total += work;
+<a href=#186 id=186 data-nosnippet>186</a>    modes: casa_imaging_operator::ModeSet,
+<a href=#187 id=187 data-nosnippet>187</a>    backend: <span class="kw">super</span>::BackendChoice,
+<a href=#188 id=188 data-nosnippet>188</a>) -&gt; <span class="prelude-ty">Result</span>&lt;MeasuredRowWork, PassError&gt; {
+<a href=#189 id=189 data-nosnippet>189</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(main) = domains.first() <span class="kw">else </span>{
+<a href=#190 id=190 data-nosnippet>190</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(PassError::NoDomains);
+<a href=#191 id=191 data-nosnippet>191</a>    };
+<a href=#192 id=192 data-nosnippet>192</a>    <span class="kw">let </span>planes = PlaneRange::new(<span class="number">0</span>, main.operator.basis().planes());
+<a href=#193 id=193 data-nosnippet>193</a>    source
+<a href=#194 id=194 data-nosnippet>194</a>        .begin(planes, <span class="bool-val">false</span>, SampleContent::FlagsAndWeights)
+<a href=#195 id=195 data-nosnippet>195</a>        .map_err(PassError::Source)<span class="question-mark">?</span>;
+<a href=#196 id=196 data-nosnippet>196</a>    <span class="kw">let </span>routers = domains
+<a href=#197 id=197 data-nosnippet>197</a>        .iter()
+<a href=#198 id=198 data-nosnippet>198</a>        .map(|domain| {
+<a href=#199 id=199 data-nosnippet>199</a>            <span class="kw">let </span>half_plane =
+<a href=#200 id=200 data-nosnippet>200</a>                <span class="kw">super</span>::partition::domain_uses_half_plane(domain.operator, modes, backend);
+<a href=#201 id=201 data-nosnippet>201</a>            Router::new(<span class="kw-2">&amp;</span>domain.partition, planes, half_plane)
+<a href=#202 id=202 data-nosnippet>202</a>        })
+<a href=#203 id=203 data-nosnippet>203</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#204 id=204 data-nosnippet>204</a>    <span class="kw">let </span><span class="kw-2">mut </span>totals = domains
+<a href=#205 id=205 data-nosnippet>205</a>        .iter()
+<a href=#206 id=206 data-nosnippet>206</a>        .map(|domain| {
+<a href=#207 id=207 data-nosnippet>207</a>            <span class="kw">let </span>rows = measured_rows(domain);
+<a href=#208 id=208 data-nosnippet>208</a>            (rows &gt; <span class="number">0</span>).then(|| <span class="macro">vec!</span>[<span class="number">0_u64</span>; rows])
+<a href=#209 id=209 data-nosnippet>209</a>        })
+<a href=#210 id=210 data-nosnippet>210</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#211 id=211 data-nosnippet>211</a>    <span class="kw">let </span>count = team.workers() * CHUNKS_PER_WORKER;
+<a href=#212 id=212 data-nosnippet>212</a>    <span class="comment">// Each chunk's histogram holds the widest domain's rows from the start,
+<a href=#213 id=213 data-nosnippet>213</a>    // so a later, taller domain never grows it ([`row_work_pass_bytes`]).
+<a href=#214 id=214 data-nosnippet>214</a>    </span><span class="kw">let </span>widest = domains.iter().map(measured_rows).max().unwrap_or(<span class="number">0</span>);
+<a href=#215 id=215 data-nosnippet>215</a>    <span class="kw">let </span><span class="kw-2">mut </span>modes = <span class="macro">vec!</span>[ModeWork::default(); domains.len()];
+<a href=#216 id=216 data-nosnippet>216</a>    <span class="comment">// Each chunk counts, per domain, the weight-image groups its rows start
+<a href=#217 id=217 data-nosnippet>217</a>    // (`GroupCount`), kept across slices as the weight owner's table is.
+<a href=#218 id=218 data-nosnippet>218</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>chunks = (<span class="number">0</span>..count)
+<a href=#219 id=219 data-nosnippet>219</a>        .map(|<span class="kw">_</span>| {
+<a href=#220 id=220 data-nosnippet>220</a>            (
+<a href=#221 id=221 data-nosnippet>221</a>                <span class="number">0</span>..<span class="number">0</span>,
+<a href=#222 id=222 data-nosnippet>222</a>                <span class="macro">vec!</span>[<span class="number">0_u64</span>; widest],
+<a href=#223 id=223 data-nosnippet>223</a>                ModeWork::default(),
+<a href=#224 id=224 data-nosnippet>224</a>                (<span class="number">0</span>..domains.len())
+<a href=#225 id=225 data-nosnippet>225</a>                    .map(|<span class="kw">_</span>| GroupCount::new(COUNTED_GROUPS))
+<a href=#226 id=226 data-nosnippet>226</a>                    .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;(),
+<a href=#227 id=227 data-nosnippet>227</a>            )
+<a href=#228 id=228 data-nosnippet>228</a>        })
+<a href=#229 id=229 data-nosnippet>229</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#230 id=230 data-nosnippet>230</a>    stream_blocks(source, cancel, <span class="bool-val">false</span>, <span class="prelude-val">Some</span>(team), |block| {
+<a href=#231 id=231 data-nosnippet>231</a>        <span class="kw">for </span>(index, (domain, router)) <span class="kw">in </span>domains.iter().zip(<span class="kw-2">&amp;</span>routers).enumerate() {
+<a href=#232 id=232 data-nosnippet>232</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(total) = <span class="kw-2">&amp;mut </span>totals[index] <span class="kw">else </span>{
+<a href=#233 id=233 data-nosnippet>233</a>                <span class="kw">continue</span>;
+<a href=#234 id=234 data-nosnippet>234</a>            };
+<a href=#235 id=235 data-nosnippet>235</a>            <span class="kw">let </span>cf = domain.operator.cf();
+<a href=#236 id=236 data-nosnippet>236</a>            <span class="kw">for </span>slice <span class="kw">in </span>slices(block.len(), count, CHUNK_ROWS) {
+<a href=#237 id=237 data-nosnippet>237</a>                <span class="kw">let </span><span class="kw-2">mut </span>used = <span class="number">0</span>;
+<a href=#238 id=238 data-nosnippet>238</a>                <span class="kw">for </span>((range, <span class="kw">_</span>, <span class="kw">_</span>, <span class="kw">_</span>), rows) <span class="kw">in </span>chunks.iter_mut().zip(chunk_ranges(slice, count)) {
+<a href=#239 id=239 data-nosnippet>239</a>                    <span class="kw-2">*</span>range = rows;
+<a href=#240 id=240 data-nosnippet>240</a>                    used += <span class="number">1</span>;
+<a href=#241 id=241 data-nosnippet>241</a>                }
+<a href=#242 id=242 data-nosnippet>242</a>                <span class="kw">let </span>rows = total.len();
+<a href=#243 id=243 data-nosnippet>243</a>                team.for_each_mut(<span class="kw-2">&amp;mut </span>chunks[..used], |<span class="kw">_</span>, (range, work, other, counts)| {
+<a href=#244 id=244 data-nosnippet>244</a>                    <span class="kw">let </span>work = <span class="kw-2">&amp;mut </span>work[..rows];
+<a href=#245 id=245 data-nosnippet>245</a>                    work.fill(<span class="number">0</span>);
+<a href=#246 id=246 data-nosnippet>246</a>                    <span class="kw-2">*</span>other = ModeWork::default();
+<a href=#247 id=247 data-nosnippet>247</a>                    <span class="kw">let </span>groups = <span class="kw-2">&amp;mut </span>counts[index];
+<a href=#248 id=248 data-nosnippet>248</a>                    <span class="comment">// In the block's locality order, as a pass places them:
+<a href=#249 id=249 data-nosnippet>249</a>                    // a baseline's rows share kernel cells, which a set that
+<a href=#250 id=250 data-nosnippet>250</a>                    // pages its cells (AW) would otherwise reload row by row.
+<a href=#251 id=251 data-nosnippet>251</a>                    </span><span class="kw">for </span>position <span class="kw">in </span>range.clone() {
+<a href=#252 id=252 data-nosnippet>252</a>                        domain.resampler.place_each(
+<a href=#253 id=253 data-nosnippet>253</a>                            domain.operator,
+<a href=#254 id=254 data-nosnippet>254</a>                            weighting,
+<a href=#255 id=255 data-nosnippet>255</a>                            <span class="kw-2">&amp;</span>block.row(index, block.ordered_row(position)),
+<a href=#256 id=256 data-nosnippet>256</a>                            <span class="prelude-val">None</span>,
+<a href=#257 id=257 data-nosnippet>257</a>                            |placement, <span class="kw">_</span>, <span class="kw">_</span>| {
+<a href=#258 id=258 data-nosnippet>258</a>                                <span class="kw">if </span>!planes.contains(placement.plane) {
+<a href=#259 id=259 data-nosnippet>259</a>                                    <span class="kw">return</span>;
+<a href=#260 id=260 data-nosnippet>260</a>                                }
+<a href=#261 id=261 data-nosnippet>261</a>                                <span class="kw">let </span>(<span class="kw">_</span>, placed) =
+<a href=#262 id=262 data-nosnippet>262</a>                                    router.owner_and_work(domain.operator, <span class="kw-2">&amp;</span>placement);
+<a href=#263 id=263 data-nosnippet>263</a>                                <span class="kw">if let </span><span class="prelude-val">Some</span>((anchor, taps)) = placed
+<a href=#264 id=264 data-nosnippet>264</a>                                    &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(cell) = work.get_mut(anchor)
+<a href=#265 id=265 data-nosnippet>265</a>                                {
+<a href=#266 id=266 data-nosnippet>266</a>                                    <span class="kw-2">*</span>cell += taps;
+<a href=#267 id=267 data-nosnippet>267</a>                                    other.data += taps;
+<a href=#268 id=268 data-nosnippet>268</a>                                    other.psf += placement_work(cf.psf_half_support(placement.cf));
+<a href=#269 id=269 data-nosnippet>269</a>                                    <span class="kw">if let </span><span class="prelude-val">Some</span>(support) = cf.weight_half_support(placement.cf) {
+<a href=#270 id=270 data-nosnippet>270</a>                                        other.weight += WEIGHT_SUM_WORK;
+<a href=#271 id=271 data-nosnippet>271</a>                                        <span class="kw">if </span>groups
+<a href=#272 id=272 data-nosnippet>272</a>                                            .starts(<span class="kw-2">&amp;</span>placement, (cf, domain.operator.geometry()))
+<a href=#273 id=273 data-nosnippet>273</a>                                        {
+<a href=#274 id=274 data-nosnippet>274</a>                                            other.weight += placement_work(support);
+<a href=#275 id=275 data-nosnippet>275</a>                                        }
+<a href=#276 id=276 data-nosnippet>276</a>                                    }
+<a href=#277 id=277 data-nosnippet>277</a>                                }
+<a href=#278 id=278 data-nosnippet>278</a>                            },
+<a href=#279 id=279 data-nosnippet>279</a>                        )<span class="question-mark">?</span>;
 <a href=#280 id=280 data-nosnippet>280</a>                    }
-<a href=#281 id=281 data-nosnippet>281</a>                    <span class="kw">let </span>domain = <span class="kw-2">&amp;mut </span>modes[index];
-<a href=#282 id=282 data-nosnippet>282</a>                    domain.data += other.data;
-<a href=#283 id=283 data-nosnippet>283</a>                    domain.psf += other.psf;
-<a href=#284 id=284 data-nosnippet>284</a>                    domain.weight += other.weight;
-<a href=#285 id=285 data-nosnippet>285</a>                }
-<a href=#286 id=286 data-nosnippet>286</a>            }
-<a href=#287 id=287 data-nosnippet>287</a>        }
-<a href=#288 id=288 data-nosnippet>288</a>        <span class="prelude-val">Ok</span>(())
-<a href=#289 id=289 data-nosnippet>289</a>    })<span class="question-mark">?</span>;
-<a href=#290 id=290 data-nosnippet>290</a>    <span class="prelude-val">Ok</span>(MeasuredRowWork {
-<a href=#291 id=291 data-nosnippet>291</a>        rows: totals,
-<a href=#292 id=292 data-nosnippet>292</a>        modes,
-<a href=#293 id=293 data-nosnippet>293</a>    })
-<a href=#294 id=294 data-nosnippet>294</a>}
+<a href=#281 id=281 data-nosnippet>281</a>                    <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, PassError&gt;(())
+<a href=#282 id=282 data-nosnippet>282</a>                })<span class="question-mark">?</span>;
+<a href=#283 id=283 data-nosnippet>283</a>                <span class="kw">for </span>(<span class="kw">_</span>, work, other, <span class="kw">_</span>) <span class="kw">in </span><span class="kw-2">&amp;</span>chunks[..used] {
+<a href=#284 id=284 data-nosnippet>284</a>                    <span class="kw">for </span>(total, work) <span class="kw">in </span>total.iter_mut().zip(work) {
+<a href=#285 id=285 data-nosnippet>285</a>                        <span class="kw-2">*</span>total += work;
+<a href=#286 id=286 data-nosnippet>286</a>                    }
+<a href=#287 id=287 data-nosnippet>287</a>                    <span class="kw">let </span>domain = <span class="kw-2">&amp;mut </span>modes[index];
+<a href=#288 id=288 data-nosnippet>288</a>                    domain.data += other.data;
+<a href=#289 id=289 data-nosnippet>289</a>                    domain.psf += other.psf;
+<a href=#290 id=290 data-nosnippet>290</a>                    domain.weight += other.weight;
+<a href=#291 id=291 data-nosnippet>291</a>                }
+<a href=#292 id=292 data-nosnippet>292</a>            }
+<a href=#293 id=293 data-nosnippet>293</a>        }
+<a href=#294 id=294 data-nosnippet>294</a>        <span class="prelude-val">Ok</span>(())
+<a href=#295 id=295 data-nosnippet>295</a>    })<span class="question-mark">?</span>;
+<a href=#296 id=296 data-nosnippet>296</a>    <span class="prelude-val">Ok</span>(MeasuredRowWork {
+<a href=#297 id=297 data-nosnippet>297</a>        rows: totals,
+<a href=#298 id=298 data-nosnippet>298</a>        modes,
+<a href=#299 id=299 data-nosnippet>299</a>    })
+<a href=#300 id=300 data-nosnippet>300</a>}
 </code></pre></div></section></main></body></html>

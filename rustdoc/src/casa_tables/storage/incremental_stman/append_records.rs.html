@@ -104,121 +104,122 @@
 <a href=#104 id=104 data-nosnippet>104</a>                read_ism_scalar_column_rows(
 <a href=#105 id=105 data-nosnippet>105</a>                    old_path,
 <a href=#106 id=106 data-nosnippet>106</a>                    manager,
-<a href=#107 id=107 data-nosnippet>107</a>                    <span class="kw-2">&amp;</span>descriptors,
-<a href=#108 id=108 data-nosnippet>108</a>                    column,
-<a href=#109 id=109 data-nosnippet>109</a>                    <span class="kw-2">&amp;</span>[last],
-<a href=#110 id=110 data-nosnippet>110</a>                    <span class="bool-val">false</span>,
-<a href=#111 id=111 data-nosnippet>111</a>                )<span class="question-mark">?
-<a href=#112 id=112 data-nosnippet>112</a>                </span>.and_then(|<span class="kw-2">mut </span>values| values.pop().flatten())
-<a href=#113 id=113 data-nosnippet>113</a>            };
-<a href=#114 id=114 data-nosnippet>114</a>            <span class="prelude-val">Ok</span>(records
-<a href=#115 id=115 data-nosnippet>115</a>                .iter()
-<a href=#116 id=116 data-nosnippet>116</a>                .map(|record| {
-<a href=#117 id=117 data-nosnippet>117</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(explicit) = scalar(record, name) {
-<a href=#118 id=118 data-nosnippet>118</a>                        previous = <span class="prelude-val">Some</span>(explicit);
-<a href=#119 id=119 data-nosnippet>119</a>                    }
-<a href=#120 id=120 data-nosnippet>120</a>                    previous.clone()
-<a href=#121 id=121 data-nosnippet>121</a>                })
-<a href=#122 id=122 data-nosnippet>122</a>                .collect())
-<a href=#123 id=123 data-nosnippet>123</a>        })
-<a href=#124 id=124 data-nosnippet>124</a>        .collect()
-<a href=#125 id=125 data-nosnippet>125</a>}
-<a href=#126 id=126 data-nosnippet>126</a>
-<a href=#127 id=127 data-nosnippet>127</a><span class="kw">fn </span>copy_buckets(
-<a href=#128 id=128 data-nosnippet>128</a>    input: <span class="kw-2">&amp;mut </span>File,
-<a href=#129 id=129 data-nosnippet>129</a>    output: <span class="kw-2">&amp;mut </span>File,
-<a href=#130 id=130 data-nosnippet>130</a>    count: u32,
-<a href=#131 id=131 data-nosnippet>131</a>    size: u32,
-<a href=#132 id=132 data-nosnippet>132</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
-<a href=#133 id=133 data-nosnippet>133</a>    input.seek(SeekFrom::Start(ISM_HEADER_SIZE))<span class="question-mark">?</span>;
-<a href=#134 id=134 data-nosnippet>134</a>    <span class="kw">let </span>bytes = u64::from(count) * u64::from(size);
-<a href=#135 id=135 data-nosnippet>135</a>    <span class="kw">if </span>std::io::copy(<span class="kw-2">&amp;mut </span>input.take(bytes), output)<span class="question-mark">? </span>!= bytes {
-<a href=#136 id=136 data-nosnippet>136</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"truncated ISM bucket payload"</span>));
-<a href=#137 id=137 data-nosnippet>137</a>    }
-<a href=#138 id=138 data-nosnippet>138</a>    <span class="prelude-val">Ok</span>(())
-<a href=#139 id=139 data-nosnippet>139</a>}
-<a href=#140 id=140 data-nosnippet>140</a>
-<a href=#141 id=141 data-nosnippet>141</a><span class="kw">fn </span>validate_index(index: <span class="kw-2">&amp;</span>IsmIndex, rows: u64, buckets: u32) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
-<a href=#142 id=142 data-nosnippet>142</a>    <span class="kw">if </span>index.used == <span class="number">0
-<a href=#143 id=143 data-nosnippet>143</a>        </span>|| index.rows.first() != <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span><span class="number">0</span>)
-<a href=#144 id=144 data-nosnippet>144</a>        || index.rows.get(index.used) != <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>rows)
-<a href=#145 id=145 data-nosnippet>145</a>        || index
-<a href=#146 id=146 data-nosnippet>146</a>            .bucket_nrs
-<a href=#147 id=147 data-nosnippet>147</a>            .get(..index.used)
-<a href=#148 id=148 data-nosnippet>148</a>            .is_none_or(|ids| ids.iter().any(|<span class="kw-2">&amp;</span>id| id &gt;= buckets))
-<a href=#149 id=149 data-nosnippet>149</a>        || index.rows[..=index.used]
-<a href=#150 id=150 data-nosnippet>150</a>            .windows(<span class="number">2</span>)
-<a href=#151 id=151 data-nosnippet>151</a>            .any(|pair| pair[<span class="number">0</span>] &gt;= pair[<span class="number">1</span>])
-<a href=#152 id=152 data-nosnippet>152</a>    {
-<a href=#153 id=153 data-nosnippet>153</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
-<a href=#154 id=154 data-nosnippet>154</a>            <span class="string">"IncrementalStMan append index does not cover the inputs"</span>,
-<a href=#155 id=155 data-nosnippet>155</a>        ));
-<a href=#156 id=156 data-nosnippet>156</a>    }
-<a href=#157 id=157 data-nosnippet>157</a>    <span class="prelude-val">Ok</span>(())
-<a href=#158 id=158 data-nosnippet>158</a>}
-<a href=#159 id=159 data-nosnippet>159</a>
-<a href=#160 id=160 data-nosnippet>160</a><span class="kw">fn </span>invalid(reason: <span class="kw-2">&amp;</span>str) -&gt; StorageError {
-<a href=#161 id=161 data-nosnippet>161</a>    StorageError::FormatMismatch(reason.into())
-<a href=#162 id=162 data-nosnippet>162</a>}
-<a href=#163 id=163 data-nosnippet>163</a>
-<a href=#164 id=164 data-nosnippet>164</a><span class="attr">#[cfg(test)]
-<a href=#165 id=165 data-nosnippet>165</a></span><span class="kw">mod </span>tests {
-<a href=#166 id=166 data-nosnippet>166</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#167 id=167 data-nosnippet>167</a>    <span class="kw">use crate</span>::{ColumnSchema, DataManagerKind, EndianFormat, Table, TableOptions, TableSchema};
-<a href=#168 id=168 data-nosnippet>168</a>    <span class="kw">use </span>casa_core::{PrimitiveType, RecordField};
-<a href=#169 id=169 data-nosnippet>169</a>
-<a href=#170 id=170 data-nosnippet>170</a>    <span class="attr">#[test]
-<a href=#171 id=171 data-nosnippet>171</a>    </span><span class="kw">fn </span>scalar_append_preserves_prior_buckets_and_inherits_omitted_values() {
-<a href=#172 id=172 data-nosnippet>172</a>        <span class="kw">for </span>endian <span class="kw">in </span>[EndianFormat::BigEndian, EndianFormat::LittleEndian] {
-<a href=#173 id=173 data-nosnippet>173</a>            <span class="kw">let </span>root = tempfile::tempdir().unwrap();
-<a href=#174 id=174 data-nosnippet>174</a>            <span class="kw">let </span>path = root.path().join(<span class="string">"scalars"</span>);
-<a href=#175 id=175 data-nosnippet>175</a>            <span class="kw">let </span>schema = TableSchema::new(<span class="macro">vec!</span>[
-<a href=#176 id=176 data-nosnippet>176</a>                ColumnSchema::scalar(<span class="string">"id"</span>, PrimitiveType::Int32),
-<a href=#177 id=177 data-nosnippet>177</a>                ColumnSchema::scalar(<span class="string">"tag"</span>, PrimitiveType::String),
-<a href=#178 id=178 data-nosnippet>178</a>            ])
-<a href=#179 id=179 data-nosnippet>179</a>            .unwrap();
-<a href=#180 id=180 data-nosnippet>180</a>            <span class="kw">let </span>id = |value| RecordField::new(<span class="string">"id"</span>, Value::Scalar(ScalarValue::Int32(value)));
-<a href=#181 id=181 data-nosnippet>181</a>            <span class="kw">let </span>tag = |value: <span class="kw-2">&amp;</span>str| {
-<a href=#182 id=182 data-nosnippet>182</a>                RecordField::new(<span class="string">"tag"</span>, Value::Scalar(ScalarValue::String(value.into())))
-<a href=#183 id=183 data-nosnippet>183</a>            };
-<a href=#184 id=184 data-nosnippet>184</a>            <span class="kw">let </span><span class="kw-2">mut </span>original = Table::with_schema(schema);
-<a href=#185 id=185 data-nosnippet>185</a>            <span class="kw">for </span>row <span class="kw">in </span><span class="number">0</span>..<span class="number">200 </span>{
-<a href=#186 id=186 data-nosnippet>186</a>                original
-<a href=#187 id=187 data-nosnippet>187</a>                    .add_row(RecordValue::new(<span class="macro">vec!</span>[id(row), tag(<span class="string">"prefix"</span>)]))
-<a href=#188 id=188 data-nosnippet>188</a>                    .unwrap();
-<a href=#189 id=189 data-nosnippet>189</a>            }
-<a href=#190 id=190 data-nosnippet>190</a>            original
-<a href=#191 id=191 data-nosnippet>191</a>                .save(
-<a href=#192 id=192 data-nosnippet>192</a>                    TableOptions::new(<span class="kw-2">&amp;</span>path)
-<a href=#193 id=193 data-nosnippet>193</a>                        .with_data_manager(DataManagerKind::IncrementalStMan)
-<a href=#194 id=194 data-nosnippet>194</a>                        .with_endian_format(endian),
-<a href=#195 id=195 data-nosnippet>195</a>                )
-<a href=#196 id=196 data-nosnippet>196</a>                .unwrap();
-<a href=#197 id=197 data-nosnippet>197</a>
-<a href=#198 id=198 data-nosnippet>198</a>            <span class="kw">let </span>file = path.join(<span class="string">"table.f0"</span>);
-<a href=#199 id=199 data-nosnippet>199</a>            <span class="kw">let </span>header = parse_ism_header(<span class="kw-2">&amp;mut </span>File::open(<span class="kw-2">&amp;</span>file).unwrap()).unwrap();
-<a href=#200 id=200 data-nosnippet>200</a>            <span class="kw">let </span>bucket_end =
-<a href=#201 id=201 data-nosnippet>201</a>                ISM_HEADER_SIZE <span class="kw">as </span>usize + header.nr_buckets <span class="kw">as </span>usize * header.bucket_size <span class="kw">as </span>usize;
-<a href=#202 id=202 data-nosnippet>202</a>            <span class="kw">let </span>before = std::fs::read(<span class="kw-2">&amp;</span>file).unwrap();
-<a href=#203 id=203 data-nosnippet>203</a>            <span class="kw">let </span><span class="kw-2">mut </span>table = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).unwrap();
-<a href=#204 id=204 data-nosnippet>204</a>            table
-<a href=#205 id=205 data-nosnippet>205</a>                .append_records_in_place(<span class="kw-2">&amp;</span>[
-<a href=#206 id=206 data-nosnippet>206</a>                    RecordValue::new(<span class="macro">vec!</span>[id(<span class="number">804</span>)]),
-<a href=#207 id=207 data-nosnippet>207</a>                    RecordValue::new(<span class="macro">vec!</span>[tag(<span class="string">"suffix"</span>)]),
-<a href=#208 id=208 data-nosnippet>208</a>                    RecordValue::default(),
-<a href=#209 id=209 data-nosnippet>209</a>                ])
-<a href=#210 id=210 data-nosnippet>210</a>                .unwrap();
-<a href=#211 id=211 data-nosnippet>211</a>            <span class="kw">let </span>after = std::fs::read(<span class="kw-2">&amp;</span>file).unwrap();
-<a href=#212 id=212 data-nosnippet>212</a>            <span class="macro">assert_eq!</span>(
-<a href=#213 id=213 data-nosnippet>213</a>                <span class="kw-2">&amp;</span>after[ISM_HEADER_SIZE <span class="kw">as </span>usize..bucket_end],
-<a href=#214 id=214 data-nosnippet>214</a>                <span class="kw-2">&amp;</span>before[ISM_HEADER_SIZE <span class="kw">as </span>usize..bucket_end]
-<a href=#215 id=215 data-nosnippet>215</a>            );
-<a href=#216 id=216 data-nosnippet>216</a>            <span class="kw">let </span>rows = table.rows().unwrap();
-<a href=#217 id=217 data-nosnippet>217</a>            <span class="macro">assert_eq!</span>(<span class="kw-2">&amp;</span>rows[..<span class="number">200</span>], original.rows().unwrap());
-<a href=#218 id=218 data-nosnippet>218</a>            <span class="macro">assert_eq!</span>(rows[<span class="number">200</span>], RecordValue::new(<span class="macro">vec!</span>[id(<span class="number">804</span>), tag(<span class="string">"prefix"</span>)]));
-<a href=#219 id=219 data-nosnippet>219</a>            <span class="macro">assert_eq!</span>(rows[<span class="number">201</span>], RecordValue::new(<span class="macro">vec!</span>[id(<span class="number">804</span>), tag(<span class="string">"suffix"</span>)]));
-<a href=#220 id=220 data-nosnippet>220</a>            <span class="macro">assert_eq!</span>(rows[<span class="number">202</span>], rows[<span class="number">201</span>]);
-<a href=#221 id=221 data-nosnippet>221</a>        }
-<a href=#222 id=222 data-nosnippet>222</a>    }
-<a href=#223 id=223 data-nosnippet>223</a>}
+<a href=#107 id=107 data-nosnippet>107</a>                    <span class="prelude-val">None</span>,
+<a href=#108 id=108 data-nosnippet>108</a>                    <span class="kw-2">&amp;</span>descriptors,
+<a href=#109 id=109 data-nosnippet>109</a>                    column,
+<a href=#110 id=110 data-nosnippet>110</a>                    <span class="kw-2">&amp;</span>[last],
+<a href=#111 id=111 data-nosnippet>111</a>                    <span class="bool-val">false</span>,
+<a href=#112 id=112 data-nosnippet>112</a>                )<span class="question-mark">?
+<a href=#113 id=113 data-nosnippet>113</a>                </span>.and_then(|<span class="kw-2">mut </span>values| values.pop().flatten())
+<a href=#114 id=114 data-nosnippet>114</a>            };
+<a href=#115 id=115 data-nosnippet>115</a>            <span class="prelude-val">Ok</span>(records
+<a href=#116 id=116 data-nosnippet>116</a>                .iter()
+<a href=#117 id=117 data-nosnippet>117</a>                .map(|record| {
+<a href=#118 id=118 data-nosnippet>118</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(explicit) = scalar(record, name) {
+<a href=#119 id=119 data-nosnippet>119</a>                        previous = <span class="prelude-val">Some</span>(explicit);
+<a href=#120 id=120 data-nosnippet>120</a>                    }
+<a href=#121 id=121 data-nosnippet>121</a>                    previous.clone()
+<a href=#122 id=122 data-nosnippet>122</a>                })
+<a href=#123 id=123 data-nosnippet>123</a>                .collect())
+<a href=#124 id=124 data-nosnippet>124</a>        })
+<a href=#125 id=125 data-nosnippet>125</a>        .collect()
+<a href=#126 id=126 data-nosnippet>126</a>}
+<a href=#127 id=127 data-nosnippet>127</a>
+<a href=#128 id=128 data-nosnippet>128</a><span class="kw">fn </span>copy_buckets(
+<a href=#129 id=129 data-nosnippet>129</a>    input: <span class="kw-2">&amp;mut </span>File,
+<a href=#130 id=130 data-nosnippet>130</a>    output: <span class="kw-2">&amp;mut </span>File,
+<a href=#131 id=131 data-nosnippet>131</a>    count: u32,
+<a href=#132 id=132 data-nosnippet>132</a>    size: u32,
+<a href=#133 id=133 data-nosnippet>133</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
+<a href=#134 id=134 data-nosnippet>134</a>    input.seek(SeekFrom::Start(ISM_HEADER_SIZE))<span class="question-mark">?</span>;
+<a href=#135 id=135 data-nosnippet>135</a>    <span class="kw">let </span>bytes = u64::from(count) * u64::from(size);
+<a href=#136 id=136 data-nosnippet>136</a>    <span class="kw">if </span>std::io::copy(<span class="kw-2">&amp;mut </span>input.take(bytes), output)<span class="question-mark">? </span>!= bytes {
+<a href=#137 id=137 data-nosnippet>137</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"truncated ISM bucket payload"</span>));
+<a href=#138 id=138 data-nosnippet>138</a>    }
+<a href=#139 id=139 data-nosnippet>139</a>    <span class="prelude-val">Ok</span>(())
+<a href=#140 id=140 data-nosnippet>140</a>}
+<a href=#141 id=141 data-nosnippet>141</a>
+<a href=#142 id=142 data-nosnippet>142</a><span class="kw">fn </span>validate_index(index: <span class="kw-2">&amp;</span>IsmIndex, rows: u64, buckets: u32) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
+<a href=#143 id=143 data-nosnippet>143</a>    <span class="kw">if </span>index.used == <span class="number">0
+<a href=#144 id=144 data-nosnippet>144</a>        </span>|| index.rows.first() != <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span><span class="number">0</span>)
+<a href=#145 id=145 data-nosnippet>145</a>        || index.rows.get(index.used) != <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>rows)
+<a href=#146 id=146 data-nosnippet>146</a>        || index
+<a href=#147 id=147 data-nosnippet>147</a>            .bucket_nrs
+<a href=#148 id=148 data-nosnippet>148</a>            .get(..index.used)
+<a href=#149 id=149 data-nosnippet>149</a>            .is_none_or(|ids| ids.iter().any(|<span class="kw-2">&amp;</span>id| id &gt;= buckets))
+<a href=#150 id=150 data-nosnippet>150</a>        || index.rows[..=index.used]
+<a href=#151 id=151 data-nosnippet>151</a>            .windows(<span class="number">2</span>)
+<a href=#152 id=152 data-nosnippet>152</a>            .any(|pair| pair[<span class="number">0</span>] &gt;= pair[<span class="number">1</span>])
+<a href=#153 id=153 data-nosnippet>153</a>    {
+<a href=#154 id=154 data-nosnippet>154</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(
+<a href=#155 id=155 data-nosnippet>155</a>            <span class="string">"IncrementalStMan append index does not cover the inputs"</span>,
+<a href=#156 id=156 data-nosnippet>156</a>        ));
+<a href=#157 id=157 data-nosnippet>157</a>    }
+<a href=#158 id=158 data-nosnippet>158</a>    <span class="prelude-val">Ok</span>(())
+<a href=#159 id=159 data-nosnippet>159</a>}
+<a href=#160 id=160 data-nosnippet>160</a>
+<a href=#161 id=161 data-nosnippet>161</a><span class="kw">fn </span>invalid(reason: <span class="kw-2">&amp;</span>str) -&gt; StorageError {
+<a href=#162 id=162 data-nosnippet>162</a>    StorageError::FormatMismatch(reason.into())
+<a href=#163 id=163 data-nosnippet>163</a>}
+<a href=#164 id=164 data-nosnippet>164</a>
+<a href=#165 id=165 data-nosnippet>165</a><span class="attr">#[cfg(test)]
+<a href=#166 id=166 data-nosnippet>166</a></span><span class="kw">mod </span>tests {
+<a href=#167 id=167 data-nosnippet>167</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#168 id=168 data-nosnippet>168</a>    <span class="kw">use crate</span>::{ColumnSchema, DataManagerKind, EndianFormat, Table, TableOptions, TableSchema};
+<a href=#169 id=169 data-nosnippet>169</a>    <span class="kw">use </span>casa_core::{PrimitiveType, RecordField};
+<a href=#170 id=170 data-nosnippet>170</a>
+<a href=#171 id=171 data-nosnippet>171</a>    <span class="attr">#[test]
+<a href=#172 id=172 data-nosnippet>172</a>    </span><span class="kw">fn </span>scalar_append_preserves_prior_buckets_and_inherits_omitted_values() {
+<a href=#173 id=173 data-nosnippet>173</a>        <span class="kw">for </span>endian <span class="kw">in </span>[EndianFormat::BigEndian, EndianFormat::LittleEndian] {
+<a href=#174 id=174 data-nosnippet>174</a>            <span class="kw">let </span>root = tempfile::tempdir().unwrap();
+<a href=#175 id=175 data-nosnippet>175</a>            <span class="kw">let </span>path = root.path().join(<span class="string">"scalars"</span>);
+<a href=#176 id=176 data-nosnippet>176</a>            <span class="kw">let </span>schema = TableSchema::new(<span class="macro">vec!</span>[
+<a href=#177 id=177 data-nosnippet>177</a>                ColumnSchema::scalar(<span class="string">"id"</span>, PrimitiveType::Int32),
+<a href=#178 id=178 data-nosnippet>178</a>                ColumnSchema::scalar(<span class="string">"tag"</span>, PrimitiveType::String),
+<a href=#179 id=179 data-nosnippet>179</a>            ])
+<a href=#180 id=180 data-nosnippet>180</a>            .unwrap();
+<a href=#181 id=181 data-nosnippet>181</a>            <span class="kw">let </span>id = |value| RecordField::new(<span class="string">"id"</span>, Value::Scalar(ScalarValue::Int32(value)));
+<a href=#182 id=182 data-nosnippet>182</a>            <span class="kw">let </span>tag = |value: <span class="kw-2">&amp;</span>str| {
+<a href=#183 id=183 data-nosnippet>183</a>                RecordField::new(<span class="string">"tag"</span>, Value::Scalar(ScalarValue::String(value.into())))
+<a href=#184 id=184 data-nosnippet>184</a>            };
+<a href=#185 id=185 data-nosnippet>185</a>            <span class="kw">let </span><span class="kw-2">mut </span>original = Table::with_schema(schema);
+<a href=#186 id=186 data-nosnippet>186</a>            <span class="kw">for </span>row <span class="kw">in </span><span class="number">0</span>..<span class="number">200 </span>{
+<a href=#187 id=187 data-nosnippet>187</a>                original
+<a href=#188 id=188 data-nosnippet>188</a>                    .add_row(RecordValue::new(<span class="macro">vec!</span>[id(row), tag(<span class="string">"prefix"</span>)]))
+<a href=#189 id=189 data-nosnippet>189</a>                    .unwrap();
+<a href=#190 id=190 data-nosnippet>190</a>            }
+<a href=#191 id=191 data-nosnippet>191</a>            original
+<a href=#192 id=192 data-nosnippet>192</a>                .save(
+<a href=#193 id=193 data-nosnippet>193</a>                    TableOptions::new(<span class="kw-2">&amp;</span>path)
+<a href=#194 id=194 data-nosnippet>194</a>                        .with_data_manager(DataManagerKind::IncrementalStMan)
+<a href=#195 id=195 data-nosnippet>195</a>                        .with_endian_format(endian),
+<a href=#196 id=196 data-nosnippet>196</a>                )
+<a href=#197 id=197 data-nosnippet>197</a>                .unwrap();
+<a href=#198 id=198 data-nosnippet>198</a>
+<a href=#199 id=199 data-nosnippet>199</a>            <span class="kw">let </span>file = path.join(<span class="string">"table.f0"</span>);
+<a href=#200 id=200 data-nosnippet>200</a>            <span class="kw">let </span>header = parse_ism_header(<span class="kw-2">&amp;mut </span>File::open(<span class="kw-2">&amp;</span>file).unwrap()).unwrap();
+<a href=#201 id=201 data-nosnippet>201</a>            <span class="kw">let </span>bucket_end =
+<a href=#202 id=202 data-nosnippet>202</a>                ISM_HEADER_SIZE <span class="kw">as </span>usize + header.nr_buckets <span class="kw">as </span>usize * header.bucket_size <span class="kw">as </span>usize;
+<a href=#203 id=203 data-nosnippet>203</a>            <span class="kw">let </span>before = std::fs::read(<span class="kw-2">&amp;</span>file).unwrap();
+<a href=#204 id=204 data-nosnippet>204</a>            <span class="kw">let </span><span class="kw-2">mut </span>table = Table::open(TableOptions::new(<span class="kw-2">&amp;</span>path)).unwrap();
+<a href=#205 id=205 data-nosnippet>205</a>            table
+<a href=#206 id=206 data-nosnippet>206</a>                .append_records_in_place(<span class="kw-2">&amp;</span>[
+<a href=#207 id=207 data-nosnippet>207</a>                    RecordValue::new(<span class="macro">vec!</span>[id(<span class="number">804</span>)]),
+<a href=#208 id=208 data-nosnippet>208</a>                    RecordValue::new(<span class="macro">vec!</span>[tag(<span class="string">"suffix"</span>)]),
+<a href=#209 id=209 data-nosnippet>209</a>                    RecordValue::default(),
+<a href=#210 id=210 data-nosnippet>210</a>                ])
+<a href=#211 id=211 data-nosnippet>211</a>                .unwrap();
+<a href=#212 id=212 data-nosnippet>212</a>            <span class="kw">let </span>after = std::fs::read(<span class="kw-2">&amp;</span>file).unwrap();
+<a href=#213 id=213 data-nosnippet>213</a>            <span class="macro">assert_eq!</span>(
+<a href=#214 id=214 data-nosnippet>214</a>                <span class="kw-2">&amp;</span>after[ISM_HEADER_SIZE <span class="kw">as </span>usize..bucket_end],
+<a href=#215 id=215 data-nosnippet>215</a>                <span class="kw-2">&amp;</span>before[ISM_HEADER_SIZE <span class="kw">as </span>usize..bucket_end]
+<a href=#216 id=216 data-nosnippet>216</a>            );
+<a href=#217 id=217 data-nosnippet>217</a>            <span class="kw">let </span>rows = table.rows().unwrap();
+<a href=#218 id=218 data-nosnippet>218</a>            <span class="macro">assert_eq!</span>(<span class="kw-2">&amp;</span>rows[..<span class="number">200</span>], original.rows().unwrap());
+<a href=#219 id=219 data-nosnippet>219</a>            <span class="macro">assert_eq!</span>(rows[<span class="number">200</span>], RecordValue::new(<span class="macro">vec!</span>[id(<span class="number">804</span>), tag(<span class="string">"prefix"</span>)]));
+<a href=#220 id=220 data-nosnippet>220</a>            <span class="macro">assert_eq!</span>(rows[<span class="number">201</span>], RecordValue::new(<span class="macro">vec!</span>[id(<span class="number">804</span>), tag(<span class="string">"suffix"</span>)]));
+<a href=#221 id=221 data-nosnippet>221</a>            <span class="macro">assert_eq!</span>(rows[<span class="number">202</span>], rows[<span class="number">201</span>]);
+<a href=#222 id=222 data-nosnippet>222</a>        }
+<a href=#223 id=223 data-nosnippet>223</a>    }
+<a href=#224 id=224 data-nosnippet>224</a>}
 </code></pre></div></section></main></body></html>

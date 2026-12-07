@@ -579,24 +579,35 @@
 <a href=#579 id=579 data-nosnippet>579</a>    <span class="attr">#[pyo3(signature = (), text_signature = <span class="string">"($self)"</span>)]
 <a href=#580 id=580 data-nosnippet>580</a>    </span><span class="kw">fn </span>solve(<span class="kw-2">&amp;</span><span class="self">self</span>, py: Python&lt;<span class="lifetime">'_</span>&gt;) -&gt; PyResult&lt;bool&gt; {
 <a href=#581 id=581 data-nosnippet>581</a>        <span class="kw">use </span><span class="kw">crate</span>::tools::{LogLine, emit};
-<a href=#582 id=582 data-nosnippet>582</a>        <span class="kw">let </span>result = <span class="self">self</span>.with_lifecycle(py, |state| {
-<a href=#583 id=583 data-nosnippet>583</a>            <span class="kw">if </span>state.dataset_path().is_none() {
-<a href=#584 id=584 data-nosnippet>584</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#585 id=585 data-nosnippet>585</a>            }
-<a href=#586 id=586 data-nosnippet>586</a>            state
-<a href=#587 id=587 data-nosnippet>587</a>                .solve_tool()
-<a href=#588 id=588 data-nosnippet>588</a>                .map_err(|<span class="kw">_</span>| PyRuntimeError::new_err(<span class="string">"Error in Calibrater::solve."</span>))<span class="question-mark">?</span>;
-<a href=#589 id=589 data-nosnippet>589</a>            <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(<span class="bool-val">true</span>))
-<a href=#590 id=590 data-nosnippet>590</a>        })<span class="question-mark">?</span>;
-<a href=#591 id=591 data-nosnippet>591</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(solved) = result {
-<a href=#592 id=592 data-nosnippet>592</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(solved);
-<a href=#593 id=593 data-nosnippet>593</a>        }
-<a href=#594 id=594 data-nosnippet>594</a>        emit(
-<a href=#595 id=595 data-nosnippet>595</a>            py,
-<a href=#596 id=596 data-nosnippet>596</a>            <span class="kw">super</span>::LOGGER,
-<a href=#597 id=597 data-nosnippet>597</a>            <span class="kw-2">&amp;</span>[LogLine::error(<span class="string">"Must first open a MeasurementSet."</span>)],
-<a href=#598 id=598 data-nosnippet>598</a>        )<span class="question-mark">?</span>;
-<a href=#599 id=599 data-nosnippet>599</a>        <span class="prelude-val">Ok</span>(<span class="bool-val">false</span>)
-<a href=#600 id=600 data-nosnippet>600</a>    }
-<a href=#601 id=601 data-nosnippet>601</a>}
+<a href=#582 id=582 data-nosnippet>582</a>        <span class="kw">let </span>max_workers = std::env::var(<span class="string">"RAYON_NUM_THREADS"</span>)
+<a href=#583 id=583 data-nosnippet>583</a>            .ok()
+<a href=#584 id=584 data-nosnippet>584</a>            .and_then(|value| value.parse::&lt;usize&gt;().ok())
+<a href=#585 id=585 data-nosnippet>585</a>            .filter(|count| <span class="kw-2">*</span>count &gt; <span class="number">0</span>);
+<a href=#586 id=586 data-nosnippet>586</a>        <span class="kw">let </span>trace_path = std::env::var_os(<span class="string">"CASA_RS_GAIN_TRACE"</span>)
+<a href=#587 id=587 data-nosnippet>587</a>            .filter(|value| !value.is_empty())
+<a href=#588 id=588 data-nosnippet>588</a>            .map(std::path::PathBuf::from);
+<a href=#589 id=589 data-nosnippet>589</a>        <span class="kw">let </span>result = <span class="self">self</span>.with_lifecycle(py, <span class="kw">move </span>|state| {
+<a href=#590 id=590 data-nosnippet>590</a>            <span class="kw">if </span>state.dataset_path().is_none() {
+<a href=#591 id=591 data-nosnippet>591</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#592 id=592 data-nosnippet>592</a>            }
+<a href=#593 id=593 data-nosnippet>593</a>            state
+<a href=#594 id=594 data-nosnippet>594</a>                .solve_tool(casa_calibration::solve::SolveExecutionOptions {
+<a href=#595 id=595 data-nosnippet>595</a>                    cancellation: <span class="prelude-val">None</span>,
+<a href=#596 id=596 data-nosnippet>596</a>                    max_workers,
+<a href=#597 id=597 data-nosnippet>597</a>                    trace_path: trace_path.as_deref(),
+<a href=#598 id=598 data-nosnippet>598</a>                })
+<a href=#599 id=599 data-nosnippet>599</a>                .map_err(|<span class="kw">_</span>| PyRuntimeError::new_err(<span class="string">"Error in Calibrater::solve."</span>))<span class="question-mark">?</span>;
+<a href=#600 id=600 data-nosnippet>600</a>            <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(<span class="bool-val">true</span>))
+<a href=#601 id=601 data-nosnippet>601</a>        })<span class="question-mark">?</span>;
+<a href=#602 id=602 data-nosnippet>602</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(solved) = result {
+<a href=#603 id=603 data-nosnippet>603</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(solved);
+<a href=#604 id=604 data-nosnippet>604</a>        }
+<a href=#605 id=605 data-nosnippet>605</a>        emit(
+<a href=#606 id=606 data-nosnippet>606</a>            py,
+<a href=#607 id=607 data-nosnippet>607</a>            <span class="kw">super</span>::LOGGER,
+<a href=#608 id=608 data-nosnippet>608</a>            <span class="kw-2">&amp;</span>[LogLine::error(<span class="string">"Must first open a MeasurementSet."</span>)],
+<a href=#609 id=609 data-nosnippet>609</a>        )<span class="question-mark">?</span>;
+<a href=#610 id=610 data-nosnippet>610</a>        <span class="prelude-val">Ok</span>(<span class="bool-val">false</span>)
+<a href=#611 id=611 data-nosnippet>611</a>    }
+<a href=#612 id=612 data-nosnippet>612</a>}
 </code></pre></div></section></main></body></html>

@@ -2,7 +2,7 @@
 <a href=#2 id=2 data-nosnippet>2</a>
 <a href=#3 id=3 data-nosnippet>3</a></span><span class="doccomment">//! CASA MVC's unrestored, all-zero Float Taylor family (#1069).
 <a href=#4 id=4 data-nosnippet>4</a>
-<a href=#5 id=5 data-nosnippet>5</a></span><span class="kw">use </span>casa_imaging_deconvolution::FinalNormalStateWindow;
+<a href=#5 id=5 data-nosnippet>5</a></span><span class="kw">use </span>casa_imaging_deconvolution::FinalNormalDomainState;
 <a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>casa_imaging_model::ProductRole;
 <a href=#7 id=7 data-nosnippet>7</a>
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use super</span>::{TaylorFamily, TaylorPlane, TaylorProducts};
@@ -13,11 +13,11 @@
 <a href=#13 id=13 data-nosnippet>13</a>/// direct-Taylor nonpositive-weight refusal remains in `SolvedFamily::read`.
 <a href=#14 id=14 data-nosnippet>14</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>build(
 <a href=#15 id=15 data-nosnippet>15</a>    inputs: <span class="kw-2">&amp;</span>ContinuumProductInputs&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#16 id=16 data-nosnippet>16</a>    state: <span class="kw-2">&amp;</span>FinalNormalStateWindow&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#16 id=16 data-nosnippet>16</a>    domain: FinalNormalDomainState&lt;<span class="lifetime">'_</span>&gt;,
 <a href=#17 id=17 data-nosnippet>17</a>    primary_beam_model: <span class="prelude-ty">Option</span>&lt;AnalyticPrimaryBeamModel&gt;,
 <a href=#18 id=18 data-nosnippet>18</a>) -&gt; <span class="prelude-ty">Result</span>&lt;TaylorProducts, ProductsError&gt; {
 <a href=#19 id=19 data-nosnippet>19</a>    <span class="kw">let </span>list = inputs.problem().product_list();
-<a href=#20 id=20 data-nosnippet>20</a>    <span class="kw">if </span>state.coefficient_term_count() != <span class="number">2
+<a href=#20 id=20 data-nosnippet>20</a>    <span class="kw">if </span>domain.owner().coefficient_term_count() != <span class="number">2
 <a href=#21 id=21 data-nosnippet>21</a>        </span>|| list.publication().members().iter().any(|id| {
 <a href=#22 id=22 data-nosnippet>22</a>            !<span class="macro">matches!</span>(
 <a href=#23 id=23 data-nosnippet>23</a>                list.entries()[id.ordinal()].role(),
@@ -30,7 +30,7 @@
 <a href=#30 id=30 data-nosnippet>30</a>    {
 <a href=#31 id=31 data-nosnippet>31</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(ProductsError::InvalidTaylorMomentReduction);
 <a href=#32 id=32 data-nosnippet>32</a>    }
-<a href=#33 id=33 data-nosnippet>33</a>    <span class="kw">let </span>family = TaylorFamily::read(inputs, (state, <span class="number">0</span>), primary_beam_model, <span class="prelude-val">None</span>, <span class="prelude-val">None</span>)<span class="question-mark">?</span>;
+<a href=#33 id=33 data-nosnippet>33</a>    <span class="kw">let </span>family = TaylorFamily::read(inputs, (domain, <span class="number">0</span>), primary_beam_model, <span class="prelude-val">None</span>, <span class="prelude-val">None</span>)<span class="question-mark">?</span>;
 <a href=#34 id=34 data-nosnippet>34</a>    <span class="kw">if </span>family.sum_weights.iter().any(|value| <span class="kw-2">*</span>value != <span class="number">0.0</span>)
 <a href=#35 id=35 data-nosnippet>35</a>        || family.psf.iter().flatten().any(|value| <span class="kw-2">*</span>value != <span class="number">0.0</span>)
 <a href=#36 id=36 data-nosnippet>36</a>        || family.residual.iter().flatten().any(|value| <span class="kw-2">*</span>value != <span class="number">0.0</span>)
@@ -53,7 +53,7 @@
 <a href=#53 id=53 data-nosnippet>53</a>        .map(|value| value.is_finite() &amp;&amp; <span class="kw-2">*</span>value &gt; cutoff)
 <a href=#54 id=54 data-nosnippet>54</a>        .collect();
 <a href=#55 id=55 data-nosnippet>55</a>    <span class="prelude-val">Ok</span>(TaylorProducts {
-<a href=#56 id=56 data-nosnippet>56</a>        shape: state.shape(),
+<a href=#56 id=56 data-nosnippet>56</a>        shape: domain.shape(),
 <a href=#57 id=57 data-nosnippet>57</a>        planes: <span class="macro">vec!</span>[TaylorPlane {
 <a href=#58 id=58 data-nosnippet>58</a>            psf: family.psf,
 <a href=#59 id=59 data-nosnippet>59</a>            principal_psf_peak: <span class="number">0.0</span>,

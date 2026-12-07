@@ -88,7 +88,7 @@
 <a href=#88 id=88 data-nosnippet>88</a>    }
 <a href=#89 id=89 data-nosnippet>89</a>    <span class="kw">let </span>path = path.to_path_buf();
 <a href=#90 id=90 data-nosnippet>90</a>    <span class="kw">let </span>total_started_at = Instant::now();
-<a href=#91 id=91 data-nosnippet>91</a>    <span class="kw">let </span><span class="kw-2">mut </span>perf_tracer = CalibrationPerfTracer::from_env();
+<a href=#91 id=91 data-nosnippet>91</a>    <span class="kw">let </span><span class="kw-2">mut </span>perf_tracer = CalibrationPerfTracer::new(options.perf_output_dir.as_deref());
 <a href=#92 id=92 data-nosnippet>92</a>    <span class="kw">let </span>(<span class="kw-2">mut </span>report, plan_trace_summary, pre_drop_total_ns) = {
 <a href=#93 id=93 data-nosnippet>93</a>        staging::check(cancellation)<span class="question-mark">?</span>;
 <a href=#94 id=94 data-nosnippet>94</a>        <span class="kw">let </span>open_started_at = Instant::now();
@@ -107,7 +107,7 @@
 <a href=#107 id=107 data-nosnippet>107</a>        <span class="kw">let </span>observed_column = apply_observed_column(<span class="kw-2">&amp;</span>ms, prefer_float);
 <a href=#108 id=108 data-nosnippet>108</a>        <span class="kw">let </span>open_measurement_set_ns = open_started_at.elapsed().as_nanos() <span class="kw">as </span>u64;
 <a href=#109 id=109 data-nosnippet>109</a>        <span class="kw">let </span>flag_backup_version = <span class="kw">if </span>snapshot.is_none() {
-<a href=#110 id=110 data-nosnippet>110</a>            save_apply_flag_backup(<span class="kw-2">&amp;</span>ms, request.apply_mode, options, <span class="prelude-val">None</span>)<span class="question-mark">?
+<a href=#110 id=110 data-nosnippet>110</a>            save_apply_flag_backup(<span class="kw-2">&amp;</span>ms, request.apply_mode, <span class="kw-2">&amp;</span>options, <span class="prelude-val">None</span>)<span class="question-mark">?
 <a href=#111 id=111 data-nosnippet>111</a>        </span>} <span class="kw">else </span>{
 <a href=#112 id=112 data-nosnippet>112</a>            <span class="prelude-val">None
 <a href=#113 id=113 data-nosnippet>113</a>        </span>};
@@ -119,7 +119,7 @@
 <a href=#119 id=119 data-nosnippet>119</a>                    finish_rejected_request(
 <a href=#120 id=120 data-nosnippet>120</a>                        <span class="kw-2">&amp;mut </span>ms,
 <a href=#121 id=121 data-nosnippet>121</a>                        request.apply_mode,
-<a href=#122 id=122 data-nosnippet>122</a>                        options,
+<a href=#122 id=122 data-nosnippet>122</a>                        <span class="kw-2">&amp;</span>options,
 <a href=#123 id=123 data-nosnippet>123</a>                        observed_column,
 <a href=#124 id=124 data-nosnippet>124</a>                        snapshot,
 <a href=#125 id=125 data-nosnippet>125</a>                    )<span class="question-mark">?</span>;
@@ -151,7 +151,7 @@
 <a href=#151 id=151 data-nosnippet>151</a>            use_row_cache: <span class="bool-val">false</span>,
 <a href=#152 id=152 data-nosnippet>152</a>        };
 <a href=#153 id=153 data-nosnippet>153</a>        <span class="kw">let </span>(<span class="kw-2">mut </span>report, trace_summary) = <span class="kw">if let </span><span class="prelude-val">Some</span>(snapshot) = snapshot {
-<a href=#154 id=154 data-nosnippet>154</a>            staging::execute(<span class="kw-2">&amp;mut </span>ms, plan, input, <span class="kw-2">&amp;mut </span>perf_tracer, options, snapshot)<span class="question-mark">?
+<a href=#154 id=154 data-nosnippet>154</a>            staging::execute(<span class="kw-2">&amp;mut </span>ms, plan, input, <span class="kw-2">&amp;mut </span>perf_tracer, <span class="kw-2">&amp;</span>options, snapshot)<span class="question-mark">?
 <a href=#155 id=155 data-nosnippet>155</a>        </span>} <span class="kw">else </span>{
 <a href=#156 id=156 data-nosnippet>156</a>            <span class="kw">let </span>(<span class="kw-2">mut </span>report, trace) = execute_apply_plan(
 <a href=#157 id=157 data-nosnippet>157</a>                <span class="kw-2">&amp;mut </span>ms,
@@ -243,7 +243,7 @@
 <a href=#243 id=243 data-nosnippet>243</a></span><span class="kw">fn </span>finish_rejected_request(
 <a href=#244 id=244 data-nosnippet>244</a>    ms: <span class="kw-2">&amp;mut </span>MeasurementSet,
 <a href=#245 id=245 data-nosnippet>245</a>    mode: ApplyMode,
-<a href=#246 id=246 data-nosnippet>246</a>    options: ApplyExecutionOptions,
+<a href=#246 id=246 data-nosnippet>246</a>    options: <span class="kw-2">&amp;</span>ApplyExecutionOptions,
 <a href=#247 id=247 data-nosnippet>247</a>    observed: <span class="kw-2">&amp;</span>str,
 <a href=#248 id=248 data-nosnippet>248</a>    snapshot: <span class="prelude-ty">Option</span>&lt;(MainSnapshot, <span class="kw-2">&amp;</span>Cancellation)&gt;,
 <a href=#249 id=249 data-nosnippet>249</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), ApplyExecutionError&gt; {
@@ -267,7 +267,7 @@
 <a href=#267 id=267 data-nosnippet>267</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>save_apply_flag_backup(
 <a href=#268 id=268 data-nosnippet>268</a>    ms: <span class="kw-2">&amp;</span>MeasurementSet,
 <a href=#269 id=269 data-nosnippet>269</a>    mode: ApplyMode,
-<a href=#270 id=270 data-nosnippet>270</a>    options: ApplyExecutionOptions,
+<a href=#270 id=270 data-nosnippet>270</a>    options: <span class="kw-2">&amp;</span>ApplyExecutionOptions,
 <a href=#271 id=271 data-nosnippet>271</a>    main_lock: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>TableWriteLock&gt;,
 <a href=#272 id=272 data-nosnippet>272</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;String&gt;, ApplyExecutionError&gt; {
 <a href=#273 id=273 data-nosnippet>273</a>    <span class="kw">if </span>!options.flag_backup || !mode.writes_flags() {
@@ -292,7 +292,7 @@
 <a href=#292 id=292 data-nosnippet>292</a>    request: <span class="kw-2">&amp;</span>ApplyPlanRequest,
 <a href=#293 id=293 data-nosnippet>293</a>) -&gt; <span class="prelude-ty">Result</span>&lt;ApplyExecutionReport, ApplyExecutionError&gt; {
 <a href=#294 id=294 data-nosnippet>294</a>    <span class="kw">let </span>total_started_at = Instant::now();
-<a href=#295 id=295 data-nosnippet>295</a>    <span class="kw">let </span><span class="kw-2">mut </span>perf_tracer = CalibrationPerfTracer::from_env();
+<a href=#295 id=295 data-nosnippet>295</a>    <span class="kw">let </span><span class="kw-2">mut </span>perf_tracer = CalibrationPerfTracer::disabled();
 <a href=#296 id=296 data-nosnippet>296</a>    <span class="kw">let </span>planning_started_at = Instant::now();
 <a href=#297 id=297 data-nosnippet>297</a>    <span class="kw">let </span>(plan, plan_timings) = plan_apply_with_timings(ms, request)<span class="question-mark">?</span>;
 <a href=#298 id=298 data-nosnippet>298</a>    <span class="kw">let </span>planning_ns = planning_started_at.elapsed().as_nanos() <span class="kw">as </span>u64;

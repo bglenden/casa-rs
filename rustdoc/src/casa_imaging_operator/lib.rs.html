@@ -49,79 +49,90 @@
 <a href=#49 id=49 data-nosnippet>49</a><span class="kw">mod </span>edge;
 <a href=#50 id=50 data-nosnippet>50</a><span class="kw">mod </span>error;
 <a href=#51 id=51 data-nosnippet>51</a><span class="kw">mod </span>fft;
-<a href=#52 id=52 data-nosnippet>52</a><span class="kw">mod </span>geometry;
-<a href=#53 id=53 data-nosnippet>53</a><span class="kw">mod </span>mosaic;
-<a href=#54 id=54 data-nosnippet>54</a><span class="kw">mod </span>native;
-<a href=#55 id=55 data-nosnippet>55</a><span class="kw">mod </span>operator;
-<a href=#56 id=56 data-nosnippet>56</a><span class="kw">mod </span>polarization;
-<a href=#57 id=57 data-nosnippet>57</a><span class="kw">mod </span>resample;
-<a href=#58 id=58 data-nosnippet>58</a><span class="kw">mod </span>sample;
-<a href=#59 id=59 data-nosnippet>59</a><span class="kw">mod </span>spheroidal;
-<a href=#60 id=60 data-nosnippet>60</a><span class="kw">mod </span>weighting;
-<a href=#61 id=61 data-nosnippet>61</a><span class="kw">mod </span>wplanes;
-<a href=#62 id=62 data-nosnippet>62</a>
-<a href=#63 id=63 data-nosnippet>63</a><span class="kw">pub use </span>accumulator::{
-<a href=#64 id=64 data-nosnippet>64</a>    AccumulatorLayout, DeferredWork, DeviceCells, GridAccumulator, GridPrecision, GridScalar,
-<a href=#65 id=65 data-nosnippet>65</a>    GridStorage, Mode, ModeSet, PlaneRange, Tile,
-<a href=#66 id=66 data-nosnippet>66</a>};
-<a href=#67 id=67 data-nosnippet>67</a><span class="kw">pub use </span>aw::{
-<a href=#68 id=68 data-nosnippet>68</a>    AwCatalog, AwCatalogError, AwIndexing, AwLegacyFrequencyMap, AwPaRotation, Awp2, Awp2Sampling,
-<a href=#69 id=69 data-nosnippet>69</a>    Awp2Screens, CacheBound, CacheCharge, EvlaApertureGrid, EvlaApertureModel, EvlaAwWorkspace,
-<a href=#70 id=70 data-nosnippet>70</a>    LegacyEpConvolution, LegacyEpWPlanePlan, LegacyPbWConvolution, NativeAwGenerationError,
-<a href=#71 id=71 data-nosnippet>71</a>    NativeAwPair, NativeAwPlane, NativeCacheLock, NativeCacheState, NativeManifest,
-<a href=#72 id=72 data-nosnippet>72</a>    first_covered_pa, stored_pa_rad,
-<a href=#73 id=73 data-nosnippet>73</a>};
-<a href=#74 id=74 data-nosnippet>74</a><span class="kw">pub use </span>backend::{GridBackend, ModelPlaneGrids, PreparedModelGrids, Work};
-<a href=#75 id=75 data-nosnippet>75</a><span class="doccomment">/// A mosaic dish class's voltage pattern ([`MosaicPb::screens`]).
-<a href=#76 id=76 data-nosnippet>76</a></span><span class="kw">pub use </span>casa_numerics::PrimaryBeam;
-<a href=#77 id=77 data-nosnippet>77</a><span class="kw">pub use </span>continuum::{
-<a href=#78 id=78 data-nosnippet>78</a>    ContinuumFitError, ContinuumFitStatus, ContinuumRowInput, ContinuumRowResult, ContinuumSample,
-<a href=#79 id=79 data-nosnippet>79</a>    fit_and_subtract_continuum,
-<a href=#80 id=80 data-nosnippet>80</a>};
-<a href=#81 id=81 data-nosnippet>81</a><span class="kw">pub use </span>convolution::{
-<a href=#82 id=82 data-nosnippet>82</a>    CellHold, ConvolutionFunctionSet, DenseCell, GridEdge, ImageCorrection, KernelNormalisation,
-<a href=#83 id=83 data-nosnippet>83</a>    MuellerRouting, RowContext, TapFootprint, TapLayout,
-<a href=#84 id=84 data-nosnippet>84</a>};
-<a href=#85 id=85 data-nosnippet>85</a><span class="kw">pub use </span>cpu::CpuBackend;
-<a href=#86 id=86 data-nosnippet>86</a><span class="kw">pub use </span>edge::{CellBox, Reach, clipped_kernel_sum};
-<a href=#87 id=87 data-nosnippet>87</a><span class="kw">pub use </span>error::{DeviceFailure, OperatorError};
-<a href=#88 id=88 data-nosnippet>88</a><span class="kw">pub use </span>geometry::{CellLocation, GridGeometry, GridPadding, ImageExtent, PaddingFactor};
-<a href=#89 id=89 data-nosnippet>89</a><span class="kw">pub use </span>mosaic::{
-<a href=#90 id=90 data-nosnippet>90</a>    AiryDish, MOSAIC_OVERSAMPLING, MosaicBufferBand, MosaicPb, MosaicRules, MosaicScreens,
-<a href=#91 id=91 data-nosnippet>91</a>    MosaicWindow, SavedMosaicPlanes, SimpleMosaicScreens, pair_plane,
-<a href=#92 id=92 data-nosnippet>92</a>};
-<a href=#93 id=93 data-nosnippet>93</a><span class="kw">pub use </span>native::{
-<a href=#94 id=94 data-nosnippet>94</a>    DeviceNativeCells, NO_CELL, NativeModel, NativeSource, NativeTarget, NativeTerm, STENCIL,
+<a href=#52 id=52 data-nosnippet>52</a><span class="kw">mod </span>finish;
+<a href=#53 id=53 data-nosnippet>53</a><span class="kw">mod </span>geometry;
+<a href=#54 id=54 data-nosnippet>54</a><span class="kw">mod </span>half_plane;
+<a href=#55 id=55 data-nosnippet>55</a><span class="kw">mod </span>mosaic;
+<a href=#56 id=56 data-nosnippet>56</a><span class="kw">mod </span>native;
+<a href=#57 id=57 data-nosnippet>57</a><span class="kw">mod </span>operator;
+<a href=#58 id=58 data-nosnippet>58</a><span class="kw">mod </span>polarization;
+<a href=#59 id=59 data-nosnippet>59</a><span class="kw">mod </span>resample;
+<a href=#60 id=60 data-nosnippet>60</a><span class="kw">mod </span>runner;
+<a href=#61 id=61 data-nosnippet>61</a><span class="kw">mod </span>sample;
+<a href=#62 id=62 data-nosnippet>62</a><span class="kw">mod </span>spheroidal;
+<a href=#63 id=63 data-nosnippet>63</a><span class="kw">mod </span>weighting;
+<a href=#64 id=64 data-nosnippet>64</a><span class="kw">mod </span>wplanes;
+<a href=#65 id=65 data-nosnippet>65</a>
+<a href=#66 id=66 data-nosnippet>66</a><span class="kw">pub use </span>accumulator::{
+<a href=#67 id=67 data-nosnippet>67</a>    AccumulatorLayout, DeferredWork, DeviceCells, GridAccumulator, GridDomain, GridPrecision,
+<a href=#68 id=68 data-nosnippet>68</a>    GridScalar, GridStorage, Mode, ModeSet, PlaneRange, Tile,
+<a href=#69 id=69 data-nosnippet>69</a>};
+<a href=#70 id=70 data-nosnippet>70</a><span class="kw">pub use </span>aw::{
+<a href=#71 id=71 data-nosnippet>71</a>    AwCatalog, AwCatalogError, AwIndexing, AwLegacyFrequencyMap, AwPaRotation, Awp2, Awp2Sampling,
+<a href=#72 id=72 data-nosnippet>72</a>    Awp2Screens, CacheBound, CacheCharge, EvlaApertureGrid, EvlaApertureModel, EvlaAwWorkspace,
+<a href=#73 id=73 data-nosnippet>73</a>    LegacyEpConvolution, LegacyEpWPlanePlan, LegacyPbWConvolution, NativeAwGenerationError,
+<a href=#74 id=74 data-nosnippet>74</a>    NativeAwPair, NativeAwPlane, NativeCacheLock, NativeCacheState, NativeManifest,
+<a href=#75 id=75 data-nosnippet>75</a>    first_covered_pa, stored_pa_rad,
+<a href=#76 id=76 data-nosnippet>76</a>};
+<a href=#77 id=77 data-nosnippet>77</a><span class="kw">pub use </span>backend::{GridBackend, ModelPlaneGrids, PreparedModelGrids, Work};
+<a href=#78 id=78 data-nosnippet>78</a><span class="doccomment">/// A mosaic dish class's voltage pattern ([`MosaicPb::screens`]).
+<a href=#79 id=79 data-nosnippet>79</a></span><span class="kw">pub use </span>casa_numerics::PrimaryBeam;
+<a href=#80 id=80 data-nosnippet>80</a><span class="kw">pub use </span>continuum::{
+<a href=#81 id=81 data-nosnippet>81</a>    ContinuumFitError, ContinuumFitStatus, ContinuumRowInput, ContinuumRowResult, ContinuumSample,
+<a href=#82 id=82 data-nosnippet>82</a>    fit_and_subtract_continuum,
+<a href=#83 id=83 data-nosnippet>83</a>};
+<a href=#84 id=84 data-nosnippet>84</a><span class="kw">pub use </span>convolution::{
+<a href=#85 id=85 data-nosnippet>85</a>    CellHold, ConvolutionFunctionSet, DenseCell, GridEdge, HermitianSymmetry, ImageCorrection,
+<a href=#86 id=86 data-nosnippet>86</a>    KernelNormalisation, MuellerRouting, RowContext, TapFootprint, TapLayout,
+<a href=#87 id=87 data-nosnippet>87</a>};
+<a href=#88 id=88 data-nosnippet>88</a><span class="kw">pub use </span>cpu::CpuBackend;
+<a href=#89 id=89 data-nosnippet>89</a><span class="kw">pub use </span>edge::{CellBox, Reach, clipped_kernel_sum};
+<a href=#90 id=90 data-nosnippet>90</a><span class="kw">pub use </span>error::{DeviceFailure, OperatorError};
+<a href=#91 id=91 data-nosnippet>91</a><span class="kw">pub use </span>geometry::{CellLocation, GridGeometry, GridPadding, ImageExtent, PaddingFactor};
+<a href=#92 id=92 data-nosnippet>92</a><span class="kw">pub use </span>mosaic::{
+<a href=#93 id=93 data-nosnippet>93</a>    AiryDish, MOSAIC_OVERSAMPLING, MosaicBufferBand, MosaicPb, MosaicRules, MosaicScreens,
+<a href=#94 id=94 data-nosnippet>94</a>    MosaicWindow, SavedMosaicPlanes, SimpleMosaicScreens, pair_plane,
 <a href=#95 id=95 data-nosnippet>95</a>};
-<a href=#96 id=96 data-nosnippet>96</a><span class="kw">pub use </span>operator::{
-<a href=#97 id=97 data-nosnippet>97</a>    Basis, MeasurementOperator, ModelImages, ModelPlane, ModelPrescale, NormalImages, NormalPlane,
+<a href=#96 id=96 data-nosnippet>96</a><span class="kw">pub use </span>native::{
+<a href=#97 id=97 data-nosnippet>97</a>    DeviceNativeCells, NO_CELL, NativeModel, NativeSource, NativeTarget, NativeTerm, STENCIL,
 <a href=#98 id=98 data-nosnippet>98</a>};
-<a href=#99 id=99 data-nosnippet>99</a><span class="kw">pub use </span>polarization::{FeedBasis, GridPolarization, PolarizationRouting, SumwtSource};
-<a href=#100 id=100 data-nosnippet>100</a><span class="kw">pub use </span>resample::{
-<a href=#101 id=101 data-nosnippet>101</a>    NativeRow, PlacedRow, PredictionScratch, RowSpectrum, SpectralAxis, SpectralKernel,
-<a href=#102 id=102 data-nosnippet>102</a>    SpectralResampler, WeightSlots,
-<a href=#103 id=103 data-nosnippet>103</a>};
-<a href=#104 id=104 data-nosnippet>104</a><span class="kw">pub use </span>sample::{CfKey, Placement, SampleBlock, SampleBuffer};
-<a href=#105 id=105 data-nosnippet>105</a><span class="kw">pub use </span>spheroidal::{SPHEROIDAL_OVERSAMPLING, SPHEROIDAL_SUPPORT, Spheroidal, grdsf};
-<a href=#106 id=106 data-nosnippet>106</a><span class="kw">pub use </span>weighting::{
-<a href=#107 id=107 data-nosnippet>107</a>    BandwidthTaper, DensityCellRule, DensityFieldKeys, DensityGrid, DensityGridShape, DensityUv,
-<a href=#108 id=108 data-nosnippet>108</a>    RobustFactors, Taper, WeightingGeneration, build_density_grid,
-<a href=#109 id=109 data-nosnippet>109</a>};
-<a href=#110 id=110 data-nosnippet>110</a><span class="kw">pub use </span>wplanes::{MAX_W_PLANES, WPlaneCount, WPlanes, WScreens};
-<a href=#111 id=111 data-nosnippet>111</a>
-<a href=#112 id=112 data-nosnippet>112</a><span class="doccomment">/// The C heap FFTW keeps for the plans the process caches
-<a href=#113 id=113 data-nosnippet>113</a>/// ([`casa_fft::PLAN_CACHE_BYTES`]), which every transform of the operator
-<a href=#114 id=114 data-nosnippet>114</a>/// and the minor cycle plans through.
-<a href=#115 id=115 data-nosnippet>115</a></span><span class="kw">pub const </span>FFT_PLAN_CACHE_BYTES: usize = casa_fft::PLAN_CACHE_BYTES;
-<a href=#116 id=116 data-nosnippet>116</a>
-<a href=#117 id=117 data-nosnippet>117</a><span class="doccomment">/// Heap bytes planning the operator's complex transform of `cells` grid
-<a href=#118 id=118 data-nosnippet>118</a>/// cells holds while FFTW plans it ([`casa_fft::planning_bytes`]). The
-<a href=#119 id=119 data-nosnippet>119</a>/// process plans one transform at a time.
-<a href=#120 id=120 data-nosnippet>120</a></span><span class="attr">#[must_use]
-<a href=#121 id=121 data-nosnippet>121</a></span><span class="kw">pub const fn </span>grid_planning_bytes(cells: usize) -&gt; u64 {
-<a href=#122 id=122 data-nosnippet>122</a>    casa_fft::planning_bytes::&lt;f64&gt;(cells)
-<a href=#123 id=123 data-nosnippet>123</a>}
-<a href=#124 id=124 data-nosnippet>124</a>
-<a href=#125 id=125 data-nosnippet>125</a><span class="comment">// CASA simulator GridFT BOX mode.
-<a href=#126 id=126 data-nosnippet>126</a></span><span class="kw">pub use </span>boxcar::Boxcar;
+<a href=#99 id=99 data-nosnippet>99</a><span class="kw">pub use </span>operator::{
+<a href=#100 id=100 data-nosnippet>100</a>    Basis, MeasurementOperator, ModelImages, ModelPlane, ModelPrescale, NormalImages, NormalPlane,
+<a href=#101 id=101 data-nosnippet>101</a>};
+<a href=#102 id=102 data-nosnippet>102</a><span class="kw">pub use </span>polarization::{FeedBasis, GridPolarization, PolarizationRouting, SumwtSource};
+<a href=#103 id=103 data-nosnippet>103</a><span class="kw">pub use </span>resample::{
+<a href=#104 id=104 data-nosnippet>104</a>    CubeWeightEvaluator, NativeRow, PlacedRow, PredictionScratch, RowSpectrum, SpectralAxis,
+<a href=#105 id=105 data-nosnippet>105</a>    SpectralKernel, SpectralResampler, WeightSlots,
+<a href=#106 id=106 data-nosnippet>106</a>};
+<a href=#107 id=107 data-nosnippet>107</a><span class="kw">pub use </span>runner::TaskRunner;
+<a href=#108 id=108 data-nosnippet>108</a><span class="kw">pub use </span>sample::{CfKey, Placement, SampleBlock, SampleBuffer};
+<a href=#109 id=109 data-nosnippet>109</a><span class="kw">pub use </span>spheroidal::{SPHEROIDAL_OVERSAMPLING, SPHEROIDAL_SUPPORT, Spheroidal, grdsf};
+<a href=#110 id=110 data-nosnippet>110</a><span class="kw">pub use </span>weighting::{
+<a href=#111 id=111 data-nosnippet>111</a>    BandwidthTaper, DensityCellRule, DensityFieldKeys, DensityGrid, DensityGridShape, DensityUv,
+<a href=#112 id=112 data-nosnippet>112</a>    RobustFactors, Taper, WeightingGeneration, build_density_grid,
+<a href=#113 id=113 data-nosnippet>113</a>};
+<a href=#114 id=114 data-nosnippet>114</a><span class="kw">pub use </span>wplanes::{MAX_W_PLANES, WPlaneCount, WPlanes, WScreens};
+<a href=#115 id=115 data-nosnippet>115</a>
+<a href=#116 id=116 data-nosnippet>116</a><span class="doccomment">/// The C heap FFTW keeps for the plans the process caches
+<a href=#117 id=117 data-nosnippet>117</a>/// ([`casa_fft::PLAN_CACHE_BYTES`]), which every transform of the operator
+<a href=#118 id=118 data-nosnippet>118</a>/// and the minor cycle plans through.
+<a href=#119 id=119 data-nosnippet>119</a></span><span class="kw">pub const </span>FFT_PLAN_CACHE_BYTES: usize = casa_fft::PLAN_CACHE_BYTES;
+<a href=#120 id=120 data-nosnippet>120</a>
+<a href=#121 id=121 data-nosnippet>121</a><span class="doccomment">/// Heap bytes planning the operator's complex transform of `cells` grid
+<a href=#122 id=122 data-nosnippet>122</a>/// cells holds while FFTW plans it ([`casa_fft::planning_bytes`]). The
+<a href=#123 id=123 data-nosnippet>123</a>/// process plans one transform at a time.
+<a href=#124 id=124 data-nosnippet>124</a></span><span class="attr">#[must_use]
+<a href=#125 id=125 data-nosnippet>125</a></span><span class="kw">pub const fn </span>grid_planning_bytes(cells: usize) -&gt; u64 {
+<a href=#126 id=126 data-nosnippet>126</a>    casa_fft::planning_bytes::&lt;f64&gt;(cells)
+<a href=#127 id=127 data-nosnippet>127</a>}
+<a href=#128 id=128 data-nosnippet>128</a>
+<a href=#129 id=129 data-nosnippet>129</a><span class="doccomment">/// Heap bytes planning the operator's real half-plane transform over
+<a href=#130 id=130 data-nosnippet>130</a>/// `grid_shape = [nx, ny]` holds while FFTW plans it.
+<a href=#131 id=131 data-nosnippet>131</a></span><span class="attr">#[must_use]
+<a href=#132 id=132 data-nosnippet>132</a></span><span class="kw">pub const fn </span>half_plane_planning_bytes(grid_shape: [usize; <span class="number">2</span>]) -&gt; u64 {
+<a href=#133 id=133 data-nosnippet>133</a>    casa_fft::planning_bytes::&lt;f64&gt;(grid_shape[<span class="number">1</span>] * (grid_shape[<span class="number">0</span>] / <span class="number">2 </span>+ <span class="number">1</span>))
+<a href=#134 id=134 data-nosnippet>134</a>}
+<a href=#135 id=135 data-nosnippet>135</a>
+<a href=#136 id=136 data-nosnippet>136</a><span class="comment">// CASA simulator GridFT BOX mode.
+<a href=#137 id=137 data-nosnippet>137</a></span><span class="kw">pub use </span>boxcar::Boxcar;
 </code></pre></div></section></main></body></html>

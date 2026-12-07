@@ -90,50 +90,52 @@
 <a href=#90 id=90 data-nosnippet>90</a>                model,
 <a href=#91 id=91 data-nosnippet>91</a>                (chart.domain, chart.window),
 <a href=#92 id=92 data-nosnippet>92</a>                planes,
-<a href=#93 id=93 data-nosnippet>93</a>            )
-<a href=#94 id=94 data-nosnippet>94</a>        })
-<a href=#95 id=95 data-nosnippet>95</a>        .collect::&lt;<span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">_</span>&gt;, <span class="kw">_</span>&gt;&gt;()<span class="question-mark">?</span>;
-<a href=#96 id=96 data-nosnippet>96</a>    <span class="kw">let </span>domains = run
-<a href=#97 id=97 data-nosnippet>97</a>        .domains
-<a href=#98 id=98 data-nosnippet>98</a>        .iter()
-<a href=#99 id=99 data-nosnippet>99</a>        .zip(<span class="kw-2">&amp;</span>models)
-<a href=#100 id=100 data-nosnippet>100</a>        .map(|(domain, model)| PredictionDomain {
-<a href=#101 id=101 data-nosnippet>101</a>            operator: <span class="kw-2">&amp;</span>domain.operator,
-<a href=#102 id=102 data-nosnippet>102</a>            resampler: <span class="kw-2">&amp;</span>domain.resampler,
-<a href=#103 id=103 data-nosnippet>103</a>            model: model.into(),
-<a href=#104 id=104 data-nosnippet>104</a>        })
-<a href=#105 id=105 data-nosnippet>105</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#106 id=106 data-nosnippet>106</a>    <span class="kw">let </span><span class="kw-2">mut </span>predictor = BlockPredictor::new(
-<a href=#107 id=107 data-nosnippet>107</a>        <span class="kw-2">&amp;</span>domains,
-<a href=#108 id=108 data-nosnippet>108</a>        run.backend,
-<a href=#109 id=109 data-nosnippet>109</a>        shape,
-<a href=#110 id=110 data-nosnippet>110</a>        team.workers(),
-<a href=#111 id=111 data-nosnippet>111</a>        run.metal_stage_timing,
-<a href=#112 id=112 data-nosnippet>112</a>    )<span class="question-mark">?</span>;
-<a href=#113 id=113 data-nosnippet>113</a>    <span class="kw">let </span><span class="kw-2">mut </span>writer = target
-<a href=#114 id=114 data-nosnippet>114</a>        .begin_prediction(run.problem.visibility_transform())
-<a href=#115 id=115 data-nosnippet>115</a>        .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))<span class="question-mark">?</span>;
-<a href=#116 id=116 data-nosnippet>116</a>    run.source
-<a href=#117 id=117 data-nosnippet>117</a>        .begin(planes, <span class="bool-val">false</span>, SampleContent::Prediction)
-<a href=#118 id=118 data-nosnippet>118</a>        .map_err(|error| ImagingError::Pass(PassError::Source(error)))<span class="question-mark">?</span>;
-<a href=#119 id=119 data-nosnippet>119</a>    <span class="kw">let </span><span class="kw-2">mut </span>block = NativeBlock::with_capacity(shape);
-<a href=#120 id=120 data-nosnippet>120</a>    <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[Complex32::default(); shape.rows * shape.channels() * shape.correlations];
-<a href=#121 id=121 data-nosnippet>121</a>    <span class="kw">while </span>run
-<a href=#122 id=122 data-nosnippet>122</a>        .source
-<a href=#123 id=123 data-nosnippet>123</a>        .fill(<span class="kw-2">&amp;mut </span>block)
-<a href=#124 id=124 data-nosnippet>124</a>        .map_err(|error| ImagingError::Pass(PassError::Source(error)))<span class="question-mark">?
-<a href=#125 id=125 data-nosnippet>125</a>    </span>{
-<a href=#126 id=126 data-nosnippet>126</a>        <span class="kw">if </span>run.cancel.is_cancelled() {
-<a href=#127 id=127 data-nosnippet>127</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ImagingError::Pass(PassError::Cancelled));
-<a href=#128 id=128 data-nosnippet>128</a>        }
-<a href=#129 id=129 data-nosnippet>129</a>        <span class="kw">let </span>cells = block.len() * block.channels() * block.correlations();
-<a href=#130 id=130 data-nosnippet>130</a>        predictor.predict_into(<span class="kw-2">&amp;</span>block, team, <span class="kw-2">&amp;mut </span>values[..cells])<span class="question-mark">?</span>;
-<a href=#131 id=131 data-nosnippet>131</a>        writer
-<a href=#132 id=132 data-nosnippet>132</a>            .write(<span class="kw-2">&amp;</span>block, <span class="kw-2">&amp;</span>values[..cells])
-<a href=#133 id=133 data-nosnippet>133</a>            .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))<span class="question-mark">?</span>;
-<a href=#134 id=134 data-nosnippet>134</a>    }
-<a href=#135 id=135 data-nosnippet>135</a>    writer
-<a href=#136 id=136 data-nosnippet>136</a>        .complete()
-<a href=#137 id=137 data-nosnippet>137</a>        .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))
-<a href=#138 id=138 data-nosnippet>138</a>}
+<a href=#93 id=93 data-nosnippet>93</a>                casa_imaging_runtime::pass::model_uses_half_plane(<span class="kw-2">&amp;</span>domain.operator, run.backend),
+<a href=#94 id=94 data-nosnippet>94</a>                <span class="prelude-val">Some</span>(team),
+<a href=#95 id=95 data-nosnippet>95</a>            )
+<a href=#96 id=96 data-nosnippet>96</a>        })
+<a href=#97 id=97 data-nosnippet>97</a>        .collect::&lt;<span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">_</span>&gt;, <span class="kw">_</span>&gt;&gt;()<span class="question-mark">?</span>;
+<a href=#98 id=98 data-nosnippet>98</a>    <span class="kw">let </span>domains = run
+<a href=#99 id=99 data-nosnippet>99</a>        .domains
+<a href=#100 id=100 data-nosnippet>100</a>        .iter()
+<a href=#101 id=101 data-nosnippet>101</a>        .zip(<span class="kw-2">&amp;</span>models)
+<a href=#102 id=102 data-nosnippet>102</a>        .map(|(domain, model)| PredictionDomain {
+<a href=#103 id=103 data-nosnippet>103</a>            operator: <span class="kw-2">&amp;</span>domain.operator,
+<a href=#104 id=104 data-nosnippet>104</a>            resampler: <span class="kw-2">&amp;</span>domain.resampler,
+<a href=#105 id=105 data-nosnippet>105</a>            model: model.into(),
+<a href=#106 id=106 data-nosnippet>106</a>        })
+<a href=#107 id=107 data-nosnippet>107</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#108 id=108 data-nosnippet>108</a>    <span class="kw">let </span><span class="kw-2">mut </span>predictor = BlockPredictor::new(
+<a href=#109 id=109 data-nosnippet>109</a>        <span class="kw-2">&amp;</span>domains,
+<a href=#110 id=110 data-nosnippet>110</a>        run.backend,
+<a href=#111 id=111 data-nosnippet>111</a>        shape,
+<a href=#112 id=112 data-nosnippet>112</a>        team.workers(),
+<a href=#113 id=113 data-nosnippet>113</a>        run.metal_stage_timing,
+<a href=#114 id=114 data-nosnippet>114</a>    )<span class="question-mark">?</span>;
+<a href=#115 id=115 data-nosnippet>115</a>    <span class="kw">let </span><span class="kw-2">mut </span>writer = target
+<a href=#116 id=116 data-nosnippet>116</a>        .begin_prediction(run.problem.visibility_transform())
+<a href=#117 id=117 data-nosnippet>117</a>        .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))<span class="question-mark">?</span>;
+<a href=#118 id=118 data-nosnippet>118</a>    run.source
+<a href=#119 id=119 data-nosnippet>119</a>        .begin(planes, <span class="bool-val">false</span>, SampleContent::Prediction)
+<a href=#120 id=120 data-nosnippet>120</a>        .map_err(|error| ImagingError::Pass(PassError::Source(error)))<span class="question-mark">?</span>;
+<a href=#121 id=121 data-nosnippet>121</a>    <span class="kw">let </span><span class="kw-2">mut </span>block = NativeBlock::with_capacity(shape);
+<a href=#122 id=122 data-nosnippet>122</a>    <span class="kw">let </span><span class="kw-2">mut </span>values = <span class="macro">vec!</span>[Complex32::default(); shape.rows * shape.channels() * shape.correlations];
+<a href=#123 id=123 data-nosnippet>123</a>    <span class="kw">while </span>run
+<a href=#124 id=124 data-nosnippet>124</a>        .source
+<a href=#125 id=125 data-nosnippet>125</a>        .fill(<span class="kw-2">&amp;mut </span>block)
+<a href=#126 id=126 data-nosnippet>126</a>        .map_err(|error| ImagingError::Pass(PassError::Source(error)))<span class="question-mark">?
+<a href=#127 id=127 data-nosnippet>127</a>    </span>{
+<a href=#128 id=128 data-nosnippet>128</a>        <span class="kw">if </span>run.cancel.is_cancelled() {
+<a href=#129 id=129 data-nosnippet>129</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ImagingError::Pass(PassError::Cancelled));
+<a href=#130 id=130 data-nosnippet>130</a>        }
+<a href=#131 id=131 data-nosnippet>131</a>        <span class="kw">let </span>cells = block.len() * block.channels() * block.correlations();
+<a href=#132 id=132 data-nosnippet>132</a>        predictor.predict_into(<span class="kw-2">&amp;</span>block, team, <span class="kw-2">&amp;mut </span>values[..cells])<span class="question-mark">?</span>;
+<a href=#133 id=133 data-nosnippet>133</a>        writer
+<a href=#134 id=134 data-nosnippet>134</a>            .write(<span class="kw-2">&amp;</span>block, <span class="kw-2">&amp;</span>values[..cells])
+<a href=#135 id=135 data-nosnippet>135</a>            .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))<span class="question-mark">?</span>;
+<a href=#136 id=136 data-nosnippet>136</a>    }
+<a href=#137 id=137 data-nosnippet>137</a>    writer
+<a href=#138 id=138 data-nosnippet>138</a>        .complete()
+<a href=#139 id=139 data-nosnippet>139</a>        .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))
+<a href=#140 id=140 data-nosnippet>140</a>}
 </code></pre></div></section></main></body></html>

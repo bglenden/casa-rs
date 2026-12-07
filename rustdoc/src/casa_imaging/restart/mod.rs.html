@@ -233,8 +233,8 @@
 <a href=#233 id=233 data-nosnippet>233</a>                supports_saved_mosaic_residual(request)
 <a href=#234 id=234 data-nosnippet>234</a>            }
 <a href=#235 id=235 data-nosnippet>235</a>        }
-<a href=#236 id=236 data-nosnippet>236</a>        (Gridder::Mosaic { .. }, Family::Taylor { .. }) =&gt; {
-<a href=#237 id=237 data-nosnippet>237</a>            request.calcres &amp;&amp; !request.pbcor &amp;&amp; request.supports_separate_psf()
+<a href=#236 id=236 data-nosnippet>236</a>        (Gridder::Mosaic { .. }, Family::Taylor { terms }) =&gt; {
+<a href=#237 id=237 data-nosnippet>237</a>            request.calcres &amp;&amp; (!request.pbcor || terms == <span class="number">2</span>) &amp;&amp; request.supports_separate_psf()
 <a href=#238 id=238 data-nosnippet>238</a>        }
 <a href=#239 id=239 data-nosnippet>239</a>        (Gridder::Awproject(<span class="kw">_</span>), Family::Taylor { terms }) =&gt; {
 <a href=#240 id=240 data-nosnippet>240</a>            request.specmode == <span class="kw">crate</span>::SpecMode::Mfs

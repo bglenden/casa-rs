@@ -133,27 +133,43 @@
 <a href=#133 id=133 data-nosnippet>133</a>        })
 <a href=#134 id=134 data-nosnippet>134</a>    }
 <a href=#135 id=135 data-nosnippet>135</a>
-<a href=#136 id=136 data-nosnippet>136</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>align_scalar_weights(<span class="kw-2">&amp;</span><span class="self">self</span>, weight: <span class="kw-2">&amp;mut </span>ArrayValue, sigma: <span class="kw-2">&amp;mut </span>ArrayValue) {
+<a href=#136 id=136 data-nosnippet>136</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>align_scalar_weights_slices(<span class="kw-2">&amp;</span><span class="self">self</span>, weight: <span class="kw-2">&amp;mut </span>[f32], sigma: <span class="kw-2">&amp;mut </span>[f32]) {
 <a href=#137 id=137 data-nosnippet>137</a>        <span class="kw">if </span><span class="self">self</span>.corrected_becomes_data() {
-<a href=#138 id=138 data-nosnippet>138</a>            <span class="kw">if let </span>ArrayValue::Float32(values) = weight {
-<a href=#139 id=139 data-nosnippet>139</a>                <span class="kw-2">*</span>sigma = ArrayValue::Float32(values.mapv(sigma_from_weight));
+<a href=#138 id=138 data-nosnippet>138</a>            <span class="kw">for </span>(dst_sigma, <span class="kw-2">&amp;</span>src_weight) <span class="kw">in </span>sigma.iter_mut().zip(weight.iter()) {
+<a href=#139 id=139 data-nosnippet>139</a>                <span class="kw-2">*</span>dst_sigma = sigma_from_weight(src_weight);
 <a href=#140 id=140 data-nosnippet>140</a>            }
-<a href=#141 id=141 data-nosnippet>141</a>        } <span class="kw">else if </span>!<span class="self">self</span>.preserves_both_scalars()
-<a href=#142 id=142 data-nosnippet>142</a>            &amp;&amp; <span class="kw">let </span>ArrayValue::Float32(values) = sigma
-<a href=#143 id=143 data-nosnippet>143</a>        {
-<a href=#144 id=144 data-nosnippet>144</a>            <span class="kw-2">*</span>weight = ArrayValue::Float32(values.mapv(weight_from_sigma));
+<a href=#141 id=141 data-nosnippet>141</a>        } <span class="kw">else if </span>!<span class="self">self</span>.preserves_both_scalars() {
+<a href=#142 id=142 data-nosnippet>142</a>            <span class="kw">for </span>(dst_weight, <span class="kw-2">&amp;</span>src_sigma) <span class="kw">in </span>weight.iter_mut().zip(sigma.iter()) {
+<a href=#143 id=143 data-nosnippet>143</a>                <span class="kw-2">*</span>dst_weight = weight_from_sigma(src_sigma);
+<a href=#144 id=144 data-nosnippet>144</a>            }
 <a href=#145 id=145 data-nosnippet>145</a>        }
 <a href=#146 id=146 data-nosnippet>146</a>    }
 <a href=#147 id=147 data-nosnippet>147</a>
-<a href=#148 id=148 data-nosnippet>148</a>    <span class="kw">fn </span>preserves_both_scalars(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#149 id=149 data-nosnippet>149</a>        <span class="kw">use </span>OptionalMainColumn::{CorrectedData, Data, ModelData};
-<a href=#150 id=150 data-nosnippet>150</a>        <span class="comment">// Preserve the weights of sparse layouts that CASA's all mode cannot
-<a href=#151 id=151 data-nosnippet>151</a>        // copy. A singleton mapped into DATA takes the ordinary DATA rules.
-<a href=#152 id=152 data-nosnippet>152</a>        </span><span class="kw">if let </span>[column] = <span class="self">self</span>.<span class="number">0</span>.as_slice() {
-<a href=#153 id=153 data-nosnippet>153</a>            <span class="macro">matches!</span>(column.output, CorrectedData | ModelData)
-<a href=#154 id=154 data-nosnippet>154</a>        } <span class="kw">else </span>{
-<a href=#155 id=155 data-nosnippet>155</a>            <span class="self">self</span>.contains_output(CorrectedData.name()) &amp;&amp; <span class="self">self</span>.contains_output(Data.name())
-<a href=#156 id=156 data-nosnippet>156</a>        }
-<a href=#157 id=157 data-nosnippet>157</a>    }
-<a href=#158 id=158 data-nosnippet>158</a>}
+<a href=#148 id=148 data-nosnippet>148</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>align_scalar_weights(<span class="kw-2">&amp;</span><span class="self">self</span>, weight: <span class="kw-2">&amp;mut </span>ArrayValue, sigma: <span class="kw-2">&amp;mut </span>ArrayValue) {
+<a href=#149 id=149 data-nosnippet>149</a>        <span class="kw">if let </span>(ArrayValue::Float32(weight_arr), ArrayValue::Float32(sigma_arr)) = (weight, sigma) {
+<a href=#150 id=150 data-nosnippet>150</a>            <span class="kw">if let </span>(<span class="prelude-val">Some</span>(w), <span class="prelude-val">Some</span>(s)) = (weight_arr.as_slice_mut(), sigma_arr.as_slice_mut())
+<a href=#151 id=151 data-nosnippet>151</a>                &amp;&amp; w.len() == s.len()
+<a href=#152 id=152 data-nosnippet>152</a>            {
+<a href=#153 id=153 data-nosnippet>153</a>                <span class="self">self</span>.align_scalar_weights_slices(w, s);
+<a href=#154 id=154 data-nosnippet>154</a>                <span class="kw">return</span>;
+<a href=#155 id=155 data-nosnippet>155</a>            }
+<a href=#156 id=156 data-nosnippet>156</a>            <span class="kw">if </span><span class="self">self</span>.corrected_becomes_data() {
+<a href=#157 id=157 data-nosnippet>157</a>                <span class="kw-2">*</span>sigma_arr = weight_arr.mapv(sigma_from_weight);
+<a href=#158 id=158 data-nosnippet>158</a>            } <span class="kw">else if </span>!<span class="self">self</span>.preserves_both_scalars() {
+<a href=#159 id=159 data-nosnippet>159</a>                <span class="kw-2">*</span>weight_arr = sigma_arr.mapv(weight_from_sigma);
+<a href=#160 id=160 data-nosnippet>160</a>            }
+<a href=#161 id=161 data-nosnippet>161</a>        }
+<a href=#162 id=162 data-nosnippet>162</a>    }
+<a href=#163 id=163 data-nosnippet>163</a>
+<a href=#164 id=164 data-nosnippet>164</a>    <span class="kw">fn </span>preserves_both_scalars(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#165 id=165 data-nosnippet>165</a>        <span class="kw">use </span>OptionalMainColumn::{CorrectedData, Data, ModelData};
+<a href=#166 id=166 data-nosnippet>166</a>        <span class="comment">// Preserve the weights of sparse layouts that CASA's all mode cannot
+<a href=#167 id=167 data-nosnippet>167</a>        // copy. A singleton mapped into DATA takes the ordinary DATA rules.
+<a href=#168 id=168 data-nosnippet>168</a>        </span><span class="kw">if let </span>[column] = <span class="self">self</span>.<span class="number">0</span>.as_slice() {
+<a href=#169 id=169 data-nosnippet>169</a>            <span class="macro">matches!</span>(column.output, CorrectedData | ModelData)
+<a href=#170 id=170 data-nosnippet>170</a>        } <span class="kw">else </span>{
+<a href=#171 id=171 data-nosnippet>171</a>            <span class="self">self</span>.contains_output(CorrectedData.name()) &amp;&amp; <span class="self">self</span>.contains_output(Data.name())
+<a href=#172 id=172 data-nosnippet>172</a>        }
+<a href=#173 id=173 data-nosnippet>173</a>    }
+<a href=#174 id=174 data-nosnippet>174</a>}
 </code></pre></div></section></main></body></html>

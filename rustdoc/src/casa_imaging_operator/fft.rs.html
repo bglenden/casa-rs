@@ -55,45 +55,46 @@
 <a href=#55 id=55 data-nosnippet>55</a>    <span class="macro">debug_assert_eq!</span>(plane.len(), nx * ny);
 <a href=#56 id=56 data-nosnippet>56</a>    <span class="macro">debug_assert!</span>(nx % <span class="number">2 </span>== <span class="number">0 </span>&amp;&amp; ny % <span class="number">2 </span>== <span class="number">0</span>);
 <a href=#57 id=57 data-nosnippet>57</a>    <span class="kw">let </span>(hx, hy) = (nx / <span class="number">2</span>, ny / <span class="number">2</span>);
-<a href=#58 id=58 data-nosnippet>58</a>    <span class="kw">for </span>y <span class="kw">in </span><span class="number">0</span>..hy {
-<a href=#59 id=59 data-nosnippet>59</a>        <span class="kw">for </span>x <span class="kw">in </span><span class="number">0</span>..hx {
-<a href=#60 id=60 data-nosnippet>60</a>            plane.swap(y * nx + x, (y + hy) * nx + x + hx);
-<a href=#61 id=61 data-nosnippet>61</a>            plane.swap(y * nx + x + hx, (y + hy) * nx + x);
-<a href=#62 id=62 data-nosnippet>62</a>        }
-<a href=#63 id=63 data-nosnippet>63</a>    }
-<a href=#64 id=64 data-nosnippet>64</a>}
-<a href=#65 id=65 data-nosnippet>65</a>
-<a href=#66 id=66 data-nosnippet>66</a><span class="attr">#[cfg(test)]
-<a href=#67 id=67 data-nosnippet>67</a></span><span class="kw">mod </span>tests {
-<a href=#68 id=68 data-nosnippet>68</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#69 id=69 data-nosnippet>69</a>    <span class="kw">use </span>num_complex::Complex64;
-<a href=#70 id=70 data-nosnippet>70</a>
-<a href=#71 id=71 data-nosnippet>71</a>    <span class="attr">#[test]
-<a href=#72 id=72 data-nosnippet>72</a>    </span><span class="kw">fn </span>shift_moves_the_centre_to_the_origin_and_is_an_involution() {
-<a href=#73 id=73 data-nosnippet>73</a>        <span class="kw">let </span>shape = [<span class="number">4</span>, <span class="number">2</span>];
-<a href=#74 id=74 data-nosnippet>74</a>        <span class="kw">let </span><span class="kw-2">mut </span>plane = (<span class="number">0</span>..<span class="number">8</span>)
-<a href=#75 id=75 data-nosnippet>75</a>            .map(|v| Complex64::new(f64::from(v), <span class="number">0.0</span>))
-<a href=#76 id=76 data-nosnippet>76</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#77 id=77 data-nosnippet>77</a>        shift_even(<span class="kw-2">&amp;mut </span>plane, shape);
-<a href=#78 id=78 data-nosnippet>78</a>        <span class="kw">let </span>values = plane.iter().map(|v| v.re <span class="kw">as </span>u8).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#79 id=79 data-nosnippet>79</a>        <span class="macro">assert_eq!</span>(values, [<span class="number">6</span>, <span class="number">7</span>, <span class="number">4</span>, <span class="number">5</span>, <span class="number">2</span>, <span class="number">3</span>, <span class="number">0</span>, <span class="number">1</span>]);
-<a href=#80 id=80 data-nosnippet>80</a>        shift_even(<span class="kw-2">&amp;mut </span>plane, shape);
-<a href=#81 id=81 data-nosnippet>81</a>        <span class="kw">let </span>values = plane.iter().map(|v| v.re <span class="kw">as </span>u8).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#82 id=82 data-nosnippet>82</a>        <span class="macro">assert_eq!</span>(values, [<span class="number">0</span>, <span class="number">1</span>, <span class="number">2</span>, <span class="number">3</span>, <span class="number">4</span>, <span class="number">5</span>, <span class="number">6</span>, <span class="number">7</span>]);
-<a href=#83 id=83 data-nosnippet>83</a>    }
-<a href=#84 id=84 data-nosnippet>84</a>
-<a href=#85 id=85 data-nosnippet>85</a>    <span class="attr">#[test]
-<a href=#86 id=86 data-nosnippet>86</a>    </span><span class="kw">fn </span>a_centre_impulse_transforms_to_a_flat_plane() {
-<a href=#87 id=87 data-nosnippet>87</a>        <span class="kw">let </span>shape = [<span class="number">8</span>, <span class="number">6</span>];
-<a href=#88 id=88 data-nosnippet>88</a>        <span class="kw">let </span><span class="kw-2">mut </span>fft = PlaneFft::&lt;f64&gt;::new(shape, <span class="bool-val">true</span>).expect(<span class="string">"plan"</span>);
-<a href=#89 id=89 data-nosnippet>89</a>        <span class="kw">let </span><span class="kw-2">mut </span>plane = <span class="macro">vec!</span>[Complex64::default(); <span class="number">48</span>];
-<a href=#90 id=90 data-nosnippet>90</a>        plane[<span class="number">3 </span>* <span class="number">8 </span>+ <span class="number">4</span>] = Complex64::new(<span class="number">2.0</span>, <span class="number">0.0</span>);
-<a href=#91 id=91 data-nosnippet>91</a>        fft.transform(<span class="kw-2">&amp;mut </span>plane, <span class="bool-val">true</span>).expect(<span class="string">"transform"</span>);
-<a href=#92 id=92 data-nosnippet>92</a>        <span class="macro">assert!</span>(
-<a href=#93 id=93 data-nosnippet>93</a>            plane
-<a href=#94 id=94 data-nosnippet>94</a>                .iter()
-<a href=#95 id=95 data-nosnippet>95</a>                .all(|v| (v - Complex64::new(<span class="number">2.0</span>, <span class="number">0.0</span>)).norm() &lt; <span class="number">1e-12</span>)
-<a href=#96 id=96 data-nosnippet>96</a>        );
-<a href=#97 id=97 data-nosnippet>97</a>    }
-<a href=#98 id=98 data-nosnippet>98</a>}
+<a href=#58 id=58 data-nosnippet>58</a>    <span class="kw">let </span>(top, bottom) = plane.split_at_mut(hy * nx);
+<a href=#59 id=59 data-nosnippet>59</a>    <span class="kw">for </span>(top_row, bottom_row) <span class="kw">in </span>top.chunks_exact_mut(nx).zip(bottom.chunks_exact_mut(nx)) {
+<a href=#60 id=60 data-nosnippet>60</a>        <span class="kw">let </span>(tl, tr) = top_row.split_at_mut(hx);
+<a href=#61 id=61 data-nosnippet>61</a>        <span class="kw">let </span>(bl, br) = bottom_row.split_at_mut(hx);
+<a href=#62 id=62 data-nosnippet>62</a>        tl.swap_with_slice(br);
+<a href=#63 id=63 data-nosnippet>63</a>        tr.swap_with_slice(bl);
+<a href=#64 id=64 data-nosnippet>64</a>    }
+<a href=#65 id=65 data-nosnippet>65</a>}
+<a href=#66 id=66 data-nosnippet>66</a>
+<a href=#67 id=67 data-nosnippet>67</a><span class="attr">#[cfg(test)]
+<a href=#68 id=68 data-nosnippet>68</a></span><span class="kw">mod </span>tests {
+<a href=#69 id=69 data-nosnippet>69</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#70 id=70 data-nosnippet>70</a>    <span class="kw">use </span>num_complex::Complex64;
+<a href=#71 id=71 data-nosnippet>71</a>
+<a href=#72 id=72 data-nosnippet>72</a>    <span class="attr">#[test]
+<a href=#73 id=73 data-nosnippet>73</a>    </span><span class="kw">fn </span>shift_moves_the_centre_to_the_origin_and_is_an_involution() {
+<a href=#74 id=74 data-nosnippet>74</a>        <span class="kw">let </span>shape = [<span class="number">4</span>, <span class="number">2</span>];
+<a href=#75 id=75 data-nosnippet>75</a>        <span class="kw">let </span><span class="kw-2">mut </span>plane = (<span class="number">0</span>..<span class="number">8</span>)
+<a href=#76 id=76 data-nosnippet>76</a>            .map(|v| Complex64::new(f64::from(v), <span class="number">0.0</span>))
+<a href=#77 id=77 data-nosnippet>77</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#78 id=78 data-nosnippet>78</a>        shift_even(<span class="kw-2">&amp;mut </span>plane, shape);
+<a href=#79 id=79 data-nosnippet>79</a>        <span class="kw">let </span>values = plane.iter().map(|v| v.re <span class="kw">as </span>u8).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#80 id=80 data-nosnippet>80</a>        <span class="macro">assert_eq!</span>(values, [<span class="number">6</span>, <span class="number">7</span>, <span class="number">4</span>, <span class="number">5</span>, <span class="number">2</span>, <span class="number">3</span>, <span class="number">0</span>, <span class="number">1</span>]);
+<a href=#81 id=81 data-nosnippet>81</a>        shift_even(<span class="kw-2">&amp;mut </span>plane, shape);
+<a href=#82 id=82 data-nosnippet>82</a>        <span class="kw">let </span>values = plane.iter().map(|v| v.re <span class="kw">as </span>u8).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#83 id=83 data-nosnippet>83</a>        <span class="macro">assert_eq!</span>(values, [<span class="number">0</span>, <span class="number">1</span>, <span class="number">2</span>, <span class="number">3</span>, <span class="number">4</span>, <span class="number">5</span>, <span class="number">6</span>, <span class="number">7</span>]);
+<a href=#84 id=84 data-nosnippet>84</a>    }
+<a href=#85 id=85 data-nosnippet>85</a>
+<a href=#86 id=86 data-nosnippet>86</a>    <span class="attr">#[test]
+<a href=#87 id=87 data-nosnippet>87</a>    </span><span class="kw">fn </span>a_centre_impulse_transforms_to_a_flat_plane() {
+<a href=#88 id=88 data-nosnippet>88</a>        <span class="kw">let </span>shape = [<span class="number">8</span>, <span class="number">6</span>];
+<a href=#89 id=89 data-nosnippet>89</a>        <span class="kw">let </span><span class="kw-2">mut </span>fft = PlaneFft::&lt;f64&gt;::new(shape, <span class="bool-val">true</span>).expect(<span class="string">"plan"</span>);
+<a href=#90 id=90 data-nosnippet>90</a>        <span class="kw">let </span><span class="kw-2">mut </span>plane = <span class="macro">vec!</span>[Complex64::default(); <span class="number">48</span>];
+<a href=#91 id=91 data-nosnippet>91</a>        plane[<span class="number">3 </span>* <span class="number">8 </span>+ <span class="number">4</span>] = Complex64::new(<span class="number">2.0</span>, <span class="number">0.0</span>);
+<a href=#92 id=92 data-nosnippet>92</a>        fft.transform(<span class="kw-2">&amp;mut </span>plane, <span class="bool-val">true</span>).expect(<span class="string">"transform"</span>);
+<a href=#93 id=93 data-nosnippet>93</a>        <span class="macro">assert!</span>(
+<a href=#94 id=94 data-nosnippet>94</a>            plane
+<a href=#95 id=95 data-nosnippet>95</a>                .iter()
+<a href=#96 id=96 data-nosnippet>96</a>                .all(|v| (v - Complex64::new(<span class="number">2.0</span>, <span class="number">0.0</span>)).norm() &lt; <span class="number">1e-12</span>)
+<a href=#97 id=97 data-nosnippet>97</a>        );
+<a href=#98 id=98 data-nosnippet>98</a>    }
+<a href=#99 id=99 data-nosnippet>99</a>}
 </code></pre></div></section></main></body></html>

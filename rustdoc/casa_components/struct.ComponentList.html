@@ -19,9 +19,9 @@ CASA requires, or holds a value CASA’s model refuses.</p>
     path: impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/convert/trait.AsRef.html" title="trait core::convert::AsRef">AsRef</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.1/std/path/struct.Path.html" title="struct std::path::Path">Path</a>&gt;,
 ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.u64.html">u64</a>, <a class="enum" href="enum.ComponentListError.html" title="enum casa_components::ComponentListError">ComponentListError</a>&gt;</h4></section></summary><div class="docblock"><p>The most <a href="struct.ComponentList.html#method.read_table" title="associated function casa_components::ComponentList::read_table"><code>Self::read_table</code></a> holds while it reads the list at
 <code>path</code>, bytes, known from the table’s description before it reads:
-the row-backed layout and the component list formed from it. This
-estimate also covers the batched StandardStMan reader. A memory
-budget admits it before the read.</p>
+retained table metadata, the formed component list, one active row batch
+for projectable layouts (or all native rows otherwise), and the table’s
+file payloads. A memory budget admits it before the read.</p>
 <h5 id="errors-1"><a class="doc-anchor" href="#errors-1">§</a>Errors</h5>
 <p><a href="enum.ComponentListError.html#variant.Table" title="variant casa_components::ComponentListError::Table"><code>ComponentListError::Table</code></a> when the table’s description cannot be
 read.</p>

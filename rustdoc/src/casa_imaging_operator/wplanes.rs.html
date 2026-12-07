@@ -581,37 +581,41 @@
 <a href=#581 id=581 data-nosnippet>581</a>    </span><span class="kw">fn </span>grid_edge(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; GridEdge {
 <a href=#582 id=582 data-nosnippet>582</a>        GridEdge::Sectioned
 <a href=#583 id=583 data-nosnippet>583</a>    }
-<a href=#584 id=584 data-nosnippet>584</a>}
-<a href=#585 id=585 data-nosnippet>585</a>
-<a href=#586 id=586 data-nosnippet>586</a><span class="doccomment">/// `WPConvFunc::makeGWplane`: the taper times the w-screen over the inner
-<a href=#587 id=587 data-nosnippet>587</a>/// `inner × inner` pixels of a centred `conv_size × conv_size` plane, zero
-<a href=#588 id=588 data-nosnippet>588</a>/// outside; `w` in wavelengths.
-<a href=#589 id=589 data-nosnippet>589</a></span><span class="kw">fn </span>make_w_plane(
-<a href=#590 id=590 data-nosnippet>590</a>    screen: <span class="kw-2">&amp;mut </span>[Complex64],
-<a href=#591 id=591 data-nosnippet>591</a>    conv_size: usize,
-<a href=#592 id=592 data-nosnippet>592</a>    inner: usize,
-<a href=#593 id=593 data-nosnippet>593</a>    increment: [f64; <span class="number">2</span>],
-<a href=#594 id=594 data-nosnippet>594</a>    taper: <span class="kw-2">&amp;</span>[f64],
-<a href=#595 id=595 data-nosnippet>595</a>    w: f64,
-<a href=#596 id=596 data-nosnippet>596</a>) {
-<a href=#597 id=597 data-nosnippet>597</a>    screen.fill(Complex64::default());
-<a href=#598 id=598 data-nosnippet>598</a>    <span class="kw">let </span>centre = (conv_size / <span class="number">2</span>) <span class="kw">as </span>i64;
-<a href=#599 id=599 data-nosnippet>599</a>    <span class="kw">let </span>half = (inner / <span class="number">2</span>) <span class="kw">as </span>i64;
-<a href=#600 id=600 data-nosnippet>600</a>    <span class="kw">let </span>two_pi_w = std::f64::consts::TAU * w;
-<a href=#601 id=601 data-nosnippet>601</a>    <span class="kw">for </span>iy <span class="kw">in </span>-half..half {
-<a href=#602 id=602 data-nosnippet>602</a>        <span class="kw">let </span>m = increment[<span class="number">1</span>] * iy <span class="kw">as </span>f64;
-<a href=#603 id=603 data-nosnippet>603</a>        <span class="kw">let </span>m_sq = m * m;
-<a href=#604 id=604 data-nosnippet>604</a>        <span class="kw">let </span>taper_y = taper[(iy + half) <span class="kw">as </span>usize];
-<a href=#605 id=605 data-nosnippet>605</a>        <span class="kw">for </span>ix <span class="kw">in </span>-half..half {
-<a href=#606 id=606 data-nosnippet>606</a>            <span class="kw">let </span>l = increment[<span class="number">0</span>] * ix <span class="kw">as </span>f64;
-<a href=#607 id=607 data-nosnippet>607</a>            <span class="kw">let </span>r_sq = l * l + m_sq;
-<a href=#608 id=608 data-nosnippet>608</a>            <span class="kw">if </span>r_sq &lt; <span class="number">1.0 </span>{
-<a href=#609 id=609 data-nosnippet>609</a>                <span class="kw">let </span>phase = two_pi_w * ((<span class="number">1.0 </span>- r_sq).sqrt() - <span class="number">1.0</span>);
-<a href=#610 id=610 data-nosnippet>610</a>                <span class="kw">let </span>taper_x = taper[(ix + half) <span class="kw">as </span>usize];
-<a href=#611 id=611 data-nosnippet>611</a>                screen[((iy + centre) * conv_size <span class="kw">as </span>i64 + ix + centre) <span class="kw">as </span>usize] =
-<a href=#612 id=612 data-nosnippet>612</a>                    Complex64::from_polar(taper_x * taper_y, phase);
-<a href=#613 id=613 data-nosnippet>613</a>            }
-<a href=#614 id=614 data-nosnippet>614</a>        }
-<a href=#615 id=615 data-nosnippet>615</a>    }
-<a href=#616 id=616 data-nosnippet>616</a>}
+<a href=#584 id=584 data-nosnippet>584</a>
+<a href=#585 id=585 data-nosnippet>585</a>    <span class="kw">fn </span>hermitian_symmetry(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw">crate</span>::convolution::HermitianSymmetry {
+<a href=#586 id=586 data-nosnippet>586</a>        <span class="kw">crate</span>::convolution::HermitianSymmetry::Even
+<a href=#587 id=587 data-nosnippet>587</a>    }
+<a href=#588 id=588 data-nosnippet>588</a>}
+<a href=#589 id=589 data-nosnippet>589</a>
+<a href=#590 id=590 data-nosnippet>590</a><span class="doccomment">/// `WPConvFunc::makeGWplane`: the taper times the w-screen over the inner
+<a href=#591 id=591 data-nosnippet>591</a>/// `inner × inner` pixels of a centred `conv_size × conv_size` plane, zero
+<a href=#592 id=592 data-nosnippet>592</a>/// outside; `w` in wavelengths.
+<a href=#593 id=593 data-nosnippet>593</a></span><span class="kw">fn </span>make_w_plane(
+<a href=#594 id=594 data-nosnippet>594</a>    screen: <span class="kw-2">&amp;mut </span>[Complex64],
+<a href=#595 id=595 data-nosnippet>595</a>    conv_size: usize,
+<a href=#596 id=596 data-nosnippet>596</a>    inner: usize,
+<a href=#597 id=597 data-nosnippet>597</a>    increment: [f64; <span class="number">2</span>],
+<a href=#598 id=598 data-nosnippet>598</a>    taper: <span class="kw-2">&amp;</span>[f64],
+<a href=#599 id=599 data-nosnippet>599</a>    w: f64,
+<a href=#600 id=600 data-nosnippet>600</a>) {
+<a href=#601 id=601 data-nosnippet>601</a>    screen.fill(Complex64::default());
+<a href=#602 id=602 data-nosnippet>602</a>    <span class="kw">let </span>centre = (conv_size / <span class="number">2</span>) <span class="kw">as </span>i64;
+<a href=#603 id=603 data-nosnippet>603</a>    <span class="kw">let </span>half = (inner / <span class="number">2</span>) <span class="kw">as </span>i64;
+<a href=#604 id=604 data-nosnippet>604</a>    <span class="kw">let </span>two_pi_w = std::f64::consts::TAU * w;
+<a href=#605 id=605 data-nosnippet>605</a>    <span class="kw">for </span>iy <span class="kw">in </span>-half..half {
+<a href=#606 id=606 data-nosnippet>606</a>        <span class="kw">let </span>m = increment[<span class="number">1</span>] * iy <span class="kw">as </span>f64;
+<a href=#607 id=607 data-nosnippet>607</a>        <span class="kw">let </span>m_sq = m * m;
+<a href=#608 id=608 data-nosnippet>608</a>        <span class="kw">let </span>taper_y = taper[(iy + half) <span class="kw">as </span>usize];
+<a href=#609 id=609 data-nosnippet>609</a>        <span class="kw">for </span>ix <span class="kw">in </span>-half..half {
+<a href=#610 id=610 data-nosnippet>610</a>            <span class="kw">let </span>l = increment[<span class="number">0</span>] * ix <span class="kw">as </span>f64;
+<a href=#611 id=611 data-nosnippet>611</a>            <span class="kw">let </span>r_sq = l * l + m_sq;
+<a href=#612 id=612 data-nosnippet>612</a>            <span class="kw">if </span>r_sq &lt; <span class="number">1.0 </span>{
+<a href=#613 id=613 data-nosnippet>613</a>                <span class="kw">let </span>phase = two_pi_w * ((<span class="number">1.0 </span>- r_sq).sqrt() - <span class="number">1.0</span>);
+<a href=#614 id=614 data-nosnippet>614</a>                <span class="kw">let </span>taper_x = taper[(ix + half) <span class="kw">as </span>usize];
+<a href=#615 id=615 data-nosnippet>615</a>                screen[((iy + centre) * conv_size <span class="kw">as </span>i64 + ix + centre) <span class="kw">as </span>usize] =
+<a href=#616 id=616 data-nosnippet>616</a>                    Complex64::from_polar(taper_x * taper_y, phase);
+<a href=#617 id=617 data-nosnippet>617</a>            }
+<a href=#618 id=618 data-nosnippet>618</a>        }
+<a href=#619 id=619 data-nosnippet>619</a>    }
+<a href=#620 id=620 data-nosnippet>620</a>}
 </code></pre></div></section></main></body></html>

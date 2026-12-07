@@ -51,7 +51,7 @@
 <a href=#51 id=51 data-nosnippet>51</a>    ) -&gt; <span class="prelude-ty">Option</span>&lt;WeightSlots&lt;<span class="lifetime">'_</span>&gt;&gt; {
 <a href=#52 id=52 data-nosnippet>52</a>        <span class="self">self</span>.slots
 <a href=#53 id=53 data-nosnippet>53</a>            .get(offset..offset.checked_add(channels)<span class="question-mark">?</span>)
-<a href=#54 id=54 data-nosnippet>54</a>            .map(|slots| WeightSlots { slots, filled })
+<a href=#54 id=54 data-nosnippet>54</a>            .map(|slots| WeightSlots::DirectCache { slots, filled })
 <a href=#55 id=55 data-nosnippet>55</a>    }
 <a href=#56 id=56 data-nosnippet>56</a>
 <a href=#57 id=57 data-nosnippet>57</a>    <span class="doccomment">/// Mark the slots filled once a pass has met every sample.

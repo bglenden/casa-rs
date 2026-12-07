@@ -99,50 +99,53 @@
 <a href=#99 id=99 data-nosnippet>99</a>                <span class="prelude-val">None</span>,
 <a href=#100 id=100 data-nosnippet>100</a>                <span class="self">self</span>.uniform,
 <a href=#101 id=101 data-nosnippet>101</a>                CalibrationOutputMode::Update,
-<a href=#102 id=102 data-nosnippet>102</a>                <span class="prelude-val">Some</span>(PriorCalibrationTool {
-<a href=#103 id=103 data-nosnippet>103</a>                    legacy_iterator,
-<a href=#104 id=104 data-nosnippet>104</a>                    selection,
-<a href=#105 id=105 data-nosnippet>105</a>                }),
-<a href=#106 id=106 data-nosnippet>106</a>            )<span class="question-mark">?</span>;
-<a href=#107 id=107 data-nosnippet>107</a>        }
-<a href=#108 id=108 data-nosnippet>108</a>        <span class="prelude-val">Ok</span>(())
-<a href=#109 id=109 data-nosnippet>109</a>    }
-<a href=#110 id=110 data-nosnippet>110</a>}
-<a href=#111 id=111 data-nosnippet>111</a>
-<a href=#112 id=112 data-nosnippet>112</a><span class="kw">fn </span>prior_type(kind: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;GencalType&gt; {
-<a href=#113 id=113 data-nosnippet>113</a>    <span class="prelude-val">Some</span>(<span class="kw">match </span>kind {
-<a href=#114 id=114 data-nosnippet>114</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"PH"</span>) =&gt; GencalType::Ph,
-<a href=#115 id=115 data-nosnippet>115</a>        kind <span class="kw">if </span>kind == <span class="string">"G" </span>|| kind.contains(<span class="string">"AMP"</span>) =&gt; GencalType::Amp,
-<a href=#116 id=116 data-nosnippet>116</a>        kind <span class="kw">if </span>kind == <span class="string">"K"
-<a href=#117 id=117 data-nosnippet>117</a>            </span>|| [<span class="string">"SBD"</span>, <span class="string">"DELAY"</span>, <span class="string">"MBD"</span>]
-<a href=#118 id=118 data-nosnippet>118</a>                .iter()
-<a href=#119 id=119 data-nosnippet>119</a>                .any(|name| kind.contains(name)) =&gt;
-<a href=#120 id=120 data-nosnippet>120</a>        {
-<a href=#121 id=121 data-nosnippet>121</a>            GencalType::Sbd
-<a href=#122 id=122 data-nosnippet>122</a>        }
-<a href=#123 id=123 data-nosnippet>123</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"ANTPOS"</span>) &amp;&amp; kind.contains(<span class="string">"VLA"</span>) =&gt; GencalType::AntposVla,
-<a href=#124 id=124 data-nosnippet>124</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"ANTPOS"</span>) =&gt; GencalType::Antpos,
-<a href=#125 id=125 data-nosnippet>125</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"TSYS"</span>) =&gt; GencalType::Tsys,
-<a href=#126 id=126 data-nosnippet>126</a>        kind <span class="kw">if </span>[<span class="string">"EVLAGAIN"</span>, <span class="string">"SWP"</span>, <span class="string">"RQ"</span>, <span class="string">"WTS"</span>]
-<a href=#127 id=127 data-nosnippet>127</a>            .iter()
-<a href=#128 id=128 data-nosnippet>128</a>            .any(|token| kind.contains(token)) =&gt;
-<a href=#129 id=129 data-nosnippet>129</a>        {
-<a href=#130 id=130 data-nosnippet>130</a>            [
-<a href=#131 id=131 data-nosnippet>131</a>                (<span class="string">"SWP/RQ"</span>, GencalType::SwpOverRq),
-<a href=#132 id=132 data-nosnippet>132</a>                (<span class="string">"SWPOW"</span>, GencalType::Swpow),
-<a href=#133 id=133 data-nosnippet>133</a>                (<span class="string">"EVLAGAIN"</span>, GencalType::Evlagain),
-<a href=#134 id=134 data-nosnippet>134</a>                (<span class="string">"RQ"</span>, GencalType::Rq),
-<a href=#135 id=135 data-nosnippet>135</a>                (<span class="string">"SWPWTS"</span>, GencalType::Swpwts),
-<a href=#136 id=136 data-nosnippet>136</a>            ]
-<a href=#137 id=137 data-nosnippet>137</a>            .into_iter()
-<a href=#138 id=138 data-nosnippet>138</a>            .find_map(|(token, family)| kind.contains(token).then_some(family))<span class="question-mark">?
-<a href=#139 id=139 data-nosnippet>139</a>        </span>}
-<a href=#140 id=140 data-nosnippet>140</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"OPAC"</span>) =&gt; GencalType::Opac,
-<a href=#141 id=141 data-nosnippet>141</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"GC"</span>) &amp;&amp; kind.contains(<span class="string">"EFF"</span>) =&gt; GencalType::Gceff,
-<a href=#142 id=142 data-nosnippet>142</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"GC"</span>) =&gt; GencalType::Gc,
-<a href=#143 id=143 data-nosnippet>143</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"EFF"</span>) =&gt; GencalType::Eff,
-<a href=#144 id=144 data-nosnippet>144</a>        <span class="string">"TECIM" </span>=&gt; GencalType::Tecim,
-<a href=#145 id=145 data-nosnippet>145</a>        <span class="kw">_ </span>=&gt; <span class="kw">return </span><span class="prelude-val">None</span>,
-<a href=#146 id=146 data-nosnippet>146</a>    })
-<a href=#147 id=147 data-nosnippet>147</a>}
+<a href=#102 id=102 data-nosnippet>102</a>                (
+<a href=#103 id=103 data-nosnippet>103</a>                    <span class="prelude-val">Some</span>(PriorCalibrationTool {
+<a href=#104 id=104 data-nosnippet>104</a>                        legacy_iterator,
+<a href=#105 id=105 data-nosnippet>105</a>                        selection,
+<a href=#106 id=106 data-nosnippet>106</a>                    }),
+<a href=#107 id=107 data-nosnippet>107</a>                    <span class="kw">crate</span>::calibration_service::GencalServiceOptions::default(),
+<a href=#108 id=108 data-nosnippet>108</a>                ),
+<a href=#109 id=109 data-nosnippet>109</a>            )<span class="question-mark">?</span>;
+<a href=#110 id=110 data-nosnippet>110</a>        }
+<a href=#111 id=111 data-nosnippet>111</a>        <span class="prelude-val">Ok</span>(())
+<a href=#112 id=112 data-nosnippet>112</a>    }
+<a href=#113 id=113 data-nosnippet>113</a>}
+<a href=#114 id=114 data-nosnippet>114</a>
+<a href=#115 id=115 data-nosnippet>115</a><span class="kw">fn </span>prior_type(kind: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;GencalType&gt; {
+<a href=#116 id=116 data-nosnippet>116</a>    <span class="prelude-val">Some</span>(<span class="kw">match </span>kind {
+<a href=#117 id=117 data-nosnippet>117</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"PH"</span>) =&gt; GencalType::Ph,
+<a href=#118 id=118 data-nosnippet>118</a>        kind <span class="kw">if </span>kind == <span class="string">"G" </span>|| kind.contains(<span class="string">"AMP"</span>) =&gt; GencalType::Amp,
+<a href=#119 id=119 data-nosnippet>119</a>        kind <span class="kw">if </span>kind == <span class="string">"K"
+<a href=#120 id=120 data-nosnippet>120</a>            </span>|| [<span class="string">"SBD"</span>, <span class="string">"DELAY"</span>, <span class="string">"MBD"</span>]
+<a href=#121 id=121 data-nosnippet>121</a>                .iter()
+<a href=#122 id=122 data-nosnippet>122</a>                .any(|name| kind.contains(name)) =&gt;
+<a href=#123 id=123 data-nosnippet>123</a>        {
+<a href=#124 id=124 data-nosnippet>124</a>            GencalType::Sbd
+<a href=#125 id=125 data-nosnippet>125</a>        }
+<a href=#126 id=126 data-nosnippet>126</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"ANTPOS"</span>) &amp;&amp; kind.contains(<span class="string">"VLA"</span>) =&gt; GencalType::AntposVla,
+<a href=#127 id=127 data-nosnippet>127</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"ANTPOS"</span>) =&gt; GencalType::Antpos,
+<a href=#128 id=128 data-nosnippet>128</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"TSYS"</span>) =&gt; GencalType::Tsys,
+<a href=#129 id=129 data-nosnippet>129</a>        kind <span class="kw">if </span>[<span class="string">"EVLAGAIN"</span>, <span class="string">"SWP"</span>, <span class="string">"RQ"</span>, <span class="string">"WTS"</span>]
+<a href=#130 id=130 data-nosnippet>130</a>            .iter()
+<a href=#131 id=131 data-nosnippet>131</a>            .any(|token| kind.contains(token)) =&gt;
+<a href=#132 id=132 data-nosnippet>132</a>        {
+<a href=#133 id=133 data-nosnippet>133</a>            [
+<a href=#134 id=134 data-nosnippet>134</a>                (<span class="string">"SWP/RQ"</span>, GencalType::SwpOverRq),
+<a href=#135 id=135 data-nosnippet>135</a>                (<span class="string">"SWPOW"</span>, GencalType::Swpow),
+<a href=#136 id=136 data-nosnippet>136</a>                (<span class="string">"EVLAGAIN"</span>, GencalType::Evlagain),
+<a href=#137 id=137 data-nosnippet>137</a>                (<span class="string">"RQ"</span>, GencalType::Rq),
+<a href=#138 id=138 data-nosnippet>138</a>                (<span class="string">"SWPWTS"</span>, GencalType::Swpwts),
+<a href=#139 id=139 data-nosnippet>139</a>            ]
+<a href=#140 id=140 data-nosnippet>140</a>            .into_iter()
+<a href=#141 id=141 data-nosnippet>141</a>            .find_map(|(token, family)| kind.contains(token).then_some(family))<span class="question-mark">?
+<a href=#142 id=142 data-nosnippet>142</a>        </span>}
+<a href=#143 id=143 data-nosnippet>143</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"OPAC"</span>) =&gt; GencalType::Opac,
+<a href=#144 id=144 data-nosnippet>144</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"GC"</span>) &amp;&amp; kind.contains(<span class="string">"EFF"</span>) =&gt; GencalType::Gceff,
+<a href=#145 id=145 data-nosnippet>145</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"GC"</span>) =&gt; GencalType::Gc,
+<a href=#146 id=146 data-nosnippet>146</a>        kind <span class="kw">if </span>kind.contains(<span class="string">"EFF"</span>) =&gt; GencalType::Eff,
+<a href=#147 id=147 data-nosnippet>147</a>        <span class="string">"TECIM" </span>=&gt; GencalType::Tecim,
+<a href=#148 id=148 data-nosnippet>148</a>        <span class="kw">_ </span>=&gt; <span class="kw">return </span><span class="prelude-val">None</span>,
+<a href=#149 id=149 data-nosnippet>149</a>    })
+<a href=#150 id=150 data-nosnippet>150</a>}
 </code></pre></div></section></main></body></html>

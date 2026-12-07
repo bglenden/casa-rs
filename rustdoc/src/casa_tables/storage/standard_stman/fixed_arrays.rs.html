@@ -92,7 +92,7 @@
 <a href=#92 id=92 data-nosnippet>92</a>        ordered: <span class="bool-val">true</span>,
 <a href=#93 id=93 data-nosnippet>93</a>        stored_shape: Vec::with_capacity(<span class="number">2</span>),
 <a href=#94 id=94 data-nosnippet>94</a>    };
-<a href=#95 id=95 data-nosnippet>95</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(defined) = array_rows::read(path, blob, descs, column, rows, <span class="kw-2">&amp;mut </span>cells)<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#95 id=95 data-nosnippet>95</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(defined) = array_rows::read(path, blob, <span class="prelude-val">None</span>, descs, column, rows, <span class="kw-2">&amp;mut </span>cells)<span class="question-mark">? </span><span class="kw">else </span>{
 <a href=#96 id=96 data-nosnippet>96</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
 <a href=#97 id=97 data-nosnippet>97</a>    };
 <a href=#98 id=98 data-nosnippet>98</a>    <span class="kw">if </span>defined.iter().any(Option::is_none) {

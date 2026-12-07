@@ -4,7 +4,7 @@ the selected fields’ pointings.</p>
 <p>It borrows the compiled problem, which gives each domain’s grid and
 each channel’s frequency, and the pointings; a plane is formed only when
 asked for, so the beam holds nothing per plane.</p>
-</div></details><h2 id="implementations" class="section-header">Implementations<a href="#implementations" class="anchor">§</a></h2><div id="implementations-list"><details class="toggle implementors-toggle" open><summary><section id="impl-AnalyticPrimaryBeam%3C'a%3E" class="impl"><a class="src rightside" href="../src/casa_imaging_products/analytic_beam/mod.rs.html#77-362">Source</a><a href="#impl-AnalyticPrimaryBeam%3C'a%3E" class="anchor">§</a><h3 class="code-header">impl&lt;'a&gt; <a class="struct" href="struct.AnalyticPrimaryBeam.html" title="struct casa_imaging_products::AnalyticPrimaryBeam">AnalyticPrimaryBeam</a>&lt;'a&gt;</h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.new" class="method"><a class="src rightside" href="../src/casa_imaging_products/analytic_beam/mod.rs.html#93-99">Source</a><h4 class="code-header">pub fn <a href="#method.new" class="fn">new</a>(
+</div></details><h2 id="implementations" class="section-header">Implementations<a href="#implementations" class="anchor">§</a></h2><div id="implementations-list"><details class="toggle implementors-toggle" open><summary><section id="impl-AnalyticPrimaryBeam%3C'a%3E" class="impl"><a class="src rightside" href="../src/casa_imaging_products/analytic_beam/mod.rs.html#77-359">Source</a><a href="#impl-AnalyticPrimaryBeam%3C'a%3E" class="anchor">§</a><h3 class="code-header">impl&lt;'a&gt; <a class="struct" href="struct.AnalyticPrimaryBeam.html" title="struct casa_imaging_products::AnalyticPrimaryBeam">AnalyticPrimaryBeam</a>&lt;'a&gt;</h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.new" class="method"><a class="src rightside" href="../src/casa_imaging_products/analytic_beam/mod.rs.html#93-99">Source</a><h4 class="code-header">pub fn <a href="#method.new" class="fn">new</a>(
     problem: &amp;'a CompiledProblem,
     model: <a class="enum" href="enum.AnalyticPrimaryBeamModel.html" title="enum casa_imaging_products::AnalyticPrimaryBeamModel">AnalyticPrimaryBeamModel</a>,
     centres: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;&amp;'a <a class="type" href="type.PrimaryBeamCentres.html" title="type casa_imaging_products::PrimaryBeamCentres">PrimaryBeamCentres</a>&gt;,
@@ -33,7 +33,7 @@ still evaluates that aperture at its own frequency.</p>
 <h5 id="panics-2"><a class="doc-anchor" href="#panics-2">§</a>Panics</h5>
 <p>If the selection frequency is non-finite or not positive.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.model" class="method"><a class="src rightside" href="../src/casa_imaging_products/analytic_beam/mod.rs.html#187-189">Source</a><h4 class="code-header">pub const fn <a href="#method.model" class="fn">model</a>(&amp;self) -&gt; <a class="enum" href="enum.AnalyticPrimaryBeamModel.html" title="enum casa_imaging_products::AnalyticPrimaryBeamModel">AnalyticPrimaryBeamModel</a></h4></section></summary><div class="docblock"><p>The beam’s model.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.plane" class="method"><a class="src rightside" href="../src/casa_imaging_products/analytic_beam/mod.rs.html#200-278">Source</a><h4 class="code-header">pub fn <a href="#method.plane" class="fn">plane</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.plane" class="method"><a class="src rightside" href="../src/casa_imaging_products/analytic_beam/mod.rs.html#200-273">Source</a><h4 class="code-header">pub fn <a href="#method.plane" class="fn">plane</a>(
     &amp;self,
     domain: &amp;ImageDomainRole,
     output_channel: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.usize.html">usize</a>,
@@ -44,7 +44,7 @@ channel zero’s. A domain with no pointing has a zero beam.</p>
 <h5 id="errors-2"><a class="doc-anchor" href="#errors-2">§</a>Errors</h5>
 <p><a href="enum.ProductsError.html#variant.UnsupportedProblem" title="variant casa_imaging_products::ProductsError::UnsupportedProblem"><code>ProductsError::UnsupportedProblem</code></a> when <code>domain</code> is not one of
 the problem’s domains or <code>output_channel</code> has no frequency.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.pb" class="method"><a class="src rightside" href="../src/casa_imaging_products/analytic_beam/mod.rs.html#291-307">Source</a><h4 class="code-header">pub fn <a href="#method.pb" class="fn">pb</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.pb" class="method"><a class="src rightside" href="../src/casa_imaging_products/analytic_beam/mod.rs.html#286-302">Source</a><h4 class="code-header">pub fn <a href="#method.pb" class="fn">pb</a>(
     &amp;self,
     domain: &amp;ImageDomainRole,
     output_channel: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.usize.html">usize</a>,
@@ -57,7 +57,7 @@ pixels whose <code>.pb</code> exceeds it, as tclean’s <code>pbmask</code> read
 <code>SIImageStore::calcRobustRMS</code>).</p>
 <h5 id="errors-3"><a class="doc-anchor" href="#errors-3">§</a>Errors</h5>
 <p>As <a href="struct.AnalyticPrimaryBeam.html#method.plane" title="method casa_imaging_products::AnalyticPrimaryBeam::plane"><code>Self::plane</code></a>.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.support" class="method"><a class="src rightside" href="../src/casa_imaging_products/analytic_beam/mod.rs.html#319-329">Source</a><h4 class="code-header">pub fn <a href="#method.support" class="fn">support</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.support" class="method"><a class="src rightside" href="../src/casa_imaging_products/analytic_beam/mod.rs.html#314-324">Source</a><h4 class="code-header">pub fn <a href="#method.support" class="fn">support</a>(
     &amp;self,
     domain: &amp;ImageDomainRole,
     output_channel: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.usize.html">usize</a>,

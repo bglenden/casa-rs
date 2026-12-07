@@ -561,8 +561,18 @@
 <a href=#561 id=561 data-nosnippet>561</a>        .at(parameter)
 <a href=#562 id=562 data-nosnippet>562</a>}
 <a href=#563 id=563 data-nosnippet>563</a>
-<a href=#564 id=564 data-nosnippet>564</a><span class="attr">#[cfg(test)]
-<a href=#565 id=565 data-nosnippet>565</a></span><span class="kw">mod </span>casa_tests;
-<a href=#566 id=566 data-nosnippet>566</a><span class="attr">#[cfg(test)]
-<a href=#567 id=567 data-nosnippet>567</a></span><span class="kw">mod </span>tests;
+<a href=#564 id=564 data-nosnippet>564</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>ssl_cert_file() -&gt; <span class="prelude-ty">Option</span>&lt;std::path::PathBuf&gt; {
+<a href=#565 id=565 data-nosnippet>565</a>    std::env::var_os(<span class="string">"SSL_CERT_FILE"</span>)
+<a href=#566 id=566 data-nosnippet>566</a>        .filter(|path| !path.is_empty())
+<a href=#567 id=567 data-nosnippet>567</a>        .map(std::path::PathBuf::from)
+<a href=#568 id=568 data-nosnippet>568</a>}
+<a href=#569 id=569 data-nosnippet>569</a>
+<a href=#570 id=570 data-nosnippet>570</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>jyperk_url() -&gt; <span class="prelude-ty">Option</span>&lt;String&gt; {
+<a href=#571 id=571 data-nosnippet>571</a>    std::env::var(<span class="string">"JYPERKDB_URL"</span>).ok()
+<a href=#572 id=572 data-nosnippet>572</a>}
+<a href=#573 id=573 data-nosnippet>573</a>
+<a href=#574 id=574 data-nosnippet>574</a><span class="attr">#[cfg(test)]
+<a href=#575 id=575 data-nosnippet>575</a></span><span class="kw">mod </span>casa_tests;
+<a href=#576 id=576 data-nosnippet>576</a><span class="attr">#[cfg(test)]
+<a href=#577 id=577 data-nosnippet>577</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
