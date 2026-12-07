@@ -158,6 +158,8 @@ mod selections;
 
 mod facets;
 
+mod outliers;
+
 mod run_summary;
 
 mod row_grid;
