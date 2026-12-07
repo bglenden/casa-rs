@@ -25,6 +25,7 @@ impl CompositeStorage {
             output.row_count += part.row_count;
         }
         output.table_info = load_table_info(path);
+        output.private_keywords = RecordValue::default();
         output.virtual_columns.clear();
         output.virtual_bindings.clear();
         output.dm_info.clear();

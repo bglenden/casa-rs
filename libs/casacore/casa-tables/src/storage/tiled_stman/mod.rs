@@ -287,6 +287,9 @@ use selected_cells::load_selected_rows_from_touched_cubes;
 pub(crate) use selected_cells::{batch_read_buffer_bytes, cell_read_buffer_bytes};
 mod selected_tiles;
 use selected_tiles::{SelectedTiles, copy_pixels};
+mod coord_columns;
+mod metadata_shapes;
+pub(crate) mod packed_update;
 pub(crate) mod shape_append;
 mod shape_cube;
 mod spec;
@@ -298,14 +301,11 @@ use shape_cube::{DirectShapeCubeWriter, ShapeCubeWorkingSet};
 pub(crate) use spec::tiled_spec;
 mod tile_columns;
 use tile_columns::{
-    TileColumns, bound_tile_layout, in_tile_order, rows_reached, tile_columns, tile_target,
-    untiled_column_error, writer_tile_order,
+    TileColumns, TiledColumnRole, bound_tile_layout, column_target, rows_reached, tile_columns,
+    tile_target, writer_tile_order,
 };
 mod undefined_column;
 pub use undefined_column::install_undefined_tiled_shape_column;
-
-mod metadata_shapes;
-pub(crate) mod packed_update;
 
 /// Construct the path to a TSM data file.
 fn tsm_data_path(table_path: &Path, dm_seq_nr: u32, file_seq_nr: u32) -> std::path::PathBuf {

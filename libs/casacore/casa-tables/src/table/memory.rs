@@ -154,7 +154,8 @@ impl Table {
                 self.inner.keywords().clone(),
                 self.inner.all_column_keywords().clone(),
                 self.inner.schema().cloned(),
-            ),
+            )
+            .with_private_keywords(self.inner.private_keywords().clone()),
             source_path: None,
             kind: TableKind::Memory,
             virtual_columns: HashSet::new(),

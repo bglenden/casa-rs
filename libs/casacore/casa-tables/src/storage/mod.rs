@@ -10,6 +10,7 @@ pub(crate) mod column_changes;
 mod data_file;
 pub(crate) mod data_type;
 mod fixed_arrays;
+pub(crate) mod hypercolumn;
 pub(crate) mod incremental_stman;
 mod index_blocks;
 pub(crate) mod multifile;
@@ -381,6 +382,7 @@ pub(crate) struct StorageSnapshot {
     /// per-row set of column names that are undefined cells
     pub(crate) undefined_cells: Vec<HashSet<String>>,
     pub(crate) keywords: RecordValue,
+    pub(crate) private_keywords: RecordValue,
     pub(crate) column_keywords: HashMap<String, RecordValue>,
     pub(crate) schema: Option<TableSchema>,
     pub(crate) table_info: TableInfo,

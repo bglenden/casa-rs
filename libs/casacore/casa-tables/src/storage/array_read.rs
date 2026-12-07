@@ -427,6 +427,7 @@ impl CompositeStorage {
             rows,
             undefined_cells,
             keywords: RecordValue::default(),
+            private_keywords: RecordValue::default(),
             column_keywords: HashMap::new(),
             schema: None,
             table_info: TableInfo::default(),
@@ -1063,15 +1064,22 @@ impl CompositeStorage {
                     crate::table::SelectedArray1D::new(shape.row_count, shape.axis0_count, values),
                 ))
             }
-            "TiledColumnStMan" | "TiledShapeStMan" => tiled_stman::load_tiled_column_rows_1d_typed(
-                table_path,
-                read_metadata,
-                dm,
-                &table_dat.table_desc,
-                &bound_cols,
-                desc_idx,
-                request.selected_rows,
-            ),
+            "TiledColumnStMan" | "TiledShapeStMan" => {
+                if let Some(cells) = tiled_stman::load_tiled_column_rows_1d_typed(
+                    table_path,
+                    read_metadata,
+                    dm,
+                    &table_dat.table_desc,
+                    &bound_cols,
+                    desc_idx,
+                    request.selected_rows,
+                )? {
+                    Ok(cells)
+                } else {
+                    self.whole_cell_read(table_path, table_dat, column, request.selected_rows)
+                        .load_1d()
+                }
+            }
             // The managers `selected_cells::cell_read_footprint` reports as
             // `WholeCells`.
             _ => self
@@ -1086,7 +1094,7 @@ impl CompositeStorage {
         table_dat: &TableDatContents,
         read_metadata: &TiledReadMetadata,
         request: SelectedArray1DRead<'_>,
-        destination: SelectedArray1DCellsMut<'_>,
+        mut destination: SelectedArray1DCellsMut<'_>,
     ) -> Result<SelectedArray1DShape, StorageError> {
         let column = request.column;
         let desc_idx = table_dat
@@ -1168,16 +1176,23 @@ impl CompositeStorage {
                     axis0_count,
                 })
             }
-            "TiledColumnStMan" | "TiledShapeStMan" => tiled_stman::fill_tiled_column_rows_1d_typed(
-                table_path,
-                read_metadata,
-                dm,
-                &table_dat.table_desc,
-                &bound_cols,
-                desc_idx,
-                request.selected_rows,
-                destination,
-            ),
+            "TiledColumnStMan" | "TiledShapeStMan" => {
+                if let Some(shape) = tiled_stman::fill_tiled_column_rows_1d_typed(
+                    table_path,
+                    read_metadata,
+                    dm,
+                    &table_dat.table_desc,
+                    &bound_cols,
+                    desc_idx,
+                    request.selected_rows,
+                    destination.reborrow(),
+                )? {
+                    Ok(shape)
+                } else {
+                    self.whole_cell_read(table_path, table_dat, column, request.selected_rows)
+                        .fill_1d(destination)
+                }
+            }
             // The managers `selected_cells::cell_read_footprint` reports as
             // `WholeCells`.
             _ => self

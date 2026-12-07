@@ -19,7 +19,7 @@ pub(crate) fn cell_read_buffer_bytes(
 ) -> Result<usize, StorageError> {
     let (variant, header) =
         super::read_tiled_header(&table_path.join(format!("table.f{dm_seq_nr}")))?;
-    let (header, target) = super::tile_target(
+    let (tiles, bound_idx) = super::column_target(
         &variant,
         std::borrow::Cow::Owned(header),
         table_desc,
@@ -27,6 +27,18 @@ pub(crate) fn cell_read_buffer_bytes(
         target_desc_idx,
         (dm_seq_nr, &[]),
     )?;
+    let target = match tiles.roles[bound_idx] {
+        super::TiledColumnRole::Data(tile) => tile,
+        super::TiledColumnRole::Coord { .. } => return Ok(0),
+        super::TiledColumnRole::Id => {
+            return Err(StorageError::FormatMismatch(format!(
+                "column '{}' is a {} id column, not an array column",
+                table_desc.columns[target_desc_idx].col_name,
+                variant.manager_name()
+            )));
+        }
+    };
+    let header = tiles.header;
     header.cubes.iter().try_fold(0, |maximum, cube| {
         if cube.file_seq_nr < 0 || cube.cube_shape.is_empty() || cube.cube_shape.contains(&0) {
             return Ok(maximum);
@@ -52,7 +64,7 @@ pub(crate) fn batch_read_buffer_bytes(
     target_desc_idx: usize,
 ) -> Result<usize, StorageError> {
     let tiled = metadata.header(dm_seq_nr)?;
-    let (header, target) = super::tile_target(
+    let (tiles, bound_idx) = super::column_target(
         &tiled.variant,
         std::borrow::Cow::Borrowed(&tiled.header),
         table_desc,
@@ -60,7 +72,18 @@ pub(crate) fn batch_read_buffer_bytes(
         target_desc_idx,
         (dm_seq_nr, &[]),
     )?;
-    batch_buffers(&header, target, &tiled.variant)
+    let target = match tiles.roles[bound_idx] {
+        super::TiledColumnRole::Data(tile) => tile,
+        super::TiledColumnRole::Coord { .. } => return Ok(0),
+        super::TiledColumnRole::Id => {
+            return Err(StorageError::FormatMismatch(format!(
+                "column '{}' is a {} id column, not an array column",
+                table_desc.columns[target_desc_idx].col_name,
+                tiled.variant.manager_name()
+            )));
+        }
+    };
+    batch_buffers(&tiles.header, target, &tiled.variant)
 }
 
 /// Column-wide scratch bound for selected reads. Rank-2 and TiledDataStMan
