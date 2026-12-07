@@ -10,10 +10,9 @@
 //! combined times until the rows are counted and, with padding omitted, a
 //! weights batch and the cells acquired. Writing then holds, beside what
 //! the plan keeps, the subtables and `HISTORY` until the save, the pointing
-//! reads, the MAIN writers and one batch of every selected group. For one
-//! MSv4 input, `POINTING` is gathered before MAIN's writers start and kept
-//! as compact samples until save. The other paths retain subtable rows.
-//! Each is admitted before it is allocated, so a plan that
+//! reads, the MAIN writers and one batch of every selected group. Both
+//! gathered MSv4 pointing and preserved MSv2 `POINTING` stream through column
+//! overrides during save rather than retaining row records. Each is admitted before it is allocated, so a plan that
 //! would exceed the budget is refused
 //! ([`ObservationError::OverBudget`]) with nothing more held, and the plan
 //! states what it admitted ([`MemoryCharges`]).

@@ -42,6 +42,7 @@ use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut
 
 use super::{OpenOptions, heap};
 use crate::{MeasurementSet, MsError};
+pub(in crate::observation_io) use held::{storage_bytes, table_opening_bytes};
 use index::{Grid, Index, PartitionKey, ROWS_PER_CHUNK};
 pub use main_rows::{
     MainRowKeys, Msv2ScanSample, Msv2ScanSamples, visit_msv2_main_rows, visit_msv2_scan_samples,

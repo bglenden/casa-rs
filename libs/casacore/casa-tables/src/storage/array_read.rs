@@ -578,6 +578,7 @@ impl CompositeStorage {
                 read_ssm_array_column_rows(
                     &data_path,
                     &dm.data,
+                    table_dat.standard.get(dm.seq_nr),
                     &group_col_descs,
                     target_col_idx,
                     selected_rows,

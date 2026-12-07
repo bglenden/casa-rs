@@ -94,6 +94,12 @@ impl TableImpl {
             .map_err(TableError::from)
     }
 
+    pub(crate) fn standard_string_bucket_bytes(&self, column: &str) -> Option<usize> {
+        let source = self.lazy_rows.as_ref()?;
+        let table_dat = source.read_metadata.get().map(|data| &data.table_dat)?;
+        CompositeStorage.standard_string_bucket_bytes(&source.path, table_dat, column)
+    }
+
     pub(crate) fn standard_array_cells_with_shape(
         &self,
         column: &str,

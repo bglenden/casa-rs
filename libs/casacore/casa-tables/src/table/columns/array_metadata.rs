@@ -14,6 +14,13 @@ impl TableColumn<'_> {
             .standard_array_workspace_bytes(&self.column)
     }
 
+    /// Bytes held by StandardStMan's string payload buckets for this
+    /// column's manager, if retained.
+    #[doc(hidden)]
+    pub fn standard_string_bucket_bytes(&self) -> Option<usize> {
+        self.table.inner.standard_string_bucket_bytes(&self.column)
+    }
+
     /// Read persisted StandardStMan cells with an admitted shape. A
     /// defined cell with a different shape is refused before payload reads.
     /// The table's caller must hold its write or read lock.

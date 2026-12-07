@@ -49,6 +49,9 @@ mod undefined_frequency;
 #[path = "creation_reversal.rs"]
 mod reversal;
 
+#[path = "creation_pointing.rs"]
+mod pointing;
+
 /// An input's weight scale multiplies every `WEIGHT`, and `SIGMA` is derived
 /// from the scaled weight: `1/√(W·w)`.
 #[test]
