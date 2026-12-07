@@ -311,7 +311,7 @@ impl MinorLayout {
     /// validity beside the one model plane read at a time to find the valid
     /// cells. A constant or Taylor state is resident and its planes are
     /// borrowed, not read (#738).
-    fn load_bytes(&self, response: bool) -> u64 {
+    fn load_bytes_for(&self, shape: PlaneShape, response: bool) -> u64 {
         let terms = self.terms.0 + self.terms.1;
         let loaded = terms * size_of::<f64>() as u64
             + 2 * size_of::<bool>() as u64
@@ -322,13 +322,65 @@ impl MinorLayout {
                 0
             };
         let validity = (size_of::<casa_imaging_model::ModelSample>() + size_of::<bool>()) as u64;
-        self.shape.len() as u64 * loaded.max(validity)
+        shape.len() as u64 * loaded.max(validity)
     }
 
     /// Planes a phase of `workers` loads at once: one when a single plane
     /// spreads over the team.
     fn concurrent(&self, workers: usize) -> u64 {
         workers.min(self.planes).max(1) as u64
+    }
+
+    fn use_domains(&self) -> bool {
+        let per_domain_planes = self
+            .channels_and_polarizations
+            .0
+            .saturating_mul(self.channels_and_polarizations.1);
+        per_domain_planes > 0
+            && !self.domains.is_empty()
+            && self.domains.len().saturating_mul(per_domain_planes) == self.planes
+    }
+
+    /// Sum of the `concurrent(workers)` largest per-plane costs across domains.
+    fn top_concurrent_plane_bytes(
+        &self,
+        workers: usize,
+        per_domain: impl FnMut(usize, PlaneShape) -> u64,
+    ) -> u64 {
+        let per_domain_planes = self
+            .channels_and_polarizations
+            .0
+            .saturating_mul(self.channels_and_polarizations.1);
+        self.top_concurrent_domain_bytes(self.concurrent(workers), per_domain_planes, per_domain)
+    }
+
+    fn top_concurrent_domain_bytes(
+        &self,
+        concurrent: u64,
+        per_domain_items: usize,
+        mut per_domain: impl FnMut(usize, PlaneShape) -> u64,
+    ) -> u64 {
+        if !self.use_domains() || per_domain_items == 0 {
+            return concurrent.saturating_mul(per_domain(0, self.shape));
+        }
+        let mut costs = self
+            .domains
+            .iter()
+            .enumerate()
+            .map(|(domain, &[nx, ny])| per_domain(domain, PlaneShape::new(nx, ny)))
+            .collect::<Vec<_>>();
+        costs.sort_unstable_by(|a, b| b.cmp(a));
+        let mut remaining = concurrent;
+        let mut total = 0_u64;
+        for cost in costs {
+            if remaining == 0 {
+                break;
+            }
+            let take = remaining.min(per_domain_items as u64);
+            total = total.saturating_add(take.saturating_mul(cost));
+            remaining -= take;
+        }
+        total
     }
 
     /// Heap bytes the PSF cache keeps once every plane's PSF is measured: a
@@ -426,14 +478,13 @@ pub fn prepare_bytes_for(
     fits: bool,
     workers: usize,
 ) -> u64 {
-    let measure = layout.shape.len() as u64
-        * (if setup.nsigma > 0.0 {
-            2 * size_of::<f64>() as u64
-        } else {
-            0
-        }
-        .max(if fits { 2 * size_of::<f32>() as u64 } else { 0 })
-            + beam_bytes_per_cell(setup, mask_plans));
+    let measure_per_cell = if setup.nsigma > 0.0 {
+        2 * size_of::<f64>() as u64
+    } else {
+        0
+    }
+    .max(if fits { 2 * size_of::<f32>() as u64 } else { 0 })
+        + beam_bytes_per_cell(setup, mask_plans);
     mask_plans.materialize_bytes_for(
         |domain| layout.domains.get(domain).copied(),
         layout.channels_and_polarizations,
@@ -449,7 +500,10 @@ pub fn prepare_bytes_for(
             } else {
                 0
             })
-        + layout.concurrent(workers) * (layout.load_bytes(setup.response.is_some()) + measure)
+        + layout.top_concurrent_plane_bytes(workers, |_domain, shape| {
+            layout.load_bytes_for(shape, setup.response.is_some())
+                + shape.len() as u64 * measure_per_cell
+        })
 }
 
 /// Heap bytes the PSF cache keeps of `completion`'s planes once each is
@@ -509,18 +563,6 @@ pub fn run_bytes_for(
     workers: usize,
 ) -> u64 {
     let fft_threads = super::scale_fft_threads(layout.planes, workers);
-    let max_cells = max_support_cells(layout, masks, setup);
-    let (cold_solve, warm_solve, _) =
-        solve_bound(layout, setup, iterations, max_cells, fft_threads);
-    let solve = if layout.planes == 1 && cached > 0 {
-        if cached >= layout.solver_cache_bytes(setup, workers) {
-            warm_solve
-        } else {
-            cold_solve.saturating_sub(cached)
-        }
-    } else {
-        cold_solve
-    };
     // Every plane's slot, solved record and stop, which the cycle keeps
     // until it merges them.
     let records = layout.planes
@@ -531,30 +573,29 @@ pub fn run_bytes_for(
                 Solved,
             )>()
             + size_of::<PlaneStop>());
-    let ordinary = layout.concurrent(workers)
-        * (layout.load_bytes(setup.response.is_some()) + solve)
-        + records as u64;
+    let ordinary = layout.top_concurrent_plane_bytes(workers, |domain, shape| {
+        let domain_cells = support_cells_for(layout, masks, setup, domain, shape);
+        let (cold_solve, warm_solve, _) = solve_bound_for(
+            shape,
+            layout.terms.0 as usize,
+            setup,
+            iterations,
+            domain_cells,
+            fft_threads,
+        );
+        let solve = if layout.planes == 1 && cached > 0 {
+            if cached >= layout.solver_cache_bytes(setup, workers) {
+                warm_solve
+            } else {
+                cold_solve.saturating_sub(cached)
+            }
+        } else {
+            cold_solve
+        };
+        layout.load_bytes_for(shape, setup.response.is_some()) + solve
+    }) + records as u64;
     let n_pol = layout.channels_and_polarizations.1;
     if matches!(setup.algorithm, ReconstructionAlgorithm::Clark) && matches!(n_pol, 2 | 4) {
-        let polarized_solve = match n_pol {
-            2 => solve_bytes_in_support(
-                &casa_imaging_deconvolution::ClarkPolarized::<2>::new(),
-                layout.shape,
-                2,
-                iterations + 1,
-                TRACE,
-                max_cells,
-            ),
-            4 => solve_bytes_in_support(
-                &casa_imaging_deconvolution::ClarkPolarized::<4>::new(),
-                layout.shape,
-                4,
-                iterations + 1,
-                TRACE,
-                max_cells,
-            ),
-            _ => unreachable!(),
-        };
         let groups = layout.planes.div_ceil(n_pol);
         let concurrent = workers.min(groups).max(1) as u64;
         // The sorted copy and group slots persist while the team solves. Each
@@ -565,13 +606,35 @@ pub fn run_bytes_for(
             + groups * size_of::<super::PolarizedSlot>()) as u64;
         let group_descriptors = concurrent
             * (n_pol * (size_of::<super::PlaneData<'_>>() + size_of::<Vec<f64>>())) as u64;
-        ordinary.max(
-            concurrent
-                * (n_pol as u64 * layout.load_bytes(setup.response.is_some()) + polarized_solve)
-                + records as u64
-                + group_records
-                + group_descriptors,
-        )
+        let polarized = layout.top_concurrent_domain_bytes(
+            concurrent,
+            layout.channels_and_polarizations.0,
+            |domain, shape| {
+                let domain_cells = support_cells_for(layout, masks, setup, domain, shape);
+                let polarized_solve = match n_pol {
+                    2 => solve_bytes_in_support(
+                        &casa_imaging_deconvolution::ClarkPolarized::<2>::new(),
+                        shape,
+                        2,
+                        iterations + 1,
+                        TRACE,
+                        domain_cells,
+                    ),
+                    4 => solve_bytes_in_support(
+                        &casa_imaging_deconvolution::ClarkPolarized::<4>::new(),
+                        shape,
+                        4,
+                        iterations + 1,
+                        TRACE,
+                        domain_cells,
+                    ),
+                    _ => unreachable!(),
+                };
+                n_pol as u64 * layout.load_bytes_for(shape, setup.response.is_some())
+                    + polarized_solve
+            },
+        );
+        ordinary.max(polarized + records as u64 + group_records + group_descriptors)
     } else {
         ordinary
     }
@@ -650,12 +713,30 @@ fn max_support_cells(
         .min(layout.shape.len())
 }
 
-/// What `setup`'s solver holds for one plane of `layout`, cleaning at most
-/// `iterations` within `max_cells` and so placing at most one more component:
-/// `(cold, warm, cells)` where `cold` is [`solve_bytes_in_support`], `warm` is
-/// [`solve_bytes_prepared_in_support`], and `cells` is [`update_cells`].
-fn solve_bound(
+fn support_cells_for(
     layout: &MinorLayout,
+    masks: &ImageDomainReconstructionMaskPlans,
+    setup: &MinorCycleSetup,
+    domain: usize,
+    shape: PlaneShape,
+) -> usize {
+    if !layout.use_domains() {
+        return max_support_cells(layout, masks, setup);
+    }
+    let (radius, wrap) = dilation_for_setup(setup, shape, layout.terms.0 as usize);
+    masks
+        .domain_dilated_support_cells(domain, [shape.nx, shape.ny], radius, wrap)
+        .min(shape.len())
+}
+
+/// What `setup`'s solver holds for one plane of `shape` and `terms`,
+/// cleaning at most `iterations` within `max_cells` and so placing at most
+/// one more component: `(cold, warm, cells)` where `cold` is
+/// [`solve_bytes_in_support`], `warm` is [`solve_bytes_prepared_in_support`],
+/// and `cells` is [`update_cells`].
+fn solve_bound_for(
+    shape: PlaneShape,
+    terms: usize,
     setup: &MinorCycleSetup,
     iterations: usize,
     max_cells: usize,
@@ -663,11 +744,11 @@ fn solve_bound(
 ) -> (u64, u64, usize) {
     fn bound<S: Solver>(
         solver: &S,
-        layout: &MinorLayout,
+        shape: PlaneShape,
+        terms: usize,
         components: usize,
         max_cells: usize,
     ) -> (u64, u64, usize) {
-        let (shape, terms) = (layout.shape, layout.terms.0 as usize);
         (
             solve_bytes_in_support(solver, shape, terms, components, TRACE, max_cells),
             solve_bytes_prepared_in_support(solver, shape, terms, components, TRACE, max_cells),
@@ -677,14 +758,14 @@ fn solve_bound(
     let components = iterations + 1;
     match &setup.algorithm {
         ReconstructionAlgorithm::Mem => {
-            let mem = casa_imaging_deconvolution::mem_plane_bytes(layout.shape);
-            (mem, mem, layout.shape.len())
+            let mem = casa_imaging_deconvolution::mem_plane_bytes(shape);
+            (mem, mem, shape.len())
         }
         ReconstructionAlgorithm::Hogbom => {
-            bound(&Hogbom::new(false), layout, components, max_cells)
+            bound(&Hogbom::new(false), shape, terms, components, max_cells)
         }
         ReconstructionAlgorithm::Clark | ReconstructionAlgorithm::ClarkStokes => {
-            bound(&Clark::new(), layout, components, max_cells)
+            bound(&Clark::new(), shape, terms, components, max_cells)
         }
         ReconstructionAlgorithm::Multiscale {
             scales_px,
@@ -693,7 +774,8 @@ fn solve_bound(
             &Multiscale::new(scales_px.clone(), *small_scale_bias)
                 .with_fft_threads(fft_threads)
                 .with_convolution_lanes(fft_threads),
-            layout,
+            shape,
+            terms,
             components,
             max_cells,
         ),
@@ -701,14 +783,11 @@ fn solve_bound(
             scales_px,
             small_scale_bias,
         } => bound(
-            &Taylor::new(
-                layout.terms.0 as usize,
-                scales_px.clone(),
-                *small_scale_bias,
-            )
-            .with_fft_threads(fft_threads)
-            .with_convolution_lanes(fft_threads),
-            layout,
+            &Taylor::new(terms, scales_px.clone(), *small_scale_bias)
+                .with_fft_threads(fft_threads)
+                .with_convolution_lanes(fft_threads),
+            shape,
+            terms,
             components,
             max_cells,
         ),
@@ -1107,6 +1186,63 @@ mod tests {
         assert!(
             run_bytes_for(&two, &two_masks, &taylor, 5, 0, 1)
                 > run_bytes_for(&single, &single_mask, &taylor, 5, 0, 1)
+        );
+    }
+
+    #[test]
+    fn heterogeneous_domain_shapes_charge_top_concurrent_planes() {
+        use casa_imaging_deconvolution::ReconstructionMaskPlan;
+        use casa_imaging_model::{
+            DirectionCoordinateSpec, DirectionFrame, Projection, SkyDirection,
+        };
+        let coordinate = DirectionCoordinateSpec::new(
+            Projection::Sin,
+            SkyDirection::new(DirectionFrame::J2000, 1.0, 0.5),
+            [1.0, 1.0],
+            [-1.0e-4, 1.0e-4],
+            [[1.0, 0.0], [0.0, 1.0]],
+            [180.0, 90.0],
+        );
+        let two_masks = ImageDomainReconstructionMaskPlans::new([
+            ReconstructionMaskPlan::FullPlane { coordinate },
+            ReconstructionMaskPlan::FullPlane { coordinate },
+        ])
+        .expect("two full-plane masks");
+        let taylor = setup(ReconstructionAlgorithm::Mtmfs {
+            scales_px: vec![0.0, 5.0],
+            small_scale_bias: 0.6,
+        });
+        let layout = |domains: Vec<[usize; 2]>, channels: usize| {
+            let max_edge = domains.iter().map(|d| d[0]).max().unwrap_or(0);
+            MinorLayout {
+                planes: domains.len() * channels,
+                shape: PlaneShape::new(max_edge, max_edge),
+                domains,
+                channels_and_polarizations: (channels, 1),
+                terms: (2, 3),
+                paged: false,
+            }
+        };
+        let small_pair = layout(vec![[256, 256], [256, 256]], 1);
+        let large_pair = layout(vec![[512, 512], [512, 512]], 1);
+        let het_one = layout(vec![[256, 256], [512, 512]], 1);
+        let het_two = layout(vec![[256, 256], [512, 512]], 2);
+        let large_quad = layout(vec![[512, 512], [512, 512]], 2);
+
+        let prep_small = prepare_bytes_for(&small_pair, &two_masks, &taylor, true, 2);
+        let prep_large = prepare_bytes_for(&large_pair, &two_masks, &taylor, true, 2);
+        let prep_het_one = prepare_bytes_for(&het_one, &two_masks, &taylor, true, 2);
+        assert_eq!(prep_het_one * 2, prep_small + prep_large);
+
+        let run_small = run_bytes_for(&small_pair, &two_masks, &taylor, 5, 0, 2);
+        let run_large = run_bytes_for(&large_pair, &two_masks, &taylor, 5, 0, 2);
+        let run_het_one = run_bytes_for(&het_one, &two_masks, &taylor, 5, 0, 2);
+        assert_eq!(run_het_one * 2, run_small + run_large);
+
+        assert_eq!(
+            run_bytes_for(&het_two, &two_masks, &taylor, 5, 0, 2),
+            run_bytes_for(&large_quad, &two_masks, &taylor, 5, 0, 2),
+            "2 planes per domain with 2 workers may run 2 large planes concurrently"
         );
     }
 }
