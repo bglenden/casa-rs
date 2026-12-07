@@ -583,7 +583,8 @@ impl<'a> Run<'a> {
             .iter()
             .position(|chart| chart.domain == weight_domain)
             .unwrap_or(0);
-        let mut domains = open_domains(&inputs, &charts, &keys, admission)?;
+        let domain_scales = domain_scales(problem, route)?;
+        let mut domains = open_domains(&inputs, &charts, &domain_scales, &keys, admission)?;
         let weight_image = !psf_only && domains.iter().any(|domain| domain.weight_image);
         if inputs.visibility_write.is_some() && problem.geometry().domains().len() > 1 {
             return Err(ImagingError::Unsupported {
@@ -599,7 +600,7 @@ impl<'a> Run<'a> {
             problem,
             route,
             planes,
-            plane_bounds(problem),
+            plane_bounds_for(problem, &domain_scales),
             pointing_ramp,
         ));
         let stitch = ChartStitch::new(problem, charts.clone());
@@ -1352,9 +1353,24 @@ pub(super) fn pass_domains<'d>(
         .collect()
 }
 
+fn domain_scales(problem: &CompiledProblem, route: &BatchRoute) -> Result<Vec<f64>, ImagingError> {
+    problem
+        .geometry()
+        .domains()
+        .iter()
+        .map(|domain| {
+            route.stores[0]
+                .plan
+                .domain_resampler_frequency_scale(problem.geometry().domain_spectral(domain))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| ImagingError::Observation(Box::new(error)))
+}
+
 fn open_domains(
     inputs: &ImagingInputs<'_>,
     charts: &[Chart],
+    domain_scales: &[f64],
     keys: &super::observation_source::StoreKeys,
     admission: KernelAdmission,
 ) -> Result<Vec<DomainOperator>, ImagingError> {
@@ -1367,6 +1383,7 @@ fn open_domains(
                 inputs.problem,
                 domain,
                 chart.extent(domain)?,
+                domain_scales[chart.domain],
                 &correlations,
                 inputs.backend,
                 inputs.grid_precision,
@@ -1433,21 +1450,47 @@ fn writes_initially(problem: &CompiledProblem, forms: Forms) -> bool {
 /// The gridding-frame frequency envelope of a plane range of a channel-local
 /// basis: from the low edge of its first channel to the high edge of its
 /// last.
+#[cfg(test)]
 pub(crate) fn plane_bounds(problem: &CompiledProblem) -> Option<PlaneBounds> {
+    let scales = vec![1.0; problem.geometry().domains().len()];
+    plane_bounds_for(problem, &scales)
+}
+
+fn plane_bounds_for(problem: &CompiledProblem, domain_scales: &[f64]) -> Option<PlaneBounds> {
     if !matches!(
         problem.reconstruction().basis(),
         casa_imaging_model::ReconstructionBasis::ChannelLocal { .. }
     ) {
         return None;
     }
-    let [reference_pixel, reference_frequency_hz, increment_hz] =
-        problem.geometry().spectral().linear_grid()?;
-    let centre = move |channel: u32| {
-        reference_frequency_hz + (f64::from(channel) - reference_pixel) * increment_hz
-    };
+    let grids = problem
+        .geometry()
+        .domains()
+        .iter()
+        .enumerate()
+        .map(|(index, domain)| {
+            let [reference_pixel, reference_frequency_hz, increment_hz] =
+                problem.geometry().domain_spectral(domain).linear_grid()?;
+            let scale = domain_scales.get(index).copied().unwrap_or(1.0);
+            Some((
+                reference_pixel,
+                reference_frequency_hz * scale,
+                increment_hz * scale,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
     Some(Box::new(move |planes: PlaneRange| {
-        let half = increment_hz.abs() / 2.0;
-        let [first, last] = [centre(planes.start), centre(planes.end - 1)];
-        [first.min(last) - half, first.max(last) + half]
+        let mut min_hz = f64::INFINITY;
+        let mut max_hz = f64::NEG_INFINITY;
+        for &(reference_pixel, reference_frequency_hz, increment_hz) in &grids {
+            let centre = |channel: u32| {
+                reference_frequency_hz + (f64::from(channel) - reference_pixel) * increment_hz
+            };
+            let half = increment_hz.abs() / 2.0;
+            let [first, last] = [centre(planes.start), centre(planes.end - 1)];
+            min_hz = min_hz.min(first.min(last) - half);
+            max_hz = max_hz.max(first.max(last) + half);
+        }
+        [min_hz, max_hz]
     }))
 }

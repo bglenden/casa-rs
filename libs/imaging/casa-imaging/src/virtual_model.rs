@@ -336,6 +336,7 @@ fn write_machine(
         problem,
         domain,
         imaging::image_extent(domain)?,
+        1.0,
         &correlations,
         BackendChoice::Cpu,
         Some(GridPrecision::F64),

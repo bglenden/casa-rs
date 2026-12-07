@@ -162,12 +162,16 @@ pub(crate) fn selected_correlations(
 /// ([`SpectralResampler::samples_per_row`],
 /// [`SpectralResampler::prediction_samples_per_row`]).
 pub(crate) fn row_samples(problem: &CompiledProblem) -> Result<RowSamples, ImagingError> {
-    let resampler = resampler(problem, basis(problem)?)?;
+    let basis = basis(problem)?;
     let spectrum = row_layout(problem).spectrum;
-    Ok(RowSamples {
-        placed: resampler.samples_per_row(spectrum),
-        predicted: resampler.prediction_samples_per_row(spectrum.channels),
-    })
+    let mut placed = 0_usize;
+    let mut predicted = 0_usize;
+    for domain in problem.geometry().domains() {
+        let resampler = resampler(problem, domain, basis, 1.0)?;
+        placed = placed.max(resampler.samples_per_row(spectrum));
+        predicted = predicted.max(resampler.prediction_samples_per_row(spectrum.channels));
+    }
+    Ok(RowSamples { placed, predicted })
 }
 
 /// The grid basis of the compiled reconstruction basis. A Taylor basis
@@ -358,6 +362,7 @@ pub(crate) fn domain_operator(
     problem: &CompiledProblem,
     domain: &CompiledImageDomain,
     extent: ImageExtent,
+    frequency_scale: f64,
     correlations: &[Correlation],
     backend: BackendChoice,
     requested_precision: Option<GridPrecision>,
@@ -386,7 +391,7 @@ pub(crate) fn domain_operator(
         problem.reconstruction().polarization().coordinates(),
     )?;
     let basis = basis(problem)?;
-    let mut resampler = resampler(problem, basis)?;
+    let mut resampler = resampler(problem, domain, basis, frequency_scale)?;
     if super::rest_aw_uses_native_wavelengths(problem)
         && problem.weighting().casa_cube_density_padding().is_some()
     {
@@ -538,7 +543,14 @@ fn kernel_set(
             let frequency_hz = reference_frequency_hz(problem)?;
             let rest = problem.geometry().spectral().output_frame() == FrequencyFrame::Rest;
             let rest_resampler = rest
-                .then(|| resampler(problem, basis(problem)?))
+                .then(|| {
+                    resampler(
+                        problem,
+                        &problem.geometry().domains()[0],
+                        basis(problem)?,
+                        1.0,
+                    )
+                })
                 .transpose()?;
             let windows = mosaic_windows(problem, keys, rest_resampler.as_ref())?;
             let rules = if mosaic_conjugate_beams(problem) {
@@ -726,7 +738,12 @@ pub(crate) fn image_extent(domain: &CompiledImageDomain) -> Result<ImageExtent, 
 
 /// CASA `FTMachine` channel mapping for a channel-local basis; every native
 /// channel on plane 0 otherwise.
-fn resampler(problem: &CompiledProblem, basis: Basis) -> Result<SpectralResampler, ImagingError> {
+fn resampler(
+    problem: &CompiledProblem,
+    domain: &CompiledImageDomain,
+    basis: Basis,
+    frequency_scale: f64,
+) -> Result<SpectralResampler, ImagingError> {
     let Basis::ChannelLocal { planes } = basis else {
         return Ok(SpectralResampler::direct(basis)?);
     };
@@ -742,7 +759,7 @@ fn resampler(problem: &CompiledProblem, basis: Basis) -> Result<SpectralResample
             });
         }
     };
-    let spectral = problem.geometry().spectral();
+    let spectral = problem.geometry().domain_spectral(domain);
     let mut axis = match spectral.wcs() {
         SpectralWcs::Tabular {
             channel_centres_hz,
@@ -752,16 +769,26 @@ fn resampler(problem: &CompiledProblem, basis: Basis) -> Result<SpectralResample
                 [_, second, ..] => *second - channel_centres_hz[0],
                 _ => channel_boundaries_hz[1] - channel_boundaries_hz[0],
             };
-            SpectralAxis::tabular(channel_centres_hz, step)?
+            if frequency_scale == 1.0 {
+                SpectralAxis::tabular(channel_centres_hz, step)?
+            } else {
+                let scaled = channel_centres_hz
+                    .iter()
+                    .map(|hz| hz * frequency_scale)
+                    .collect::<Vec<_>>();
+                SpectralAxis::tabular(&scaled, step * frequency_scale)?
+            }
         }
         SpectralWcs::Linear { .. } => {
             let [reference_pixel, reference_hz, increment_hz] =
                 spectral.linear_grid().expect("a linear spectral grid");
-            SpectralAxis::new(
-                reference_hz - reference_pixel * increment_hz,
-                increment_hz,
-                planes,
-            )?
+            let first = reference_hz - reference_pixel * increment_hz;
+            let (first, step) = if frequency_scale == 1.0 {
+                (first, increment_hz)
+            } else {
+                (first * frequency_scale, increment_hz * frequency_scale)
+            };
+            SpectralAxis::new(first, step, planes)?
         }
     };
     if let Some([to_lsrk, to_reporting]) = spectral.reporting_conversions()

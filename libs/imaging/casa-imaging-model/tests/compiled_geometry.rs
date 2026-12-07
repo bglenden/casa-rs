@@ -735,3 +735,95 @@ fn domain_gridder_override_compiles_and_rejects_direction_dependent_override() {
             .contains(&RequiredCapability::WProjection)
     );
 }
+
+#[test]
+fn per_domain_spectral_override_compiles_and_rejects_mismatches() {
+    let base = geometry();
+    let main = base.domains()[0].clone();
+    let main_spectral = base.spectral().clone();
+    let shifted_wcs = match main_spectral.wcs() {
+        SpectralWcs::Linear {
+            channels,
+            reference_pixel,
+            reference_frequency_hz,
+            increment_hz,
+        } => SpectralWcs::Linear {
+            channels: *channels,
+            reference_pixel: *reference_pixel,
+            reference_frequency_hz: reference_frequency_hz + 35.0,
+            increment_hz: *increment_hz,
+        },
+        SpectralWcs::Tabular { .. } => unreachable!(),
+    };
+    let shifted_spectral = main_spectral.clone().with_wcs(shifted_wcs);
+    let outlier = main
+        .clone()
+        .with_role(ImageDomainRole::Outlier("out1".to_string()))
+        .with_spectral(shifted_spectral.clone());
+
+    let compiled = compile(request(
+        base.clone().with_domains(vec![main.clone(), outlier]),
+    ))
+    .expect("matching per-domain spectral override should compile");
+    let compiled_domains = compiled.geometry().domains();
+    assert!(compiled_domains[0].spectral().is_none());
+    assert_eq!(compiled_domains[1].spectral(), Some(&shifted_spectral));
+    assert_eq!(
+        compiled.geometry().domain_spectral(&compiled_domains[0]),
+        compiled.geometry().spectral()
+    );
+    assert_eq!(
+        compiled.geometry().domain_spectral(&compiled_domains[1]),
+        &shifted_spectral
+    );
+
+    // Mismatched output channel count is rejected.
+    let bad_channel_count = main_spectral.output_channels() + 1;
+    let bad_channels = main_spectral.with_wcs(SpectralWcs::Linear {
+        channels: bad_channel_count,
+        reference_pixel: 0.0,
+        reference_frequency_hz: 1.4e9,
+        increment_hz: 1.0e6,
+    });
+    let bad_outlier = main
+        .clone()
+        .with_role(ImageDomainRole::Outlier("bad_ch".to_string()))
+        .with_spectral(bad_channels);
+    assert!(matches!(
+        compile(request(
+            base.clone().with_domains(vec![main.clone(), bad_outlier])
+        )),
+        Err(CompileProblemError::Geometry(
+            CompileGeometryError::InvalidSpectralWcs
+        ))
+    ));
+
+    // Mismatched output frame is rejected.
+    let bad_frame_spectral = SpectralCoordinateSpec::new(
+        FrequencyFrame::Topocentric,
+        FrequencyFrame::Lsrk,
+        SpectralFrameAnchor::Conversion {
+            epoch: Epoch::new(60_000.0, TimeScale::Utc),
+            direction: SkyDirection::new(DirectionFrame::J2000, 0.2, 0.3),
+            observatory_position: ItrfPosition::new(-1_601_185.0, -5_041_977.0, 3_554_876.0),
+        },
+        SpectralWcs::Linear {
+            channels: 1,
+            reference_pixel: 0.0,
+            reference_frequency_hz: 1.4e9,
+            increment_hz: 1.0e6,
+        },
+        RestFrequency::NotApplicable,
+        DopplerConvention::NotApplicable,
+    );
+    let bad_frame_outlier = main
+        .clone()
+        .with_role(ImageDomainRole::Outlier("bad_frame".to_string()))
+        .with_spectral(bad_frame_spectral);
+    assert!(matches!(
+        compile(request(base.with_domains(vec![main, bad_frame_outlier]))),
+        Err(CompileProblemError::Geometry(
+            CompileGeometryError::InvalidSpectralWcs
+        ))
+    ));
+}

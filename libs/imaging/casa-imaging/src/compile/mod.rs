@@ -263,17 +263,15 @@ pub(crate) fn prepare_with_input(
         .get(stores[0].survey.earliest_field_id)
         .map_or("", |field| field.name.as_str());
     let projection = projection_inputs(surveyed);
-    let mut domains = domains::prepare_domains(
+    let mut domains = prepare_run_domains(
         request,
         &centre,
-        (
-            &spectral.image,
-            spectral.output_channels,
-            spectral.reference_frequency_hz,
-        ),
+        &spectral,
+        (&stores, reference),
+        &frame,
+        moving_rest_frame.is_some(),
         (&observation_info, object_name),
         projection,
-        domains::MaskPreparation::ForRun,
     )?;
     let mut deployment = deployment(
         request,
@@ -783,6 +781,75 @@ fn snapshot_input(
         charge.join(store.survey_charge);
     }
     Ok((ObservationSnapshotInput::new(sources), opened, charge))
+}
+
+/// Prepare domains and re-evaluate cube spectral coordinates and LSRK
+/// conversion anchors at each outlier's own `phasecenter` when it differs from
+/// the main field's (`SynthesisUtilMethods::buildCoordinateSystem` and
+/// `FTMachine::initMaps`).
+#[allow(clippy::too_many_arguments)]
+fn prepare_run_domains(
+    request: &ImagingRequest,
+    centre: &Centre,
+    spectral: &PreparedSpectralAxis<'_>,
+    (stores, reference): (&[stores::SurveyedStore], usize),
+    frame: &FrameContext<'_>,
+    has_moving_rest_frame: bool,
+    (observation_info, object_name): (&casa_coordinates::ObsInfo, &str),
+    projection: ([f64; 2], survey::WRange),
+) -> Result<Vec<PreparedImageDomain>, PrepareError> {
+    let mut domains = domains::prepare_domains(
+        request,
+        centre,
+        (
+            &spectral.image,
+            spectral.output_channels,
+            spectral.reference_frequency_hz,
+        ),
+        (observation_info, object_name),
+        projection,
+        domains::MaskPreparation::ForRun,
+    )?;
+    if request.specmode != SpecMode::Cube || has_moving_rest_frame || domains.len() < 2 {
+        return Ok(domains);
+    }
+    let main_direction = domains[0].direction.reference_direction();
+    for domain in domains.iter_mut().skip(1) {
+        let ref_dir = domain.direction.reference_direction();
+        if ref_dir == main_direction {
+            continue;
+        }
+        let outlier_frame = FrameContext {
+            anchor_time_mjd_seconds: frame.anchor_time_mjd_seconds,
+            field_id: frame.field_id,
+            phase: casa_core::measures::direction::MDirection::from_angles(
+                ref_dir.longitude_rad(),
+                ref_dir.latitude_rad(),
+                ref_dir.frame().direction_ref(),
+            ),
+            direction: domain.direction,
+            engine: frame.engine,
+        };
+        let outlier_spectral = spectral::prepare_axis(
+            request,
+            (stores, reference),
+            None,
+            &outlier_frame,
+            None,
+            None,
+        )?;
+        if outlier_spectral.output_channels == spectral.output_channels {
+            domain.coordinates = direction::image_coordinates(
+                domain.direction,
+                domain.image_size,
+                &request.stokes,
+                &outlier_spectral.image,
+                observation_info,
+            );
+            domain.spectral = Some(outlier_spectral.coordinate());
+        }
+    }
+    Ok(domains)
 }
 
 /// The image geometry: the domains, the centre laws and the spectral axis.

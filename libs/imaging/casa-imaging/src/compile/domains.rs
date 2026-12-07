@@ -104,13 +104,16 @@ pub(super) struct PreparedImageDomain {
     pub(super) facets: FacetLayout,
     /// Optional per-domain gridder override for outliers.
     pub(super) gridder: casa_imaging_model::DomainGridderOverride,
+    /// Optional per-domain spectral coordinate override evaluated at this
+    /// domain's phase centre.
+    pub(super) spectral: Option<casa_imaging_model::SpectralCoordinateSpec>,
 }
 
 impl PreparedImageDomain {
     /// The model's specification of this domain: its facets, axes
     /// direction, polarization, spectral.
     pub(super) fn spec(&self) -> ImageDomainSpec {
-        ImageDomainSpec::new(
+        let spec = ImageDomainSpec::new(
             self.role.clone(),
             ImageShape::new(self.image_size[0], self.image_size[1]),
             self.direction,
@@ -122,7 +125,11 @@ impl PreparedImageDomain {
                 ImageAxis::Spectral,
             ]),
         )
-        .with_gridder_override(self.gridder)
+        .with_gridder_override(self.gridder);
+        match &self.spectral {
+            Some(spectral) => spec.with_spectral(spectral.clone()),
+            None => spec,
+        }
     }
 
     /// Where the image writer writes this domain's images.
@@ -186,6 +193,7 @@ pub(super) fn prepare_domains(
         outlier_start_model: None,
         facets,
         gridder: casa_imaging_model::DomainGridderOverride::Inherit,
+        spectral: None,
     }];
     if let Some(path) = request.outlierfile.as_deref() {
         let outlier_context = super::outliers::OutlierContext {
@@ -256,6 +264,7 @@ pub(super) fn prepare_domains(
                 outlier_start_model,
                 facets: FacetLayout::Single,
                 gridder: outlier.gridder,
+                spectral: None,
             });
         }
     }
