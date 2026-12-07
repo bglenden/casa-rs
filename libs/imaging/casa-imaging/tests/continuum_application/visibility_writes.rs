@@ -530,7 +530,7 @@ fn refused_final_prediction_leaves_both_visibility_columns_unchanged() {
         &measurement_set,
         &root.path().join("refused-prediction"),
         json!({
-            "imsize": 256, "channel_count": 2, "niter": 1, "nsigma": 0.01,
+            "imsize": 256, "channel_count": 4, "niter": 1, "nsigma": 0.01,
             "savemodel": "modelcolumn", "save_continuum_residual": true,
         }),
     );
@@ -543,7 +543,7 @@ fn refused_final_prediction_leaves_both_visibility_columns_unchanged() {
         },
         ..context_with(ResourcePolicy::Explicit {
             workers: 4,
-            memory: compile_resident() + (26_000 << 10),
+            memory: compile_resident() + (28_000 << 10),
         })
     };
     let Err(error) = casa_imaging::execute(&imaging, context) else {
