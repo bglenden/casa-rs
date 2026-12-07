@@ -16,18 +16,35 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use casa_imaging_operator::PreparedModelGrids;
+use casa_imaging_operator::{PlaneRange, PreparedModelGrids};
 
 use crate::session::error::{SimulatorError, SimulatorResult};
 
 /// A set of per-field grids: the step's index among the plan's predict
-/// steps, and the field.
-pub(super) type GridKey = (usize, usize);
+/// steps, the field, and the contiguous model plane range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct GridKey {
+    pub(super) step: usize,
+    pub(super) field: usize,
+    pub(super) start_plane: u32,
+    pub(super) end_plane: u32,
+}
+
+impl GridKey {
+    pub(super) const fn new(step: usize, field: usize, planes: PlaneRange) -> Self {
+        Self {
+            step,
+            field,
+            start_plane: planes.start,
+            end_plane: planes.end,
+        }
+    }
+}
 
 /// The per-field grids `close` holds, within its admitted bytes.
 pub(super) struct FieldGridCache<G = PreparedModelGrids> {
-    /// Bytes one set of each step costs, by step: its grids, and on Metal
-    /// their device copy as much again; zero for a step whose grids
+    /// Bytes one model plane of each step costs, by step: its grids, and on
+    /// Metal their device copy as much again; zero for a step whose grids
     /// `predict` prepared.
     costs: Vec<u64>,
     /// Each key's visits, by the first scan of each, ascending; sorted by
@@ -45,9 +62,9 @@ pub(super) struct FieldGridCache<G = PreparedModelGrids> {
 }
 
 impl<G> FieldGridCache<G> {
-    /// A cache of sets costing `costs` bytes by step, whose keys are used
-    /// in the visits `visits` (each key's visits by their first scans, in
-    /// any order). It holds nothing until it is given its bytes
+    /// A cache of sets costing `costs` bytes per plane by step, whose keys
+    /// are used in the visits `visits` (each key's visits by their first scans,
+    /// in any order). It holds nothing until it is given its bytes
     /// ([`Self::set_capacity`]). Visits gathered scan by scan carry spare
     /// room, up to as much again; the cache gives it back.
     pub(super) fn new(costs: Vec<u64>, mut visits: Vec<(GridKey, Vec<usize>)>) -> Self {
@@ -68,9 +85,9 @@ impl<G> FieldGridCache<G> {
         }
     }
 
-    /// Bytes one set of `key`'s step costs.
-    pub(super) fn cost(&self, (step, _): GridKey) -> u64 {
-        self.costs[step]
+    /// Bytes one set of `key` costs.
+    pub(super) fn cost(&self, key: GridKey) -> u64 {
+        self.costs[key.step] * u64::from(key.end_plane - key.start_plane)
     }
 
     /// Bytes every set the visits use costs together: the most the cache
@@ -151,7 +168,7 @@ impl<G> FieldGridCache<G> {
             if Arc::into_inner(grids).is_none() {
                 return Err(SimulatorError::raised(format!(
                     "the per-field model grids of step {}, field {}, are still in use when evicted",
-                    evicted.0, evicted.1
+                    evicted.step, evicted.field
                 )));
             }
         }
@@ -182,14 +199,19 @@ impl<G> FieldGridCache<G> {
 mod tests {
     use super::*;
 
+    fn key(step: usize, field: usize) -> GridKey {
+        GridKey::new(step, field, PlaneRange::single(0))
+    }
+
     /// The fields a cache of `slots` one-byte sets of one step prepares, in
     /// order, for fields visited in `order`, one scan a visit.
     fn prepared(order: &[usize], slots: u64) -> Vec<usize> {
         let mut visits: Vec<(GridKey, Vec<usize>)> = Vec::new();
         for (scan, &field) in order.iter().enumerate() {
-            match visits.iter_mut().find(|(key, _)| *key == (0, field)) {
+            let k = key(0, field);
+            match visits.iter_mut().find(|(known, _)| *known == k) {
                 Some((_, firsts)) => firsts.push(scan),
-                None => visits.push(((0, field), vec![scan])),
+                None => visits.push((k, vec![scan])),
             }
         }
         let mut cache = FieldGridCache::<usize>::new(vec![1], visits);
@@ -200,9 +222,9 @@ mod tests {
         cache.set_capacity(slots);
         let mut prepared = Vec::new();
         for (scan, &field) in order.iter().enumerate() {
-            let key = (0, field);
+            let k = key(0, field);
             let grids = cache
-                .grids(key, (scan, &[key]), || {
+                .grids(k, (scan, &[k]), || {
                     prepared.push(field);
                     Ok(field)
                 })
@@ -234,15 +256,16 @@ mod tests {
 
     #[test]
     fn a_visits_own_sets_are_never_evicted() {
-        let mut cache =
-            FieldGridCache::<()>::new(vec![1, 1], vec![((0, 0), vec![0]), ((1, 0), vec![0])]);
+        let k0 = key(0, 0);
+        let k1 = key(1, 0);
+        let mut cache = FieldGridCache::<()>::new(vec![1, 1], vec![(k0, vec![0]), (k1, vec![0])]);
         cache.set_capacity(1);
-        let keep = [(0, 0), (1, 0)];
+        let keep = [k0, k1];
         cache
-            .grids((0, 0), (0, &keep), || Ok(()))
+            .grids(k0, (0, &keep), || Ok(()))
             .expect("one set fits");
         let error = cache
-            .grids((1, 0), (0, &keep), || Ok(()))
+            .grids(k1, (0, &keep), || Ok(()))
             .expect_err("two sets do not fit one byte");
         assert!(error.to_string().contains("cannot hold"), "{error}");
     }
@@ -251,15 +274,14 @@ mod tests {
     fn a_set_still_in_use_is_not_evicted_silently() {
         // A predictor kept past its segment would keep its grids: evicting
         // them would free nothing (#922 review).
-        let mut cache =
-            FieldGridCache::<usize>::new(vec![1], vec![((0, 0), vec![0]), ((0, 1), vec![1])]);
+        let k0 = key(0, 0);
+        let k1 = key(0, 1);
+        let mut cache = FieldGridCache::<usize>::new(vec![1], vec![(k0, vec![0]), (k1, vec![1])]);
         cache.set_capacity(1);
-        let in_use = cache
-            .grids((0, 0), (0, &[(0, 0)]), || Ok(0))
-            .expect("one set fits");
+        let in_use = cache.grids(k0, (0, &[k0]), || Ok(0)).expect("one set fits");
         let mut prepared = false;
         let error = cache
-            .grids((0, 1), (1, &[(0, 1)]), || {
+            .grids(k1, (1, &[k1]), || {
                 prepared = true;
                 Ok(1)
             })
@@ -282,7 +304,7 @@ mod tests {
                 firsts.push(2 * visit + field);
             }
             assert!(firsts.capacity() > VISITS * 3 / 2);
-            visits.push(((0, field), firsts));
+            visits.push((key(0, field), firsts));
         }
         let cache = FieldGridCache::<()>::new(vec![1], visits);
         let kept = cache.visits.capacity() * size_of::<(GridKey, Vec<usize>)>()

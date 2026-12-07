@@ -73,8 +73,23 @@ impl Msv2PackedRows<'_> {
     /// # Errors
     /// MAIN's FLAG column cannot be read with the requested bounds.
     pub fn read_flags(&self, channels: usize, values: &mut Vec<bool>) -> Result<(), TableError> {
+        self.read_flags_channel_range(0, channels, values)
+    }
+
+    /// Read packed flags for channels `channel_start..channel_start + channels`
+    /// in `[row][channel][correlation]` order.
+    ///
+    /// # Errors
+    /// MAIN's FLAG column cannot be read with the requested bounds.
+    pub fn read_flags_channel_range(
+        &self,
+        channel_start: usize,
+        channels: usize,
+        values: &mut Vec<bool>,
+    ) -> Result<(), TableError> {
         self.read_cells(
             "FLAG",
+            channel_start,
             channels,
             SelectedArray2DCellsMut::RowChannelBool(values),
         )
@@ -90,8 +105,25 @@ impl Msv2PackedRows<'_> {
         channels: usize,
         values: &mut Vec<Complex32>,
     ) -> Result<(), TableError> {
+        self.read_visibilities_channel_range(column, 0, channels, values)
+    }
+
+    /// Read packed visibility values for channels
+    /// `channel_start..channel_start + channels` in
+    /// `[row][channel][correlation]` order.
+    ///
+    /// # Errors
+    /// The visibility column cannot be read with the requested bounds.
+    pub fn read_visibilities_channel_range(
+        &self,
+        column: &str,
+        channel_start: usize,
+        channels: usize,
+        values: &mut Vec<Complex32>,
+    ) -> Result<(), TableError> {
         self.read_cells(
             column,
+            channel_start,
             channels,
             SelectedArray2DCellsMut::RowChannelComplex32(values),
         )
@@ -100,13 +132,19 @@ impl Msv2PackedRows<'_> {
     fn read_cells(
         &self,
         column: &str,
+        channel_start: usize,
         channels: usize,
         values: SelectedArray2DCellsMut<'_>,
     ) -> Result<(), TableError> {
         self.ms
             .main_table()
             .column_accessor(column)?
-            .fill_array_cells_2d_channel_range_typed_uncached(self.rows, 0, channels, values)?;
+            .fill_array_cells_2d_channel_range_typed_uncached(
+                self.rows,
+                channel_start,
+                channels,
+                values,
+            )?;
         Ok(())
     }
 }
@@ -562,6 +600,33 @@ impl Msv2PackedPatch {
             },
         )?;
         Ok(telemetry)
+    }
+
+    /// View `rows` under MAIN's retained lock for batched column and
+    /// channel-range reads.
+    #[must_use]
+    pub fn rows_view<'a>(&'a self, rows: &'a [usize]) -> Msv2PackedRows<'a> {
+        Msv2PackedRows { ms: &self.ms, rows }
+    }
+
+    /// Directly patch a contiguous 2-D channel window in a single-column tiled
+    /// `Complex32` MAIN column (`DATA`, `CORRECTED_DATA`, or `MODEL_DATA`) under
+    /// MAIN's retained lock.
+    ///
+    /// Returns `Ok(false)` when the column storage cannot be patched directly.
+    ///
+    /// # Errors
+    /// Validation or tiled storage I/O fails.
+    pub fn patch_complex32_window(
+        &mut self,
+        column: &str,
+        patch: &casa_tables::TiledComplex32WindowPatch<'_>,
+    ) -> Result<bool, TableError> {
+        self.ms
+            .main_table_mut()
+            .prepare_write()
+            .using_write_lock(Some(&self.lock))
+            .patch_tiled_complex32_window(column, patch)
     }
 
     /// Release MAIN's lock after the last packed mutation.

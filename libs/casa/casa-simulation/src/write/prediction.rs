@@ -36,7 +36,7 @@ use std::time::Duration;
 use casa_core::Complex32;
 use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_imaging_model::GridFtProjection;
-use casa_imaging_operator::{RowContext, RowSpectrum};
+use casa_imaging_operator::{PlaneRange, RowContext, RowSpectrum};
 use casa_imaging_runtime::pass::{
     BackendChoice, BlockPredictor, BlockShape, DeviceNoise, DomainModel, DomainProjection,
     MetalNoiseRow, MetalNoiseTerm, NativeBlock, NativeRowHeader, PredictionDomain, RowAddress,
@@ -109,6 +109,7 @@ struct Segment {
     /// Representative scan for comparing every fused prediction's epoch.
     source_scan: usize,
     steps: Vec<usize>,
+    step_planes: Vec<PlaneRange>,
     field: usize,
     projections: Vec<FrameProjection>,
     timed_grids: bool,
@@ -179,15 +180,24 @@ fn segment_of(
     scan: &Scan,
     scan_index: usize,
     correlations: &[i32],
+    window_frequencies: &[f64],
 ) -> SimulatorResult<Segment> {
     // Header predicates can reject every row of a chunk without excluding
     // its field/window. Those steps have neither science nor a captured
     // frame there; omit their domains instead of inventing an epoch.
+    // Banded steps that map no channel of this window's slice also have
+    // no domain in this band pass.
     let mut selected_steps = Vec::with_capacity(steps.len());
-    selected_steps.extend(steps.filter(|&step| {
-        predictions[step].has_selected_chunk(scan)
+    let mut step_planes = Vec::with_capacity(steps.len());
+    for step in steps {
+        if predictions[step].has_selected_chunk(scan)
             && predictions[step].matches_correlations(correlations)
-    }));
+            && let Some(planes) = predictions[step].plane_range_for_frequencies(window_frequencies)
+        {
+            selected_steps.push(step);
+            step_planes.push(planes);
+        }
+    }
     let steps = selected_steps;
     let mut projections = Vec::with_capacity(steps.len());
     for &step in &steps {
@@ -233,6 +243,7 @@ fn segment_of(
             .any(|&step| predictions[step].has_timed_grids()),
         source_scan: scan_index,
         steps,
+        step_planes,
         field: scan.field_id,
         projections,
     })
@@ -246,13 +257,25 @@ impl Segment {
         scan: &Scan,
         steps: std::ops::Range<usize>,
         correlations: &[i32],
+        window_frequencies: &[f64],
     ) -> bool {
         let original = &scans[self.source_scan];
         self.field == scan.field_id
-            && self.steps.iter().copied().eq(steps.clone().filter(|&step| {
-                predictions[step].has_selected_chunk(scan)
-                    && predictions[step].matches_correlations(correlations)
-            }))
+            && self
+                .steps
+                .iter()
+                .copied()
+                .zip(self.step_planes.iter().copied())
+                .eq(steps.clone().filter_map(|step| {
+                    (predictions[step].has_selected_chunk(scan)
+                        && predictions[step].matches_correlations(correlations))
+                    .then(|| {
+                        predictions[step]
+                            .plane_range_for_frequencies(window_frequencies)
+                            .map(|planes| (step, planes))
+                    })
+                    .flatten()
+                }))
             && original.pointing_rad.map(f64::to_bits) == scan.pointing_rad.map(f64::to_bits)
             && self.steps.iter().copied().all(|step| {
                 predictions[step].grid_id(original) == predictions[step].grid_id(scan)
@@ -269,13 +292,14 @@ pub(super) struct PredictionStage<'s> {
     backend: BackendChoice,
     correlations: usize,
     channels: usize,
+    channel_range: std::ops::Range<usize>,
     /// The plan's predict steps, in order.
     predictions: Vec<&'s Prediction>,
     segments: Vec<Segment>,
     /// Each scan's segment; `None` for a scan no step covers.
     scan_segments: Vec<Option<usize>>,
     scan_offset: usize,
-    /// Each spectral window's channel frequencies.
+    /// Each spectral window's selected channel frequencies.
     frequencies: Vec<Vec<f64>>,
     /// Each antenna's dish class, which keys the mosaic machine's kernels
     /// (the other machines ignore it); empty without a mosaic step.
@@ -310,15 +334,16 @@ pub(super) struct PredictionStage<'s> {
 
 impl<'s> PredictionStage<'s> {
     /// The stage for `session`'s predict steps on cells of `(correlations,
-    /// channels)`, on the selected `backend`; `None` when no step predicts.
+    /// channel_range.len())`, on the selected `backend`; `None` when no step predicts.
     ///
     /// # Errors
     ///
     /// A covered scan's field without grids, which `predict` prepares, or
     /// holds the model to prepare, for every field it covers.
-    pub(super) fn new(
+    pub(super) fn new_band(
         session: &'s Simulator,
-        (correlations, channels): (usize, usize),
+        correlations: usize,
+        channel_range: std::ops::Range<usize>,
         backend: BackendChoice,
         plan: &'s DataPlan,
         scan_scope: std::ops::Range<usize>,
@@ -330,6 +355,19 @@ impl<'s> PredictionStage<'s> {
         if predictions.is_empty() {
             return Ok(None);
         }
+        let channels = channel_range.len();
+        let frequencies: Vec<Vec<f64>> = session
+            .spectral_windows()
+            .iter()
+            .map(|window| {
+                let all = window.channel_frequencies_hz();
+                if channel_range.end <= all.len() {
+                    all[channel_range.clone()].to_vec()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
         let mut keys = HashMap::new();
         let mut segments: Vec<Segment> = Vec::new();
         let mut scan_segments = Vec::with_capacity(scan_scope.len());
@@ -352,9 +390,11 @@ impl<'s> PredictionStage<'s> {
             // Rows are phased on their field (#884); the mosaic machine's
             // kernels ramp to where the antennas point.
             let phase_centre = predictions[steps.start].phase_centre(scan);
+            let window_freqs = &frequencies[scan.spectral_window_id];
             let key = (
                 steps,
                 scan.field_id,
+                scan.spectral_window_id,
                 [phase_centre, scan.pointing_rad].map(|direction| direction.map(f64::to_bits)),
             );
             // The first centre is a cheap lookup key. A later fused image
@@ -366,6 +406,7 @@ impl<'s> PredictionStage<'s> {
                     scan,
                     key.0.clone(),
                     session.correlations_for_scan(scan),
+                    window_freqs,
                 ) {
                     Some(candidate)
                 } else {
@@ -376,6 +417,7 @@ impl<'s> PredictionStage<'s> {
                             scan,
                             key.0.clone(),
                             session.correlations_for_scan(scan),
+                            window_freqs,
                         )
                     })
                 }
@@ -389,6 +431,7 @@ impl<'s> PredictionStage<'s> {
                         scan,
                         index,
                         session.correlations_for_scan(scan),
+                        window_freqs,
                     )?);
                     keys.insert(key, segments.len() - 1);
                     segments.len() - 1
@@ -399,14 +442,17 @@ impl<'s> PredictionStage<'s> {
                 continue;
             }
             if scan_segments.last() != Some(&Some(segment)) {
-                let Segment { steps, .. } = &segments[segment];
-                for &step in steps {
+                let Segment {
+                    steps, step_planes, ..
+                } = &segments[segment];
+                for (&step, &planes) in steps.iter().zip(step_planes) {
+                    let grid_id = predictions[step].grid_id(scan);
                     if matches!(
-                        predictions[step].grids_for(predictions[step].grid_id(scan)),
+                        predictions[step].grids_for(grid_id),
                         Some(FieldGrids::PerField)
                     ) {
                         visits
-                            .entry((step, predictions[step].grid_id(scan)))
+                            .entry(GridKey::new(step, grid_id, planes))
                             .or_default()
                             .push(index);
                     }
@@ -424,11 +470,6 @@ impl<'s> PredictionStage<'s> {
         // An opened MeasurementSet may have a segment a row, gathered with
         // room to spare.
         segments.shrink_to_fit();
-        let frequencies = session
-            .spectral_windows()
-            .iter()
-            .map(|window| window.channel_frequencies_hz())
-            .collect();
         let prepared_bytes = predictions
             .iter()
             .map(|prediction| prediction.prepared_bytes())
@@ -442,7 +483,7 @@ impl<'s> PredictionStage<'s> {
             .iter()
             .map(|prediction| {
                 if prediction.per_field() {
-                    copies * prediction.set_bytes()
+                    copies * prediction.single_plane_bytes()
                 } else {
                     0
                 }
@@ -473,6 +514,7 @@ impl<'s> PredictionStage<'s> {
             backend,
             correlations,
             channels,
+            channel_range,
             predictions,
             segments,
             scan_segments,
@@ -544,7 +586,10 @@ impl<'s> PredictionStage<'s> {
                 segment
                     .steps
                     .iter()
-                    .map(|&step| self.grids.cost((step, segment.field)))
+                    .zip(&segment.step_planes)
+                    .map(|(&step, &planes)| {
+                        self.grids.cost(GridKey::new(step, segment.field, planes))
+                    })
                     .sum::<u64>()
             })
             .max()
@@ -562,12 +607,20 @@ impl<'s> PredictionStage<'s> {
     }
 
     /// Bytes preparing a per-field set holds beside it with `workers`
-    /// workers, for the step that needs most; one set is prepared at a
-    /// time.
+    /// workers, for the step and band plane count that needs most; one set
+    /// is prepared at a time.
     fn preparation_bytes(&self, workers: usize) -> u64 {
-        self.predictions
+        self.segments
             .iter()
-            .map(|prediction| prediction.preparation_bytes(workers))
+            .flat_map(|segment| {
+                segment
+                    .steps
+                    .iter()
+                    .zip(&segment.step_planes)
+                    .map(|(&step, &planes)| {
+                        self.predictions[step].preparation_bytes_for(planes.len(), workers)
+                    })
+            })
             .max()
             .unwrap_or(0)
     }
@@ -653,6 +706,7 @@ impl<'s> PredictionStage<'s> {
             .iter()
             .map(|segment| {
                 segment.steps.capacity() * size_of::<usize>()
+                    + segment.step_planes.capacity() * size_of::<PlaneRange>()
                     + segment.projections.capacity() * size_of::<FrameProjection>()
             })
             .sum();
@@ -700,7 +754,8 @@ impl<'s> PredictionStage<'s> {
     /// (and for `tsys-atm` by channel), is the host's: the device's terms
     /// hold one σ each.
     pub(super) fn noises_on_device(&self, noise: &[NoiseApplication]) -> bool {
-        self.backend == BackendChoice::Metal
+        self.channel_range.start == 0
+            && self.backend == BackendChoice::Metal
             && noise.iter().all(|application| {
                 application
                     .uniform()
@@ -817,8 +872,8 @@ impl<'s> PredictionStage<'s> {
         let mut previous = rows[start].time_s;
         for (offset, row) in rows[start + 1..end].iter().enumerate() {
             if row.time_s != previous {
-                if self.keep.iter().any(|&(step, grid)| {
-                    self.predictions[step].grid_id_at(scan, row.time_s) != grid
+                if self.keep.iter().any(|&key| {
+                    self.predictions[key.step].grid_id_at(scan, row.time_s) != key.field
                 }) {
                     return start + 1 + offset;
                 }
@@ -841,8 +896,8 @@ impl<'s> PredictionStage<'s> {
         if self.predictor.as_ref().is_some_and(|(current, _)| {
             *current == segment
                 && (!self.segments[segment].timed_grids
-                    || self.keep.iter().all(|&(step, grid)| {
-                        self.predictions[step].grid_id_at(&self.scans[scan], time) == grid
+                    || self.keep.iter().all(|&key| {
+                        self.predictions[key.step].grid_id_at(&self.scans[scan], time) == key.field
                     }))
         }) {
             return Ok(());
@@ -850,24 +905,29 @@ impl<'s> PredictionStage<'s> {
         // The previous predictor is dropped first, so at most one is held,
         // and the grids it kept can be evicted.
         self.predictor = None;
-        let steps = &self.segments[segment].steps;
+        let segment_ref = &self.segments[segment];
+        let steps = &segment_ref.steps;
+        let step_planes = &segment_ref.step_planes;
         let source = &self.scans[scan];
         self.keep.clear();
-        self.keep.extend(
-            steps
-                .iter()
-                .map(|&step| (step, self.predictions[step].grid_id_at(source, time))),
-        );
+        self.keep
+            .extend(steps.iter().zip(step_planes).map(|(&step, &planes)| {
+                GridKey::new(
+                    step,
+                    self.predictions[step].grid_id_at(source, time),
+                    planes,
+                )
+            }));
         let mut domains = Vec::with_capacity(steps.len());
-        for &step in steps {
+        for (&step, &planes) in steps.iter().zip(step_planes) {
             let prediction = self.predictions[step];
             let field = prediction.grid_id_at(source, time);
             let model = match prediction.grids_for(field) {
                 Some(FieldGrids::Prepared(grids)) => DomainModel::Borrowed(grids),
                 Some(FieldGrids::PerField) => DomainModel::Shared(self.grids.grids(
-                    (step, field),
+                    GridKey::new(step, field, planes),
                     (scan, &self.keep),
-                    || prediction.prepare_field(field, team),
+                    || prediction.prepare_field_range(field, planes, team),
                 )?),
                 // `segment_of` found every step's.
                 None => unreachable!("a segment's steps have its field's grids"),

@@ -397,10 +397,35 @@ impl ComponentPrediction {
     /// metres) of scan `scan`, using its prepared frequencies, products and pointing.
     /// `out` holds the rows' samples back to back,
     /// `[row][channel][correlation]`.
+    #[cfg(test)]
     pub(crate) fn add_rows(
         &self,
         scan: usize,
         rows: impl Iterator<Item = ([f64; 3], f64)> + Clone,
+        out: &mut [Complex32],
+        context: Option<BeamContext>,
+        worker: usize,
+    ) -> Result<(), casa_components::ComponentError> {
+        self.add_rows_inner(scan, rows, None, out, context, worker)
+    }
+
+    pub(crate) fn add_rows_channels(
+        &self,
+        scan: usize,
+        rows: impl Iterator<Item = ([f64; 3], f64)> + Clone,
+        channel_range: std::ops::Range<usize>,
+        out: &mut [Complex32],
+        context: Option<BeamContext>,
+        worker: usize,
+    ) -> Result<(), casa_components::ComponentError> {
+        self.add_rows_inner(scan, rows, Some(channel_range), out, context, worker)
+    }
+
+    fn add_rows_inner(
+        &self,
+        scan: usize,
+        rows: impl Iterator<Item = ([f64; 3], f64)> + Clone,
+        channel_range: Option<std::ops::Range<usize>>,
         out: &mut [Complex32],
         context: Option<BeamContext>,
         worker: usize,
@@ -412,6 +437,9 @@ impl ComponentPrediction {
         let terms = self.fields[pointing].as_ref().expect("prepared pointing");
         let prepared = &self.windows[window];
         let (channels, correlations) = (prepared.channels, prepared.correlations);
+        let range = channel_range.unwrap_or(0..channels);
+        debug_assert!(range.end <= channels);
+        let out_channels = range.len();
         let powers = terms
             .powers
             .as_ref()
@@ -457,7 +485,8 @@ impl ComponentPrediction {
                         })?;
                     epoch = Some(time_s);
                 }
-                let samples = &mut out[row * channels * correlations..][..channels * correlations];
+                let samples =
+                    &mut out[row * out_channels * correlations..][..out_channels * correlations];
                 let (rotated, phase) =
                     projection.convert_projected([-uvw_m[0], -uvw_m[1], uvw_m[2]]);
                 let rotated = [-rotated[0], -rotated[1], rotated[2]];
@@ -468,6 +497,11 @@ impl ComponentPrediction {
                     -std::f64::consts::TAU * phase_shift_m / SPEED_OF_LIGHT_M_PER_S;
                 let mut phasor = Complex64::from_polar(1.0, radians_per_hz * prepared.first_hz);
                 let step = Complex64::from_polar(1.0, radians_per_hz * prepared.step_hz);
+                if prepared.stored_frequencies.is_none() {
+                    for _ in 0..range.start {
+                        phasor *= step;
+                    }
+                }
                 let stored = if self.squint.is_some() {
                     4
                 } else {
@@ -481,7 +515,7 @@ impl ComponentPrediction {
                     let (physical, beam_centre) =
                         squint.directions(direction, terms.beam_centre, &self.frame, beam_time)?;
                     let workspace = workspace.as_mut().expect("squint has a workspace");
-                    for channel in 0..channels {
+                    for channel in range.clone() {
                         let frequency = prepared.stored_frequencies.as_ref().map_or_else(
                             || prepared.first_hz + channel as f64 * prepared.step_hz,
                             |values| values.value[channel],
@@ -499,7 +533,7 @@ impl ComponentPrediction {
                     }
                     flux_state = Some((angle, beam_time));
                 }
-                for channel in 0..channels {
+                for (local, channel) in range.clone().enumerate() {
                     let frequency_hz = prepared.stored_frequencies.as_ref().map_or_else(
                         || prepared.first_hz + channel as f64 * prepared.step_hz,
                         |frequencies| frequencies.value[channel],
@@ -514,7 +548,7 @@ impl ComponentPrediction {
                         scale *= f64::from(powers[channel]);
                     }
                     let value = channel_phasor * scale;
-                    let cells = &mut samples[channel * correlations..(channel + 1) * correlations];
+                    let cells = &mut samples[local * correlations..(local + 1) * correlations];
                     if self.squint.is_some() {
                         let flux = &workspace.as_ref().expect("squint workspace")
                             [channel * 4..(channel + 1) * 4];

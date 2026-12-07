@@ -186,22 +186,25 @@ impl OfflineNoise {
         p * self.antennas - p * (p + 1) / 2 + q
     }
 
-    pub(crate) fn add_to_cell(
+    pub(crate) fn add_to_cell_channels(
         &self,
         query: (usize, f64, usize),
         antennas: (usize, usize),
         receptors: &[[usize; 2]],
+        first_channel: usize,
         cell: &mut [Complex32],
     ) {
-        self.add_scaled_to_cell(query, antennas, receptors, cell, |_| 1.);
+        self.add_scaled_to_cell_channels(query, antennas, receptors, first_channel, cell, |_| 1.);
     }
 
-    /// Apply admitted inverse baseline factors to an additive contribution.
-    pub(crate) fn multiply_cell(
+    /// Apply admitted inverse baseline factors to an additive contribution,
+    /// starting at `first_channel`.
+    pub(crate) fn multiply_cell_channels(
         &self,
         (window, time, scan): (usize, f64, usize),
         (p, q): (usize, usize),
         receptors: &[[usize; 2]],
+        first_channel: usize,
         cell: &mut [Complex32],
     ) {
         let Some(window) = self.windows.get(window) else {
@@ -217,17 +220,19 @@ impl OfflineNoise {
         let offset = chunk.offset + self.baseline(p.min(q), p.max(q)) * window.channels * 4;
         for (index, value) in cell.iter_mut().enumerate() {
             let [r1, r2] = receptors[index % receptors.len()];
+            let channel = first_channel + index / receptors.len();
             let parameter = if reverse { 2 * r2 + r1 } else { 2 * r1 + r2 };
-            let factor = self.values[offset + index / receptors.len() * 4 + parameter];
+            let factor = self.values[offset + channel * 4 + parameter];
             *value *= if reverse { factor.conj() } else { factor };
         }
     }
 
-    pub(crate) fn add_scaled_to_cell(
+    pub(crate) fn add_scaled_to_cell_channels(
         &self,
         (window, time, scan): (usize, f64, usize),
         antennas: (usize, usize),
         receptors: &[[usize; 2]],
+        first_channel: usize,
         cell: &mut [Complex32],
         sigma: impl Fn(usize) -> f32,
     ) {
@@ -246,10 +251,11 @@ impl OfflineNoise {
         let offset = chunk.offset + self.baseline(p, q) * window.channels * 4;
         for (index, value) in cell.iter_mut().enumerate() {
             let [r1, r2] = receptors[index % receptors.len()];
+            let channel = first_channel + index / receptors.len();
             let parameter = if reverse { 2 * r2 + r1 } else { 2 * r1 + r2 };
-            let noise = self.values[offset + index / receptors.len() * 4 + parameter];
+            let noise = self.values[offset + channel * 4 + parameter];
             // VisEquation corrects zero DATA by A before adding the model.
-            *value -= (if reverse { noise.conj() } else { noise }) * sigma(index / receptors.len());
+            *value -= (if reverse { noise.conj() } else { noise }) * sigma(channel);
         }
     }
 

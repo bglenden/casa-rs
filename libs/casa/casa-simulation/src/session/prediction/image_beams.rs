@@ -197,16 +197,29 @@ impl Simulator {
             admit(host, policy, &Demand { phase, memory }).map_err(SimulatorError::admission)
         };
         charge_process_caches(host, policy).map_err(SimulatorError::admission)?;
+        let free = free_memory(host, policy);
         let kept = model.held_bytes() + size_of::<ImageBeamModel>() as u64 + (16 << 10);
+        let grids_needed = operator.grid_bytes() + operator.image_beam_scratch_bytes(&model);
+        let read_needed = model.plane_bytes() + model.cache_bytes();
+        if model.planes() > 1
+            && (kept + grids_needed.max(read_needed) > free
+                || kept > free / 2
+                || operator.grid_bytes() > free / 2)
+        {
+            return self.hold_for_channel_bands_image(
+                model,
+                operator,
+                image,
+                kernels,
+                phase_centres,
+            );
+        }
         let mut reservation = admitted(MODEL_PHASE, kept)?;
         let dynamic = !crate::predict::fixed_direction_frame(model.tangent_direction().refer());
         let (centres, visits) =
             self.image_beam_visits(phase_centres, &mut reservation, kept, dynamic)?;
-        drop(admitted(
-            PREPARATION_PHASE,
-            operator.grid_bytes() + operator.image_beam_scratch_bytes(&model),
-        )?);
-        let reading = admitted(PREPARATION_PHASE, model.plane_bytes() + model.cache_bytes())?;
+        drop(admitted(PREPARATION_PHASE, grids_needed)?);
+        let reading = admitted(PREPARATION_PHASE, read_needed)?;
         let held = model.held().map_err(model_error)?;
         let tangent = model.tangent_direction().clone();
         drop(model);
@@ -235,7 +248,7 @@ impl Simulator {
         })
     }
 
-    fn image_beam_visits(
+    pub(super) fn image_beam_visits(
         &self,
         phase_centres: Option<&super::super::from_ms::polynomial::PhaseCentres>,
         reservation: &mut Reservation,

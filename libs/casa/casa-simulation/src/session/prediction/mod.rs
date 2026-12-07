@@ -33,6 +33,7 @@
 //! incremental predict, whose sum CASA forms through MODEL_DATA; a
 //! MeasurementSet `openfromms` opened keeps those it has in step with DATA.
 
+mod bands;
 mod fields;
 mod image_beams;
 mod kernels;
@@ -247,9 +248,11 @@ enum StepGrids {
     /// (`None`), or for the one field observed under it.
     Prepared(Option<usize>, Box<PreparedModelGrids>),
     /// One set per observed field under the beam, centred on the field,
-    /// which `close` prepares ([`Prediction::prepare_field`]).
+    /// which `close` prepares ([`Prediction::prepare_field_range`]).
     PerField(Box<FieldModel>),
     ImageBeam(Box<ImageBeamModel>),
+    /// Retained model metadata prepared per channel band during `close`.
+    ChannelBands(Box<bands::BandModel>),
 }
 
 /// What `close` prepares a field's grids from: the model with its planes
@@ -271,7 +274,7 @@ struct ImageBeamModel {
 }
 
 /// Where the grids of a field come from: a set prepared at `predict`, or
-/// one `close` prepares ([`Prediction::prepare_field`]).
+/// one `close` prepares ([`Prediction::prepare_field_range`]).
 pub(crate) enum FieldGrids<'p> {
     Prepared(&'p PreparedModelGrids),
     PerField,
@@ -281,18 +284,13 @@ impl std::fmt::Debug for Prediction {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let fields: Vec<Option<usize>> = match &self.grids {
             StepGrids::Prepared(field, _) => vec![*field],
-            StepGrids::ImageBeam(held) => held
-                .centres
-                .iter()
-                .enumerate()
-                .map(|(i, _)| Some(i))
-                .collect(),
-            StepGrids::PerField(held) => held
-                .centres
-                .iter()
-                .enumerate()
-                .map(|(index, _)| Some(index))
-                .collect(),
+            StepGrids::ImageBeam(held) => (0..held.centres.len()).map(Some).collect(),
+            StepGrids::PerField(held) => (0..held.centres.len()).map(Some).collect(),
+            StepGrids::ChannelBands(held) => match &held.beam {
+                bands::BandBeam::None => vec![None],
+                bands::BandBeam::Radial { centres, .. } => (0..centres.len()).map(Some).collect(),
+                bands::BandBeam::Image { centres, .. } => (0..centres.len()).map(Some).collect(),
+            },
         };
         formatter
             .debug_struct("Prediction")
@@ -320,8 +318,7 @@ impl Prediction {
                 .map(|index| self.pointings[index].1.is_some())
                 .expect("a mosaic step measured its scan's pointing");
         covered
-            && (!matches!(self.grids, StepGrids::ImageBeam(_))
-                || self.image_visit(scan, None).is_some())
+            && (!self.is_image_beam() || self.image_visit(scan, None).is_some())
             && (self.tangent.refer() == casa_core::measures::direction::DirectionRef::J2000
                 || super::from_ms::polynomial::epoch(self.phase_centres.as_ref(), scan).is_some())
     }
@@ -1181,67 +1178,76 @@ impl Simulator {
                 self.hold_for_fields(model, &operator, pattern, &pointings)?
             }
             pattern => {
-                let field = None;
-                let reservation = admit(
-                    host,
-                    policy,
-                    &Demand {
-                        phase: MODEL_PHASE,
-                        memory: operator.grid_bytes()
-                            + pattern.as_ref().map_or(0, |_| BeamPattern::BYTES),
-                    },
-                )
-                .map_err(SimulatorError::admission)?;
-                let tile_cache = admit(
-                    host,
-                    policy,
-                    &Demand {
-                        phase: PREPARATION_PHASE,
-                        memory: model.cache_bytes(),
-                    },
-                )
-                .map_err(SimulatorError::admission)?;
+                let grid_kept =
+                    operator.grid_bytes() + pattern.as_ref().map_or(0, |_| BeamPattern::BYTES);
                 let scratch = operator.plane_scratch_bytes(&model);
                 let free = free_memory(host, policy);
-                let workers = (1..=resources.cores().workers.max(1))
-                    .rev()
-                    .find(|workers| *workers as u64 * scratch <= free)
-                    .unwrap_or(1);
-                let preparation = admit(
-                    host,
-                    policy,
-                    &Demand {
-                        phase: PREPARATION_PHASE,
-                        memory: workers as u64 * scratch,
-                    },
-                )
-                .map_err(SimulatorError::admission)?;
-                let team = WorkerTeam::new(workers)
-                    .map_err(|error| SimulatorError::raised(format!("the worker team: {error}")))?;
-                let centre = pattern
-                    .as_ref()
-                    .map(|pattern| {
-                        model
-                            .pixel_of(pointings[0])
-                            .map(|pixel| (pattern, pixel))
-                            .map_err(model_error)
-                    })
-                    .transpose()?;
-                let prepared = operator.prepare(&model, centre, Some(&team)).inspect(|_| {
-                    tracing::info!(
-                        planes = model.planes(),
-                        grids = 1,
-                        workers,
-                        bytes = operator.grid_bytes(),
-                        "prepared the model {}",
-                        model.path().display()
-                    );
-                });
-                drop(model);
-                drop(tile_cache);
-                let prepared = prepared.map_err(model_error)?;
-                drop(preparation);
-                (StepGrids::Prepared(field, Box::new(prepared)), reservation)
+                if model.planes() > 1
+                    && (grid_kept + model.cache_bytes() + scratch > free || grid_kept > free / 2)
+                {
+                    self.hold_for_channel_bands_radial(model, &operator, pattern, &pointings)?
+                } else {
+                    let field = None;
+                    let reservation = admit(
+                        host,
+                        policy,
+                        &Demand {
+                            phase: MODEL_PHASE,
+                            memory: grid_kept,
+                        },
+                    )
+                    .map_err(SimulatorError::admission)?;
+                    let tile_cache = admit(
+                        host,
+                        policy,
+                        &Demand {
+                            phase: PREPARATION_PHASE,
+                            memory: model.cache_bytes(),
+                        },
+                    )
+                    .map_err(SimulatorError::admission)?;
+                    let free = free_memory(host, policy);
+                    let workers = (1..=resources.cores().workers.max(1))
+                        .rev()
+                        .find(|workers| *workers as u64 * scratch <= free)
+                        .unwrap_or(1);
+                    let preparation = admit(
+                        host,
+                        policy,
+                        &Demand {
+                            phase: PREPARATION_PHASE,
+                            memory: workers as u64 * scratch,
+                        },
+                    )
+                    .map_err(SimulatorError::admission)?;
+                    let team = WorkerTeam::new(workers).map_err(|error| {
+                        SimulatorError::raised(format!("the worker team: {error}"))
+                    })?;
+                    let centre = pattern
+                        .as_ref()
+                        .map(|pattern| {
+                            model
+                                .pixel_of(pointings[0])
+                                .map(|pixel| (pattern, pixel))
+                                .map_err(model_error)
+                        })
+                        .transpose()?;
+                    let prepared = operator.prepare(&model, centre, Some(&team)).inspect(|_| {
+                        tracing::info!(
+                            planes = model.planes(),
+                            grids = 1,
+                            workers,
+                            bytes = operator.grid_bytes(),
+                            "prepared the model {}",
+                            model.path().display()
+                        );
+                    });
+                    drop(model);
+                    drop(tile_cache);
+                    let prepared = prepared.map_err(model_error)?;
+                    drop(preparation);
+                    (StepGrids::Prepared(field, Box::new(prepared)), reservation)
+                }
             }
         };
         Ok(Prediction {
@@ -1281,6 +1287,20 @@ impl Simulator {
         let admitted = |phase, memory| {
             admit(host, policy, &Demand { phase, memory }).map_err(SimulatorError::admission)
         };
+        let free = free_memory(host, policy);
+        let kept = model.held_bytes()
+            + BeamPattern::BYTES
+            + (size_of::<FieldModel>() + pointings.len() * size_of::<([u64; 2], [f64; 2])>())
+                as u64;
+        let grids_needed = operator.grid_bytes() + operator.plane_scratch_bytes(&model);
+        let read_needed = model.plane_bytes() + model.cache_bytes();
+        if model.planes() > 1
+            && (kept + grids_needed.max(read_needed) > free
+                || kept > free / 2
+                || operator.grid_bytes() > free / 2)
+        {
+            return self.hold_for_channel_bands_radial(model, operator, Some(pattern), pointings);
+        }
         let centres = pointings
             .iter()
             .map(|&pointing| {
@@ -1295,11 +1315,8 @@ impl Simulator {
             + (size_of::<FieldModel>() + centres.capacity() * size_of::<([u64; 2], [f64; 2])>())
                 as u64;
         let reservation = admitted(MODEL_PHASE, kept)?;
-        drop(admitted(
-            MODEL_PHASE,
-            operator.grid_bytes() + operator.plane_scratch_bytes(&model),
-        )?);
-        let reading = admitted(PREPARATION_PHASE, model.plane_bytes() + model.cache_bytes())?;
+        drop(admitted(MODEL_PHASE, grids_needed)?);
+        let reading = admitted(PREPARATION_PHASE, read_needed)?;
         let held = model.held().map_err(model_error)?;
         drop(model);
         drop(reading);

@@ -210,6 +210,7 @@ pub(crate) struct ModelLayout {
     machine: FtMachine,
     geometry: GridGeometry,
     polarization: PolarizationRouting,
+    spectral_axis: SpectralAxis,
     resampler: SpectralResampler,
     /// The model's frequency at spectral pixel 0, which sizes the mosaic
     /// screen (`PBMath1D::support`).
@@ -278,7 +279,7 @@ impl ModelLayout {
             model.frequency_increment_hz,
             planes,
         )?;
-        let resampler = SpectralResampler::channel_local(axis, SpectralKernel::Nearest);
+        let resampler = SpectralResampler::channel_local(axis.clone(), SpectralKernel::Nearest);
         let resampler = match machine {
             FtMachine::Grid(_) | FtMachine::GridBox(_) | FtMachine::Mosaic => {
                 resampler.predicting_autocorrelations()
@@ -289,6 +290,7 @@ impl ModelLayout {
             machine,
             geometry,
             polarization,
+            spectral_axis: axis,
             resampler,
             image_frequency_hz: model.first_frequency_hz,
             beams,
@@ -361,6 +363,7 @@ impl ModelLayout {
 pub(crate) struct ModelOperator {
     pub(crate) operator: MeasurementOperator,
     pub(crate) resampler: SpectralResampler,
+    spectral_axis: SpectralAxis,
     machine: FtMachine,
 }
 
@@ -370,22 +373,29 @@ impl ModelOperator {
         self.plane_scratch_bytes(model) + (4 * nx * ny * size_of::<f32>() + 1024) as u64
     }
 
-    pub(crate) fn prepare_image_beam(
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "image beam plane-range preparation inputs"
+    )]
+    pub(crate) fn prepare_image_beam_range(
         &self,
         model: &SkyModel,
+        planes: PlaneRange,
         image: &image_beam::ImageBeam,
         pointing: [f64; 2],
         angle: f64,
         frame: Option<&casa_core::measures::MeasFrame>,
         team: &WorkerTeam,
     ) -> Result<PreparedModelGrids, PredictError> {
-        let mut grids = self.operator.empty_model_grids(self.planes())?;
+        let mut grids = self.operator.empty_model_grids(planes)?;
         let mut jobs: Vec<Option<ModelPlaneGrids<'_>>> =
             grids.planes_mut().into_iter().map(Some).collect();
-        team.for_each_mut(&mut jobs, |plane, target| {
+        let first = planes.start as usize;
+        team.for_each_mut(&mut jobs, |index, target| {
             let Some(target) = target.take() else {
                 return Ok(());
             };
+            let plane = first + index;
             let images = image.apply_plane(
                 model,
                 plane,
@@ -413,6 +423,7 @@ impl ModelOperator {
             machine,
             geometry,
             polarization,
+            spectral_axis,
             resampler,
             ..
         } = layout;
@@ -426,6 +437,7 @@ impl ModelOperator {
         Self {
             operator,
             resampler,
+            spectral_axis,
             machine,
         }
     }
@@ -433,6 +445,17 @@ impl ModelOperator {
     /// The FTMachine the operator degrids through.
     pub(crate) const fn machine(&self) -> FtMachine {
         self.machine
+    }
+
+    /// The number of model planes in the operator's basis.
+    pub(crate) const fn model_planes(&self) -> usize {
+        self.operator.basis().planes() as usize
+    }
+
+    /// The model plane mapped nearest to `frequency_hz`, or `None` when
+    /// `frequency_hz` lies outside every plane's half-channel interval.
+    pub(crate) fn nearest_plane(&self, frequency_hz: f64) -> Option<u32> {
+        self.spectral_axis.nearest_channel(frequency_hz)
     }
 
     /// The planes of the model's grids: every plane of the basis.
@@ -443,9 +466,19 @@ impl ModelOperator {
     /// Bytes one set of the model's grids holds
     /// ([`PreparedModelGrids::bytes`]), known before they are allocated.
     pub(crate) fn grid_bytes(&self) -> u64 {
+        self.grid_bytes_for(self.planes())
+    }
+
+    /// Bytes held by prepared grids covering `planes`.
+    pub(crate) fn grid_bytes_for(&self, planes: PlaneRange) -> u64 {
         self.operator
-            .accumulator_layout(self.planes(), None, ModeSet::DATA)
+            .accumulator_layout(planes, None, ModeSet::DATA)
             .bytes(self.operator.precision()) as u64
+    }
+
+    /// Bytes held by one prepared model plane's grids.
+    pub(crate) fn single_plane_grid_bytes(&self) -> u64 {
+        self.grid_bytes_for(PlaneRange::single(0))
     }
 
     /// Bytes one worker holds while it prepares a plane, beside the grids:
@@ -476,13 +509,26 @@ impl ModelOperator {
         beam: Option<(&BeamPattern, [f64; 2])>,
         team: Option<&WorkerTeam>,
     ) -> Result<PreparedModelGrids, PredictError> {
-        let mut grids = self.operator.empty_model_grids(self.planes())?;
+        self.prepare_range(model, self.planes(), beam, team)
+    }
+
+    /// Prepare only the contiguous model plane range `planes`.
+    pub(crate) fn prepare_range(
+        &self,
+        model: &SkyModel,
+        planes: PlaneRange,
+        beam: Option<(&BeamPattern, [f64; 2])>,
+        team: Option<&WorkerTeam>,
+    ) -> Result<PreparedModelGrids, PredictError> {
+        let mut grids = self.operator.empty_model_grids(planes)?;
         let mut jobs: Vec<Option<ModelPlaneGrids<'_>>> =
             grids.planes_mut().into_iter().map(Some).collect();
-        let prepare = |plane: usize, target: &mut Option<ModelPlaneGrids<'_>>| {
+        let first = planes.start as usize;
+        let prepare = |index: usize, target: &mut Option<ModelPlaneGrids<'_>>| {
             let Some(target) = target.take() else {
                 return Ok(());
             };
+            let plane = first + index;
             let images = model.read_polarizations(plane)?;
             let factor =
                 beam.map(|(pattern, centre)| beam::power_plane(pattern, model, plane, centre));
@@ -498,7 +544,7 @@ impl ModelOperator {
                 .try_for_each(|(plane, target)| prepare(plane, target))?,
         }
         drop(jobs);
-        debug_assert_eq!(grids.bytes(), self.grid_bytes());
+        debug_assert_eq!(grids.bytes(), self.grid_bytes_for(planes));
         Ok(grids)
     }
 }

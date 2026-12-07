@@ -317,6 +317,18 @@ fn patch_range(
 ) -> SimulatorResult<()> {
     let session = context.session;
     let plan = session.data_plan();
+    if let PatchRows::Legacy(row_range) = rows
+        && plan.has_banded_predictions()
+    {
+        return super::bands::patch_existing_bands(
+            session,
+            &mut context.packed,
+            row_range,
+            (correlations, channels),
+            context.partial_rows,
+            preflight,
+        );
+    }
     let scans = session.scans();
     let scan_scope = rows.scans(scans);
     let opened = session.opened().expect("checked stored MS");
@@ -482,6 +494,7 @@ fn patch_range(
         peak_reserved_bytes = window.close(),
         bytes_written = written.bytes_written,
         writer_write_s = written.write_seconds,
+        channel_bands = 1_u64,
         total_s = started.elapsed().as_secs_f64(),
         "simulation patch"
     );
@@ -1068,18 +1081,18 @@ fn patch_plan(
 /// layout bounds and the rows do not (`casa_tables::SelectedReadFootprint`
 /// leaves them out). It is charged as `close`'s writer charges a tiled
 /// column's buffer; the reads and the write come one after another.
-const TILED_IO_BYTES: u64 = STREAMING_TILED_COLUMN_BUFFER_BYTES as u64;
+pub(super) const TILED_IO_BYTES: u64 = STREAMING_TILED_COLUMN_BUFFER_BYTES as u64;
 
 /// Copies of a column a typed row-major read stages beside its output: the
 /// cells it reorders into the output's layout (measured by
 /// `tests/session_memory/patch.rs`).
-const READ_CELL_COPIES: u64 = 1;
+pub(super) const READ_CELL_COPIES: u64 = 1;
 
 /// Per antenna, when the noise needs airmasses: the array geometry's
 /// position, and one integration's elevation and airmass, with room for the
 /// measures frame of the conversion (as `close`'s geometry charges its
 /// antennas' scratch).
-const AIRMASS_ANTENNA_BYTES: u64 = size_of::<MPosition>() as u64 + 64;
+pub(super) const AIRMASS_ANTENNA_BYTES: u64 = size_of::<MPosition>() as u64 + 64;
 
 /// Bytes the patch holds beside its writer for batches of `batch_rows`
 /// rows: the columns read (ANTENNA1, ANTENNA2, FLAG_ROW, UVW, TIME when the
@@ -1122,7 +1135,7 @@ fn pipeline_bytes(shape: &PatchShape, batch_rows: usize) -> u64 {
 /// each scan the batch reaches, which may be one a row (#886 review), and
 /// of each kind a job a run and one more every [`MINIMUM_NOISE_JOB_ROWS`]
 /// and [`components::JOB_ROWS`] rows.
-fn run_bytes(scans: usize, batch_rows: usize) -> u64 {
+pub(super) fn run_bytes(scans: usize, batch_rows: usize) -> u64 {
     let runs = most_runs(scans, batch_rows);
     let noise_jobs = runs + batch_rows / MINIMUM_NOISE_JOB_ROWS;
     let component_jobs = runs + batch_rows / components::JOB_ROWS;

@@ -244,6 +244,14 @@ impl DataPlan {
             .any(|phase| phase.predictions().next().is_some())
     }
 
+    pub(crate) fn has_banded_predictions(&self) -> bool {
+        self.phases.iter().any(|phase| {
+            phase
+                .predictions()
+                .any(|(prediction, _)| prediction.is_banded())
+        })
+    }
+
     pub(crate) fn predicts(&self) -> bool {
         self.phases.iter().any(DataPhase::predicts)
     }

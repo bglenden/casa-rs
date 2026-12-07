@@ -303,11 +303,24 @@ impl JonesTerm {
     /// correlations have the receptors `receptors`, as CASA's `corrupt`
     /// applies the term. A tropospheric term's antennas' values come from
     /// the batch's `table` ([`BatchScales::phasors`]).
+    #[cfg(test)]
     pub(crate) fn apply(
+        &self,
+        when: (usize, f64, usize),
+        antennas: (usize, usize),
+        scale: (&[[usize; 2]], &BatchScales),
+        cell: &mut [Complex32],
+    ) {
+        self.apply_channels(when, antennas, scale, 0, cell);
+    }
+
+    /// Corrupt a channel slice starting at `first_channel` of one row's cell.
+    pub(crate) fn apply_channels(
         &self,
         (window, time_s, scan): (usize, f64, usize),
         (antenna1, antenna2): (usize, usize),
         (receptors, table): (&[[usize; 2]], &BatchScales),
+        first_channel: usize,
         cell: &mut [Complex32],
     ) {
         let block = self.block_for_scan(window, time_s, scan);
@@ -321,18 +334,26 @@ impl JonesTerm {
                     block,
                     (antenna1, antenna2),
                     receptors,
+                    first_channel,
                     cell,
                 );
                 return;
             }
             JonesValues::Matrices(values) => {
-                values.apply_matrix(self.antennas, block, (antenna1, antenna2), receptors, cell);
+                values.apply_matrix(
+                    self.antennas,
+                    block,
+                    (antenna1, antenna2),
+                    receptors,
+                    first_channel,
+                    cell,
+                );
                 return;
             }
             JonesValues::Troposphere(_) => {
                 // A scalar per channel, the same for every correlation.
-                let p = table.phasors(self, (window, block), antenna1);
-                let q = table.phasors(self, (window, block), antenna2);
+                let p = &table.phasors(self, (window, block), antenna1)[first_channel..];
+                let q = &table.phasors(self, (window, block), antenna2)[first_channel..];
                 for ((sample, p), q) in cell.chunks_exact_mut(correlations).zip(p).zip(q) {
                     let factor = *p * q.conj();
                     for value in sample {
