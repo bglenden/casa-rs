@@ -1,7 +1,7 @@
 # Large-image controls for full Stokes, PB correction and masking
 
 Truth class: current descriptive
-Last reality check: 2026-12-04
+Last reality check: 2026-12-09
 Verification: just docs-check
 
 Single-sample controls on an Apple M2 compared the native Python `tclean` with
@@ -65,3 +65,41 @@ PSF and sum-weight products passed in both domains for every tested backend.
 The outlier mask had four CASA-only support pixels immediately beside its
 horizontal circle boundary, yielding a normalized RMS difference of
 4.10 × 10⁻³ on that mask. The outlier and Briggs cube remain open.
+
+## Rested auto-multithresh
+
+An Apple M2 ran each provider after 180 seconds of rest using the public
+Python task. Timing starts after import and ends when the task returns.
+These are single measurements with recorded background load.
+The [rested comparison record](artifacts/issue828-rested-imaging.json)
+contains the exact settings, fixture digest and per-product comparisons.
+
+The synthetic `refim_point.ms` case uses 1024² pixels, 8″ cells, standard
+natural-weighted Högbom and the mask thresholds above. All four runs
+finished three major passes and 25 iterations. Both CPU settings matched
+all seven CASA 6.7.6.14 products at worst NRMS `9.39e-7`. Metal's largest
+difference was `3.49e-6` on the PSF. The CLEAN mask selected 1,739 pixels
+and all product validity masks matched.
+
+| Provider | Task wall time (s) | Minor-cycle preparation (s) |
+| --- | ---: | --- |
+| CASA 6.7.6.14 | 9.143 | — |
+| Serial CPU/f64 | 3.657 | 0.039, 0.041, 0.042 |
+| Four-worker CPU/f64 | 1.379 | 0.039, 0.041, 0.042 |
+| Metal/f32 | 1.927 | 0.038, 0.041, 0.042 |
+
+Native preparation samples include mask formation, PSF measurements and
+residual statistics. A matching CLI replay confirmed the backend and
+worker count for each request.
+
+## Rested full Stokes IQUV
+
+The same protocol used the checksum-verified ALMA polarization fixture
+from the earlier full-Stokes run. Its input is the
+[public CASA test dataset at 5e486372](https://open-bitbucket.nrao.edu/rest/api/1.0/projects/CASA/repos/casatestdata/browse/measurementset/alma/polcal_LINEAR_BASIS.ms?at=5e48637233019176f328ab4552e96395ab967581),
+shaped by the full-Stokes oracle recipe above. The standard-gridder 1024² natural
+Högbom case completed ten major passes and 25 minor iterations in each
+provider. CASA took 12.894 s, serial CPU took 4.565 s, four-worker CPU
+took 3.117 s, and Metal took 5.781 s. All seven products matched the
+CASA validity masks and metadata. The highest NRMS was `2.299e-4` on
+the Metal PSF.
