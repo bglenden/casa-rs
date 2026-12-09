@@ -352,8 +352,47 @@ impl CompositeStorage {
                     unavailable,
                 )
             }
-            TableLink::Concatenation => Err(unavailable()),
+            TableLink::Concatenation => {
+                self.indexed_concat_shapes(&path, &forwarded.col_name, &mapped, unavailable)
+            }
         }
+    }
+
+    fn indexed_concat_shapes(
+        &self,
+        path: &Path,
+        column: &str,
+        rows: &[usize],
+        unavailable: impl Fn() -> StorageError,
+    ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
+        let TableDatResult::Concat(concat) =
+            read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))?
+        else {
+            return Err(unavailable());
+        };
+        self.load_concat_rows_with_count(
+            path,
+            &concat,
+            rows,
+            |member| {
+                // A projected member can have a row map much larger than
+                // this request. Keep this path to plain backing tables.
+                let control = member.join(TABLE_CONTROL_FILE);
+                if !matches!(read_table_link(&control)?, TableLink::Plain) {
+                    return Err(unavailable());
+                }
+                let table = table_control::read_table_dat(&control)?;
+                Ok(table.effective_row_count(member, None) as usize)
+            },
+            |member, selected| {
+                self.direct_indexed_shapes(
+                    member,
+                    column,
+                    selected.iter().copied().map(Some),
+                    &unavailable,
+                )
+            },
+        )
     }
 
     fn direct_indexed_shapes(
