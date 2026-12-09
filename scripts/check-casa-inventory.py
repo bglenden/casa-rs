@@ -37,6 +37,7 @@ CASA_VERSION = "6.7.6.14"
 INVENTORY = REPO_ROOT / "resources" / "casa-compat" / f"casa-{CASA_VERSION}"
 SURFACES = REPO_ROOT / "surfaces" / "casa-contracts" / "resources" / "parameter-surfaces.json"
 DIRECT_TYPES = REPO_ROOT / "surfaces" / "casa-tasks" / "resources" / "casa-direct-types.json"
+TYPE_UNIONS = DIRECT_TYPES.with_name("casa-type-unions.json")
 SINGLE_REQUIRED_PATHS = REPO_ROOT / "surfaces" / "casa-tasks" / "resources" / "casa-single-required-paths.json"
 SEMANTICS = REPO_ROOT / "resources" / "casa-compat" / "semantics"
 TOOL_SIGNATURES = REPO_ROOT / "frontends" / "casars-python" / "python" / "tests" / "data"
@@ -338,7 +339,9 @@ def render(tasks: dict[str, dict[str, Any]], surfaces: dict[str, dict[str, Any]]
         "outside the native range may lose its original spelling. "
         "For explicit scalar inputs checked by the task, a missing absolute or explicitly "
         "relative path gets CASA's wording when the schema has one direct required path. "
-        "Other required-path cases, unions and variants retain casa-rs's diagnostics (#1099). "
+        "Unions of text and text vectors, integers and integer vectors, and integers and text "
+        "report CASA's ordered alternatives when both fail their type checks. Other unions, "
+        "required-path cases and variants retain casa-rs's diagnostics (#1099). "
         "CASA accepts booleans as integers and coerces them to floats; where casa-rs refuses "
         "one, it keeps its own message. Exception classes follow the casa-rs Python contract.",
         "",
@@ -353,6 +356,35 @@ def render(tasks: dict[str, dict[str, Any]], surfaces: dict[str, dict[str, Any]]
         "",
     ]
     return "\n".join([*header, *sections, *tool_part]).rstrip() + "\n"
+
+
+def type_unions(tasks: dict[str, Any], supported: dict[str, Any]) -> dict[str, dict[str, list[str]]]:
+    pairs = {
+        frozenset(("cStr", "cStrVec")),
+        frozenset(("cInt", "cIntVec")),
+        frozenset(("cInt", "cStr")),
+    }
+    result: dict[str, dict[str, list[str]]] = {}
+    for task_name, task in sorted(tasks.items()):
+        for parameter in task["parameters"]:
+            schema = parameter["schema"]
+            if not isinstance(schema, dict) or set(schema) != {"anyof"}:
+                continue
+            alternatives = schema["anyof"]
+            if not isinstance(alternatives, list) or len(alternatives) != 2:
+                continue
+            if not all(
+                isinstance(item, dict)
+                and item.get("type") in supported
+                and item.get("coerce") == supported[item["type"]]
+                and set(item) <= {"type", "coerce"}
+                for item in alternatives
+            ):
+                continue
+            kinds = [item["type"] for item in alternatives]
+            if frozenset(kinds) in pairs:
+                result.setdefault(task_name, {})[parameter["name"]] = kinds
+    return result
 
 
 def main() -> int:
@@ -384,6 +416,10 @@ def main() -> int:
         direct_text = json.dumps(direct_types, indent=2, ensure_ascii=False) + "\n"
         if not args.write and (not DIRECT_TYPES.is_file() or DIRECT_TYPES.read_text(encoding="utf-8") != direct_text):
             raise InventoryError(f"{DIRECT_TYPES.relative_to(REPO_ROOT)} is stale; run scripts/check-casa-inventory.py --write")
+        union_text = json.dumps(type_unions(tasks, supported), indent=2, ensure_ascii=False) + "\n"
+        if not args.write and (not TYPE_UNIONS.is_file() or TYPE_UNIONS.read_text(encoding="utf-8") != union_text):
+            raise InventoryError(f"{TYPE_UNIONS.relative_to(REPO_ROOT)} is stale; run scripts/check-casa-inventory.py --write")
+
         def requires_path(schema: Any) -> bool:
             if isinstance(schema, dict):
                 return schema.get("type") in ("cReqPath", "cReqPathVec") or any(
@@ -409,6 +445,7 @@ def main() -> int:
         text = render(tasks, load_surfaces(), load_tool_signatures())
         if args.write:
             DIRECT_TYPES.write_text(direct_text, encoding="utf-8")
+            TYPE_UNIONS.write_text(union_text, encoding="utf-8")
             SINGLE_REQUIRED_PATHS.write_text(required_text, encoding="utf-8")
     except (InventoryError, OSError, ValueError, KeyError) as error:
         print(f"casa-inventory: {error}", file=sys.stderr)

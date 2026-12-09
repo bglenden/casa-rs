@@ -1,0 +1,342 @@
+{
+  "accor": {
+    "observation": [
+      "cStr",
+      "cInt"
+    ]
+  },
+  "applycal": {
+    "observation": [
+      "cStr",
+      "cInt"
+    ]
+  },
+  "bandpass": {
+    "observation": [
+      "cStr",
+      "cInt"
+    ]
+  },
+  "blcal": {
+    "observation": [
+      "cStr",
+      "cInt"
+    ]
+  },
+  "flagdata": {
+    "inpfile": [
+      "cStr",
+      "cStrVec"
+    ],
+    "reason": [
+      "cStr",
+      "cStrVec"
+    ],
+    "spw": [
+      "cStr",
+      "cStrVec"
+    ],
+    "field": [
+      "cStr",
+      "cStrVec"
+    ],
+    "antenna": [
+      "cStr",
+      "cStrVec"
+    ],
+    "uvrange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "timerange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "correlation": [
+      "cStr",
+      "cStrVec"
+    ],
+    "scan": [
+      "cStr",
+      "cStrVec"
+    ],
+    "intent": [
+      "cStr",
+      "cStrVec"
+    ],
+    "array": [
+      "cStr",
+      "cStrVec"
+    ],
+    "observation": [
+      "cStr",
+      "cInt"
+    ],
+    "feed": [
+      "cStr",
+      "cStrVec"
+    ],
+    "datacolumn": [
+      "cStr",
+      "cStrVec"
+    ],
+    "chanbin": [
+      "cInt",
+      "cIntVec"
+    ],
+    "quackmode": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
+  "fringefit": {
+    "observation": [
+      "cStr",
+      "cInt"
+    ]
+  },
+  "gaincal": {
+    "observation": [
+      "cStr",
+      "cInt"
+    ]
+  },
+  "hanningsmooth": {
+    "correlation": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
+  "immoments": {
+    "axis": [
+      "cStr",
+      "cInt"
+    ],
+    "region": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
+  "importasdm": {
+    "numsubms": [
+      "cStr",
+      "cInt"
+    ],
+    "outfile": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
+  "listobs": {
+    "spw": [
+      "cStr",
+      "cStrVec"
+    ],
+    "field": [
+      "cStr",
+      "cStrVec"
+    ],
+    "antenna": [
+      "cStr",
+      "cStrVec"
+    ],
+    "uvrange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "timerange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "correlation": [
+      "cStr",
+      "cStrVec"
+    ],
+    "scan": [
+      "cStr",
+      "cStrVec"
+    ],
+    "intent": [
+      "cStr",
+      "cStrVec"
+    ],
+    "feed": [
+      "cStr",
+      "cStrVec"
+    ],
+    "array": [
+      "cStr",
+      "cStrVec"
+    ],
+    "observation": [
+      "cStr",
+      "cInt"
+    ]
+  },
+  "mstransform": {
+    "numsubms": [
+      "cStr",
+      "cInt"
+    ],
+    "correlation": [
+      "cStr",
+      "cStrVec"
+    ],
+    "chanbin": [
+      "cInt",
+      "cIntVec"
+    ],
+    "timespan": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
+  "plotbandpass": {
+    "subplot": [
+      "cStr",
+      "cInt"
+    ],
+    "poln": [
+      "cStrVec",
+      "cStr"
+    ],
+    "showatmfield": [
+      "cInt",
+      "cStr"
+    ]
+  },
+  "polcal": {
+    "observation": [
+      "cStr",
+      "cInt"
+    ]
+  },
+  "sdbaseline": {
+    "blformat": [
+      "cStr",
+      "cStrVec"
+    ],
+    "bloutput": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
+  "setjy": {
+    "timerange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "scan": [
+      "cStr",
+      "cStrVec"
+    ],
+    "observation": [
+      "cStr",
+      "cInt"
+    ]
+  },
+  "split": {
+    "correlation": [
+      "cStr",
+      "cStrVec"
+    ],
+    "combine": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
+  "statwt": {
+    "timebin": [
+      "cStr",
+      "cInt"
+    ],
+    "chanbin": [
+      "cStr",
+      "cInt"
+    ]
+  },
+  "tclean": {
+    "field": [
+      "cStr",
+      "cStrVec"
+    ],
+    "spw": [
+      "cStr",
+      "cStrVec"
+    ],
+    "timerange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "uvrange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "antenna": [
+      "cStr",
+      "cStrVec"
+    ],
+    "scan": [
+      "cStr",
+      "cStrVec"
+    ],
+    "observation": [
+      "cStr",
+      "cInt"
+    ],
+    "intent": [
+      "cStr",
+      "cStrVec"
+    ],
+    "imsize": [
+      "cInt",
+      "cIntVec"
+    ],
+    "phasecenter": [
+      "cInt",
+      "cStr"
+    ],
+    "psfphasecenter": [
+      "cInt",
+      "cStr"
+    ],
+    "restoringbeam": [
+      "cStr",
+      "cStrVec"
+    ],
+    "mask": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
+  "tsdimaging": {
+    "field": [
+      "cStr",
+      "cStrVec"
+    ],
+    "spw": [
+      "cStr",
+      "cStrVec"
+    ],
+    "antenna": [
+      "cStr",
+      "cStrVec"
+    ],
+    "scan": [
+      "cStr",
+      "cStrVec"
+    ],
+    "intent": [
+      "cStr",
+      "cStrVec"
+    ],
+    "start": [
+      "cStr",
+      "cInt"
+    ],
+    "width": [
+      "cStr",
+      "cInt"
+    ]
+  }
+}
