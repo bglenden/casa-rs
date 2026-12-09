@@ -45,7 +45,9 @@ use bucket_reader::{LastBucket, ReadBuckets};
 mod append;
 mod column_writer;
 pub(crate) use append::{StagedRecords, stage_records};
-pub(crate) use array_updates::save_ssm_array_rows_in_place;
+pub(crate) use array_updates::{
+    ARRAY_UPDATE_BYTES_PER_CELL, save_ssm_array_rows_in_place, supports_sparse_array_update,
+};
 mod index;
 mod replace_ints;
 pub(in crate::storage) use replace_ints::{replace_int32_columns, stage_int32_replacement};

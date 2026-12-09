@@ -769,6 +769,23 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
         measurement_set: &mut MeasurementSet,
         batch: MeasurementSetMutationBatch,
     ) -> Result<(), MeasurementSetWriteError> {
+        self.write_mutation_batch_with_standard_rewrite(measurement_set, batch, true)
+    }
+
+    pub(crate) fn write_bounded_mutation_batch(
+        &mut self,
+        measurement_set: &mut MeasurementSet,
+        batch: MeasurementSetMutationBatch,
+    ) -> Result<(), MeasurementSetWriteError> {
+        self.write_mutation_batch_with_standard_rewrite(measurement_set, batch, false)
+    }
+
+    fn write_mutation_batch_with_standard_rewrite(
+        &mut self,
+        measurement_set: &mut MeasurementSet,
+        batch: MeasurementSetMutationBatch,
+        allow_standard_rewrite: bool,
+    ) -> Result<(), MeasurementSetWriteError> {
         let MeasurementSetWriteSessionState::Mutation {
             write_lock,
             target,
@@ -888,6 +905,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                 &*guard,
                 &batch.row_indices,
                 fallback_columns,
+                allow_standard_rewrite,
             )?;
         }
         *write_seconds += write_started.elapsed().as_secs_f64();
@@ -1083,6 +1101,7 @@ fn write_fallback_mutation_columns(
     guard: &TableWriteLock,
     row_indices: &[usize],
     fallback: Vec<MeasurementSetMutationColumnBatch>,
+    allow_standard_rewrite: bool,
 ) -> Result<(), MeasurementSetWriteError> {
     let column_names: Vec<String> = fallback.iter().map(|col| col.name.clone()).collect();
     let column_refs: Vec<&str> = column_names.iter().map(String::as_str).collect();
@@ -1132,12 +1151,16 @@ fn write_fallback_mutation_columns(
         .flush()
         .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
     drop(writer);
-    measurement_set
+    let mut writer = measurement_set
         .main_table_mut()
         .prepare_write()
-        .using_write_lock(Some(guard))
-        .save_selected_rows(&column_refs, row_indices)
-        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+        .using_write_lock(Some(guard));
+    let saved = if allow_standard_rewrite {
+        writer.save_selected_rows(&column_refs, row_indices)
+    } else {
+        writer.save_selected_rows_without_standard_rewrite(&column_refs, row_indices)
+    };
+    saved.map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
     measurement_set
         .main_table_mut()
         .discard_persisted_cell_updates(&column_refs, row_indices);

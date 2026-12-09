@@ -14,6 +14,19 @@ impl TableColumn<'_> {
             .standard_array_workspace_bytes(&self.column)
     }
 
+    /// Temporary StandardStMan metadata and selected-row workspace for a
+    /// sparse array write, excluding array payloads. `None` indicates a
+    /// layout that would require a group rewrite.
+    #[doc(hidden)]
+    pub fn standard_array_write_workspace_bytes(
+        &self,
+        selected_rows: usize,
+    ) -> Result<Option<usize>, TableError> {
+        self.table
+            .inner
+            .standard_array_write_workspace_bytes(&self.column, selected_rows)
+    }
+
     /// Bytes held by StandardStMan's string payload buckets for this
     /// column's manager, if retained.
     #[doc(hidden)]

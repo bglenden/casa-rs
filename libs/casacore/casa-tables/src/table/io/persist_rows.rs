@@ -122,37 +122,6 @@ impl<'a> TableWritePlan<'a> {
         )
     }
 
-    /// Persist the data-manager groups containing `columns`.
-    pub fn save_selected_columns(&mut self, columns: &[&str]) -> Result<(), TableError> {
-        self.validate_selection(columns, &[])?;
-        let auto_unlock = self
-            .table
-            .begin_plan_write("save selected columns", self.write_lock)?;
-        let result = self.table.persist_selected_columns_in_place(columns);
-        if result.is_ok() {
-            self.table.observe_guard_publication(self.write_lock);
-        }
-        self.table.finish_write_operation(auto_unlock, result)
-    }
-
-    /// Persist the selected rows within the data-manager groups containing
-    /// `columns`.
-    pub fn save_selected_rows(
-        &mut self,
-        columns: &[&str],
-        rows: &[usize],
-    ) -> Result<(), TableError> {
-        self.validate_selection(columns, rows)?;
-        let auto_unlock = self
-            .table
-            .begin_plan_write("save selected rows", self.write_lock)?;
-        let result = self.table.persist_selected_rows_in_place(columns, rows);
-        if result.is_ok() {
-            self.table.observe_guard_publication(self.write_lock);
-        }
-        self.table.finish_write_operation(auto_unlock, result)
-    }
-
     /// Install a newly added tiled column by cloning an existing single-column
     /// tiled manager.
     pub fn add_tiled_column_clone(
@@ -307,7 +276,11 @@ impl<'a> TableWritePlan<'a> {
         Ok(())
     }
 
-    fn validate_selection(&self, columns: &[&str], rows: &[usize]) -> Result<(), TableError> {
+    pub(super) fn validate_selection(
+        &self,
+        columns: &[&str],
+        rows: &[usize],
+    ) -> Result<(), TableError> {
         let mut seen_columns = std::collections::HashSet::with_capacity(columns.len());
         for &column in columns {
             self.table.require_column(column)?;
@@ -360,7 +333,7 @@ impl Table {
         changed_columns: &[&str],
         changed_rows: &[usize],
     ) -> Result<(), TableError> {
-        self.persist_selected_rows(changed_columns, changed_rows, true)
+        self.persist_selected_rows(changed_columns, changed_rows, true, true)
     }
 
     /// A full manager rewrite must still publish only the selected cells.
@@ -429,9 +402,15 @@ impl Table {
         changed_columns: &[&str],
         changed_rows: &[usize],
         allow_reference_rewrite: bool,
+        allow_standard_rewrite: bool,
     ) -> Result<(), TableError> {
         if changed_columns.is_empty() {
             return Ok(());
+        }
+        if !allow_standard_rewrite && self.kind != TableKind::Plain {
+            return Err(TableError::Storage(
+                "a sparse StandardStMan save requires a plain table".to_owned(),
+            ));
         }
         if self.try_save_reference_cells(changed_columns, changed_rows, allow_reference_rewrite)? {
             return Ok(());
@@ -677,6 +656,12 @@ impl Table {
                         false
                     };
                     if !sparse_saved {
+                        if !allow_standard_rewrite {
+                            return Err(TableError::Storage(format!(
+                                "StandardStMan group {} does not support a sparse write",
+                                group.seq_nr
+                            )));
+                        }
                         let rows = self.selected_group_rows(
                             source_path,
                             &group_col_descs,

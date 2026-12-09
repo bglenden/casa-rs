@@ -94,6 +94,22 @@ impl TableImpl {
             .map_err(TableError::from)
     }
 
+    pub(crate) fn standard_array_write_workspace_bytes(
+        &self,
+        column: &str,
+        selected_rows: usize,
+    ) -> Result<Option<usize>, TableError> {
+        let source = self.metadata_source(column)?;
+        CompositeStorage
+            .standard_array_write_workspace_bytes(
+                &source.path,
+                source.plain_table_dat()?,
+                column,
+                selected_rows,
+            )
+            .map_err(TableError::from)
+    }
+
     pub(crate) fn standard_string_bucket_bytes(&self, column: &str) -> Option<usize> {
         let source = self.lazy_rows.as_ref()?;
         let table_dat = source.read_metadata.get().map(|data| &data.table_dat)?;

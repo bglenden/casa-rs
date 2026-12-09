@@ -6,6 +6,11 @@ use crate::storage::cell_elements::Cell;
 
 type ArrayColumns<'a> = Vec<Option<Vec<(usize, Option<&'a ArrayValue>)>>>;
 
+/// Per selected array cell, including the bucket tree, mutation vector,
+/// sparse row slots and lookups. Only buckets containing requested rows
+/// receive tree entries.
+pub(crate) const ARRAY_UPDATE_BYTES_PER_CELL: usize = 1024;
+
 struct ArrayMutation<'a> {
     offset: usize,
     data_type: CasacoreDataType,
@@ -15,6 +20,51 @@ struct ArrayMutation<'a> {
 
 #[cfg(test)]
 mod tests;
+
+/// Whether this descriptor uses an eligible indirect array file or a
+/// fixed-shape inline Complex32 cell.
+fn array_update_indirect(desc: &ColumnDescContents) -> Option<bool> {
+    if is_ssm_array_file_indirect(desc) && !desc.is_record() {
+        Some(true)
+    } else if !is_ssm_indirect(desc)
+        && desc.is_array
+        && desc.data_type == CasacoreDataType::TpComplex
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn supports_sparse_array_update(
+    path: &Path,
+    desc: &ColumnDescContents,
+) -> Result<bool, StorageError> {
+    match array_update_indirect(desc) {
+        None => Ok(false),
+        Some(false) => Ok(true),
+        Some(true) => has_supported_array_version(&indirect_array_path(path)),
+    }
+}
+
+fn indirect_array_path(path: &Path) -> std::path::PathBuf {
+    let mut array_path = path.as_os_str().to_os_string();
+    array_path.push("i");
+    std::path::PathBuf::from(array_path)
+}
+
+fn has_supported_array_version(path: &Path) -> Result<bool, StorageError> {
+    match File::open(path) {
+        Ok(mut file) => {
+            let mut version = [0; 4];
+            file.read_exact(&mut version)?;
+            // Zero is the same in either byte order.
+            Ok(version == [0; 4])
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error.into()),
+    }
+}
 
 /// Append replacement records and patch their bucket offsets. SSMBase uses
 /// version zero array files (no reference counts). Appending, rather than
@@ -38,13 +88,9 @@ pub(crate) fn save_ssm_array_rows_in_place(
     let mut has_indirect = false;
     for (desc, values) in descs.iter().zip(&columns) {
         if let Some(values) = values {
-            let indirect = is_ssm_array_file_indirect(desc) && !desc.is_record();
-            let direct = !is_ssm_indirect(desc)
-                && desc.is_array
-                && desc.data_type == CasacoreDataType::TpComplex;
-            if !indirect && !direct {
+            let Some(indirect) = array_update_indirect(desc) else {
                 return Ok(false);
-            }
+            };
             has_indirect |= indirect;
             for (_, value) in values {
                 if let Some(value) = value
@@ -58,16 +104,9 @@ pub(crate) fn save_ssm_array_rows_in_place(
             }
         }
     }
-    let mut array_path = path.as_os_str().to_os_string();
-    array_path.push("i");
-    let array_path = std::path::PathBuf::from(array_path);
-    if has_indirect && array_path.exists() {
-        let mut version = [0; 4];
-        File::open(&array_path)?.read_exact(&mut version)?;
-        // Zero is the same in either byte order.
-        if version != [0; 4] {
-            return Ok(false);
-        }
+    let array_path = indirect_array_path(path);
+    if has_indirect && !has_supported_array_version(&array_path)? {
+        return Ok(false);
     }
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     let header = parse_ssm_header(&mut file)?;

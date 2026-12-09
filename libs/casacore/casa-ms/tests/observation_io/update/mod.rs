@@ -605,7 +605,7 @@ fn a_misshapen_patch_is_refused_before_its_padding_is_checked() {
 
 /// An MSv2 column the session cannot write in place in bounded memory is
 /// refused when the session opens, before anything is cleared or written:
-/// an existing `MODEL_DATA` or `CORRECTED_DATA` outside tiled storage.
+/// an existing scratch column in AipsIO or packed StandardStMan storage.
 /// MAIN's description is unchanged after each refusal.
 #[test]
 fn an_unbounded_destination_is_refused_before_anything_changes() {
@@ -615,11 +615,12 @@ fn an_unbounded_destination_is_refused_before_anything_changes() {
         ..UpdateTarget::new("model", WritableRole::Visibilities)
     };
     let corrected = UpdateTarget::new("corrected", WritableRole::Visibilities);
-    for (label, destinations, manager, target, refused) in [
+    for (label, destinations, manager, packed, target, refused) in [
         (
             "standard-model",
             &["MODEL_DATA"][..],
             DataManagerKind::StandardStMan,
+            true,
             &model,
             "MODEL_DATA",
         ),
@@ -627,6 +628,7 @@ fn an_unbounded_destination_is_refused_before_anything_changes() {
             "aipsio-model",
             &["MODEL_DATA"][..],
             DataManagerKind::StManAipsIO,
+            false,
             &model,
             "MODEL_DATA",
         ),
@@ -634,12 +636,16 @@ fn an_unbounded_destination_is_refused_before_anything_changes() {
             "standard-corrected",
             &["CORRECTED_DATA"][..],
             DataManagerKind::StandardStMan,
+            true,
             &corrected,
             "CORRECTED_DATA",
         ),
     ] {
         let path = many_rows(root.path(), label, 1, 10.0);
         relayout(&path, destinations, manager);
+        if packed {
+            casa_tables::Table::pack_staged_multifile(&path, 4096).expect("pack MAIN");
+        }
         let description = std::fs::read(path.join("table.dat")).expect("MAIN's description");
         let opened = open_update(&path, &OpenOptions::default(), std::slice::from_ref(target));
         assert!(

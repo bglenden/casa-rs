@@ -125,6 +125,39 @@ impl CompositeStorage {
         )
     }
 
+    pub(crate) fn standard_array_write_workspace_bytes(
+        &self,
+        table_path: &Path,
+        table: &TableDatContents,
+        column: &str,
+        selected_rows: usize,
+    ) -> Result<Option<usize>, StorageError> {
+        if table.uses_multifile() {
+            return Ok(None);
+        }
+        let binding = standard_array_binding(table, column)?;
+        // The selected save's sparse array path also requires every other
+        // descriptor in the manager to be an ordinary column.
+        if binding
+            .columns
+            .iter()
+            .any(|descriptor| descriptor.is_record())
+        {
+            return Ok(None);
+        }
+        let data = table_path.join(format!(
+            "{TABLE_DATA_FILE_PREFIX}{}",
+            binding.manager.seq_nr
+        ));
+        if !standard_stman::supports_sparse_array_update(&data, binding.columns[binding.column])? {
+            return Ok(None);
+        }
+        let fixed = self.standard_array_workspace_bytes(table_path, table, column)?;
+        Ok(Some(fixed.saturating_add(selected_rows.saturating_mul(
+            standard_stman::ARRAY_UPDATE_BYTES_PER_CELL,
+        ))))
+    }
+
     pub(crate) fn standard_string_bucket_bytes(
         &self,
         table_path: &Path,
