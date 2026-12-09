@@ -82,13 +82,48 @@ fn preset_enum_surfaces_round_trip_and_cover_aliases() {
     );
 }
 
+type AxisCase = (
+    MsAxis,
+    &'static [&'static str],
+    &'static str,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+);
+
+fn assert_axis_aliases_and_flags(cases: &[AxisCase]) {
+    for (
+        axis,
+        aliases,
+        display_name,
+        visibility_math,
+        derived_geometry,
+        channel_bins,
+        flag_rows,
+        correlation_slots,
+        spectral_coordinates,
+    ) in cases.iter().copied()
+    {
+        assert_eq!(axis.to_string(), axis.as_str());
+        assert_eq!(axis.display_name(), display_name);
+        assert_eq!(axis.is_visibility_math(), visibility_math);
+        assert_eq!(axis.uses_derived_geometry(), derived_geometry);
+        assert_eq!(axis.uses_channel_bins(), channel_bins);
+        assert_eq!(axis.uses_flag_rows(), flag_rows);
+        assert_eq!(axis.uses_correlation_slots(), correlation_slots);
+        assert_eq!(axis.uses_spectral_coordinates(), spectral_coordinates);
+        for alias in aliases {
+            assert_eq!(MsAxis::parse(alias).unwrap(), axis);
+        }
+    }
+}
+
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
-fn axis_and_related_enums_cover_aliases_and_helper_flags() {
-    let axis_cases = [
+fn visibility_spectral_and_uvw_axes_have_stable_aliases_and_flags() {
+    assert_axis_aliases_and_flags(&[
         (
             MsAxis::Amplitude,
             &["amp", "amplitude"][..],
@@ -221,6 +256,12 @@ fn axis_and_related_enums_cover_aliases_and_helper_flags() {
             false,
             false,
         ),
+    ]);
+}
+
+#[test]
+fn row_and_horizontal_axes_have_stable_aliases_and_flags() {
+    assert_axis_aliases_and_flags(&[
         (
             MsAxis::Scan,
             &["scan"][..],
@@ -331,6 +372,12 @@ fn axis_and_related_enums_cover_aliases_and_helper_flags() {
             false,
             false,
         ),
+    ]);
+}
+
+#[test]
+fn weight_flag_and_antenna_axes_have_stable_aliases_and_flags() {
+    assert_axis_aliases_and_flags(&[
         (
             MsAxis::Weight,
             &["weight"][..],
@@ -429,31 +476,11 @@ fn axis_and_related_enums_cover_aliases_and_helper_flags() {
             false,
             false,
         ),
-    ];
-    for (
-        axis,
-        aliases,
-        display_name,
-        visibility_math,
-        derived_geometry,
-        channel_bins,
-        flag_rows,
-        correlation_slots,
-        spectral_coordinates,
-    ) in axis_cases
-    {
-        assert_eq!(axis.to_string(), axis.as_str());
-        assert_eq!(axis.display_name(), display_name);
-        assert_eq!(axis.is_visibility_math(), visibility_math);
-        assert_eq!(axis.uses_derived_geometry(), derived_geometry);
-        assert_eq!(axis.uses_channel_bins(), channel_bins);
-        assert_eq!(axis.uses_flag_rows(), flag_rows);
-        assert_eq!(axis.uses_correlation_slots(), correlation_slots);
-        assert_eq!(axis.uses_spectral_coordinates(), spectral_coordinates);
-        for alias in aliases {
-            assert_eq!(MsAxis::parse(alias).unwrap(), axis);
-        }
-    }
+    ]);
+}
+
+#[test]
+fn wavelength_axes_round_trip_and_unknown_axes_are_refused() {
     assert!(MsAxis::parse("bogus").unwrap_err().contains("unsupported"));
 
     for axis in [MsAxis::UvWave, MsAxis::UWave, MsAxis::VWave, MsAxis::WWave] {
@@ -461,7 +488,10 @@ fn axis_and_related_enums_cover_aliases_and_helper_flags() {
         assert_eq!(token.as_str(), Some(axis.as_str()));
         assert_eq!(serde_json::from_value::<MsAxis>(token).unwrap(), axis);
     }
+}
 
+#[test]
+fn columns_colors_and_export_formats_have_stable_aliases() {
     let data_columns = [
         (MsDataColumn::Data, &["data"][..]),
         (
@@ -648,11 +678,7 @@ fn selection_and_page_enums_preserve_stable_strings() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
-fn from_preset_and_validation_cover_supported_and_rejected_shapes() {
+fn plot_presets_start_with_default_controls() {
     for preset in MsPlotPreset::ALL {
         let spec = MsPlotSpec::from_preset(preset);
         assert_eq!(spec.preset, Some(preset));
@@ -661,7 +687,10 @@ fn from_preset_and_validation_cover_supported_and_rejected_shapes() {
         assert_eq!(spec.style, MsPlotStyleSpec::default());
         assert!(spec.flag_edit.is_none());
     }
+}
 
+#[test]
+fn plot_axis_layout_and_iteration_validation() {
     let mut spec = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsTime);
     spec.y_axes.clear();
     assert!(spec.validate().unwrap_err().contains("at least one y axis"));
@@ -704,7 +733,10 @@ fn from_preset_and_validation_cover_supported_and_rejected_shapes() {
             .unwrap_err()
             .contains("y-axis iteration scaling")
     );
+}
 
+#[test]
+fn flag_edits_validate_bounds_and_page_selection() {
     let finite_flag_edit = MsFlagEditSpec {
         action: MsFlagAction::Flag,
         region: MsFlagRegion {
@@ -754,7 +786,10 @@ fn from_preset_and_validation_cover_supported_and_rejected_shapes() {
             .unwrap_err()
             .contains("only accepts plot_index")
     );
+}
 
+#[test]
+fn plot_averaging_and_transform_validation() {
     let mut spec = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsTime);
     spec.averaging.avgscan = true;
     assert!(
@@ -836,7 +871,10 @@ fn from_preset_and_validation_cover_supported_and_rejected_shapes() {
             .unwrap_err()
             .contains("flag plots do not yet support avgchannel")
     );
+}
 
+#[test]
+fn plot_pages_validate_layout_and_export_consistency() {
     let mut spec = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsTime);
     spec.layout.rowindex = 1;
     assert!(
