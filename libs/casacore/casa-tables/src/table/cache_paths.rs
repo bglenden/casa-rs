@@ -243,7 +243,7 @@ impl Table {
         for _ in 0..128 {
             match read_table_link(&next.join(TABLE_CONTROL_FILE))? {
                 TableLink::Plain => return Ok(false),
-                TableLink::Reference(parent) => {
+                TableLink::Reference { parent, .. } => {
                     next = table_cache_name(&add_directory_for_link(&parent, &next))?;
                 }
                 TableLink::Concatenation => return Ok(true),

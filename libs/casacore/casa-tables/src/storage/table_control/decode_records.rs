@@ -92,17 +92,19 @@ pub(crate) fn read_ref_table_file(
 
 pub(crate) enum TableLink {
     Plain,
-    Reference(String),
+    Reference { parent: String, row_count: u64 },
     Concatenation,
 }
 
-/// Read only the links needed to follow a reference chain to its root.
+/// Read the layout and bounded link metadata without opening a row map.
 pub(crate) fn read_table_link(path: &Path) -> Result<TableLink, StorageError> {
     let mut io = AipsIo::open(path, AipsOpenOption::Old)?;
-    let (_, _, _, kind) = read_table_header(&mut io)?;
+    let (_, row_count, _, kind) = read_table_header(&mut io)?;
     match kind.as_str() {
         "PlainTable" => Ok(TableLink::Plain),
-        "RefTable" => read_ref_parent(&mut io).map(|(_, parent)| TableLink::Reference(parent)),
+        "RefTable" => {
+            read_ref_parent(&mut io).map(|(_, parent)| TableLink::Reference { parent, row_count })
+        }
         "ConcatTable" => Ok(TableLink::Concatenation),
         other => Err(StorageError::FormatMismatch(format!(
             "unsupported table type: {other}"
