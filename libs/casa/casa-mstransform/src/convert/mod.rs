@@ -8,12 +8,19 @@
 //! [`Loss`]) and refuses, before any byte is written, every loss the
 //! caller did not accept ([`ConversionOptions::accept`]), as a
 //! [`CreationPlan`] does; converting into an MSv2 is a plan over one
-//! input. What it keeps it keeps exactly: every acquisition, its flags (row
-//! flags folded in), weights, UVW and time auxiliaries, and every selected
+//! input. The conversion preserves each acquisition and its flags (with
+//! row flags folded in), weights, UVW, time auxiliaries, and every selected
 //! data group. Padding, a grid cell no acquisition filled, stays padding:
 //! an MSv4 holds it as a NaN weight, and an MSv2 as a flagged row of NaN
 //! data and weights, or, by the declared policy that reproduces an
 //! original sparse MSv2, as no row ([`PaddingRows`]).
+//!
+//! Writing a field direction converts the catalogue's direction cosines
+//! back to angles. That conversion can round longitude or latitude by a
+//! few units in the last place. When binding catalogues across MSv2 and
+//! MSv4, use `1e-12` radians per angle for
+//! [`BindingTolerance::direction_rad`](casa_observation::BindingTolerance::direction_rad),
+//! the tolerance exercised by the cross-store calibration tests.
 
 mod chunks;
 mod to_msv4;
