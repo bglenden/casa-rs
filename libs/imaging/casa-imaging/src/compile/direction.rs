@@ -43,7 +43,7 @@ pub(super) struct Centre {
     /// The image's reference direction, in the frame the image records.
     pub(super) image_centre: MDirection,
     pub(super) direction: DirectionCoordinateSpec,
-    /// The `FIELD_ID` whose phase centre anchors the image.
+    /// The selected `FIELD_ID` used for spectral and visibility metadata.
     pub(super) field_id: usize,
 }
 
@@ -54,17 +54,24 @@ pub(super) fn resolve_centre(
     survey: &Survey,
     engine: &casa_ms::derived::engine::MsCalEngine,
 ) -> Result<Centre, PrepareError> {
-    let selected_field = request
-        .phasecenter_field
-        .unwrap_or_else(|| *survey.fields.first().expect("nonempty selection"));
-    if !survey.fields.contains(&selected_field) {
-        return Err(PrepareError::PhaseCentreField {
-            field: selected_field,
-            selected: survey.fields.clone(),
-        });
-    }
-    let field_id = usize::try_from(selected_field).expect("a surveyed field is a FIELD row");
-    let mut stored_phase = catalogue.fields[field_id].phase_centre.clone();
+    let default_field = *survey.fields.first().expect("nonempty selection");
+    let phase_field = request.phasecenter_field.unwrap_or(default_field);
+    let phase_field_id = usize::try_from(phase_field)
+        .ok()
+        .filter(|&id| id < catalogue.fields.len())
+        .ok_or(PrepareError::PhaseCentreField {
+            field: phase_field,
+            field_count: catalogue.fields.len(),
+        })?;
+    // CASA reads the direction from the FIELD table independently of the
+    // visibility selection. An unselected FIELD only supplies the direction.
+    let reference_field = if survey.fields.contains(&phase_field) {
+        phase_field
+    } else {
+        default_field
+    };
+    let field_id = usize::try_from(reference_field).expect("a surveyed field is a FIELD row");
+    let mut stored_phase = catalogue.fields[phase_field_id].phase_centre.clone();
     let anchor_time = survey.image_time_mjd_seconds;
     let ephemeris_direction = |name: &str, ephemeris: &PhaseCentreEphemeris| {
         let direction = engine.ephemeris_direction_j2000(anchor_time, field_id, name, ephemeris)?;
@@ -85,7 +92,7 @@ pub(super) fn resolve_centre(
         (None, _) => {
             let field_direction = field_reference_direction(
                 survey,
-                field_id,
+                phase_field_id,
                 engine,
                 anchor_time,
                 &mut stored_phase,

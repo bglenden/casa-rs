@@ -350,13 +350,15 @@ pub enum PrepareError {
         /// The requested order.
         order: usize,
     },
-    /// The image centre's field is not among the selected fields.
-    #[error("phase-center FIELD_ID {field} is not part of selected fields {selected:?}")]
+    /// The image centre's field is outside the FIELD table.
+    #[error(
+        "phase-center FIELD_ID {field} is out of range for a FIELD table with {field_count} rows"
+    )]
     PhaseCentreField {
         /// The requested field.
         field: i32,
-        /// The selected fields.
-        selected: BTreeSet<i32>,
+        /// The number of FIELD rows.
+        field_count: usize,
     },
     /// `phasecenter` is not a supported fixed-frame longitude/latitude literal.
     #[error(

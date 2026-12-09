@@ -100,8 +100,8 @@ pub struct ImagingRequest {
     /// A CASA outlier file naming further image domains.
     #[serde(deserialize_with = "optional")]
     pub outlierfile: Option<PathBuf>,
-    /// The `FIELD_ID` whose phase centre is the image centre, a field of the
-    /// first MeasurementSet imaged, as CASA's `defineImage` reads it.
+    /// The `FIELD_ID` whose phase direction sets the image centre. It may
+    /// name a FIELD row outside the visibility selection.
     #[serde(deserialize_with = "optional")]
     pub phasecenter_field: Option<i32>,
     /// The selected `DATA_DESC_ID` of every MeasurementSet.
