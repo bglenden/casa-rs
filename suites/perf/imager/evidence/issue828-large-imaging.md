@@ -113,3 +113,18 @@ All seven compared products passed with exact validity masks and
 metadata. The corrected image reached `9.86e-6` NRMS on CPU and
 `9.76e-6` on Metal. The largest discrepancy across all products was
 `2.299e-4` on the Metal PSF.
+
+## Rested outlier fields
+
+The synthetic Wave1 VLA small MS provided field 0 and 24 channels. Both
+domains used 1024² pixels, 0.7″ cells, standard natural-weighted Högbom and
+separate user masks. The outlier used a 275-pixel circle and the main
+field used a box. The run used the casacore-compatible boundary fix in
+[PR #2687](https://github.com/bglenden/casa-rs/pull/2687).
+
+CASA 6.7.6.14 took 5.914 s, serial CPU/f64 took 4.813 s, four-worker CPU/f64
+took 2.118 s and Metal/f32 took 2.679 s. Each completed two major passes
+and 50 aggregate iterations across the domains. All 42 comparisons passed
+with exact product validity masks and metadata. The CLEAN masks were
+pixel-exact, with 225,625 main-field pixels and 237,529 outlier pixels.
+Worst NRMS was `2.144e-7` on both CPU runs and `2.402e-6` on Metal.
