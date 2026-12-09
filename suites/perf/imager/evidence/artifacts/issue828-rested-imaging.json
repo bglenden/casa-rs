@@ -547,6 +547,290 @@
           }
         }
       }
+    },
+    "pbcor": {
+      "run_started_utc": "2026-12-09T22:13:00Z",
+      "fixture": {
+        "name": "full-stokes-shaped.ms",
+        "bytes_excluding_table_lock": 31196199,
+        "cross_hand_flag_pattern": {
+          "XY": "channel 0 on every 97th selected row",
+          "YX": "channel 1 on every 89th selected row"
+        },
+        "file_count_excluding_table_lock": 90,
+        "selected_correlation_channel_samples": 1336320,
+        "selected_field": 0,
+        "selected_rows": 41760,
+        "tree_sha256_excluding_table_lock": "06a6668898d0c193fe55f83e9bf0226bcbd02a1da07d278243c9dfe56c2eb8b7",
+        "weight_multipliers_by_correlation": [
+          1,
+          0.7,
+          1.3,
+          0.9
+        ]
+      },
+      "request": {
+        "datacolumn": "data",
+        "field": "0",
+        "spw": "0~3",
+        "phasecenter": 0,
+        "stokes": "I",
+        "specmode": "mfs",
+        "gridder": "standard",
+        "imsize": 1024,
+        "cell": "1.0arcsec",
+        "weighting": "natural",
+        "deconvolver": "hogbom",
+        "gain": 0.1,
+        "threshold": "0Jy",
+        "cyclefactor": 1,
+        "minpsffraction": 0.1,
+        "maxpsffraction": 0.8,
+        "interactive": false,
+        "parallel": false,
+        "pbcor": true,
+        "niter": 25,
+        "cycleniter": 25,
+        "savemodel": "none"
+      },
+      "engines": {
+        "casa": {
+          "wall_seconds": 6.134703624993563,
+          "process_cpu_seconds": 4.820024999999999,
+          "peak_rss_bytes": 409894912,
+          "load_average_before": [
+            1.82470703125,
+            1.77490234375,
+            1.88671875
+          ],
+          "host_cpu_percent_before": 193.2,
+          "major_cycles": 10,
+          "minor_iterations": 25
+        },
+        "cpu-serial": {
+          "wall_seconds": 1.3671034999424592,
+          "process_cpu_seconds": 1.2117170000000002,
+          "peak_rss_bytes": 977780736,
+          "load_average_before": [
+            1.88525390625,
+            1.7900390625,
+            1.8671875
+          ],
+          "host_cpu_percent_before": 241,
+          "major_cycles": 10,
+          "minor_iterations": 25,
+          "mask_preparation_seconds_by_cycle": [
+            0.020373459,
+            0.012433917,
+            0.013272625,
+            0.012352458,
+            0.012428083,
+            0.013167875,
+            0.013264,
+            0.01326675,
+            0.013190208,
+            0.012742917
+          ],
+          "mask_preparation_seconds_total": 0.136492292,
+          "worst_product_nrms": 0.000229882979884505,
+          "product_count": 7,
+          "all_products_pass": true,
+          "backend": "cpu",
+          "precision": "f64",
+          "workers": 1,
+          "request_overrides": {
+            "backend": "cpu",
+            "gridprecision": "f64",
+            "stage_timing": true
+          },
+          "products": {
+            "image": {
+              "nrms": 0.000007744951145692923,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "residual": {
+              "nrms": 0.000014921648957842476,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "psf": {
+              "nrms": 0.000229882979884505,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "model": {
+              "nrms": 1.27445495862705e-7,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "pb": {
+              "nrms": 0,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "sumwt": {
+              "nrms": 0.000006737743737879718,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "image.pbcor": {
+              "nrms": 0.0000098594031267325,
+              "mask_mismatch": 0,
+              "passed": true
+            }
+          }
+        },
+        "cpu-parallel": {
+          "wall_seconds": 1.31136841699481,
+          "process_cpu_seconds": 1.2892649999999999,
+          "peak_rss_bytes": 979304448,
+          "load_average_before": [
+            1.7568359375,
+            1.74853515625,
+            1.82666015625
+          ],
+          "host_cpu_percent_before": 151.20000000000002,
+          "major_cycles": 10,
+          "minor_iterations": 25,
+          "mask_preparation_seconds_by_cycle": [
+            0.0189175,
+            0.012758167,
+            0.011825042,
+            0.01185,
+            0.012652209,
+            0.012627709,
+            0.012621375,
+            0.012608083,
+            0.012672334,
+            0.011862875
+          ],
+          "mask_preparation_seconds_total": 0.13039529400000002,
+          "worst_product_nrms": 0.00022988297988450502,
+          "product_count": 7,
+          "all_products_pass": true,
+          "backend": "cpu",
+          "precision": "f64",
+          "workers": 4,
+          "request_overrides": {
+            "parallel": true,
+            "backend": "cpu",
+            "gridprecision": "f64",
+            "stage_timing": true
+          },
+          "products": {
+            "image": {
+              "nrms": 0.000007744951145692923,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "residual": {
+              "nrms": 0.000014921648957842476,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "psf": {
+              "nrms": 0.00022988297988450502,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "model": {
+              "nrms": 1.27445495862705e-7,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "pb": {
+              "nrms": 0,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "sumwt": {
+              "nrms": 0.000006737743737879718,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "image.pbcor": {
+              "nrms": 0.0000098594031267325,
+              "mask_mismatch": 0,
+              "passed": true
+            }
+          }
+        },
+        "metal": {
+          "wall_seconds": 1.6930370409972966,
+          "process_cpu_seconds": 1.378118,
+          "peak_rss_bytes": 966950912,
+          "load_average_before": [
+            1.57080078125,
+            1.66943359375,
+            1.77392578125
+          ],
+          "host_cpu_percent_before": 139.5,
+          "major_cycles": 10,
+          "minor_iterations": 25,
+          "mask_preparation_seconds_by_cycle": [
+            0.019701,
+            0.012466584,
+            0.011743166,
+            0.01254875,
+            0.011734292,
+            0.011718959,
+            0.011755375,
+            0.011714125,
+            0.012664875,
+            0.011656125
+          ],
+          "mask_preparation_seconds_total": 0.12770325100000002,
+          "worst_product_nrms": 0.00022989034874419757,
+          "product_count": 7,
+          "all_products_pass": true,
+          "backend": "metal",
+          "precision": "f32",
+          "workers": 1,
+          "request_overrides": {
+            "backend": "gpu",
+            "gridprecision": "f32",
+            "stage_timing": true
+          },
+          "products": {
+            "image": {
+              "nrms": 0.000007643970127453953,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "residual": {
+              "nrms": 0.000014748103673463687,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "psf": {
+              "nrms": 0.00022989034874419757,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "model": {
+              "nrms": 1.27445495862705e-7,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "pb": {
+              "nrms": 0,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "sumwt": {
+              "nrms": 0.000006737743737879718,
+              "mask_mismatch": 0,
+              "passed": true
+            },
+            "image.pbcor": {
+              "nrms": 0.000009761877926486504,
+              "mask_mismatch": 0,
+              "passed": true
+            }
+          }
+        }
+      }
     }
   }
 }

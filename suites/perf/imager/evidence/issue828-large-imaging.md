@@ -103,3 +103,13 @@ provider. CASA took 12.894 s, serial CPU took 4.565 s, four-worker CPU
 took 3.117 s, and Metal took 5.781 s. All seven products matched the
 CASA validity masks and metadata. The highest NRMS was `2.299e-4` on
 the Metal PSF.
+
+## Rested primary-beam correction
+
+The Stokes I run used the same public ALMA fixture with `pbcor=True`,
+ten major passes and 25 minor iterations. CASA took 6.135 s, serial CPU
+took 1.367 s, four-worker CPU took 1.311 s, and Metal took 1.693 s.
+All seven compared products passed with exact validity masks and
+metadata. The corrected image reached `9.86e-6` NRMS on CPU and
+`9.76e-6` on Metal. The largest discrepancy across all products was
+`2.299e-4` on the Metal PSF.
