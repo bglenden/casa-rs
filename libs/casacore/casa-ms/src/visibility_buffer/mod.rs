@@ -581,46 +581,11 @@ pub struct VisibilityBufferAllocationReport {
 }
 
 impl MeasurementSet {
-    /// Fill caller-owned columnar visibility buffers for selected rows/channels.
-    ///
-    /// Channelized arrays (`DATA`, `FLAG`, and `WEIGHT_SPECTRUM`) use the
-    /// table layer's typed selected-channel API. Complex visibility samples and
-    /// per-channel flags/weights are laid out as `[channel][row][corr]` so
-    /// plane-oriented imaging code can scan one output channel group without a
-    /// per-row structure penalty.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "predates the function-length limit; #705"
-    )]
-    pub fn fill_visibility_buffer(
+    fn read_visibility_columns(
         &self,
         request: &VisibilityBufferRequest,
         buffer: &mut VisibilityBuffer,
-    ) -> MsResult<VisibilityBufferFillReport> {
-        if request.channel_count == 0 {
-            return Err(MsError::InvalidInput(
-                "channel_count must be greater than zero".to_string(),
-            ));
-        }
-        for &row_index in &request.row_indices {
-            if row_index >= self.row_count() {
-                return Err(MsError::InvalidIndex {
-                    index: row_index,
-                    max: self.row_count(),
-                    context: "main-table row index".to_string(),
-                });
-            }
-        }
-
-        let total_started = Instant::now();
-        let capacity_before = collect_capacities(buffer);
-        let mut explicit_adaptation_copy_bytes =
-            u64::try_from(request.row_indices.len().saturating_mul(size_of::<usize>()))
-                .unwrap_or(u64::MAX);
-        let mut timings = VisibilityBufferTimings::default();
-        let mut columns = Vec::new();
-        buffer.clear_for_request(request);
-
+    ) -> MsResult<ParallelVisibilityReads> {
         let data_existing = buffer.data.take();
         let flags_existing = buffer.flags.take();
         let weight_spectrum_existing = buffer.weight_spectrum.take();
@@ -658,7 +623,7 @@ impl MeasurementSet {
             || request.include_state_ids;
 
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
-        let parallel_reads = thread::scope(|scope| {
+        thread::scope(|scope| {
             let data_handle = request.include_data.then(|| {
                 let dispatch = &dispatch;
                 scope.spawn(move || {
@@ -753,7 +718,46 @@ impl MeasurementSet {
                 uvw: join_visibility_buffer_worker(uvw_handle)?,
                 scalars: join_visibility_buffer_worker(scalar_handle)?,
             })
-        })?;
+        })
+    }
+
+    /// Fill caller-owned columnar visibility buffers for selected rows/channels.
+    ///
+    /// Channelized arrays (`DATA`, `FLAG`, and `WEIGHT_SPECTRUM`) use the
+    /// table layer's typed selected-channel API. Complex visibility samples and
+    /// per-channel flags/weights are laid out as `[channel][row][corr]` so
+    /// plane-oriented imaging code can scan one output channel group without a
+    /// per-row structure penalty.
+    pub fn fill_visibility_buffer(
+        &self,
+        request: &VisibilityBufferRequest,
+        buffer: &mut VisibilityBuffer,
+    ) -> MsResult<VisibilityBufferFillReport> {
+        if request.channel_count == 0 {
+            return Err(MsError::InvalidInput(
+                "channel_count must be greater than zero".to_string(),
+            ));
+        }
+        for &row_index in &request.row_indices {
+            if row_index >= self.row_count() {
+                return Err(MsError::InvalidIndex {
+                    index: row_index,
+                    max: self.row_count(),
+                    context: "main-table row index".to_string(),
+                });
+            }
+        }
+
+        let total_started = Instant::now();
+        let capacity_before = collect_capacities(buffer);
+        let mut explicit_adaptation_copy_bytes =
+            u64::try_from(request.row_indices.len().saturating_mul(size_of::<usize>()))
+                .unwrap_or(u64::MAX);
+        let mut timings = VisibilityBufferTimings::default();
+        let mut columns = Vec::new();
+        buffer.clear_for_request(request);
+
+        let parallel_reads = self.read_visibility_columns(request, buffer)?;
 
         let mut corr_count = 0usize;
         if let Some(((data, row_corr_count, report), elapsed)) = parallel_reads.data {
