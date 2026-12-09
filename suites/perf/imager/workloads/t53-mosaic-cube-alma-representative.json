@@ -12,6 +12,7 @@
     "mode": "dirty",
     "specmode": "cube",
     "gridder": "mosaic",
+    "usepointing": false,
     "interpolation": "nearest",
     "field": "0,1,2,3,4,5,6",
     "spw": "0:0~17",
