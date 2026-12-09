@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Shapes come from storage headers, with row order and undefinedness intact.
-use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, Value};
+use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
 use casa_tables::{
     ColumnBinding, ColumnOptions, ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema,
 };
@@ -210,6 +210,61 @@ fn array_content_uses_the_shape_at_the_forwarded_table() {
     let column = reopened.column_accessor("DATA").unwrap();
     assert!(!column.array_cell_has_content_uncached(0).unwrap());
     assert!(column.array_cell_has_content_uncached(1).unwrap());
+}
+
+#[test]
+fn indexed_forward_shapes_follow_selected_rows_without_reading_tiles() {
+    let directory = tempfile::tempdir().unwrap();
+    let origin = directory.path().join("tiled");
+    save(
+        &table(&[Some(vec![2, 3]), None, Some(vec![1, 4096])], false),
+        &origin,
+        DataManagerKind::TiledShapeStMan,
+    );
+    let mut count = 0;
+    for entry in std::fs::read_dir(&origin).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name().to_string_lossy().contains("_TSM") {
+            std::fs::remove_file(entry.path()).unwrap();
+            count += 1;
+        }
+    }
+    assert!(count > 0);
+
+    let path = directory.path().join("indexed");
+    let mut forward = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
+            ColumnSchema::scalar("source_row", PrimitiveType::UInt32),
+        ])
+        .unwrap(),
+    );
+    forward
+        .bind_forward_column_indexed("DATA", &origin, "source_row")
+        .unwrap();
+    for index in [2, 1, 0, u32::MAX] {
+        forward
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "source_row",
+                Value::Scalar(ScalarValue::UInt32(index)),
+            )]))
+            .unwrap();
+    }
+    forward
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    let column = reopened.column_accessor("DATA").unwrap();
+    assert_eq!(
+        column.array_shapes_uncached(&[2, 0, 1, 3, 0]).unwrap(),
+        [
+            Some(vec![2, 3]),
+            Some(vec![1, 4096]),
+            None,
+            None,
+            Some(vec![1, 4096])
+        ]
+    );
 }
 
 #[test]

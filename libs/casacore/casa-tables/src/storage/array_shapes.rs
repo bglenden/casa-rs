@@ -275,13 +275,92 @@ impl CompositeStorage {
                     .asdm_column(binding.columns[binding.column])?,
                 rows,
             ),
-            "ForwardColumnIndexedRowEngine" | "VirtualTaQLColumn" => Err(
-                StorageError::ArrayShapeUnavailable(manager.type_name.clone()),
-            ),
+            "ForwardColumnIndexedRowEngine" => {
+                self.indexed_forward_array_shapes(table_path, metadata, &binding, rows)
+            }
+            "VirtualTaQLColumn" => Err(StorageError::ArrayShapeUnavailable(
+                manager.type_name.clone(),
+            )),
             other => Err(StorageError::UnsupportedDataManager(format!(
                 "metadata-only array shapes for {other}"
             ))),
         }
+    }
+
+    fn indexed_forward_array_shapes(
+        &self,
+        table_path: &Path,
+        metadata: &RetainedTableReadMetadata,
+        binding: &Binding<'_>,
+        rows: &[usize],
+    ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
+        let unavailable = || StorageError::ArrayShapeUnavailable(binding.manager.type_name.clone());
+        let table = &metadata.table_dat;
+        let forwarded = binding.columns[binding.column];
+        let row_column = super::virtual_forward::indexed_row_column_name(
+            Some(&table.table_desc.table_keywords),
+            &table.table_desc.columns,
+            forwarded,
+            binding.manager.seq_nr,
+        )?;
+        if column_is_virtual(table, row_column) {
+            return Err(unavailable());
+        }
+
+        let origin = super::virtual_forward::indexed_forward_table_name(forwarded)?;
+        let path = add_directory_for_link(&origin, table_path);
+        let TableDatResult::Plain(origin) =
+            read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))?
+        else {
+            // Projected origins retain the value fallback.
+            return Err(unavailable());
+        };
+        if !origin
+            .table_desc
+            .columns
+            .iter()
+            .any(|column| column.col_name == forwarded.col_name)
+        {
+            return Ok(vec![None; rows.len()]);
+        }
+        let source = Binding::of(&origin, &forwarded.col_name)?;
+        if matches!(
+            source.manager.type_name.as_str(),
+            "ForwardColumnEngine" | "ForwardColumnIndexedRowEngine"
+        ) {
+            // Avoid recursion through forwarding chains in this probe.
+            return Err(unavailable());
+        }
+        let origin_rows = origin.effective_row_count(&path, None) as usize;
+        let indices = self.load_plain_scalar_column_rows_in_layout(
+            table_path, table, row_column, rows, None, true,
+        )?;
+        let mut mapped_rows = Vec::new();
+        let mut slots = Vec::new();
+        for (slot, (index, &row)) in indices.iter().zip(rows).enumerate() {
+            let mapped = index
+                .as_ref()
+                .and_then(super::virtual_forward::indexed_row)
+                .unwrap_or(row);
+            if mapped < origin_rows {
+                mapped_rows.push(mapped);
+                slots.push(slot);
+            }
+        }
+        let mut shapes = vec![None; rows.len()];
+        if !mapped_rows.is_empty() {
+            let origin = RetainedTableReadMetadata::open(&path, origin)?;
+            let selected = self.plain_array_cell_shapes_uncached(
+                &path,
+                &origin,
+                &forwarded.col_name,
+                &mapped_rows,
+            )?;
+            for (slot, shape) in slots.into_iter().zip(selected) {
+                shapes[slot] = shape;
+            }
+        }
+        Ok(shapes)
     }
 
     pub(crate) fn plain_array_cell_is_defined_uncached(

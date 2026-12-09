@@ -1358,8 +1358,8 @@ fn has_content(
     };
     match cells.array_cell_has_content_uncached(row) {
         Ok(has_content) => Ok(has_content),
-        // Indexed forwards and TaQL arrays retain the existing value check
-        // until they can provide their shape independently of their values.
+        // Computed arrays and forwarding layouts without bounded shape
+        // metadata retain the existing value check.
         Err(casa_tables::TableError::ArrayShapeUnavailable { .. }) => {
             let Ok(values) = cells.array_cells_owned_uncached(&[row]) else {
                 return Ok(true);

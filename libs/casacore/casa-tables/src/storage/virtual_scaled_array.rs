@@ -549,6 +549,7 @@ mod tests {
         ])];
         let ctx = VirtualContext {
             col_descs: std::slice::from_ref(&col_desc),
+            table_keywords: None,
             rows: &source_rows,
             table_path: Path::new("."),
             nrrow: 1,
@@ -610,6 +611,7 @@ mod tests {
         ])];
         let ctx = VirtualContext {
             col_descs: std::slice::from_ref(&col_desc),
+            table_keywords: None,
             rows: &source_rows,
             table_path: Path::new("."),
             nrrow: 1,
@@ -665,6 +667,7 @@ mod tests {
         let source_rows = vec![RecordValue::default()];
         let ctx = VirtualContext {
             col_descs: std::slice::from_ref(&col_desc),
+            table_keywords: None,
             rows: &source_rows,
             table_path: Path::new("."),
             nrrow: 1,

@@ -16,11 +16,11 @@
 //! `ForwardColumnEngine` / `ForwardColumn` in
 //! `casacore/tables/DataMan/ForwardCol.h`.
 
-use casa_core::{RecordField, RecordValue, Value};
+use casa_core::{RecordField, RecordValue, ScalarValue, Value};
 
 use super::CompositeStorage;
 use super::StorageError;
-use super::table_control::PlainColumnEntry;
+use super::table_control::{ColumnDescContents, PlainColumnEntry};
 use super::virtual_engine::{VirtualColumnEngine, VirtualContext};
 use crate::table_path::add_directory_for_link;
 
@@ -95,7 +95,7 @@ const FORWARD_TABLE_ROW_KEYWORD: &str = "_ForwardColumn_TableName_Row";
 /// # On-disk keywords
 ///
 /// - `_ForwardColumn_TableName_Row` (String) — path to referenced table
-/// - Table keyword `<dmname>_ForwardColumn_RowName` — name of the row-mapping column
+/// - Table keyword `_ForwardColumn_RowName_<seqnr>` — name of the row-mapping column
 ///
 /// # C++ equivalent
 ///
@@ -120,81 +120,108 @@ impl VirtualColumnEngine for ForwardColumnIndexedRowEngine {
 
         // All columns bound to this engine share the same referenced table and
         // row mapping. Use the first bound column to find the table path.
-        let (first_desc_idx, _) = bound_cols[0];
+        let (first_desc_idx, binding) = bound_cols[0];
         let first_col_desc = &ctx.col_descs[first_desc_idx];
 
-        // Read the referenced table path.
-        let ref_table_rel = get_string_keyword(
-            &first_col_desc.keywords,
-            FORWARD_TABLE_ROW_KEYWORD,
-            &first_col_desc.col_name,
-        )
-        .or_else(|_| get_forward_table_name(&first_col_desc.keywords, &first_col_desc.col_name))?;
+        let ref_table_rel = indexed_forward_table_name(first_col_desc)?;
         let ref_table_path = add_directory_for_link(&ref_table_rel, ctx.table_path);
-
-        // Read the row-mapping column name from the DM group keyword.
-        let dm_group = &first_col_desc.data_manager_group;
-        let row_col_keyword = format!("{dm_group}_ForwardColumn_RowName");
-        let row_col_name = get_row_column_name(ctx, &row_col_keyword, dm_group)?;
+        let row_col_name = indexed_row_column_name(
+            ctx.table_keywords,
+            ctx.col_descs,
+            first_col_desc,
+            binding.dm_seq_nr,
+        )?;
 
         // Open the referenced table.
         let storage = CompositeStorage;
         let ref_snapshot = storage.load(&ref_table_path)?;
 
         for &(desc_idx, _pc) in bound_cols {
-            let col_name = &ctx.col_descs[desc_idx].col_name;
-
+            let column = &ctx.col_descs[desc_idx];
             for (row_idx, row) in rows.iter_mut().enumerate() {
-                // Read the row index from the mapping column.
-                let mapped_row =
-                    get_row_index(&ctx.rows[row_idx], &row_col_name).unwrap_or(row_idx);
-
-                let value = if mapped_row < ref_snapshot.rows.len() {
-                    ref_snapshot.rows[mapped_row]
-                        .get(col_name)
-                        .cloned()
-                        .unwrap_or(Value::Scalar(casa_core::ScalarValue::Int32(0)))
-                } else {
-                    Value::Scalar(casa_core::ScalarValue::Int32(0))
-                };
-                row.push(RecordField::new(col_name.clone(), value));
+                let mapped_row = get_row_index(&ctx.rows[row_idx], row_col_name).unwrap_or(row_idx);
+                if let Some(value) = ref_snapshot
+                    .rows
+                    .get(mapped_row)
+                    .and_then(|row| row.get(&column.col_name))
+                {
+                    row.push(RecordField::new(column.col_name.clone(), value.clone()));
+                } else if !column.is_array {
+                    row.push(RecordField::new(
+                        column.col_name.clone(),
+                        Value::Scalar(ScalarValue::Int32(0)),
+                    ));
+                }
             }
         }
         Ok(())
     }
 }
 
-/// Read a row index (UInt32) from a row record.
+/// Interpret a stored index as the value reader does. A missing value uses
+/// the source row; an out-of-range signed index points outside the origin.
 fn get_row_index(row: &RecordValue, col_name: &str) -> Option<usize> {
     match row.get(col_name)? {
-        Value::Scalar(casa_core::ScalarValue::UInt32(v)) => Some(*v as usize),
-        Value::Scalar(casa_core::ScalarValue::Int32(v)) => Some(*v as usize),
-        Value::Scalar(casa_core::ScalarValue::Int64(v)) => Some(*v as usize),
-        Value::Scalar(casa_core::ScalarValue::UInt16(v)) => Some(*v as usize),
+        Value::Scalar(value) => indexed_row(value),
         _ => None,
     }
 }
 
-/// Try to find the row column name from column keywords or table keywords.
-fn get_row_column_name(
-    ctx: &VirtualContext,
-    keyword: &str,
-    dm_group: &str,
-) -> Result<String, StorageError> {
-    // First try column keywords on any bound column.
-    for col_desc in ctx.col_descs {
-        if let Some(Value::Scalar(casa_core::ScalarValue::String(s))) =
-            col_desc.keywords.get(keyword)
-        {
-            return Ok(s.clone());
-        }
+pub(super) fn indexed_row(value: &ScalarValue) -> Option<usize> {
+    match value {
+        ScalarValue::UInt32(value) => Some(*value as usize),
+        ScalarValue::Int32(value) => Some(*value as usize),
+        ScalarValue::Int64(value) => Some(*value as usize),
+        ScalarValue::UInt16(value) => Some(*value as usize),
+        _ => None,
     }
-    // Fallback: the row column name is conventionally stored as a table keyword.
-    // If we can't find it, use a reasonable default.
-    Err(StorageError::FormatMismatch(format!(
-        "ForwardColumnIndexedRowEngine: cannot find row column name keyword '{keyword}' \
-         for DM group '{dm_group}'"
-    )))
+}
+
+pub(super) fn indexed_forward_table_name(
+    column: &ColumnDescContents,
+) -> Result<String, StorageError> {
+    get_string_keyword(
+        &column.keywords,
+        FORWARD_TABLE_ROW_KEYWORD,
+        &column.col_name,
+    )
+    .or_else(|_| get_forward_table_name(&column.keywords, &column.col_name))
+}
+
+pub(super) fn indexed_row_column_name<'a>(
+    table_keywords: Option<&'a RecordValue>,
+    columns: &'a [ColumnDescContents],
+    column: &'a ColumnDescContents,
+    sequence: u32,
+) -> Result<&'a str, StorageError> {
+    let string_value = |value: &'a Value| match value {
+        Value::Scalar(ScalarValue::String(name)) => Some(name.as_str()),
+        _ => None,
+    };
+    let casacore_key = format!("_ForwardColumn_RowName_{sequence}");
+    if let Some(name) = table_keywords
+        .and_then(|keywords| keywords.get(&casacore_key))
+        .and_then(string_value)
+    {
+        return Ok(name);
+    }
+
+    // Older Rust tables used column keywords for the row map.
+    let legacy_key = format!("{}_ForwardColumn_RowName", column.data_manager_group);
+    columns
+        .iter()
+        .find_map(|column| column.keywords.get(&legacy_key).and_then(string_value))
+        .or_else(|| {
+            column
+                .keywords
+                .get("ForwardColumnIndexedRowEngine_RowName")
+                .and_then(string_value)
+        })
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "ForwardColumnIndexedRowEngine: cannot find row column name keyword '{casacore_key}'"
+            ))
+        })
 }
 
 /// Extract a string keyword value from a RecordValue.
@@ -232,7 +259,6 @@ mod tests {
     use crate::storage::data_type::CasacoreDataType;
     use crate::storage::table_control::ColumnDescContents;
     use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
-    use std::path::Path;
     use tempfile::tempdir;
 
     fn keyword_record(key: &str, value: Value) -> RecordValue {
@@ -331,26 +357,22 @@ mod tests {
                 Value::Scalar(ScalarValue::String("row_index".to_string())),
             ),
         )];
-        let ctx = VirtualContext {
-            col_descs: &ctx_descs,
-            rows: &[],
-            table_path: Path::new("/tmp"),
-            nrrow: 0,
-        };
         assert_eq!(
-            get_row_column_name(&ctx, "dm_ForwardColumn_RowName", "dm").unwrap(),
-            "row_index".to_string()
+            indexed_row_column_name(None, &ctx_descs, &ctx_descs[0], 2).unwrap(),
+            "row_index"
+        );
+        let casacore = keyword_record(
+            "_ForwardColumn_RowName_2",
+            Value::Scalar(ScalarValue::String("casacore_index".to_string())),
+        );
+        assert_eq!(
+            indexed_row_column_name(Some(&casacore), &ctx_descs, &ctx_descs[0], 2).unwrap(),
+            "casacore_index"
         );
 
-        let ctx_missing_descs = [column_desc("value", "dm", RecordValue::default())];
-        let ctx_missing = VirtualContext {
-            col_descs: &ctx_missing_descs,
-            rows: &[],
-            table_path: Path::new("/tmp"),
-            nrrow: 0,
-        };
+        let column = column_desc("value", "dm", RecordValue::default());
         assert!(matches!(
-            get_row_column_name(&ctx_missing, "dm_ForwardColumn_RowName", "dm"),
+            indexed_row_column_name(None, &[], &column, 2),
             Err(StorageError::FormatMismatch(msg)) if msg.contains("cannot find row column name keyword")
         ));
     }
@@ -369,6 +391,7 @@ mod tests {
         )];
         let ctx = VirtualContext {
             col_descs: &col_descs,
+            table_keywords: None,
             rows: &[],
             table_path: dir.path(),
             nrrow: 2,
@@ -409,6 +432,7 @@ mod tests {
         }];
         let ctx = VirtualContext {
             col_descs: &col_descs,
+            table_keywords: None,
             rows: &[
                 RecordValue::new(vec![RecordField::new(
                     "row_index",
@@ -445,6 +469,7 @@ mod tests {
         )];
         let ctx = VirtualContext {
             col_descs: &col_descs,
+            table_keywords: None,
             rows: &[],
             table_path: dir.path(),
             nrrow: 0,
