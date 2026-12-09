@@ -59,9 +59,11 @@ def _capture_runs(monkeypatch) -> dict[str, Any]:
     return captured
 
 
-def test_generated_task_wrapper_forwards_only_explicit_casa_names(monkeypatch) -> None:
+def test_generated_task_wrapper_forwards_only_explicit_casa_names(monkeypatch, tmp_path) -> None:
     # tclean takes CASA's signature (#931 PR 4e): an argument left at, or
     # given, CASA's default is not sent, and CASA's value comes back.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "target.ms").mkdir()
     captured = _capture_runs(monkeypatch)
     assert tasks.tclean(
         vis="target.ms",
@@ -78,7 +80,9 @@ def test_generated_task_wrapper_forwards_only_explicit_casa_names(monkeypatch) -
     }
 
 
-def test_tclean_hogbom_default_and_explicit_strict_override(monkeypatch) -> None:
+def test_tclean_hogbom_default_and_explicit_strict_override(monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "target.ms").mkdir()
     captured = _capture_runs(monkeypatch)
     assert inspect.signature(tasks.tclean).parameters["hogbom_iteration_mode"].default == "casa-inclusive"
     tasks.tclean(vis="target.ms", imagename="target")
@@ -108,7 +112,9 @@ def test_importvla_wrapper_preserves_the_archive_path_list(monkeypatch) -> None:
     assert captured["overrides"]["frequencytol"] == "150000.0Hz"
 
 
-def test_generated_tclean_wrapper_preserves_vlass_awproject_controls(monkeypatch) -> None:
+def test_generated_tclean_wrapper_preserves_vlass_awproject_controls(monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "vlass.ms").mkdir()
     captured = _capture_runs(monkeypatch)
     tasks.tclean(
         vis="vlass.ms",
@@ -147,7 +153,9 @@ def test_generated_tclean_wrapper_preserves_vlass_awproject_controls(monkeypatch
     assert overrides["gridprecision"] == "f64"
 
 
-def test_generated_tclean_wrapper_preserves_explicit_native_evla_source(monkeypatch) -> None:
+def test_generated_tclean_wrapper_preserves_explicit_native_evla_source(monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "vlass.ms").mkdir()
     captured = _capture_runs(monkeypatch)
     tasks.tclean(
         vis="vlass.ms",

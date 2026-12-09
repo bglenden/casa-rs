@@ -2,6 +2,9 @@
   "casatasks": "6.7.6.14",
   "casatools": "6.7.6-14",
   "cases": [
+    {"task":"tclean","args":{"vis":"","mask":17},"type":"AssertionError","native_type":"AssertionError","message":"all elements of the vis vector parameter must be a path that exists (at least one element of \"['']\" does not exist)"},
+    {"task":"tclean","args":{"vis":"missing.ms","mask":17},"type":"AssertionError","native_type":"AssertionError","message":"all elements of the vis vector parameter must be a path that exists (at least one element of \"missing.ms\" does not exist)"},
+    {"task":"tclean","args":{"vis":["./missing.ms"],"mask":17},"type":"AssertionError","native_type":"AssertionError","message":"the vis parameter must be a path that exists ('['./missing.ms']' does not exist)"},
     {
       "task": "simobserve",
       "args": {

@@ -218,6 +218,8 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
     name = wrapper.__name__
     if name in ("applycal", "clearcal", "delmod", "ft", "initweights", "statwt", "uvmodelfit", "uvsub"):
         _validate_required_path(values, "vis", arguments["vis"])
+    if name == "tclean":
+        _validate_tclean_vis(values, arguments["vis"])
     if name == "wvrgcal":
         return _call_wvrgcal(values, arguments)
     if name == "listobs":
@@ -1796,6 +1798,38 @@ def _validate_required_path(
     else:
         path = argument
     raise AssertionError(f"the {name} parameter must be a path that exists ('{path}' does not exist)")
+
+
+def _validate_tclean_vis(values: dict[str, Any], argument: Any) -> None:
+    # CASA checks these paths before reporting other parameter errors.
+    scalar = isinstance(argument, (str, PathLike))
+    if scalar:
+        names = [os.fspath(argument)]
+    elif isinstance(argument, (list, tuple)) and all(
+        isinstance(path, (str, PathLike)) for path in argument
+    ):
+        names = [os.fspath(path) for path in argument]
+    else:
+        return
+    paths = [os.path.expanduser(path) for path in names]
+    search_data = (
+        scalar
+        and bool(paths[0])
+        and not os.path.isabs(paths[0])
+        and not paths[0].startswith(("./", "../"))
+    )
+    if search_data and not os.path.exists(paths[0]):
+        paths[0] = _resolve_relative_data_path(paths[0])
+    if any(not path or not os.path.exists(path) for path in paths):
+        if isinstance(argument, list):
+            raise AssertionError(f"the vis parameter must be a path that exists ('{argument}' does not exist)")
+        displayed = paths[0] if search_data else paths
+        raise AssertionError(
+            "all elements of the vis vector parameter must be a path that exists "
+            f'(at least one element of "{displayed}" does not exist)'
+        )
+    if paths != names:
+        values["vis"] = paths[0] if scalar else paths
 
 
 def _resolve_relative_data_path(path: str) -> str:
