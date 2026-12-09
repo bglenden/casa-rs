@@ -1,4 +1,4 @@
-# Large-image controls for full Stokes, PB correction and masking
+# Large-image CASA timing controls
 
 Truth class: current descriptive
 Last reality check: 2026-12-09
@@ -72,7 +72,7 @@ An Apple M2 ran each provider after 180 seconds of rest using the public
 Python task. Timing starts after import and ends when the task returns.
 These are single measurements with recorded background load.
 The [rested comparison record](artifacts/issue828-rested-imaging.json)
-contains the exact settings, fixture digest and per-product comparisons.
+contains the exact settings, fixture identities and per-product comparisons.
 
 The synthetic `refim_point.ms` case uses 1024² pixels, 8″ cells, standard
 natural-weighted Högbom and the mask thresholds above. All four runs
@@ -135,6 +135,24 @@ The 768² Sunspot Band 6 dirty mosaic used the same input and request as
 the earlier flat-sky row. Every provider completed one major pass and zero
 minor iterations. CASA 6.7.6.14 took 75.174 s, serial CPU/f64 took
 33.553 s, four-worker CPU/f64 took 14.832 s and Metal/f32 took 14.585 s.
-All 18 product comparisons passed with exact validity masks and metadata.
+All 21 product comparisons passed with exact validity masks and metadata.
 The PSF had the largest NRMS at `1.754e-5`. The additional weight-image
-comparison had a maximum NRMS of `2.718e-7`.
+comparison had a maximum NRMS of `2.718e-7`. Both engines' empty models
+were exact across the three backend comparisons.
+
+## Rested per-channel Briggs cube
+
+The `nearest-briggs` case from #2620 uses the public synthetic
+`refim_point.ms` fixture, five LSRK channels, nearest interpolation and
+`perchanweightdensity=True`. The timed row increases the grid from
+100² to 768² and keeps the remaining science controls unchanged.
+
+CASA 6.7.6.14 took 3.706 s, serial CPU/f64 took 3.715 s, four-worker CPU/f64
+took 3.391 s and Metal/f32 took 2.314 s. Each completed zero minor
+iterations. The CASA cube log records Major Cycle 1 twice around the
+single-subcube setup. Native logs record one measured major-cycle phase.
+
+All 18 comparisons passed with exact validity masks and metadata. The
+largest NRMS was `1.240e-7` on CPU and `1.533e-6` on Metal. Both
+`.sumwt` and `.model` matched exactly. The earlier ALMA fixture's
+Briggs-cube discrepancy remains in the first comparison record.

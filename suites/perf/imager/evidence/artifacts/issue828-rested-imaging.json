@@ -1294,9 +1294,14 @@
               "nrms": 2.5072091736077124e-07,
               "validity_mismatch_pixels": 0,
               "passed": true
+            },
+            "model": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
             }
           },
-          "product_count": 6,
+          "product_count": 7,
           "all_products_pass": true,
           "worst_product_nrms": 1.753851835262292e-05
         },
@@ -1351,9 +1356,14 @@
               "nrms": 2.5072091736077124e-07,
               "validity_mismatch_pixels": 0,
               "passed": true
+            },
+            "model": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
             }
           },
-          "product_count": 6,
+          "product_count": 7,
           "all_products_pass": true,
           "worst_product_nrms": 1.7538518350656865e-05
         },
@@ -1408,11 +1418,227 @@
               "nrms": 2.717469321511635e-07,
               "validity_mismatch_pixels": 0,
               "passed": true
+            },
+            "model": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
             }
           },
-          "product_count": 6,
+          "product_count": 7,
           "all_products_pass": true,
           "worst_product_nrms": 1.753851918934551e-05
+        }
+      }
+    },
+    "briggs_cube": {
+      "fixture": {
+        "name": "refim_point.ms",
+        "reference": "#2620 nearest-briggs"
+      },
+      "run_started_utc": "2026-12-09T23:21:55Z",
+      "request": {
+        "imsize": 768,
+        "cell": "8.0arcsec",
+        "specmode": "cube",
+        "niter": 0,
+        "interpolation": "nearest",
+        "width": 1,
+        "perchanweightdensity": true,
+        "spw": "0",
+        "nchan": 5,
+        "outframe": "LSRK",
+        "start": 0,
+        "interactive": false,
+        "weighting": "briggs"
+      },
+      "engines": {
+        "casa": {
+          "wall_seconds": 3.7059471659595147,
+          "process_cpu_seconds": 3.099551,
+          "peak_rss_bytes": 564183040,
+          "load_average_before": [
+            1.33544921875,
+            1.5576171875,
+            1.81396484375
+          ],
+          "host_cpu_percent_before": 242.4,
+          "major_cycle_log_numbers": [
+            1,
+            1
+          ],
+          "minor_iterations": 0
+        },
+        "cpu-serial": {
+          "wall_seconds": 3.71478716598358,
+          "process_cpu_seconds": 3.4453159999999996,
+          "peak_rss_bytes": 322535424,
+          "load_average_before": [
+            1.7099609375,
+            1.748046875,
+            1.85107421875
+          ],
+          "host_cpu_percent_before": 137.9,
+          "major_cycles": 1,
+          "minor_iterations": 0,
+          "workers": 1,
+          "backend": "cpu",
+          "precision": "f64",
+          "request_overrides": {
+            "backend": "cpu",
+            "gridprecision": "f64",
+            "parallel": false,
+            "stage_timing": true
+          },
+          "products": {
+            "image": {
+              "nrms": 6.934648355308595e-08,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "residual": {
+              "nrms": 6.934648355308595e-08,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "psf": {
+              "nrms": 1.2401538959579535e-07,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "pb": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "sumwt": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "model": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            }
+          },
+          "all_products_pass": true,
+          "product_count": 6,
+          "worst_product_nrms": 1.2401538959579535e-07
+        },
+        "cpu-parallel": {
+          "wall_seconds": 3.3910620409296826,
+          "process_cpu_seconds": 3.494873,
+          "peak_rss_bytes": 363511808,
+          "load_average_before": [
+            1.51171875,
+            1.67041015625,
+            1.796875
+          ],
+          "host_cpu_percent_before": 151.4,
+          "major_cycles": 1,
+          "minor_iterations": 0,
+          "workers": 4,
+          "backend": "cpu",
+          "precision": "f64",
+          "request_overrides": {
+            "backend": "cpu",
+            "gridprecision": "f64",
+            "parallel": true,
+            "stage_timing": true
+          },
+          "products": {
+            "image": {
+              "nrms": 6.934648355308595e-08,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "residual": {
+              "nrms": 6.934648355308595e-08,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "psf": {
+              "nrms": 1.2401538959579535e-07,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "pb": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "sumwt": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "model": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            }
+          },
+          "all_products_pass": true,
+          "product_count": 6,
+          "worst_product_nrms": 1.2401538959579535e-07
+        },
+        "metal": {
+          "wall_seconds": 2.313888542004861,
+          "process_cpu_seconds": 2.108625,
+          "peak_rss_bytes": 433242112,
+          "load_average_before": [
+            1.46533203125,
+            1.5654296875,
+            1.724609375
+          ],
+          "host_cpu_percent_before": 140.5,
+          "major_cycles": 1,
+          "minor_iterations": 0,
+          "workers": 1,
+          "backend": "metal",
+          "precision": "f32",
+          "request_overrides": {
+            "backend": "gpu",
+            "gridprecision": "f32",
+            "parallel": false,
+            "stage_timing": true
+          },
+          "products": {
+            "image": {
+              "nrms": 1.2710318752839703e-07,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "residual": {
+              "nrms": 1.2710318752839703e-07,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "psf": {
+              "nrms": 1.5330638532619852e-06,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "pb": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "sumwt": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "model": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            }
+          },
+          "all_products_pass": true,
+          "product_count": 6,
+          "worst_product_nrms": 1.5330638532619852e-06
         }
       }
     }
