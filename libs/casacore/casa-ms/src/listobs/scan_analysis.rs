@@ -2,10 +2,140 @@
 
 use super::*;
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
+#[derive(Debug, Default, Clone)]
+struct TimeGroup {
+    observation_id: i32,
+    array_id: i32,
+    scan_number: i32,
+    time: f64,
+    row_count: usize,
+    field_ids: BTreeSet<i32>,
+    field_names: BTreeSet<String>,
+    data_description_ids: BTreeSet<i32>,
+    spectral_window_ids: BTreeSet<i32>,
+    state_ids: BTreeSet<i32>,
+    report_interval_by_spw: BTreeMap<i32, (f64, usize)>,
+    exposure_sum_seconds: f64,
+    unflagged_row_sum: f64,
+}
+
+#[derive(Debug, Default)]
+struct SubScanAccumulator {
+    observation_id: i32,
+    array_id: i32,
+    scan_number: i32,
+    row_count: usize,
+    field_ids: BTreeSet<i32>,
+    field_names: BTreeSet<String>,
+    data_description_ids: BTreeSet<i32>,
+    spectral_window_ids: BTreeSet<i32>,
+    state_ids: BTreeSet<i32>,
+    report_interval_by_spw: BTreeMap<i32, (f64, usize)>,
+    exposure_sum_seconds: f64,
+    unflagged_row_sum: f64,
+}
+
+impl TimeGroup {
+    fn from_row(
+        row: &ScanRow,
+        field_name_lookup: &HashMap<i32, String>,
+        dd_to_spw: &HashMap<i32, i32>,
+        group_scan_by_field: bool,
+    ) -> Self {
+        let mut group = Self {
+            observation_id: row.observation_id,
+            array_id: row.array_id,
+            scan_number: row.scan_number,
+            time: row.time,
+            ..Self::default()
+        };
+        group.add_row(row, field_name_lookup, dd_to_spw, group_scan_by_field);
+        group
+    }
+
+    fn add_row(
+        &mut self,
+        row: &ScanRow,
+        field_name_lookup: &HashMap<i32, String>,
+        dd_to_spw: &HashMap<i32, i32>,
+        group_scan_by_field: bool,
+    ) {
+        self.row_count += row.count as usize;
+        self.field_ids.insert(row.field_id);
+        self.field_names.insert(
+            field_name_lookup
+                .get(&row.field_id)
+                .cloned()
+                .unwrap_or_else(|| format!("FIELD_{}", row.field_id)),
+        );
+        self.data_description_ids.insert(row.description);
+        if let Some(spw_id) = dd_to_spw.get(&row.description).copied() {
+            self.spectral_window_ids.insert(spw_id);
+            let entry = self
+                .report_interval_by_spw
+                .entry(spw_id)
+                .or_insert((0.0, 0));
+            entry.0 += if group_scan_by_field {
+                row.interval_seconds * f64::from(row.count)
+            } else {
+                row.exposure_seconds
+            };
+            entry.1 += row.count as usize;
+        }
+        self.state_ids.insert(row.intent_key);
+        self.exposure_sum_seconds += row.exposure_seconds;
+        self.unflagged_row_sum += row.unflagged_row_fraction;
+    }
+}
+
+impl SubScanAccumulator {
+    fn new(group: &TimeGroup) -> Self {
+        Self {
+            observation_id: group.observation_id,
+            array_id: group.array_id,
+            scan_number: group.scan_number,
+            row_count: group.row_count,
+            field_ids: group.field_ids.clone(),
+            field_names: group.field_names.clone(),
+            data_description_ids: group.data_description_ids.clone(),
+            spectral_window_ids: group.spectral_window_ids.clone(),
+            state_ids: group.state_ids.clone(),
+            report_interval_by_spw: group.report_interval_by_spw.clone(),
+            exposure_sum_seconds: group.exposure_sum_seconds,
+            unflagged_row_sum: group.unflagged_row_sum,
+        }
+    }
+
+    fn absorb(&mut self, group: &TimeGroup) {
+        self.row_count += group.row_count;
+        self.exposure_sum_seconds += group.exposure_sum_seconds;
+        self.field_ids.extend(group.field_ids.iter().copied());
+        self.field_names.extend(group.field_names.iter().cloned());
+        self.data_description_ids
+            .extend(group.data_description_ids.iter().copied());
+        self.spectral_window_ids
+            .extend(group.spectral_window_ids.iter().copied());
+        self.state_ids.extend(group.state_ids.iter().copied());
+        for (spw_id, (sum, count)) in &group.report_interval_by_spw {
+            let entry = self
+                .report_interval_by_spw
+                .entry(*spw_id)
+                .or_insert((0.0, 0));
+            entry.0 += *sum;
+            entry.1 += *count;
+        }
+        self.unflagged_row_sum += group.unflagged_row_sum;
+    }
+
+    fn matches_group(&self, group: &TimeGroup, group_scan_by_field: bool) -> bool {
+        self.observation_id == group.observation_id
+            && self.array_id == group.array_id
+            && self.scan_number == group.scan_number
+            && self.field_ids == group.field_ids
+            && (group_scan_by_field || self.data_description_ids == group.data_description_ids)
+    }
+}
+
 pub(super) fn summarize_scans<'a>(
     input: ScanRows,
     field_name_lookup: &HashMap<i32, String>,
@@ -13,140 +143,6 @@ pub(super) fn summarize_scans<'a>(
     intents: impl Fn(i32) -> &'a [String],
     (native_states, list_unflagged, group_scan_by_field): (bool, bool, bool),
 ) -> Vec<ScanSummary> {
-    #[derive(Debug, Default, Clone)]
-    struct TimeGroup {
-        observation_id: i32,
-        array_id: i32,
-        scan_number: i32,
-        time: f64,
-        row_count: usize,
-        field_ids: BTreeSet<i32>,
-        field_names: BTreeSet<String>,
-        data_description_ids: BTreeSet<i32>,
-        spectral_window_ids: BTreeSet<i32>,
-        state_ids: BTreeSet<i32>,
-        report_interval_by_spw: BTreeMap<i32, (f64, usize)>,
-        exposure_sum_seconds: f64,
-        unflagged_row_sum: f64,
-    }
-
-    #[derive(Debug, Default)]
-    struct SubScanAccumulator {
-        observation_id: i32,
-        array_id: i32,
-        scan_number: i32,
-        row_count: usize,
-        field_ids: BTreeSet<i32>,
-        field_names: BTreeSet<String>,
-        data_description_ids: BTreeSet<i32>,
-        spectral_window_ids: BTreeSet<i32>,
-        state_ids: BTreeSet<i32>,
-        report_interval_by_spw: BTreeMap<i32, (f64, usize)>,
-        exposure_sum_seconds: f64,
-        unflagged_row_sum: f64,
-    }
-
-    impl TimeGroup {
-        fn from_row(
-            row: &ScanRow,
-            field_name_lookup: &HashMap<i32, String>,
-            dd_to_spw: &HashMap<i32, i32>,
-            group_scan_by_field: bool,
-        ) -> Self {
-            let mut group = Self {
-                observation_id: row.observation_id,
-                array_id: row.array_id,
-                scan_number: row.scan_number,
-                time: row.time,
-                ..Self::default()
-            };
-            group.add_row(row, field_name_lookup, dd_to_spw, group_scan_by_field);
-            group
-        }
-
-        fn add_row(
-            &mut self,
-            row: &ScanRow,
-            field_name_lookup: &HashMap<i32, String>,
-            dd_to_spw: &HashMap<i32, i32>,
-            group_scan_by_field: bool,
-        ) {
-            self.row_count += row.count as usize;
-            self.field_ids.insert(row.field_id);
-            self.field_names.insert(
-                field_name_lookup
-                    .get(&row.field_id)
-                    .cloned()
-                    .unwrap_or_else(|| format!("FIELD_{}", row.field_id)),
-            );
-            self.data_description_ids.insert(row.description);
-            if let Some(spw_id) = dd_to_spw.get(&row.description).copied() {
-                self.spectral_window_ids.insert(spw_id);
-                let entry = self
-                    .report_interval_by_spw
-                    .entry(spw_id)
-                    .or_insert((0.0, 0));
-                entry.0 += if group_scan_by_field {
-                    row.interval_seconds * f64::from(row.count)
-                } else {
-                    row.exposure_seconds
-                };
-                entry.1 += row.count as usize;
-            }
-            self.state_ids.insert(row.intent_key);
-            self.exposure_sum_seconds += row.exposure_seconds;
-            self.unflagged_row_sum += row.unflagged_row_fraction;
-        }
-    }
-
-    impl SubScanAccumulator {
-        fn new(group: &TimeGroup) -> Self {
-            Self {
-                observation_id: group.observation_id,
-                array_id: group.array_id,
-                scan_number: group.scan_number,
-                row_count: group.row_count,
-                field_ids: group.field_ids.clone(),
-                field_names: group.field_names.clone(),
-                data_description_ids: group.data_description_ids.clone(),
-                spectral_window_ids: group.spectral_window_ids.clone(),
-                state_ids: group.state_ids.clone(),
-                report_interval_by_spw: group.report_interval_by_spw.clone(),
-                exposure_sum_seconds: group.exposure_sum_seconds,
-                unflagged_row_sum: group.unflagged_row_sum,
-            }
-        }
-
-        fn absorb(&mut self, group: &TimeGroup) {
-            self.row_count += group.row_count;
-            self.exposure_sum_seconds += group.exposure_sum_seconds;
-            self.field_ids.extend(group.field_ids.iter().copied());
-            self.field_names.extend(group.field_names.iter().cloned());
-            self.data_description_ids
-                .extend(group.data_description_ids.iter().copied());
-            self.spectral_window_ids
-                .extend(group.spectral_window_ids.iter().copied());
-            self.state_ids.extend(group.state_ids.iter().copied());
-            for (spw_id, (sum, count)) in &group.report_interval_by_spw {
-                let entry = self
-                    .report_interval_by_spw
-                    .entry(*spw_id)
-                    .or_insert((0.0, 0));
-                entry.0 += *sum;
-                entry.1 += *count;
-            }
-            self.unflagged_row_sum += group.unflagged_row_sum;
-        }
-
-        fn matches_group(&self, group: &TimeGroup, group_scan_by_field: bool) -> bool {
-            self.observation_id == group.observation_id
-                && self.array_id == group.array_id
-                && self.scan_number == group.scan_number
-                && self.field_ids == group.field_ids
-                && (group_scan_by_field || self.data_description_ids == group.data_description_ids)
-        }
-    }
-
     let ScanRows {
         mut rows,
         time_ranges: scan_time_ranges,
