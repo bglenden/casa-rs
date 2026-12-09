@@ -78,7 +78,7 @@
             0.041993333
           ],
           "mask_preparation_seconds_total": 0.122038333,
-          "worst_product_nrms": 9.385995830260659e-07,
+          "worst_product_nrms": 9.385995830260659e-7,
           "product_count": 7,
           "all_products_pass": true,
           "backend": "cpu",
@@ -91,22 +91,22 @@
           },
           "products": {
             "image": {
-              "nrms": 1.7663124437385244e-07,
+              "nrms": 1.7663124437385244e-7,
               "mask_mismatch": 0,
               "passed": true
             },
             "residual": {
-              "nrms": 9.385995830260659e-07,
+              "nrms": 9.385995830260659e-7,
               "mask_mismatch": 0,
               "passed": true
             },
             "psf": {
-              "nrms": 5.9291242740110287e-08,
+              "nrms": 5.9291242740110287e-8,
               "mask_mismatch": 0,
               "passed": true
             },
             "model": {
-              "nrms": 6.170828034883304e-08,
+              "nrms": 6.170828034883304e-8,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -145,7 +145,7 @@
             0.041658041
           ],
           "mask_preparation_seconds_total": 0.12097945900000001,
-          "worst_product_nrms": 9.385995830260659e-07,
+          "worst_product_nrms": 9.385995830260659e-7,
           "product_count": 7,
           "all_products_pass": true,
           "backend": "cpu",
@@ -159,22 +159,22 @@
           },
           "products": {
             "image": {
-              "nrms": 1.7663124437385244e-07,
+              "nrms": 1.7663124437385244e-7,
               "mask_mismatch": 0,
               "passed": true
             },
             "residual": {
-              "nrms": 9.385995830260659e-07,
+              "nrms": 9.385995830260659e-7,
               "mask_mismatch": 0,
               "passed": true
             },
             "psf": {
-              "nrms": 5.929124275491579e-08,
+              "nrms": 5.929124275491579e-8,
               "mask_mismatch": 0,
               "passed": true
             },
             "model": {
-              "nrms": 6.170828034883304e-08,
+              "nrms": 6.170828034883304e-8,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -213,7 +213,7 @@
             0.041935792
           ],
           "mask_preparation_seconds_total": 0.120749584,
-          "worst_product_nrms": 3.4907220360217334e-06,
+          "worst_product_nrms": 0.0000034907220360217334,
           "product_count": 7,
           "all_products_pass": true,
           "backend": "metal",
@@ -226,22 +226,22 @@
           },
           "products": {
             "image": {
-              "nrms": 1.7771432065818928e-07,
+              "nrms": 1.7771432065818928e-7,
               "mask_mismatch": 0,
               "passed": true
             },
             "residual": {
-              "nrms": 9.226156877299867e-07,
+              "nrms": 9.226156877299867e-7,
               "mask_mismatch": 0,
               "passed": true
             },
             "psf": {
-              "nrms": 3.4907220360217334e-06,
+              "nrms": 0.0000034907220360217334,
               "mask_mismatch": 0,
               "passed": true
             },
             "model": {
-              "nrms": 6.313444928093195e-08,
+              "nrms": 6.313444928093195e-8,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -361,12 +361,12 @@
           },
           "products": {
             "image": {
-              "nrms": 7.777315510131705e-06,
+              "nrms": 0.000007777315510131705,
               "mask_mismatch": 0,
               "passed": true
             },
             "residual": {
-              "nrms": 1.5281791991448767e-05,
+              "nrms": 0.000015281791991448767,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -376,7 +376,7 @@
               "passed": true
             },
             "model": {
-              "nrms": 1.27445495862705e-07,
+              "nrms": 1.27445495862705e-7,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -386,7 +386,7 @@
               "passed": true
             },
             "sumwt": {
-              "nrms": 6.737743737879718e-06,
+              "nrms": 0.000006737743737879718,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -436,12 +436,12 @@
           },
           "products": {
             "image": {
-              "nrms": 7.777315510131705e-06,
+              "nrms": 0.000007777315510131705,
               "mask_mismatch": 0,
               "passed": true
             },
             "residual": {
-              "nrms": 1.5281791991448767e-05,
+              "nrms": 0.000015281791991448767,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -451,7 +451,7 @@
               "passed": true
             },
             "model": {
-              "nrms": 1.27445495862705e-07,
+              "nrms": 1.27445495862705e-7,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -461,7 +461,7 @@
               "passed": true
             },
             "sumwt": {
-              "nrms": 6.737743737879718e-06,
+              "nrms": 0.000006737743737879718,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -510,12 +510,12 @@
           },
           "products": {
             "image": {
-              "nrms": 7.67540782808489e-06,
+              "nrms": 0.00000767540782808489,
               "mask_mismatch": 0,
               "passed": true
             },
             "residual": {
-              "nrms": 1.5114264373607961e-05,
+              "nrms": 0.000015114264373607961,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -525,7 +525,7 @@
               "passed": true
             },
             "model": {
-              "nrms": 1.27445495862705e-07,
+              "nrms": 1.27445495862705e-7,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -535,7 +535,7 @@
               "passed": true
             },
             "sumwt": {
-              "nrms": 6.737743737879718e-06,
+              "nrms": 0.000006737743737879718,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -645,12 +645,12 @@
           },
           "products": {
             "image": {
-              "nrms": 7.744951145692923e-06,
+              "nrms": 0.000007744951145692923,
               "mask_mismatch": 0,
               "passed": true
             },
             "residual": {
-              "nrms": 1.4921648957842476e-05,
+              "nrms": 0.000014921648957842476,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -660,7 +660,7 @@
               "passed": true
             },
             "model": {
-              "nrms": 1.27445495862705e-07,
+              "nrms": 1.27445495862705e-7,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -670,12 +670,12 @@
               "passed": true
             },
             "sumwt": {
-              "nrms": 6.737743737879718e-06,
+              "nrms": 0.000006737743737879718,
               "mask_mismatch": 0,
               "passed": true
             },
             "image.pbcor": {
-              "nrms": 9.8594031267325e-06,
+              "nrms": 0.0000098594031267325,
               "mask_mismatch": 0,
               "passed": true
             }
@@ -720,12 +720,12 @@
           },
           "products": {
             "image": {
-              "nrms": 7.744951145692923e-06,
+              "nrms": 0.000007744951145692923,
               "mask_mismatch": 0,
               "passed": true
             },
             "residual": {
-              "nrms": 1.4921648957842476e-05,
+              "nrms": 0.000014921648957842476,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -735,7 +735,7 @@
               "passed": true
             },
             "model": {
-              "nrms": 1.27445495862705e-07,
+              "nrms": 1.27445495862705e-7,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -745,12 +745,12 @@
               "passed": true
             },
             "sumwt": {
-              "nrms": 6.737743737879718e-06,
+              "nrms": 0.000006737743737879718,
               "mask_mismatch": 0,
               "passed": true
             },
             "image.pbcor": {
-              "nrms": 9.8594031267325e-06,
+              "nrms": 0.0000098594031267325,
               "mask_mismatch": 0,
               "passed": true
             }
@@ -794,12 +794,12 @@
           },
           "products": {
             "image": {
-              "nrms": 7.643970127453953e-06,
+              "nrms": 0.000007643970127453953,
               "mask_mismatch": 0,
               "passed": true
             },
             "residual": {
-              "nrms": 1.4748103673463687e-05,
+              "nrms": 0.000014748103673463687,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -809,7 +809,7 @@
               "passed": true
             },
             "model": {
-              "nrms": 1.27445495862705e-07,
+              "nrms": 1.27445495862705e-7,
               "mask_mismatch": 0,
               "passed": true
             },
@@ -819,12 +819,12 @@
               "passed": true
             },
             "sumwt": {
-              "nrms": 6.737743737879718e-06,
+              "nrms": 0.000006737743737879718,
               "mask_mismatch": 0,
               "passed": true
             },
             "image.pbcor": {
-              "nrms": 9.761877926486504e-06,
+              "nrms": 0.000009761877926486504,
               "mask_mismatch": 0,
               "passed": true
             }
@@ -1192,6 +1192,227 @@
             "parallel": false,
             "stage_timing": true
           }
+        }
+      }
+    },
+    "flat_sky": {
+      "fixture": {
+        "name": "Sunspot Band 6 flagged calibrated interferometer MS",
+        "recipe_evidence": "issue828-large-imaging.json flat_sky"
+      },
+      "run_started_utc": "2026-12-09T23:06:26Z",
+      "request": {
+        "datacolumn": "data",
+        "field": "0,3~40",
+        "spw": "0~3",
+        "phasecenter": 0,
+        "stokes": "I",
+        "specmode": "mfs",
+        "gridder": "mosaic",
+        "imsize": 768,
+        "cell": "0.4arcsec",
+        "weighting": "briggs",
+        "deconvolver": "hogbom",
+        "gain": 0.1,
+        "threshold": "0Jy",
+        "cyclefactor": 1,
+        "minpsffraction": 0.1,
+        "maxpsffraction": 0.8,
+        "interactive": false,
+        "parallel": false,
+        "pbcor": false,
+        "niter": 0,
+        "cycleniter": 25,
+        "savemodel": "none",
+        "normtype": "flatsky",
+        "robust": 1,
+        "mosweight": true,
+        "pblimit": 0.3
+      },
+      "engines": {
+        "casa": {
+          "wall_seconds": 75.17429333401378,
+          "process_cpu_seconds": 74.745196,
+          "peak_rss_bytes": 424394752,
+          "load_average_before": [
+            1.79931640625,
+            1.8349609375,
+            2.31396484375
+          ],
+          "host_cpu_percent_before": 217.7,
+          "major_cycles": 1,
+          "minor_iterations": 0
+        },
+        "cpu-serial": {
+          "wall_seconds": 33.55301774991676,
+          "process_cpu_seconds": 33.920552,
+          "peak_rss_bytes": 642973696,
+          "load_average_before": [
+            1.29296875,
+            1.64111328125,
+            2.115234375
+          ],
+          "host_cpu_percent_before": 119,
+          "major_cycles": 1,
+          "minor_iterations": 0,
+          "workers": 1,
+          "backend": "cpu",
+          "precision": "f64",
+          "request_overrides": {
+            "backend": "cpu",
+            "gridprecision": "f64",
+            "parallel": false,
+            "stage_timing": true
+          },
+          "products": {
+            "image": {
+              "nrms": 5.556686127742972e-06,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "residual": {
+              "nrms": 5.556686127742972e-06,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "psf": {
+              "nrms": 1.753851835262292e-05,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "sumwt": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "pb": {
+              "nrms": 1.2866579008154815e-07,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "weight": {
+              "nrms": 2.5072091736077124e-07,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            }
+          },
+          "product_count": 6,
+          "all_products_pass": true,
+          "worst_product_nrms": 1.753851835262292e-05
+        },
+        "cpu-parallel": {
+          "wall_seconds": 14.832308083074167,
+          "process_cpu_seconds": 37.357836,
+          "peak_rss_bytes": 679936000,
+          "load_average_before": [
+            1.474609375,
+            1.6123046875,
+            1.998046875
+          ],
+          "host_cpu_percent_before": 144.9,
+          "major_cycles": 1,
+          "minor_iterations": 0,
+          "workers": 4,
+          "backend": "cpu",
+          "precision": "f64",
+          "request_overrides": {
+            "backend": "cpu",
+            "gridprecision": "f64",
+            "parallel": true,
+            "stage_timing": true
+          },
+          "products": {
+            "image": {
+              "nrms": 5.556686127742972e-06,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "residual": {
+              "nrms": 5.556686127742972e-06,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "psf": {
+              "nrms": 1.7538518350656865e-05,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "sumwt": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "pb": {
+              "nrms": 1.2866579008154815e-07,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "weight": {
+              "nrms": 2.5072091736077124e-07,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            }
+          },
+          "product_count": 6,
+          "all_products_pass": true,
+          "worst_product_nrms": 1.7538518350656865e-05
+        },
+        "metal": {
+          "wall_seconds": 14.585412708926015,
+          "process_cpu_seconds": 9.862438000000001,
+          "peak_rss_bytes": 803635200,
+          "load_average_before": [
+            1.61865234375,
+            1.6171875,
+            1.9169921875
+          ],
+          "host_cpu_percent_before": 119.69999999999999,
+          "major_cycles": 1,
+          "minor_iterations": 0,
+          "workers": 1,
+          "backend": "metal",
+          "precision": "f32",
+          "request_overrides": {
+            "backend": "gpu",
+            "gridprecision": "f32",
+            "parallel": false,
+            "stage_timing": true
+          },
+          "products": {
+            "image": {
+              "nrms": 5.564410234499391e-06,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "residual": {
+              "nrms": 5.564410234499391e-06,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "psf": {
+              "nrms": 1.753851918934551e-05,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "sumwt": {
+              "nrms": 0,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "pb": {
+              "nrms": 1.1008262351733792e-07,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            },
+            "weight": {
+              "nrms": 2.717469321511635e-07,
+              "validity_mismatch_pixels": 0,
+              "passed": true
+            }
+          },
+          "product_count": 6,
+          "all_products_pass": true,
+          "worst_product_nrms": 1.753851918934551e-05
         }
       }
     }

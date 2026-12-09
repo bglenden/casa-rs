@@ -128,3 +128,13 @@ and 50 aggregate iterations across the domains. All 42 comparisons passed
 with exact product validity masks and metadata. The CLEAN masks were
 pixel-exact, with 225,625 main-field pixels and 237,529 outlier pixels.
 Worst NRMS was `2.144e-7` on both CPU runs and `2.402e-6` on Metal.
+
+## Rested flat-sky mosaic
+
+The 768² Sunspot Band 6 dirty mosaic used the same input and request as
+the earlier flat-sky row. Every provider completed one major pass and zero
+minor iterations. CASA 6.7.6.14 took 75.174 s, serial CPU/f64 took
+33.553 s, four-worker CPU/f64 took 14.832 s and Metal/f32 took 14.585 s.
+All 18 product comparisons passed with exact validity masks and metadata.
+The PSF had the largest NRMS at `1.754e-5`. The additional weight-image
+comparison had a maximum NRMS of `2.718e-7`.
