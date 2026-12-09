@@ -952,6 +952,10 @@ where
             };
             // Checked here, so that a value the surface refuses is named.
             if let Err(error) = crate::runtime::cli::checked_value(bundle, binding, &value) {
+                if let Some(combined) = combined_json_type_refusals(bundle, &request, name, &error)
+                {
+                    return refuse(&request.surface, combined, Some(name.clone()));
+                }
                 return refuse(&request.surface, error, Some(name.clone()));
             }
             overrides.values.insert(name.clone(), value);
@@ -1135,6 +1139,44 @@ fn open_session(request: OpenSessionRequest) -> Result<ParameterSession, String>
 
 /// The session `request` opens, or its refusal and the parameter the
 /// refusal names, if any.
+/// On a JSON refusal, combine only errors that are all covered by the
+/// pinned CASA type rules. The ordinary first error handles mixed refusals.
+fn combined_json_type_refusals(
+    bundle: &SurfaceContractBundle,
+    request: &TaskRunRequest,
+    first_name: &str,
+    first_error: &str,
+) -> Option<String> {
+    use crate::runtime::casa_type_diagnostics::{combine_type_refusals, type_refusal};
+
+    if request.values.len() < 2 || !request.typed_values.is_empty() {
+        return None;
+    }
+    let mut messages = Vec::new();
+    for (name, raw) in &request.values {
+        let binding = bundle.surface.bindings().iter().find(|b| b.name == *name)?;
+        let concept = bundle.catalog.concept(&binding.concept)?;
+        // A variant or a saturated numeric representation needs its original
+        // JSON spelling. Leave such a request to the usual parser.
+        if has_variant_domain(&concept.value_domain)
+            || raw
+                .as_f64()
+                .is_some_and(|value| value.abs() >= 9_223_372_036_854_775_808.0)
+        {
+            return None;
+        }
+        let value = ParameterValue::from_plain_json(raw)?;
+        if let Err(error) = crate::runtime::cli::checked_value(bundle, binding, &value) {
+            let exact = type_refusal(&request.surface, name, &value)?;
+            if error != exact || (name == first_name && error != first_error) {
+                return None;
+            }
+            messages.push((name.as_str(), exact));
+        }
+    }
+    combine_type_refusals(messages.iter().map(|(name, error)| (*name, error.as_str())))
+}
+
 fn apply_typed_values(
     bundle: &SurfaceContractBundle,
     request: &TaskRunRequest,
