@@ -34,7 +34,7 @@ pub mod weather;
 
 pub use subtable_id::SubtableId;
 
-use casa_tables::{SchemaError, TableSchema};
+use casa_tables::{ColumnSchema, SchemaError, TableSchema};
 
 use crate::column_def::{ColumnDef, required_column_schema};
 
@@ -74,7 +74,19 @@ pub(crate) fn required_columns_in_casacore_order(id: SubtableId) -> Vec<ColumnDe
 pub(crate) fn required_subtable_schema(id: SubtableId) -> Result<TableSchema, SchemaError> {
     let columns = required_columns_in_casacore_order(id)
         .iter()
-        .map(required_column_schema)
+        .map(|definition| {
+            if id == SubtableId::Pointing && definition.name == "TARGET" {
+                // MSPointing leaves TARGET's storage rank unspecified.
+                // Pointing calculations validate the polynomial shape separately.
+                Ok(ColumnSchema::array_variable(
+                    definition.name,
+                    definition.data_type,
+                    None,
+                ))
+            } else {
+                required_column_schema(definition)
+            }
+        })
         .collect::<Result<_, _>>()?;
     TableSchema::new(columns)
 }
