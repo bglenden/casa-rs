@@ -427,33 +427,50 @@ impl CompositeStorage {
         mapped: impl ExactSizeIterator<Item = Option<usize>>,
         unavailable: impl FnOnce() -> StorageError,
     ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
-        let origin = table_control::read_table_dat(&path.join(TABLE_CONTROL_FILE))?;
+        let mut path = path.to_path_buf();
+        let mut seen = HashSet::new();
+        let mut origin_rows = usize::MAX;
         let mut shapes = vec![None; mapped.len()];
-        if !origin
-            .table_desc
-            .columns
-            .iter()
-            .any(|descriptor| descriptor.col_name == column)
-        {
-            return Ok(shapes);
-        }
-        let source = Binding::of(&origin, column)?;
-        if matches!(
-            source.manager.type_name.as_str(),
-            "ForwardColumnEngine" | "ForwardColumnIndexedRowEngine"
-        ) {
-            // Avoid recursion through forwarding chains in this probe.
-            return Err(unavailable());
-        }
-        let origin_rows = origin.effective_row_count(path, None) as usize;
+        let origin = loop {
+            let TableDatResult::Plain(origin) =
+                read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))?
+            else {
+                return Err(unavailable());
+            };
+            if !origin
+                .table_desc
+                .columns
+                .iter()
+                .any(|descriptor| descriptor.col_name == column)
+            {
+                return Ok(shapes);
+            }
+            origin_rows = origin_rows.min(origin.effective_row_count(&path, None) as usize);
+            let source = Binding::of(&origin, column)?;
+            match source.manager.type_name.as_str() {
+                "ForwardColumnEngine" => {
+                    if !seen.insert(fs::canonicalize(&path)?) {
+                        return Err(unavailable());
+                    }
+                    let forwarded = source.columns[source.column];
+                    let target = super::virtual_forward::get_forward_table_name(
+                        &forwarded.keywords,
+                        &forwarded.col_name,
+                    )?;
+                    path = add_directory_for_link(&target, &path);
+                }
+                "ForwardColumnIndexedRowEngine" => return Err(unavailable()),
+                _ => break origin,
+            }
+        };
         let (slots, mapped_rows): (Vec<_>, Vec<_>) = mapped
             .enumerate()
             .filter_map(|(slot, row)| row.filter(|&row| row < origin_rows).map(|row| (slot, row)))
             .unzip();
         if !mapped_rows.is_empty() {
-            let origin = RetainedTableReadMetadata::open(path, origin)?;
+            let origin = RetainedTableReadMetadata::open(&path, origin)?;
             let selected =
-                self.plain_array_cell_shapes_uncached(path, &origin, column, &mapped_rows)?;
+                self.plain_array_cell_shapes_uncached(&path, &origin, column, &mapped_rows)?;
             for (slot, shape) in slots.into_iter().zip(selected) {
                 shapes[slot] = shape;
             }

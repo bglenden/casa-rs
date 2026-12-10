@@ -228,6 +228,16 @@ fn indexed_forward_shapes_follow_selected_rows_without_reading_tiles() {
         .unwrap()
         .save(TableOptions::new(&projection))
         .unwrap();
+    let first_hop = directory.path().join("first_hop");
+    let second_hop = directory.path().join("second_hop");
+    for (path, backing) in [(&first_hop, &origin), (&second_hop, &first_hop)] {
+        let mut forwarded = table(&[None, None, None], false);
+        forwarded.bind_forward_column("DATA", backing).unwrap();
+        forwarded
+            .save(TableOptions::new(path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+    }
+
     let mut count = 0;
     for entry in std::fs::read_dir(&origin).unwrap() {
         let entry = entry.unwrap();
@@ -240,6 +250,7 @@ fn indexed_forward_shapes_follow_selected_rows_without_reading_tiles() {
 
     for (name, backing, first, last) in [
         ("indexed", origin, vec![2, 3], vec![1, 4096]),
+        ("forwarded_indexed", second_hop, vec![2, 3], vec![1, 4096]),
         ("projected_indexed", projection, vec![1, 4096], vec![2, 3]),
     ] {
         let path = directory.path().join(name);
