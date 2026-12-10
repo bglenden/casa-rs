@@ -56,6 +56,9 @@ pub(in crate::observation_io) struct Msv2Update {
     /// MAIN's rows, each of which one grid cell addresses.
     rows: usize,
     writer: Mutex<Writer>,
+    /// Fixed sparse workspace of scratch columns present at session start.
+    /// Preparation checks this again on the reopened and locked handles.
+    standard_scratch_limits: [Option<usize>; STANDARD_SCRATCH_COLUMNS.len()],
 }
 
 /// The handle the updaters write through, and casacore's write lock on
@@ -173,16 +176,27 @@ impl Msv2Update {
             lock: None,
             live: 0,
         };
+        let standard_scratch_limits = STANDARD_SCRATCH_COLUMNS.map(|column| {
+            standard_scratch_workspace(writer.ms.main_table(), column, 0)
+                .ok()
+                .flatten()
+        });
         Ok(Self {
             observation,
             path,
             rows,
             writer: Mutex::new(writer),
+            standard_scratch_limits,
         })
     }
 
     pub(in crate::observation_io) fn observation(&self) -> &Msv2Observation {
         &self.observation
+    }
+
+    #[cfg(test)]
+    pub(in crate::observation_io) fn clear_lock_for_test(&self) {
+        drop(self.writer().lock.take());
     }
 
     /// Refuse, when the session opens and before anything is cleared or
@@ -196,7 +210,12 @@ impl Msv2Update {
     ) -> Result<(), ObservationError> {
         let writer = self.writer();
         let main = writer.ms.main_table();
-        refuse_unbounded(main, &self.observation, targets)?;
+        refuse_unbounded(
+            main,
+            &self.observation,
+            &self.standard_scratch_limits,
+            targets,
+        )?;
         if seeds_model(main, targets) {
             require_placed(&writer.ms, &self.observation)?;
         }
@@ -229,7 +248,12 @@ impl Msv2Update {
             writer.reopen(&self.path, self.rows)?;
             // A column another writer has made unbounded since the session
             // opened is refused before the clear, as under the lock below.
-            refuse_unbounded(writer.ms.main_table(), &self.observation, targets)?;
+            refuse_unbounded(
+                writer.ms.main_table(),
+                &self.observation,
+                &self.standard_scratch_limits,
+                targets,
+            )?;
             // The independent corrected seed can reject a physical DATA row
             // that was outside the requested selection. Stage it under the
             // write lock before clearing metadata for any target.
@@ -247,7 +271,12 @@ impl Msv2Update {
         // Again under MAIN's lock: another writer may have added a column
         // since the session opened. Its rows are those it opened with
         // (`hold`), which its grids place (`preflight`).
-        refuse_unbounded(ms.main_table(), &self.observation, targets)?;
+        refuse_unbounded(
+            ms.main_table(),
+            &self.observation,
+            &self.standard_scratch_limits,
+            targets,
+        )?;
         let mut corrected = self
             .independent_corrected(ms.main_table(), targets)?
             .map(|scratch| scratch.stage(ms.main_table()))
@@ -333,7 +362,7 @@ impl Msv2Update {
         let writer = self.writer();
         let main = writer.ms.main_table();
         let mut per_row = 6 * size_of::<usize>();
-        let mut tiles = 0;
+        let mut io_workspace = 0usize;
         let mut seeding = 0;
         let mut corrected_seeding = 0usize;
         let mut retained_corrected = 0usize;
@@ -345,7 +374,7 @@ impl Msv2Update {
             if let Some(scratch) =
                 StandardScratch::for_target(main, &self.observation, target, creates(main, target))?
             {
-                tiles += 2 * scratch.tile_bytes();
+                io_workspace += 2 * scratch.tile_bytes();
                 headers = headers.saturating_add(scratch.installed_header_bytes());
                 if target.variable == "CORRECTED_DATA" {
                     corrected_seeding = scratch.seeding_bytes();
@@ -361,11 +390,20 @@ impl Msv2Update {
             } else {
                 "DATA"
             };
+            if let Some(workspace) = bounded_standard_scratch_workspace(
+                main,
+                stored,
+                &self.standard_scratch_limits,
+                rows,
+            )? {
+                io_workspace = io_workspace.saturating_add(workspace);
+                continue;
+            }
             let staged = 2 * main
                 .array_column_tile_bytes(stored)
                 .map_err(|error| super::storage(crate::MsError::from(error)))?
                 .unwrap_or(0);
-            tiles += staged;
+            io_workspace += staged;
             if target.variable == "MODEL_DATA" && creates(main, target) {
                 seeding = staged
                     .saturating_add(tiled_update::mixed_model_seed_map_bytes(&self.observation));
@@ -378,7 +416,7 @@ impl Msv2Update {
             corrected_seeding.max(model_seeding.saturating_add(retained_corrected));
         Ok(rows
             .saturating_mul(per_row)
-            .saturating_add(tiles)
+            .saturating_add(io_workspace)
             .max(seeding.max(independent_seeding))
             .saturating_add(headers)
             .saturating_add(WRITE_STAGING_BYTES))
@@ -549,16 +587,26 @@ fn seeds_model(main: &casa_tables::Table, targets: &[ResolvedTarget]) -> bool {
 
 /// Refuse a target whose column cannot be written in place in bounded
 /// memory. A StandardStMan-backed input can create and seed an
-/// independently tiled model. Other destinations follow the usual tiled
-/// update and storage-clone rule.
+/// independently tiled scratch column. Existing StandardStMan scratch
+/// columns can use the selected-row writer.
 fn refuse_unbounded(
     main: &casa_tables::Table,
     observation: &Msv2Observation,
+    standard_scratch_limits: &[Option<usize>; STANDARD_SCRATCH_COLUMNS.len()],
     targets: &[ResolvedTarget],
 ) -> Result<(), ObservationError> {
     for target in targets {
         let created = creates(main, target);
-        if StandardScratch::for_target(main, observation, target, created)?.is_some() {
+        if StandardScratch::for_target(main, observation, target, created)?.is_some()
+            || (!created
+                && bounded_standard_scratch_workspace(
+                    main,
+                    &target.variable,
+                    standard_scratch_limits,
+                    0,
+                )?
+                .is_some())
+        {
             continue;
         }
         if let Some(reason) =
@@ -571,6 +619,61 @@ fn refuse_unbounded(
         }
     }
     Ok(())
+}
+
+const STANDARD_SCRATCH_COLUMNS: [&str; 2] = ["MODEL_DATA", "CORRECTED_DATA"];
+
+fn is_standard_scratch(main: &casa_tables::Table, column: &str) -> bool {
+    STANDARD_SCRATCH_COLUMNS.contains(&column)
+        && main
+            .schema()
+            .and_then(|schema| schema.column(column))
+            .and_then(|column| column.data_type())
+            == Some(casa_core::PrimitiveType::Complex32)
+        && main.data_manager_info().iter().any(|manager| {
+            manager.dm_type == "StandardStMan" && manager.columns.iter().any(|name| name == column)
+        })
+}
+
+fn standard_scratch_workspace(
+    main: &casa_tables::Table,
+    column: &str,
+    rows: usize,
+) -> Result<Option<usize>, ObservationError> {
+    if !is_standard_scratch(main, column) {
+        return Ok(None);
+    }
+    main.column_accessor(column)
+        .and_then(|column| column.standard_array_write_workspace_bytes(rows))
+        .map_err(storage)
+}
+
+/// A column that became StandardStMan after opening, or now has a larger
+/// index or bucket workspace, cannot use the session's existing allowance.
+fn bounded_standard_scratch_workspace(
+    main: &casa_tables::Table,
+    column: &str,
+    limits: &[Option<usize>; STANDARD_SCRATCH_COLUMNS.len()],
+    rows: usize,
+) -> Result<Option<usize>, ObservationError> {
+    let Some(initial) = STANDARD_SCRATCH_COLUMNS
+        .iter()
+        .position(|name| *name == column)
+        .and_then(|slot| limits[slot])
+    else {
+        return Ok(None);
+    };
+    let Some(fixed) = standard_scratch_workspace(main, column, 0)? else {
+        return Ok(None);
+    };
+    if fixed > initial {
+        return Ok(None);
+    }
+    if rows == 0 {
+        return Ok(Some(initial));
+    }
+    let current = standard_scratch_workspace(main, column, rows)?;
+    Ok(current.map(|total| initial.saturating_add(total.saturating_sub(fixed))))
 }
 
 /// Whether a data manager stores MAIN's `column`.
@@ -805,7 +908,19 @@ impl Msv2Updater<'_> {
             .collect();
         let unaddressed = cells.iter().filter(|row| **row == NO_ROW).count();
         let mut writer = self.update.writer();
+        let reacquired = writer.lock.is_none();
         writer.hold(&self.update.path, self.update.rows)?;
+        if reacquired
+            && let Err(error) = refuse_unbounded(
+                writer.ms.main_table(),
+                &self.update.observation,
+                &self.update.standard_scratch_limits,
+                &self.targets,
+            )
+        {
+            drop(writer.lock.take());
+            return Err(error);
+        }
         let Writer { ms, lock, .. } = &mut *writer;
         if !present.is_empty() {
             let mut fallbacks: Vec<(&Column, &PatchValues<'_>)> = Vec::new();
@@ -849,6 +964,9 @@ impl Msv2Updater<'_> {
                     columns.push(cells);
                 }
                 let rows: Vec<usize> = present.iter().map(|(_, row)| *row).collect();
+                let standard_scratch = fallbacks
+                    .iter()
+                    .any(|(column, _)| is_standard_scratch(ms.main_table(), &column.name));
                 mutate(
                     ms,
                     lock,
@@ -871,15 +989,16 @@ impl Msv2Updater<'_> {
                                     ),
                                 })
                                 .collect();
-                            session
-                                .write_mutation_batch(
-                                    writer,
-                                    MeasurementSetMutationBatch {
-                                        row_indices: rows[written..end].to_vec(),
-                                        columns: batch_columns,
-                                    },
-                                )
-                                .map_err(storage)?;
+                            let batch = MeasurementSetMutationBatch {
+                                row_indices: rows[written..end].to_vec(),
+                                columns: batch_columns,
+                            };
+                            if standard_scratch {
+                                session.write_bounded_mutation_batch(writer, batch)
+                            } else {
+                                session.write_mutation_batch(writer, batch)
+                            }
+                            .map_err(storage)?;
                             written = end;
                         }
                         Ok(())
@@ -1012,16 +1131,21 @@ fn column_cells(
         .filter(|(_, partly)| **partly)
         .map(|((_, row), _)| *row)
         .collect();
+    let shape = [window.correlations, window.channels];
+    let main = ms.main_table();
     let mut stored = if rows.is_empty() {
         Vec::new()
     } else {
-        ms.main_table()
-            .column_accessor(&column.name)
-            .and_then(|cells| cells.array_cells_owned_uncached(&rows))
-            .map_err(|error| super::storage(crate::MsError::from(error)))?
+        let cells = main.column_accessor(&column.name).map_err(storage)?;
+        if is_standard_scratch(main, &column.name) {
+            cells
+                .read_standard_array_cells_with_shape(&rows, &shape)
+                .map_err(storage)?
+        } else {
+            cells.array_cells_owned_uncached(&rows).map_err(storage)?
+        }
     }
     .into_iter();
-    let shape = [window.correlations, window.channels];
     let mut cells = Vec::with_capacity(present.len());
     for (&(sample, _), partly) in present.iter().zip(partly) {
         let stored = partly
@@ -1228,5 +1352,119 @@ fn float(value: ArrayValue) -> Result<ArrayD<f32>, ObservationError> {
     match value {
         ArrayValue::Float32(cell) => Ok(cell),
         _ => Err(super::invalid("a weight cell is not float32")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::fs::File;
+    use std::path::Path;
+
+    use casa_core::{ArrayValue, PrimitiveType, Value};
+    use casa_observation::{
+        AccessRequest, BatchBuffers, CorrelationRequest, FieldSelection, Grouping, PartitionId,
+        PatchValues, ReadEvent, Roles, TimeSelection, UpdateTarget, WeightRequest, WritableRole,
+    };
+    use casa_tables::{ColumnBinding, ColumnSchema, DataManagerKind, Table, TableOptions};
+    use flate2::read::GzDecoder;
+    use ndarray::{Array3, ArrayD, IxDyn};
+    use num_complex::Complex32;
+    use tar::Archive;
+
+    use crate::observation_io::{OpenOptions, open_update};
+
+    #[test]
+    fn reacquired_lock_revalidates_changed_standard_scratch() {
+        let root = tempfile::tempdir().expect("root");
+        let archive =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ms_trial/ms_trial.ms.tgz");
+        Archive::new(GzDecoder::new(File::open(archive).expect("fixture")))
+            .unpack(root.path())
+            .expect("unpack");
+        let path = root.path().join("ms_trial.ms");
+
+        // Ensure MODEL_DATA exists in StandardStMan so the session starts bounded.
+        let mut main = Table::open(TableOptions::new(&path)).expect("open MAIN");
+        let shape = main
+            .column_accessor("DATA")
+            .expect("DATA")
+            .array_shapes_uncached(&[0])
+            .expect("DATA shape")[0]
+            .clone()
+            .expect("defined DATA shape");
+        if !main.schema().expect("schema").contains_column("MODEL_DATA") {
+            let zeros = Value::Array(ArrayValue::Complex32(ArrayD::zeros(IxDyn(&shape))));
+            main.add_column(
+                ColumnSchema::array_variable("MODEL_DATA", PrimitiveType::Complex32, Some(2)),
+                Some(zeros),
+            )
+            .expect("add MODEL_DATA");
+        }
+        main.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .expect("save MAIN in StandardStMan");
+
+        let target = UpdateTarget::new("model", WritableRole::Visibilities);
+        let session = open_update(&path, &OpenOptions::default(), &[target]).expect("session");
+        let request = AccessRequest {
+            partitions: vec![PartitionId(0)],
+            data_group: "base".to_string(),
+            roles: Roles::ALL,
+            channels: 0..shape[1],
+            times: TimeSelection::All,
+            fields: FieldSelection::All,
+            weights: WeightRequest::Stored,
+            correlations: CorrelationRequest::ALL,
+            grouping: Grouping::None,
+            batch_bytes: usize::MAX,
+        };
+        let mut traversal = session.observation().bind_read(&request).expect("bind");
+        let mut updater = session.updater(&request, &[0]).expect("updater");
+        let mut buffers = BatchBuffers::default();
+        let batch = loop {
+            match traversal.next(&mut buffers).expect("next") {
+                Some(ReadEvent::Batch(batch)) => break batch,
+                Some(_) => continue,
+                None => panic!("expected visibility batch"),
+            }
+        };
+
+        // Simulate a prior failed write releasing MAIN's lock while updater stays live.
+        session.clear_lock_for_test();
+
+        // Externally move MODEL_DATA to StManAipsIO so it is no longer in-place writable.
+        let main = Table::open(TableOptions::new(&path)).expect("reopen MAIN");
+        let bindings: HashMap<String, ColumnBinding> = main
+            .schema()
+            .expect("schema")
+            .columns()
+            .iter()
+            .map(|col| {
+                let dm = if col.name() == "MODEL_DATA" {
+                    DataManagerKind::StManAipsIO
+                } else {
+                    DataManagerKind::StandardStMan
+                };
+                (
+                    col.name().to_string(),
+                    ColumnBinding {
+                        data_manager: dm,
+                        tile_shape: None,
+                    },
+                )
+            })
+            .collect();
+        main.save_with_bindings(TableOptions::new(&path), &bindings)
+            .expect("relayout MODEL_DATA to StManAipsIO");
+
+        let patch = Array3::from_elem(batch.shape(), Complex32::new(1.0, 0.0));
+        let err = updater
+            .write(&batch, &[PatchValues::visibilities(patch.view())])
+            .expect_err("re-acquired lock must refuse changed layout");
+        let reason = format!("{err:?}");
+        assert!(
+            reason.contains("MODEL_DATA") && reason.contains("in place"),
+            "{reason}"
+        );
     }
 }

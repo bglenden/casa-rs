@@ -331,6 +331,30 @@ fn an_msv2_updater_holds_at_most_its_bound() {
             None,
         );
     }
+    {
+        use casa_tables::{DataManagerKind, Table, TableOptions};
+
+        let mut main = Table::open(TableOptions::new(&path)).expect("MAIN");
+        main.rows().expect("load MAIN before changing storage");
+        main.prepare_write()
+            .save_with_bindings(
+                TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan),
+                &Default::default(),
+            )
+            .expect("store the existing scratch columns in StandardStMan");
+    }
+    {
+        let targets =
+            ["model", "corrected"].map(|name| UpdateTarget::new(name, WritableRole::Visibilities));
+        let session = open_update(&path, &OpenOptions::default(), &targets).expect("session");
+        let window = request(&session, 4..20, 1);
+        let patches = patches(&session, &window, true);
+        check(
+            "existing StandardStMan targets, a masked window",
+            measure(&session, &window, &[0, 1], &patches),
+            None,
+        );
+    }
     check_packed_mutation_footprint(root.path(), &mut breaches);
     assert!(breaches.is_empty(), "{breaches:#?}");
 }

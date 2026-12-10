@@ -12,6 +12,61 @@ type SparseArrayColumns<'a> = Vec<Option<Vec<(usize, Option<&'a ArrayValue>)>>>;
 type SparseScalarRowValues = Vec<(usize, Option<ScalarValue>)>;
 type SparseScalarColumns = Vec<Option<SparseScalarRowValues>>;
 
+impl TableWritePlan<'_> {
+    /// Persist the data-manager groups containing `columns`.
+    pub fn save_selected_columns(&mut self, columns: &[&str]) -> Result<(), TableError> {
+        self.validate_selection(columns, &[])?;
+        let auto_unlock = self
+            .table
+            .begin_plan_write("save selected columns", self.write_lock)?;
+        let result = self.table.persist_selected_columns_in_place(columns);
+        if result.is_ok() {
+            self.table.observe_guard_publication(self.write_lock);
+        }
+        self.table.finish_write_operation(auto_unlock, result)
+    }
+
+    /// Persist the selected rows within the data-manager groups containing
+    /// `columns`.
+    pub fn save_selected_rows(
+        &mut self,
+        columns: &[&str],
+        rows: &[usize],
+    ) -> Result<(), TableError> {
+        self.save_selected_rows_with_standard_rewrite(columns, rows, true)
+    }
+
+    /// Persist selected rows, refusing unsupported StandardStMan updates
+    /// that would otherwise load and rewrite an entire manager group.
+    #[doc(hidden)]
+    pub fn save_selected_rows_without_standard_rewrite(
+        &mut self,
+        columns: &[&str],
+        rows: &[usize],
+    ) -> Result<(), TableError> {
+        self.save_selected_rows_with_standard_rewrite(columns, rows, false)
+    }
+
+    fn save_selected_rows_with_standard_rewrite(
+        &mut self,
+        columns: &[&str],
+        rows: &[usize],
+        allow_standard_rewrite: bool,
+    ) -> Result<(), TableError> {
+        self.validate_selection(columns, rows)?;
+        let auto_unlock = self
+            .table
+            .begin_plan_write("save selected rows", self.write_lock)?;
+        let result = self
+            .table
+            .persist_selected_rows(columns, rows, true, allow_standard_rewrite);
+        if result.is_ok() {
+            self.table.observe_guard_publication(self.write_lock);
+        }
+        self.table.finish_write_operation(auto_unlock, result)
+    }
+}
+
 impl Table {
     /// Prepare a validated persistence scope.
     ///

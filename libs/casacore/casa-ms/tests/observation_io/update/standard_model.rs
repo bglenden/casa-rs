@@ -125,6 +125,59 @@ fn standardstman_data_seeds_corrected_values_alongside_a_new_model() {
     }
 }
 
+#[test]
+fn existing_standardstman_scratch_columns_keep_unselected_values() {
+    let root = tempfile::tempdir().expect("root");
+    let path = fixture(root.path(), "ms_trial.ms");
+    let targets = ["corrected", "model"].map(|group| UpdateTarget {
+        create: true,
+        ..UpdateTarget::new(group, WritableRole::Visibilities)
+    });
+    let session = open_update(&path, &OpenOptions::default(), &targets).expect("seed session");
+    let prior = [Complex32::new(5.0, -1.0), Complex32::new(0.5, -2.0)];
+    pass(&session, &request(0..8, 1 << 20), &[0, 1], |batch| {
+        prior
+            .iter()
+            .map(|&value| Owned::Visibilities(Array3::from_elem(batch.shape(), value)))
+            .collect()
+    })
+    .expect("fill both scratch columns");
+    drop(session);
+    relayout(&path, &[], DataManagerKind::StandardStMan);
+
+    let base = read(&path, "base", 0..8);
+    let selected = ["CORRECTED_DATA", "MODEL_DATA"];
+    let opened = MeasurementSet::open(&path).expect("reopen MAIN");
+    let managers = opened.main_table().data_manager_info();
+    for column in selected {
+        assert!(managers.iter().any(|manager| {
+            manager.dm_type == "StandardStMan" && manager.columns.iter().any(|name| name == column)
+        }));
+    }
+    drop(opened);
+
+    let patch = [Complex32::new(-2.0, 3.0), Complex32::new(0.25, 0.75)];
+    let targets =
+        ["corrected", "model"].map(|group| UpdateTarget::new(group, WritableRole::Visibilities));
+    let session = open_update(&path, &OpenOptions::default(), &targets).expect("update session");
+    pass(&session, &request(1..2, 1 << 20), &[0, 1], |batch| {
+        patch
+            .iter()
+            .map(|&value| Owned::Visibilities(Array3::from_elem(batch.shape(), value)))
+            .collect()
+    })
+    .expect("patch an existing channel in both scratch columns");
+    drop(session);
+    assert_eq!(read(&path, "base", 0..8), base);
+    for (index, group) in ["corrected", "model"].into_iter().enumerate() {
+        for sample in read(&path, group, 0..8).values() {
+            let mut expected = [prior[index]; 32];
+            expected[4..8].fill(patch[index]);
+            assert_eq!(sample.values, expected);
+        }
+    }
+}
+
 fn mixed_standard_data(root: &std::path::Path) -> (std::path::PathBuf, Vec<i32>) {
     use casa_core::{ArrayValue, ScalarValue, Value};
     use casa_ms::SubtableId;
