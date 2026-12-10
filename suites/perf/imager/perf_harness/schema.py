@@ -1538,9 +1538,12 @@ def _validate_result_command(value: Any, *, source: str) -> None:
     command = _require_dict(value, source)
     kind = command.get("kind", "legacy_benchmark_script")
     if kind == "legacy_benchmark_script":
-        _allowed_fields(command, {"kind", "argv", "env"}, source)
+        _allowed_fields(command, {"kind", "argv", "env", "evidence_storage"}, source)
         _string_list_allow_empty(command.get("argv"), f"{source}: argv")
         _validate_string_map(command.get("env"), f"{source}: env")
+        requirement = command.get("evidence_storage")
+        if requirement is not None:
+            _validate_evidence_storage(requirement, source=f"{source}: evidence_storage")
         return
     if kind != "casa_tclean_protocol":
         raise ContractError(f"{source}: unsupported command kind {kind!r}")
