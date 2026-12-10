@@ -544,247 +544,10 @@ fn byte_order_to_tag(byte_order: ByteOrder) -> u8 {
 }
 
 #[cfg(has_casacore_cpp)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
 fn value_to_payload(value: &Value) -> Result<FfiPayload, AipsIoCrossError> {
     match value {
-        Value::Scalar(s) => Ok(match s {
-            ScalarValue::Bool(v) => FfiPayload {
-                primitive: PrimitiveType::Bool,
-                is_array: false,
-                payload: vec![u8::from(*v)],
-                offsets: vec![],
-            },
-            ScalarValue::UInt8(v) => FfiPayload {
-                primitive: PrimitiveType::UInt8,
-                is_array: false,
-                payload: vec![*v],
-                offsets: vec![],
-            },
-            ScalarValue::UInt16(v) => FfiPayload {
-                primitive: PrimitiveType::UInt16,
-                is_array: false,
-                payload: v.to_le_bytes().to_vec(),
-                offsets: vec![],
-            },
-            ScalarValue::UInt32(v) => FfiPayload {
-                primitive: PrimitiveType::UInt32,
-                is_array: false,
-                payload: v.to_le_bytes().to_vec(),
-                offsets: vec![],
-            },
-            ScalarValue::Int16(v) => FfiPayload {
-                primitive: PrimitiveType::Int16,
-                is_array: false,
-                payload: v.to_le_bytes().to_vec(),
-                offsets: vec![],
-            },
-            ScalarValue::Int32(v) => FfiPayload {
-                primitive: PrimitiveType::Int32,
-                is_array: false,
-                payload: v.to_le_bytes().to_vec(),
-                offsets: vec![],
-            },
-            ScalarValue::Int64(v) => FfiPayload {
-                primitive: PrimitiveType::Int64,
-                is_array: false,
-                payload: v.to_le_bytes().to_vec(),
-                offsets: vec![],
-            },
-            ScalarValue::Float32(v) => FfiPayload {
-                primitive: PrimitiveType::Float32,
-                is_array: false,
-                payload: v.to_bits().to_le_bytes().to_vec(),
-                offsets: vec![],
-            },
-            ScalarValue::Float64(v) => FfiPayload {
-                primitive: PrimitiveType::Float64,
-                is_array: false,
-                payload: v.to_bits().to_le_bytes().to_vec(),
-                offsets: vec![],
-            },
-            ScalarValue::Complex32(v) => {
-                let mut payload = Vec::with_capacity(8);
-                payload.extend_from_slice(&v.re.to_bits().to_le_bytes());
-                payload.extend_from_slice(&v.im.to_bits().to_le_bytes());
-                FfiPayload {
-                    primitive: PrimitiveType::Complex32,
-                    is_array: false,
-                    payload,
-                    offsets: vec![],
-                }
-            }
-            ScalarValue::Complex64(v) => {
-                let mut payload = Vec::with_capacity(16);
-                payload.extend_from_slice(&v.re.to_bits().to_le_bytes());
-                payload.extend_from_slice(&v.im.to_bits().to_le_bytes());
-                FfiPayload {
-                    primitive: PrimitiveType::Complex64,
-                    is_array: false,
-                    payload,
-                    offsets: vec![],
-                }
-            }
-            ScalarValue::String(v) => FfiPayload {
-                primitive: PrimitiveType::String,
-                is_array: false,
-                payload: v.as_bytes().to_vec(),
-                offsets: vec![0, v.len() as u32],
-            },
-        }),
-        Value::Array(arr) => {
-            if arr.ndim() != 1 {
-                return Err(AipsIoCrossError::UnsupportedValue(
-                    "cross-check supports rank-1 arrays only",
-                ));
-            }
-
-            Ok(match arr {
-                ArrayValue::Bool(values) => FfiPayload {
-                    primitive: PrimitiveType::Bool,
-                    is_array: true,
-                    payload: values.iter().map(|v| u8::from(*v)).collect(),
-                    offsets: vec![],
-                },
-                ArrayValue::UInt8(values) => FfiPayload {
-                    primitive: PrimitiveType::UInt8,
-                    is_array: true,
-                    payload: values.iter().copied().collect(),
-                    offsets: vec![],
-                },
-                ArrayValue::UInt16(values) => {
-                    let mut payload = Vec::with_capacity(values.len() * 2);
-                    for value in values {
-                        payload.extend_from_slice(&value.to_le_bytes());
-                    }
-                    FfiPayload {
-                        primitive: PrimitiveType::UInt16,
-                        is_array: true,
-                        payload,
-                        offsets: vec![],
-                    }
-                }
-                ArrayValue::UInt32(values) => {
-                    let mut payload = Vec::with_capacity(values.len() * 4);
-                    for value in values {
-                        payload.extend_from_slice(&value.to_le_bytes());
-                    }
-                    FfiPayload {
-                        primitive: PrimitiveType::UInt32,
-                        is_array: true,
-                        payload,
-                        offsets: vec![],
-                    }
-                }
-                ArrayValue::Int16(values) => {
-                    let mut payload = Vec::with_capacity(values.len() * 2);
-                    for value in values {
-                        payload.extend_from_slice(&value.to_le_bytes());
-                    }
-                    FfiPayload {
-                        primitive: PrimitiveType::Int16,
-                        is_array: true,
-                        payload,
-                        offsets: vec![],
-                    }
-                }
-                ArrayValue::Int32(values) => {
-                    let mut payload = Vec::with_capacity(values.len() * 4);
-                    for value in values {
-                        payload.extend_from_slice(&value.to_le_bytes());
-                    }
-                    FfiPayload {
-                        primitive: PrimitiveType::Int32,
-                        is_array: true,
-                        payload,
-                        offsets: vec![],
-                    }
-                }
-                ArrayValue::Int64(values) => {
-                    let mut payload = Vec::with_capacity(values.len() * 8);
-                    for value in values {
-                        payload.extend_from_slice(&value.to_le_bytes());
-                    }
-                    FfiPayload {
-                        primitive: PrimitiveType::Int64,
-                        is_array: true,
-                        payload,
-                        offsets: vec![],
-                    }
-                }
-                ArrayValue::Float32(values) => {
-                    let mut payload = Vec::with_capacity(values.len() * 4);
-                    for value in values {
-                        payload.extend_from_slice(&value.to_bits().to_le_bytes());
-                    }
-                    FfiPayload {
-                        primitive: PrimitiveType::Float32,
-                        is_array: true,
-                        payload,
-                        offsets: vec![],
-                    }
-                }
-                ArrayValue::Float64(values) => {
-                    let mut payload = Vec::with_capacity(values.len() * 8);
-                    for value in values {
-                        payload.extend_from_slice(&value.to_bits().to_le_bytes());
-                    }
-                    FfiPayload {
-                        primitive: PrimitiveType::Float64,
-                        is_array: true,
-                        payload,
-                        offsets: vec![],
-                    }
-                }
-                ArrayValue::Complex32(values) => {
-                    let mut payload = Vec::with_capacity(values.len() * 8);
-                    for value in values {
-                        payload.extend_from_slice(&value.re.to_bits().to_le_bytes());
-                        payload.extend_from_slice(&value.im.to_bits().to_le_bytes());
-                    }
-                    FfiPayload {
-                        primitive: PrimitiveType::Complex32,
-                        is_array: true,
-                        payload,
-                        offsets: vec![],
-                    }
-                }
-                ArrayValue::Complex64(values) => {
-                    let mut payload = Vec::with_capacity(values.len() * 16);
-                    for value in values {
-                        payload.extend_from_slice(&value.re.to_bits().to_le_bytes());
-                        payload.extend_from_slice(&value.im.to_bits().to_le_bytes());
-                    }
-                    FfiPayload {
-                        primitive: PrimitiveType::Complex64,
-                        is_array: true,
-                        payload,
-                        offsets: vec![],
-                    }
-                }
-                ArrayValue::String(values) => {
-                    let mut payload = Vec::new();
-                    let mut offsets = Vec::with_capacity(values.len() + 1);
-                    offsets.push(0);
-                    let mut cumulative = 0_u32;
-                    for value in values {
-                        payload.extend_from_slice(value.as_bytes());
-                        cumulative = cumulative.checked_add(value.len() as u32).ok_or(
-                            AipsIoCrossError::UnsupportedValue("string payload too large"),
-                        )?;
-                        offsets.push(cumulative);
-                    }
-                    FfiPayload {
-                        primitive: PrimitiveType::String,
-                        is_array: true,
-                        payload,
-                        offsets,
-                    }
-                }
-            })
-        }
+        Value::Scalar(value) => Ok(scalar_payload(value)),
+        Value::Array(value) => array_payload(value),
         Value::Record(_) => Err(AipsIoCrossError::UnsupportedValue(
             "record values are not part of primitive AipsIO cross-checks",
         )),
@@ -792,6 +555,247 @@ fn value_to_payload(value: &Value) -> Result<FfiPayload, AipsIoCrossError> {
             "table references are not part of primitive AipsIO cross-checks",
         )),
     }
+}
+
+#[cfg(has_casacore_cpp)]
+fn scalar_payload(value: &ScalarValue) -> FfiPayload {
+    match value {
+        ScalarValue::Bool(v) => FfiPayload {
+            primitive: PrimitiveType::Bool,
+            is_array: false,
+            payload: vec![u8::from(*v)],
+            offsets: vec![],
+        },
+        ScalarValue::UInt8(v) => FfiPayload {
+            primitive: PrimitiveType::UInt8,
+            is_array: false,
+            payload: vec![*v],
+            offsets: vec![],
+        },
+        ScalarValue::UInt16(v) => FfiPayload {
+            primitive: PrimitiveType::UInt16,
+            is_array: false,
+            payload: v.to_le_bytes().to_vec(),
+            offsets: vec![],
+        },
+        ScalarValue::UInt32(v) => FfiPayload {
+            primitive: PrimitiveType::UInt32,
+            is_array: false,
+            payload: v.to_le_bytes().to_vec(),
+            offsets: vec![],
+        },
+        ScalarValue::Int16(v) => FfiPayload {
+            primitive: PrimitiveType::Int16,
+            is_array: false,
+            payload: v.to_le_bytes().to_vec(),
+            offsets: vec![],
+        },
+        ScalarValue::Int32(v) => FfiPayload {
+            primitive: PrimitiveType::Int32,
+            is_array: false,
+            payload: v.to_le_bytes().to_vec(),
+            offsets: vec![],
+        },
+        ScalarValue::Int64(v) => FfiPayload {
+            primitive: PrimitiveType::Int64,
+            is_array: false,
+            payload: v.to_le_bytes().to_vec(),
+            offsets: vec![],
+        },
+        ScalarValue::Float32(v) => FfiPayload {
+            primitive: PrimitiveType::Float32,
+            is_array: false,
+            payload: v.to_bits().to_le_bytes().to_vec(),
+            offsets: vec![],
+        },
+        ScalarValue::Float64(v) => FfiPayload {
+            primitive: PrimitiveType::Float64,
+            is_array: false,
+            payload: v.to_bits().to_le_bytes().to_vec(),
+            offsets: vec![],
+        },
+        ScalarValue::Complex32(v) => {
+            let mut payload = Vec::with_capacity(8);
+            payload.extend_from_slice(&v.re.to_bits().to_le_bytes());
+            payload.extend_from_slice(&v.im.to_bits().to_le_bytes());
+            FfiPayload {
+                primitive: PrimitiveType::Complex32,
+                is_array: false,
+                payload,
+                offsets: vec![],
+            }
+        }
+        ScalarValue::Complex64(v) => {
+            let mut payload = Vec::with_capacity(16);
+            payload.extend_from_slice(&v.re.to_bits().to_le_bytes());
+            payload.extend_from_slice(&v.im.to_bits().to_le_bytes());
+            FfiPayload {
+                primitive: PrimitiveType::Complex64,
+                is_array: false,
+                payload,
+                offsets: vec![],
+            }
+        }
+        ScalarValue::String(v) => FfiPayload {
+            primitive: PrimitiveType::String,
+            is_array: false,
+            payload: v.as_bytes().to_vec(),
+            offsets: vec![0, v.len() as u32],
+        },
+    }
+}
+
+#[cfg(has_casacore_cpp)]
+fn array_payload(arr: &ArrayValue) -> Result<FfiPayload, AipsIoCrossError> {
+    if arr.ndim() != 1 {
+        return Err(AipsIoCrossError::UnsupportedValue(
+            "cross-check supports rank-1 arrays only",
+        ));
+    }
+
+    Ok(match arr {
+        ArrayValue::Bool(values) => FfiPayload {
+            primitive: PrimitiveType::Bool,
+            is_array: true,
+            payload: values.iter().map(|v| u8::from(*v)).collect(),
+            offsets: vec![],
+        },
+        ArrayValue::UInt8(values) => FfiPayload {
+            primitive: PrimitiveType::UInt8,
+            is_array: true,
+            payload: values.iter().copied().collect(),
+            offsets: vec![],
+        },
+        ArrayValue::UInt16(values) => {
+            let mut payload = Vec::with_capacity(values.len() * 2);
+            for value in values {
+                payload.extend_from_slice(&value.to_le_bytes());
+            }
+            FfiPayload {
+                primitive: PrimitiveType::UInt16,
+                is_array: true,
+                payload,
+                offsets: vec![],
+            }
+        }
+        ArrayValue::UInt32(values) => {
+            let mut payload = Vec::with_capacity(values.len() * 4);
+            for value in values {
+                payload.extend_from_slice(&value.to_le_bytes());
+            }
+            FfiPayload {
+                primitive: PrimitiveType::UInt32,
+                is_array: true,
+                payload,
+                offsets: vec![],
+            }
+        }
+        ArrayValue::Int16(values) => {
+            let mut payload = Vec::with_capacity(values.len() * 2);
+            for value in values {
+                payload.extend_from_slice(&value.to_le_bytes());
+            }
+            FfiPayload {
+                primitive: PrimitiveType::Int16,
+                is_array: true,
+                payload,
+                offsets: vec![],
+            }
+        }
+        ArrayValue::Int32(values) => {
+            let mut payload = Vec::with_capacity(values.len() * 4);
+            for value in values {
+                payload.extend_from_slice(&value.to_le_bytes());
+            }
+            FfiPayload {
+                primitive: PrimitiveType::Int32,
+                is_array: true,
+                payload,
+                offsets: vec![],
+            }
+        }
+        ArrayValue::Int64(values) => {
+            let mut payload = Vec::with_capacity(values.len() * 8);
+            for value in values {
+                payload.extend_from_slice(&value.to_le_bytes());
+            }
+            FfiPayload {
+                primitive: PrimitiveType::Int64,
+                is_array: true,
+                payload,
+                offsets: vec![],
+            }
+        }
+        ArrayValue::Float32(values) => {
+            let mut payload = Vec::with_capacity(values.len() * 4);
+            for value in values {
+                payload.extend_from_slice(&value.to_bits().to_le_bytes());
+            }
+            FfiPayload {
+                primitive: PrimitiveType::Float32,
+                is_array: true,
+                payload,
+                offsets: vec![],
+            }
+        }
+        ArrayValue::Float64(values) => {
+            let mut payload = Vec::with_capacity(values.len() * 8);
+            for value in values {
+                payload.extend_from_slice(&value.to_bits().to_le_bytes());
+            }
+            FfiPayload {
+                primitive: PrimitiveType::Float64,
+                is_array: true,
+                payload,
+                offsets: vec![],
+            }
+        }
+        ArrayValue::Complex32(values) => {
+            let mut payload = Vec::with_capacity(values.len() * 8);
+            for value in values {
+                payload.extend_from_slice(&value.re.to_bits().to_le_bytes());
+                payload.extend_from_slice(&value.im.to_bits().to_le_bytes());
+            }
+            FfiPayload {
+                primitive: PrimitiveType::Complex32,
+                is_array: true,
+                payload,
+                offsets: vec![],
+            }
+        }
+        ArrayValue::Complex64(values) => {
+            let mut payload = Vec::with_capacity(values.len() * 16);
+            for value in values {
+                payload.extend_from_slice(&value.re.to_bits().to_le_bytes());
+                payload.extend_from_slice(&value.im.to_bits().to_le_bytes());
+            }
+            FfiPayload {
+                primitive: PrimitiveType::Complex64,
+                is_array: true,
+                payload,
+                offsets: vec![],
+            }
+        }
+        ArrayValue::String(values) => {
+            let mut payload = Vec::new();
+            let mut offsets = Vec::with_capacity(values.len() + 1);
+            offsets.push(0);
+            let mut cumulative = 0_u32;
+            for value in values {
+                payload.extend_from_slice(value.as_bytes());
+                cumulative = cumulative.checked_add(value.len() as u32).ok_or(
+                    AipsIoCrossError::UnsupportedValue("string payload too large"),
+                )?;
+                offsets.push(cumulative);
+            }
+            FfiPayload {
+                primitive: PrimitiveType::String,
+                is_array: true,
+                payload,
+                offsets,
+            }
+        }
+    })
 }
 
 #[cfg(has_casacore_cpp)]
@@ -824,10 +828,6 @@ fn read_u64_le(data: &[u8], offset: usize) -> u64 {
 }
 
 #[cfg(has_casacore_cpp)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
 fn payload_to_value(
     primitive: PrimitiveType,
     is_array: bool,
@@ -835,272 +835,284 @@ fn payload_to_value(
     offsets: &[u32],
 ) -> Result<Value, String> {
     if is_array {
-        let array = match primitive {
-            PrimitiveType::Bool => {
-                ArrayValue::from_bool_vec(payload.iter().map(|b| *b != 0).collect())
-            }
-            PrimitiveType::UInt8 => ArrayValue::from_u8_vec(payload.to_vec()),
-            PrimitiveType::UInt16 => {
-                if !payload.len().is_multiple_of(2) {
-                    return Err("invalid uint16 payload length".to_string());
-                }
-                let values = (0..payload.len() / 2)
-                    .map(|i| u16::from_le_bytes([payload[2 * i], payload[2 * i + 1]]))
-                    .collect();
-                ArrayValue::from_u16_vec(values)
-            }
-            PrimitiveType::UInt32 => {
-                if !payload.len().is_multiple_of(4) {
-                    return Err("invalid uint32 payload length".to_string());
-                }
-                let values = (0..payload.len() / 4)
-                    .map(|i| {
-                        u32::from_le_bytes([
-                            payload[4 * i],
-                            payload[4 * i + 1],
-                            payload[4 * i + 2],
-                            payload[4 * i + 3],
-                        ])
-                    })
-                    .collect();
-                ArrayValue::from_u32_vec(values)
-            }
-            PrimitiveType::Int16 => {
-                if !payload.len().is_multiple_of(2) {
-                    return Err("invalid int16 payload length".to_string());
-                }
-                let values = (0..payload.len() / 2)
-                    .map(|i| i16::from_le_bytes([payload[2 * i], payload[2 * i + 1]]))
-                    .collect();
-                ArrayValue::from_i16_vec(values)
-            }
-            PrimitiveType::Int32 => {
-                if !payload.len().is_multiple_of(4) {
-                    return Err("invalid int32 payload length".to_string());
-                }
-                let values = (0..payload.len() / 4)
-                    .map(|i| {
-                        i32::from_le_bytes([
-                            payload[4 * i],
-                            payload[4 * i + 1],
-                            payload[4 * i + 2],
-                            payload[4 * i + 3],
-                        ])
-                    })
-                    .collect();
-                ArrayValue::from_i32_vec(values)
-            }
-            PrimitiveType::Int64 => {
-                if !payload.len().is_multiple_of(8) {
-                    return Err("invalid int64 payload length".to_string());
-                }
-                let values = (0..payload.len() / 8)
-                    .map(|i| {
-                        i64::from_le_bytes([
-                            payload[8 * i],
-                            payload[8 * i + 1],
-                            payload[8 * i + 2],
-                            payload[8 * i + 3],
-                            payload[8 * i + 4],
-                            payload[8 * i + 5],
-                            payload[8 * i + 6],
-                            payload[8 * i + 7],
-                        ])
-                    })
-                    .collect();
-                ArrayValue::from_i64_vec(values)
-            }
-            PrimitiveType::Float32 => {
-                if !payload.len().is_multiple_of(4) {
-                    return Err("invalid float32 payload length".to_string());
-                }
-                let values = (0..payload.len() / 4)
-                    .map(|i| {
-                        f32::from_bits(u32::from_le_bytes([
-                            payload[4 * i],
-                            payload[4 * i + 1],
-                            payload[4 * i + 2],
-                            payload[4 * i + 3],
-                        ]))
-                    })
-                    .collect();
-                ArrayValue::from_f32_vec(values)
-            }
-            PrimitiveType::Float64 => {
-                if !payload.len().is_multiple_of(8) {
-                    return Err("invalid float64 payload length".to_string());
-                }
-                let values = (0..payload.len() / 8)
-                    .map(|i| {
-                        f64::from_bits(u64::from_le_bytes([
-                            payload[8 * i],
-                            payload[8 * i + 1],
-                            payload[8 * i + 2],
-                            payload[8 * i + 3],
-                            payload[8 * i + 4],
-                            payload[8 * i + 5],
-                            payload[8 * i + 6],
-                            payload[8 * i + 7],
-                        ]))
-                    })
-                    .collect();
-                ArrayValue::from_f64_vec(values)
-            }
-            PrimitiveType::Complex32 => {
-                if !payload.len().is_multiple_of(8) {
-                    return Err("invalid complex32 payload length".to_string());
-                }
-                let values = (0..payload.len() / 8)
-                    .map(|i| {
-                        let re = f32::from_bits(u32::from_le_bytes([
-                            payload[8 * i],
-                            payload[8 * i + 1],
-                            payload[8 * i + 2],
-                            payload[8 * i + 3],
-                        ]));
-                        let im = f32::from_bits(u32::from_le_bytes([
-                            payload[8 * i + 4],
-                            payload[8 * i + 5],
-                            payload[8 * i + 6],
-                            payload[8 * i + 7],
-                        ]));
-                        Complex32 { re, im }
-                    })
-                    .collect();
-                ArrayValue::from_complex32_vec(values)
-            }
-            PrimitiveType::Complex64 => {
-                if !payload.len().is_multiple_of(16) {
-                    return Err("invalid complex64 payload length".to_string());
-                }
-                let values = (0..payload.len() / 16)
-                    .map(|i| {
-                        let re = f64::from_bits(u64::from_le_bytes([
-                            payload[16 * i],
-                            payload[16 * i + 1],
-                            payload[16 * i + 2],
-                            payload[16 * i + 3],
-                            payload[16 * i + 4],
-                            payload[16 * i + 5],
-                            payload[16 * i + 6],
-                            payload[16 * i + 7],
-                        ]));
-                        let im = f64::from_bits(u64::from_le_bytes([
-                            payload[16 * i + 8],
-                            payload[16 * i + 9],
-                            payload[16 * i + 10],
-                            payload[16 * i + 11],
-                            payload[16 * i + 12],
-                            payload[16 * i + 13],
-                            payload[16 * i + 14],
-                            payload[16 * i + 15],
-                        ]));
-                        Complex64 { re, im }
-                    })
-                    .collect();
-                ArrayValue::from_complex64_vec(values)
-            }
-            PrimitiveType::String => {
-                if offsets.is_empty() || offsets[0] != 0 {
-                    return Err("invalid string offsets".to_string());
-                }
-                let mut values = Vec::with_capacity(offsets.len().saturating_sub(1));
-                for i in 0..offsets.len() - 1 {
-                    let start = offsets[i] as usize;
-                    let end = offsets[i + 1] as usize;
-                    if start > end || end > payload.len() {
-                        return Err("invalid string offset range".to_string());
-                    }
-                    let s = String::from_utf8(payload[start..end].to_vec())
-                        .map_err(|e| format!("invalid utf8 in string array: {e}"))?;
-                    values.push(s);
-                }
-                ArrayValue::from_string_vec(values)
-            }
-        };
-        Ok(Value::Array(array))
+        array_from_payload(primitive, payload, offsets).map(Value::Array)
     } else {
-        let scalar = match primitive {
-            PrimitiveType::Bool => {
-                if payload.len() != 1 {
-                    return Err("bool scalar payload length must be 1".to_string());
-                }
-                ScalarValue::Bool(payload[0] != 0)
-            }
-            PrimitiveType::UInt8 => {
-                if payload.len() != 1 {
-                    return Err("uint8 scalar payload length must be 1".to_string());
-                }
-                ScalarValue::UInt8(payload[0])
-            }
-            PrimitiveType::UInt16 => {
-                if payload.len() != 2 {
-                    return Err("uint16 scalar payload length must be 2".to_string());
-                }
-                ScalarValue::UInt16(read_u16_le(payload, 0))
-            }
-            PrimitiveType::UInt32 => {
-                if payload.len() != 4 {
-                    return Err("uint32 scalar payload length must be 4".to_string());
-                }
-                ScalarValue::UInt32(read_u32_le(payload, 0))
-            }
-            PrimitiveType::Int16 => {
-                if payload.len() != 2 {
-                    return Err("int16 scalar payload length must be 2".to_string());
-                }
-                ScalarValue::Int16(read_u16_le(payload, 0) as i16)
-            }
-            PrimitiveType::Int32 => {
-                if payload.len() != 4 {
-                    return Err("int32 scalar payload length must be 4".to_string());
-                }
-                ScalarValue::Int32(read_u32_le(payload, 0) as i32)
-            }
-            PrimitiveType::Int64 => {
-                if payload.len() != 8 {
-                    return Err("int64 scalar payload length must be 8".to_string());
-                }
-                ScalarValue::Int64(read_u64_le(payload, 0) as i64)
-            }
-            PrimitiveType::Float32 => {
-                if payload.len() != 4 {
-                    return Err("float32 scalar payload length must be 4".to_string());
-                }
-                ScalarValue::Float32(f32::from_bits(read_u32_le(payload, 0)))
-            }
-            PrimitiveType::Float64 => {
-                if payload.len() != 8 {
-                    return Err("float64 scalar payload length must be 8".to_string());
-                }
-                ScalarValue::Float64(f64::from_bits(read_u64_le(payload, 0)))
-            }
-            PrimitiveType::Complex32 => {
-                if payload.len() != 8 {
-                    return Err("complex32 scalar payload length must be 8".to_string());
-                }
-                ScalarValue::Complex32(Complex32 {
-                    re: f32::from_bits(read_u32_le(payload, 0)),
-                    im: f32::from_bits(read_u32_le(payload, 4)),
-                })
-            }
-            PrimitiveType::Complex64 => {
-                if payload.len() != 16 {
-                    return Err("complex64 scalar payload length must be 16".to_string());
-                }
-                ScalarValue::Complex64(Complex64 {
-                    re: f64::from_bits(read_u64_le(payload, 0)),
-                    im: f64::from_bits(read_u64_le(payload, 8)),
-                })
-            }
-            PrimitiveType::String => {
-                let text = String::from_utf8(payload.to_vec())
-                    .map_err(|e| format!("invalid utf8 in scalar string: {e}"))?;
-                ScalarValue::String(text)
-            }
-        };
-        Ok(Value::Scalar(scalar))
+        scalar_from_payload(primitive, payload).map(Value::Scalar)
     }
+}
+
+#[cfg(has_casacore_cpp)]
+fn array_from_payload(
+    primitive: PrimitiveType,
+    payload: &[u8],
+    offsets: &[u32],
+) -> Result<ArrayValue, String> {
+    let array = match primitive {
+        PrimitiveType::Bool => ArrayValue::from_bool_vec(payload.iter().map(|b| *b != 0).collect()),
+        PrimitiveType::UInt8 => ArrayValue::from_u8_vec(payload.to_vec()),
+        PrimitiveType::UInt16 => {
+            if !payload.len().is_multiple_of(2) {
+                return Err("invalid uint16 payload length".to_string());
+            }
+            let values = (0..payload.len() / 2)
+                .map(|i| u16::from_le_bytes([payload[2 * i], payload[2 * i + 1]]))
+                .collect();
+            ArrayValue::from_u16_vec(values)
+        }
+        PrimitiveType::UInt32 => {
+            if !payload.len().is_multiple_of(4) {
+                return Err("invalid uint32 payload length".to_string());
+            }
+            let values = (0..payload.len() / 4)
+                .map(|i| {
+                    u32::from_le_bytes([
+                        payload[4 * i],
+                        payload[4 * i + 1],
+                        payload[4 * i + 2],
+                        payload[4 * i + 3],
+                    ])
+                })
+                .collect();
+            ArrayValue::from_u32_vec(values)
+        }
+        PrimitiveType::Int16 => {
+            if !payload.len().is_multiple_of(2) {
+                return Err("invalid int16 payload length".to_string());
+            }
+            let values = (0..payload.len() / 2)
+                .map(|i| i16::from_le_bytes([payload[2 * i], payload[2 * i + 1]]))
+                .collect();
+            ArrayValue::from_i16_vec(values)
+        }
+        PrimitiveType::Int32 => {
+            if !payload.len().is_multiple_of(4) {
+                return Err("invalid int32 payload length".to_string());
+            }
+            let values = (0..payload.len() / 4)
+                .map(|i| {
+                    i32::from_le_bytes([
+                        payload[4 * i],
+                        payload[4 * i + 1],
+                        payload[4 * i + 2],
+                        payload[4 * i + 3],
+                    ])
+                })
+                .collect();
+            ArrayValue::from_i32_vec(values)
+        }
+        PrimitiveType::Int64 => {
+            if !payload.len().is_multiple_of(8) {
+                return Err("invalid int64 payload length".to_string());
+            }
+            let values = (0..payload.len() / 8)
+                .map(|i| {
+                    i64::from_le_bytes([
+                        payload[8 * i],
+                        payload[8 * i + 1],
+                        payload[8 * i + 2],
+                        payload[8 * i + 3],
+                        payload[8 * i + 4],
+                        payload[8 * i + 5],
+                        payload[8 * i + 6],
+                        payload[8 * i + 7],
+                    ])
+                })
+                .collect();
+            ArrayValue::from_i64_vec(values)
+        }
+        PrimitiveType::Float32 => {
+            if !payload.len().is_multiple_of(4) {
+                return Err("invalid float32 payload length".to_string());
+            }
+            let values = (0..payload.len() / 4)
+                .map(|i| {
+                    f32::from_bits(u32::from_le_bytes([
+                        payload[4 * i],
+                        payload[4 * i + 1],
+                        payload[4 * i + 2],
+                        payload[4 * i + 3],
+                    ]))
+                })
+                .collect();
+            ArrayValue::from_f32_vec(values)
+        }
+        PrimitiveType::Float64 => {
+            if !payload.len().is_multiple_of(8) {
+                return Err("invalid float64 payload length".to_string());
+            }
+            let values = (0..payload.len() / 8)
+                .map(|i| {
+                    f64::from_bits(u64::from_le_bytes([
+                        payload[8 * i],
+                        payload[8 * i + 1],
+                        payload[8 * i + 2],
+                        payload[8 * i + 3],
+                        payload[8 * i + 4],
+                        payload[8 * i + 5],
+                        payload[8 * i + 6],
+                        payload[8 * i + 7],
+                    ]))
+                })
+                .collect();
+            ArrayValue::from_f64_vec(values)
+        }
+        PrimitiveType::Complex32 => {
+            if !payload.len().is_multiple_of(8) {
+                return Err("invalid complex32 payload length".to_string());
+            }
+            let values = (0..payload.len() / 8)
+                .map(|i| {
+                    let re = f32::from_bits(u32::from_le_bytes([
+                        payload[8 * i],
+                        payload[8 * i + 1],
+                        payload[8 * i + 2],
+                        payload[8 * i + 3],
+                    ]));
+                    let im = f32::from_bits(u32::from_le_bytes([
+                        payload[8 * i + 4],
+                        payload[8 * i + 5],
+                        payload[8 * i + 6],
+                        payload[8 * i + 7],
+                    ]));
+                    Complex32 { re, im }
+                })
+                .collect();
+            ArrayValue::from_complex32_vec(values)
+        }
+        PrimitiveType::Complex64 => {
+            if !payload.len().is_multiple_of(16) {
+                return Err("invalid complex64 payload length".to_string());
+            }
+            let values = (0..payload.len() / 16)
+                .map(|i| {
+                    let re = f64::from_bits(u64::from_le_bytes([
+                        payload[16 * i],
+                        payload[16 * i + 1],
+                        payload[16 * i + 2],
+                        payload[16 * i + 3],
+                        payload[16 * i + 4],
+                        payload[16 * i + 5],
+                        payload[16 * i + 6],
+                        payload[16 * i + 7],
+                    ]));
+                    let im = f64::from_bits(u64::from_le_bytes([
+                        payload[16 * i + 8],
+                        payload[16 * i + 9],
+                        payload[16 * i + 10],
+                        payload[16 * i + 11],
+                        payload[16 * i + 12],
+                        payload[16 * i + 13],
+                        payload[16 * i + 14],
+                        payload[16 * i + 15],
+                    ]));
+                    Complex64 { re, im }
+                })
+                .collect();
+            ArrayValue::from_complex64_vec(values)
+        }
+        PrimitiveType::String => {
+            if offsets.is_empty() || offsets[0] != 0 {
+                return Err("invalid string offsets".to_string());
+            }
+            let mut values = Vec::with_capacity(offsets.len().saturating_sub(1));
+            for i in 0..offsets.len() - 1 {
+                let start = offsets[i] as usize;
+                let end = offsets[i + 1] as usize;
+                if start > end || end > payload.len() {
+                    return Err("invalid string offset range".to_string());
+                }
+                let s = String::from_utf8(payload[start..end].to_vec())
+                    .map_err(|e| format!("invalid utf8 in string array: {e}"))?;
+                values.push(s);
+            }
+            ArrayValue::from_string_vec(values)
+        }
+    };
+    Ok(array)
+}
+
+#[cfg(has_casacore_cpp)]
+fn scalar_from_payload(primitive: PrimitiveType, payload: &[u8]) -> Result<ScalarValue, String> {
+    let scalar = match primitive {
+        PrimitiveType::Bool => {
+            if payload.len() != 1 {
+                return Err("bool scalar payload length must be 1".to_string());
+            }
+            ScalarValue::Bool(payload[0] != 0)
+        }
+        PrimitiveType::UInt8 => {
+            if payload.len() != 1 {
+                return Err("uint8 scalar payload length must be 1".to_string());
+            }
+            ScalarValue::UInt8(payload[0])
+        }
+        PrimitiveType::UInt16 => {
+            if payload.len() != 2 {
+                return Err("uint16 scalar payload length must be 2".to_string());
+            }
+            ScalarValue::UInt16(read_u16_le(payload, 0))
+        }
+        PrimitiveType::UInt32 => {
+            if payload.len() != 4 {
+                return Err("uint32 scalar payload length must be 4".to_string());
+            }
+            ScalarValue::UInt32(read_u32_le(payload, 0))
+        }
+        PrimitiveType::Int16 => {
+            if payload.len() != 2 {
+                return Err("int16 scalar payload length must be 2".to_string());
+            }
+            ScalarValue::Int16(read_u16_le(payload, 0) as i16)
+        }
+        PrimitiveType::Int32 => {
+            if payload.len() != 4 {
+                return Err("int32 scalar payload length must be 4".to_string());
+            }
+            ScalarValue::Int32(read_u32_le(payload, 0) as i32)
+        }
+        PrimitiveType::Int64 => {
+            if payload.len() != 8 {
+                return Err("int64 scalar payload length must be 8".to_string());
+            }
+            ScalarValue::Int64(read_u64_le(payload, 0) as i64)
+        }
+        PrimitiveType::Float32 => {
+            if payload.len() != 4 {
+                return Err("float32 scalar payload length must be 4".to_string());
+            }
+            ScalarValue::Float32(f32::from_bits(read_u32_le(payload, 0)))
+        }
+        PrimitiveType::Float64 => {
+            if payload.len() != 8 {
+                return Err("float64 scalar payload length must be 8".to_string());
+            }
+            ScalarValue::Float64(f64::from_bits(read_u64_le(payload, 0)))
+        }
+        PrimitiveType::Complex32 => {
+            if payload.len() != 8 {
+                return Err("complex32 scalar payload length must be 8".to_string());
+            }
+            ScalarValue::Complex32(Complex32 {
+                re: f32::from_bits(read_u32_le(payload, 0)),
+                im: f32::from_bits(read_u32_le(payload, 4)),
+            })
+        }
+        PrimitiveType::Complex64 => {
+            if payload.len() != 16 {
+                return Err("complex64 scalar payload length must be 16".to_string());
+            }
+            ScalarValue::Complex64(Complex64 {
+                re: f64::from_bits(read_u64_le(payload, 0)),
+                im: f64::from_bits(read_u64_le(payload, 8)),
+            })
+        }
+        PrimitiveType::String => {
+            let text = String::from_utf8(payload.to_vec())
+                .map_err(|e| format!("invalid utf8 in scalar string: {e}"))?;
+            ScalarValue::String(text)
+        }
+    };
+    Ok(scalar)
 }
 
 #[cfg(has_casacore_cpp)]
