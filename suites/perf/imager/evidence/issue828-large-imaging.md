@@ -1,7 +1,7 @@
-# Large-image controls for full Stokes, PB correction and masking
+# Large-image CASA timing controls
 
 Truth class: current descriptive
-Last reality check: 2026-12-04
+Last reality check: 2026-12-09
 Verification: just docs-check
 
 Single-sample controls on an Apple M2 compared the native Python `tclean` with
@@ -65,3 +65,94 @@ PSF and sum-weight products passed in both domains for every tested backend.
 The outlier mask had four CASA-only support pixels immediately beside its
 horizontal circle boundary, yielding a normalized RMS difference of
 4.10 × 10⁻³ on that mask. The outlier and Briggs cube remain open.
+
+## Rested auto-multithresh
+
+An Apple M2 ran each provider after 180 seconds of rest using the public
+Python task. Timing starts after import and ends when the task returns.
+These are single measurements with recorded background load.
+The [rested comparison record](artifacts/issue828-rested-imaging.json)
+contains the exact settings, fixture identities and per-product comparisons.
+
+The synthetic `refim_point.ms` case uses 1024² pixels, 8″ cells, standard
+natural-weighted Högbom and the mask thresholds above. All four runs
+finished three major passes and 25 iterations. Both CPU settings matched
+all seven CASA 6.7.6.14 products at worst NRMS `9.39e-7`. Metal's largest
+difference was `3.49e-6` on the PSF. The CLEAN mask selected 1,739 pixels
+and all product validity masks matched.
+
+| Provider | Task wall time (s) | Minor-cycle preparation (s) |
+| --- | ---: | --- |
+| CASA 6.7.6.14 | 9.143 | — |
+| Serial CPU/f64 | 3.657 | 0.039, 0.041, 0.042 |
+| Four-worker CPU/f64 | 1.379 | 0.039, 0.041, 0.042 |
+| Metal/f32 | 1.927 | 0.038, 0.041, 0.042 |
+
+Native preparation samples include mask formation, PSF measurements and
+residual statistics. A matching CLI replay confirmed the backend and
+worker count for each request.
+
+## Rested full Stokes IQUV
+
+The same protocol used the checksum-verified ALMA polarization fixture
+from the earlier full-Stokes run. Its input is the
+[public CASA test dataset at 5e486372](https://open-bitbucket.nrao.edu/rest/api/1.0/projects/CASA/repos/casatestdata/browse/measurementset/alma/polcal_LINEAR_BASIS.ms?at=5e48637233019176f328ab4552e96395ab967581),
+shaped by the full-Stokes oracle recipe above. The standard-gridder 1024² natural
+Högbom case completed ten major passes and 25 minor iterations in each
+provider. CASA took 12.894 s, serial CPU took 4.565 s, four-worker CPU
+took 3.117 s, and Metal took 5.781 s. All seven products matched the
+CASA validity masks and metadata. The highest NRMS was `2.299e-4` on
+the Metal PSF.
+
+## Rested primary-beam correction
+
+The Stokes I run used the same public ALMA fixture with `pbcor=True`,
+ten major passes and 25 minor iterations. CASA took 6.135 s, serial CPU
+took 1.367 s, four-worker CPU took 1.311 s, and Metal took 1.693 s.
+All seven compared products passed with exact validity masks and
+metadata. The corrected image reached `9.86e-6` NRMS on CPU and
+`9.76e-6` on Metal. The largest discrepancy across all products was
+`2.299e-4` on the Metal PSF.
+
+## Rested outlier fields
+
+The synthetic Wave1 VLA small MS provided field 0 and 24 channels. Both
+domains used 1024² pixels, 0.7″ cells, standard natural-weighted Högbom and
+separate user masks. The outlier used a 275-pixel circle and the main
+field used a box. The run used the casacore-compatible boundary fix in
+[PR #2687](https://github.com/bglenden/casa-rs/pull/2687).
+
+CASA 6.7.6.14 took 5.914 s, serial CPU/f64 took 4.813 s, four-worker CPU/f64
+took 2.118 s and Metal/f32 took 2.679 s. Each completed two major passes
+and 50 aggregate iterations across the domains. All 42 comparisons passed
+with exact product validity masks and metadata. The CLEAN masks were
+pixel-exact, with 225,625 main-field pixels and 237,529 outlier pixels.
+Worst NRMS was `2.144e-7` on both CPU runs and `2.402e-6` on Metal.
+
+## Rested flat-sky mosaic
+
+The 768² Sunspot Band 6 dirty mosaic used the same input and request as
+the earlier flat-sky row. Every provider completed one major pass and zero
+minor iterations. CASA 6.7.6.14 took 75.174 s, serial CPU/f64 took
+33.553 s, four-worker CPU/f64 took 14.832 s and Metal/f32 took 14.585 s.
+All 21 product comparisons passed with exact validity masks and metadata.
+The PSF had the largest NRMS at `1.754e-5`. The additional weight-image
+comparison had a maximum NRMS of `2.718e-7`. Both engines' empty models
+were exact across the three backend comparisons.
+
+## Rested per-channel Briggs cube
+
+The `nearest-briggs` case from #2620 uses the public synthetic
+`refim_point.ms` fixture, five LSRK channels, nearest interpolation and
+`perchanweightdensity=True`. The timed row increases the grid from
+100² to 768² and keeps the remaining science controls unchanged.
+
+CASA 6.7.6.14 took 3.706 s, serial CPU/f64 took 3.715 s, four-worker CPU/f64
+took 3.391 s and Metal/f32 took 2.314 s. Each completed zero minor
+iterations. The CASA cube log records Major Cycle 1 twice around the
+single-subcube setup. Native logs record one measured major-cycle phase.
+
+All 18 comparisons passed with exact validity masks and metadata. The
+largest NRMS was `1.240e-7` on CPU and `1.533e-6` on Metal. Both
+`.sumwt` and `.model` matched exactly. The earlier ALMA fixture's
+Briggs-cube discrepancy remains in the first comparison record.
