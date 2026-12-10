@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Payload-free array-cell metadata through the ordinary manager bindings.
 use super::table_control::{
-    ColumnDescContents, DataManagerEntry, TableLink, read_selected_ref_rows, read_table_link,
+    ColumnDescContents, DataManagerEntry, TableLink, read_selected_ref_rows, read_table_dat,
+    read_table_link,
 };
 use super::*;
 
@@ -432,11 +433,11 @@ impl CompositeStorage {
         let mut origin_rows = usize::MAX;
         let mut shapes = vec![None; mapped.len()];
         let origin = loop {
-            let TableDatResult::Plain(origin) =
-                read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))?
-            else {
+            let control = path.join(TABLE_CONTROL_FILE);
+            let TableLink::Plain = read_table_link(&control)? else {
                 return Err(unavailable());
             };
+            let origin = read_table_dat(&control)?;
             if !origin
                 .table_desc
                 .columns

@@ -2,7 +2,8 @@
 //! Shapes come from storage headers, with row order and undefinedness intact.
 use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
 use casa_tables::{
-    ColumnBinding, ColumnOptions, ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema,
+    ColumnBinding, ColumnOptions, ColumnSchema, DataManagerKind, Table, TableError, TableOptions,
+    TableSchema,
 };
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use std::path::Path;
@@ -716,4 +717,67 @@ fn indexed_forward_writes_row_map_under_the_engine_sequence() {
             [Some(vec![1, 7])]
         );
     }
+}
+
+#[test]
+fn indexed_forward_through_ordinary_forward_to_ref_skips_row_map() {
+    let directory = tempfile::tempdir().unwrap();
+    let origin = directory.path().join("origin");
+    save(
+        &table(&[Some(vec![2, 3])], false),
+        &origin,
+        DataManagerKind::StandardStMan,
+    );
+    let projected = directory.path().join("projected");
+    Table::open(TableOptions::new(&origin))
+        .unwrap()
+        .select_rows(&[0])
+        .unwrap()
+        .save(TableOptions::new(&projected))
+        .unwrap();
+    let forwarded = directory.path().join("forwarded");
+    let mut forward_hop = table(&[None], false);
+    forward_hop.bind_forward_column("DATA", &projected).unwrap();
+    forward_hop
+        .save(TableOptions::new(&forwarded).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let indexed = directory.path().join("indexed");
+    let mut index_table = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
+            ColumnSchema::scalar("source_row", PrimitiveType::UInt32),
+        ])
+        .unwrap(),
+    );
+    index_table
+        .bind_forward_column_indexed("DATA", &forwarded, "source_row")
+        .unwrap();
+    index_table
+        .add_row(RecordValue::new(vec![RecordField::new(
+            "source_row",
+            Value::Scalar(ScalarValue::UInt32(0)),
+        )]))
+        .unwrap();
+    index_table
+        .save(TableOptions::new(&indexed).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+
+    // Truncate the RefTable row-map tail after saving; shape probing must stop
+    // at the RefTable link header instead of loading its row map.
+    let ref_control = projected.join("table.dat");
+    let len = std::fs::metadata(&ref_control).unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&ref_control)
+        .unwrap()
+        .set_len(len - 4)
+        .unwrap();
+
+    let reopened = Table::open(TableOptions::new(&indexed)).unwrap();
+    let column = reopened.column_accessor("DATA").unwrap();
+    let err = column.array_shapes_uncached(&[0]).unwrap_err();
+    assert!(
+        matches!(err, TableError::ArrayShapeUnavailable { .. }),
+        "expected ArrayShapeUnavailable, got {err:?}"
+    );
 }
