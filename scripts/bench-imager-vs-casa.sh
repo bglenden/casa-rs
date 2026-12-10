@@ -53,7 +53,7 @@ field="${IMAGER_BENCH_FIELD:-0}"
 stokes="${IMAGER_BENCH_STOKES:-I}"
 uvrange="${IMAGER_BENCH_UVRANGE:-}"
 intent="${IMAGER_BENCH_INTENT:-}"
-usepointing="${IMAGER_BENCH_USEPOINTING:-}"
+usepointing="${IMAGER_BENCH_USEPOINTING:-0}"
 phasecenter_field="${IMAGER_BENCH_PHASECENTER_FIELD:-}"
 phasecenter="${IMAGER_BENCH_PHASECENTER:-}"
 outframe="${IMAGER_BENCH_OUTFRAME:-}"
@@ -65,13 +65,6 @@ cube_width="${IMAGER_BENCH_CUBE_WIDTH:-}"
 specmode="${IMAGER_BENCH_SPECMODE:-mfs}"
 gridder="${IMAGER_BENCH_GRIDDER:-standard}"
 casa_gridder="${IMAGER_BENCH_CASA_GRIDDER:-$gridder}"
-if [[ -z "$usepointing" ]]; then
-  if [[ "$gridder" == "mosaic" ]]; then
-    usepointing=1
-  else
-    usepointing=0
-  fi
-fi
 case "$usepointing" in
   1|true|TRUE|yes|YES|on|ON)
     usepointing_enabled=1

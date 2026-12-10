@@ -1420,6 +1420,29 @@ real 1.145408
             plan["command"]["env"]["IMAGER_BENCH_REUSE_CASA_PREFIX"],
         )
 
+    def test_mosaic_uses_field_directions_unless_pointing_is_requested(self) -> None:
+        manifest_path = (
+            run_workload.WORKLOAD_DIR / "t53-mosaic-mfs-alma-representative.json"
+        )
+        for usepointing, expected in ((None, "0"), (False, "0"), (True, "1")):
+            with self.subTest(usepointing=usepointing):
+                manifest = run_workload.load_manifest(manifest_path)
+                if usepointing is None:
+                    manifest["imaging"].pop("usepointing", None)
+                else:
+                    manifest["imaging"]["usepointing"] = usepointing
+                plan = run_workload.build_plan(
+                    manifest_path=manifest_path,
+                    manifest=manifest,
+                    repeats_override=None,
+                    run_label_override=None,
+                    storage_label_override=None,
+                    dry_run=True,
+                )
+                self.assertEqual(
+                    expected, plan["command"]["env"]["IMAGER_BENCH_USEPOINTING"]
+                )
+
     def test_mosaic_conjbeams_reaches_the_benchmark(self) -> None:
         manifest_path = (
             run_workload.WORKLOAD_DIR / "t53-mosaic-mfs-alma-representative.json"

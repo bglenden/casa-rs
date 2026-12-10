@@ -12,6 +12,7 @@
     "mode": "dirty",
     "specmode": "mfs",
     "gridder": "mosaic",
+    "usepointing": false,
     "field": "0,1,2,3,4,5,6",
     "spw": "0",
     "channel_start": 1,

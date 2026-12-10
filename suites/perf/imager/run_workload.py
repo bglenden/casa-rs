@@ -594,9 +594,7 @@ def build_plan(
         "IMAGER_BENCH_STOKES": str_value(imaging, "stokes", "I"),
         "IMAGER_BENCH_UVRANGE": str_value(imaging, "uvrange", ""),
         "IMAGER_BENCH_INTENT": str_value(imaging, "intent", ""),
-        "IMAGER_BENCH_USEPOINTING": boolean_env_value(
-            imaging, "usepointing", gridder == "mosaic"
-        ),
+        "IMAGER_BENCH_USEPOINTING": boolean_env_value(imaging, "usepointing", False),
         "IMAGER_BENCH_PHASECENTER_FIELD": optional_int_string(
             imaging, "phasecenter_field"
         ),
