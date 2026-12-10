@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! CASA's recorded direct parameter type refusals.
+//! CASA's recorded parameter type refusals.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -9,12 +9,32 @@ use casa_contracts::ParameterValue;
 /// A message only when the recorded CASA type validator would also reject
 /// the value. CASA coerces integers and booleans to floats and accepts
 /// booleans as integers; native refusals of those values keep their own text.
-pub(crate) fn direct_type_refusal(
-    surface: &str,
-    name: &str,
-    value: &ParameterValue,
-) -> Option<String> {
-    let kind = direct_type(surface, name)?;
+pub(crate) fn type_refusal(surface: &str, name: &str, value: &ParameterValue) -> Option<String> {
+    if let Some(kind) = direct_type(surface, name) {
+        return (type_accepts(kind, value) == Some(false))
+            .then(|| format!("{{'{name}': ['must be of {kind} type']}}"));
+    }
+    let alternatives = union_types(surface, name)?;
+    // An input represented as Float might have been an oversized JSON
+    // integer, which a scalar cInt alternative can accept in CASA.
+    if matches!(value, ParameterValue::Float(_)) && alternatives.iter().any(|kind| kind == "cInt") {
+        return None;
+    }
+    if alternatives
+        .iter()
+        .any(|kind| type_accepts(kind, value) != Some(false))
+    {
+        return None;
+    }
+    let messages = alternatives
+        .iter()
+        .map(|kind| format!("'must be of {kind} type'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("{{'{name}': [{messages}]}}"))
+}
+
+fn type_accepts(kind: &str, value: &ParameterValue) -> Option<bool> {
     // JSON integers beyond i64 arrive here as floats. CASA accepts them in
     // cIntVec, so do not claim a refusal when the original spelling is lost.
     if kind == "cIntVec"
@@ -28,7 +48,7 @@ pub(crate) fn direct_type_refusal(
     {
         return None;
     }
-    let accepted = match kind {
+    Some(match kind {
         "cInt" => matches!(value, ParameterValue::Integer(_) | ParameterValue::Bool(_)),
         "cFloat" => matches!(
             value,
@@ -62,8 +82,7 @@ pub(crate) fn direct_type_refusal(
             |item| matches!(item, ParameterValue::Bool(_)),
         ),
         _ => return None,
-    };
-    (!accepted).then(|| format!("{{'{name}': ['must be of {kind} type']}}"))
+    })
 }
 
 /// `to_list` turns strings into one-element lists and mappings into their
@@ -95,6 +114,15 @@ fn direct_type(surface: &str, name: &str) -> Option<&'static str> {
             .expect("the checked CASA direct-type inventory")
     });
     parameters.get(surface)?.get(name).map(String::as_str)
+}
+
+fn union_types(surface: &str, name: &str) -> Option<&'static [String]> {
+    static PARAMETERS: OnceLock<BTreeMap<String, BTreeMap<String, Vec<String>>>> = OnceLock::new();
+    let parameters = PARAMETERS.get_or_init(|| {
+        serde_json::from_str(include_str!("../../resources/casa-type-unions.json"))
+            .expect("the checked CASA type-union inventory")
+    });
+    parameters.get(surface)?.get(name).map(Vec::as_slice)
 }
 
 /// A task with one direct required-path validator in its recorded schema.
@@ -166,7 +194,7 @@ pub(crate) fn parse_variant_json(raw: &str) -> Result<ParameterValue, String> {
 mod tests {
     use casa_contracts::ParameterValue;
 
-    use super::{direct_type_refusal, integer_literal_outside_i64, single_required_path};
+    use super::{integer_literal_outside_i64, single_required_path, type_refusal};
 
     #[test]
     fn variant_json_keeps_integer_negative_zero_and_rejects_nested_overflow() {
@@ -187,11 +215,68 @@ mod tests {
     }
 
     #[test]
-    fn required_paths_and_union_types_do_not_get_guessed_scalar_errors() {
+    fn required_paths_and_native_tasks_do_not_get_guessed_type_errors() {
         let value = ParameterValue::Integer(42);
-        assert_eq!(direct_type_refusal("tclean", "vis", &value), None);
-        assert_eq!(direct_type_refusal("tclean", "mask", &value), None);
-        assert_eq!(direct_type_refusal("calibrate", "vis", &value), None);
+        assert_eq!(type_refusal("tclean", "vis", &value), None);
+        assert_eq!(type_refusal("calibrate", "vis", &value), None);
+    }
+
+    #[test]
+    fn union_type_errors_follow_the_recorded_validation_order() {
+        use ParameterValue::{Array, Bool, Float, Integer, String as Text, Table};
+        use std::collections::BTreeMap;
+
+        for (name, value, message) in [
+            (
+                "mask",
+                Integer(42),
+                "{'mask': ['must be of cStr type', 'must be of cStrVec type']}",
+            ),
+            (
+                "restoringbeam",
+                Array(vec![Bool(true)]),
+                "{'restoringbeam': ['must be of cStr type', 'must be of cStrVec type']}",
+            ),
+            (
+                "imsize",
+                Array(vec![Integer(1), Text("bad".into())]),
+                "{'imsize': ['must be of cInt type', 'must be of cIntVec type']}",
+            ),
+            (
+                "phasecenter",
+                Array(vec![Integer(42)]),
+                "{'phasecenter': ['must be of cInt type', 'must be of cStr type']}",
+            ),
+            (
+                "observation",
+                Array(vec![Bool(true)]),
+                "{'observation': ['must be of cStr type', 'must be of cInt type']}",
+            ),
+        ] {
+            assert_eq!(
+                type_refusal("tclean", name, &value).as_deref(),
+                Some(message)
+            );
+        }
+        for (name, value) in [
+            (
+                "mask",
+                Table(BTreeMap::from([("field".into(), Bool(true))])),
+            ),
+            ("mask", Array(vec![])),
+            ("mask", Text("region.crtf".into())),
+            ("imsize", Bool(true)),
+            ("imsize", Float(1.5)),
+            ("imsize", Array(vec![Float(9_223_372_036_854_775_808.0)])),
+            ("phasecenter", Float(9_223_372_036_854_775_808.0)),
+            ("cell", Integer(33)),
+        ] {
+            assert_eq!(
+                type_refusal("tclean", name, &value),
+                None,
+                "{name}: {value:?}"
+            );
+        }
     }
 
     #[test]
@@ -223,21 +308,18 @@ mod tests {
             ("applycal", "calwt", Bool(true)),
         ] {
             assert_eq!(
-                direct_type_refusal(task, name, &value),
+                type_refusal(task, name, &value),
                 None,
                 "{task}.{name}={value:?}"
             );
         }
         assert_eq!(
-            direct_type_refusal("flagdata", "clipminmax", &Bool(true)),
+            type_refusal("flagdata", "clipminmax", &Bool(true)),
             Some("{'clipminmax': ['must be of cFloatVec type']}".into())
         );
+        assert_eq!(type_refusal("immoments", "moments", &Float(1.5)), None);
         assert_eq!(
-            direct_type_refusal("immoments", "moments", &Float(1.5)),
-            None
-        );
-        assert_eq!(
-            direct_type_refusal("immoments", "moments", &Array(vec![Float(1.5)])),
+            type_refusal("immoments", "moments", &Array(vec![Float(1.5)])),
             None
         );
     }
