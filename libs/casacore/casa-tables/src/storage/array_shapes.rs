@@ -332,26 +332,12 @@ impl CompositeStorage {
                 mapped.into_iter().map(Some),
                 unavailable,
             ),
-            TableLink::Reference(_) => {
-                let Some(selected) =
-                    read_selected_ref_rows(&backing, &forwarded.col_name, &mapped)?
-                else {
-                    return Ok(vec![None; rows.len()]);
-                };
-                let parent = add_directory_for_link(&selected.parent_relative_path, &path);
-                if !matches!(
-                    read_table_link(&parent.join(TABLE_CONTROL_FILE))?,
-                    TableLink::Plain
-                ) {
-                    return Err(unavailable());
-                }
-                self.direct_indexed_shapes(
-                    &parent,
-                    &selected.parent_column,
-                    selected.rows.into_iter(),
-                    unavailable,
-                )
-            }
+            TableLink::Reference { .. } => self.direct_reference_indexed_shapes(
+                &path,
+                &forwarded.col_name,
+                &mapped,
+                unavailable,
+            ),
             TableLink::Concatenation => {
                 self.indexed_concat_shapes(&path, &forwarded.col_name, &mapped, unavailable)
             }
@@ -375,23 +361,62 @@ impl CompositeStorage {
             &concat,
             rows,
             |member| {
-                // A projected member can have a row map much larger than
-                // this request. Keep this path to plain backing tables.
                 let control = member.join(TABLE_CONTROL_FILE);
-                if !matches!(read_table_link(&control)?, TableLink::Plain) {
-                    return Err(unavailable());
+                match read_table_link(&control)? {
+                    TableLink::Plain => {
+                        let table = table_control::read_table_dat(&control)?;
+                        Ok(table.effective_row_count(member, None) as usize)
+                    }
+                    // casacore writes the saved reference length in the outer
+                    // header. It does not change when its plain parent grows.
+                    TableLink::Reference { row_count, .. } => {
+                        usize::try_from(row_count).map_err(|_| {
+                            StorageError::FormatMismatch(
+                                "reference row count does not fit usize".into(),
+                            )
+                        })
+                    }
+                    TableLink::Concatenation => Err(unavailable()),
                 }
-                let table = table_control::read_table_dat(&control)?;
-                Ok(table.effective_row_count(member, None) as usize)
             },
-            |member, selected| {
-                self.direct_indexed_shapes(
+            |member, selected| match read_table_link(&member.join(TABLE_CONTROL_FILE))? {
+                TableLink::Plain => self.direct_indexed_shapes(
                     member,
                     column,
                     selected.iter().copied().map(Some),
                     &unavailable,
-                )
+                ),
+                TableLink::Reference { .. } => {
+                    self.direct_reference_indexed_shapes(member, column, selected, &unavailable)
+                }
+                TableLink::Concatenation => Err(unavailable()),
             },
+        )
+    }
+
+    fn direct_reference_indexed_shapes(
+        &self,
+        path: &Path,
+        column: &str,
+        rows: &[usize],
+        unavailable: impl FnOnce() -> StorageError,
+    ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
+        let Some(selected) = read_selected_ref_rows(&path.join(TABLE_CONTROL_FILE), column, rows)?
+        else {
+            return Ok(vec![None; rows.len()]);
+        };
+        let parent = add_directory_for_link(&selected.parent_relative_path, path);
+        if !matches!(
+            read_table_link(&parent.join(TABLE_CONTROL_FILE))?,
+            TableLink::Plain
+        ) {
+            return Err(unavailable());
+        }
+        self.direct_indexed_shapes(
+            &parent,
+            &selected.parent_column,
+            selected.rows.into_iter(),
+            unavailable,
         )
     }
 

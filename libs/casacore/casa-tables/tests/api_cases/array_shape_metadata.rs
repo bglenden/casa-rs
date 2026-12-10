@@ -276,11 +276,25 @@ fn indexed_forward_shapes_follow_selected_rows_without_reading_tiles() {
 
 #[test]
 fn indexed_forward_shapes_follow_concat_members_without_reading_tiles() {
+    assert_indexed_concat_member_shapes(false);
+}
+
+#[test]
+fn indexed_forward_shapes_follow_saved_reference_members_without_reading_tiles() {
+    assert_indexed_concat_member_shapes(true);
+}
+
+fn assert_indexed_concat_member_shapes(reference: bool) {
     let directory = tempfile::tempdir().unwrap();
     let left = directory.path().join("left");
     let right = directory.path().join("right");
+    let left_shapes = if reference {
+        vec![Some(vec![3, 7]), None, Some(vec![2, 3])]
+    } else {
+        vec![Some(vec![2, 3]), None]
+    };
     save(
-        &table(&[Some(vec![2, 3]), None], false),
+        &table(&left_shapes, false),
         &left,
         DataManagerKind::TiledShapeStMan,
     );
@@ -289,9 +303,21 @@ fn indexed_forward_shapes_follow_concat_members_without_reading_tiles() {
         &right,
         DataManagerKind::StandardStMan,
     );
+    let left_member = if reference {
+        let projection = directory.path().join("left_reference");
+        Table::open(TableOptions::new(&left))
+            .unwrap()
+            .select_rows(&[2, 1])
+            .unwrap()
+            .save(TableOptions::new(&projection))
+            .unwrap();
+        projection
+    } else {
+        left.clone()
+    };
     let backing = directory.path().join("concat");
     Table::concat(vec![
-        Table::open(TableOptions::new(&left)).unwrap(),
+        Table::open(TableOptions::new(&left_member)).unwrap(),
         Table::open(TableOptions::new(&right)).unwrap(),
     ])
     .unwrap()

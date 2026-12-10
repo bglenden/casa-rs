@@ -98,13 +98,15 @@ impl CompositeStorage {
         order.sort_unstable_by_key(|&(_, row)| row);
         let mut pending = order.as_slice();
         let mut values = (0..selected.len()).map(|_| None).collect::<Vec<_>>();
-        let mut offset = 0;
+        let mut offset = 0usize;
         for member in &concat.table_paths {
             if pending.is_empty() {
                 break;
             }
             let path = add_directory_for_link(member, path);
-            let row_end = offset + row_count(&path)?;
+            let row_end = offset.checked_add(row_count(&path)?).ok_or_else(|| {
+                StorageError::FormatMismatch("concat table row count overflows usize".to_string())
+            })?;
             let count = pending.partition_point(|&(_, row)| row < row_end);
             if count > 0 {
                 let local = pending[..count]
