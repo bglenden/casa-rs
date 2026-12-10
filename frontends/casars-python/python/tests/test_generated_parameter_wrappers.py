@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from casars import parameters, tasks
 from casars.tasks import _runner
 
@@ -262,3 +264,63 @@ def test_generator_honors_explicit_python_type_hint_metadata() -> None:
         "projections": {"python": {"name": "example", "type_hint": "bytes"}},
     }
     assert module.binding_annotation(binding, {}) == "bytes"
+
+
+def test_tclean_vis_missing_path_precedence_and_data_dir_vector(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    existing = tmp_path / "existing.ms"
+    existing.mkdir()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    data_vis = data_dir / "data_dir_vis.ms"
+    data_vis.mkdir()
+    monkeypatch.setenv("CASA_RS_MEASURESPATH", str(data_dir))
+    captured = _capture_runs(monkeypatch)
+
+    cases: list[tuple[Any, str]] = [
+        (
+            "",
+            'all elements of the vis vector parameter must be a path that exists '
+            '(at least one element of "[\'\']" does not exist)',
+        ),
+        (
+            "missing.ms",
+            'all elements of the vis vector parameter must be a path that exists '
+            '(at least one element of "missing.ms" does not exist)',
+        ),
+        (
+            "Missing.ms",
+            'all elements of the vis vector parameter must be a path that exists '
+            '(at least one element of "[\'Missing.ms\']" does not exist)',
+        ),
+        (
+            ["./missing.ms"],
+            "the vis parameter must be a path that exists ('['./missing.ms']' does not exist)",
+        ),
+        (
+            ("./missing.ms",),
+            'all elements of the vis vector parameter must be a path that exists '
+            '(at least one element of "[\'./missing.ms\']" does not exist)',
+        ),
+        (
+            [Path("./missing.ms")],
+            "the vis parameter must be a path that exists ('['missing.ms']' does not exist)",
+        ),
+        (
+            [str(existing), "~/definitely-missing-casars-test.ms"],
+            "all elements of the vis vector parameter must be a path that exists ",
+        ),
+    ]
+    for vis, expected in cases:
+        with pytest.raises(AssertionError) as error:
+            tasks.tclean(vis=vis, mask=17)  # type: ignore[arg-type]
+        message = str(error.value)
+        if vis == [str(existing), "~/definitely-missing-casars-test.ms"]:
+            assert message.startswith(expected), message
+        else:
+            assert message == expected, message
+
+    tasks.tclean(vis=["data_dir_vis.ms"], imagename="out")
+    assert captured["overrides"]["vis"] == [str(data_vis)]

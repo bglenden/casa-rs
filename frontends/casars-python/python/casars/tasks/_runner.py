@@ -1800,6 +1800,10 @@ def _validate_required_path(
     raise AssertionError(f"the {name} parameter must be a path that exists ('{path}' does not exist)")
 
 
+def _is_literal_path(path: str) -> bool:
+    return not path or os.path.isabs(path) or path.startswith(("./", "../"))
+
+
 def _validate_tclean_vis(values: dict[str, Any], argument: Any) -> None:
     # CASA checks these paths before reporting other parameter errors.
     scalar = isinstance(argument, (str, PathLike))
@@ -1812,18 +1816,32 @@ def _validate_tclean_vis(values: dict[str, Any], argument: Any) -> None:
     else:
         return
     paths = [os.path.expanduser(path) for path in names]
-    search_data = (
-        scalar
-        and bool(paths[0])
-        and not os.path.isabs(paths[0])
-        and not paths[0].startswith(("./", "../"))
-    )
-    if search_data and not os.path.exists(paths[0]):
-        paths[0] = _resolve_relative_data_path(paths[0])
+    if scalar:
+        if not _is_literal_path(paths[0]) and not os.path.exists(paths[0]):
+            paths[0] = _resolve_relative_data_path(paths[0])
+    elif (
+        paths
+        and not all(_is_literal_path(path) for path in paths)
+        and not all(path and os.path.exists(path) for path in paths)
+    ):
+        paths = [
+            _resolve_relative_data_path(path)
+            if not _is_literal_path(path) and not os.path.exists(path)
+            else path
+            for path in paths
+        ]
     if any(not path or not os.path.exists(path) for path in paths):
-        if isinstance(argument, list):
-            raise AssertionError(f"the vis parameter must be a path that exists ('{argument}' does not exist)")
-        displayed = paths[0] if search_data else paths
+        key1 = (
+            paths[0]
+            if scalar
+            else (repr(names) if isinstance(argument, list) else repr(tuple(names)))
+        )
+        key2 = repr(paths)
+        if key1 == key2:
+            raise AssertionError(
+                f"the vis parameter must be a path that exists ('{key1}' does not exist)"
+            )
+        displayed = max(key1, key2)
         raise AssertionError(
             "all elements of the vis vector parameter must be a path that exists "
             f'(at least one element of "{displayed}" does not exist)'
