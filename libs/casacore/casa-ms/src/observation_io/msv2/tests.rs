@@ -29,6 +29,7 @@ fn spectral_content_can_be_evaluated_for_dynamic_virtual_arrays() {
             )]))
             .unwrap();
     }
+    origin.add_row(RecordValue::default()).unwrap();
     origin.save(TableOptions::new(&origin_path)).unwrap();
 
     for computed in [false, true] {
@@ -58,14 +59,7 @@ fn spectral_content_can_be_evaluated_for_dynamic_virtual_arrays() {
             source
                 .bind_forward_column_indexed("WEIGHT_SPECTRUM", &origin_path, "source_row")
                 .unwrap();
-            source.set_column_keywords(
-                "WEIGHT_SPECTRUM",
-                RecordValue::new(vec![RecordField::new(
-                    "ForwardColumnIndexedRowEngine_ForwardColumn_RowName",
-                    Value::Scalar(ScalarValue::String("source_row".to_string())),
-                )]),
-            );
-            for row in [1, 0] {
+            for row in [1, 0, 2, i32::MAX] {
                 source
                     .add_row(RecordValue::new(vec![RecordField::new(
                         "source_row",
@@ -77,10 +71,21 @@ fn spectral_content_can_be_evaluated_for_dynamic_virtual_arrays() {
         source.save(TableOptions::new(&path)).unwrap();
         let reopened = Table::open(TableOptions::new(&path)).unwrap();
         let column = reopened.column_accessor("WEIGHT_SPECTRUM").unwrap();
-        assert!(matches!(
-            column.array_cell_has_content_uncached(0),
-            Err(casa_tables::TableError::ArrayShapeUnavailable { .. })
-        ));
+        if computed {
+            assert!(matches!(
+                column.array_cell_has_content_uncached(0),
+                Err(casa_tables::TableError::ArrayShapeUnavailable { .. })
+            ));
+        } else {
+            assert!(column.array_cell_has_content_uncached(0).unwrap());
+            assert!(!column.array_cell_has_content_uncached(1).unwrap());
+            assert!(!column.array_cell_has_content_uncached(2).unwrap());
+            assert!(!column.array_cell_has_content_uncached(3).unwrap());
+            let cells = column.array_cells_owned_uncached(&[0, 1, 2, 3]).unwrap();
+            assert_eq!(cells[0].as_ref().unwrap().shape(), &[2, 7]);
+            assert_eq!(cells[1].as_ref().unwrap().shape(), &[2, 0]);
+            assert!(cells[2].is_none() && cells[3].is_none());
+        }
         assert_eq!(
             has_content(&reopened, "WEIGHT_SPECTRUM", 0).unwrap(),
             !computed

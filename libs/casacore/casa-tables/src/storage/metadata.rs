@@ -531,6 +531,7 @@ fn materialize_virtual_columns(
 
         let ctx = VirtualContext {
             col_descs: &table_dat.table_desc.columns,
+            table_keywords: Some(&table_dat.table_desc.table_keywords),
             rows: &stored_rows,
             table_path,
             nrrow,

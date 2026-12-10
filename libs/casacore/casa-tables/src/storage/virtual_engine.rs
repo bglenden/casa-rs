@@ -25,6 +25,8 @@ use super::table_control::{ColumnDescContents, PlainColumnEntry};
 pub(crate) struct VirtualContext<'a> {
     /// All column descriptors from the table descriptor.
     pub col_descs: &'a [ColumnDescContents],
+    /// Main table keywords, including casacore's manager-specific bindings.
+    pub table_keywords: Option<&'a RecordValue>,
     /// Already-loaded rows from storage managers (pass 1).
     /// Virtual engines read stored column values from here.
     pub rows: &'a [RecordValue],

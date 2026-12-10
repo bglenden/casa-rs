@@ -875,6 +875,7 @@ mod tests {
     ) -> VirtualContext<'a> {
         VirtualContext {
             col_descs,
+            table_keywords: None,
             rows,
             table_path: std::path::Path::new("/tmp/test_compress"),
             nrrow,
