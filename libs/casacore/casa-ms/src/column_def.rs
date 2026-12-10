@@ -12,7 +12,7 @@
 
 use casa_core::PrimitiveType;
 use casa_measures::table_measures::MeasureType;
-use casa_tables::{ColumnSchema, SchemaError, TableSchema};
+use casa_tables::{ColumnOptions, ColumnSchema, SchemaError, TableSchema};
 
 /// Describes the shape contract for a column in the MS schema.
 ///
@@ -117,6 +117,19 @@ pub fn column_schema(def: &ColumnDef) -> ColumnSchema {
         ColumnKind::VariableArray { ndim } => {
             ColumnSchema::array_variable(def.name, def.data_type, Some(ndim))
         }
+    }
+}
+
+/// The descriptor casacore uses when an MS table creates this required column.
+pub(crate) fn required_column_schema(def: &ColumnDef) -> Result<ColumnSchema, SchemaError> {
+    let column = column_schema(def);
+    if matches!(def.column_kind, ColumnKind::FixedArray { .. }) {
+        column.with_options(ColumnOptions {
+            direct: true,
+            ..ColumnOptions::default()
+        })
+    } else {
+        Ok(column)
     }
 }
 

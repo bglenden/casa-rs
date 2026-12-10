@@ -7,7 +7,6 @@ use casa_core::{RecordField, Value};
 use casa_tables::Table;
 
 use super::{MeasurementSet, apply_column_metadata};
-use crate::column_def::build_table_schema;
 use crate::error::{MsError, MsResult};
 use crate::schema::{self, SubtableId};
 
@@ -29,9 +28,7 @@ impl MeasurementSet {
                 id.name()
             )));
         }
-        let mut table = Table::with_schema(build_table_schema(
-            &schema::required_columns_in_casacore_order(id),
-        )?);
+        let mut table = Table::with_schema(schema::required_subtable_schema(id)?);
         apply_column_metadata(&mut table, schema::required_columns(id));
         apply_column_metadata(&mut table, schema::optional_columns(id));
         self.main.keywords_mut().push(RecordField::new(
