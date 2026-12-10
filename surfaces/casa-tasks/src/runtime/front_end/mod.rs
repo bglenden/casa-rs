@@ -34,6 +34,7 @@ mod help;
 mod inspect;
 mod options;
 mod outcome;
+mod required_paths;
 mod values;
 
 use std::collections::BTreeMap;
@@ -862,6 +863,9 @@ where
                 None,
             );
         };
+        if let Some(message) = required_paths::tclean_visibility_refusal(bundle, &request) {
+            return refuse(&request.surface, message, Some("vis".into()));
+        }
         let mut overrides = ResolutionPatch::default();
         for (name, value) in &request.values {
             let Some(binding) = bundle

@@ -307,6 +307,7 @@ fn tclean_returns_casas_summary_record() {
 #[test]
 fn values_casa_rs_cannot_honour_are_refused_at_their_parameter() {
     let directory = tempfile::tempdir().expect("run directory");
+    std::fs::create_dir(directory.path().join("input.ms")).expect("placeholder vis");
     for (values, parameter, issue) in [
         (
             json!({ "deconvolver": "mem", "stokes": "IQUV" }),
