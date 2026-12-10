@@ -221,6 +221,13 @@ fn indexed_forward_shapes_follow_selected_rows_without_reading_tiles() {
         &origin,
         DataManagerKind::TiledShapeStMan,
     );
+    let projection = directory.path().join("projected");
+    Table::open(TableOptions::new(&origin))
+        .unwrap()
+        .select_rows(&[2, 1, 0])
+        .unwrap()
+        .save(TableOptions::new(&projection))
+        .unwrap();
     let mut count = 0;
     for entry in std::fs::read_dir(&origin).unwrap() {
         let entry = entry.unwrap();
@@ -231,40 +238,40 @@ fn indexed_forward_shapes_follow_selected_rows_without_reading_tiles() {
     }
     assert!(count > 0);
 
-    let path = directory.path().join("indexed");
-    let mut forward = Table::with_schema(
-        TableSchema::new(vec![
-            ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
-            ColumnSchema::scalar("source_row", PrimitiveType::UInt32),
-        ])
-        .unwrap(),
-    );
-    forward
-        .bind_forward_column_indexed("DATA", &origin, "source_row")
-        .unwrap();
-    for index in [2, 1, 0, u32::MAX] {
+    for (name, backing, first, last) in [
+        ("indexed", origin, vec![2, 3], vec![1, 4096]),
+        ("projected_indexed", projection, vec![1, 4096], vec![2, 3]),
+    ] {
+        let path = directory.path().join(name);
+        let mut forward = Table::with_schema(
+            TableSchema::new(vec![
+                ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
+                ColumnSchema::scalar("source_row", PrimitiveType::UInt32),
+            ])
+            .unwrap(),
+        );
         forward
-            .add_row(RecordValue::new(vec![RecordField::new(
-                "source_row",
-                Value::Scalar(ScalarValue::UInt32(index)),
-            )]))
+            .bind_forward_column_indexed("DATA", &backing, "source_row")
             .unwrap();
+        for index in [2, 1, 0, u32::MAX] {
+            forward
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "source_row",
+                    Value::Scalar(ScalarValue::UInt32(index)),
+                )]))
+                .unwrap();
+        }
+        forward
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        let column = reopened.column_accessor("DATA").unwrap();
+        assert_eq!(
+            column.array_shapes_uncached(&[2, 0, 1, 3, 0]).unwrap(),
+            [Some(first), Some(last.clone()), None, None, Some(last)],
+            "{name}"
+        );
     }
-    forward
-        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
-        .unwrap();
-    let reopened = Table::open(TableOptions::new(&path)).unwrap();
-    let column = reopened.column_accessor("DATA").unwrap();
-    assert_eq!(
-        column.array_shapes_uncached(&[2, 0, 1, 3, 0]).unwrap(),
-        [
-            Some(vec![2, 3]),
-            Some(vec![1, 4096]),
-            None,
-            None,
-            Some(vec![1, 4096])
-        ]
-    );
 }
 
 #[test]

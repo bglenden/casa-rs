@@ -125,6 +125,35 @@ pub(super) fn read_ref_table_payload(
     nrrow: u64,
     big_endian: bool,
 ) -> Result<RefTableDatContents, StorageError> {
+    let (mut contents, ref_nrrow, wide) = read_ref_table_fields(io, nrrow, big_endian)?;
+    // Row number vector (chunked at 2^20 per read, no count prefix).
+    let max_chunk: u64 = 1 << 20;
+    let mut row_map = vec![0u64; ref_nrrow as usize];
+    let mut done: u64 = 0;
+    while done < ref_nrrow {
+        let todo = std::cmp::min(ref_nrrow - done, max_chunk) as usize;
+        if wide {
+            io.get_u64_into(&mut row_map[done as usize..done as usize + todo])?;
+        } else {
+            let mut buf32 = vec![0u32; todo];
+            io.get_u32_into(&mut buf32)?;
+            for (i, &v) in buf32.iter().enumerate() {
+                row_map[done as usize + i] = v as u64;
+            }
+        }
+        done += todo as u64;
+    }
+
+    io.getend()?;
+    contents.row_map = row_map;
+    Ok(contents)
+}
+
+fn read_ref_table_fields(
+    io: &mut AipsIo,
+    nrrow: u64,
+    big_endian: bool,
+) -> Result<(RefTableDatContents, u64, bool), StorageError> {
     let (version, parent_relative_path) = read_ref_parent(io)?;
 
     // Column name map: C++ serializes std::map<String, String> as a
@@ -177,35 +206,94 @@ pub(super) fn read_ref_table_payload(
         (pnr, ro, rnr)
     };
 
-    // Row number vector (chunked at 2^20 per read, no count prefix).
-    let max_chunk: u64 = 1 << 20;
-    let mut row_map = vec![0u64; ref_nrrow as usize];
-    let mut done: u64 = 0;
-    while done < ref_nrrow {
-        let todo = std::cmp::min(ref_nrrow - done, max_chunk) as usize;
-        if version > 2 {
-            io.get_u64_into(&mut row_map[done as usize..done as usize + todo])?;
-        } else {
-            let mut buf32 = vec![0u32; todo];
-            io.get_u32_into(&mut buf32)?;
-            for (i, &v) in buf32.iter().enumerate() {
-                row_map[done as usize + i] = v as u64;
-            }
-        }
-        done += todo as u64;
+    Ok((
+        RefTableDatContents {
+            nrrow,
+            big_endian,
+            parent_relative_path,
+            column_name_map,
+            column_names,
+            parent_nrrow,
+            row_order,
+            row_map: Vec::new(),
+        },
+        ref_nrrow,
+        version > 2,
+    ))
+}
+
+pub(crate) struct SelectedRefRows {
+    pub(crate) parent_relative_path: String,
+    pub(crate) parent_column: String,
+    pub(crate) rows: Vec<Option<usize>>,
+}
+
+/// Read a saved reference's selected row numbers without loading the whole
+/// row map. An out-of-range row has no parent, as with an indexed forward.
+pub(crate) fn read_selected_ref_rows(
+    path: &Path,
+    column: &str,
+    rows: &[usize],
+) -> Result<Option<SelectedRefRows>, StorageError> {
+    let file = std::fs::File::open(path)?;
+    let file_bytes = file.metadata()?.len();
+    let mut io = AipsIo::new_read_only(file);
+    let (_, nrrow, big_endian, kind) = read_table_header(&mut io)?;
+    if kind != "RefTable" {
+        return Err(StorageError::FormatMismatch(
+            "expected a saved reference table".into(),
+        ));
+    }
+    let (reference, count, wide) = read_ref_table_fields(&mut io, nrrow, big_endian)?;
+    if !reference.column_names.iter().any(|name| name == column) {
+        return Ok(None);
+    }
+    let width = if wide { 8 } else { 4 };
+    let row_map_end = io.getpos()?.saturating_add(count.saturating_mul(width));
+    if row_map_end > file_bytes {
+        return Err(StorageError::FormatMismatch(
+            "truncated reference row map".into(),
+        ));
     }
 
+    let mut order: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, &row)| ((row as u64) < count).then_some((row as u64, slot)))
+        .collect();
+    order.sort_unstable();
+    let mut selected = vec![None; rows.len()];
+    let mut next_row = 0;
+    let mut parent = None;
+    for (row, slot) in order {
+        if row >= next_row {
+            io.skip_bytes(ref_row_bytes(row - next_row, width)?)?;
+            let mapped = if wide {
+                io.get_u64()?
+            } else {
+                u64::from(io.get_u32()?)
+            };
+            parent = Some(usize::try_from(mapped).map_err(|_| {
+                StorageError::FormatMismatch("reference parent row does not fit usize".into())
+            })?);
+            next_row = row + 1;
+        }
+        selected[slot] = parent;
+    }
+    io.skip_bytes(ref_row_bytes(count - next_row, width)?)?;
     io.getend()?;
+    io.getend()?;
+    let parent_column = reference.parent_column(column).to_owned();
+    Ok(Some(SelectedRefRows {
+        parent_relative_path: reference.parent_relative_path,
+        parent_column,
+        rows: selected,
+    }))
+}
 
-    Ok(RefTableDatContents {
-        nrrow,
-        big_endian,
-        parent_relative_path,
-        column_name_map,
-        column_names,
-        parent_nrrow,
-        row_order,
-        row_map,
+fn ref_row_bytes(count: u64, width: u64) -> Result<u32, StorageError> {
+    u32::try_from(count.saturating_mul(width)).map_err(|_| {
+        StorageError::FormatMismatch("reference row map exceeds its AipsIO object".into())
     })
 }
 
