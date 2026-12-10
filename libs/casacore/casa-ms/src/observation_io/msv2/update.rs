@@ -194,6 +194,11 @@ impl Msv2Update {
         &self.observation
     }
 
+    #[cfg(test)]
+    pub(in crate::observation_io) fn clear_lock_for_test(&self) {
+        drop(self.writer().lock.take());
+    }
+
     /// Refuse, when the session opens and before anything is cleared or
     /// written, what its updaters could not carry out within their bound: a
     /// target whose column cannot be written in place in bounded memory
@@ -903,7 +908,19 @@ impl Msv2Updater<'_> {
             .collect();
         let unaddressed = cells.iter().filter(|row| **row == NO_ROW).count();
         let mut writer = self.update.writer();
+        let reacquired = writer.lock.is_none();
         writer.hold(&self.update.path, self.update.rows)?;
+        if reacquired
+            && let Err(error) = refuse_unbounded(
+                writer.ms.main_table(),
+                &self.update.observation,
+                &self.update.standard_scratch_limits,
+                &self.targets,
+            )
+        {
+            drop(writer.lock.take());
+            return Err(error);
+        }
         let Writer { ms, lock, .. } = &mut *writer;
         if !present.is_empty() {
             let mut fallbacks: Vec<(&Column, &PatchValues<'_>)> = Vec::new();
@@ -1335,5 +1352,119 @@ fn float(value: ArrayValue) -> Result<ArrayD<f32>, ObservationError> {
     match value {
         ArrayValue::Float32(cell) => Ok(cell),
         _ => Err(super::invalid("a weight cell is not float32")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::fs::File;
+    use std::path::Path;
+
+    use casa_core::{ArrayValue, PrimitiveType, Value};
+    use casa_observation::{
+        AccessRequest, BatchBuffers, CorrelationRequest, FieldSelection, Grouping, PartitionId,
+        PatchValues, ReadEvent, Roles, TimeSelection, UpdateTarget, WeightRequest, WritableRole,
+    };
+    use casa_tables::{ColumnBinding, ColumnSchema, DataManagerKind, Table, TableOptions};
+    use flate2::read::GzDecoder;
+    use ndarray::{Array3, ArrayD, IxDyn};
+    use num_complex::Complex32;
+    use tar::Archive;
+
+    use crate::observation_io::{OpenOptions, open_update};
+
+    #[test]
+    fn reacquired_lock_revalidates_changed_standard_scratch() {
+        let root = tempfile::tempdir().expect("root");
+        let archive =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ms_trial/ms_trial.ms.tgz");
+        Archive::new(GzDecoder::new(File::open(archive).expect("fixture")))
+            .unpack(root.path())
+            .expect("unpack");
+        let path = root.path().join("ms_trial.ms");
+
+        // Ensure MODEL_DATA exists in StandardStMan so the session starts bounded.
+        let mut main = Table::open(TableOptions::new(&path)).expect("open MAIN");
+        let shape = main
+            .column_accessor("DATA")
+            .expect("DATA")
+            .array_shapes_uncached(&[0])
+            .expect("DATA shape")[0]
+            .clone()
+            .expect("defined DATA shape");
+        if !main.schema().expect("schema").contains_column("MODEL_DATA") {
+            let zeros = Value::Array(ArrayValue::Complex32(ArrayD::zeros(IxDyn(&shape))));
+            main.add_column(
+                ColumnSchema::array_variable("MODEL_DATA", PrimitiveType::Complex32, Some(2)),
+                Some(zeros),
+            )
+            .expect("add MODEL_DATA");
+        }
+        main.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .expect("save MAIN in StandardStMan");
+
+        let target = UpdateTarget::new("model", WritableRole::Visibilities);
+        let session = open_update(&path, &OpenOptions::default(), &[target]).expect("session");
+        let request = AccessRequest {
+            partitions: vec![PartitionId(0)],
+            data_group: "base".to_string(),
+            roles: Roles::ALL,
+            channels: 0..shape[1],
+            times: TimeSelection::All,
+            fields: FieldSelection::All,
+            weights: WeightRequest::Stored,
+            correlations: CorrelationRequest::ALL,
+            grouping: Grouping::None,
+            batch_bytes: usize::MAX,
+        };
+        let mut traversal = session.observation().bind_read(&request).expect("bind");
+        let mut updater = session.updater(&request, &[0]).expect("updater");
+        let mut buffers = BatchBuffers::default();
+        let batch = loop {
+            match traversal.next(&mut buffers).expect("next") {
+                Some(ReadEvent::Batch(batch)) => break batch,
+                Some(_) => continue,
+                None => panic!("expected visibility batch"),
+            }
+        };
+
+        // Simulate a prior failed write releasing MAIN's lock while updater stays live.
+        session.clear_lock_for_test();
+
+        // Externally move MODEL_DATA to StManAipsIO so it is no longer in-place writable.
+        let main = Table::open(TableOptions::new(&path)).expect("reopen MAIN");
+        let bindings: HashMap<String, ColumnBinding> = main
+            .schema()
+            .expect("schema")
+            .columns()
+            .iter()
+            .map(|col| {
+                let dm = if col.name() == "MODEL_DATA" {
+                    DataManagerKind::StManAipsIO
+                } else {
+                    DataManagerKind::StandardStMan
+                };
+                (
+                    col.name().to_string(),
+                    ColumnBinding {
+                        data_manager: dm,
+                        tile_shape: None,
+                    },
+                )
+            })
+            .collect();
+        main.save_with_bindings(TableOptions::new(&path), &bindings)
+            .expect("relayout MODEL_DATA to StManAipsIO");
+
+        let patch = Array3::from_elem(batch.shape(), Complex32::new(1.0, 0.0));
+        let err = updater
+            .write(&batch, &[PatchValues::visibilities(patch.view())])
+            .expect_err("re-acquired lock must refuse changed layout");
+        let reason = format!("{err:?}");
+        assert!(
+            reason.contains("MODEL_DATA") && reason.contains("in place"),
+            "{reason}"
+        );
     }
 }

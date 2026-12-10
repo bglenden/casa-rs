@@ -480,6 +480,11 @@ impl Table {
                     ));
                 }
             };
+        if !allow_standard_rewrite && table_dat.uses_multifile() {
+            return Err(TableError::Storage(
+                "a sparse StandardStMan save cannot rewrite a MultiFile container".to_owned(),
+            ));
+        }
         let persisted_rows = self.require_persisted_rows(source_path, &table_dat)?;
         table_dat.set_row_count(persisted_rows);
         let packed_edit = crate::storage::multifile::PackedManagerEdit::stage(

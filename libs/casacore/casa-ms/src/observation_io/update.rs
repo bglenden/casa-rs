@@ -336,6 +336,13 @@ impl UpdateSession {
         &self.targets
     }
 
+    #[cfg(test)]
+    pub(super) fn clear_lock_for_test(&self) {
+        if let Store::V2(update) = &self.store {
+            update.clear_lock_for_test();
+        }
+    }
+
     /// Save the MSv4 active flags as the next unused `<prefix>_N` version.
     /// The selected partition and target indices must refer to the physical
     /// flag arrays restored by the public flag-version operation.
