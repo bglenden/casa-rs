@@ -427,7 +427,7 @@ fn json_run_refuses_what_it_cannot_resolve_before_the_task_runs() {
 
 #[test]
 fn json_run_reports_casas_direct_scalar_type_refusals() {
-    let surfaces = ["simobserve", "tclean", "split"];
+    let surfaces = ["simobserve", "tclean", "split", "flagdata"];
     let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
         panic!("a rejected value must not reach the task")
     })

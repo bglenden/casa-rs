@@ -34,6 +34,40 @@ pub(crate) fn type_refusal(surface: &str, name: &str, value: &ParameterValue) ->
     Some(format!("{{'{name}': [{messages}]}}"))
 }
 
+/// Join independent CASA type refusals in the order used by its formatter.
+pub(crate) fn combine_type_refusals<'a>(
+    messages: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<String> {
+    let mut entries = BTreeMap::new();
+    for (name, message) in messages {
+        let entry = message.strip_prefix('{')?.strip_suffix('}')?;
+        let (key, causes) = entry.split_once(": ")?;
+        if key.strip_prefix('\'')?.strip_suffix('\'')? != name {
+            return None;
+        }
+        let causes = causes.strip_prefix('[')?.strip_suffix(']')?;
+        if !causes.split(", ").all(|cause| {
+            cause
+                .strip_prefix("'must be of c")
+                .and_then(|kind| kind.strip_suffix(" type'"))
+                .is_some_and(|kind| {
+                    !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                })
+        }) {
+            return None;
+        }
+        if entries.insert(name, entry).is_some() {
+            return None;
+        }
+    }
+    (entries.len() > 1).then(|| {
+        format!(
+            "{{{}}}",
+            entries.into_values().collect::<Vec<_>>().join(", ")
+        )
+    })
+}
+
 fn type_accepts(kind: &str, value: &ParameterValue) -> Option<bool> {
     // JSON integers beyond i64 arrive here as floats. CASA accepts them in
     // cIntVec, so do not claim a refusal when the original spelling is lost.
