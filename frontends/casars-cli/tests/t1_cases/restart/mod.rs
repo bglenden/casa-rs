@@ -480,6 +480,7 @@ fn default_restart_continues_and_rejected_changes_preserve_the_previous_run() {
 #[test]
 fn an_existing_outlier_is_refused_before_the_main_image_or_summary_is_written() {
     let directory = tempfile::tempdir().unwrap();
+    fs::create_dir(directory.path().join("absent.ms")).unwrap();
     fs::write(directory.path().join("outlier.model.tt0"), "prior model").unwrap();
     let outliers = directory.path().join("outliers.txt");
     fs::write(
@@ -616,6 +617,7 @@ fn existing_clean_mask_restricts_continuation_and_is_published_unchanged() {
 #[test]
 fn outlier_preflight_preserves_a_trailing_slash_and_does_not_allocate_its_mask() {
     let directory = tempfile::tempdir().unwrap();
+    fs::create_dir(directory.path().join("absent.ms")).unwrap();
     let output = directory.path().join("outlier");
     fs::create_dir(&output).unwrap();
     fs::write(output.join(".model"), "previous model").unwrap();

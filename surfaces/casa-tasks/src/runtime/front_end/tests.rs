@@ -499,8 +499,13 @@ fn json_run_reports_missing_tclean_visibility_before_other_parameter_errors() {
     let missing = workspace.path().join("missing.ms");
     let missing = missing.to_str().unwrap();
     let existing = workspace.path().to_str().unwrap();
+    let second_ms = workspace.path().join("second.ms");
+    std::fs::create_dir(&second_ms).unwrap();
+    let comma_existing = format!("{existing},{}", second_ms.to_str().unwrap());
     let empty = "all elements of the vis vector parameter must be a path that exists \
                  (at least one element of \"['']\" does not exist)";
+    let uppercase_bare = "all elements of the vis vector parameter must be a path that exists \
+                          (at least one element of \"['Missing.ms']\" does not exist)";
     let scalar = format!(
         "all elements of the vis vector parameter must be a path that exists \
          (at least one element of \"['{missing}']\" does not exist)"
@@ -518,6 +523,11 @@ fn json_run_reports_missing_tclean_visibility_before_other_parameter_errors() {
             Some(empty),
         ),
         (json!({"mask": 17}), "vis", Some(empty)),
+        (
+            json!({"vis": "Missing.ms", "mask": 17}),
+            "vis",
+            Some(uppercase_bare),
+        ),
         (json!({"vis": missing, "mask": 17}), "vis", Some(&scalar)),
         (
             json!({"vis": [existing, missing], "mask": 17}),
@@ -525,8 +535,23 @@ fn json_run_reports_missing_tclean_visibility_before_other_parameter_errors() {
             Some(&vector),
         ),
         (json!({"vis": existing, "mask": 17}), "mask", None),
+        (json!({"vis": comma_existing, "mask": 17}), "mask", None),
         (json!({"vis": [existing], "mask": 17}), "mask", None),
         (json!({"vis": missing, "unknown": true}), "unknown", None),
+        (
+            json!({"vis": "https://example.com/a.ms"}),
+            "vis",
+            Some(
+                "parameter \"vis\": URL values are forbidden in profiles: \"https://example.com/a.ms\"",
+            ),
+        ),
+        (
+            json!({"vis": "$HOME/a.ms"}),
+            "vis",
+            Some(
+                "parameter \"vis\": environment or executable expansion is forbidden in profiles: \"$HOME/a.ms\"",
+            ),
+        ),
     ] {
         let request = json!({"surface": "tclean", "values": values});
         std::fs::write(&request_path, request.to_string()).unwrap();
