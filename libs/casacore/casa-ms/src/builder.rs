@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use casa_tables::{SchemaError, TableSchema};
 
-use crate::column_def::{ColumnDef, build_table_schema};
+use crate::column_def::{column_schema, required_column_schema};
 use crate::schema::{self, SubtableId, main_table::OptionalMainColumn};
 
 /// Builder for constructing MeasurementSet table schemas.
@@ -69,24 +69,27 @@ impl MeasurementSetBuilder {
     /// Build all table schemas.
     pub fn build_schemas(&self) -> Result<MsSchemas, SchemaError> {
         // Main table: required + selected optional columns
-        let mut main_cols: Vec<ColumnDef> = schema::main_table::REQUIRED_COLUMNS.to_vec();
+        let mut main_cols = schema::main_table::REQUIRED_COLUMNS
+            .iter()
+            .map(required_column_schema)
+            .collect::<Result<Vec<_>, _>>()?;
         for column in OptionalMainColumn::ALL {
             if self.extra_main_columns.contains(column) {
-                main_cols.push(*column.column_def());
+                main_cols.push(column_schema(column.column_def()));
             }
         }
-        let main = build_table_schema(&main_cols)?;
+        let main = TableSchema::new(main_cols)?;
 
         // Subtables: all required + selected optional, each laid out as
         // casacore lays it out.
         let mut subtables = Vec::new();
         for id in SubtableId::ALL_REQUIRED {
-            let schema = build_table_schema(&schema::required_columns_in_casacore_order(*id))?;
+            let schema = schema::required_subtable_schema(*id)?;
             subtables.push((*id, schema));
         }
         for id in &self.optional_subtables {
             if !id.is_required() {
-                let schema = build_table_schema(&schema::required_columns_in_casacore_order(*id))?;
+                let schema = schema::required_subtable_schema(*id)?;
                 subtables.push((*id, schema));
             }
         }
@@ -112,6 +115,35 @@ mod tests {
             .expect("valid schemas");
         assert_eq!(schemas.main.columns().len(), 21);
         assert_eq!(schemas.subtables.len(), 12);
+    }
+
+    #[test]
+    fn required_fixed_shape_arrays_use_casacore_direct_descriptors() {
+        let schemas = MeasurementSetBuilder::new()
+            .with_optional_subtable(SubtableId::Source)
+            .with_main_column(OptionalMainColumn::Uvw2)
+            .build_schemas()
+            .unwrap();
+        assert!(schemas.main.column("UVW").unwrap().options().direct);
+        assert!(!schemas.main.column("UVW2").unwrap().options().direct);
+        for (id, names) in [
+            (SubtableId::Antenna, &["OFFSET", "POSITION"][..]),
+            (SubtableId::Feed, &["POSITION"][..]),
+            (SubtableId::Observation, &["TIME_RANGE"][..]),
+            (SubtableId::Source, &["DIRECTION", "PROPER_MOTION"][..]),
+        ] {
+            let (_, table) = schemas
+                .subtables
+                .iter()
+                .find(|(key, _)| *key == id)
+                .unwrap();
+            for name in names {
+                assert!(
+                    table.column(name).unwrap().options().direct,
+                    "{id:?}.{name}"
+                );
+            }
+        }
     }
 
     #[test]

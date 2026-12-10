@@ -34,7 +34,9 @@ pub mod weather;
 
 pub use subtable_id::SubtableId;
 
-use crate::column_def::ColumnDef;
+use casa_tables::{SchemaError, TableSchema};
+
+use crate::column_def::{ColumnDef, required_column_schema};
 
 /// Return the required columns for a given subtable.
 pub fn required_columns(id: SubtableId) -> &'static [ColumnDef] {
@@ -66,6 +68,15 @@ pub(crate) fn required_columns_in_casacore_order(id: SubtableId) -> Vec<ColumnDe
     let mut columns = required_columns(id).to_vec();
     columns.sort_by_key(|column| order.iter().position(|name| *name == column.name));
     columns
+}
+
+/// The initial descriptor of a standard MS subtable.
+pub(crate) fn required_subtable_schema(id: SubtableId) -> Result<TableSchema, SchemaError> {
+    let columns = required_columns_in_casacore_order(id)
+        .iter()
+        .map(required_column_schema)
+        .collect::<Result<_, _>>()?;
+    TableSchema::new(columns)
 }
 
 /// Return the optional columns for a given subtable.
