@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from casars import parameters, tasks
 from casars.tasks import _runner
 
@@ -59,9 +61,11 @@ def _capture_runs(monkeypatch) -> dict[str, Any]:
     return captured
 
 
-def test_generated_task_wrapper_forwards_only_explicit_casa_names(monkeypatch) -> None:
+def test_generated_task_wrapper_forwards_only_explicit_casa_names(monkeypatch, tmp_path) -> None:
     # tclean takes CASA's signature (#931 PR 4e): an argument left at, or
     # given, CASA's default is not sent, and CASA's value comes back.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "target.ms").mkdir()
     captured = _capture_runs(monkeypatch)
     assert tasks.tclean(
         vis="target.ms",
@@ -78,7 +82,9 @@ def test_generated_task_wrapper_forwards_only_explicit_casa_names(monkeypatch) -
     }
 
 
-def test_tclean_hogbom_default_and_explicit_strict_override(monkeypatch) -> None:
+def test_tclean_hogbom_default_and_explicit_strict_override(monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "target.ms").mkdir()
     captured = _capture_runs(monkeypatch)
     assert inspect.signature(tasks.tclean).parameters["hogbom_iteration_mode"].default == "casa-inclusive"
     tasks.tclean(vis="target.ms", imagename="target")
@@ -108,7 +114,9 @@ def test_importvla_wrapper_preserves_the_archive_path_list(monkeypatch) -> None:
     assert captured["overrides"]["frequencytol"] == "150000.0Hz"
 
 
-def test_generated_tclean_wrapper_preserves_vlass_awproject_controls(monkeypatch) -> None:
+def test_generated_tclean_wrapper_preserves_vlass_awproject_controls(monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "vlass.ms").mkdir()
     captured = _capture_runs(monkeypatch)
     tasks.tclean(
         vis="vlass.ms",
@@ -147,7 +155,9 @@ def test_generated_tclean_wrapper_preserves_vlass_awproject_controls(monkeypatch
     assert overrides["gridprecision"] == "f64"
 
 
-def test_generated_tclean_wrapper_preserves_explicit_native_evla_source(monkeypatch) -> None:
+def test_generated_tclean_wrapper_preserves_explicit_native_evla_source(monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "vlass.ms").mkdir()
     captured = _capture_runs(monkeypatch)
     tasks.tclean(
         vis="vlass.ms",
@@ -254,3 +264,63 @@ def test_generator_honors_explicit_python_type_hint_metadata() -> None:
         "projections": {"python": {"name": "example", "type_hint": "bytes"}},
     }
     assert module.binding_annotation(binding, {}) == "bytes"
+
+
+def test_tclean_vis_missing_path_precedence_and_data_dir_vector(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    existing = tmp_path / "existing.ms"
+    existing.mkdir()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    data_vis = data_dir / "data_dir_vis.ms"
+    data_vis.mkdir()
+    monkeypatch.setenv("CASA_RS_MEASURESPATH", str(data_dir))
+    captured = _capture_runs(monkeypatch)
+
+    cases: list[tuple[Any, str]] = [
+        (
+            "",
+            'all elements of the vis vector parameter must be a path that exists '
+            '(at least one element of "[\'\']" does not exist)',
+        ),
+        (
+            "missing.ms",
+            'all elements of the vis vector parameter must be a path that exists '
+            '(at least one element of "missing.ms" does not exist)',
+        ),
+        (
+            "Missing.ms",
+            'all elements of the vis vector parameter must be a path that exists '
+            '(at least one element of "[\'Missing.ms\']" does not exist)',
+        ),
+        (
+            ["./missing.ms"],
+            "the vis parameter must be a path that exists ('['./missing.ms']' does not exist)",
+        ),
+        (
+            ("./missing.ms",),
+            'all elements of the vis vector parameter must be a path that exists '
+            '(at least one element of "[\'./missing.ms\']" does not exist)',
+        ),
+        (
+            [Path("./missing.ms")],
+            "the vis parameter must be a path that exists ('['missing.ms']' does not exist)",
+        ),
+        (
+            [str(existing), "~/definitely-missing-casars-test.ms"],
+            "all elements of the vis vector parameter must be a path that exists ",
+        ),
+    ]
+    for vis, expected in cases:
+        with pytest.raises(AssertionError) as error:
+            tasks.tclean(vis=vis, mask=17)  # type: ignore[arg-type]
+        message = str(error.value)
+        if vis == [str(existing), "~/definitely-missing-casars-test.ms"]:
+            assert message.startswith(expected), message
+        else:
+            assert message == expected, message
+
+    tasks.tclean(vis=["data_dir_vis.ms"], imagename="out")
+    assert captured["overrides"]["vis"] == [str(data_vis)]
