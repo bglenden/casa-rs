@@ -49,3 +49,42 @@ fn papersky_mosaic_pointing_direction_materializes_as_array() {
         values
     );
 }
+
+#[test]
+fn created_pointing_target_round_trips_casacore_cell_ranks() {
+    use casa_ms::MeasurementSetBuilder;
+    use casa_ms::schema::{SubtableId, pointing::REQUIRED_COLUMNS};
+    use casa_ms::subtable_rows::{f64_array, i, row_from_defs};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("pointing.ms");
+    let mut ms = MeasurementSet::create(&path, MeasurementSetBuilder::new()).unwrap();
+    let pointing = ms.subtable_mut(SubtableId::Pointing).unwrap();
+    let shapes = [vec![2, 2], vec![4]];
+    for shape in &shapes {
+        pointing
+            .add_row(row_from_defs(
+                REQUIRED_COLUMNS,
+                &[
+                    ("DIRECTION", f64_array(&[1.0, 2.0, 3.0, 4.0], vec![2, 2])),
+                    ("TARGET", f64_array(&[1.0, 2.0, 3.0, 4.0], shape.clone())),
+                    ("NUM_POLY", i(1)),
+                ],
+            ))
+            .unwrap();
+    }
+    ms.save().unwrap();
+
+    let reopened = MeasurementSet::open(&path).unwrap();
+    let table = reopened.subtable(SubtableId::Pointing).unwrap();
+    for (row, shape) in shapes.iter().enumerate() {
+        let target = table.cell_accessor(row, "TARGET").unwrap().array().unwrap();
+        assert_eq!(target.shape(), shape);
+        let direction = table
+            .cell_accessor(row, "DIRECTION")
+            .unwrap()
+            .array()
+            .unwrap();
+        assert_eq!(direction.shape(), &[2, 2]);
+    }
+}
