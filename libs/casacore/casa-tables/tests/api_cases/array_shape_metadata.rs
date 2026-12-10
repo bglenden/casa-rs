@@ -545,3 +545,60 @@ fn large_aipsio_files_keep_shape_headers_and_active_64_bit_offsets_readable() {
         );
     }
 }
+
+#[test]
+fn indexed_forward_writes_row_map_under_the_engine_sequence() {
+    let directory = tempfile::tempdir().unwrap();
+    let origin = directory.path().join("origin");
+    save(
+        &table(&[Some(vec![2, 3]), Some(vec![1, 7])], false),
+        &origin,
+        DataManagerKind::StandardStMan,
+    );
+    let mut forward = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
+            ColumnSchema::scalar("source_row", PrimitiveType::UInt32),
+            ColumnSchema::scalar("marker", PrimitiveType::Int32),
+        ])
+        .unwrap(),
+    );
+    forward
+        .bind_forward_column_indexed("DATA", &origin, "source_row")
+        .unwrap();
+    forward
+        .add_row(RecordValue::new(vec![
+            RecordField::new("source_row", Value::Scalar(ScalarValue::UInt32(1))),
+            RecordField::new("marker", Value::Scalar(ScalarValue::Int32(42))),
+        ]))
+        .unwrap();
+
+    for (name, sequence) in [("one_manager", 1), ("two_managers", 2)] {
+        let path = directory.path().join(name);
+        let options = TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan);
+        if sequence == 1 {
+            forward.save(options).unwrap();
+        } else {
+            let bindings = std::collections::HashMap::from([(
+                "source_row".to_string(),
+                ColumnBinding {
+                    data_manager: DataManagerKind::IncrementalStMan,
+                    tile_shape: None,
+                },
+            )]);
+            forward.save_with_bindings(options, &bindings).unwrap();
+        }
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        assert_eq!(
+            reopened
+                .keywords()
+                .get(&format!("_ForwardColumn_RowName_{sequence}")),
+            Some(&Value::Scalar(ScalarValue::String("source_row".into()))),
+        );
+        let column = reopened.column_accessor("DATA").unwrap();
+        assert_eq!(
+            column.array_shapes_uncached(&[0]).unwrap(),
+            [Some(vec![1, 7])]
+        );
+    }
+}

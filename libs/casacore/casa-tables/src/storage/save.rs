@@ -82,6 +82,7 @@ impl CompositeStorage {
                         big_endian,
                         virtual_bindings,
                         control.keyword_table_path(),
+                        1,
                     )
                 } else {
                     TableDatContents::from_snapshot(
@@ -135,6 +136,7 @@ impl CompositeStorage {
                         big_endian,
                         virtual_bindings,
                         control.keyword_table_path(),
+                        1,
                     )
                 } else {
                     TableDatContents::from_snapshot(
@@ -175,6 +177,7 @@ impl CompositeStorage {
                         big_endian,
                         virtual_bindings,
                         control.keyword_table_path(),
+                        1,
                     )
                 } else {
                     TableDatContents::from_snapshot(
@@ -561,6 +564,7 @@ impl CompositeStorage {
                 big_endian,
                 virtual_bindings,
                 control.keyword_table_path(),
+                next_seq,
             )
         } else {
             TableDatContents::from_snapshot(
