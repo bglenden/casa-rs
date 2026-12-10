@@ -275,6 +275,77 @@ fn indexed_forward_shapes_follow_selected_rows_without_reading_tiles() {
 }
 
 #[test]
+fn indexed_forward_shapes_follow_concat_members_without_reading_tiles() {
+    let directory = tempfile::tempdir().unwrap();
+    let left = directory.path().join("left");
+    let right = directory.path().join("right");
+    save(
+        &table(&[Some(vec![2, 3]), None], false),
+        &left,
+        DataManagerKind::TiledShapeStMan,
+    );
+    save(
+        &table(&[Some(vec![2, 0]), Some(vec![2, 8192])], false),
+        &right,
+        DataManagerKind::StandardStMan,
+    );
+    let backing = directory.path().join("concat");
+    Table::concat(vec![
+        Table::open(TableOptions::new(&left)).unwrap(),
+        Table::open(TableOptions::new(&right)).unwrap(),
+    ])
+    .unwrap()
+    .save(TableOptions::new(&backing))
+    .unwrap();
+    let path = directory.path().join("indexed");
+    let mut forward = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
+            ColumnSchema::scalar("source_row", PrimitiveType::UInt32),
+        ])
+        .unwrap(),
+    );
+    forward
+        .bind_forward_column_indexed("DATA", &backing, "source_row")
+        .unwrap();
+    for index in [3, 0, 1, 2, u32::MAX] {
+        forward
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "source_row",
+                Value::Scalar(ScalarValue::UInt32(index)),
+            )]))
+            .unwrap();
+    }
+    forward
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let tiled_data = std::fs::read_dir(&left)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_name().to_string_lossy().contains("_TSM"))
+        .collect::<Vec<_>>();
+    assert!(!tiled_data.is_empty());
+    for entry in tiled_data {
+        std::fs::remove_file(entry.path()).unwrap();
+    }
+
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    let column = reopened.column_accessor("DATA").unwrap();
+    assert_eq!(
+        column.array_shapes_uncached(&[1, 0, 3, 2, 4, 0]).unwrap(),
+        [
+            Some(vec![2, 3]),
+            Some(vec![2, 8192]),
+            Some(vec![2, 0]),
+            None,
+            None,
+            Some(vec![2, 8192])
+        ]
+    );
+    assert!(!column.array_cell_has_content_uncached(3).unwrap());
+}
+
+#[test]
 fn tiled_shape_metadata_never_reads_the_numerical_files() {
     for manager in [
         DataManagerKind::TiledColumnStMan,

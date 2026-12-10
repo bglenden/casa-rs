@@ -73,6 +73,23 @@ impl CompositeStorage {
         path: &Path,
         concat: &ConcatTableDatContents,
         selected: &[usize],
+        read: impl FnMut(&Path, &[usize]) -> Result<Vec<Option<T>>, StorageError>,
+    ) -> Result<Vec<Option<T>>, StorageError> {
+        self.load_concat_rows_with_count(
+            path,
+            concat,
+            selected,
+            |member| Ok(self.load_metadata_only(member)?.row_count),
+            read,
+        )
+    }
+
+    pub(super) fn load_concat_rows_with_count<T>(
+        &self,
+        path: &Path,
+        concat: &ConcatTableDatContents,
+        selected: &[usize],
+        mut row_count: impl FnMut(&Path) -> Result<usize, StorageError>,
         mut read: impl FnMut(&Path, &[usize]) -> Result<Vec<Option<T>>, StorageError>,
     ) -> Result<Vec<Option<T>>, StorageError> {
         // Group the caller's slots by physical table while retaining their
@@ -87,7 +104,7 @@ impl CompositeStorage {
                 break;
             }
             let path = add_directory_for_link(member, path);
-            let row_end = offset + self.load_metadata_only(&path)?.row_count;
+            let row_end = offset + row_count(&path)?;
             let count = pending.partition_point(|&(_, row)| row < row_end);
             if count > 0 {
                 let local = pending[..count]
