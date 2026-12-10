@@ -998,21 +998,82 @@ fn circle_mask(text: &str, image_size: [usize; 2]) -> Result<DomainMask, Outlier
     {
         return Err(OutlierProblem::MaskOutside);
     }
-    let radius_squared = radius * radius;
     let [nx, ny] = image_size;
     let support_len = nx.checked_mul(ny).ok_or(OutlierProblem::ImageSize)?;
-    let mut support = Vec::with_capacity(support_len);
-    for x in 0..nx {
-        for y in 0..ny {
-            let dx = x as f64 - centre[0];
-            let dy = y as f64 - centre[1];
-            support.push(dx * dx + dy * dy <= radius_squared);
-        }
-    }
+    let support = raster_pixel_circle(centre, radius, image_size, support_len);
     Ok(DomainMask::PixelSupport {
         planes: casa_imaging_deconvolution::MaskPlanes::SHARED,
         support: support.into(),
     })
+}
+
+/// CASA's CRTF circle becomes a casacore `LCEllipsoid` at single precision.
+/// Its bounding box and each horizontal span allow a small radius-dependent
+/// rounding margin. A scan line beyond the vertical radius stays empty.
+fn raster_pixel_circle(
+    centre: [f64; 2],
+    radius: f64,
+    image_size: [usize; 2],
+    support_len: usize,
+) -> Vec<bool> {
+    let [_, ny] = image_size;
+    let r = radius as f32;
+    let radius_squared = r * r;
+    if radius_squared == 0.0 || !radius_squared.is_finite() {
+        // Keep the geometric limit for a point or a radius outside the
+        // finite squared range of the lattice routine.
+        return (0..support_len)
+            .map(|index| {
+                let dx = (index / ny) as f64 - centre[0];
+                let dy = (index % ny) as f64 - centre[1];
+                dx * dx + dy * dy <= radius * radius
+            })
+            .collect();
+    }
+
+    let epsilon = 10.0_f32.powi((2.0 * r).log10() as i32 - 5);
+    let centre = centre.map(|coordinate| coordinate as f32);
+    let lower = centre.map(|coordinate| (coordinate - r + 1.0 - epsilon) as usize);
+    let upper = std::array::from_fn::<_, 2, _>(|axis| {
+        ((centre[axis] + r + epsilon) as usize).min(image_size[axis] - 1)
+    });
+    let mut support = vec![false; support_len];
+    if lower.iter().zip(upper).any(|(&lo, hi)| lo > hi) {
+        return support;
+    }
+    let [cx, cy] = std::array::from_fn(|axis| centre[axis] - lower[axis] as f32);
+    let inside = centre
+        .iter()
+        .zip(image_size)
+        .all(|(&coordinate, side)| coordinate <= (side - 1) as f32);
+    let last_column = (upper[0] - lower[0]) as isize;
+    for y in lower[1]..=upper[1] {
+        let delta_y = cy - (y - lower[1]) as f32;
+        let dy = delta_y / r;
+        let vertical = if y != lower[1] {
+            dy * dy
+        } else if inside {
+            let distance = cy.max(0.0) / r;
+            distance * distance
+        } else {
+            delta_y * delta_y / radius_squared
+        };
+        let remaining = 1.0 - vertical;
+        if remaining < 0.0 {
+            continue;
+        }
+        let half_width = if inside {
+            (remaining * radius_squared).sqrt() + epsilon
+        } else {
+            r * remaining.sqrt()
+        };
+        let first = ((cx - half_width + 1.0 - epsilon) as isize).max(0);
+        let last = ((cx + half_width + epsilon) as isize).min(last_column);
+        for x in first..=last {
+            support[(lower[0] + x as usize) * ny + y] = true;
+        }
+    }
+    support
 }
 
 fn parse_pixels(text: &str) -> Result<f64, OutlierProblem> {
@@ -1151,6 +1212,27 @@ mod tests {
         assert!(support[50 * 40 + 10]);
         assert!(!support[10 * 60 + 50]);
         assert_eq!(support.iter().filter(|set| **set).count(), 29);
+    }
+
+    #[test]
+    fn a_large_circle_preserves_casas_horizontal_boundary_pixels() {
+        let size = [1024, 1024];
+        let DomainMask::PixelSupport { support, .. } =
+            circle_mask("circle[[512pix,512pix],275pix]", size).unwrap()
+        else {
+            panic!("expected pixel support");
+        };
+
+        assert_eq!(support.iter().filter(|set| **set).count(), 237_529);
+        for x in [237, 787] {
+            for y in [511, 512, 513] {
+                assert!(support[x * size[1] + y], "({x}, {y})");
+            }
+            for y in [510, 514] {
+                assert!(!support[x * size[1] + y], "({x}, {y})");
+            }
+        }
+        assert!(!support[511 * size[1] + 237]);
     }
 
     #[test]
