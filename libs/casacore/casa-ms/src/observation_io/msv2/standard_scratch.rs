@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Create independently tiled scratch visibilities when DATA uses StandardStMan.
+//! Create independently tiled scratch visibilities for untiled DATA.
 
 use std::collections::BTreeMap;
 
@@ -35,6 +35,16 @@ pub(super) struct StandardScratch<'a> {
     writer_layout_bytes: usize,
 }
 
+/// The initial model depends only on the correlations and channel count.
+/// Corrected visibilities also need a bounded reader for the DATA manager.
+fn supports_seed(table: &Table, model: bool) -> bool {
+    table.data_manager_info().iter().any(|manager| {
+        (manager.dm_type == "StandardStMan"
+            || (model && matches!(manager.dm_type.as_str(), "StManAipsIO" | "IncrementalStMan")))
+            && manager.columns.iter().any(|name| name == "DATA")
+    })
+}
+
 impl<'a> StandardScratch<'a> {
     /// Seed a scratch column in physical row order without cloning DATA's manager.
     pub(super) fn for_target(
@@ -48,9 +58,8 @@ impl<'a> StandardScratch<'a> {
             (true, "CORRECTED_DATA") => "CORRECTED_DATA",
             _ => return Ok(None),
         };
-        if !table.data_manager_info().iter().any(|manager| {
-            manager.dm_type == "StandardStMan" && manager.columns.iter().any(|name| name == "DATA")
-        }) || !table.can_add_tiled_shape_column(column).map_err(storage)?
+        if !supports_seed(table, column == "MODEL_DATA")
+            || !table.can_add_tiled_shape_column(column).map_err(storage)?
         {
             return Ok(None);
         }
@@ -186,9 +195,7 @@ impl<'a> StandardScratch<'a> {
         table: &Table,
         observation: &Msv2Observation,
     ) -> Result<usize, ObservationError> {
-        if !table.data_manager_info().iter().any(|manager| {
-            manager.dm_type == "StandardStMan" && manager.columns.iter().any(|name| name == "DATA")
-        }) {
+        if !supports_seed(table, true) {
             return Ok(0);
         }
         let entries = &observation.catalogue().partitions;
