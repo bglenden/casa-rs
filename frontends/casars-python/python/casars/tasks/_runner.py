@@ -219,7 +219,10 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
     if name in ("applycal", "clearcal", "delmod", "ft", "initweights", "statwt", "uvmodelfit", "uvsub"):
         _validate_required_path(values, "vis", arguments["vis"])
     if name == "tclean":
-        _validate_tclean_vis(values, arguments["vis"])
+        _validate_path_vector(values, "vis", arguments["vis"], scalar_alternative=True)
+    elif name in ("concat", "importvla", "tsdimaging"):
+        parameter = {"concat": "vis", "importvla": "archivefiles", "tsdimaging": "infiles"}[name]
+        _validate_path_vector(values, parameter, arguments[parameter])
     if name == "wvrgcal":
         return _call_wvrgcal(values, arguments)
     if name == "listobs":
@@ -1804,7 +1807,9 @@ def _is_literal_path(path: str) -> bool:
     return not path or os.path.isabs(path) or path.startswith(("./", "../"))
 
 
-def _validate_tclean_vis(values: dict[str, Any], argument: Any) -> None:
+def _validate_path_vector(
+    values: dict[str, Any], parameter: str, argument: Any, *, scalar_alternative: bool = False
+) -> None:
     # CASA checks these paths before reporting other parameter errors.
     scalar = isinstance(argument, (str, PathLike))
     if scalar:
@@ -1814,14 +1819,13 @@ def _validate_tclean_vis(values: dict[str, Any], argument: Any) -> None:
     ):
         names = [os.fspath(path) for path in argument]
     elif isinstance(argument, (int, float, list, tuple)):
-        if isinstance(argument, tuple):
-            _refuse_vis_paths(repr(argument), repr(list(argument)))
-        _refuse_vis_paths(str(argument), str(argument))
+        vector = list(argument) if isinstance(argument, tuple) else argument
+        _refuse_path_vector(str(argument) if scalar_alternative else None, repr(vector))
         return
     else:
         return
     paths = [os.path.expanduser(path) for path in names]
-    if scalar:
+    if scalar and scalar_alternative:
         if not _is_literal_path(paths[0]) and not os.path.exists(paths[0]):
             paths[0] = _resolve_relative_data_path(paths[0])
     elif (
@@ -1843,12 +1847,17 @@ def _validate_tclean_vis(values: dict[str, Any], argument: Any) -> None:
             if scalar
             else (repr(names) if isinstance(argument, list) else repr(tuple(names)))
         )
-        _refuse_vis_paths(key1, repr(paths))
+        _refuse_path_vector(key1 if scalar_alternative else None, repr(paths))
     if paths != names:
-        values["vis"] = paths[0] if scalar else paths
+        values[parameter] = paths[0] if scalar else paths
 
 
-def _refuse_vis_paths(key1: str, key2: str) -> None:
+def _refuse_path_vector(key1: str | None, key2: str) -> None:
+    if key1 is None:
+        raise AssertionError(
+            "all elements of the vector parameter must be a path that exists "
+            f'(at least one element of "{key2}" does not exist)'
+        )
     if key1 == key2:
         raise AssertionError(
             f"the vis parameter must be a path that exists ('{key1}' does not exist)"

@@ -93,7 +93,7 @@ def test_tclean_hogbom_default_and_explicit_strict_override(monkeypatch, tmp_pat
     assert captured["overrides"]["hogbom_iteration_mode"] == "strict"
 
 
-def test_importvla_wrapper_preserves_the_archive_path_list(monkeypatch) -> None:
+def test_importvla_wrapper_preserves_the_archive_path_list(monkeypatch, tmp_path) -> None:
     # importvla takes CASA's signature (#931 PR 4c): its wrapper runs the
     # task through the runner's `run` and returns CASA's value.
     captured: dict[str, Any] = {}
@@ -103,7 +103,11 @@ def test_importvla_wrapper_preserves_the_archive_path_list(monkeypatch) -> None:
         return SimpleNamespace(value=None)
 
     monkeypatch.setattr(_runner, "run", fake_run)
+    monkeypatch.chdir(tmp_path)
     archivefiles = ["raw/one.exp", "raw/two.xp1"]
+    Path("raw").mkdir()
+    for archive in archivefiles:
+        Path(archive).touch()
     assert tasks.importvla(archivefiles=archivefiles, vis="target.ms") is None
 
     assert captured["task"] == "importvla"
@@ -331,3 +335,21 @@ def test_tclean_vis_missing_path_precedence_and_data_dir_vector(
 
     tasks.tclean(vis=["data_dir_vis.ms"], imagename="out")
     assert captured["overrides"]["vis"] == [str(data_vis)]
+
+@pytest.mark.parametrize(("task", "parameter"), [
+    ("concat", "vis"), ("tsdimaging", "infiles"), ("importvla", "archivefiles"),
+])
+def test_required_path_vectors_precede_later_errors(task, parameter, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    Path("input").mkdir()
+    for value, displayed in [
+        ("./absent", "['./absent']"),
+        (["input", "./absent"], repr([str(tmp_path / "input"), "./absent"])),
+        (42, "42"),
+    ]:
+        with pytest.raises(AssertionError) as error:
+            getattr(tasks, task)(**{parameter: value})
+        assert str(error.value) == (
+            "all elements of the vector parameter must be a path that exists "
+            f'(at least one element of "{displayed}" does not exist)'
+        )
