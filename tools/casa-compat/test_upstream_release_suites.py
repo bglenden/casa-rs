@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Unit tests for the unified upstream CASA release suite runner and shims."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+from types import ModuleType
+
+COMPAT_TOOLS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = COMPAT_TOOLS_DIR.parents[1]
+if str(COMPAT_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(COMPAT_TOOLS_DIR))
+
+import run_upstream_release_suites as release_runner  # noqa: E402
+import upstream_casa_suite  # noqa: E402
+
+
+def test_discovery_covers_all_implemented_tasks_and_upstream_tools() -> None:
+    inv = json.loads(
+        (REPO_ROOT / "resources/casa-compat/casa-6.7.6.14/inventory.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    impl_tasks = set(inv["tasks"])
+    scope = release_runner.load_scope()
+    suites = release_runner.discover_suites(scope)
+    task_suites = {s.task_or_tool for s in suites if s.script_kind == "task"}
+    tool_suites = {s.task_or_tool for s in suites if s.script_kind == "tool"}
+
+    separately_qualified = set(scope["separate_harnesses"])
+    no_upstream = set(scope["no_upstream_module"])
+    expected_tasks = impl_tasks - separately_qualified - no_upstream
+    assert expected_tasks <= task_suites, (
+        f"Missing upstream task suites: {sorted(expected_tasks - task_suites)}"
+    )
+
+    expected_tools = {
+        "agentflagger",
+        "calanalysis",
+        "calibrater",
+        "componentlist",
+        "coordsys",
+        "image",
+        "measures",
+        "ms",
+        "msmetadata",
+        "quanta",
+        "simulator",
+        "table",
+    }
+    assert expected_tools <= tool_suites, (
+        f"Missing upstream tool suites: {sorted(expected_tools - tool_suites)}"
+    )
+
+
+def test_scope_and_fixture_maps_reference_known_suites() -> None:
+    scope = release_runner.load_scope()
+    suites = release_runner.discover_suites(scope)
+    names = {s.name for s in suites}
+
+    assert set(scope["suite_filters"]) <= names
+    assert set(upstream_casa_suite.IMAGE_TOOL_FIXTURES) <= names
+    assert set(upstream_casa_suite.CALIBRATION_FIXTURE_GROUPS) <= names
+    assert set(upstream_casa_suite.REFERENCE_DATA_SUITES) <= names
+    assert set(upstream_casa_suite.SUITE_TARGETS) <= names
+
+
+def test_junit_xml_parse_and_summary_markdown(tmp_path: Path) -> None:
+    xml_path = tmp_path / "quanta-casa-rs.xml"
+    xml_path.write_text(
+        '<testsuites><testsuite tests="12" failures="0" errors="0" skipped="1" time="0.42"/></testsuites>',
+        encoding="utf-8",
+    )
+    stats = release_runner.parse_junit_xml(xml_path)
+    assert stats == {"tests": 12, "failures": 0, "errors": 0, "skipped": 1, "time": 0.42}
+
+    md = release_runner.render_summary_markdown(
+        {
+            "casa_version": "6.7.6.14",
+            "implementation": "casa-rs",
+            "no_casa": True,
+            "totals": {
+                "suites_run": 1,
+                "suites_passed": 1,
+                "suites_failed": 0,
+                "tests": 12,
+                "skipped": 1,
+                "failures": 0,
+                "errors": 0,
+                "time": 0.42,
+            },
+            "results": [
+                {
+                    "family": "binding",
+                    "suite": "quanta",
+                    "implementation": "casa-rs",
+                    "exit_code": 0,
+                    "tests": 12,
+                    "skipped": 1,
+                    "failures": 0,
+                    "errors": 0,
+                    "time": 0.42,
+                    "filter": None,
+                }
+            ],
+        }
+    )
+    assert "(`--no-casa`)" in md
+    assert "| binding | quanta | casa-rs | 0 | 12 | 1 | 0 | 0 | 0.42 | - |" in md
+
+
+def test_list_cli_exits_zero(capsys) -> None:
+    rc = release_runner.main(["--list"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "deconvolve (task)" in out
+    assert "quanta (tool)" in out
+    assert "Total:" in out
+
+
+def test_no_casa_shims_work_without_installed_casa(tmp_path: Path, monkeypatch) -> None:
+    fake_casars = ModuleType("casars")
+    fake_tools = ModuleType("casars.tools")
+    fake_tasks = ModuleType("casars.tasks")
+    fake_tools.quanta = lambda: "fake-quanta"
+    fake_tasks.imhead = lambda **kw: kw
+    fake_casars.tools = fake_tools
+    fake_casars.tasks = fake_tasks
+
+    saved = {k: sys.modules.get(k) for k in ("casars", "casaconfig", "casatools", "casatasks")}
+    try:
+        sys.modules["casars"] = fake_casars
+        monkeypatch.chdir(tmp_path)
+        casatasks_mod, casatools_mod, ctsys = upstream_casa_suite.install_no_casa_shims()
+        assert casatasks_mod.version_string() == upstream_casa_suite.CASA_VERSION
+        assert casatools_mod.quanta() == "fake-quanta"
+        assert casatasks_mod.imhead(imagename="x")["imagename"] == "x"
+
+        fixture_dir = tmp_path / "data" / "unittest" / "demo"
+        fixture_dir.mkdir(parents=True)
+        (fixture_dir / "sample.ms").write_text("ok", encoding="utf-8")
+        ctsys.setpath([str(tmp_path / "data")])
+        assert ctsys.resolve("unittest/demo/sample.ms") == str(fixture_dir / "sample.ms")
+
+        log_path = tmp_path / "casa-shim.log"
+        assert casatasks_mod.casalog.setlogfile(str(log_path)) is True
+        casatasks_mod.casalog.post("hello from shim")
+        assert "hello from shim" in log_path.read_text(encoding="utf-8")
+
+        victim = tmp_path / "tmp_table"
+        victim.mkdir()
+        (victim / "f").write_text("1", encoding="utf-8")
+        casatasks_mod.rmtables([str(victim)])
+        assert not victim.exists()
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
