@@ -2,7 +2,7 @@
 
 All notable high-level changes to `casa-rs` are summarized in this file.
 
-## [Unreleased] — since `v1.0.0-rc1`
+## [1.0.0-rc2] — since `v1.0.0-rc1`
 
 - **Added `deconvolve` task:** Native image-domain deconvolution supporting Högbom, Clark, ClarkStokes, Multiscale, and multi-term `mtmfs` modes across single fields, cubes, full-Stokes images, masks, and startmodels.
 - **CASA compatibility & release qualification:** Documented unimplemented CASA tasks in the compatibility reference and README, vendored the remaining upstream CASA 6.7.6.14 test suites for implemented tasks and tools, and added a unified release-qualification runner.

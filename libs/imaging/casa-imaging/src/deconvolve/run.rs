@@ -4,7 +4,7 @@
 //!
 //! Opens on-disk `.psf`/`.residual` (`.tt*` for `mtmfs`) and optional `.pb` /
 //! `.mask` / `.model` images, compiles a synthetic [`CompiledProblem`], runs
-//! [`prepare_minor_cycle_with_residual_masks`] and [`run_minor_cycle`] (with
+//! [`prepare_minor_cycle_with_residual_masks`] and [`casa_imaging_runtime::run_minor_cycle`] (with
 //! `retain_end_residual: true`), refreshes the normal state with the minor
 //! cycle's end residual, and publishes products via
 //! [`produce_continuum_members`] and [`CasaImageWriter`].
