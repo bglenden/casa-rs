@@ -99,9 +99,11 @@ fn checked_array_binding<'a>(
     if !matches!(
         binding.manager.type_name.as_str(),
         "StandardStMan" | "IncrementalStMan"
-    ) {
+    ) && !(binding.manager.type_name == "StManAipsIO"
+        && binding.columns[binding.column].option & 1 == 0)
+    {
         return Err(StorageError::FormatMismatch(format!(
-            "column '{column}' requires StandardStMan or IncrementalStMan"
+            "column '{column}' requires StandardStMan, IncrementalStMan or indirect StManAipsIO"
         )));
     }
     Ok(binding)
@@ -122,7 +124,7 @@ impl CompositeStorage {
         let columns = binding.columns.len();
         // Binding temporarily owns two arrays of descriptor references.
         let references = columns.saturating_mul(2 * size_of::<usize>());
-        if binding.manager.type_name == "IncrementalStMan" {
+        if binding.manager.type_name != "StandardStMan" {
             // Same fixed reader allowance as SSM (buffered array file, AipsIO
             // header and paths). The index and bucket are probed in place.
             return Ok(references.saturating_add(64 << 10));
@@ -212,6 +214,15 @@ impl CompositeStorage {
             "{TABLE_DATA_FILE_PREFIX}{}",
             binding.manager.seq_nr
         ));
+        if binding.manager.type_name == "StManAipsIO" {
+            return stman_aipsio::read_stman_array_rows_with_shape(
+                &data,
+                &binding.columns,
+                binding.column,
+                rows,
+                shape,
+            );
+        }
         if binding.manager.type_name == "IncrementalStMan" {
             return incremental_stman::read_ism_array_rows_with_shape(
                 &data,
@@ -276,14 +287,9 @@ impl CompositeStorage {
             }
             "StManAipsIO" => {
                 let data = table_path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", manager.seq_nr));
-                let descriptors = binding
-                    .columns
-                    .iter()
-                    .map(|column| (*column).clone())
-                    .collect::<Vec<_>>();
                 stman_aipsio::read_stman_array_column_shapes(
                     &data,
-                    &descriptors,
+                    &binding.columns,
                     binding.column,
                     rows,
                     ByteOrder::BigEndian,

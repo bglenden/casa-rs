@@ -670,6 +670,15 @@ fn large_aipsio_files_keep_shape_headers_and_active_64_bit_offsets_readable() {
             std::fs::write(main_path, bytes).unwrap();
         }
         let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        let column = reopened.column_accessor("DATA").unwrap();
+        let checked = column
+            .read_checked_array_cells_with_shape(&[0, 0], &[2, 1])
+            .unwrap();
+        assert!(
+            checked.iter().all(
+                |cell| matches!(cell,Some(ArrayValue::Float32(a)) if a.iter().all(|&v| v==7.0))
+            )
+        );
         // The ordinary reader already accepts this format before the new
         // shape API: this check distinguishes a regression from new scope.
         for (row, expected) in shapes.iter().enumerate() {
@@ -917,7 +926,11 @@ fn mapped_visibility_shapes_preserve_empty_and_undefined_backing_cells() {
 
 #[test]
 fn checked_legacy_array_batches_respect_shapes_and_row_order() {
-    for fixed in [true, false] {
+    for (manager, fixed) in [
+        (DataManagerKind::IncrementalStMan, true),
+        (DataManagerKind::IncrementalStMan, false),
+        (DataManagerKind::StManAipsIO, false),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("arrays");
         let mut source = table(&[Some(vec![2, 3]), Some(vec![2, 3])], fixed);
@@ -932,7 +945,7 @@ fn checked_legacy_array_batches_respect_shapes_and_row_order() {
                 ))),
             )
             .unwrap();
-        save(&source, &path, DataManagerKind::IncrementalStMan);
+        save(&source, &path, manager);
         let reopened = Table::open(TableOptions::new(&path)).unwrap();
         let column = reopened.column_accessor("DATA").unwrap();
         assert!(column.checked_array_workspace_bytes().is_ok());

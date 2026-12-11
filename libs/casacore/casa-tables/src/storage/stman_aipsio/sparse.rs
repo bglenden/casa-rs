@@ -367,15 +367,10 @@ pub(crate) fn read_stman_scalar_column(
     Ok(Some(values))
 }
 
-pub(super) fn parse_sparse_column_layouts(
+pub(super) fn sparse_header(
     path: &Path,
-    columns: &[ColumnDescContents],
-    byte_order: ByteOrder,
-) -> Result<Vec<Option<SparseColumnLayout>>, StorageError> {
-    if byte_order != ByteOrder::BigEndian {
-        return Ok(vec![None; columns.len()]);
-    }
-
+    column_count: usize,
+) -> Result<(std::fs::File, ObjectHeader, usize, Vec<CasacoreDataType>), StorageError> {
     let mut file = std::fs::File::open(path)?;
     let magic = read_be_u32(&mut file)?;
     if magic != AIPSIO_TOP_LEVEL_MAGIC {
@@ -391,15 +386,18 @@ pub(super) fn parse_sparse_column_layouts(
         )));
     }
 
-    let _name = read_be_string(&mut file)?;
+    if top.version >= 2 {
+        let name_len = read_be_u32(&mut file)?;
+        file.seek(SeekFrom::Current(i64::from(name_len)))?;
+    }
     let _seq_nr = read_be_u32(&mut file)?;
     let _uniq_nr = read_be_u32(&mut file)?;
     let nrrow = read_be_u32(&mut file)? as usize;
     let ncol = read_be_u32(&mut file)? as usize;
-    if ncol != columns.len() {
+    if ncol != column_count {
         return Err(StorageError::FormatMismatch(format!(
             "StManAipsIO column count mismatch: file has {ncol}, expected {}",
-            columns.len()
+            column_count
         )));
     }
 
@@ -412,6 +410,20 @@ pub(super) fn parse_sparse_column_layouts(
         data_types.push(dt);
     }
 
+    Ok((file, top, nrrow, data_types))
+}
+
+pub(super) fn parse_sparse_column_layouts(
+    path: &Path,
+    columns: &[ColumnDescContents],
+    byte_order: ByteOrder,
+) -> Result<Vec<Option<SparseColumnLayout>>, StorageError> {
+    if byte_order != ByteOrder::BigEndian {
+        return Ok(vec![None; columns.len()]);
+    }
+
+    let (mut file, top, nrrow, data_types) = sparse_header(path, columns.len())?;
+    let ncol = columns.len();
     let mut layouts = Vec::with_capacity(ncol);
     for (col_desc, data_type) in columns.iter().zip(data_types) {
         let column_header = read_object_header(&mut file)?;

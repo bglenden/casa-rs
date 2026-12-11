@@ -3,7 +3,7 @@
 
 mod array_shapes;
 use array_shapes::parse_indirect_offsets_layout;
-pub(crate) use array_shapes::read_stman_array_column_shapes;
+pub(crate) use array_shapes::{read_stman_array_column_shapes, read_stman_array_rows_with_shape};
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;

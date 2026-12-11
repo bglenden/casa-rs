@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use super::*;
 
 impl TableColumn<'_> {
-    /// Storage workspace for a shape-checked StandardStMan or IncrementalStMan array read,
+    /// Storage workspace for a shape-checked StandardStMan, IncrementalStMan or indirect StManAipsIO array read,
     /// beyond the selected cells and their row/cell slots.
     #[doc(hidden)]
     pub fn checked_array_workspace_bytes(&self) -> Result<usize, TableError> {
@@ -32,7 +32,7 @@ impl TableColumn<'_> {
         self.table.inner.standard_string_bucket_bytes(&self.column)
     }
 
-    /// Read persisted StandardStMan or IncrementalStMan cells with an admitted shape. A
+    /// Read persisted StandardStMan, IncrementalStMan or indirect StManAipsIO cells with an admitted shape. A
     /// defined cell with a different shape is refused before payload reads.
     /// The table's caller must hold its write or read lock.
     #[doc(hidden)]
