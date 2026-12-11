@@ -132,6 +132,17 @@ workflows when qualifying a final release or patch.
   calibration, and imaging on CPU and Metal. Compare the outputs against
   the existing CASA or casacore reference and its established tolerances,
   including persisted data where applicable.
+- **Run upstream CASA compatibility suites.** Using the rehearsal wheel
+  and a `casatestdata` checkout (`CASA_RS_TESTDATA_ROOT`), run the vendored
+  CASA 6.7.6.14 test suites via
+  [`tools/casa-compat/run_upstream_release_suites.py`](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/run_upstream_release_suites.py)
+  against the scope manifest
+  [`resources/casa-compat/upstream-release-scope.json`](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-release-scope.json)
+  (and the separate `tclean` and `plotms` harnesses). Run paired against CASA
+  6.7.6.14 (`--implementation both`) where installed, or standalone with
+  `--no-casa`. Record the generated `summary.md` and `summary.json` (plus any
+  documented waivers or exclusions) in the release PR or milestone before
+  tagging an RC or final release.
 - **Check macOS first launch.** On a fresh Mac with default Gatekeeper
   settings, install a rehearsal wheel with pip, import the native Python
   extension, and run a task. Record any warnings or blocks. After publication,

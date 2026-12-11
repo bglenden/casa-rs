@@ -184,6 +184,8 @@ fn a_minor_cycle_holds_at_most_its_admission_whatever_its_planes() {
             primary_beam: None,
             residual_pixel_mask: false,
             pbmask: 0.0,
+            retain_end_residual: false,
+            saved_primary_beam: None,
         };
         let masks = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
             coordinate: problem.geometry().domains()[0].direction(),
@@ -296,6 +298,8 @@ fn a_solve_measuring_through_a_beam_holds_at_most_its_admission() {
         .expect("L band"),
         residual_pixel_mask: true,
         pbmask: 0.0,
+        retain_end_residual: false,
+        saved_primary_beam: None,
     };
     assert!(setup.primary_beam.is_some());
     let masks = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
@@ -715,6 +719,8 @@ fn a_preparation_that_reads_the_beam_holds_at_most_its_admission() {
             .expect("L and S band"),
             residual_pixel_mask: !mask_only,
             pbmask,
+            retain_end_residual: false,
+            saved_primary_beam: None,
         };
         let full = ReconstructionMaskPlan::FullPlane {
             coordinate: problem.geometry().domains()[0].direction(),
@@ -808,6 +814,8 @@ fn automask_setup<'a>(
             .flatten(),
         residual_pixel_mask: with_beam,
         pbmask: 0.0,
+        retain_end_residual: false,
+        saved_primary_beam: None,
     }
 }
 
@@ -907,6 +915,8 @@ fn measure_clark(
         primary_beam: None,
         residual_pixel_mask: false,
         pbmask: 0.0,
+        retain_end_residual: false,
+        saved_primary_beam: None,
     };
     let masks = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
         coordinate: problem.geometry().domains()[0].direction(),
@@ -1034,6 +1044,8 @@ fn settling_a_refused_psf_fits_its_admission() {
             primary_beam: None,
             residual_pixel_mask: false,
             pbmask: 0.0,
+            retain_end_residual: false,
+            saved_primary_beam: None,
         };
         let plans = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
             coordinate: problem.geometry().domains()[0].direction(),
@@ -1125,6 +1137,8 @@ fn a_dense_mem_cycle_stays_within_solve_and_result_admissions() {
             primary_beam: None,
             residual_pixel_mask: false,
             pbmask: 0.0,
+            retain_end_residual: false,
+            saved_primary_beam: None,
         };
         let masks = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
             coordinate: problem.geometry().domains()[0].direction(),
@@ -1310,6 +1324,8 @@ fn test_solver_setup(algorithm: ReconstructionAlgorithm) -> MinorCycleSetup<'sta
         primary_beam: None,
         residual_pixel_mask: false,
         pbmask: 0.0,
+        retain_end_residual: false,
+        saved_primary_beam: None,
     }
 }
 

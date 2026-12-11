@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from time import perf_counter_ns
+from types import ModuleType, SimpleNamespace
 
 CASA_VERSION = "6.7.6.14"
 IMAGE_TOOL_FIXTURES = {
@@ -34,19 +35,152 @@ CALIBRATION_FIXTURE_GROUPS = {
     "predictcomp": None,
     "sdatmcor": None,
 }
-CALIBRATION_REFERENCE_DATA_SUITES = {"predictcomp", "sdatmcor"}
+REFERENCE_DATA_SUITES = {"concat", "measures", "predictcomp", "sdatmcor", "simanalyze"}
+SUITE_TARGETS = {
+    "ms": ("ms", "mstool"),
+    "ms_createmultims": ("ms", "mstool"),
+    "ms_statwt": ("ms", "statwt"),
+    "calibrater": ("calibrater,table", "calibrater"),
+    "getantposalma": ("getantposalma", None),
+    "getcalmodvla": ("getcalmodvla", None),
+    "importasdm_mms": ("importasdm", "importasdm"),
+    "mstransform_mms": ("mstransform", "mstransform"),
+    "componentlist": ("componentlist", None),
+    "measures": ("measures", None),
+    "quanta": ("quanta", None),
+    "simulator": ("simulator", "simulator"),
+}
 _fixture_errors = []
 
 
-def pytest_configure():
-    # Use the already installed measures and our staged test data.
-    from casaconfig import config
-    config.data_auto_update = False
-    config.measures_auto_update = False
+class _ShimCtsys:
+    """Minimal pure-Python `casatools.ctsys` stand-in for `--no-casa` runs."""
 
-    import casatasks
-    import casatools
-    from casatools import ctsys
+    def __init__(self):
+        self._paths = []
+
+    def getpath(self):
+        return list(self._paths)
+
+    def setpath(self, paths):
+        self._paths = [str(p) for p in paths]
+
+    def resolve(self, rel_path):
+        rel = str(rel_path)
+        search = list(self._paths)
+        measures_env = os.environ.get("CASA_RS_MEASURESPATH")
+        if measures_env:
+            search.append(measures_env)
+        default_data = Path.home() / ".casa" / "data"
+        try:
+            if default_data.is_dir():
+                search.append(str(default_data))
+        except OSError:
+            pass
+        for root in search:
+            candidate = Path(root) / rel
+            try:
+                if candidate.exists():
+                    return str(candidate)
+            except OSError:
+                continue
+        if self._paths:
+            return str(Path(self._paths[0]) / rel)
+        return rel
+
+
+class _ShimCasalog:
+    """Minimal `casatasks.casalog` stand-in writing to the active logfile."""
+
+    def __init__(self):
+        self._logfile = str(Path.cwd() / "casapy.log")
+        self._origin = ""
+
+    def logfile(self):
+        return self._logfile
+
+    def setlogfile(self, path):
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.touch(exist_ok=True)
+        self._logfile = str(target)
+        return True
+
+    def origin(self, value=""):
+        self._origin = str(value)
+
+    def filter(self, _level="INFO"):
+        return True
+
+    def showconsole(self, _enabled=False):
+        return None
+
+    def post(self, message, priority="INFO", origin=""):
+        src = origin or self._origin
+        with Path(self._logfile).open("a", encoding="utf-8") as handle:
+            handle.write(f"{priority}\t{src}\t{message}\n")
+
+
+def _shim_rmtables(paths):
+    items = [paths] if isinstance(paths, (str, Path)) else list(paths or [])
+    for item in items:
+        target = Path(item)
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.exists() or target.is_symlink():
+            target.unlink()
+
+
+def install_no_casa_shims():
+    """Register lightweight `casaconfig`/`casatools`/`casatasks` shims backed by `casars`."""
+    from casars import tasks as rs_tasks
+    from casars import tools as rs_tools
+
+    casaconfig_mod = ModuleType("casaconfig")
+    casaconfig_mod.config = SimpleNamespace(data_auto_update=False, measures_auto_update=False)
+
+    casatools_mod = ModuleType("casatools")
+    casatools_mod.ctsys = _ShimCtsys()
+    casatools_mod.__casac__ = ModuleType("casatools.__casac__")
+
+    def _tools_getattr(name):
+        if hasattr(rs_tools, name):
+            return getattr(rs_tools, name)
+        raise AttributeError(f"casars.tools has no tool '{name}' in --no-casa mode")
+
+    casatools_mod.__getattr__ = _tools_getattr
+
+    casatasks_mod = ModuleType("casatasks")
+    casatasks_mod.casalog = _ShimCasalog()
+    casatasks_mod.rmtables = _shim_rmtables
+    casatasks_mod.version_string = lambda: CASA_VERSION
+
+    def _tasks_getattr(name):
+        if hasattr(rs_tasks, name):
+            return getattr(rs_tasks, name)
+        raise AttributeError(f"casars.tasks has no task '{name}' in --no-casa mode")
+
+    casatasks_mod.__getattr__ = _tasks_getattr
+
+    sys.modules["casaconfig"] = casaconfig_mod
+    sys.modules["casatools"] = casatools_mod
+    sys.modules["casatasks"] = casatasks_mod
+    return casatasks_mod, casatools_mod, casatools_mod.ctsys
+
+
+def pytest_configure():
+    no_casa = os.environ.get("CASARS_UPSTREAM_NO_CASA") == "1"
+    if no_casa:
+        casatasks, casatools, ctsys = install_no_casa_shims()
+    else:
+        # Use the already installed measures and our staged test data.
+        from casaconfig import config
+        config.data_auto_update = False
+        config.measures_auto_update = False
+
+        import casatasks
+        import casatools
+        from casatools import ctsys
 
     if casatasks.version_string() != CASA_VERSION:
         raise RuntimeError(f"the upstream suite requires CASA {CASA_VERSION}")
@@ -57,7 +191,7 @@ def pytest_configure():
     if not casatasks.casalog.setlogfile(str(Path.cwd() / "casapy.log")):
         raise RuntimeError("could not open the upstream suite log")
 
-    if os.environ.get("CASARS_UPSTREAM_EAGER_ASDM_FIXTURES") == "1":
+    if os.environ.get("CASARS_UPSTREAM_EAGER_ASDM_FIXTURES") == "1" and not no_casa:
         casatasks.importasdm = _eager_asdm_fixture(casatasks.importasdm)
 
     task = os.environ["CASARS_UPSTREAM_TEST_TASK"]
@@ -66,7 +200,9 @@ def pytest_configure():
         if task == "image":
             # The general suite calls maketestimage() with the CASA demo FITS.
             sample = Path("demo/Images/imagetestimage.fits")
-            copy_fixture(Path(ctsys.resolve(sample.as_posix())), sample)
+            resolved = Path(ctsys.resolve(sample.as_posix()))
+            if resolved.exists():
+                copy_fixture(resolved, sample)
         if implementation == "casa-rs":
             from casars import tools
             for name in tool.split(","):
@@ -76,14 +212,14 @@ def pytest_configure():
     if implementation == "casa-rs":
         from casars import tasks
         entry_point = getattr(tasks, task)
-        if task == "clearcal":
+        if task == "clearcal" and not no_casa:
             # The stock suite keeps a table open while the task changes it.
             from casars import tools
             casatools.table = tools.table
     if timings := os.environ.get("CASARS_UPSTREAM_TEST_TIMINGS"):
         entry_point = _timed_task(entry_point, Path(timings))
     if implementation == "casa-rs":
-        entry_point = _native_task(entry_point, casatasks.casalog, task)
+        entry_point = _native_task(entry_point, casatasks.casalog, task, flush_casa=not no_casa)
     setattr(casatasks, task, entry_point)
 
 
@@ -116,11 +252,12 @@ def _timed_task(task, output):
     return run
 
 
-def _native_task(task, casalog, name):
+def _native_task(task, casalog, name, *, flush_casa=True):
     @wraps(task)
     def run(*args, **kwargs):
         try:
-            _flush_fixture_writes()
+            if flush_casa:
+                _flush_fixture_writes()
             # Upstream log assertions read the file chosen by casalog.
             log = Path(casalog.logfile()).open("a", encoding="utf-8")
         except Exception as error:
@@ -159,29 +296,44 @@ def pytest_sessionfinish(session):
         session.exitstatus = 1
 
 
-def run_suite(suite, casatestdata, implementation, output, only, trial, fixtures,
-              *, eager_asdm_fixtures=False):
+def resolve_suite_target(suite):
     script_kind, name = suite.stem.removeprefix("test_").split("_", 1)
     task = name.removesuffix("_mms")
     if script_kind == "tool" and name in IMAGE_TOOL_FIXTURES:
-        tool, fixture_group = "image,coordsys", IMAGE_TOOL_FIXTURES[name]
-    else:
-        tool, fixture_group = {
-            "ms": ("ms", "mstool"),
-            "ms_createmultims": ("ms", "mstool"),
-            "ms_statwt": ("ms", "statwt"),
-            "calibrater": ("calibrater,table", "calibrater"),
-            "getantposalma": (task, None),
-            "getcalmodvla": (task, None),
-        }.get(name, (task, CALIBRATION_FIXTURE_GROUPS.get(name, task)))
-    source = casatestdata / "unittest" / fixture_group if fixture_group else None
-    if source is not None and fixture_group != "exportfits" and not source.is_dir():
-        raise FileNotFoundError(f"missing upstream fixtures: {source}")
+        return script_kind, name, task, "image,coordsys", IMAGE_TOOL_FIXTURES[name]
+    tool, fixture_group = SUITE_TARGETS.get(
+        name, (task, CALIBRATION_FIXTURE_GROUPS.get(name, task))
+    )
+    return script_kind, name, task, tool, fixture_group
+
+
+def _fixture_groups(fixture_group):
+    if fixture_group is None:
+        return ()
+    if isinstance(fixture_group, str):
+        return (fixture_group,)
+    return tuple(fixture_group)
+
+
+def run_suite(suite, casatestdata, implementation, output, only, trial, fixtures,
+              *, eager_asdm_fixtures=False, no_casa=False):
+    if no_casa and implementation == "casa":
+        raise ValueError("--no-casa cannot be combined with implementation='casa'")
+    script_kind, name, task, tool, fixture_group = resolve_suite_target(suite)
+    groups = _fixture_groups(fixture_group)
+    if casatestdata is None and (groups or name in REFERENCE_DATA_SUITES):
+        raise ValueError(f"{name} requires --casatestdata")
+    sources = []
+    for group in groups:
+        source = casatestdata / "unittest" / group
+        if group != "exportfits" and not source.is_dir():
+            raise FileNotFoundError(f"missing upstream fixtures: {source}")
+        sources.append(source)
     with tempfile.TemporaryDirectory(dir=output, prefix=f"{name}-{implementation}-") as directory:
         scratch = Path(directory)
         staged = scratch / "fixtures"
         staged.mkdir()
-        if source is not None:
+        for source in sources:
             target = staged / "unittest" / source.name
             if fixtures:
                 for fixture in fixtures:
@@ -197,15 +349,20 @@ def run_suite(suite, casatestdata, implementation, output, only, trial, fixtures
             "CASARS_UPSTREAM_TEST_TASK": task,
             "CASARS_UPSTREAM_TEST_IMPLEMENTATION": implementation,
         }
+        if no_casa:
+            env["CASARS_UPSTREAM_NO_CASA"] = "1"
+        else:
+            env.pop("CASARS_UPSTREAM_NO_CASA", None)
         if script_kind == "tool":
             env["CASARS_UPSTREAM_TEST_TOOL"] = tool
-        if name in CALIBRATION_REFERENCE_DATA_SUITES:
+        if name in REFERENCE_DATA_SUITES and casatestdata is not None:
             env["CASARS_UPSTREAM_REFERENCE_DATA"] = str(casatestdata)
         if eager_asdm_fixtures:
             env["CASARS_UPSTREAM_EAGER_ASDM_FIXTURES"] = "1"
-        env["PYTHONPATH"] = os.pathsep.join(filter(None, (
-            str(Path(__file__).resolve().parent), env.get("PYTHONPATH")
-        )))
+        existing_pp = [
+            str(Path(entry).resolve()) for entry in env.get("PYTHONPATH", "").split(os.pathsep) if entry
+        ]
+        env["PYTHONPATH"] = os.pathsep.join((str(Path(__file__).resolve().parent), *existing_pp))
         env.setdefault("MPLCONFIGDIR", str(output / "matplotlib"))
         group = output / f"{name}-{implementation}"
         if trial:
@@ -246,6 +403,8 @@ def main(family, description):
     parser.add_argument("--casatestdata", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--implementation", choices=["both", "casa", "casa-rs"], default="both")
+    parser.add_argument("--no-casa", action="store_true",
+                        help="run casa-rs with lightweight Python shims instead of installed CASA")
     parser.add_argument("--only", help="pytest case-name expression")
     parser.add_argument("--trials", type=int, help="repeat the suite and record public call timings")
     parser.add_argument("--fixture", action="append", type=Path, default=[],
@@ -254,6 +413,8 @@ def main(family, description):
         parser.add_argument("--eager-asdm-fixtures", action="store_true",
                             help="materialize visibility columns in CASA-built ASDM fixtures")
     args = parser.parse_args()
+    if args.no_casa and args.implementation != "casa-rs":
+        parser.error("--no-casa requires --implementation casa-rs")
     data = args.casatestdata.resolve()
     if not (data / "unittest").is_dir():
         parser.error(f"no unittest directory in {data}")
@@ -273,7 +434,8 @@ def main(family, description):
         order = implementations if trial % 2 == 0 else implementations[::-1]
         results = [run_suite(suites[args.task], data, mode, output, args.only,
                              trial + 1 if args.trials else None, args.fixture,
-                             eager_asdm_fixtures=getattr(args, "eager_asdm_fixtures", False))
+                             eager_asdm_fixtures=getattr(args, "eager_asdm_fixtures", False),
+                             no_casa=args.no_casa)
                    for mode in order]
         success &= not any(results)
         if not success:

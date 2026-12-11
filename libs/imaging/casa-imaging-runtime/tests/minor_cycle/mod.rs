@@ -87,6 +87,8 @@ fn setup(
         primary_beam: None,
         residual_pixel_mask: false,
         pbmask: 0.0,
+        retain_end_residual: false,
+        saved_primary_beam: None,
     }
 }
 

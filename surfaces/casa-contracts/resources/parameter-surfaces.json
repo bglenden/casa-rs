@@ -9554,6 +9554,447 @@
     },
     {
       "kind": "task",
+      "id": "deconvolve",
+      "contract_version": 1,
+      "display_name": "Deconvolve",
+      "category": "Imaging",
+      "summary": "Perform image-domain deconvolution on existing PSF and residual images, as CASA's deconvolve does.",
+      "provider_family": "imager",
+      "casa_task": "deconvolve",
+      "execution": {"invocation_name": "casars-imager", "fixed_args": [], "managed_output": {"raw_stderr_available": true, "raw_stdout_available": true, "stdout_format": "json", "decoder": "imager-run-v1"}, "products": {"kind": "declared", "products": [{"id": "imager-artifacts", "role": "primary", "resource_kind": "casa_image", "source": {"kind": "decoded_artifacts"}, "cardinality": "many", "optional": false, "probe_supported": true}]}},
+      "bindings": [
+        {
+          "name": "imagename",
+          "concept": {"id": "image.output.imagename", "semantic_revision": 1},
+          "order": 0,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "always"},
+          "active_when": {"kind": "always"},
+          "context_role": "output_product",
+          "projections": {
+            "cli": {"flags": ["--imagename"], "metavar": "PREFIX"},
+            "provider": {"field": "imagename", "adapter": "identity"},
+            "python": {"name": "imagename"},
+            "presentation": {"label": "Image Prefix", "group": "Products"}
+          }
+        },
+        {
+          "name": "startmodel",
+          "concept": {"id": "parameter.startmodel", "semantic_revision": 3},
+          "order": 1,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--startmodel"], "metavar": "PATH"},
+            "provider": {"field": "startmodel", "adapter": "identity"},
+            "python": {"name": "startmodel"},
+            "presentation": {"label": "Start Model", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "deconvolver",
+          "concept": {"id": "parameter.deconvolver", "semantic_revision": 2},
+          "order": 2,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": "hogbom"}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--deconvolver"], "metavar": "MODE"},
+            "provider": {"field": "deconvolver", "adapter": "identity"},
+            "python": {"name": "deconvolver"},
+            "presentation": {"label": "Deconvolver", "group": "Stages"}
+          }
+        },
+        {
+          "name": "scales",
+          "concept": {"id": "parameter.scales", "semantic_revision": 2},
+          "order": 3,
+          "default": {"kind": "literal", "value": {"kind": "array", "value": []}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--scales"], "metavar": "PIXELS"},
+            "provider": {"field": "scales", "adapter": "identity"},
+            "python": {"name": "scales"},
+            "presentation": {"label": "Multiscale Sizes", "group": "Stages", "advanced": true}
+          }
+        },
+        {
+          "name": "nterms",
+          "concept": {"id": "parameter.nterms", "semantic_revision": 1},
+          "order": 4,
+          "default": {"kind": "literal", "value": {"kind": "integer", "value": 2}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "surface_note": "Used by mtmfs only, as CASA's tclean uses it.",
+          "projections": {
+            "cli": {"flags": ["--nterms"], "metavar": "N"},
+            "provider": {"field": "nterms", "adapter": "identity"},
+            "python": {"name": "nterms"},
+            "presentation": {"label": "Taylor Terms", "group": "Stages", "advanced": true}
+          }
+        },
+        {
+          "name": "smallscalebias",
+          "concept": {"id": "parameter.smallscalebias", "semantic_revision": 1},
+          "order": 5,
+          "default": {"kind": "literal", "value": {"kind": "float", "value": 0.0}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--smallscalebias"], "metavar": "VALUE"},
+            "provider": {"field": "smallscalebias", "adapter": "identity"},
+            "python": {"name": "smallscalebias"},
+            "presentation": {"label": "Small-Scale Bias", "group": "Stages", "advanced": true}
+          }
+        },
+        {
+          "name": "fusedthreshold",
+          "concept": {"id": "parameter.fusedthreshold", "semantic_revision": 1},
+          "order": 6,
+          "default": {"kind": "literal", "value": {"kind": "float", "value": 0.0}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "surface_note": "Used by deconvolver='asp' only, which casa-rs refuses (#223).",
+          "projections": {
+            "cli": {"flags": ["--fusedthreshold"], "metavar": "JY"},
+            "provider": {"field": "fusedthreshold"},
+            "python": {"name": "fusedthreshold"},
+            "presentation": {"label": "Fused Threshold", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "largestscale",
+          "concept": {"id": "parameter.largestscale", "semantic_revision": 1},
+          "order": 7,
+          "default": {"kind": "literal", "value": {"kind": "integer", "value": -1}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "surface_note": "Used by deconvolver='asp' only, which casa-rs refuses (#223).",
+          "projections": {
+            "cli": {"flags": ["--largestscale"], "metavar": "PIXELS"},
+            "provider": {"field": "largestscale"},
+            "python": {"name": "largestscale"},
+            "presentation": {"label": "Largest Scale", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "restoration",
+          "concept": {"id": "parameter.restoration", "semantic_revision": 1},
+          "order": 8,
+          "default": {"kind": "literal", "value": {"kind": "bool", "value": true}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--restoration"], "false_flags": ["--no-restoration"]},
+            "provider": {"field": "restoration"},
+            "python": {"name": "restoration"},
+            "presentation": {"label": "Restoration", "group": "Stages", "advanced": true}
+          }
+        },
+        {
+          "name": "restoringbeam",
+          "concept": {"id": "parameter.restoringbeam", "semantic_revision": 2},
+          "order": 9,
+          "default": {"kind": "literal", "value": {"kind": "array", "value": []}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--restoringbeam"], "metavar": "MODE"},
+            "provider": {"field": "restoringbeam", "adapter": "identity"},
+            "python": {"name": "restoringbeam"},
+            "presentation": {"label": "Restoring Beam", "group": "Stages", "advanced": true}
+          }
+        },
+        {
+          "name": "niter",
+          "concept": {"id": "parameter.niter", "semantic_revision": 1},
+          "order": 10,
+          "default": {"kind": "literal", "value": {"kind": "integer", "value": 100}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--niter"], "metavar": "N"},
+            "provider": {"field": "niter", "adapter": "identity"},
+            "python": {"name": "niter"},
+            "presentation": {"label": "Max Iterations", "group": "Stages"}
+          }
+        },
+        {
+          "name": "gain",
+          "concept": {"id": "parameter.gain", "semantic_revision": 1},
+          "order": 11,
+          "default": {"kind": "literal", "value": {"kind": "float", "value": 0.1}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--gain"], "metavar": "VALUE"},
+            "provider": {"field": "gain", "adapter": "identity"},
+            "python": {"name": "gain"},
+            "presentation": {"label": "Loop Gain", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "threshold",
+          "concept": {"id": "image.deconvolution.threshold", "semantic_revision": 2},
+          "order": 12,
+          "default": {"kind": "literal", "value": {"kind": "float", "value": 0.0}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "surface_note": "A bare number is in Jy, as CASA's tclean reads it.",
+          "projections": {
+            "cli": {"flags": ["--threshold", "--threshold-jy"], "metavar": "FLUX"},
+            "provider": {"field": "threshold", "adapter": "identity"},
+            "python": {"name": "threshold", "type_hint": "str | float"},
+            "presentation": {"label": "Threshold", "group": "Stages"}
+          }
+        },
+        {
+          "name": "nsigma",
+          "concept": {"id": "parameter.nsigma", "semantic_revision": 1},
+          "order": 13,
+          "default": {"kind": "literal", "value": {"kind": "float", "value": 0.0}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--nsigma"], "metavar": "VALUE"},
+            "provider": {"field": "nsigma", "adapter": "identity"},
+            "python": {"name": "nsigma"},
+            "presentation": {"label": "Nsigma", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "interactive",
+          "concept": {"id": "parameter.interactive", "semantic_revision": 1},
+          "order": 14,
+          "default": {"kind": "literal", "value": {"kind": "bool", "value": false}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--interactive"], "false_flags": ["--no-interactive"]},
+            "provider": {"field": "interactive"},
+            "python": {"name": "interactive"},
+            "presentation": {"label": "Interactive", "group": "Stages", "advanced": true}
+          },
+          "unimplemented": {"issue": 980}
+        },
+        {
+          "name": "fullsummary",
+          "concept": {"id": "parameter.fullsummary", "semantic_revision": 2},
+          "order": 15,
+          "default": {"kind": "literal", "value": {"kind": "bool", "value": false}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "surface_note": "Adds the per-cycle detail of summaryminor to the returned record.",
+          "projections": {
+            "cli": {"flags": ["--fullsummary"], "false_flags": ["--no-fullsummary"]},
+            "provider": {"field": "fullsummary"},
+            "python": {"name": "fullsummary"},
+            "presentation": {"label": "Full Summary", "group": "Stages", "advanced": true}
+          }
+        },
+        {
+          "name": "fastnoise",
+          "concept": {"id": "parameter.fastnoise", "semantic_revision": 1},
+          "order": 16,
+          "default": {"kind": "literal", "value": {"kind": "bool", "value": true}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--fastnoise"], "false_flags": ["--no-fastnoise"]},
+            "provider": {"field": "fastnoise"},
+            "python": {"name": "fastnoise"},
+            "presentation": {"label": "Fast Noise", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "usemask",
+          "concept": {"id": "parameter.usemask", "semantic_revision": 2},
+          "order": 17,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": "user"}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--usemask"], "metavar": "MODE"},
+            "provider": {"field": "usemask", "adapter": "identity"},
+            "python": {"name": "usemask"},
+            "presentation": {"label": "Mask Mode", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "mask",
+          "concept": {"id": "tclean.mask", "semantic_revision": 1},
+          "order": 18,
+          "default": {"kind": "literal", "value": {"kind": "string", "value": ""}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "surface_note": "A mask image, CRTF pixel boxes (box[[x0pix,y0pix],[x1pix,y1pix]]), or casa-rs's x0,y0,x1,y1 boxes separated by ';'.",
+          "projections": {
+            "cli": {"flags": ["--mask", "--mask-box", "--mask-image"], "metavar": "MASK"},
+            "provider": {"field": "mask"},
+            "python": {"name": "mask"},
+            "presentation": {"label": "Mask", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "pbmask",
+          "concept": {"id": "parameter.pbmask", "semantic_revision": 1},
+          "order": 19,
+          "default": {"kind": "literal", "value": {"kind": "float", "value": 0.0}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--pbmask"], "metavar": "FRACTION"},
+            "provider": {"field": "pbmask"},
+            "python": {"name": "pbmask"},
+            "presentation": {"label": "PB Mask", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "sidelobethreshold",
+          "concept": {"id": "parameter.sidelobethreshold", "semantic_revision": 1},
+          "order": 20,
+          "default": {"kind": "literal", "value": {"kind": "float", "value": 3.0}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--sidelobethreshold"], "metavar": "VALUE"},
+            "provider": {"field": "sidelobethreshold", "adapter": "identity"},
+            "python": {"name": "sidelobethreshold"},
+            "presentation": {"label": "Sidelobe Threshold", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "noisethreshold",
+          "concept": {"id": "parameter.noisethreshold", "semantic_revision": 1},
+          "order": 21,
+          "default": {"kind": "literal", "value": {"kind": "float", "value": 5.0}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--noisethreshold"], "metavar": "VALUE"},
+            "provider": {"field": "noisethreshold", "adapter": "identity"},
+            "python": {"name": "noisethreshold"},
+            "presentation": {"label": "Noise Threshold", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "lownoisethreshold",
+          "concept": {"id": "parameter.lownoisethreshold", "semantic_revision": 1},
+          "order": 22,
+          "default": {"kind": "literal", "value": {"kind": "float", "value": 1.5}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--lownoisethreshold"], "metavar": "VALUE"},
+            "provider": {"field": "lownoisethreshold", "adapter": "identity"},
+            "python": {"name": "lownoisethreshold"},
+            "presentation": {"label": "Low Noise Threshold", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "negativethreshold",
+          "concept": {"id": "parameter.negativethreshold", "semantic_revision": 1},
+          "order": 23,
+          "default": {"kind": "literal", "value": {"kind": "float", "value": 0.0}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--negativethreshold"], "metavar": "VALUE"},
+            "provider": {"field": "negativethreshold", "adapter": "identity"},
+            "python": {"name": "negativethreshold"},
+            "presentation": {"label": "Negative Threshold", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "smoothfactor",
+          "concept": {"id": "parameter.smoothfactor", "semantic_revision": 1},
+          "order": 24,
+          "default": {"kind": "literal", "value": {"kind": "float", "value": 1.0}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--smoothfactor"], "metavar": "FACTOR"},
+            "provider": {"field": "smoothfactor"},
+            "python": {"name": "smoothfactor"},
+            "presentation": {"label": "Smooth Factor", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "minbeamfrac",
+          "concept": {"id": "parameter.minbeamfrac", "semantic_revision": 1},
+          "order": 25,
+          "default": {"kind": "literal", "value": {"kind": "float", "value": 0.3}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--minbeamfrac"], "metavar": "VALUE"},
+            "provider": {"field": "minbeamfrac", "adapter": "identity"},
+            "python": {"name": "minbeamfrac"},
+            "presentation": {"label": "Min Beam Fraction", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "cutthreshold",
+          "concept": {"id": "parameter.cutthreshold", "semantic_revision": 1},
+          "order": 26,
+          "default": {"kind": "literal", "value": {"kind": "float", "value": 0.01}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--cutthreshold"], "metavar": "FRACTION"},
+            "provider": {"field": "cutthreshold"},
+            "python": {"name": "cutthreshold"},
+            "presentation": {"label": "Cut Threshold", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "growiterations",
+          "concept": {"id": "parameter.growiterations", "semantic_revision": 1},
+          "order": 27,
+          "default": {"kind": "literal", "value": {"kind": "integer", "value": 75}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--growiterations"], "metavar": "N"},
+            "provider": {"field": "growiterations", "adapter": "identity"},
+            "python": {"name": "growiterations"},
+            "presentation": {"label": "Grow Iterations", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "dogrowprune",
+          "concept": {"id": "parameter.dogrowprune", "semantic_revision": 1},
+          "order": 28,
+          "default": {"kind": "literal", "value": {"kind": "bool", "value": true}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--dogrowprune"], "false_flags": ["--no-dogrowprune"]},
+            "provider": {"field": "dogrowprune"},
+            "python": {"name": "dogrowprune"},
+            "presentation": {"label": "Grow Prune", "group": "Stage Parameters", "advanced": true}
+          }
+        },
+        {
+          "name": "verbose",
+          "concept": {"id": "parameter.verbose", "semantic_revision": 1},
+          "order": 29,
+          "default": {"kind": "literal", "value": {"kind": "bool", "value": false}},
+          "required_when": {"kind": "never"},
+          "active_when": {"kind": "always"},
+          "projections": {
+            "cli": {"flags": ["--verbose"], "false_flags": ["--no-verbose"]},
+            "provider": {"field": "verbose"},
+            "python": {"name": "verbose"},
+            "presentation": {"label": "Verbose", "group": "Stage Parameters", "advanced": true}
+          }
+        }
+      ]
+    },
+    {
+      "kind": "task",
       "id": "simobserve",
       "contract_version": 9,
       "display_name": "SimObserve",

@@ -13,8 +13,8 @@
 mod aw_plan_tests;
 mod awp2;
 mod continuation;
-mod direction;
-mod domains;
+pub(crate) mod direction;
+pub(crate) mod domains;
 mod envelope;
 mod error;
 mod frequency_bands;
@@ -45,6 +45,8 @@ mod time_selection;
 mod virtual_selection;
 mod vptable;
 
+pub(crate) use direction::ImageSpectralCoordinate;
+pub(crate) use domains::{DomainMask, PreparedImageDomain};
 pub(crate) use mvc::{CompiledTaylorView, MvcSavedPsf, MvcStart, TaylorView};
 pub(crate) use opening::OpenedStore;
 pub(crate) use start_model::StartModel;
@@ -80,7 +82,6 @@ use crate::{
     NativeAwCachePolicy, RunContext, SaveModel, SpecMode, Weighting,
 };
 use direction::Centre;
-use domains::PreparedImageDomain;
 pub use error::{OutlierProblem, PrepareError};
 pub(crate) use partitions::{PartitionSelectionError, resolve_partitions};
 use selection::WindowChannels;

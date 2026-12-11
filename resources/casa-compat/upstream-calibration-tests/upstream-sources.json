@@ -195,6 +195,11 @@
       "upstream_path": "casatools/tests/tools/calibrater/test_tool_calibrater.py",
       "sha256": "961975beaeb9baef56ed6aefa052756aeffc1aebeede564d27118a04faf9d27b",
       "size": 21272
+    },
+    "test_task_tsdimaging.py": {
+      "upstream_path": "casatasks/tests/tasks/test_task_tsdimaging.py",
+      "sha256": "e2ea8187d1c6da802096a1abe19c17d9075e25522cfd61eea3f93c846b17020c",
+      "size": 212317
     }
   }
 }

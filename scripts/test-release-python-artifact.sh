@@ -41,10 +41,11 @@ for module in (casars, casars._core):
     assert Path(sys.prefix).resolve() in module_path.parents, module_path
 assert casars.__version__ == sys.argv[1], (casars.__version__, sys.argv[1])
 
-for name in ("calibrate", "importvla", "msexplore", "tclean", "immoments", "impbcor", "exportfits", "importfits"):
+for name in ("calibrate", "deconvolve", "importvla", "msexplore", "tclean", "immoments", "impbcor", "exportfits", "importfits"):
     assert callable(getattr(tasks, name)), name
 assert "vis" in inspect.signature(tasks.calibrate).parameters
 assert "imagename" in inspect.signature(tasks.immoments).parameters
+assert "imagename" in inspect.signature(tasks.deconvolve).parameters
 assert TaskParameters.defaults("calibrate").surface == "calibrate"
 
 # This field and spectral window contain unflagged cross-correlations.

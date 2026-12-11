@@ -6,7 +6,11 @@ at commit `9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2`. Trailing whitespace
 is removed. Upstream assertions and copyright notices are retained. See the
 [upstream license](../upstream-image-tests/6.7.6.14/LICENSE).
 
-`tools/casa-compat/upstream_ms_suite.py` runs the selected module under
+`tools/casa-compat/upstream_ms_suite.py` runs the selected MeasurementSet or
+flagging module (`concat`, `flagdata`, `flagmanager`, `hanningsmooth`,
+`importasdm`, `importasdm_mms`, `importvla`, `listobs`, `mstransform`,
+`mstransform_mms`, `split`, plus the `agentflagger`, `ms`, `ms_createmultims`,
+`ms_statwt`, and `msmetadata` tool modules) under
 installed CASA and under the corresponding public `casars.tasks` or
 `casars.tools` entry point. Other CASA tools and tasks still build fixtures
 and independently read outputs. Each run has its own fixture copy, working

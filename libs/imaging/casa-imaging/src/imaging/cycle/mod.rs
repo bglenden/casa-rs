@@ -536,6 +536,8 @@ fn minor_setup<'a>(
         residual_pixel_mask: problem.products().validity().uncorrected_mask()
             == UncorrectedImageMaskPolicy::PrimaryBeam,
         pbmask: controls.primary_beam_mask(),
+        retain_end_residual: false,
+        saved_primary_beam: None,
     }
 }
 

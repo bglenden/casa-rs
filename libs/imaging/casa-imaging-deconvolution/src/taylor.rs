@@ -748,3 +748,194 @@ pub fn invert_taylor_hessian(normal: &[f64], terms: usize) -> Result<Vec<f64>, E
     }
     invert_symmetric_positive_definite(normal, terms).ok_or(Error::SingularHessian)
 }
+
+/// Recompute full-plane multi-term residuals after a minor cycle:
+/// `dirty[t] - sum_q convolve(psf[t + q], delta[q])`, matching CASA's
+/// `MultiTermMatrixCleaner::mtclean` end-of-cycle full-plane update with each
+/// PSF centered around `psf_peak`.
+///
+/// `residuals` holds `terms` dirty planes, `psfs` holds `2 * terms - 1` Taylor
+/// PSF moments, and `deltas` holds `terms` accumulated model delta planes, all
+/// in x-major `[x * ny + y]` order.
+///
+/// # Errors
+///
+/// Returns [`Error::NoScale`] for invalid plane/slice counts,
+/// [`Error::NonFinite`] if an input is non-finite, or [`Error::Fft`] if an
+/// FFT transform fails.
+pub fn refresh_taylor_residuals(
+    shape: PlaneShape,
+    terms: usize,
+    psf_peak: [usize; 2],
+    residuals: &[&[f64]],
+    psfs: &[&[f64]],
+    deltas: &[&[f64]],
+    fft_threads: usize,
+) -> Result<Vec<Vec<f64>>, Error> {
+    let cells = shape.len();
+    let moments = 2 * terms - 1;
+    if cells == 0
+        || terms == 0
+        || residuals.len() != terms
+        || deltas.len() != terms
+        || psfs.len() != moments
+        || psf_peak[0] >= shape.nx
+        || psf_peak[1] >= shape.ny
+        || residuals.iter().any(|plane| plane.len() != cells)
+        || psfs.iter().any(|plane| plane.len() != cells)
+        || deltas.iter().any(|plane| plane.len() != cells)
+    {
+        return Err(Error::NoScale);
+    }
+    if residuals.iter().any(|p| p.iter().any(|v| !v.is_finite()))
+        || psfs.iter().any(|p| p.iter().any(|v| !v.is_finite()))
+        || deltas.iter().any(|p| p.iter().any(|v| !v.is_finite()))
+    {
+        return Err(Error::NonFinite);
+    }
+
+    let mut out = residuals
+        .iter()
+        .map(|plane| (*plane).to_vec())
+        .collect::<Vec<_>>();
+    let nonzero = deltas
+        .iter()
+        .map(|plane| plane.iter().any(|&v| v != 0.0))
+        .collect::<Vec<_>>();
+    if !nonzero.iter().any(|&b| b) {
+        return Ok(out);
+    }
+
+    let mut fft = PlaneFft::new(shape, fft_threads.max(1))?;
+    let mut delta_spectra = Vec::with_capacity(terms);
+    for (q, delta) in deltas.iter().enumerate() {
+        delta_spectra.push(if nonzero[q] {
+            Some(fft.forward(delta)?)
+        } else {
+            None
+        });
+    }
+
+    // Center each PSF moment at [0, 0] before transforming so circular
+    // convolution shifts components centered at delta pixels by psf_peak.
+    let [px, py] = psf_peak;
+    let mut centered = vec![0.0_f64; cells];
+    for (moment, psf) in psfs.iter().enumerate() {
+        let needed = (0..terms).any(|t| {
+            moment >= t && {
+                let q = moment - t;
+                q < terms && delta_spectra[q].is_some()
+            }
+        });
+        if !needed {
+            continue;
+        }
+        for dx in 0..shape.nx {
+            let sx = (px + dx) % shape.nx;
+            let src_row = &psf[sx * shape.ny..][..shape.ny];
+            let dst_row = &mut centered[dx * shape.ny..][..shape.ny];
+            for (dy, dst) in dst_row.iter_mut().enumerate() {
+                let sy = (py + dy) % shape.ny;
+                *dst = src_row[sy];
+            }
+        }
+        let psf_spec = fft.forward(&centered)?;
+        for (t, out_plane) in out.iter_mut().enumerate() {
+            if moment < t {
+                continue;
+            }
+            let q = moment - t;
+            let Some(delta_spec) = delta_spectra.get(q).and_then(Option::as_ref) else {
+                continue;
+            };
+            let product = psf_spec
+                .iter()
+                .zip(delta_spec.iter())
+                .map(|(a, b)| a * b)
+                .collect::<Vec<_>>();
+            fft.inverse_real(product, |real, stride, norm| {
+                for x in 0..shape.nx {
+                    let out_row = &mut out_plane[x * shape.ny..][..shape.ny];
+                    let real_row = &real[x * stride..][..shape.ny];
+                    for (dst, &sample) in out_row.iter_mut().zip(real_row) {
+                        *dst -= sample * norm;
+                    }
+                }
+            })?;
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refresh_taylor_residuals;
+    use crate::plane::PlaneShape;
+
+    #[test]
+    fn refresh_taylor_residuals_matches_direct_full_plane_convolution() {
+        let shape = PlaneShape::new(16, 14);
+        let terms = 2;
+        let psf_peak = [7, 6];
+        let mut residuals = (0..terms)
+            .map(|t| {
+                (0..shape.len())
+                    .map(|i| 0.05 * (t as f64 + 1.0) * ((i % 11) as f64 - 5.0))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let psfs = (0..(2 * terms - 1))
+            .map(|m| {
+                let mut plane = vec![0.0; shape.len()];
+                for x in 0..shape.nx {
+                    for y in 0..shape.ny {
+                        let dx = (x as isize - psf_peak[0] as isize) as f64;
+                        let dy = (y as isize - psf_peak[1] as isize) as f64;
+                        let r2 = dx * dx + dy * dy;
+                        plane[shape.index(x, y)] =
+                            (1.0 + 0.15 * m as f64) * (-r2 / 6.0).exp() * (0.8_f64).powi(m as i32);
+                    }
+                }
+                plane
+            })
+            .collect::<Vec<_>>();
+        let mut deltas = vec![vec![0.0; shape.len()]; terms];
+        deltas[0][shape.index(3, 11)] = 0.75;
+        deltas[0][shape.index(14, 2)] = -0.3;
+        deltas[1][shape.index(3, 11)] = -0.25;
+
+        let res_refs = residuals.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let psf_refs = psfs.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let del_refs = deltas.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let refreshed =
+            refresh_taylor_residuals(shape, terms, psf_peak, &res_refs, &psf_refs, &del_refs, 1)
+                .expect("refresh should succeed");
+
+        for t in 0..terms {
+            for q in 0..terms {
+                for x0 in 0..shape.nx {
+                    for y0 in 0..shape.ny {
+                        let d = deltas[q][shape.index(x0, y0)];
+                        if d == 0.0 {
+                            continue;
+                        }
+                        for x in 0..shape.nx {
+                            for y in 0..shape.ny {
+                                let px = (psf_peak[0] + x + shape.nx - x0) % shape.nx;
+                                let py = (psf_peak[1] + y + shape.ny - y0) % shape.ny;
+                                residuals[t][shape.index(x, y)] -=
+                                    d * psfs[t + q][shape.index(px, py)];
+                            }
+                        }
+                    }
+                }
+            }
+            for (got, expected) in refreshed[t].iter().zip(&residuals[t]) {
+                assert!(
+                    (got - expected).abs() < 1e-12,
+                    "got {got}, expected {expected}"
+                );
+            }
+        }
+    }
+}
