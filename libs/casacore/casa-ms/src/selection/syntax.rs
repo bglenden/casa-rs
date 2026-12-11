@@ -20,6 +20,8 @@ pub struct SpwSelector {
 }
 
 /// Parsed CASA channel selector such as `4~9;12~14` or `0~10^2`.
+/// A textual `^0` selects the default stride of one. Positive strides
+/// retain their full integer precision, even when wider than the span.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChannelSelection {
     /// Ordered selector segments.
@@ -65,38 +67,26 @@ impl ChannelSelection {
                 )));
             }
 
-            let stride = segment.stride as i32;
-            let mut current = segment.start;
-            let step = if segment.start <= segment.end {
-                stride
-            } else {
-                -stride
-            };
-            loop {
-                let index = usize::try_from(current).map_err(|_| {
-                    MsError::VersionError(format!(
-                        "channel selector segment {:?} uses an invalid channel index",
-                        segment
-                    ))
-                })?;
+            // Walk offsets inside the interval so that neither a large stride
+            // nor the step past the final channel can overflow an i32.
+            let start = segment.start as usize;
+            let end = segment.end as usize;
+            let prior = indices.len();
+            for offset in (0..=start.abs_diff(end)).step_by(segment.stride) {
+                let index = if start <= end {
+                    start + offset
+                } else {
+                    start - offset
+                };
                 if index >= total_channels {
                     return Err(MsError::VersionError(format!(
                         "channel selector segment {:?} exceeds spectral window with {total_channels} channels",
                         segment
                     )));
                 }
-                if retain_overlaps || !indices.contains(&index) {
+                // A positive stride never repeats within this segment.
+                if retain_overlaps || !indices[..prior].contains(&index) {
                     indices.push(index);
-                }
-                if current == segment.end {
-                    break;
-                }
-                current += step;
-                if step > 0 && current > segment.end {
-                    break;
-                }
-                if step < 0 && current < segment.end {
-                    break;
                 }
             }
         }
@@ -296,12 +286,8 @@ fn parse_channel_selection(value: &str) -> MsResult<ChannelSelection> {
                         "channel selector segment {segment:?} has an invalid stride"
                     ))
                 })?;
-                if stride == 0 {
-                    return Err(MsError::VersionError(format!(
-                        "channel selector segment {segment:?} has a zero stride"
-                    )));
-                }
-                (base.trim(), stride)
+                // MSSpwGram uses a zero step for the default channel stride.
+                (base.trim(), stride.max(1))
             }
             None => (segment, 1usize),
         };
@@ -547,6 +533,38 @@ mod tests {
         assert_eq!(
             parsed[1].channels.as_ref().unwrap().indices(20).unwrap(),
             vec![0, 2, 4, 6, 8, 10]
+        );
+    }
+
+    #[test]
+    fn channel_stride_keeps_its_width_and_preserves_overlap_order() {
+        let parsed =
+            parse_spw_selector(&format!("0:2~7^{};7~2^{};2~4^0", usize::MAX, usize::MAX)).unwrap();
+        let channels = parsed[0].channels.as_ref().unwrap();
+        assert_eq!(channels.indices(8).unwrap(), [2, 7, 3, 4]);
+        assert_eq!(channels.indices_with_overlaps(8).unwrap(), [2, 7, 2, 3, 4]);
+        let mut segment = ChannelSelection {
+            segments: vec![ChannelSelectionSegment {
+                start: i32::MAX - 1,
+                end: i32::MAX,
+                stride: 2,
+            }],
+        };
+        assert_eq!(
+            segment.indices(i32::MAX as usize + 1).unwrap(),
+            [i32::MAX as usize - 1]
+        );
+        segment.segments[0].stride = 0;
+        assert!(segment.indices(usize::MAX).is_err());
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            parse_spw_selector("0:2~7^4294967296").unwrap()[0]
+                .channels
+                .as_ref()
+                .unwrap()
+                .indices(8)
+                .unwrap(),
+            [2]
         );
     }
 

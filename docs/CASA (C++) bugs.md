@@ -7,6 +7,19 @@ Use the heading index for individual records and the
 [generated compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
 for the current support envelope.
 
+## Large spectral-window strides can select every channel (#21)
+
+CASA 6.7.6.14 on Linux with `ms_trial.ms` returns `[0, 2, 7, 1]` from
+`ms.msseltoindex` for both `0:2~7^2147483647` and `0:2~7^4294967296`.
+The nearby stride 2147483520 survives unchanged. Casacore 3.7.1's
+`MSSpwGram.yy` converts the step to an `Int`. A zero step represents
+the default stride of one, as confirmed with `0:2~7^0`.
+
+The native numeric selector also treats textual `^0` as the default.
+It keeps a positive stride at its parsed width and selects only channel 2
+in both large-stride cases. Narrowing the step could silently change
+which data are selected or prevent the iterator from advancing.
+
 ## AW-projection pairs the partner hand's visibility with the conjugate-baseline cell
 
 - Status: likely CASA bug; casa-rs follows it for parity (#667, PR #668)
