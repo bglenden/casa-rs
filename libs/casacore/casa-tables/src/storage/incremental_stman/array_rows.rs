@@ -71,27 +71,11 @@ pub(crate) fn read_ism_array_column_rows(
         return Ok(Some(values));
     }
 
-    let width = ism_element_size(kind);
-    if width == 0 || descriptor.shape.is_empty() {
+    if descriptor.shape.is_empty() || ism_element_size(kind) == 0 {
         return Ok(None);
     }
-    let shape = descriptor
-        .shape
-        .iter()
-        .map(|&size| size as usize)
-        .collect::<Vec<_>>();
-    let elements = shape.iter().try_fold(1usize, |count, &size| {
-        count
-            .checked_mul(size)
-            .ok_or_else(|| invalid("array size overflow"))
-    })?;
-    let bytes = if kind == CasacoreDataType::TpBool {
-        elements.div_ceil(8)
-    } else {
-        elements
-            .checked_mul(width)
-            .ok_or_else(|| invalid("array size overflow"))?
-    };
+    let shape: Vec<_> = descriptor.shape.iter().map(|&size| size as usize).collect();
+    let (elements, bytes) = direct_size(kind, &shape)?;
     let mut source = ArrayRows::open(path, columns.len(), column, false)?;
     let big_endian = source.header.big_endian;
     rows.iter()
@@ -248,13 +232,55 @@ pub(crate) fn read_ism_array_rows_with_shape(
     selected: &[usize],
     shape: &[usize],
 ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
-    if !is_ism_indirect_array(desc) {
-        return Err(invalid("shape-checked reads require indirect arrays"));
-    }
     let kind = CasacoreDataType::from_primitive_type(desc.require_primitive_type()?, false);
-    read_indirect_rows(path, column, selected, |reader, offset| {
-        reader.read_array_at_with_shape(offset, kind, shape)
+    if is_ism_indirect_array(desc) {
+        return read_indirect_rows(path, column, selected, |reader, offset| {
+            reader.read_array_at_with_shape(offset, kind, shape)
+        });
+    }
+    if shape.is_empty()
+        || !desc
+            .shape
+            .iter()
+            .map(|&n| n as usize)
+            .eq(shape.iter().copied())
+    {
+        return Err(invalid(
+            "direct array shape differs from the admitted shape",
+        ));
+    }
+    let (elements, width) = direct_size(kind, shape)?;
+    let mut bytes = vec![0; width];
+    read_selected_rows(path, column, selected, width, |file, big_endian| {
+        let value = match file {
+            Some(file) => {
+                file.read_exact(&mut bytes)?;
+                decode_array_cell(&bytes, kind, elements, &desc.shape, big_endian)?
+            }
+            None => make_empty_array(kind, shape),
+        };
+        array(value).map(Some)
     })
+}
+
+fn direct_size(kind: CasacoreDataType, shape: &[usize]) -> Result<(usize, usize), StorageError> {
+    let elements = shape.iter().try_fold(1usize, |count, &size| {
+        count
+            .checked_mul(size)
+            .ok_or_else(|| invalid("array size overflow"))
+    })?;
+    let width = ism_element_size(kind);
+    if width == 0 {
+        return Err(invalid("variable-width direct array"));
+    }
+    let bytes = if kind == CasacoreDataType::TpBool {
+        elements.div_ceil(8)
+    } else {
+        elements
+            .checked_mul(width)
+            .ok_or_else(|| invalid("array size overflow"))?
+    };
+    Ok((elements, bytes))
 }
 
 fn read_indirect_rows<T>(
@@ -262,6 +288,34 @@ fn read_indirect_rows<T>(
     column: usize,
     selected: &[usize],
     mut read: impl FnMut(&mut StManArrayFileReader, i64) -> Result<Option<T>, StorageError>,
+) -> Result<Vec<Option<T>>, StorageError> {
+    let array_path = PathBuf::from(format!("{}i", path.display()));
+    let mut reader = None;
+    read_selected_rows(path, column, selected, 8, |file, big_endian| {
+        let Some(file) = file else { return Ok(None) };
+        let mut bytes = [0; 8];
+        file.read_exact(&mut bytes)?;
+        let offset = if big_endian {
+            read_i64_be(&bytes)
+        } else {
+            read_i64_le(&bytes)
+        };
+        if offset == 0 {
+            return Ok(None);
+        }
+        if reader.is_none() {
+            reader = Some(StManArrayFileReader::open(&array_path, big_endian)?);
+        }
+        read(reader.as_mut().expect("opened array file"), offset)
+    })
+}
+
+fn read_selected_rows<T>(
+    path: &Path,
+    column: usize,
+    selected: &[usize],
+    width: usize,
+    mut read: impl FnMut(Option<&mut DataFile>, bool) -> Result<Option<T>, StorageError>,
 ) -> Result<Vec<Option<T>>, StorageError> {
     let mut file = DataFile::open(path)?;
     let header = parse_ism_header(&mut file)?;
@@ -274,10 +328,6 @@ fn read_indirect_rows<T>(
     let buckets = IndexBlock::read(&mut io, 4)?;
     io.getend()?;
     let mut file = io.into_inner_typed::<DataFile>()?;
-    let array_path = PathBuf::from(format!("{}i", path.display()));
-    let mut reader = DataFile::is_file(&array_path)
-        .then(|| StManArrayFileReader::open(&array_path, header.big_endian))
-        .transpose()?;
     selected
         .iter()
         .map(|&index| {
@@ -291,28 +341,21 @@ fn read_indirect_rows<T>(
             let bucket = buckets.entry(&mut file, slot)? as u32;
             let relative = u32::try_from(row - first)
                 .map_err(|_| invalid("relative array row is too large"))?;
-            let Some(offset) =
-                single_indirect_offset(&mut file, &header, bucket, column, relative)?
-            else {
-                return Ok(None);
-            };
-            match reader.as_mut() {
-                Some(reader) => read(reader, offset),
-                None if offset == 0 => Ok(None),
-                None => Err(StorageError::MissingDataFile(array_path.clone())),
-            }
+            let located = seek_cell(&mut file, &header, bucket, column, relative, width)?;
+            read(located.then_some(&mut file), header.big_endian)
         })
         .collect()
 }
 
 /// Locate a single array offset without copying a configured-size bucket.
-fn single_indirect_offset(
+fn seek_cell(
     file: &mut DataFile,
     header: &IsmHeader,
     bucket: u32,
     target: usize,
     relative: u32,
-) -> Result<Option<i64>, StorageError> {
+    width: usize,
+) -> Result<bool, StorageError> {
     let size = u64::from(header.bucket_size);
     let base = ISM_HEADER_SIZE + u64::from(bucket) * size;
     let big_endian = header.big_endian;
@@ -323,7 +366,7 @@ fn single_indirect_offset(
     let mut column_start = index;
     for column in 0..=target {
         if column_start + 4 > size {
-            return Ok(None);
+            return Ok(false);
         }
         let count = u64::from(read_bucket_word(file, base + column_start, big_endian)?);
         let rows = column_start + 4;
@@ -350,19 +393,13 @@ fn single_indirect_offset(
         }
         let entry = offsets + low.saturating_sub(1) * 4;
         let offset = 4 + u64::from(read_bucket_word(file, base + entry, big_endian)?);
-        if offset + 8 > index {
-            return Err(invalid("indirect offset exceeds bucket"));
+        if width as u64 > index.saturating_sub(offset) || offset > index {
+            return Err(invalid("array cell exceeds bucket"));
         }
-        let mut bytes = [0; 8];
         file.seek(SeekFrom::Start(base + offset))?;
-        file.read_exact(&mut bytes)?;
-        return Ok(Some(if big_endian {
-            read_i64_be(&bytes)
-        } else {
-            read_i64_le(&bytes)
-        }));
+        return Ok(true);
     }
-    Ok(None)
+    Ok(false)
 }
 
 fn read_bucket_word(

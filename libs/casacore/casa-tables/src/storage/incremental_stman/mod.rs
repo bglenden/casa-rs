@@ -620,7 +620,7 @@ pub(crate) enum IsmColumnResult {
 /// every array column without the Direct option, of fixed shape or not
 /// (`ArrayColumnData::createDataManagerColumn`). Its bucket values are the
 /// offsets of its cells in the `table.fNi` array file, 0 for no array.
-pub(super) fn is_ism_indirect_array(desc: &ColumnDescContents) -> bool {
+fn is_ism_indirect_array(desc: &ColumnDescContents) -> bool {
     desc.is_array && desc.option & 1 == 0
 }
 

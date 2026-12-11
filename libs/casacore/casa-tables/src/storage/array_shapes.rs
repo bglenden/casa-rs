@@ -96,12 +96,12 @@ fn checked_array_binding<'a>(
         ));
     }
     let binding = Binding::of(table, column)?;
-    if binding.manager.type_name != "StandardStMan"
-        && !(binding.manager.type_name == "IncrementalStMan"
-            && incremental_stman::is_ism_indirect_array(binding.columns[binding.column]))
-    {
+    if !matches!(
+        binding.manager.type_name.as_str(),
+        "StandardStMan" | "IncrementalStMan"
+    ) {
         return Err(StorageError::FormatMismatch(format!(
-            "column '{column}' requires StandardStMan or indirect IncrementalStMan"
+            "column '{column}' requires StandardStMan or IncrementalStMan"
         )));
     }
     Ok(binding)
@@ -231,7 +231,7 @@ impl CompositeStorage {
         )?
         .ok_or_else(|| {
             StorageError::FormatMismatch(format!(
-                "shape-checked StandardStMan or indirect IncrementalStMan array reads are unavailable for '{column}'"
+                "shape-checked StandardStMan or IncrementalStMan array reads are unavailable for '{column}'"
             ))
         })
     }

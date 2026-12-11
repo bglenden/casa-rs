@@ -914,3 +914,42 @@ fn mapped_visibility_shapes_preserve_empty_and_undefined_backing_cells() {
         }
     }
 }
+
+#[test]
+fn checked_legacy_array_batches_respect_shapes_and_row_order() {
+    for fixed in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("arrays");
+        let mut source = table(&[Some(vec![2, 3]), Some(vec![2, 3])], fixed);
+        source
+            .row_accessor_mut()
+            .set_cell(
+                1,
+                "DATA",
+                Value::Array(ArrayValue::Float32(ArrayD::from_elem(
+                    IxDyn(&[2, 3]).f(),
+                    19.0,
+                ))),
+            )
+            .unwrap();
+        save(&source, &path, DataManagerKind::IncrementalStMan);
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        let column = reopened.column_accessor("DATA").unwrap();
+        assert!(column.checked_array_workspace_bytes().is_ok());
+        assert!(
+            column
+                .read_checked_array_cells_with_shape(&[0], &[3, 2])
+                .is_err()
+        );
+        let cells = column
+            .read_checked_array_cells_with_shape(&[1, 0, 1], &[2, 3])
+            .unwrap();
+        for (cell, expected) in cells.iter().zip([19., 7., 19.]) {
+            let Some(ArrayValue::Float32(values)) = cell else {
+                panic!("missing cell")
+            };
+            assert_eq!(values.shape(), [2, 3]);
+            assert!(values.iter().all(|v| *v == expected));
+        }
+    }
+}
