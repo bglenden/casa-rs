@@ -381,6 +381,17 @@ pub(crate) fn checked_value(
         {
             return message;
         }
+        if matches!(
+            error,
+            crate::runtime::NormalizationError::Choice { .. }
+                | crate::runtime::NormalizationError::Constraint(_)
+        ) && let Some(message) = crate::runtime::casa_type_diagnostics::value_refusal(
+            bundle.surface.id(),
+            &binding.name,
+            value,
+        ) {
+            return message;
+        }
         format!("parameter {:?}: {error}{note}", binding.name)
     };
     let concept = bundle

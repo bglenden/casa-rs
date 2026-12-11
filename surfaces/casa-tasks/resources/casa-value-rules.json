@@ -1,0 +1,1348 @@
+{
+  "applycal": {
+    "applymode": {
+      "allowed": [
+        "calonly",
+        "flagonlystrict",
+        "calflag",
+        "flagonly",
+        "trial",
+        "",
+        "calflagstrict"
+      ]
+    }
+  },
+  "bandpass": {
+    "bandtype": {
+      "allowed": [
+        "B",
+        "BPOLY"
+      ]
+    }
+  },
+  "blcal": {
+    "calmode": {
+      "allowed": [
+        "a",
+        "p",
+        "ap"
+      ]
+    }
+  },
+  "deconvolve": {
+    "deconvolver": {
+      "allowed": [
+        "clarkstokes_exp",
+        "mtmfs",
+        "mem",
+        "clarkstokes",
+        "hogbom",
+        "clark_exp",
+        "clark",
+        "asp",
+        "multiscale"
+      ]
+    },
+    "usemask": {
+      "allowed": [
+        "user",
+        "pb",
+        "auto-multithresh"
+      ]
+    }
+  },
+  "exportfits": {
+    "bitpix": {
+      "allowed": [
+        -32,
+        16
+      ]
+    }
+  },
+  "flagdata": {
+    "mode": {
+      "allowed": [
+        "tfcrop",
+        "extend",
+        "manualflag",
+        "quack",
+        "clip",
+        "manual",
+        "shadow",
+        "summary",
+        "antint",
+        "list",
+        "unflag",
+        "rflag",
+        "elevation"
+      ]
+    },
+    "action": {
+      "allowed": [
+        "apply",
+        "calculate",
+        "none",
+        ""
+      ]
+    }
+  },
+  "flagmanager": {
+    "mode": {
+      "allowed": [
+        "rename",
+        "save",
+        "delete",
+        "list",
+        "restore"
+      ]
+    }
+  },
+  "fringefit": {
+    "corrcomb": {
+      "allowed": [
+        "none",
+        "stokes",
+        "parallel"
+      ]
+    }
+  },
+  "gaincal": {
+    "refantmode": {
+      "allowed": [
+        "flex",
+        "strict"
+      ]
+    },
+    "normtype": {
+      "allowed": [
+        "mean",
+        "median"
+      ]
+    },
+    "gaintype": {
+      "allowed": [
+        "XYf+QU",
+        "XY+QU",
+        "K",
+        "KCROSS",
+        "T",
+        "G",
+        "GSPLINE"
+      ]
+    },
+    "calmode": {
+      "allowed": [
+        "a",
+        "p",
+        "ap"
+      ]
+    },
+    "solmode": {
+      "allowed": [
+        "",
+        "L1",
+        "L1R",
+        "R"
+      ]
+    }
+  },
+  "gencal": {
+    "caltype": {
+      "allowed": [
+        "eff",
+        "antposvla",
+        "swpwts",
+        "mbd",
+        "opac",
+        "gc",
+        "antpos",
+        "tsys",
+        "swp/rq",
+        "swpow",
+        "amp",
+        "tecim",
+        "gceff",
+        "jyperk",
+        "eop",
+        "ph",
+        "rq",
+        "evlagain",
+        "sbd"
+      ]
+    }
+  },
+  "hanningsmooth": {
+    "datacolumn": {
+      "allowed": [
+        "DATA",
+        "model",
+        "corrected",
+        "LAG_DATA",
+        "lag_data",
+        "FLOAT_DATA,DATA",
+        "FLOAT_DATA",
+        "CORRECTED",
+        "lag_data,data",
+        "float_data",
+        "float_data,data",
+        "DATA,MODEL,CORRECTED",
+        "ALL",
+        "MODEL",
+        "all",
+        "data,model,corrected",
+        "LAG_DATA,DATA",
+        "data"
+      ]
+    }
+  },
+  "imhead": {
+    "mode": {
+      "allowed": [
+        "add",
+        "put",
+        "history",
+        "get",
+        "summary",
+        "list",
+        "del"
+      ]
+    }
+  },
+  "immath": {
+    "mode": {
+      "allowed": [
+        "lpoli",
+        "poli",
+        "evalexpr",
+        "spix",
+        "tpoli",
+        "pola"
+      ]
+    }
+  },
+  "importasdm": {
+    "separationaxis": {
+      "allowed": [
+        "baseline",
+        "AUTO",
+        "SPW",
+        "SCAN",
+        "auto",
+        "spw",
+        "BASELINE",
+        "scan"
+      ]
+    },
+    "ocorr_mode": {
+      "allowed": [
+        "co",
+        "ao",
+        "ca"
+      ]
+    },
+    "wvr_corrected_data": {
+      "allowed": [
+        "no",
+        "yes",
+        "both"
+      ]
+    }
+  },
+  "importvla": {
+    "bandname": {
+      "allowed": [
+        "4",
+        "X",
+        "S",
+        "P",
+        "K",
+        "Ka",
+        "Q",
+        "U",
+        "C",
+        "L",
+        ""
+      ]
+    },
+    "antnamescheme": {
+      "allowed": [
+        "old",
+        "new"
+      ]
+    }
+  },
+  "initweights": {
+    "wtmode": {
+      "allowed": [
+        "delwtsp",
+        "nyq",
+        "ones",
+        "tsys",
+        "weight",
+        "tinttsys",
+        "sigma",
+        "delsigsp"
+      ]
+    }
+  },
+  "mstransform": {
+    "separationaxis": {
+      "allowed": [
+        "baseline",
+        "AUTO",
+        "SPW",
+        "SCAN",
+        "auto",
+        "spw",
+        "BASELINE",
+        "scan"
+      ]
+    },
+    "datacolumn": {
+      "allowed": [
+        "DATA",
+        "model",
+        "corrected",
+        "LAG_DATA",
+        "lag_data",
+        "FLOAT_DATA,DATA",
+        "FLOAT_DATA",
+        "CORRECTED",
+        "lag_data,data",
+        "float_data",
+        "float_data,data",
+        "DATA,MODEL,CORRECTED",
+        "ALL",
+        "MODEL",
+        "all",
+        "data,model,corrected",
+        "LAG_DATA,DATA",
+        "data"
+      ]
+    },
+    "mode": {
+      "allowed": [
+        "channel",
+        "velocity",
+        "frequency",
+        "channel_b"
+      ]
+    },
+    "interpolation": {
+      "allowed": [
+        "nearest",
+        "linear",
+        "spline",
+        "fftshift",
+        "cubic"
+      ]
+    },
+    "outframe": {
+      "allowed": [
+        "SOURCE",
+        "LSRK",
+        "CMB",
+        "geo",
+        "source",
+        "bary",
+        "GALACTO",
+        "GEO",
+        "TOPO",
+        "LSRD",
+        "lsrk",
+        "topo",
+        "LGROUP",
+        "BARY",
+        "lsrd",
+        "cmb",
+        "galacto",
+        "lgroup",
+        ""
+      ]
+    },
+    "veltype": {
+      "allowed": [
+        "optical",
+        "radio",
+        "OPTICAL",
+        "RADIO"
+      ]
+    }
+  },
+  "plotbandpass": {
+    "yaxis": {
+      "allowed": [
+        "tsys",
+        "bothdb",
+        "ap",
+        "apdb",
+        "phase",
+        "amp",
+        "ampdb",
+        "both"
+      ]
+    },
+    "xaxis": {
+      "allowed": [
+        "chan",
+        "freq"
+      ]
+    },
+    "overlay": {
+      "allowed": [
+        "antenna,time",
+        "antenna",
+        "time,antenna",
+        "baseband",
+        "spw",
+        "",
+        "time"
+      ]
+    },
+    "zoom": {
+      "allowed": [
+        "intersect",
+        ""
+      ]
+    }
+  },
+  "plotms": {
+    "xaxis": {
+      "allowed": [
+        "parangle",
+        "baseline",
+        "delay",
+        "antenna position",
+        "swp",
+        "u",
+        "tec",
+        "ant-parang",
+        "gamp",
+        "Antenna1",
+        "UVdist",
+        "WeightSpectrum",
+        "Baseline",
+        "flag",
+        "Real",
+        "switchedpower",
+        "timeint",
+        "WtSp",
+        "Ant-Elevation",
+        "GainReal",
+        "time_interval",
+        "uvdist_l",
+        "GainAmp",
+        "ant1",
+        "flagrow",
+        "Wt",
+        "Velocity",
+        "opac",
+        "Feed2",
+        "corr",
+        "imaginary",
+        "gainamp",
+        "Vwave",
+        "wwave",
+        "Frequency",
+        "observation",
+        "feed1",
+        "ant-azimuth",
+        "rate",
+        "Elevation",
+        "Intent",
+        "Row",
+        "swpower",
+        "antpos",
+        "ant-elevation",
+        "antenna",
+        "v",
+        "V",
+        "interval",
+        "sigmaspectrum",
+        "DelayRate",
+        "tsys",
+        "gainphase",
+        "Ant-Parangle",
+        "imag",
+        "Radial Velocity",
+        "UVwave",
+        "Observation",
+        "Poln",
+        "W",
+        "timeinterval",
+        "Channel",
+        "snr",
+        "SNR",
+        "frequency",
+        "Interval",
+        "uvdistl",
+        "disp",
+        "Imag",
+        "dispdelay",
+        "Feed1",
+        "rho",
+        "Ant-RA",
+        "delayrate",
+        "spgain",
+        "Antenna",
+        "Uwave",
+        "SigmaSpectrum",
+        "Azimuth",
+        "Scan",
+        "Tsys",
+        "polarization",
+        "intent",
+        "phase",
+        "amp",
+        "ant-parangle",
+        "SigmaSp",
+        "freq",
+        "wt*amp",
+        "channel",
+        "uwave",
+        "Flag",
+        "correlation",
+        "FlagRow",
+        "TEC",
+        "SwPower",
+        "GainPhase",
+        "GainImag",
+        "ant-parallacticangle",
+        "real",
+        "Time",
+        "weight",
+        "antenna2",
+        "gainimag",
+        "gimag",
+        "Antenna2",
+        "spw",
+        "gphase",
+        "Opac",
+        "parang",
+        "Amp",
+        "ant-ra",
+        "Sigma",
+        "amplitude",
+        "Ant-DEC",
+        "HourAngle",
+        "U",
+        "row",
+        "Wt*Amp",
+        "gainreal",
+        "chan",
+        "Field",
+        "DispDelay",
+        "hourang",
+        "vwave",
+        "radialvelocity",
+        "sigma",
+        "Antenna Position",
+        "Delay",
+        "uvwave",
+        "vel",
+        "uvdist",
+        "velocity",
+        "hourangle",
+        "poln",
+        "ant2",
+        "Phase",
+        "azimuth",
+        "Corr",
+        "parallacticangle",
+        "weightspectrum",
+        "Ant-Azimuth",
+        "wtsp",
+        "",
+        "Distance",
+        "opacity",
+        "antenna1",
+        "feed2",
+        "sigmasp",
+        "time",
+        "w",
+        "wt",
+        "field",
+        "greal",
+        "elevation",
+        "del",
+        "ant",
+        "ant-dec",
+        "Spw",
+        "scan",
+        "Wwave",
+        "ParAngle"
+      ]
+    },
+    "xdatacolumn": {
+      "allowed": [
+        "model",
+        "corrected",
+        "data-model_vector",
+        "data-model",
+        "corrected/model_vector",
+        "residual",
+        "corrected-model",
+        "data/model",
+        "data/model_scalar",
+        "float",
+        "corrected/model_scalar",
+        "corrected/model",
+        "",
+        "corrected-model_vector",
+        "data-model_scalar",
+        "corrected-model_scalar",
+        "data",
+        "data/model_vector"
+      ]
+    },
+    "xframe": {
+      "allowed": [
+        "icrs",
+        "azelgeo",
+        "b1950",
+        "galactic",
+        "",
+        "j2000"
+      ]
+    },
+    "xinterp": {
+      "allowed": [
+        "",
+        "nearest",
+        "cubic spline",
+        "spline"
+      ]
+    },
+    "freqframe": {
+      "allowed": [
+        "LSRK",
+        "CMB",
+        "GALACTO",
+        "GEO",
+        "TOPO",
+        "LSRD",
+        "LGROUP",
+        "BARY",
+        ""
+      ]
+    },
+    "veldef": {
+      "allowed": [
+        "RADIO",
+        "OPTICAL",
+        "TRUE"
+      ]
+    },
+    "iteraxis": {
+      "allowed": [
+        "baseline",
+        "Baseline",
+        "corr",
+        "antpos",
+        "antenna",
+        "Poln",
+        "AntPos",
+        "Antenna",
+        "Scan",
+        "polarization",
+        "correlation",
+        "Time",
+        "spw",
+        "Field",
+        "poln",
+        "Corr",
+        "",
+        "time",
+        "field",
+        "Spw",
+        "scan"
+      ]
+    },
+    "coloraxis": {
+      "allowed": [
+        "baseline",
+        "Antenna1",
+        "Baseline",
+        "ant1",
+        "corr",
+        "observation",
+        "Intent",
+        "antpos",
+        "Observation",
+        "Poln",
+        "Channel",
+        "AntPos",
+        "Scan",
+        "polarization",
+        "intent",
+        "channel",
+        "correlation",
+        "Time",
+        "antenna2",
+        "Antenna2",
+        "spw",
+        "chan",
+        "Field",
+        "poln",
+        "ant2",
+        "Corr",
+        "",
+        "antenna1",
+        "time",
+        "field",
+        "Spw",
+        "scan"
+      ]
+    },
+    "xconnector": {
+      "allowed": [
+        "",
+        "none",
+        "line",
+        "step"
+      ]
+    },
+    "majorstyle": {
+      "allowed": [
+        "none",
+        "dot",
+        "solid",
+        "dash",
+        ""
+      ]
+    },
+    "minorstyle": {
+      "allowed": [
+        "none",
+        "dot",
+        "solid",
+        "dash",
+        ""
+      ]
+    },
+    "legendposition": {
+      "allowed": [
+        "exteriorRight",
+        "lowerRight",
+        "exteriorTop",
+        "exteriorLeft",
+        "lowerLeft",
+        "upperRight",
+        "upperLeft",
+        "exteriorBottom",
+        ""
+      ]
+    },
+    "expformat": {
+      "allowed": [
+        "pdf",
+        "jpg",
+        "png",
+        "txt",
+        "ps",
+        ""
+      ]
+    },
+    "exprange": {
+      "allowed": [
+        "",
+        "current",
+        "all"
+      ]
+    }
+  },
+  "polcal": {
+    "poltype": {
+      "allowed": [
+        "Dflls",
+        "D",
+        "Dlls",
+        "D+QU",
+        "D+X",
+        "PosAng",
+        "X",
+        "Dfgen",
+        "Dfgen+X",
+        "Df+X",
+        "Df",
+        "Dgen+X",
+        "Dgen+QU",
+        "Df+QU",
+        "Dgen",
+        "Xfparang+QU",
+        "Xf",
+        "Dfgen+QU",
+        "Xj",
+        "Xparang+QU"
+      ]
+    }
+  },
+  "predictcomp": {
+    "standard": {
+      "allowed": [
+        "Perley-Taylor 95",
+        "Butler-JPL-Horizons 2010",
+        "Perley-Butler 2010",
+        "Perley-Taylor 99",
+        "Perley-Butler 2013",
+        "Perley 90",
+        "Butler-JPL-Horizons 2012",
+        "Perley-Butler 2017",
+        "Baars"
+      ]
+    },
+    "blunit": {
+      "allowed": [
+        "",
+        "klambda"
+      ]
+    }
+  },
+  "rerefant": {
+    "refantmode": {
+      "allowed": [
+        "flex",
+        "strict"
+      ]
+    }
+  },
+  "sdatmcor": {
+    "datacolumn": {
+      "allowed": [
+        "data",
+        "float_data",
+        "corrected"
+      ]
+    }
+  },
+  "sdbaseline": {
+    "datacolumn": {
+      "allowed": [
+        "DATA",
+        "corrected",
+        "FLOAT_DATA",
+        "CORRECTED",
+        "float_data",
+        "data"
+      ]
+    },
+    "maskmode": {
+      "allowed": [
+        "list",
+        "auto",
+        "LIST",
+        "AUTO"
+      ]
+    },
+    "blfunc": {
+      "allowed": [
+        "variable",
+        "cspline",
+        "SINUSOID",
+        "CSPLINE",
+        "sinusoid",
+        "VARIABLE",
+        "POLY",
+        "poly",
+        "chebyshev",
+        "CHEBYSHEV"
+      ]
+    },
+    "fftmethod": {
+      "allowed": [
+        "fft",
+        "FFT"
+      ]
+    },
+    "sigmavalue": {
+      "allowed": [
+        "stddev",
+        "rms"
+      ]
+    }
+  },
+  "sdcal": {
+    "calmode": {
+      "allowed": [
+        "apply",
+        "ps,apply",
+        "otf,apply",
+        "ps,tsys,apply",
+        "tsys,apply",
+        "tsys",
+        "otf,tsys,apply",
+        "otf",
+        "otfraster",
+        "otfraster,tsys,apply",
+        "ps",
+        "otfraster,apply"
+      ]
+    }
+  },
+  "sdfit": {
+    "polaverage": {
+      "allowed": [
+        "",
+        "stokes",
+        "geometric"
+      ]
+    },
+    "fitfunc": {
+      "allowed": [
+        "gaussian",
+        "lorentzian"
+      ]
+    },
+    "fitmode": {
+      "allowed": [
+        "auto",
+        "list"
+      ]
+    }
+  },
+  "sdgaincal": {
+    "calmode": {
+      "allowed": [
+        "doublecircle"
+      ]
+    }
+  },
+  "sdsmooth": {
+    "datacolumn": {
+      "allowed": [
+        "DATA",
+        "corrected",
+        "FLOAT_DATA",
+        "CORRECTED",
+        "float_data",
+        "data"
+      ]
+    },
+    "kernel": {
+      "allowed": [
+        "gaussian",
+        "boxcar"
+      ]
+    }
+  },
+  "setjy": {
+    "standard": {
+      "allowed": [
+        "Perley-Taylor 95",
+        "Butler-JPL-Horizons 2010",
+        "Perley-Butler 2010",
+        "Stevens-Reynolds 2016",
+        "Perley-Taylor 99",
+        "Perley-Butler 2013",
+        "Perley 90",
+        "Scaife-Heald 2012",
+        "manual",
+        "Butler-JPL-Horizons 2012",
+        "Perley-Butler 2017",
+        "fluxscale",
+        "Baars"
+      ]
+    },
+    "interpolation": {
+      "allowed": [
+        "nearest",
+        "linear",
+        "spline",
+        "",
+        "cubic"
+      ]
+    }
+  },
+  "simalma": {
+    "tpnant": {
+      "min": 0,
+      "max": 4
+    },
+    "pwv": {
+      "min": 0
+    },
+    "graphics": {
+      "allowed": [
+        "none",
+        "file",
+        "both",
+        "screen",
+        ""
+      ]
+    }
+  },
+  "simanalyze": {
+    "weighting": {
+      "allowed": [
+        "natural",
+        "uniform",
+        "briggs"
+      ]
+    },
+    "stokes": {
+      "allowed": [
+        "I",
+        "IQUV",
+        "RRLL",
+        "QU",
+        "YY",
+        "RR",
+        "IV",
+        "XX",
+        "XXYY",
+        "LL"
+      ]
+    },
+    "graphics": {
+      "allowed": [
+        "none",
+        "file",
+        "both",
+        "screen",
+        ""
+      ]
+    }
+  },
+  "simobserve": {
+    "maptype": {
+      "allowed": [
+        "alma",
+        "square",
+        "hexagonal",
+        "ALMA-OT",
+        "ALMA",
+        "ALMA2012",
+        "hex"
+      ]
+    },
+    "obsmode": {
+      "allowed": [
+        "",
+        "int",
+        "sd"
+      ]
+    },
+    "thermalnoise": {
+      "allowed": [
+        "",
+        "tsys-atm",
+        "tsys-manual"
+      ]
+    },
+    "user_pwv": {
+      "min": 0
+    },
+    "t_ground": {
+      "min": 0
+    },
+    "t_sky": {
+      "min": 0
+    },
+    "tau0": {
+      "min": 0
+    },
+    "leakage": {
+      "min": 0
+    },
+    "correlator": {
+      "allowed": [
+        "BLC",
+        "ACASpec",
+        "BLC_4x4bit",
+        "",
+        "ACA"
+      ]
+    },
+    "graphics": {
+      "allowed": [
+        "none",
+        "file",
+        "both",
+        "screen",
+        ""
+      ]
+    }
+  },
+  "smoothcal": {
+    "smoothtype": {
+      "allowed": [
+        "median",
+        "mean"
+      ]
+    }
+  },
+  "split": {
+    "datacolumn": {
+      "allowed": [
+        "DATA",
+        "model",
+        "corrected",
+        "LAG_DATA",
+        "lag_data",
+        "FLOAT_DATA,DATA",
+        "FLOAT_DATA",
+        "CORRECTED",
+        "lag_data,data",
+        "float_data",
+        "float_data,data",
+        "DATA,MODEL,CORRECTED",
+        "ALL",
+        "MODEL",
+        "all",
+        "data,model,corrected",
+        "LAG_DATA,DATA",
+        "data"
+      ]
+    }
+  },
+  "tclean": {
+    "stokes": {
+      "allowed": [
+        "I",
+        "IQUV",
+        "UV",
+        "RRLL",
+        "IQ",
+        "V",
+        "pseudoI",
+        "QU",
+        "YY",
+        "RR",
+        "Q",
+        "U",
+        "IV",
+        "XX",
+        "XXYY",
+        "LL"
+      ]
+    },
+    "specmode": {
+      "allowed": [
+        "cont",
+        "cubedata",
+        "cube",
+        "cubesource",
+        "mfs",
+        "mvc"
+      ]
+    },
+    "interpolation": {
+      "allowed": [
+        "nearest",
+        "linear",
+        "cubic"
+      ]
+    },
+    "gridder": {
+      "allowed": [
+        "widefield",
+        "wproject",
+        "awphpg",
+        "imagemosaic",
+        "standard",
+        "awproject",
+        "wprojectft",
+        "mosaicft",
+        "ft",
+        "ftmosaic",
+        "mosaic",
+        "awprojectft",
+        "gridft",
+        "awp2"
+      ]
+    },
+    "deconvolver": {
+      "allowed": [
+        "clarkstokes_exp",
+        "mtmfs",
+        "mem",
+        "clarkstokes",
+        "hogbom",
+        "clark_exp",
+        "clark",
+        "asp",
+        "multiscale"
+      ]
+    },
+    "weighting": {
+      "allowed": [
+        "briggsabs",
+        "briggs",
+        "briggsbwtaper",
+        "natural",
+        "radial",
+        "superuniform",
+        "uniform"
+      ]
+    },
+    "robust": {
+      "min": -2.0,
+      "max": 2.0
+    },
+    "usemask": {
+      "allowed": [
+        "user",
+        "pb",
+        "auto-multithresh"
+      ]
+    },
+    "savemodel": {
+      "allowed": [
+        "none",
+        "virtual",
+        "modelcolumn"
+      ]
+    }
+  },
+  "tsdimaging": {
+    "outframe": {
+      "allowed": [
+        "LSRK",
+        "CMB",
+        "geo",
+        "bary",
+        "GALACTO",
+        "GEO",
+        "TOPO",
+        "LSRD",
+        "lsrk",
+        "topo",
+        "LGROUP",
+        "BARY",
+        "lsrd",
+        "cmb",
+        "galacto",
+        "lgroup",
+        ""
+      ]
+    },
+    "mode": {
+      "allowed": [
+        "channel",
+        "frequency",
+        "velocity"
+      ]
+    },
+    "veltype": {
+      "allowed": [
+        "OPTICAL",
+        "RELATIVISTIC",
+        "radio",
+        "true",
+        "optical",
+        "RADIO",
+        "TRUE",
+        "relativistic"
+      ]
+    },
+    "specmode": {
+      "allowed": [
+        "cube",
+        "cubedata",
+        "cubesource"
+      ]
+    },
+    "interpolation": {
+      "allowed": [
+        "nearest",
+        "linear",
+        "cubic"
+      ]
+    },
+    "pointingcolumn": {
+      "allowed": [
+        "TARGET",
+        "encoder",
+        "ENCODER",
+        "source_offset",
+        "pointing_offset",
+        "target",
+        "POINTING_OFFSET",
+        "DIRECTION",
+        "SOURCE_OFFSET",
+        "direction"
+      ]
+    },
+    "convertfirst": {
+      "allowed": [
+        "never",
+        "auto",
+        "always"
+      ]
+    },
+    "projection": {
+      "allowed": [
+        "sin",
+        "SIN",
+        "SFL",
+        "CAR",
+        "sfl",
+        "car",
+        "TAN",
+        "tan"
+      ]
+    },
+    "stokes": {
+      "allowed": [
+        "I",
+        "IQUV",
+        "UV",
+        "RRLL",
+        "IQ",
+        "V",
+        "pseudoI",
+        "QU",
+        "YY",
+        "RR",
+        "Q",
+        "U",
+        "IV",
+        "XX",
+        "XXYY",
+        "LL"
+      ]
+    },
+    "gridfunction": {
+      "allowed": [
+        "GJINC",
+        "pb",
+        "sf",
+        "GAUSS",
+        "PB",
+        "SF",
+        "gauss",
+        "BOX",
+        "box",
+        "gjinc"
+      ]
+    },
+    "minweight": {
+      "min": 0
+    },
+    "brightnessunit": {
+      "allowed": [
+        "",
+        "K",
+        "Jy/beam"
+      ]
+    }
+  },
+  "uvmodelfit": {
+    "comptype": {
+      "allowed": [
+        "P",
+        "G",
+        "D"
+      ]
+    }
+  },
+  "wvrgcal": {
+    "minnumants": {
+      "allowed": [
+        1,
+        2,
+        3
+      ]
+    }
+  }
+}

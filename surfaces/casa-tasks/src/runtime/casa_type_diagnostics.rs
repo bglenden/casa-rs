@@ -34,7 +34,61 @@ pub(crate) fn type_refusal(surface: &str, name: &str, value: &ParameterValue) ->
     Some(format!("{{'{name}': [{messages}]}}"))
 }
 
-/// Join independent CASA type refusals in the order used by its formatter.
+/// Format a recorded late validator only on a native rejection. In
+/// particular, retain native diagnostics for narrower supported domains.
+pub(crate) fn value_refusal(surface: &str, name: &str, value: &ParameterValue) -> Option<String> {
+    use serde_json::Value;
+    type Rules = BTreeMap<String, BTreeMap<String, Value>>;
+    static RULES: OnceLock<Rules> = OnceLock::new();
+    let rules = RULES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../resources/casa-value-rules.json"))
+            .expect("the checked CASA value rules")
+    });
+    let rule = rules.get(surface)?.get(name)?;
+    if !type_accepts(direct_type(surface, name)?, value)? {
+        return type_refusal(surface, name, value);
+    }
+    let message = if let Some(allowed) = rule.get("allowed").and_then(Value::as_array) {
+        let text = match value {
+            ParameterValue::String(text) => text.clone(),
+            ParameterValue::Integer(n) => n.to_string(),
+            _ => return None,
+        };
+        if allowed.contains(&value.to_plain_json()) || text.chars().any(char::is_control) {
+            return None;
+        }
+        format!("unallowed value {text}")
+    } else {
+        let number = value.to_plain_json().as_f64()?;
+        let bound = if rule
+            .get("min")
+            .and_then(Value::as_f64)
+            .is_some_and(|min| number < min)
+        {
+            "min"
+        } else if rule
+            .get("max")
+            .and_then(Value::as_f64)
+            .is_some_and(|max| number > max)
+        {
+            "max"
+        } else {
+            return None;
+        };
+        format!("{bound} value is {}", rule[bound])
+    };
+    let quote = if message.contains('\'') && !message.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let message = message
+        .replace('\\', "\\\\")
+        .replace(quote, &format!("\\{quote}"));
+    Some(format!("{{'{name}': [{quote}{message}{quote}]}}"))
+}
+
+/// Join independent CASA parameter refusals in the order used by its formatter.
 pub(crate) fn combine_type_refusals<'a>(
     messages: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Option<String> {
@@ -46,14 +100,23 @@ pub(crate) fn combine_type_refusals<'a>(
             return None;
         }
         let causes = causes.strip_prefix('[')?.strip_suffix(']')?;
-        if !causes.split(", ").all(|cause| {
-            cause
-                .strip_prefix("'must be of c")
-                .and_then(|kind| kind.strip_suffix(" type'"))
-                .is_some_and(|kind| {
-                    !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                })
-        }) {
+        if ![
+            "'unallowed value ",
+            "\"unallowed value ",
+            "'min value is ",
+            "'max value is ",
+        ]
+        .iter()
+        .any(|prefix| causes.starts_with(prefix))
+            && !causes.split(", ").all(|cause| {
+                cause
+                    .strip_prefix("'must be of c")
+                    .and_then(|kind| kind.strip_suffix(" type'"))
+                    .is_some_and(|kind| {
+                        !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    })
+            })
+        {
             return None;
         }
         if entries.insert(name, entry).is_some() {
@@ -83,6 +146,8 @@ fn type_accepts(kind: &str, value: &ParameterValue) -> Option<bool> {
         return None;
     }
     Some(match kind {
+        "cDict" => matches!(value, ParameterValue::Table(_)),
+        "cVariant" => !matches!(value, ParameterValue::Complex(_)),
         "cInt" => matches!(value, ParameterValue::Integer(_) | ParameterValue::Bool(_)),
         "cFloat" => matches!(
             value,
@@ -141,7 +206,7 @@ pub(crate) fn integer_parameter(surface: &str, name: &str) -> bool {
 }
 
 /// The direct type recorded for this CASA parameter.
-fn direct_type(surface: &str, name: &str) -> Option<&'static str> {
+pub(super) fn direct_type(surface: &str, name: &str) -> Option<&'static str> {
     static PARAMETERS: OnceLock<BTreeMap<String, BTreeMap<String, String>>> = OnceLock::new();
     let parameters = PARAMETERS.get_or_init(|| {
         serde_json::from_str(include_str!("../../resources/casa-direct-types.json"))
@@ -261,6 +326,16 @@ mod tests {
         use std::collections::BTreeMap;
 
         for (name, value, message) in [
+            (
+                "cell",
+                Array(vec![Bool(true), Text("x".into())]),
+                "{'cell': ['must be of cIntVec type', 'must be of cStr type', 'must be of cFloat type', 'must be of cStrVec type', 'must be of cInt type', 'must be of cFloatVec type']}",
+            ),
+            (
+                "scales",
+                Array(vec![Text("bad".into())]),
+                "{'scales': ['must be of cIntVec type', 'must be of cFloatVec type']}",
+            ),
             (
                 "mask",
                 Integer(42),

@@ -1187,3 +1187,38 @@ fn command_line_reports_missing_tclean_visibility_before_other_parameter_errors(
     );
     assert!(run(&["--vis=missing.ms", "--unknown"]).contains("unknown"));
 }
+
+#[test]
+fn json_run_combines_casa_choices_bounds_and_types_with_variants() {
+    let surfaces = ["tclean"];
+    let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
+        panic!("invalid parameters must not reach tclean")
+    })
+    .unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("request.json");
+    for (mut values, expected) in [
+        (
+            json!({"mask":17, "deconvolver":"unknown", "nterms":"x"}),
+            "{'deconvolver': ['unallowed value unknown'], 'mask': ['must be of cStr type', 'must be of cStrVec type'], 'nterms': ['must be of cInt type']}",
+        ),
+        (
+            json!({"mask":17,"robust":5}),
+            "{'mask': ['must be of cStr type', 'must be of cStrVec type'], 'robust': ['max value is 2.0']}",
+        ),
+        (
+            json!({"threshold":"bad", "mask":17, "nterms":"x"}),
+            "{'mask': ['must be of cStr type', 'must be of cStrVec type'], 'nterms': ['must be of cInt type']}",
+        ),
+    ] {
+        values["vis"] = json!(workspace.path());
+        let request = json!({"surface":"tclean","values":values});
+        std::fs::write(&path, request.to_string()).unwrap();
+        let output = front_end.dispatch(&args(&["--json-run", path.to_str().unwrap()]));
+        let TaskReply::Failed { message, .. } = serde_json::from_str(&output.stdout).unwrap()
+        else {
+            panic!("expected refusal")
+        };
+        assert_eq!(message, expected, "{request}");
+    }
+}

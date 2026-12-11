@@ -866,6 +866,13 @@ where
         if let Some(message) = required_paths::tclean_visibility_refusal(bundle, &request) {
             return refuse(&request.surface, message, Some("vis".into()));
         }
+        #[derive(Deserialize)]
+        struct RawValues<'a> {
+            #[serde(borrow, default)]
+            values: BTreeMap<String, &'a RawValue>,
+        }
+        // Several variants can share one pass over the original JSON.
+        let raw = std::cell::LazyCell::new(|| serde_json::from_str::<RawValues<'_>>(&text).ok());
         let mut overrides = ResolutionPatch::default();
         for (name, value) in &request.values {
             let Some(binding) = bundle
@@ -885,17 +892,11 @@ where
                 .concept(&binding.concept)
                 .is_some_and(|concept| has_variant_domain(&concept.value_domain));
             let variant_value = if is_variant {
-                #[derive(Deserialize)]
-                struct RawValues<'a> {
-                    #[serde(borrow, default)]
-                    values: BTreeMap<String, &'a RawValue>,
-                }
-                let parsed = serde_json::from_str::<RawValues<'_>>(&text)
-                    .ok()
-                    .and_then(|raw| {
-                        raw.values.get(name).map(|raw| {
-                            crate::runtime::casa_type_diagnostics::parse_variant_json(raw.get())
-                        })
+                let parsed = raw
+                    .as_ref()
+                    .and_then(|raw| raw.values.get(name))
+                    .map(|raw| {
+                        crate::runtime::casa_type_diagnostics::parse_variant_json(raw.get())
                     });
                 match parsed {
                     Some(Ok(value)) => Some(value),
@@ -925,12 +926,7 @@ where
                 .is_some_and(|number| number.abs() >= 9_223_372_036_854_775_808.0)
                 && crate::runtime::casa_type_diagnostics::integer_parameter(&request.surface, name)
             {
-                #[derive(Deserialize)]
-                struct RawValues<'a> {
-                    #[serde(borrow, default)]
-                    values: BTreeMap<String, &'a RawValue>,
-                }
-                if let Ok(raw) = serde_json::from_str::<RawValues<'_>>(&text)
+                if let Some(raw) = raw.as_ref()
                     && raw.values.get(name).is_some_and(|raw| {
                         crate::runtime::casa_type_diagnostics::integer_literal_outside_i64(
                             raw.get(),
@@ -956,7 +952,10 @@ where
             };
             // Checked here, so that a value the surface refuses is named.
             if let Err(error) = crate::runtime::cli::checked_value(bundle, binding, &value) {
-                if let Some(combined) = combined_json_type_refusals(bundle, &request, name, &error)
+                if let Some(combined) =
+                    combined_json_type_refusals(bundle, &request, name, &error, || {
+                        raw.as_ref().map(|r| &r.values)
+                    })
                 {
                     return refuse(&request.surface, combined, Some(name.clone()));
                 }
@@ -1141,17 +1140,18 @@ fn open_session(request: OpenSessionRequest) -> Result<ParameterSession, String>
     open_named_session(request).map_err(|(message, _)| message)
 }
 
-/// The session `request` opens, or its refusal and the parameter the
-/// refusal names, if any.
 /// On a JSON refusal, combine only errors that are all covered by the
 /// pinned CASA type rules. The ordinary first error handles mixed refusals.
-fn combined_json_type_refusals(
+fn combined_json_type_refusals<'a>(
     bundle: &SurfaceContractBundle,
     request: &TaskRunRequest,
     first_name: &str,
     first_error: &str,
+    raw_values: impl Fn() -> Option<&'a BTreeMap<String, &'a RawValue>>,
 ) -> Option<String> {
-    use crate::runtime::casa_type_diagnostics::{combine_type_refusals, type_refusal};
+    use crate::runtime::casa_type_diagnostics::{
+        combine_type_refusals, direct_type, parse_variant_json, type_refusal, value_refusal,
+    };
 
     if request.values.len() < 2 || !request.typed_values.is_empty() {
         return None;
@@ -1160,22 +1160,35 @@ fn combined_json_type_refusals(
     for (name, raw) in &request.values {
         let binding = bundle.surface.bindings().iter().find(|b| b.name == *name)?;
         let concept = bundle.catalog.concept(&binding.concept)?;
-        // A variant or a saturated numeric representation needs its original
-        // JSON spelling. Leave such a request to the usual parser.
-        if has_variant_domain(&concept.value_domain)
-            || raw
+        let value = if has_variant_domain(&concept.value_domain) {
+            parse_variant_json(raw_values()?.get(name)?.get()).ok()?
+        } else {
+            if raw
                 .as_f64()
                 .is_some_and(|value| value.abs() >= 9_223_372_036_854_775_808.0)
-        {
-            return None;
-        }
-        let value = ParameterValue::from_plain_json(raw)?;
+            {
+                return None;
+            }
+            ParameterValue::from_plain_json(raw)?
+        };
         if let Err(error) = crate::runtime::cli::checked_value(bundle, binding, &value) {
-            let exact = type_refusal(&request.surface, name, &value)?;
+            // A variant may pass CASA's checker and fail a later native
+            // quantity parser. It cannot suppress independent CASA errors.
+            if name != first_name
+                && direct_type(&request.surface, name) == Some("cVariant")
+                && !matches!(value, ParameterValue::Complex(_))
+            {
+                continue;
+            }
+            let exact = type_refusal(&request.surface, name, &value)
+                .or_else(|| value_refusal(&request.surface, name, &value))?;
             if error != exact || (name == first_name && error != first_error) {
                 return None;
             }
             messages.push((name.as_str(), exact));
+        } else if let Some(message) = value_refusal(&request.surface, name, &value) {
+            // Session-level bounds can fail after the initial type check.
+            messages.push((name.as_str(), message));
         }
     }
     combine_type_refusals(messages.iter().map(|(name, error)| (*name, error.as_str())))
@@ -1224,6 +1237,8 @@ fn has_variant_domain(domain: &casa_contracts::ParameterType) -> bool {
     }
 }
 
+/// The session `request` opens, or its refusal and the parameter the
+/// refusal names, if any.
 pub(crate) fn open_named_session(
     request: OpenSessionRequest,
 ) -> Result<ParameterSession, (String, Option<String>)> {

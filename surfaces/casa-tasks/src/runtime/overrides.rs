@@ -52,6 +52,15 @@ pub(crate) fn normalize_overrides(
                         name,
                         value,
                     )
+                } else if matches!(
+                    error,
+                    NormalizationError::Choice { .. } | NormalizationError::Constraint(_)
+                ) {
+                    crate::runtime::casa_type_diagnostics::value_refusal(
+                        bundle.surface.id(),
+                        name,
+                        value,
+                    )
                 } else {
                     None
                 }

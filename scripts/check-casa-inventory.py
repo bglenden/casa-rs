@@ -37,6 +37,7 @@ CASA_VERSION = "6.7.6.14"
 INVENTORY = REPO_ROOT / "resources" / "casa-compat" / f"casa-{CASA_VERSION}"
 SURFACES = REPO_ROOT / "surfaces" / "casa-contracts" / "resources" / "parameter-surfaces.json"
 DIRECT_TYPES = REPO_ROOT / "surfaces" / "casa-tasks" / "resources" / "casa-direct-types.json"
+VALUE_RULES = DIRECT_TYPES.with_name("casa-value-rules.json")
 TYPE_UNIONS = DIRECT_TYPES.with_name("casa-type-unions.json")
 SINGLE_REQUIRED_PATHS = REPO_ROOT / "surfaces" / "casa-tasks" / "resources" / "casa-single-required-paths.json"
 SEMANTICS = REPO_ROOT / "resources" / "casa-compat" / "semantics"
@@ -380,9 +381,9 @@ def render(
         "outside the native range may lose its original spelling. "
         "For explicit scalar inputs checked by the task, a missing absolute or explicitly "
         "relative path gets CASA's wording when the schema has one direct required path. "
-        "Unions of text and text vectors, integers and integer vectors, and integers and text "
-        "report CASA's ordered alternatives when both fail their type checks. Other unions, "
-        "required-path cases and variants retain casa-rs's diagnostics (#1099). "
+        "Type-only unions report CASA's ordered alternatives when all branches fail. "
+        "Combined errors include recorded choice and numeric bounds when both validators refuse a value. "
+        "Required paths and variants have task-specific handling (#1099). "
         "CASA accepts booleans as integers and coerces them to floats; where casa-rs refuses "
         "one, it keeps its own message. Exception classes follow the casa-rs Python contract.",
         "",
@@ -400,11 +401,6 @@ def render(
 
 
 def type_unions(tasks: dict[str, Any], supported: dict[str, Any]) -> dict[str, dict[str, list[str]]]:
-    pairs = {
-        frozenset(("cStr", "cStrVec")),
-        frozenset(("cInt", "cIntVec")),
-        frozenset(("cInt", "cStr")),
-    }
     result: dict[str, dict[str, list[str]]] = {}
     for task_name, task in sorted(tasks.items()):
         for parameter in task["parameters"]:
@@ -412,7 +408,7 @@ def type_unions(tasks: dict[str, Any], supported: dict[str, Any]) -> dict[str, d
             if not isinstance(schema, dict) or set(schema) != {"anyof"}:
                 continue
             alternatives = schema["anyof"]
-            if not isinstance(alternatives, list) or len(alternatives) != 2:
+            if not isinstance(alternatives, list) or len(alternatives) < 2:
                 continue
             if not all(
                 isinstance(item, dict)
@@ -423,8 +419,7 @@ def type_unions(tasks: dict[str, Any], supported: dict[str, Any]) -> dict[str, d
             ):
                 continue
             kinds = [item["type"] for item in alternatives]
-            if frozenset(kinds) in pairs:
-                result.setdefault(task_name, {})[parameter["name"]] = kinds
+            result.setdefault(task_name, {})[parameter["name"]] = kinds
     return result
 
 
@@ -437,8 +432,8 @@ def main() -> int:
     try:
         tasks = load_inventory()
         # Only the direct validators and coercions the runtime knows.
-        # Union, required-path and variant rules need their own work.
-        supported = {"cInt": None, "cBool": None, "cFloat": "to_float",
+        # Required paths have a separate validator.
+        supported = {"cDict": None, "cVariant": ["to_variant"], "cInt": None, "cBool": None, "cFloat": "to_float",
                      "cStr": "to_str", "cPath": "expand_path",
                      "cStrVec": ["to_list", "to_strvec"],
                      "cFloatVec": ["to_list", "to_floatvec"],
@@ -460,6 +455,25 @@ def main() -> int:
         union_text = json.dumps(type_unions(tasks, supported), indent=2, ensure_ascii=False) + "\n"
         if not args.write and (not TYPE_UNIONS.is_file() or TYPE_UNIONS.read_text(encoding="utf-8") != union_text):
             raise InventoryError(f"{TYPE_UNIONS.relative_to(REPO_ROOT)} is stale; run scripts/check-casa-inventory.py --write")
+
+        rules: dict[str, dict[str, Any]] = {}
+        for name, task in sorted(tasks.items()):
+            for parameter in task["parameters"]:
+                key, schema = parameter["name"], parameter["schema"]
+                if key not in direct_types.get(name, {}):
+                    continue
+                limits = {k: schema[k] for k in ("allowed", "min", "max") if k in schema}
+                if limits:
+                    # The inventory records unary minus as source text.
+                    if schema["type"] == "cInt" and "allowed" in limits:
+                        limits["allowed"] = list(map(int, limits["allowed"]))
+                    for bound in ("min", "max"):
+                        if isinstance(limits.get(bound), str):
+                            limits[bound] = json.loads(limits[bound])
+                    rules.setdefault(name, {})[key] = limits
+        rules_text = json.dumps(rules, ensure_ascii=False, indent=2) + "\n"
+        if not args.write and (not VALUE_RULES.is_file() or VALUE_RULES.read_text(encoding="utf-8") != rules_text):
+            raise InventoryError(f"{VALUE_RULES.relative_to(REPO_ROOT)} is stale; run scripts/check-casa-inventory.py --write")
 
         def requires_path(schema: Any) -> bool:
             if isinstance(schema, dict):
@@ -487,6 +501,7 @@ def main() -> int:
         text = render(tasks, load_surfaces(), load_tool_signatures(), unimplemented_tasks)
         if args.write:
             DIRECT_TYPES.write_text(direct_text, encoding="utf-8")
+            VALUE_RULES.write_text(rules_text, encoding="utf-8")
             TYPE_UNIONS.write_text(union_text, encoding="utf-8")
             SINGLE_REQUIRED_PATHS.write_text(required_text, encoding="utf-8")
     except (InventoryError, OSError, ValueError, KeyError) as error:
