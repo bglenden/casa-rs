@@ -18,6 +18,13 @@ Stage synthetic inputs with `stage_wave1_datasets.py` or
 comparisons. Use copy staging for small workloads that write model columns
 and need to preserve the input.
 
+Mosaic benchmarks use each field's phase direction by default, matching
+CASA's `usepointing=False`. Set `imaging.usepointing: true` for rows that
+exercise POINTING-table lookup. The Wave 1 ALMA mosaic stores every POINTING
+row at the same TIME. Using FIELD directions gives its seven fields separate
+primary-beam centres. When reusing a CASA reference, match the pointing
+selection recorded in its run alongside the other imaging parameters.
+
 ## Comparing builds
 
 Use separate worktrees and release targets with the same FFTW build. Prebuild

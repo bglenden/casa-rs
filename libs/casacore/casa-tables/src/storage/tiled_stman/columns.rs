@@ -23,24 +23,13 @@ pub(crate) fn load_tiled_columns(
         .map(|(desc_idx, _)| &table_desc.columns[*desc_idx])
         .collect();
     let tiles = tile_columns(&variant, Cow::Owned(header), &col_descs, table_desc, nrrow)?;
-    // The managers other than TiledDataStMan index the header's types, the
-    // tile offsets and the descriptors alike, so they take all three in tile
-    // order, and every bound column must be a tile column.
-    let header = &*tiles.header;
-    let in_tiles = || match tiles.first_untiled(&col_descs) {
-        Some(untiled) => Err(untiled_column_error(
-            variant.manager_name(),
-            &untiled.col_name,
-        )),
-        None => Ok(in_tile_order(&tiles, &col_descs)),
-    };
 
     match variant {
         TiledVariant::Column { .. } => load_tiled_column_stman(
             table_path,
             dm.seq_nr,
-            header,
-            &in_tiles()?,
+            &tiles,
+            &col_descs,
             rows,
             undefined_cells,
             nrrow,
@@ -54,8 +43,8 @@ pub(crate) fn load_tiled_columns(
         } => load_tiled_shape_stman(
             table_path,
             dm.seq_nr,
-            header,
-            &in_tiles()?,
+            &tiles,
+            &col_descs,
             rows,
             undefined_cells,
             nrrow,
@@ -69,8 +58,8 @@ pub(crate) fn load_tiled_columns(
         TiledVariant::Cell { .. } => load_tiled_cell_stman(
             table_path,
             dm.seq_nr,
-            header,
-            &in_tiles()?,
+            &tiles,
+            &col_descs,
             rows,
             undefined_cells,
             nrrow,
@@ -113,55 +102,41 @@ pub(crate) fn collect_tiled_scalar_columns(
     let tiles = tile_columns(&variant, Cow::Owned(header), &col_descs, table_desc, nrrow)?;
     let header = &*tiles.header;
 
-    match variant {
-        TiledVariant::Data {
-            ref row_map,
-            ref cube_map,
-            ..
-        } => {
-            if row_map.len() != cube_map.len() {
-                return Err(StorageError::FormatMismatch(
-                    "invalid TiledDataStMan row-map lengths".to_string(),
-                ));
+    for (col_idx, col_desc) in col_descs.iter().enumerate() {
+        if col_desc.is_array
+            || requested_columns
+                .is_some_and(|requested| !requested.contains(col_desc.col_name.as_str()))
+        {
+            continue;
+        }
+        match tiles.roles[col_idx] {
+            TiledColumnRole::Data(_) => {
+                return Err(StorageError::FormatMismatch(format!(
+                    "column '{}' is a {} scalar data column; scalar tiled data is not supported",
+                    col_desc.col_name,
+                    variant.manager_name()
+                )));
             }
-            for (col_idx, col_desc) in col_descs.iter().enumerate() {
-                if col_desc.is_array
-                    || requested_columns
-                        .is_some_and(|requested| !requested.contains(col_desc.col_name.as_str()))
-                {
-                    continue;
-                }
-                if tiles.tile_index[col_idx].is_some() {
-                    return Err(untiled_column_error(
-                        variant.manager_name(),
-                        &col_desc.col_name,
-                    ));
-                }
+            TiledColumnRole::Id => {
                 let mut values = vec![None; nrrow];
                 let mut cube_scalars: Vec<Option<ScalarValue>> = vec![None; header.cubes.len()];
                 for (row_idx, slot) in values.iter_mut().enumerate() {
-                    let chunk = match row_map.binary_search(&(row_idx as u64)) {
-                        Ok(i) => i,
-                        Err(0) => continue,
-                        Err(i) => i - 1,
-                    };
-                    let Some(&cube_idx) = cube_map.get(chunk) else {
+                    let Some((cube_idx, _)) =
+                        metadata_shapes::row_location(&variant, header, row_idx)?
+                    else {
                         continue;
                     };
-                    let cube_idx = cube_idx as usize;
                     if cube_idx >= header.cubes.len() {
                         continue;
                     }
                     if cube_scalars[cube_idx].is_none() {
-                        let Value::Scalar(scalar) = tile_columns::hypercube_cell(
-                            &header.cubes[cube_idx],
-                            &col_desc.col_name,
-                        )?
+                        let Value::Scalar(scalar) =
+                            coord_columns::hypercube_id_cell(&header.cubes[cube_idx], col_desc)?
                         else {
-                            return Err(untiled_column_error(
-                                variant.manager_name(),
-                                &col_desc.col_name,
-                            ));
+                            return Err(StorageError::FormatMismatch(format!(
+                                "TiledDataStMan id column '{}' is not a scalar",
+                                col_desc.col_name
+                            )));
                         };
                         cube_scalars[cube_idx] = Some(scalar);
                     }
@@ -169,18 +144,24 @@ pub(crate) fn collect_tiled_scalar_columns(
                 }
                 columns.insert(col_desc.col_name.clone(), values);
             }
-            Ok(())
-        }
-        TiledVariant::Column { .. } | TiledVariant::Shape { .. } | TiledVariant::Cell { .. } => {
-            if let Some(untiled) = tiles.first_untiled(&col_descs) {
-                return Err(untiled_column_error(
-                    variant.manager_name(),
-                    &untiled.col_name,
-                ));
+            TiledColumnRole::Coord { .. } => {
+                let mut values = vec![None; nrrow];
+                for (row_idx, slot) in values.iter_mut().enumerate() {
+                    let Some((cube_idx, pos_in_cube)) =
+                        metadata_shapes::row_location(&variant, header, row_idx)?
+                    else {
+                        continue;
+                    };
+                    let Some(cube) = header.cubes.get(cube_idx) else {
+                        continue;
+                    };
+                    *slot = coord_columns::hypercube_coord_scalar(cube, col_desc, pos_in_cube)?;
+                }
+                columns.insert(col_desc.col_name.clone(), values);
             }
-            Ok(())
         }
     }
+    Ok(())
 }
 
 pub(crate) fn load_tiled_column_rows(
@@ -190,19 +171,52 @@ pub(crate) fn load_tiled_column_rows(
     bound_cols: &[(usize, &PlainColumnEntry)],
     target_desc_idx: usize,
     selected_rows: &[usize],
+    retained: Option<&TiledReadMetadata>,
 ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
     let header_path = table_path.join(format!("table.f{}", dm.seq_nr));
-    let (variant, header) = read_tiled_header(&header_path)?;
-    let (header, target_col_idx) = tile_target(
-        &variant,
-        Cow::Owned(header),
+    let current = retained.and_then(|metadata| metadata.current_header(dm.seq_nr, &header_path));
+    let owned_variant;
+    let (variant, header) = if let Some(metadata) = current {
+        (&metadata.variant, Cow::Borrowed(&metadata.header))
+    } else {
+        let (variant, header) = read_tiled_header(&header_path)?;
+        owned_variant = variant;
+        (&owned_variant, Cow::Owned(header))
+    };
+    let (tiles, bound_idx) = column_target(
+        variant,
+        header,
         table_desc,
         bound_cols,
         target_desc_idx,
         (dm.seq_nr, selected_rows),
     )?;
-    let header = &*header;
     let col_desc = &table_desc.columns[target_desc_idx];
+    let target_col_idx = match tiles.roles[bound_idx] {
+        TiledColumnRole::Data(tile) => tile,
+        TiledColumnRole::Coord { .. } => {
+            if !col_desc.is_array {
+                return Err(StorageError::FormatMismatch(format!(
+                    "coordinate column '{}' is not an array column",
+                    col_desc.col_name
+                )));
+            }
+            return coord_columns::load_tiled_coord_column_rows(
+                variant,
+                &tiles.header,
+                col_desc,
+                selected_rows,
+            );
+        }
+        TiledColumnRole::Id => {
+            return Err(StorageError::FormatMismatch(format!(
+                "column '{}' is a {} id column, not an array column",
+                col_desc.col_name,
+                variant.manager_name()
+            )));
+        }
+    };
+    let header = &*tiles.header;
     let dt = header.col_data_types[target_col_idx];
     let elem_size = tile_element_size(dt);
     if elem_size == 0 {
@@ -222,9 +236,9 @@ pub(crate) fn load_tiled_column_rows(
         ),
         TiledVariant::Shape {
             nr_used_row_map,
-            ref row_map,
-            ref cube_map,
-            ref pos_map,
+            row_map,
+            cube_map,
+            pos_map,
             ..
         } => load_tiled_column_rows_shape_variant(
             table_path,
@@ -236,7 +250,7 @@ pub(crate) fn load_tiled_column_rows(
             elem_size,
             selected_rows,
             &ShapeRowMapping {
-                nr_used_row_map,
+                nr_used_row_map: *nr_used_row_map,
                 row_map,
                 cube_map,
                 pos_map,
@@ -253,9 +267,9 @@ pub(crate) fn load_tiled_column_rows(
             selected_rows,
         ),
         TiledVariant::Data {
-            ref row_map,
-            ref cube_map,
-            ref pos_map,
+            row_map,
+            cube_map,
+            pos_map,
             ..
         } => load_tiled_column_rows_data_variant(
             table_path,
@@ -277,12 +291,13 @@ pub(crate) fn load_tiled_column_rows(
 pub(super) fn load_tiled_column_stman(
     table_path: &Path,
     dm_seq_nr: u32,
-    header: &TiledStManHeader,
+    tiles: &TileColumns<'_>,
     col_descs: &[&ColumnDescContents],
     rows: &mut [RecordValue],
     _undefined_cells: &mut [HashSet<String>],
     nrrow: usize,
 ) -> Result<(), StorageError> {
+    let header = &*tiles.header;
     if header.cubes.is_empty() {
         return Ok(());
     }
@@ -291,53 +306,97 @@ pub(super) fn load_tiled_column_stman(
         return Ok(());
     }
 
-    // Read the TSM data file.
-    let tsm_file_name = tsm_data_path(table_path, dm_seq_nr, cube.file_seq_nr as u32);
-    let file_data = DataFile::read_all(&tsm_file_name).map_err(|e| {
-        StorageError::FormatMismatch(format!("cannot read {}: {e}", tsm_file_name.display()))
-    })?;
-
-    // Compute tile layout.
-    let (bucket_size, col_offsets) = compute_tile_layout(&header.col_data_types, &cube.tile_shape);
+    // Read the TSM data file when at least one column is tiled.
+    let has_data = tiles
+        .roles
+        .iter()
+        .any(|role| matches!(role, TiledColumnRole::Data(_)));
+    let (file_data, bucket_size, col_offsets) = if has_data {
+        let tsm_file_name = tsm_data_path(table_path, dm_seq_nr, cube.file_seq_nr as u32);
+        let data = DataFile::read_all(&tsm_file_name).map_err(|e| {
+            StorageError::FormatMismatch(format!("cannot read {}: {e}", tsm_file_name.display()))
+        })?;
+        let (bucket_size, col_offsets) =
+            compute_tile_layout(&header.col_data_types, &cube.tile_shape);
+        (data, bucket_size, col_offsets)
+    } else {
+        (Vec::new(), 0, Vec::new())
+    };
 
     // Cell shape = cube_shape without the last dimension (row dimension).
     let cell_ndim = cube.cube_shape.len() - 1;
     let cell_shape: Vec<usize> = cube.cube_shape[..cell_ndim].to_vec();
     let cell_nelem: usize = cell_shape.iter().product();
+    let limit = nrrow.min(cube.cube_shape[cell_ndim]);
 
-    // For each column, reconstruct the full cube data, then extract per-row slices.
+    // Extract each column (tile columns from cube data, coordinate columns from cube values).
     for (col_idx, col_desc) in col_descs.iter().enumerate() {
-        if col_idx >= header.col_data_types.len() {
-            break;
-        }
-        let dt = header.col_data_types[col_idx];
-        let elem_size = tile_element_size(dt);
-        if elem_size == 0 {
-            continue;
-        }
+        match tiles.roles[col_idx] {
+            TiledColumnRole::Data(tile_idx) => {
+                if tile_idx >= header.col_data_types.len() {
+                    continue;
+                }
+                let dt = header.col_data_types[tile_idx];
+                let elem_size = tile_element_size(dt);
+                if elem_size == 0 {
+                    continue;
+                }
 
-        let cube_raw = reconstruct_cube_column(
-            &file_data,
-            cube.file_offset as usize,
-            &cube.cube_shape,
-            &cube.tile_shape,
-            col_offsets[col_idx],
-            bucket_size,
-            dt,
-            elem_size,
-        )?;
+                let cube_raw = reconstruct_cube_column(
+                    &file_data,
+                    cube.file_offset as usize,
+                    &cube.cube_shape,
+                    &cube.tile_shape,
+                    col_offsets[tile_idx],
+                    bucket_size,
+                    dt,
+                    elem_size,
+                )?;
 
-        // Extract per-row arrays.
-        let row_bytes = cell_nelem * elem_size;
-        for (row_idx, row) in rows.iter_mut().enumerate().take(nrrow) {
-            let start = row_idx * row_bytes;
-            let end = start + row_bytes;
-            if end > cube_raw.len() {
-                break;
+                // Extract per-row arrays.
+                let row_bytes = cell_nelem * elem_size;
+                for (row_idx, row) in rows.iter_mut().enumerate().take(limit) {
+                    let start = row_idx * row_bytes;
+                    let end = start + row_bytes;
+                    if end > cube_raw.len() {
+                        break;
+                    }
+                    let value = decode_array_value(
+                        &cube_raw[start..end],
+                        &cell_shape,
+                        dt,
+                        header.big_endian,
+                    )?;
+                    row.push(RecordField::new(col_desc.col_name.clone(), value));
+                }
             }
-            let value =
-                decode_array_value(&cube_raw[start..end], &cell_shape, dt, header.big_endian)?;
-            row.push(RecordField::new(col_desc.col_name.clone(), value));
+            TiledColumnRole::Coord { .. } => {
+                if col_desc.is_array {
+                    if let Some(array) = coord_columns::hypercube_coord_array(cube, col_desc)? {
+                        for row in rows.iter_mut().take(limit) {
+                            row.push(RecordField::new(
+                                col_desc.col_name.clone(),
+                                Value::Array(array.clone()),
+                            ));
+                        }
+                    }
+                } else if let Some(array) = coord_columns::validate_coord_array(cube, col_desc)? {
+                    for (row_idx, row) in rows.iter_mut().enumerate().take(limit) {
+                        let scalar =
+                            coord_columns::coord_scalar_at(array, &col_desc.col_name, row_idx)?;
+                        row.push(RecordField::new(
+                            col_desc.col_name.clone(),
+                            Value::Scalar(scalar),
+                        ));
+                    }
+                }
+            }
+            TiledColumnRole::Id => {
+                return Err(StorageError::FormatMismatch(format!(
+                    "TiledColumnStMan does not support id column '{}'",
+                    col_desc.col_name
+                )));
+            }
         }
     }
 
@@ -430,13 +489,16 @@ pub(super) fn shape_row_location(
 pub(super) fn load_tiled_shape_stman(
     table_path: &Path,
     dm_seq_nr: u32,
-    header: &TiledStManHeader,
+    tiles: &TileColumns<'_>,
     col_descs: &[&ColumnDescContents],
     rows: &mut [RecordValue],
     undefined_cells: &mut [HashSet<String>],
     nrrow: usize,
     mapping: &ShapeRowMapping<'_>,
 ) -> Result<(), StorageError> {
+    let header = &*tiles.header;
+    let tile_types = &header.col_data_types;
+
     // Pre-read all TSM data files.
     let mut file_cache: std::collections::HashMap<u32, Vec<u8>> = std::collections::HashMap::new();
 
@@ -452,8 +514,7 @@ pub(super) fn load_tiled_shape_stman(
             cube_layouts.push(None);
             continue;
         }
-        let (bucket_size, col_offsets) =
-            compute_tile_layout(&header.col_data_types, &cube.tile_shape);
+        let (bucket_size, col_offsets) = compute_tile_layout(tile_types, &cube.tile_shape);
         cube_layouts.push(Some(CubeLayout {
             bucket_size,
             col_offsets,
@@ -469,7 +530,7 @@ pub(super) fn load_tiled_shape_stman(
         }
     }
 
-    // Pre-reconstruct per-cube per-column data.
+    // Pre-reconstruct per-cube per-tile-column data.
     struct CubeColumnData {
         raw: Vec<u8>,
         cell_shape: Vec<usize>,
@@ -479,10 +540,10 @@ pub(super) fn load_tiled_shape_stman(
         Vec::with_capacity(header.cubes.len());
 
     for (cube_idx, cube) in header.cubes.iter().enumerate() {
-        let mut cols = Vec::with_capacity(col_descs.len());
+        let mut cols = Vec::with_capacity(tile_types.len());
         let layout = &cube_layouts[cube_idx];
         if cube.file_seq_nr < 0 || cube.cube_shape.is_empty() || layout.is_none() {
-            for _ in col_descs {
+            for _ in tile_types {
                 cols.push(None);
             }
             cube_col_data.push(cols);
@@ -495,12 +556,7 @@ pub(super) fn load_tiled_shape_stman(
         let cell_shape: Vec<usize> = cube.cube_shape[..cell_ndim].to_vec();
         let cell_nelem: usize = cell_shape.iter().product();
 
-        for (col_idx, _) in col_descs.iter().enumerate() {
-            if col_idx >= header.col_data_types.len() {
-                cols.push(None);
-                continue;
-            }
-            let dt = header.col_data_types[col_idx];
+        for (tile_idx, &dt) in tile_types.iter().enumerate() {
             let elem_size = tile_element_size(dt);
             if elem_size == 0 {
                 cols.push(None);
@@ -511,7 +567,7 @@ pub(super) fn load_tiled_shape_stman(
                 cube.file_offset as usize,
                 &cube.cube_shape,
                 &cube.tile_shape,
-                layout.col_offsets[col_idx],
+                layout.col_offsets[tile_idx],
                 layout.bucket_size,
                 dt,
                 elem_size,
@@ -556,20 +612,39 @@ pub(super) fn load_tiled_shape_stman(
             };
 
             for (col_idx, col_desc) in col_descs.iter().enumerate() {
-                if let Some(ref ccd) = cube_col_data[cube_idx][col_idx] {
-                    let dt = header.col_data_types[col_idx];
-                    let elem_size = tile_element_size(dt);
-                    let row_bytes = ccd.cell_nelem * elem_size;
-                    let start = pos_in_cube * row_bytes;
-                    let end = start + row_bytes;
-                    if end <= ccd.raw.len() {
-                        let value = decode_array_value(
-                            &ccd.raw[start..end],
-                            &ccd.cell_shape,
-                            dt,
-                            header.big_endian,
-                        )?;
-                        row.upsert(col_desc.col_name.clone(), value);
+                match tiles.roles[col_idx] {
+                    TiledColumnRole::Data(tile) => {
+                        if let Some(ref ccd) = cube_col_data[cube_idx][tile] {
+                            let dt = tile_types[tile];
+                            let elem_size = tile_element_size(dt);
+                            let row_bytes = ccd.cell_nelem * elem_size;
+                            let start = pos_in_cube * row_bytes;
+                            let end = start + row_bytes;
+                            if end <= ccd.raw.len() {
+                                let value = decode_array_value(
+                                    &ccd.raw[start..end],
+                                    &ccd.cell_shape,
+                                    dt,
+                                    header.big_endian,
+                                )?;
+                                row.upsert(col_desc.col_name.clone(), value);
+                            }
+                        }
+                    }
+                    TiledColumnRole::Coord { .. } => {
+                        if let Some(value) = coord_columns::hypercube_coord_cell(
+                            &header.cubes[cube_idx],
+                            col_desc,
+                            pos_in_cube,
+                        )? {
+                            row.upsert(col_desc.col_name.clone(), value);
+                        }
+                    }
+                    TiledColumnRole::Id => {
+                        return Err(StorageError::FormatMismatch(format!(
+                            "TiledShapeStMan does not support id column '{}'",
+                            col_desc.col_name
+                        )));
                     }
                 }
             }
@@ -660,7 +735,7 @@ pub(super) fn load_tiled_column_rows_shape_variant(
 /// Uses binary search in `row_map` to find the chunk index for each row.
 /// `cube_map[chunk]` gives the hypercube and `pos_map[chunk]` gives the
 /// starting position in the last dimension. Data columns come from the
-/// tiles; an id column's cell is its hypercube's id value.
+/// tiles; id and coordinate columns come from the hypercube values record.
 ///
 /// # C++ equivalent
 ///
@@ -788,26 +863,38 @@ pub(super) fn load_tiled_data_stman(
         }
 
         for (col_idx, col_desc) in col_descs.iter().enumerate() {
-            let Some(tile) = tiles.tile_index[col_idx] else {
-                let value =
-                    tile_columns::hypercube_cell(&header.cubes[cube_idx], &col_desc.col_name)?;
-                row.push(RecordField::new(col_desc.col_name.clone(), value));
-                continue;
-            };
-            if let Some(ref ccd) = cube_col_data[cube_idx][tile] {
-                let dt = tile_types[tile];
-                let elem_size = tile_element_size(dt);
-                let row_bytes = ccd.cell_nelem * elem_size;
-                let start = pos_in_cube * row_bytes;
-                let end = start + row_bytes;
-                if end <= ccd.raw.len() {
-                    let value = decode_array_value(
-                        &ccd.raw[start..end],
-                        &ccd.cell_shape,
-                        dt,
-                        header.big_endian,
-                    )?;
+            match tiles.roles[col_idx] {
+                TiledColumnRole::Data(tile) => {
+                    if let Some(ref ccd) = cube_col_data[cube_idx][tile] {
+                        let dt = tile_types[tile];
+                        let elem_size = tile_element_size(dt);
+                        let row_bytes = ccd.cell_nelem * elem_size;
+                        let start = pos_in_cube * row_bytes;
+                        let end = start + row_bytes;
+                        if end <= ccd.raw.len() {
+                            let value = decode_array_value(
+                                &ccd.raw[start..end],
+                                &ccd.cell_shape,
+                                dt,
+                                header.big_endian,
+                            )?;
+                            row.push(RecordField::new(col_desc.col_name.clone(), value));
+                        }
+                    }
+                }
+                TiledColumnRole::Id => {
+                    let value =
+                        coord_columns::hypercube_id_cell(&header.cubes[cube_idx], col_desc)?;
                     row.push(RecordField::new(col_desc.col_name.clone(), value));
+                }
+                TiledColumnRole::Coord { .. } => {
+                    if let Some(value) = coord_columns::hypercube_coord_cell(
+                        &header.cubes[cube_idx],
+                        col_desc,
+                        pos_in_cube,
+                    )? {
+                        row.push(RecordField::new(col_desc.col_name.clone(), value));
+                    }
                 }
             }
         }
@@ -877,56 +964,91 @@ pub(super) fn load_tiled_column_rows_data_variant(
 pub(super) fn load_tiled_cell_stman(
     table_path: &Path,
     dm_seq_nr: u32,
-    header: &TiledStManHeader,
+    tiles: &TileColumns<'_>,
     col_descs: &[&ColumnDescContents],
     rows: &mut [RecordValue],
-    _undefined_cells: &mut [HashSet<String>],
+    undefined_cells: &mut [HashSet<String>],
     nrrow: usize,
 ) -> Result<(), StorageError> {
+    let header = &*tiles.header;
     let mut file_cache: std::collections::HashMap<u32, Vec<u8>> = std::collections::HashMap::new();
+    let has_data = tiles
+        .roles
+        .iter()
+        .any(|role| matches!(role, TiledColumnRole::Data(_)));
 
     for (row_idx, cube) in header.cubes.iter().enumerate().take(nrrow) {
-        if cube.file_seq_nr < 0 || cube.cube_shape.is_empty() {
-            continue;
-        }
-
-        let fseq = cube.file_seq_nr as u32;
-        if let std::collections::hash_map::Entry::Vacant(e) = file_cache.entry(fseq) {
-            let path = tsm_data_path(table_path, dm_seq_nr, fseq);
-            let data = DataFile::read_all(&path).map_err(|err| {
-                StorageError::FormatMismatch(format!("cannot read {}: {err}", path.display()))
-            })?;
-            e.insert(data);
-        }
-        let file_data = &file_cache[&fseq];
-
-        let (bucket_size, col_offsets) =
-            compute_tile_layout(&header.col_data_types, &cube.tile_shape);
-
-        // For TiledCellStMan, the cube IS the cell (no extra row dimension).
-        let cell_shape = &cube.cube_shape;
+        let has_cube_data = has_data && cube.file_seq_nr >= 0 && !cube.cube_shape.is_empty();
+        let layout = if has_cube_data {
+            let fseq = cube.file_seq_nr as u32;
+            if let std::collections::hash_map::Entry::Vacant(e) = file_cache.entry(fseq) {
+                let path = tsm_data_path(table_path, dm_seq_nr, fseq);
+                let data = DataFile::read_all(&path).map_err(|err| {
+                    StorageError::FormatMismatch(format!("cannot read {}: {err}", path.display()))
+                })?;
+                e.insert(data);
+            }
+            Some(compute_tile_layout(
+                &header.col_data_types,
+                &cube.tile_shape,
+            ))
+        } else {
+            None
+        };
 
         for (col_idx, col_desc) in col_descs.iter().enumerate() {
-            if col_idx >= header.col_data_types.len() {
-                break;
+            match tiles.roles[col_idx] {
+                TiledColumnRole::Data(tile_idx) => {
+                    let Some((bucket_size, ref col_offsets)) = layout else {
+                        continue;
+                    };
+                    if tile_idx >= header.col_data_types.len() {
+                        continue;
+                    }
+                    let dt = header.col_data_types[tile_idx];
+                    let elem_size = tile_element_size(dt);
+                    if elem_size == 0 {
+                        continue;
+                    }
+                    let file_data = &file_cache[&(cube.file_seq_nr as u32)];
+                    // For TiledCellStMan, the cube IS the cell (no extra row dimension).
+                    let cell_shape = &cube.cube_shape;
+                    let raw = reconstruct_cube_column(
+                        file_data,
+                        cube.file_offset as usize,
+                        cell_shape,
+                        &cube.tile_shape,
+                        col_offsets[tile_idx],
+                        bucket_size,
+                        dt,
+                        elem_size,
+                    )?;
+                    let value = decode_array_value(&raw, cell_shape, dt, header.big_endian)?;
+                    rows[row_idx].push(RecordField::new(col_desc.col_name.clone(), value));
+                }
+                TiledColumnRole::Coord { .. } => {
+                    if let Some(value) = coord_columns::hypercube_coord_cell(cube, col_desc, 0)? {
+                        rows[row_idx].push(RecordField::new(col_desc.col_name.clone(), value));
+                    }
+                }
+                TiledColumnRole::Id => {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "TiledCellStMan does not support id column '{}'",
+                        col_desc.col_name
+                    )));
+                }
             }
-            let dt = header.col_data_types[col_idx];
-            let elem_size = tile_element_size(dt);
-            if elem_size == 0 {
-                continue;
+        }
+    }
+
+    // The cells no hypercube holds are undefined.
+    for (row, undefined) in rows.iter_mut().zip(undefined_cells.iter_mut()).take(nrrow) {
+        for col_desc in col_descs {
+            if row.get(&col_desc.col_name).is_none()
+                && let Some(value) = super::super::undefined_indirect_cell(col_desc, undefined)
+            {
+                row.push(RecordField::new(col_desc.col_name.clone(), value));
             }
-            let raw = reconstruct_cube_column(
-                file_data,
-                cube.file_offset as usize,
-                cell_shape,
-                &cube.tile_shape,
-                col_offsets[col_idx],
-                bucket_size,
-                dt,
-                elem_size,
-            )?;
-            let value = decode_array_value(&raw, cell_shape, dt, header.big_endian)?;
-            rows[row_idx].push(RecordField::new(col_desc.col_name.clone(), value));
         }
     }
 

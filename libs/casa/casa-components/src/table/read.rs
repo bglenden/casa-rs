@@ -38,30 +38,69 @@ const REQUIRED_COLUMNS: [&str; 10] = [
     LABEL,
 ];
 
-/// Bytes a row of a component list holds while it is read, beside its
-/// columns' bytes on disk: casa-tables' loaded row and the component formed
-/// from it. Reading the lists casa-components writes holds 9.5 to 9.8 KB a
-/// row, for 128 to 8,192 rows (the simulator's counting law, #841).
+/// Bytes charged to a row while it lives materialized in memory (used for one
+/// active batch when batched, or all rows when unbatched).
 const READ_ROW_BYTES: u64 = 10 * 1024;
+
+/// Bytes charged per formed `SkyComponent` beside variable payloads covered
+/// by the table's files (`size_of::<SkyComponent>()` plus fixed strings and
+/// allocator overhead).
+const FORMED_COMPONENT_BYTES: u64 = 1024;
+
+/// Keep the source rows for at most this many components at a time.
+const READ_BATCH_ROWS: usize = 256;
 
 /// Read the component list at `path`.
 pub(crate) fn read_component_list(path: &Path) -> Result<ComponentList, ComponentListError> {
     let table = open(path)?;
     let reader = ListReader::attach(&table, path)?;
-    (0..table.row_count())
-        .map(|row| reader.component(row))
-        .collect()
+    let count = table.row_count();
+    let can_batch = count > READ_BATCH_ROWS
+        && table
+            .can_project_rows()
+            .map_err(|source| ComponentListError::Table {
+                path: path.to_path_buf(),
+                source,
+            })?;
+    if !can_batch {
+        return (0..count).map(|row| reader.component(row)).collect();
+    }
+    let mut components = Vec::with_capacity(count);
+    let mut indices = Vec::with_capacity(READ_BATCH_ROWS);
+    for start in (0..count).step_by(READ_BATCH_ROWS) {
+        indices.clear();
+        indices.extend(start..(start + READ_BATCH_ROWS).min(count));
+        let batch = table
+            .to_memory_rows(&indices)
+            .map_err(|source| ComponentListError::Table {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        let reader = ListReader::attach(&batch, path)?;
+        for row in 0..indices.len() {
+            let component = reader.component(row).map_err(|mut error| {
+                match &mut error {
+                    ComponentListError::Cell { row, .. }
+                    | ComponentListError::Component { row, .. } => *row += start,
+                    _ => {}
+                }
+                error
+            })?;
+            components.push(component);
+        }
+    }
+    Ok(components.into())
 }
 
-/// The most reading the list at `path` holds: [`READ_ROW_BYTES`] a row and
-/// the table's files.
+/// The most reading the list at `path` holds: retained metadata, the formed
+/// components, one active batch (or all rows if unbatched), and file payloads.
 pub(crate) fn read_bytes(path: &Path) -> Result<u64, ComponentListError> {
-    let rows = Table::open(TableOptions::new(path))
-        .map_err(|source| ComponentListError::Table {
-            path: path.to_path_buf(),
-            source,
-        })?
-        .row_count() as u64;
+    let table_error = |source| ComponentListError::Table {
+        path: path.to_path_buf(),
+        source,
+    };
+    let table = Table::open(TableOptions::new(path)).map_err(table_error)?;
+    let rows = table.row_count() as u64;
     let on_disk: u64 = std::fs::read_dir(path)
         .into_iter()
         .flatten()
@@ -69,7 +108,20 @@ pub(crate) fn read_bytes(path: &Path) -> Result<u64, ComponentListError> {
         .filter(std::fs::Metadata::is_file)
         .map(|metadata| metadata.len())
         .sum();
-    Ok(rows * READ_ROW_BYTES + on_disk)
+    let retained = table.retained_read_metadata_bytes().unwrap_or(0) as u64;
+    let can_batch =
+        rows > READ_BATCH_ROWS as u64 && table.can_project_rows().map_err(table_error)?;
+    if can_batch {
+        Ok(retained
+            .saturating_mul(2)
+            .saturating_add(rows.saturating_mul(FORMED_COMPONENT_BYTES))
+            .saturating_add((READ_BATCH_ROWS as u64).saturating_mul(READ_ROW_BYTES))
+            .saturating_add(on_disk.saturating_mul(2)))
+    } else {
+        Ok(retained
+            .saturating_add(rows.saturating_mul(READ_ROW_BYTES))
+            .saturating_add(on_disk.saturating_mul(2)))
+    }
 }
 
 /// Open the table read-only, holding casacore's read lock while it is read

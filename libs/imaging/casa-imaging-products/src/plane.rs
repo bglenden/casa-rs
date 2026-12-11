@@ -15,7 +15,10 @@ use crate::beam::RestoringBeam;
 use crate::error::ProductsError;
 use crate::normalization::{MosaicSensitivity, normalize_plane, normalized_psf_value, psf_peak};
 use crate::plan::{AnalyticPrimaryBeamModel, PlannedMember};
-use crate::restore::{rescale_residual_to_beam, restore_model_plane};
+use crate::restore::{
+    RestorationFft, can_skip_model_convolution, rescale_residual_to_beam_with_fft,
+    restore_model_plane,
+};
 use crate::source::ContinuumProductInputs;
 
 pub(crate) struct PlaneMemberRequest<'request, 'inputs, 'plane> {
@@ -35,6 +38,7 @@ pub(crate) struct PlaneMemberRequest<'request, 'inputs, 'plane> {
 
 pub(crate) fn produce_plane_member(
     request: &PlaneMemberRequest<'_, '_, '_>,
+    restore_fft: &mut Option<RestorationFft>,
 ) -> Result<Vec<f32>, ProductsError> {
     let PlaneMemberRequest {
         member,
@@ -110,7 +114,7 @@ pub(crate) fn produce_plane_member(
             .collect()),
         ProductRole::RestoredImage(
             casa_imaging_model::ProductTerm::Single | casa_imaging_model::ProductTerm::Taylor(0),
-        ) => restored_plane(request, valid),
+        ) => restored_plane(request, valid, restore_fft),
         ProductRole::PrimaryBeam(
             casa_imaging_model::ProductTerm::Single | casa_imaging_model::ProductTerm::Taylor(0),
         ) => primary_beam_plane(
@@ -125,7 +129,7 @@ pub(crate) fn produce_plane_member(
         ) => {
             // `SIImageStore::pbcor` leaves a plane zero only where the PB's
             // peak is: a blank plane's restored start model is corrected.
-            let restored = restored_plane(request, valid)?;
+            let restored = restored_plane(request, valid, restore_fft)?;
             if let Some(beam) = inputs.saved_mosaic_beam() {
                 // `SIImageStore::pbcor` uses the saved PB values, testing
                 // positivity rather than the new residual's pblimit.
@@ -239,6 +243,7 @@ pub(crate) fn apparent_model(
 fn restored_plane(
     request: &PlaneMemberRequest<'_, '_, '_>,
     valid: bool,
+    restore_fft: &mut Option<RestorationFft>,
 ) -> Result<Vec<f32>, ProductsError> {
     let PlaneMemberRequest {
         member,
@@ -282,6 +287,7 @@ fn restored_plane(
             request.saved_cube_model_plane,
         )?
     };
+    let total_channels = inputs.normal_state().slab().total_channels();
     let cell_size = inputs.cell_size_rad_for_domain(member.axes().domain());
     let residual = if valid {
         let fitted_beam = fitted_beam.ok_or_else(unfitted)?;
@@ -291,20 +297,31 @@ fn restored_plane(
         } else {
             normalize_domain_plane(&residual, required_normalization(member), plane, inputs)?
         };
-        rescale_residual_to_beam(&residual, plane.shape(), cell_size, fitted_beam, beam)?
+        if fitted_beam == beam {
+            residual
+        } else {
+            let fft = restore_fft.get_or_insert_with(|| {
+                RestorationFft::new(plane.shape(), total_channels, fft_threads)
+            });
+            rescale_residual_to_beam_with_fft(
+                &residual,
+                plane.shape(),
+                cell_size,
+                fitted_beam,
+                beam,
+                fft,
+            )?
             .into_values()
+        }
     } else {
         vec![0.0; cells]
     };
-    Ok(restore_model_plane(
-        &model,
-        residual,
-        plane.shape(),
-        &beam,
-        cell_size,
-        inputs.normal_state().slab().total_channels(),
-        fft_threads,
-    ))
+    if can_skip_model_convolution(&model, &residual) {
+        return Ok(residual);
+    }
+    let fft = restore_fft
+        .get_or_insert_with(|| RestorationFft::new(plane.shape(), total_channels, fft_threads));
+    Ok(restore_model_plane(&model, residual, &beam, cell_size, fft))
 }
 
 /// The CLEAN mask's support on one plane of one domain, channel `channel`

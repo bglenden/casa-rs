@@ -22,7 +22,22 @@ pub fn observation(root: &Path, channels: usize) -> PathBuf {
 /// [`observation`] recorded as `telescope`'s, the ALMA one with 12 m dishes
 /// on the VLA-A pads: the mosaic gridder's beams are ALMA's.
 pub fn observation_as(root: &Path, channels: usize, telescope: &str) -> PathBuf {
-    synthesise(root, channels, telescope, false, 1)
+    synthesise(root, channels, telescope, false, 1, 1)
+}
+
+/// [`observation_as`] across `fields` pointings clustered around its phase
+/// centre (#1085).
+#[allow(
+    dead_code,
+    reason = "not every law that shares this fixture reads multiple fields"
+)]
+pub fn multi_field_observation_as(
+    root: &Path,
+    channels: usize,
+    fields: usize,
+    telescope: &str,
+) -> PathBuf {
+    synthesise(root, channels, telescope, false, 1, fields)
 }
 
 /// [`observation_as`] with a `POINTING` row per antenna and integration,
@@ -33,7 +48,7 @@ pub fn observation_as(root: &Path, channels: usize, telescope: &str) -> PathBuf 
     reason = "not every law that shares this fixture reads pointing"
 )]
 pub fn pointed_observation_as(root: &Path, channels: usize, telescope: &str) -> PathBuf {
-    synthesise(root, channels, telescope, true, 1)
+    synthesise(root, channels, telescope, true, 1, 1)
 }
 
 /// [`observation`] with a second window of as many channels, starting where
@@ -43,7 +58,7 @@ pub fn pointed_observation_as(root: &Path, channels: usize, telescope: &str) -> 
     reason = "not every law that shares this fixture reads two windows"
 )]
 pub fn two_window_observation(root: &Path, channels: usize) -> PathBuf {
-    synthesise(root, channels, "VLA", false, 2)
+    synthesise(root, channels, "VLA", false, 2, 1)
 }
 
 fn synthesise(
@@ -52,8 +67,18 @@ fn synthesise(
     telescope: &str,
     pointed: bool,
     windows: usize,
+    fields: usize,
 ) -> PathBuf {
-    let measurement_set = root.join(format!("admission-{telescope}.ms"));
+    assert!(
+        fields >= 1,
+        "synthetic observation requires at least one field"
+    );
+    let suffix = if fields > 1 {
+        format!("-{fields}f")
+    } else {
+        String::new()
+    };
+    let measurement_set = root.join(format!("admission-{telescope}{suffix}.ms"));
     let mut antennas = tutorial_vla_a_antennas();
     if telescope == "ALMA" {
         for antenna in &mut antennas {
@@ -63,7 +88,19 @@ fn synthesise(
     let mut request =
         ObservationRequest::vla_ppdisk(root.join("unused.fits"), &measurement_set, antennas);
     request.telescope_name = telescope.to_string();
-    if pointed {
+    let cell_rad = (CELL_ARCSEC / 3_600.0_f64).to_radians();
+    if fields > 1 {
+        let [ra0, dec0] = request.phase_center_rad;
+        request.fields = (0..fields)
+            .map(|i| {
+                let offset = (i as f64 - (fields - 1) as f64 / 2.0) * 10.0 * cell_rad;
+                Field {
+                    name: format!("field-{i}"),
+                    phase_center_rad: [ra0 + offset, dec0 + 0.5 * offset],
+                }
+            })
+            .collect();
+    } else if pointed {
         request.fields = vec![Field {
             name: request.field_name.clone(),
             phase_center_rad: request.phase_center_rad,
@@ -79,7 +116,6 @@ fn synthesise(
             channel_count: channels,
         })
         .collect();
-    let cell_rad = (CELL_ARCSEC / 3_600.0_f64).to_radians();
     let spectrum = |flux_jy: f64, spectral_index: f64| AnalyticSpectrum {
         flux_jy,
         spectral_index,

@@ -180,6 +180,8 @@ fn setup<'a>(beam: Option<AnalyticPrimaryBeam<'a>>) -> MinorCycleSetup<'a> {
         primary_beam: beam,
         residual_pixel_mask: true,
         pbmask: 0.0,
+        retain_end_residual: false,
+        saved_primary_beam: None,
     }
 }
 

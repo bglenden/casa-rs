@@ -129,7 +129,8 @@ impl Table {
             snapshot.keywords,
             snapshot.column_keywords,
             snapshot.schema,
-        );
+        )
+        .with_private_keywords(snapshot.private_keywords);
         Self {
             inner,
             source_path: Some(path),

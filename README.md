@@ -2,7 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-04
+Last updated: 2026-12-11 · [Changelog](CHANGELOG.md)
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -42,9 +42,16 @@ might be of interest if:
 1. **CASA Python task and tool compatibility with good performance.** Match
    the signatures and scientific behavior of the most recent public CASA
    release (currently 6.7.6.14) and measure representative end-to-end
-   workloads. The
+   workloads. Currently `casa-rs` implements the core synthesis, calibration,
+   imaging, flagging, simulation, and image-analysis tasks (65 of CASA's 127
+   `casatasks`, plus `plotms` and `casa-rs`-only `calibrate`, `msconvert`,
+   and `msexplore`). The
    [CASA compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
-   distinguishes signature coverage, supported modes, and measured behavior.
+   distinguishes signature coverage, supported modes, and measured behavior,
+   including the list of
+   [unimplemented CASA tasks](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#unimplemented-casa-tasks)
+   (valuable missing tasks and tools are tracked in
+   [#2699](https://github.com/bglenden/casa-rs/issues/2699)).
 2. **MSv2 and MSv4 across the public MeasurementSet API.** Accept either format
    where the operation and metadata permit it, let callers select the format of
    new stores, preserve the format of in-place updates, and report information
@@ -79,7 +86,8 @@ might be of interest if:
 Prebuilt Python wheels target macOS on Apple silicon and Linux x86_64. See
 [Install](docs/install.md) for Python wheels, Rust library usage, source
 builds, and runtime data. Published wheels are attached to
-[GitHub releases](https://github.com/bglenden/casa-rs/releases).
+[GitHub releases](https://github.com/bglenden/casa-rs/releases), and recent
+release highlights are summarized in the [changelog](CHANGELOG.md).
 
 The entire casa-rs Python runtime ships as a single self-contained wheel with
 only `numpy` as a required dependency — tens of megabytes instead of CASA's

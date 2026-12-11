@@ -180,9 +180,9 @@ pub use voltage_pattern::{
     radial_squint,
 };
 pub use write_session::{
-    MeasurementSetArrayColumnPlan, MeasurementSetArrayShapePlan, MeasurementSetColumnStorage,
-    MeasurementSetColumnWriteMode, MeasurementSetColumnWriteTelemetry, MeasurementSetCreateTarget,
-    MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch,
+    ArrayColumnId, MeasurementSetArrayColumnPlan, MeasurementSetArrayShapePlan,
+    MeasurementSetColumnStorage, MeasurementSetColumnWriteMode, MeasurementSetColumnWriteTelemetry,
+    MeasurementSetCreateTarget, MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch,
     MeasurementSetMutationColumnValues, MeasurementSetScalarColumnPlan,
     MeasurementSetWriteColumnPlan, MeasurementSetWriteError, MeasurementSetWriteOperation,
     MeasurementSetWritePlan, MeasurementSetWriteResources, MeasurementSetWriteSession,

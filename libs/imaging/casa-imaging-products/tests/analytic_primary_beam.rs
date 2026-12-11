@@ -18,8 +18,10 @@ use common::synthetic_pass::{Scene, two_cycle_round};
 use common::{GeneratedProducts, ImageOutput, full_window};
 
 use casa_imaging_model::{
-    FacetLayout, ImageDomainRole, ImageDomainSpec, ImageShape, InstrumentResponse, ProductKind,
-    ReconstructionAlgorithm, ReconstructionBasis, RestoringBeamPolicy,
+    DirectionCoordinateSpec, DirectionFrame, DopplerConvention, FacetLayout, FrequencyFrame,
+    ImageDomainRole, ImageDomainSpec, ImageShape, InstrumentResponse, ProductKind, Projection,
+    ReconstructionAlgorithm, ReconstructionBasis, RestFrequency, RestoringBeamPolicy, SkyDirection,
+    SpectralCoordinateSpec, SpectralFrameAnchor, SpectralWcs,
 };
 use casa_imaging_products::{
     AnalyticPrimaryBeam, AnalyticPrimaryBeamModel, ContinuumProductControls,
@@ -77,7 +79,7 @@ fn the_minor_cycle_and_the_products_share_one_analytic_beam() {
 }
 
 /// The minor cycle's beam refuses the cube channel planning refuses, past
-/// the EVLA's C band.
+/// the EVLA's X band.
 #[test]
 fn the_minor_cycles_beam_refuses_an_unsupported_frequency() {
     let products = [ProductKind::Psf, ProductKind::PrimaryBeam];
@@ -98,7 +100,7 @@ fn the_minor_cycles_beam_refuses_an_unsupported_frequency() {
         ReconstructionBasis::ChannelLocal { channels: 2 },
         ReconstructionAlgorithm::Dirty,
         2,
-        [7.880e9, 128.0e6],
+        [11.880e9, 128.0e6],
         vec![ImageDomainSpec::new(
             ImageDomainRole::Main,
             ImageShape::new(SHAPE[0], SHAPE[1]),
@@ -109,7 +111,7 @@ fn the_minor_cycles_beam_refuses_an_unsupported_frequency() {
     );
     let refused =
         AnalyticPrimaryBeam::new(&problem, AnalyticPrimaryBeamModel::CasaEvlaCommon, None)
-            .expect_err("past the C band");
+            .expect_err("past the X band");
     assert!(
         matches!(
             refused,
@@ -117,7 +119,192 @@ fn the_minor_cycles_beam_refuses_an_unsupported_frequency() {
                 model: AnalyticPrimaryBeamModel::CasaEvlaCommon,
                 output_channel: 1,
                 frequency_hz,
-            } if frequency_hz == 8.008e9
+            } if frequency_hz == 12.008e9
+        ),
+        "{refused:?}"
+    );
+}
+
+/// An outlier domain with a shifted `domain_spectral` evaluates its primary
+/// beam at its own spectral coordinate for both frequency-banded EVLA power
+/// laws and channel-0-selected VLA bands.
+#[test]
+fn outlier_analytic_beam_uses_domain_spectral_coordinate() {
+    let wide_direction = DirectionCoordinateSpec::new(
+        Projection::Sin,
+        SkyDirection::new(DirectionFrame::J2000, 1.0, -0.5),
+        [(SHAPE[0] / 2) as f64, (SHAPE[1] / 2) as f64],
+        [-1.0e-4, 1.0e-4],
+        [[1.0, 0.0], [0.0, 1.0]],
+        [180.0, 0.0],
+    );
+    let spectral_at = |reference_frequency_hz: f64, increment_hz: f64| {
+        SpectralCoordinateSpec::new(
+            FrequencyFrame::Topocentric,
+            FrequencyFrame::Topocentric,
+            SpectralFrameAnchor::NotApplicable,
+            SpectralWcs::Linear {
+                channels: 2,
+                reference_pixel: 0.0,
+                reference_frequency_hz,
+                increment_hz,
+            },
+            RestFrequency::NotApplicable,
+            DopplerConvention::NotApplicable,
+        )
+    };
+    let single_pb = |obs: u8, model: AnalyticPrimaryBeamModel, freq: [f64; 2]| {
+        let products = [ProductKind::Psf, ProductKind::PrimaryBeam];
+        let problem = continuum_problem_with_domains_and_reconstruction(
+            obs,
+            &products,
+            RestoringBeamPolicy::None,
+            InstrumentResponse::Scalar,
+            ReconstructionBasis::ChannelLocal { channels: 2 },
+            ReconstructionAlgorithm::Dirty,
+            2,
+            freq,
+            vec![ImageDomainSpec::new(
+                ImageDomainRole::Main,
+                ImageShape::new(SHAPE[0], SHAPE[1]),
+                wide_direction,
+                FacetLayout::Single,
+                axes(),
+            )],
+        );
+        AnalyticPrimaryBeam::new(&problem, model, None)
+            .expect("single domain")
+            .expect("analytic beam")
+            .plane(&ImageDomainRole::Main, 0)
+            .expect("single domain PB")
+    };
+    let multi_domain = |obs: u8, outlier_freq: [f64; 2]| {
+        let products = [ProductKind::Psf, ProductKind::PrimaryBeam];
+        continuum_problem_with_domains_and_reconstruction(
+            obs,
+            &products,
+            RestoringBeamPolicy::None,
+            InstrumentResponse::Scalar,
+            ReconstructionBasis::ChannelLocal { channels: 2 },
+            ReconstructionAlgorithm::Dirty,
+            2,
+            [1.4e9, 1.0e6],
+            vec![
+                ImageDomainSpec::new(
+                    ImageDomainRole::Main,
+                    ImageShape::new(SHAPE[0], SHAPE[1]),
+                    wide_direction,
+                    FacetLayout::Single,
+                    axes(),
+                ),
+                ImageDomainSpec::new(
+                    ImageDomainRole::Outlier("outlier".to_string()),
+                    ImageShape::new(SHAPE[0], SHAPE[1]),
+                    wide_direction,
+                    FacetLayout::Single,
+                    axes(),
+                )
+                .with_spectral(spectral_at(outlier_freq[0], outlier_freq[1])),
+            ],
+        )
+    };
+
+    let expected_s = single_pb(
+        113,
+        AnalyticPrimaryBeamModel::CasaEvlaCommon,
+        [3.0e9, 1.0e6],
+    );
+    let s_multi = multi_domain(114, [3.0e9, 1.0e6]);
+    let s_beam = AnalyticPrimaryBeam::new(&s_multi, AnalyticPrimaryBeamModel::CasaEvlaCommon, None)
+        .expect("valid L+S domains")
+        .expect("analytic beam");
+    let outlier_role = ImageDomainRole::Outlier("outlier".to_string());
+    assert_eq!(
+        s_beam.plane(&outlier_role, 0).expect("outlier PB"),
+        expected_s
+    );
+    assert_ne!(
+        s_beam.plane(&outlier_role, 0).expect("outlier PB"),
+        s_beam.plane(&ImageDomainRole::Main, 0).expect("main PB")
+    );
+
+    let expected_vla = single_pb(115, AnalyticPrimaryBeamModel::CasaVlaBand, [20.0e9, 1.0e6]);
+    let vla_multi = multi_domain(116, [20.0e9, 1.0e6]);
+    let vla_plane =
+        AnalyticPrimaryBeam::new(&vla_multi, AnalyticPrimaryBeamModel::CasaVlaBand, None)
+            .expect("VLA multi-domain")
+            .expect("analytic beam")
+            .plane(&outlier_role, 0)
+            .expect("VLA outlier PB");
+    assert_eq!(vla_plane, expected_vla);
+}
+
+/// Out-of-band frequencies on an outlier `domain_spectral` override are
+/// rejected by `check_frequencies`.
+#[test]
+fn outlier_analytic_beam_rejects_out_of_band_domain_spectral() {
+    let products = [ProductKind::Psf, ProductKind::PrimaryBeam];
+    let wide_direction = DirectionCoordinateSpec::new(
+        Projection::Sin,
+        SkyDirection::new(DirectionFrame::J2000, 1.0, -0.5),
+        [(SHAPE[0] / 2) as f64, (SHAPE[1] / 2) as f64],
+        [-1.0e-4, 1.0e-4],
+        [[1.0, 0.0], [0.0, 1.0]],
+        [180.0, 0.0],
+    );
+    let invalid_outlier = continuum_problem_with_domains_and_reconstruction(
+        117,
+        &products,
+        RestoringBeamPolicy::None,
+        InstrumentResponse::Scalar,
+        ReconstructionBasis::ChannelLocal { channels: 2 },
+        ReconstructionAlgorithm::Dirty,
+        2,
+        [1.4e9, 1.0e6],
+        vec![
+            ImageDomainSpec::new(
+                ImageDomainRole::Main,
+                ImageShape::new(SHAPE[0], SHAPE[1]),
+                wide_direction,
+                FacetLayout::Single,
+                axes(),
+            ),
+            ImageDomainSpec::new(
+                ImageDomainRole::Outlier("outlier".to_string()),
+                ImageShape::new(SHAPE[0], SHAPE[1]),
+                wide_direction,
+                FacetLayout::Single,
+                axes(),
+            )
+            .with_spectral(SpectralCoordinateSpec::new(
+                FrequencyFrame::Topocentric,
+                FrequencyFrame::Topocentric,
+                SpectralFrameAnchor::NotApplicable,
+                SpectralWcs::Linear {
+                    channels: 2,
+                    reference_pixel: 0.0,
+                    reference_frequency_hz: 11.880e9,
+                    increment_hz: 128.0e6,
+                },
+                RestFrequency::NotApplicable,
+                DopplerConvention::NotApplicable,
+            )),
+        ],
+    );
+    let refused = AnalyticPrimaryBeam::new(
+        &invalid_outlier,
+        AnalyticPrimaryBeamModel::CasaEvlaCommon,
+        None,
+    )
+    .expect_err("outlier domain past X band");
+    assert!(
+        matches!(
+            refused,
+            ProductsError::UnsupportedPrimaryBeamFrequency {
+                model: AnalyticPrimaryBeamModel::CasaEvlaCommon,
+                output_channel: 1,
+                frequency_hz,
+            } if frequency_hz == 12.008e9
         ),
         "{refused:?}"
     );

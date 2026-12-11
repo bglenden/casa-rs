@@ -19,7 +19,7 @@ pub(crate) fn cell_read_buffer_bytes(
 ) -> Result<usize, StorageError> {
     let (variant, header) =
         super::read_tiled_header(&table_path.join(format!("table.f{dm_seq_nr}")))?;
-    let (header, target) = super::tile_target(
+    let (tiles, bound_idx) = super::column_target(
         &variant,
         std::borrow::Cow::Owned(header),
         table_desc,
@@ -27,6 +27,18 @@ pub(crate) fn cell_read_buffer_bytes(
         target_desc_idx,
         (dm_seq_nr, &[]),
     )?;
+    let target = match tiles.roles[bound_idx] {
+        super::TiledColumnRole::Data(tile) => tile,
+        super::TiledColumnRole::Coord { .. } => return Ok(0),
+        super::TiledColumnRole::Id => {
+            return Err(StorageError::FormatMismatch(format!(
+                "column '{}' is a {} id column, not an array column",
+                table_desc.columns[target_desc_idx].col_name,
+                variant.manager_name()
+            )));
+        }
+    };
+    let header = tiles.header;
     header.cubes.iter().try_fold(0, |maximum, cube| {
         if cube.file_seq_nr < 0 || cube.cube_shape.is_empty() || cube.cube_shape.contains(&0) {
             return Ok(maximum);
@@ -42,6 +54,136 @@ pub(crate) fn cell_read_buffer_bytes(
         )
         .map(|bytes| maximum.max(bytes))
     })
+}
+
+pub(crate) fn batch_read_buffer_bytes(
+    metadata: &super::TiledReadMetadata,
+    dm_seq_nr: u32,
+    table_desc: &super::TableDescContents,
+    bound_cols: &[(usize, &super::PlainColumnEntry)],
+    target_desc_idx: usize,
+) -> Result<usize, StorageError> {
+    let tiled = metadata.header(dm_seq_nr)?;
+    let (tiles, bound_idx) = super::column_target(
+        &tiled.variant,
+        std::borrow::Cow::Borrowed(&tiled.header),
+        table_desc,
+        bound_cols,
+        target_desc_idx,
+        (dm_seq_nr, &[]),
+    )?;
+    let target = match tiles.roles[bound_idx] {
+        super::TiledColumnRole::Data(tile) => tile,
+        super::TiledColumnRole::Coord { .. } => return Ok(0),
+        super::TiledColumnRole::Id => {
+            return Err(StorageError::FormatMismatch(format!(
+                "column '{}' is a {} id column, not an array column",
+                table_desc.columns[target_desc_idx].col_name,
+                tiled.variant.manager_name()
+            )));
+        }
+    };
+    batch_buffers(&tiles.header, target, &tiled.variant)
+}
+
+/// Column-wide scratch bound for selected reads. Rank-2 and TiledDataStMan
+/// reads process one cube per session, keeping shared tiles or one decoded
+/// tile and a window of consecutive tiles for one row tile.
+fn batch_buffers(
+    header: &TiledStManHeader,
+    target: usize,
+    variant: &super::TiledVariant,
+) -> Result<usize, StorageError> {
+    let dt = header.col_data_types[target];
+    let data = matches!(variant, super::TiledVariant::Data { .. });
+    let column = matches!(variant, super::TiledVariant::Column { .. });
+    let shape = matches!(variant, super::TiledVariant::Shape { .. });
+    let cell = matches!(variant, super::TiledVariant::Cell { .. });
+    let mut cube_peak = 0;
+    let mut other_largest_tile = 0;
+    let mut other_recent = 0usize;
+    let mut largest_raw_cell = 0;
+    for cube in header.cubes.iter().filter(|cube| {
+        cube.file_seq_nr >= 0 && !cube.cube_shape.is_empty() && !cube.cube_shape.contains(&0)
+    }) {
+        if cube.tile_shape.len() != cube.cube_shape.len() || cube.tile_shape.contains(&0) {
+            return Err(StorageError::FormatMismatch(
+                "invalid selected read tile shape".into(),
+            ));
+        }
+        let pixels = super::checked_storage_product(&cube.tile_shape, "selected row tile")?;
+        let decoded = pixels.saturating_mul(super::tile_element_size(dt));
+        let tile_counts = cube
+            .cube_shape
+            .iter()
+            .zip(&cube.tile_shape)
+            .map(|(&axis, &tile)| axis.div_ceil(tile));
+        let tiles = tile_counts.clone().fold(1usize, usize::saturating_mul);
+        let rank_two = cube.cube_shape.len() == 3;
+        if data || (rank_two && (column || shape)) {
+            let whole_cells = data || column;
+            let cell_axes = cube.cube_shape.len() - 1;
+            let split_cell = cube.tile_shape[..cell_axes] != cube.cube_shape[..cell_axes];
+            let run = tile_counts
+                .take(cell_axes)
+                .fold(1usize, usize::saturating_mul);
+            let shared = decoded.saturating_mul(tiles.min(TILE_READ_SESSION_RECENT_TILE_COUNT) + 3);
+            let streamed =
+                if tiles > TILE_READ_SESSION_RECENT_TILE_COUNT && (!whole_cells || split_cell) {
+                    let stored_bytes = |kind| {
+                        if kind == CasacoreDataType::TpBool {
+                            pixels.div_ceil(8)
+                        } else {
+                            pixels.saturating_mul(super::tile_element_size(kind))
+                        }
+                    };
+                    let bucket = header
+                        .col_data_types
+                        .iter()
+                        .copied()
+                        .map(stored_bytes)
+                        .fold(0usize, usize::saturating_add);
+                    let stored = stored_bytes(dt);
+                    let ahead = super::read_ahead_span(run, bucket, stored)
+                        .unwrap_or(usize::MAX)
+                        .min(super::STREAMING_TILED_READ_AHEAD_BYTES)
+                        .max(stored);
+                    decoded.saturating_add(ahead)
+                } else {
+                    0
+                };
+            let stripe = if whole_cells && split_cell {
+                let cell_bytes = cube.cube_shape[..cell_axes]
+                    .iter()
+                    .copied()
+                    .fold(super::tile_element_size(dt), usize::saturating_mul);
+                let rows = cube.cube_shape[cell_axes].min(cube.tile_shape[cell_axes]);
+                rows.saturating_mul(cell_bytes.saturating_add(std::mem::size_of::<Vec<u8>>()))
+            } else {
+                0
+            };
+            cube_peak = cube_peak.max(shared.max(streamed).saturating_add(stripe));
+        } else {
+            // Rank-1 and TiledCellStMan readers may keep shared tiles across cubes.
+            other_largest_tile = other_largest_tile.max(decoded);
+            other_recent = other_recent
+                .saturating_add(tiles)
+                .min(TILE_READ_SESSION_RECENT_TILE_COUNT);
+            if cell {
+                let raw_cell = cube
+                    .cube_shape
+                    .iter()
+                    .copied()
+                    .fold(super::tile_element_size(dt), usize::saturating_mul);
+                largest_raw_cell = largest_raw_cell.max(raw_cell);
+            }
+        }
+    }
+    // Include packed input, unpacking and publication of the new shared tile.
+    let shared_peak = other_largest_tile
+        .saturating_mul(other_recent + 3)
+        .saturating_add(largest_raw_cell);
+    Ok(cube_peak.max(shared_peak))
 }
 
 /// Scratch beside the decoded cell: recent shared tiles or one streamed tile
@@ -249,6 +391,36 @@ impl SelectedColumn<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_cell_staging_covers_the_stripe_and_read_ahead() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/tiled_data_stman/little/table.f0");
+        let (data, mut header) = super::super::read_tiled_header(&fixture).unwrap();
+        assert!(matches!(data, super::super::TiledVariant::Data { .. }));
+        let column = super::super::TiledVariant::Column {
+            default_tile_shape: vec![2, 1, 1],
+        };
+        header.col_data_types = vec![CasacoreDataType::TpComplex];
+        header.cubes.truncate(1);
+        for correlations in [vec![2], vec![]] {
+            let width = correlations.first().copied().unwrap_or(1);
+            header.cubes[0].cube_shape = [correlations.as_slice(), &[4096, 1]].concat();
+            header.cubes[0].tile_shape = [correlations.as_slice(), &[1, 1]].concat();
+            let tile = width * 8;
+            let cell = tile * 4096;
+            assert!(batch_buffers(&header, 0, &data).unwrap() >= 2 * cell + tile);
+            if width > 1 {
+                assert!(batch_buffers(&header, 0, &column).unwrap() >= 2 * cell + tile);
+            }
+        }
+        let cell = super::super::TiledVariant::Cell {
+            default_tile_shape: vec![2, 1],
+        };
+        header.cubes[0].cube_shape = vec![2, 4096];
+        header.cubes[0].tile_shape = vec![2, 1];
+        assert!(batch_buffers(&header, 0, &cell).unwrap() >= 2 * 4096 * 8 + 16);
+    }
 
     #[test]
     fn cell_read_buffers_follow_physical_tiles() {

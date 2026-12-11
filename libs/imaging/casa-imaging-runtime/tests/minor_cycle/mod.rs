@@ -8,6 +8,8 @@
 
 use crate::{problems, synthetic_pass};
 
+mod outliers;
+
 use casa_imaging_deconvolution::CycleControls;
 use casa_imaging_deconvolution::{
     ImageDomainReconstructionMaskPlans, MajorCycle, MajorCycleCompletion, PassImages,
@@ -85,6 +87,8 @@ fn setup(
         primary_beam: None,
         residual_pixel_mask: false,
         pbmask: 0.0,
+        retain_end_residual: false,
+        saved_primary_beam: None,
     }
 }
 
@@ -1139,8 +1143,9 @@ fn single_plane_clarkstokes_matches_clark_and_its_refresh_charge() {
             (&HOST, &POLICY),
         )
         .expect("minor cycle");
-        let actual = cache.refresh_bytes(&completion);
-        let planned = MinorLayout::of(completion.normal_state()).refresh_bytes(&setup);
+        let actual = cache.solver_cache_bytes();
+        let planned =
+            MinorLayout::of(completion.normal_state()).solver_cache_bytes(&setup, team.workers());
         assert!(actual > 0, "Clark keeps its refresh");
         assert_eq!(actual, planned, "the retained refresh is admitted");
         traces.push(outcome.summary.trace);
@@ -1373,7 +1378,7 @@ fn joint_clark_counts_all_masks_but_uses_the_first_for_components() {
 #[test]
 fn mem_minor_cycle_carries_dense_casa_model_into_its_owner() {
     const FIXTURE: &[u8] =
-        include_bytes!("../../casa-imaging-deconvolution/tests/fixtures/mem_casa_676.f32le");
+        include_bytes!("../../../casa-imaging-deconvolution/tests/fixtures/mem_casa_676.f32le");
     let plane = |index: usize| {
         FIXTURE[index * 4096..(index + 1) * 4096]
             .as_chunks::<4>()
@@ -1409,15 +1414,17 @@ fn mem_minor_cycle_carries_dense_casa_model_into_its_owner() {
     let minimum = 1024
         * (std::mem::size_of::<f64>() + std::mem::size_of::<casa_imaging_model::ModelSample>())
             as u64
-        + (std::mem::size_of::<casa_imaging_deconvolution::DenseModelPlane>()
-            + std::mem::size_of::<([usize; 3], casa_imaging_deconvolution::DenseModelPlane)>())
-            as u64;
+        + (2 * std::mem::size_of::<casa_imaging_deconvolution::DenseModelPlane>()) as u64;
     assert!(
         outcome.results.memory() >= minimum,
         "dense result and model window remain admitted"
     );
+    let masks = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
+        coordinate: problem.geometry().domains()[0].direction(),
+    }])
+    .expect("full-plane mask");
     let planned =
-        MinorLayout::of(completion.normal_state()).result_bytes(&setup(&problem, None), 1);
+        MinorLayout::of(completion.normal_state()).result_bytes(&setup(&problem, None), &masks, 1);
     assert_eq!(
         planned,
         outcome.results.memory(),

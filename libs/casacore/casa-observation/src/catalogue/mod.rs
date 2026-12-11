@@ -464,12 +464,13 @@ pub struct BindingTolerance {
     /// Largest difference in any antenna position component, in metres.
     pub position_m: f64,
     /// Largest difference in a phase centre's longitude or latitude, in
-    /// radians.
+    /// radians. Use `1e-12` to allow angle rounding when binding catalogues
+    /// across an MSv2/MSv4 conversion.
     pub direction_rad: f64,
 }
 
 impl BindingTolerance {
-    /// Bit-for-bit agreement.
+    /// Zero tolerance for differences in antenna positions and field angles.
     pub const EXACT: Self = Self {
         position_m: 0.0,
         direction_rad: 0.0,

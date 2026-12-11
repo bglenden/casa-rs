@@ -3561,6 +3561,17 @@ leave them as they were. casa-rs never writes an input: the output's
 `HISTORY` holds what the creating task records of itself
 (`CreationOptions::history`), and the inputs' `HISTORY` is a declared loss.
 
+## `concat` truncates an absolute table path at a space
+
+CASA 6.7.6.14 fails before concatenating the W49A guide MeasurementSets
+when their working directory contains spaces. `casatasks.private.mslisthelper`
+splits its `listobs` `Table:` line on every space and retains only the
+first part of the absolute path. A run under `/Volumes/Extra Storage (not
+encrypted)/` therefore tries to open `/Volumes/Extra`. The paired control
+split the line after the `Table:` label once and CASA completed the same
+`concat` call. Native task paths preserve spaces through path arguments.
+[W49A replay](tutorial-parity/w49a.md)
+
 ## `tclean` reads a `uvtaper` with no unit as radians
 
 - Status: CASA bug; casa-rs refuses the value (#841 Phase 6b)
@@ -3670,6 +3681,48 @@ first facet has no usable weight on a channel, casa-rs takes that
 channel's PSF from the first populated facet. This extends its scalar
 facet behavior to cubes. CASA's normalizer always uses facet zero,
 whose empty PSF cannot guide deconvolution in the populated facets.
+
+## Cube outlier major cycles discard restored overlapping models
+
+- Status: CASA bug; `casa-rs` restores overlapping later-domain models
+  consistently across MFS, MT-MFS, and cube modes (#814).
+- Affected build/code: CASA 6.7.6.14, casatools
+  `synthesis/ImagerObjects/CubeMajorCycleAlgorithm.cc` (`subImageStore`,
+  `getSubImage`, `task`) and `SIMapperCollection.cc`
+  (`checkOverlappingModels`).
+
+With an overlapping outlier field, `SynthesisImagerVi2::runMajorCycle`
+(used for MFS and MT-MFS) calls
+`SIMapperCollection::checkOverlappingModels("blank")` on disk before
+prediction so shared sky pixels are predicted only from the later domain,
+then calls `checkOverlappingModels("restore")` afterward so the later
+domain's `.model` replaces the overlap region in earlier fields on disk,
+keeping `.model` and restored `.image` consistent with `.residual`. In
+cube mode (`runMajorCycleCube`), `CubeMajorCycleAlgorithm::subImageStore`
+instead copies each domain's `.model` into an in-memory
+`TempImage<Float>` via `getSubImage(..., copy=True)`, executes
+`executeMajorCycle` (which updates only those `TempImage` copies via
+`checkOverlappingModels`), and then at lines 265–268 writes back only
+`residual` and `sumwt`, silently discarding `submodel` updates.
+
+On `refim_point_withline.ms` (`specmode='cube'`, `spw='0:8~11'`,
+`nchan=4`, `start=8`, `width=1`, `outframe='TOPO'`,
+`interpolation='linear'`, `imsize=128`, `cell='8arcsec'`, overlapping
+outlier `imsize=[64,64]`, `cell=['8arcsec','8arcsec']`,
+`phasecenter='J2000 19h59m35s +40d44m30s'`, `niter=100`, `cycleniter=5`,
+`nmajor=3`, `gain=0.1`), `niter=0` dirty peaks in `main.residual` are
+`2.1429 Jy` (ch0) and `1.0345 Jy` (ch1), but across 4 major cycles CASA
+accumulates independent components in `main.model` that are never
+reconciled on disk, causing restored `main.image` peaks to drift upward
+to `2.2101 Jy` (+3.1%) in ch0 and `1.0721 Jy` (+3.6%) in ch1 while
+`outlier.image` stays accurate (`2.1078 Jy` vs dirty `2.1070 Jy` in ch0;
+`1.0164 Jy` vs dirty `1.0153 Jy` in ch1). Under `niter=10`,
+`cycleniter=5`, `nmajor=3`, CASA's `main.model` retains `[1.0041, 0.1966,
+0.1000, 0.0968]` at `(64,64)` rather than the reconciled outlier pixels
+`[0.9929, 0.1929, 0.0980, 0.0947]`. `casa-rs` applies
+`ModelLifecycle::restore_later_domain_overlap` uniformly across MFS,
+MT-MFS, and cubes rather than dropping restored models in cube runs,
+preserving flux conservation between `.model`, `.residual`, and `.image`.
 
 ## `tclean` seeds a Stokes I image from a Stokes Q start model
 
@@ -10829,6 +10882,20 @@ that the cache leaves empty. The explicit axis validation permits real-valued pl
 casa-rs reads the real values directly. The regression checks the same
 selected samples against CASA's successful signed amplitude export, which
 has the same coordinates for float cells (#1032).
+
+## A writer waits for a retained casa-rs imaging read
+
+With casacore's `AutoLocking`, a waiting writer adds a request to
+`table.lock`. A casacore reader can release its lock when it inspects that
+list. A casa-rs imaging observation keeps its read locks while it uses the
+source catalogue, row index and visibility samples. A separate CASA writer
+waits until that observation releases its locks.
+
+Imaging reuses the catalogue and indexed rows across passes. Keeping the
+locks prevents a concurrent writer from changing the selected data or its
+metadata between those passes. See
+[ADR-0008](adr/0008-casacore-storage-and-bounded-measurementset-writes.md)
+and [#694](https://github.com/bglenden/casa-rs/issues/694).
 
 ## Clearcal releases a caller's explicit table lock
 

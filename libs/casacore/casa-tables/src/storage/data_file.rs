@@ -3,7 +3,7 @@
 //! file in a casacore MultiFile container.
 
 use std::fs::{self, File, Metadata};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use casa_aipsio::AipsIo;
@@ -41,7 +41,9 @@ impl DataFile {
     }
 
     pub(super) fn aips(path: impl AsRef<Path>) -> io::Result<AipsIo> {
-        Ok(AipsIo::new_read_only(Self::open(path)?))
+        Ok(AipsIo::new_read_only(BufferedDataFile(BufReader::new(
+            Self::open(path)?,
+        ))))
     }
 
     pub(super) fn read_all(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
@@ -66,6 +68,61 @@ impl DataFile {
             Self::Separate(file) => file.read_exact_at(bytes, offset),
             Self::Packed(file) => file.read_exact_at(bytes, offset),
         }
+    }
+}
+
+/// File identity for a retained data-manager layout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::storage) struct DataFileStamp {
+    device: u64,
+    inode: u64,
+    changed: (i64, i64),
+    length: u64,
+}
+
+impl DataFileStamp {
+    #[cfg(unix)]
+    fn from_metadata(metadata: &Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+            length: metadata.len(),
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn from_metadata(_metadata: &Metadata) -> Option<Self> {
+        None
+    }
+
+    pub(in crate::storage) fn read(path: &Path) -> Option<Self> {
+        Self::from_metadata(&DataFile::metadata(path).ok()?)
+    }
+
+    /// Identify the handle selected for reading, without looking up its path.
+    pub(in crate::storage) fn for_open_file(file: &DataFile) -> Option<Self> {
+        let DataFile::Separate(file) = file else {
+            return None;
+        };
+        Self::from_metadata(&file.metadata().ok()?)
+    }
+
+    pub(in crate::storage) fn capture(path: &Path) -> Option<Self> {
+        Self::read(path)?.when_stable()
+    }
+
+    pub(in crate::storage) fn when_stable(self) -> Option<Self> {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        let seconds = u64::try_from(self.changed.0).ok()?;
+        let nanos = u32::try_from(self.changed.1).ok()?;
+        let changed = UNIX_EPOCH.checked_add(Duration::new(seconds, nanos))?;
+        // A recent external write may share the same ctime on a filesystem
+        // with coarse timestamps. Leave that handle on fresh layout reads.
+        let age = SystemTime::now().duration_since(changed).ok()?;
+        (age >= Duration::from_secs(1)).then_some(self)
     }
 }
 
@@ -151,6 +208,30 @@ impl Seek for DataFile {
 }
 
 impl Write for DataFile {
+    fn write(&mut self, _data: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct BufferedDataFile(BufReader<DataFile>);
+
+impl Read for BufferedDataFile {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.0.read(bytes)
+    }
+}
+
+impl Seek for BufferedDataFile {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.0.seek(position)
+    }
+}
+
+impl Write for BufferedDataFile {
     fn write(&mut self, _data: &[u8]) -> io::Result<usize> {
         Err(io::Error::from(io::ErrorKind::PermissionDenied))
     }

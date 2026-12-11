@@ -16,10 +16,11 @@
 //!
 //! The owners' tasks run on the team's threads and never wait on each other
 //! or on the placer: an owner with nothing queued ends its task, and the
-//! placer, on the calling thread, starts it again with the next set. The
-//! placer waits, off the team's threads, only for a set to come free, so a
-//! wave pipelines only when its caller is not one of the team's threads
-//! ([`WorkerTeam::waits_off_team`]).
+//! placer, on the calling thread, starts it again with the next set while
+//! dispatching placement chunks in a detached scope so placement never joins
+//! behind a stolen owner drain (#811). The placer waits, off the team's
+//! threads, only for a set to come free, so a wave pipelines only when its
+//! caller is not one of the team's threads ([`WorkerTeam::waits_off_team`]).
 //!
 //! An owner that fails, by error or by panic, stops the pipeline. Every lane
 //! then releases its queued sets without accumulating them, and the placer
@@ -197,7 +198,7 @@ fn drain(pipeline: &Pipeline<'_>, lane: usize, work: Accumulation<'_>) {
     }
 }
 
-impl Wave<'_, '_> {
+impl Wave<'_, '_, '_> {
     /// Whether this wave pipelines its owners over its sets of chunks: a
     /// pass that can ([`crate::pass::pipelines_owners`]) with more than one
     /// set, unless it hands its blocks to a visibility sink, which writes
@@ -208,6 +209,7 @@ impl Wave<'_, '_> {
     pub(in crate::pass) fn pipelines(&self, sink: bool, team: &WorkerTeam) -> bool {
         self.pass.chunk_sets > 1
             && !sink
+            && self.pass.cube_weights.is_none()
             && team.waits_off_team()
             && crate::pass::pipelines_owners(
                 self.pass.domains,
@@ -279,7 +281,7 @@ impl Wave<'_, '_> {
         let mut waiting = std::time::Duration::ZERO;
         let streamed = team
             .in_place_scope(|scope| {
-                let streamed = stream_blocks(source, cancel, timing, |block| {
+                let streamed = stream_blocks(source, cancel, timing, Some(team), |block| {
                     let rows = block.len();
                     for slice in slices(rows, count, self.shape.rows) {
                         let set = next;
@@ -302,8 +304,9 @@ impl Wave<'_, '_> {
                             chunk.rows = rows;
                             filled += 1;
                         }
-                        self.placer(block, 0, true)
-                            .place(team, &mut chunks[..filled])?;
+                        let parts = self
+                            .placer(block, 0, true)
+                            .place_pipelined(team, &mut chunks[..filled])?;
                         let placed = &chunks[..filled];
                         self.domains[0].add_row_work(placed);
                         self.samples += placed.iter().map(|chunk| chunk.placed).sum::<u64>();
@@ -312,6 +315,7 @@ impl Wave<'_, '_> {
                         held.filled.store(filled, Ordering::Release);
                         held.pending.store(pipeline.lanes.len(), Ordering::Release);
                         self.stages.placing += placing.elapsed();
+                        self.stages.placing_parts.add(parts);
                         for (index, lane) in pipeline.lanes.iter().enumerate() {
                             let mut queue =
                                 lane.queue.lock().unwrap_or_else(PoisonError::into_inner);

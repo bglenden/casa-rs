@@ -207,6 +207,7 @@ impl<'a> AnalyticPrimaryBeam<'a> {
             centres,
             increment_rad,
             frequency_hz,
+            first_frequency_hz,
         } = self.geometry(domain, output_channel)?;
         Ok(match self.law {
             BeamLaw::EvlaCommon => {
@@ -228,12 +229,6 @@ impl<'a> AnalyticPrimaryBeam<'a> {
                 // aperture once, from output channel zero. PBMath1D then
                 // scales that same aperture by each plane's frequency, even
                 // when the cube crosses a band boundary.
-                let first_frequency_hz = self
-                    .problem
-                    .geometry()
-                    .spectral()
-                    .channel_centre_hz(0)
-                    .ok_or(ProductsError::UnsupportedProblem)?;
                 let table =
                     vla_band_voltage_table(self.vla_selection_hz.unwrap_or(first_frequency_hz))?;
                 summed_beams(shape, &centres, |plane, centre| {
@@ -343,11 +338,12 @@ impl<'a> AnalyticPrimaryBeam<'a> {
             .find(|domain| domain.role() == role)
             .ok_or(ProductsError::UnsupportedProblem)?;
         let direction = domain.direction();
-        let frequency_hz = self
-            .problem
-            .geometry()
-            .spectral()
+        let spectral = self.problem.geometry().domain_spectral(domain);
+        let frequency_hz = spectral
             .channel_centre_hz(output_channel)
+            .ok_or(ProductsError::UnsupportedProblem)?;
+        let first_frequency_hz = spectral
+            .channel_centre_hz(0)
             .ok_or(ProductsError::UnsupportedProblem)?;
         Ok(BeamGeometry {
             shape: domain.shape().pixels(),
@@ -357,47 +353,53 @@ impl<'a> AnalyticPrimaryBeam<'a> {
             ),
             increment_rad: direction.increment_rad(),
             frequency_hz,
+            first_frequency_hz,
         })
     }
 }
 
-/// Check that `model` covers every output frequency of `problem` its beam
-/// is formed at: channel zero of a Taylor problem, every channel otherwise.
+/// Check that `model` covers every domain's output frequencies of `problem`
+/// its beam is formed at: channel zero of a Taylor problem, every channel
+/// otherwise.
 pub(crate) fn check_frequencies(
     problem: &CompiledProblem,
     model: AnalyticPrimaryBeamModel,
 ) -> Result<(), ProductsError> {
-    let spectral = problem.geometry().spectral();
-    let channels = if matches!(
-        problem.reconstruction().basis(),
-        ReconstructionBasis::Taylor { .. }
-    ) {
-        1
-    } else {
-        spectral.output_channels()
-    };
-    for output_channel in 0..channels {
-        let frequency_hz = spectral
-            .channel_centre_hz(output_channel)
-            .expect("an output channel has a centre frequency");
-        if !primary_beam_frequency_supported(model, frequency_hz) {
-            return Err(ProductsError::UnsupportedPrimaryBeamFrequency {
-                model,
-                output_channel,
-                frequency_hz,
-            });
+    for domain in problem.geometry().domains() {
+        let spectral = problem.geometry().domain_spectral(domain);
+        let channels = if matches!(
+            problem.reconstruction().basis(),
+            ReconstructionBasis::Taylor { .. }
+        ) {
+            1
+        } else {
+            spectral.output_channels()
+        };
+        for output_channel in 0..channels {
+            let frequency_hz = spectral
+                .channel_centre_hz(output_channel)
+                .expect("an output channel has a centre frequency");
+            if !primary_beam_frequency_supported(model, frequency_hz) {
+                return Err(ProductsError::UnsupportedPrimaryBeamFrequency {
+                    model,
+                    output_channel,
+                    frequency_hz,
+                });
+            }
         }
     }
     Ok(())
 }
 
 /// The grid (`[width, height]`), beam centres (pixels), cell increments
-/// (radians) and frequency of one domain's plane.
+/// (radians), channel frequency and channel-0 frequency of one domain's
+/// plane.
 struct BeamGeometry<'a> {
     shape: [usize; 2],
     centres: Cow<'a, [[f64; 2]]>,
     increment_rad: [f64; 2],
     frequency_hz: f64,
+    first_frequency_hz: f64,
 }
 
 /// CASA's analytic PB on one plane of `shape`: a beam centred on each
@@ -565,13 +567,13 @@ fn primary_beam_frequency_supported(model: AnalyticPrimaryBeamModel, frequency_h
 }
 
 /// The EVLA common beam CASA applies at `frequency_hz`
-/// ([`EvlaPowerPattern::at`]) in the bands imaging supports, L, S and C
+/// ([`EvlaPowerPattern::at`]) in the bands imaging supports: L, S, C and X
 /// ([`EvlaBand::of`], with CASA's precedence where they overlap). Other
 /// frequencies fail closed instead of borrowing another band's beam.
 fn evla_common_pattern(frequency_hz: f64) -> Option<EvlaPowerPattern> {
     matches!(
         EvlaBand::of(frequency_hz),
-        Some(EvlaBand::L | EvlaBand::S | EvlaBand::C)
+        Some(EvlaBand::L | EvlaBand::S | EvlaBand::C | EvlaBand::X)
     )
     .then(|| EvlaPowerPattern::at(frequency_hz))
 }

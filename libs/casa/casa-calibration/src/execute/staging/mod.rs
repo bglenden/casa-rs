@@ -181,7 +181,8 @@ impl ApplyMutation<'_, '_> {
                 if let Some(scratch) = scratch {
                     scratch.reserve(&plan, batch_rows)?;
                 }
-                let mut rows = StagedRows::default();
+                let mut rows =
+                    StagedRows::new(scratch.as_deref().map(|s| s.spill_dir().to_path_buf()));
                 let output = calculate(
                     &mut BatchOutput::Staged {
                         rows: &mut rows,
@@ -333,7 +334,7 @@ pub(super) fn execute(
     plan: ApplyPlan,
     input: ApplyInput<'_>,
     tracer: &mut CalibrationPerfTracer,
-    options: ApplyExecutionOptions,
+    options: &ApplyExecutionOptions,
     (snapshot, cancellation): (MainSnapshot, &Cancellation),
 ) -> Result<(ApplyExecutionReport, ExecuteApplyPlanTraceSummary), ApplyExecutionError> {
     let path = ms

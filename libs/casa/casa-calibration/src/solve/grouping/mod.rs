@@ -142,7 +142,7 @@ pub(crate) fn build_solve_groups_with_control(
         } else {
             SpectralWeights::new(ms, &ordered, options.combine)?
         };
-    let pipelined = overlap_inputs(ordered.len());
+    let pipelined = overlap_inputs(ordered.len(), control.max_workers);
     let batch_rows = 256;
     #[cfg(feature = "solve-test-hooks")]
     let batch_rows = if crate::solve_test_hooks::small_batches() {
@@ -150,9 +150,11 @@ pub(crate) fn build_solve_groups_with_control(
     } else {
         batch_rows
     };
-    if std::env::var_os("CASA_RS_CALIBRATION_TIMING").is_some() {
-        eprintln!("calibration_workers {}", if pipelined { 2 } else { 1 });
-    }
+    tracing::debug!(
+        target: crate::timing::LOG_TARGET,
+        "calibration_workers {}",
+        if pipelined { 2 } else { 1 }
+    );
     let read_uncalibrated_data = preapplied_rows.is_none();
     let read = |batch: &[BucketedRow<'_>]| {
         control.check()?;
@@ -267,13 +269,9 @@ pub(crate) fn build_solve_groups_with_control(
 pub(super) type BucketedRow<'a> = (&'a SelectedSolveRow, SolveBaseKey, SolveBucketKey);
 
 /// One reader and the calling accumulation thread, within the CPU budget.
-fn overlap_inputs(rows: usize) -> bool {
+fn overlap_inputs(rows: usize, max_workers: Option<usize>) -> bool {
     let available = std::thread::available_parallelism().map_or(1, usize::from);
-    let requested = std::env::var("RAYON_NUM_THREADS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(available);
+    let requested = max_workers.filter(|n| *n > 0).unwrap_or(available);
     rows > 256 && available.min(requested) >= 2
 }
 
@@ -583,9 +581,10 @@ impl SolveBaseKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum SolveBucketKey {
-    Infinite,
+    Infinite(usize),
     Integration { time_bits: u64, interval_bits: u64 },
     Seconds(u64),
+    SecondsAfterBoundary { region: usize, index: u64 },
 }
 
 /// The samples of one solution interval, collapsed per baseline,

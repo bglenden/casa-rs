@@ -18,6 +18,7 @@ use casa_observation::Catalogue;
 struct KeyBase {
     window: u32,
     field: u32,
+    fields_count: u32,
 }
 
 /// The keys of a run's stores: the aperture classes of them all, and where
@@ -65,9 +66,14 @@ impl StoreKeys {
         let bases = counts
             .into_iter()
             .map(|(windows, fields)| {
-                let base = next;
+                let fields_count = u32::try_from(fields).expect("fields fit u32");
+                let base = KeyBase {
+                    window: next.window,
+                    field: next.field,
+                    fields_count,
+                };
                 next.window += u32::try_from(windows).expect("windows fit u32");
-                next.field += u32::try_from(fields).expect("fields fit u32");
+                next.field += fields_count;
                 base
             })
             .collect();
@@ -96,6 +102,17 @@ impl StoreKeys {
     pub(crate) fn field(&self, store: usize, field: u32) -> u32 {
         self.base(store).field + field
     }
+
+    /// The `(store, local_field)` owning global `field_key`, or `None` when
+    /// no store defines it.
+    pub(crate) fn resolve_field(&self, field_key: u32) -> Option<(usize, u32)> {
+        self.bases.iter().enumerate().find_map(|(store, base)| {
+            field_key
+                .checked_sub(base.field)
+                .filter(|&local| local < base.fields_count)
+                .map(|local| (store, local))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -120,8 +137,15 @@ mod tests {
         assert_eq!(keys.field(1, 4), 7);
         assert_eq!(keys.window(2, 3), 6);
         assert_eq!(keys.field(2, 0), 8);
+        assert_eq!(keys.resolve_field(0), Some((0, 0)));
+        assert_eq!(keys.resolve_field(2), Some((0, 2)));
+        assert_eq!(keys.resolve_field(3), Some((1, 0)));
+        assert_eq!(keys.resolve_field(7), Some((1, 4)));
+        assert_eq!(keys.resolve_field(8), Some((2, 0)));
+        assert_eq!(keys.resolve_field(9), None);
         let one = StoreKeys::single();
         assert_eq!((one.window(0, 3), one.field(0, 4)), (3, 4));
+        assert_eq!(one.resolve_field(0), None);
         let mut classes = vec![
             AntennaResponseClass::CasaAca7m,
             AntennaResponseClass::CasaAlma12m,

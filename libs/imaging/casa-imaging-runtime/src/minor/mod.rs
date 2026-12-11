@@ -19,18 +19,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use casa_imaging_deconvolution::{
-    AutoMaskEvidence, AutoMaskPlane, AutoMaskSource, DenseModelPlane, FinalNormalState,
-    ImageDomainReconstructionMaskPlans, ImageDomainReconstructionMasks, MajorCycleCompletion,
-    MaskError, MaskPlaneKey, MaskSources, ModelGeneration, ModelLifecycle, ModelLifecycleError,
-    NoiseEstimate, NormalBasis, NormalStateError, SpectralChannelValidity, robust_noise,
+    AutoMaskEvidence, AutoMaskPlane, AutoMaskSource, DENSE_UPDATE_CHUNK_SAMPLES, DenseModelPlane,
+    FinalNormalState, ImageDomainReconstructionMaskPlans, ImageDomainReconstructionMasks,
+    MajorCycleCompletion, MaskError, MaskPlaneKey, MaskSources, ModelGeneration, ModelLifecycle,
+    ModelLifecycleError, NoiseEstimate, NormalBasis, NormalStateError, SpectralChannelValidity,
+    robust_noise,
 };
 use casa_imaging_deconvolution::{
-    Clark, Component, CycleControls, Delta, Hogbom, LinearRefresh, MinorCycleView, Multiscale,
-    PlaneOutcome, PlaneShape, PlaneStatistics, PlaneStop, PsfSummary, ResidualStatistics,
-    RestoringBeam, Solver, Support, Taylor, peak_magnitude, run_plane,
+    Clark, ClarkPrepared, Component, CycleControls, Hogbom, MinorCycleView, Multiscale,
+    MultiscalePrepared, PlaneOutcome, PlaneShape, PlaneStatistics, PlaneStop, PsfSummary,
+    ResidualStatistics, RestoringBeam, Solver, Support, Taylor, TaylorPrepared, peak_magnitude,
+    run_plane, run_plane_prepared,
 };
 use casa_imaging_model::{
-    HogbomIterationAccounting, ModelCell, ModelDeltaTerm, ModelSupport, ModelValue,
+    HogbomIterationAccounting, ModelCell, ModelDeltaTerm, ModelSample, ModelSupport,
     ReconstructionAlgorithm,
 };
 use casa_imaging_products::{
@@ -48,14 +50,16 @@ mod pixels;
 mod polarized;
 mod prepare;
 mod psfs;
+mod results;
 mod rows;
 pub use layout::{
     MinorLayout, mask_bytes, prepare_bytes, prepare_bytes_for, psf_cache_bytes, run_bytes,
     run_bytes_for,
 };
-use mem::{dense_result_bytes, dense_result_slots, solve_mem};
+use mem::solve_mem;
 pub use prepare::{prepare_minor_cycle, prepare_minor_cycle_with_residual_masks};
 use psfs::{measure_psfs, saved_beam, saved_psf_beam, single_psf_peak};
+use results::{coefficient, encode_delta_term, plan_delta_updates, trace};
 pub use rows::PlaneCycleRow;
 
 /// Component records kept per minor cycle for diagnostics.
@@ -136,6 +140,10 @@ pub struct MinorCycleSetup<'a> {
     /// response, whose beam is each plane's weight image, and for a run
     /// without a `.pb`, whose statistics read every valid pixel.
     pub primary_beam: Option<AnalyticPrimaryBeam<'a>>,
+    /// Saved `.pb` or `.pb.tt0` read from disk for image-domain deconvolution
+    /// without an analytic beam model (`deconvolve`). `None` when
+    /// `primary_beam` or `response` supplies the beam.
+    pub saved_primary_beam: Option<&'a casa_imaging_products::SavedMosaicBeam>,
     /// Whether the residual carries the `.pb`'s support as its pixel mask,
     /// as tclean's does where the run has a `.pb` and `pblimit` is not
     /// negative (`SIImageStore::divideResidualByWeight`): each plane's
@@ -146,25 +154,61 @@ pub struct MinorCycleSetup<'a> {
     /// zero it is an automatic mask's pixel mask
     /// (`SDMaskHandler::autoMaskWithinPB`).
     pub pbmask: f64,
+    /// Retain each cleaned plane's final residual terms in
+    /// [`MinorCycleOutcome::end_residuals`] (`deconvolve` writes updated
+    /// residuals to disk without a major cycle; `tclean` leaves this `false`).
+    pub retain_end_residual: bool,
+}
+
+/// One plane's final minor-cycle residual terms, retained when
+/// [`MinorCycleSetup::retain_end_residual`] is enabled (in x-major solver
+/// coordinates and image units).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EndResidualPlane {
+    /// Compiled image domain ordinal.
+    pub domain: usize,
+    /// Output channel ordinal (`0` for constant or Taylor basis).
+    pub channel: usize,
+    /// Polarization ordinal.
+    pub polarization: usize,
+    /// Final residual terms per pixel (`x * ny + y`).
+    pub terms: Vec<Vec<f64>>,
 }
 
 /// One plane of the normal state: image domain, absolute output channel
 /// (the Taylor family's first channel) and polarization.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct PlaneKey {
-    domain: usize,
-    channel: usize,
-    polarization: usize,
+pub(super) struct PlaneKey {
+    pub(super) domain: usize,
+    pub(super) channel: usize,
+    pub(super) polarization: usize,
+}
+
+/// Solver PSF products retained across minor cycles of a single-plane run.
+enum CachedSolver {
+    Clark(ClarkPrepared<1>),
+    Multiscale(MultiscalePrepared),
+    Taylor(TaylorPrepared),
+}
+
+impl CachedSolver {
+    fn bytes(&self) -> u64 {
+        match self {
+            Self::Clark(prepared) => prepared.bytes(),
+            Self::Multiscale(prepared) => prepared.bytes(),
+            Self::Taylor(prepared) => prepared.bytes(),
+        }
+    }
 }
 
 /// The PSF measurements of a run, made once per plane: the PSF does not
-/// change after the initial major cycle. Clark's refresh of a single-plane
-/// run is kept with them.
+/// change after the initial major cycle. Prepared solver PSF products of a
+/// single-plane run are kept with them.
 #[derive(Default)]
 pub struct PsfCache {
     reuses_single_psf: bool,
     summaries: BTreeMap<PlaneKey, PsfSummary>,
-    clark: Option<LinearRefresh>,
+    solver: Option<CachedSolver>,
     /// Whether each image domain's `.pb` keeps a pixel in some plane,
     /// found at the first boundary whose `nsigma` noise reads the beam:
     /// `calcRobustRMS` falls back to every pixel only for an image the
@@ -188,16 +232,27 @@ impl PsfCache {
         })
     }
 
-    /// Heap bytes the cached Clark refresh holds, which outlives each minor
-    /// cycle ([`LinearRefresh::bytes`]); zero when none is cached.
+    /// Heap bytes of prepared PSF products retained across minor cycles
+    /// (`ClarkPrepared`, `MultiscalePrepared`, or `TaylorPrepared`); zero
+    /// when none is cached.
     #[must_use]
-    pub fn refresh_bytes(&self, completion: &MajorCycleCompletion) -> u64 {
-        self.clark.as_ref().map_or(0, |_| {
-            let [nx, ny] = completion.normal_state().shape();
-            LinearRefresh::bytes(PlaneShape::new(nx, ny))
-        })
+    pub fn solver_cache_bytes(&self) -> u64 {
+        self.solver.as_ref().map_or(0, CachedSolver::bytes)
     }
 }
+
+/// Peak heap bytes one sparse `(index, ModelDeltaTerm)` entry holds across a
+/// solve, cycle merge, and model-lifecycle queuing (`168` bytes).
+pub const RESULT_TERM_BYTES: u64 = {
+    let entry = size_of::<(usize, ModelDeltaTerm)>();
+    let merged = 2 * entry;
+    let queued = size_of::<ModelDeltaTerm>() + ModelLifecycle::QUEUED_TERM_BYTES;
+    (if merged > queued { merged } else { queued }) as u64
+};
+
+/// Heap bytes retained per plane for up to [`TRACE`] traced components.
+const RESULT_TRACE_BYTES: u64 =
+    (TRACE * (size_of::<Component>() + size_of::<TracedComponent>())) as u64;
 
 /// Bytes the model terms of one solved plane hold, charged as the plane
 /// finishes ([`run_minor_cycle`]): for each of `terms` terms its record and
@@ -207,11 +262,31 @@ impl PsfCache {
 /// records.
 #[must_use]
 pub const fn result_bytes(terms: usize) -> u64 {
-    let entry = size_of::<(usize, ModelDeltaTerm)>();
-    let merged = 2 * entry;
-    let queued = size_of::<ModelDeltaTerm>() + ModelLifecycle::QUEUED_TERM_BYTES;
-    let per_term = if merged > queued { merged } else { queued };
-    (terms * per_term + TRACE * (size_of::<Component>() + size_of::<TracedComponent>())) as u64
+    (terms as u64)
+        .saturating_mul(RESULT_TERM_BYTES)
+        .saturating_add(RESULT_TRACE_BYTES)
+}
+
+/// Heap bytes held by one dense plane increment across a solve and cycle
+/// merge (`f64` plane moved without copy, plus its slot in `Solved::dense`
+/// and the merged `Vec<DenseModelPlane>`).
+#[must_use]
+pub const fn dense_plane_bytes(shape: PlaneShape) -> u64 {
+    (shape.len() as u64)
+        .saturating_mul(size_of::<f64>() as u64)
+        .saturating_add((2 * size_of::<DenseModelPlane>()) as u64)
+}
+
+/// Heap bytes held by the single `1 MiB`-bounded [`ModelSample`] window when
+/// [`ModelLifecycle::prepare_final_updates`] applies any dense planes.
+#[must_use]
+pub const fn dense_window_bytes(shape: PlaneShape) -> u64 {
+    let samples = if shape.len() < DENSE_UPDATE_CHUNK_SAMPLES {
+        shape.len()
+    } else {
+        DENSE_UPDATE_CHUNK_SAMPLES
+    };
+    (samples as u64).saturating_mul(size_of::<ModelSample>() as u64)
 }
 
 /// One minor cycle's masks and plane measurements.
@@ -330,6 +405,9 @@ pub struct MinorCycleOutcome {
     pub masks: ImageDomainReconstructionMasks,
     /// Automatic-mask diagnostics per image domain.
     pub auto_masks: Box<[Option<AutoMaskEvidence>]>,
+    /// Updated plane residuals retained when [`MinorCycleSetup::retain_end_residual`]
+    /// is enabled; empty for `tclean` or when no plane ran.
+    pub end_residuals: Vec<EndResidualPlane>,
     /// What the cycle did.
     pub summary: MinorCycleSummary,
 }
@@ -395,7 +473,7 @@ pub fn run_minor_cycle(
         residual_masks: &residual_masks,
     };
     let admission = (host, policy);
-    let fft_threads = scale_fft_threads(planes.len(), team.workers());
+    let fft_threads = scale_fft_threads(planes.len() + blank.len(), team.workers());
     let mut results = Vec::with_capacity(planes.len());
     let n_pol = normal.polarization_count();
     // Temporary experiment: groups with blank planes need an explicit CASA
@@ -415,14 +493,15 @@ pub fn run_minor_cycle(
         )?;
     } else if let [(key, statistics)] = planes.as_slice() {
         let summary = cache.summaries[key];
-        // A planned multi-plane run admits no retained Clark refresh, even
-        // if every plane but this one is blank. In that case its refresh is
-        // local to this solve; only a planned single plane can cache it.
-        let mut transient_refresh = None;
-        let clark = if blank.is_empty() {
-            &mut cache.clark
+        // A planned multi-plane run admits no retained solver cache, even if
+        // every plane but this one is blank. In that case its prepared
+        // products are local to this solve; only a planned single plane can
+        // cache them.
+        let mut transient_solver = None;
+        let solver_cache = if blank.is_empty() {
+            &mut cache.solver
         } else {
-            &mut transient_refresh
+            &mut transient_solver
         };
         // A lone plane has the team to itself: Clark spreads its refresh
         // across it, and the scale solvers transform on its threads.
@@ -434,7 +513,7 @@ pub fn run_minor_cycle(
                 &summary,
                 statistics,
                 controls,
-                (clark, fft_threads),
+                (solver_cache, fft_threads),
             )
         })?;
         results.push((*key, *statistics, solved));
@@ -489,8 +568,19 @@ pub fn run_minor_cycle(
             .map(|(_, _, solved)| solved.terms.len())
             .sum(),
     );
+    let mut dense = Vec::with_capacity(
+        results
+            .iter()
+            .map(|(_, _, solved)| solved.dense.len())
+            .sum(),
+    );
+    let mut end_residuals = Vec::with_capacity(
+        results
+            .iter()
+            .map(|(_, _, solved)| solved.end_residuals.len())
+            .sum(),
+    );
     let mut charge = Reservation::none();
-    let mut dense = dense_result_slots(&setup.algorithm, results.len());
     let mut mem_alpha = None;
     for (key, statistics, solved) in results {
         charge.join(solved.charge);
@@ -521,9 +611,8 @@ pub fn run_minor_cycle(
         if solved.mem_alpha.is_some() {
             mem_alpha = solved.mem_alpha;
         }
-        if let Some(plane) = solved.dense {
-            dense.push((key, plane));
-        }
+        dense.extend(solved.dense);
+        end_residuals.extend(solved.end_residuals);
     }
     summary.planes.extend(blank.iter().map(|(key, statistics)| {
         let mut row = rows::blank_row(*key, statistics, controls);
@@ -534,10 +623,23 @@ pub fn run_minor_cycle(
         .planes
         .sort_unstable_by_key(|row| (row.domain, row.channel, row.polarization));
     terms.sort_unstable_by_key(|(index, _)| *index);
-    dense.sort_unstable_by_key(|(key, _)| *key);
-    let mut ordered_dense = Vec::with_capacity(dense.len());
-    ordered_dense.extend(dense.into_iter().map(|(_, plane)| plane));
-    let dense = ordered_dense;
+    dense.sort_unstable_by_key(|plane| (plane.domain(), plane.coefficient(), plane.polarization()));
+    if !dense.is_empty() {
+        let max_len = dense
+            .iter()
+            .map(|plane| plane.values().len())
+            .max()
+            .unwrap_or(0);
+        charge.join(admit(
+            host,
+            policy,
+            &Demand {
+                phase: "minor-cycle dense window",
+                memory: dense_window_bytes(PlaneShape::new(max_len, 1)),
+            },
+        )?);
+    }
+    end_residuals.sort_unstable_by_key(|plane| (plane.domain, plane.channel, plane.polarization));
     let mut ordered = Vec::with_capacity(terms.len());
     ordered.extend(terms.into_iter().map(|(_, term)| term));
     Ok(MinorCycleOutcome {
@@ -547,6 +649,7 @@ pub fn run_minor_cycle(
         results: charge,
         masks,
         auto_masks,
+        end_residuals,
         summary,
     })
 }
@@ -558,29 +661,28 @@ fn is_taylor(normal: &FinalNormalState) -> bool {
 }
 
 /// The planes a minor cycle cleans, in CASA's order within each image
-/// domain: one Taylor family per polarization (`SDAlgorithmMSMFS` cleans
-/// one Stokes plane at a time), every channel of every polarization of a
-/// cube or continuum plane, or each polarization of every image field.
+/// domain: one Taylor family per polarization and domain (`SDAlgorithmMSMFS`
+/// cleans one Stokes plane at a time), every channel of every polarization of
+/// a cube or continuum plane, or each polarization of every image field.
 fn plane_keys(normal: &FinalNormalState, taylor: bool) -> Vec<PlaneKey> {
     let first = normal.slab().core_range().start;
-    if taylor {
-        return (0..normal.polarization_count())
-            .map(|polarization| PlaneKey {
-                domain: 0,
-                channel: first,
-                polarization,
-            })
-            .collect();
-    }
     let mut keys = Vec::new();
     for polarization in 0..normal.polarization_count() {
         for domain in 0..normal.domain_count() {
-            for channel in first..first + normal.channel_count() {
+            if taylor {
                 keys.push(PlaneKey {
                     domain,
-                    channel,
+                    channel: first,
                     polarization,
                 });
+            } else {
+                for channel in first..first + normal.channel_count() {
+                    keys.push(PlaneKey {
+                        domain,
+                        channel,
+                        polarization,
+                    });
+                }
             }
         }
     }
@@ -618,7 +720,7 @@ fn plane_pixels<'p>(
 /// family.
 fn holds_data(normal: &FinalNormalState, taylor: bool, key: PlaneKey) -> bool {
     let validity = if taylor {
-        normal.support_validity(key.polarization)
+        normal.domain_support_validity(key.domain, key.polarization)
     } else {
         normal.domain_channel_validity(
             key.domain,
@@ -680,7 +782,8 @@ fn read_psf(
 ) -> Result<Vec<f64>, MinorCycleRunError> {
     if taylor {
         let window = normal.read_window(normal.slab().core_range())?;
-        let moment = window
+        let domain = window.domain(key.domain).expect("valid domain");
+        let moment = domain
             .normal_moment(0, key.polarization)
             .expect("a Taylor family has its zeroth moment");
         return Ok(moment
@@ -816,7 +919,7 @@ fn load<'a>(
         .map(|(masked, valid)| *masked && *valid)
         .collect();
     let terms = if taylor {
-        read_taylor(normal, setup, key.polarization)?
+        read_taylor(normal, setup, key)?
     } else {
         read_single(normal, setup, key)?
     };
@@ -914,28 +1017,29 @@ fn single_residual<'a>(
     ))
 }
 
-/// Polarization `polarization`'s Taylor family: its residual terms and
-/// `2·N_t − 1` PSF moments. Every moment divides by the zeroth moment's
-/// peak, with or without a response (`SIImageStore::normPSF`, which
-/// `SDAlgorithmMSMFS::initializeDeconvolver` reads, #704). Without a
+/// Domain `key.domain` / polarization `key.polarization`'s Taylor family:
+/// its residual terms and `2·N_t − 1` PSF moments. Every moment divides by
+/// the zeroth moment's peak, with or without a response (`SIImageStore::normPSF`,
+/// which `SDAlgorithmMSMFS::initializeDeconvolver` reads, #704). Without a
 /// response the residuals divide by the same peak; with one they take
 /// CASA's units and the components convert back over the zeroth moment's
 /// sum weight.
 fn read_taylor(
     normal: &FinalNormalState,
     setup: &MinorCycleSetup<'_>,
-    polarization: usize,
+    key: PlaneKey,
 ) -> Result<PlaneTerms<'static>, MinorCycleRunError> {
     let window = normal.read_window(normal.slab().core_range())?;
-    let [nx, ny] = normal.shape();
+    let domain = window.domain(key.domain).expect("valid domain");
+    let [nx, ny] = domain.shape();
     let shape = PlaneShape::new(nx, ny);
-    let principal = window
-        .normal_moment(0, polarization)
+    let principal = domain
+        .normal_moment(0, key.polarization)
         .expect("a Taylor family has its zeroth moment");
     let moments = (0..normal.normal_moment_count())
         .map(|moment| {
-            window
-                .normal_moment(moment, polarization)
+            domain
+                .normal_moment(moment, key.polarization)
                 .expect("every normal moment is present")
                 .normal_approximation()
                 .iter()
@@ -944,8 +1048,8 @@ fn read_taylor(
         })
         .collect::<Vec<_>>();
     let raw = (0..normal.coefficient_term_count()).map(|term| {
-        window
-            .coefficient_term(term, polarization)
+        domain
+            .coefficient_term(term, key.polarization)
             .expect("every coefficient term is present")
             .residual()
     });
@@ -965,8 +1069,8 @@ fn read_taylor(
         });
     };
     let normal_weight = principal.sum_weight();
-    let published_weight = window
-        .published_sum_weight(0, polarization)
+    let published_weight = domain
+        .published_sum_weight(0, key.polarization)
         .expect("a Taylor family has its zeroth sum of weights");
     let sensitivity = principal.sensitivity().to_vec();
     let bound = MosaicSensitivity::new(&sensitivity)?.with_normal_sum_weight(normal_weight)?;
@@ -1002,35 +1106,36 @@ fn read_taylor(
     })
 }
 
-/// The zeroth Taylor term's residual of polarization `polarization` in the
-/// units the minor cycle cleans, as [`read_taylor`] gives it, read alone,
-/// with the response bound to the family's weights: an automatic mask reads
-/// that term and, of the zeroth PSF moment, its value at its measured
-/// `peak`, not the whole family.
+/// The zeroth Taylor term's residual of `key` in the units the minor cycle
+/// cleans, as [`read_taylor`] gives it, read alone, with the response bound
+/// to the family's weights: an automatic mask reads that term and, of the
+/// zeroth PSF moment, its value at its measured `peak`, not the whole
+/// family.
 fn taylor_principal_residual(
     normal: &FinalNormalState,
     setup: &MinorCycleSetup<'_>,
-    polarization: usize,
+    key: PlaneKey,
     peak: usize,
 ) -> Result<(Vec<f64>, Option<ResponseBinding<'static>>), MinorCycleRunError> {
     let window = normal.read_window(normal.slab().core_range())?;
-    let principal = window
-        .normal_moment(0, polarization)
+    let domain = window.domain(key.domain).expect("valid domain");
+    let principal = domain
+        .normal_moment(0, key.polarization)
         .expect("a Taylor family has its zeroth moment");
     let scale = principal.normal_approximation()[peak].re;
     if !(scale.is_finite() && scale > 0.0) {
         return Err(casa_imaging_deconvolution::Error::PsfPeak.into());
     }
-    let term = window
-        .coefficient_term(0, polarization)
+    let term = domain
+        .coefficient_term(0, key.polarization)
         .expect("a Taylor family has its zeroth term")
         .residual();
     let Some(response) = setup.response else {
         return Ok((term.iter().map(|value| value.re / scale).collect(), None));
     };
     let normal_weight = principal.sum_weight();
-    let published_weight = window
-        .published_sum_weight(0, polarization)
+    let published_weight = domain
+        .published_sum_weight(0, key.polarization)
         .expect("a Taylor family has its zeroth sum of weights");
     let sensitivity = principal.sensitivity().to_vec();
     let bound = MosaicSensitivity::new(&sensitivity)?.with_normal_sum_weight(normal_weight)?;
@@ -1085,16 +1190,52 @@ struct Solved {
     /// The residual's peak over the plane's pixels once the plane is done.
     peak_no_mask: f64,
     terms: Vec<(usize, ModelDeltaTerm)>,
-    dense: Option<DenseModelPlane>,
+    dense: Vec<DenseModelPlane>,
+    end_residuals: Vec<EndResidualPlane>,
     mem_alpha: Option<f32>,
     trace: Vec<TracedComponent>,
     charge: Reservation,
 }
 
+/// Retain updated residual planes when [`MinorCycleSetup::retain_end_residual`]
+/// is enabled, returning the retained planes and their admitted byte count.
+fn retain_end_residuals(
+    setup: &MinorCycleSetup<'_>,
+    key: PlaneKey,
+    mut end_residual: Vec<Vec<f64>>,
+    unscale_taylor_psf_peak: Option<f64>,
+) -> (Vec<EndResidualPlane>, u64) {
+    if !setup.retain_end_residual || end_residual.is_empty() {
+        return (Vec::new(), 0);
+    }
+    if let Some(peak) = unscale_taylor_psf_peak
+        && peak != 1.0
+    {
+        for term in &mut end_residual {
+            for value in term {
+                *value *= peak;
+            }
+        }
+    }
+    let bytes = (size_of::<EndResidualPlane>()
+        + end_residual.len() * size_of::<Vec<f64>>()
+        + end_residual
+            .iter()
+            .map(|term| term.capacity() * size_of::<f64>())
+            .sum::<usize>()) as u64;
+    let retained = vec![EndResidualPlane {
+        domain: key.domain,
+        channel: key.channel,
+        polarization: key.polarization,
+        terms: end_residual,
+    }];
+    (retained, bytes)
+}
+
 /// Read and clean one plane, or clean the load preparation kept for it, and
-/// admit its terms on `host` under `policy` before forming them. Clark
-/// takes `clark`'s refresh, when it serves this PSF, and leaves its own
-/// there for the next cycle; the scale solvers transform on `fft_threads`
+/// admit its terms on `host` under `policy` before forming them. A lone plane
+/// takes `solver_cache`'s prepared PSF products when they match, and leaves its
+/// own there for the next cycle; the scale solvers transform on `fft_threads`
 /// threads.
 #[allow(clippy::too_many_arguments)]
 fn solve(
@@ -1104,7 +1245,7 @@ fn solve(
     summary: &PsfSummary,
     statistics: &PlaneStatistics,
     controls: &CycleControls,
-    (clark, fft_threads): (&mut Option<LinearRefresh>, usize),
+    (solver_cache, fft_threads): (&mut Option<CachedSolver>, usize),
 ) -> Result<Solved, MinorCycleRunError> {
     let setup = inputs.setup;
     let plane = match retained {
@@ -1145,30 +1286,45 @@ fn solve(
             statistics,
         )?,
         ReconstructionAlgorithm::Clark | ReconstructionAlgorithm::ClarkStokes => {
-            let solver = Clark::new(clark.take());
-            let outcome = clean(&solver, &view, controls, statistics);
-            *clark = solver.into_refresh();
-            outcome?
+            let solver = Clark::new();
+            let mut prepared = match solver_cache.take() {
+                Some(CachedSolver::Clark(prepared)) => Some(prepared),
+                _ => None,
+            };
+            let outcome = clean_prepared(&solver, &mut prepared, &view, controls, statistics)?;
+            *solver_cache = prepared.map(CachedSolver::Clark);
+            outcome
         }
         ReconstructionAlgorithm::Multiscale {
             scales_px,
             small_scale_bias,
-        } => clean(
-            &Multiscale::new(scales_px.clone(), *small_scale_bias).with_fft_threads(fft_threads),
-            &view,
-            controls,
-            statistics,
-        )?,
+        } => {
+            let solver = Multiscale::new(scales_px.clone(), *small_scale_bias)
+                .with_fft_threads(fft_threads)
+                .with_convolution_lanes(fft_threads);
+            let mut prepared = match solver_cache.take() {
+                Some(CachedSolver::Multiscale(prepared)) => Some(prepared),
+                _ => None,
+            };
+            let outcome = clean_prepared(&solver, &mut prepared, &view, controls, statistics)?;
+            *solver_cache = prepared.map(CachedSolver::Multiscale);
+            outcome
+        }
         ReconstructionAlgorithm::Mtmfs {
             scales_px,
             small_scale_bias,
-        } => clean(
-            &Taylor::new(plane.residual.len(), scales_px.clone(), *small_scale_bias)
-                .with_fft_threads(fft_threads),
-            &view,
-            controls,
-            statistics,
-        )?,
+        } => {
+            let solver = Taylor::new(plane.residual.len(), scales_px.clone(), *small_scale_bias)
+                .with_fft_threads(fft_threads)
+                .with_convolution_lanes(fft_threads);
+            let mut prepared = match solver_cache.take() {
+                Some(CachedSolver::Taylor(prepared)) => Some(prepared),
+                _ => None,
+            };
+            let outcome = clean_prepared(&solver, &mut prepared, &view, controls, statistics)?;
+            *solver_cache = prepared.map(CachedSolver::Taylor);
+            outcome
+        }
         algorithm => return Err(MinorCycleRunError::Algorithm(algorithm.clone())),
     };
     let mut outcome = outcome;
@@ -1186,26 +1342,45 @@ fn solve(
         Some(residual) => peak_magnitude(residual, &plane.valid),
         None => statistics.peak_no_mask,
     };
-    drop(end_residual);
-    let delta = std::mem::take(&mut outcome.delta);
-    let entries = (0..delta.term_count())
-        .map(|term| delta.term(term).count())
-        .sum();
+    let (end_residuals, retained_residual_bytes) = retain_end_residuals(
+        setup,
+        key,
+        end_residual,
+        (inputs.taylor && setup.response.is_none()).then_some(plane.psf_peak),
+    );
+    let mut delta = std::mem::take(&mut outcome.delta);
+    let (use_dense, sparse_entries, dense_count, admit_bytes) =
+        plan_delta_updates(&delta, plane.shape);
     let charge = admit(
         host,
         policy,
         &Demand {
             phase: "minor-cycle results",
-            memory: result_bytes(entries),
+            memory: admit_bytes.saturating_add(retained_residual_bytes),
         },
     )?;
-    let terms = model_terms(&delta, entries, &plane, inputs, key)?;
+    let mut terms = Vec::with_capacity(sparse_entries);
+    let mut dense = Vec::with_capacity(dense_count);
+    let physical = plane.physical()?;
+    for (term, &use_dense_term) in use_dense.iter().enumerate() {
+        encode_delta_term(
+            &mut delta,
+            term,
+            (key, coefficient(inputs, key, term)),
+            plane.shape,
+            &physical,
+            inputs,
+            use_dense_term,
+            (&mut terms, &mut dense),
+        )?;
+    }
     let trace = trace(&outcome.trace, &plane, inputs, key);
     Ok(Solved {
         outcome,
         peak_no_mask,
         terms,
-        dense: None,
+        dense,
+        end_residuals,
         mem_alpha: None,
         trace,
         charge,
@@ -1222,74 +1397,15 @@ fn clean<S: Solver>(
     Ok(run_plane(solver, view, controls, statistics, TRACE)?)
 }
 
-/// The model coefficient a plane's term `term` goes to: the Taylor term, or
-/// the channel of a cube plane.
-const fn coefficient(inputs: &Inputs<'_>, key: PlaneKey, term: usize) -> usize {
-    if inputs.taylor { term } else { key.channel }
-}
-
-/// The plane's components as model terms keyed by model order, in a vector
-/// with room for `delta`'s `entries`.
-fn model_terms(
-    delta: &Delta,
-    entries: usize,
-    plane: &PlaneData,
-    inputs: &Inputs<'_>,
-    key: PlaneKey,
-) -> Result<Vec<(usize, ModelDeltaTerm)>, MinorCycleRunError> {
-    let mut terms = Vec::with_capacity(entries);
-    let physical = plane.physical()?;
-    for term in 0..delta.term_count() {
-        for (index, flux) in delta.term(term) {
-            let value = physical.apply(flux, index)?;
-            if value == 0.0 {
-                continue;
-            }
-            let cell = ModelCell::new(
-                key.domain,
-                coefficient(inputs, key, term),
-                key.polarization,
-                plane.shape.pixel(index),
-            );
-            let flat = inputs
-                .base
-                .shape()
-                .flat_index(cell)
-                .ok_or(ModelLifecycleError::CellOutsideShape)?;
-            terms.push((
-                flat,
-                ModelDeltaTerm::new(
-                    cell,
-                    ModelValue::new(value).map_err(ModelLifecycleError::Contract)?,
-                ),
-            ));
-        }
-    }
-    Ok(terms)
-}
-
-fn trace(
-    components: &[Component],
-    plane: &PlaneData,
-    inputs: &Inputs<'_>,
-    key: PlaneKey,
-) -> Vec<TracedComponent> {
-    let scales = match &inputs.setup.algorithm {
-        ReconstructionAlgorithm::Multiscale { scales_px, .. }
-        | ReconstructionAlgorithm::Mtmfs { scales_px, .. } => scales_px.as_slice(),
-        _ => &[],
-    };
-    components
-        .iter()
-        .map(|component| TracedComponent {
-            cell: ModelCell::new(
-                key.domain,
-                coefficient(inputs, key, component.term),
-                key.polarization,
-                plane.shape.pixel(component.index),
-            ),
-            flux: component.flux,
-            scale_px: scales.get(component.scale).copied().unwrap_or(0.0),
-        })
-        .collect()
+/// [`run_plane_prepared`] with the cycle's trace length.
+fn clean_prepared<S: Solver>(
+    solver: &S,
+    prepared: &mut Option<S::Prepared>,
+    view: &MinorCycleView<'_>,
+    controls: &CycleControls,
+    statistics: &PlaneStatistics,
+) -> Result<PlaneOutcome, MinorCycleRunError> {
+    Ok(run_plane_prepared(
+        solver, prepared, view, controls, statistics, TRACE,
+    )?)
 }

@@ -95,7 +95,7 @@
         ".psf": {
           "unit": {
             "comparison": "expected",
-            "left": "Jy/beam",
+            "left": "",
             "right": ""
           },
           "restoring_beam": {
@@ -107,12 +107,12 @@
         ".residual": {
           "unit": {
             "comparison": "expected",
-            "left": "Jy/beam",
+            "left": "",
             "right": ""
           },
           "restoring_beam": {
             "comparison": "presence",
-            "left": "present",
+            "left": "absent",
             "right": "absent"
           }
         },

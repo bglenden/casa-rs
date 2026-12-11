@@ -230,6 +230,132 @@ fn kernel_copies_stay_within_their_charge() {
     );
 }
 
+/// #794: multiple owners and a predictor sharing one [`casa_imaging_metal::DeviceKernels`]
+/// hold one copy of the uploaded kernel cells across concurrent gridding and
+/// prediction and match CPU outputs.
+#[test]
+fn shared_device_kernels_hold_one_copy_across_backends() {
+    if !casa_imaging_metal::available() {
+        eprintln!("skipped: no Metal device");
+        return;
+    }
+    let mut rng = Rng::new(59);
+    let operator = operator(Kernels::Mosaic, TAYLOR, &mut rng);
+    let charge = casa_imaging_metal::kernel_bytes(operator.cf());
+    let footprint = operator.cf().tap_footprint();
+    let before = casa_imaging_metal::device_bytes();
+    let shared = casa_imaging_metal::DeviceKernels::new(operator.cf()).expect("shared kernels");
+    let keys = Kernels::Mosaic.keys();
+    let planes = PlaneRange::new(0, operator.basis().planes());
+    let placed = placements(
+        &operator,
+        &keys,
+        full(&operator),
+        SAMPLES,
+        operator.basis().planes(),
+        &mut rng,
+    );
+    let buffer = block(&placed, &mut rng);
+    let layout = operator.accumulator_layout(planes, None, ModeSet::ALL);
+    let mut first = MetalBackend::with_kernels(&shared, false).expect("first owner");
+    let mut second = MetalBackend::with_kernels(&shared, false).expect("second owner");
+    let mut predictor = MetalBackend::with_kernels(&shared, false).expect("predictor");
+    let mut first_acc = MetalBackend::accumulator(layout.clone()).expect("device");
+    let mut second_acc = MetalBackend::accumulator(layout.clone()).expect("device");
+    let prepared = operator
+        .prepare_model(&model(&operator, &mut rng), ModelPrescale::Unit)
+        .expect("model");
+    let mut out_metal = vec![Complex32::default(); placed.len() * 2];
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for mode in [Mode::Data, Mode::Psf, Mode::Weight] {
+                first
+                    .apply(
+                        &buffer.block(),
+                        operator.cf(),
+                        Work::Grid {
+                            mode,
+                            acc: &mut first_acc,
+                        },
+                    )
+                    .expect("first grid");
+            }
+        });
+        scope.spawn(|| {
+            for mode in [Mode::Data, Mode::Psf, Mode::Weight] {
+                second
+                    .apply(
+                        &buffer.block(),
+                        operator.cf(),
+                        Work::Grid {
+                            mode,
+                            acc: &mut second_acc,
+                        },
+                    )
+                    .expect("second grid");
+            }
+        });
+        scope.spawn(|| {
+            predictor
+                .apply(
+                    &buffer.block(),
+                    operator.cf(),
+                    Work::Predict {
+                        model: &prepared,
+                        out: &mut out_metal,
+                    },
+                )
+                .expect("predict");
+        });
+    });
+
+    assert!(shared.bytes_held() <= charge);
+    assert!(shared.bytes_held() >= footprint.tap_bytes + footprint.norm_bytes);
+    assert_eq!(first.kernel_bytes_held(), shared.bytes_held());
+    assert_eq!(second.kernel_bytes_held(), shared.bytes_held());
+    assert_eq!(predictor.kernel_bytes_held(), shared.bytes_held());
+    let device = casa_imaging_metal::device_bytes() - before;
+    let extra = casa_imaging_metal::accumulator_extra_bytes(layout.cells() as u64);
+    let bound = charge
+        + 3 * casa_imaging_metal::ring_bytes(2)
+        + 2 * (layout.bytes(GridPrecision::F32) as u64 + extra)
+        + prepared.layout().bytes(GridPrecision::F32) as u64;
+    assert!(
+        device <= bound,
+        "shared device holds {device} bytes against one-copy bound {bound} \
+         (3x copies would allow {})",
+        bound + 2 * charge
+    );
+
+    let mut cpu = CpuBackend::new();
+    let mut cpu_acc = operator.accumulator(planes, None, ModeSet::ALL);
+    for mode in [Mode::Data, Mode::Psf, Mode::Weight] {
+        cpu.apply(
+            &buffer.block(),
+            operator.cf(),
+            Work::Grid {
+                mode,
+                acc: &mut cpu_acc,
+            },
+        )
+        .expect("cpu grid");
+    }
+    assert_same_grids(&first_acc, &cpu_acc, "shared kernels first owner");
+    assert_same_grids(&second_acc, &cpu_acc, "shared kernels second owner");
+    let mut out_cpu = vec![Complex32::default(); placed.len() * 2];
+    cpu.apply(
+        &buffer.block(),
+        operator.cf(),
+        Work::Predict {
+            model: &prepared,
+            out: &mut out_cpu,
+        },
+    )
+    .expect("cpu predict");
+    assert_close(&out_metal, &out_cpu, "shared kernels predict");
+}
+
 /// #793 review (Astra 2, Fable 1): on every key of the mosaic set, the
 /// samples whose last tap touches each edge of the grid, and of a region
 /// tile, grid alike on both backends in every mode. The one sample beyond
@@ -1221,4 +1347,106 @@ fn refused_before_the_device(defer: bool) {
         );
     })));
     assert!(message.contains("MetalBackend::accumulator"), "{message}");
+}
+
+/// #765: verify the per-axis pointing ramp across both the single-lane
+/// row-recurrence kernel (`[25, 3]` within `THREAD_TAPS`) and wide or
+/// non-square SIMD threadgroup supports (`[131, 131]`, `[259, 3]`) for
+/// Data, Psf, Weight, Predict, and ResidualGrid.
+#[test]
+fn per_axis_pointing_ramp_wide_and_nonsquare_supports_match_the_cpu() {
+    for (image_shape, support, count) in [
+        ([64, 64], [25_u16, 3], 64_usize),
+        ([256, 256], [131_u16, 131], 24_usize),
+        ([512, 64], [259_u16, 3], 24_usize),
+    ] {
+        let mut rng = Rng::new(765 + u64::from(support[0]));
+        let operator = common::dense_support_operator(image_shape, support, 1, &mut rng);
+        let Some(mut metal) = metal(&operator) else {
+            return;
+        };
+        let keys = [CfKey::default()];
+        let tile = full(&operator);
+        let placed = placements(&operator, &keys, tile, count, 1, &mut rng);
+        let buffer = block(&placed, &mut rng);
+        grid_both(
+            &operator,
+            &mut metal,
+            &buffer,
+            tile,
+            ModeSet::ALL,
+            &format!("fallback grid {support:?}"),
+        );
+
+        let prepared = operator
+            .prepare_model(&model(&operator, &mut rng), ModelPrescale::Unit)
+            .expect("model");
+        let mut cpu_pred = vec![Complex32::default(); placed.len() * 2];
+        let mut metal_pred = vec![Complex32::default(); placed.len() * 2];
+        CpuBackend::new()
+            .apply(
+                &buffer.block(),
+                operator.cf(),
+                Work::Predict {
+                    model: &prepared,
+                    out: &mut cpu_pred,
+                },
+            )
+            .expect("cpu predict");
+        metal
+            .apply(
+                &buffer.block(),
+                operator.cf(),
+                Work::Predict {
+                    model: &prepared,
+                    out: &mut metal_pred,
+                },
+            )
+            .expect("metal predict");
+        assert_close(
+            &metal_pred,
+            &cpu_pred,
+            &format!("fallback predict {support:?}"),
+        );
+
+        let planes = PlaneRange::single(0);
+        let mut cpu_res = operator.accumulator(planes, None, ModeSet::DATA);
+        let mut metal_res =
+            MetalBackend::accumulator(operator.accumulator_layout(planes, None, ModeSet::DATA))
+                .expect("device");
+        let mut cpu_out = vec![Complex32::default(); placed.len() * 2];
+        let mut metal_out = vec![Complex32::default(); placed.len() * 2];
+        CpuBackend::new()
+            .apply(
+                &buffer.block(),
+                operator.cf(),
+                Work::ResidualGrid {
+                    model: &prepared,
+                    acc: &mut cpu_res,
+                    residual_out: Some(&mut cpu_out),
+                },
+            )
+            .expect("cpu residual");
+        metal
+            .apply(
+                &buffer.block(),
+                operator.cf(),
+                Work::ResidualGrid {
+                    model: &prepared,
+                    acc: &mut metal_res,
+                    residual_out: Some(&mut metal_out),
+                },
+            )
+            .expect("metal residual");
+        assert_close(
+            &metal_out,
+            &cpu_out,
+            &format!("fallback residual samples {support:?}"),
+        );
+        assert_same_grids(
+            &metal_res,
+            &cpu_res,
+            &format!("fallback residual grid {support:?}"),
+        );
+    }
 }

@@ -5,7 +5,6 @@
 import argparse
 from contextlib import chdir
 from importlib.metadata import version
-import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -161,6 +160,48 @@ def compare_uv(root, native):
         print(f"{label}: {len(points)} matching selected coordinates and rendered PNG", flush=True)
 
     compare_uv_correlation_pages(work, native, base)
+    compare_uv_weight_figure(work, native, base)
+
+
+def compare_uv_weight_figure(root, native, base):
+    from casars.tasks import _plotms_plot
+
+    request = base | dict(xaxis="uvwave", yaxis="wt", coloraxis="antenna1",
+                          correlation="XX,YY", spw="0:2", customsymbol=False,
+                          verbose=True)
+    expected = root / "uv-weight-casa.txt"
+    reference(**request, expformat="txt", plotfile=str(expected))
+    groups = {}
+    for row in rows(expected):
+        groups.setdefault(f"Antenna {row[5]}", []).append([float(item) for item in row[:2]])
+    assert set(groups) == {"Antenna 0", "Antenna 1"}
+
+    render = request | dict(expformat="png", width=620, height=480, dpi=100)
+    reference_png, native_png = (root / f"uv-weight-{engine}.png" for engine in ("casa", "native"))
+    reference(**render, plotfile=str(reference_png))
+    configure = _plotms_plot.configure
+    captured = []
+
+    def record(figure, axes, document, options):
+        configure(figure, axes, document, options)
+        captured.append(axes)
+
+    with patch.object(_plotms_plot, "configure", record):
+        native(**(render | dict(coloraxis="ant1")), plotfile=str(native_png))
+    [axis] = captured
+    assert (axis.get_xlabel(), axis.get_ylabel()) == ("UVwave (λ)", "Weight")
+    assert {line.get_label() for line in axis.lines} == set(groups)
+    for line in axis.lines:
+        actual = line.get_xydata()
+        expected = np.asarray(groups[line.get_label()])
+        np.testing.assert_allclose(actual[np.lexsort(actual.T)], expected[np.lexsort(expected.T)],
+                                   rtol=1.2e-5, atol=1e-7)
+    assert len({line.get_color() for line in axis.lines}) == len(groups)
+    for path in (reference_png, native_png):
+        with Image.open(path) as image:
+            assert image.size == (620, 480)
+    print(f"uv-weight: {sum(map(len, groups.values()))} matching plotted points in antenna groups",
+          flush=True)
 
 
 def compare_uv_correlation_pages(root, native, base):
@@ -190,13 +231,11 @@ def compare_uv_correlation_pages(root, native, base):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--native-bin", type=Path, required=True)
     parser.add_argument("--app-run", type=Path)
     parser.add_argument("--only", choices=("uv", "ephemeris"))
     args = parser.parse_args()
     work = args.work.resolve()
     work.mkdir()
-    os.environ["CASARS_MSEXPLORE_BIN"] = str(args.native_bin.resolve())
     from casars.tasks import plotms as native
 
     assert casatasks.version_string() == "6.7.6.14"

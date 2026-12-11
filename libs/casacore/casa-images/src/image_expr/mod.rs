@@ -889,6 +889,11 @@ enum NumericExprNode<'a, T: ImageExprValue> {
         if_true: Box<NumericExprNode<'a, T>>,
         if_false: Box<NumericExprNode<'a, T>>,
     },
+    /// Boolean restriction `image[condition]` leaves the pixels intact.
+    Masked {
+        child: Box<NumericExprNode<'a, T>>,
+        condition: Box<MaskExprNode<'a, T>>,
+    },
     /// Count of true or false values in a boolean mask, cast to T.
     MaskCount {
         count_true: bool,
@@ -941,7 +946,7 @@ impl<'a, T: ImageExprValue> NumericExprNode<'a, T> {
             | Self::Scalar(_)
             | Self::StripMask { .. }
             | Self::TypeBridge { .. } => false,
-            Self::Conditional { .. } => true,
+            Self::Conditional { .. } | Self::Masked { .. } => true,
             Self::UnaryOp { child, .. }
             | Self::CustomUnary { child, .. }
             | Self::Reduction { child, .. }
@@ -967,6 +972,7 @@ impl<'a, T: ImageExprValue> NumericExprNode<'a, T> {
             Self::Scalar(_) => Some(vec![]),
             Self::UnaryOp { child, .. }
             | Self::CustomUnary { child, .. }
+            | Self::Masked { child, .. }
             | Self::StripMask { child } => child.try_shape(),
             Self::BinaryOp { lhs, rhs, .. }
             | Self::CustomBinary { lhs, rhs, .. }
@@ -1041,6 +1047,7 @@ impl<'a, T: ImageExprValue> NumericExprNode<'a, T> {
                 Ok(Some(rebin_mask_slice(&mask, factors, out_shape, &stride)))
             }
             Self::Conditional { .. }
+            | Self::Masked { .. }
             | Self::Reduction { .. }
             | Self::Fractile { .. }
             | Self::FractileRange { .. }
@@ -1061,6 +1068,7 @@ impl<'a, T: ImageExprValue> NumericExprNode<'a, T> {
             Self::Fractile { .. } => "fractile",
             Self::FractileRange { .. } => "fractile-range",
             Self::Conditional { .. } => "conditional",
+            Self::Masked { .. } => "masked",
             Self::MaskCount { .. } => "mask-count",
             Self::Replace { .. } => "replace",
             Self::TypeBridge { .. } => "type-bridge",

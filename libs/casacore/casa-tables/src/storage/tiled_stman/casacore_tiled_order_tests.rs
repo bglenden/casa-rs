@@ -383,3 +383,588 @@ fn an_empty_tiled_manager_is_casacores() {
         );
     }
 }
+
+fn assert_tile0_f32_at(path: &Path, offset: usize, big_endian: bool, expected: f32) {
+    let bytes = std::fs::read(path.join("table.f0_TSM0")).expect("read tile payload");
+    let raw: [u8; 4] = bytes[offset..offset + 4]
+        .try_into()
+        .expect("four bytes at float offset");
+    let actual = if big_endian {
+        f32::from_be_bytes(raw)
+    } else {
+        f32::from_le_bytes(raw)
+    };
+    assert_eq!(actual, expected, "tile0 f32 at offset {offset}");
+}
+
+#[test]
+fn rewriting_mixed_table_keeps_hypercolumn_and_casacore_tile_order() {
+    use crate::storage::table_control::{read_table_dat, write_table_dat};
+    use casa_core::RecordValue;
+
+    let dir = tempdir().expect("tempdir");
+    for source_endian in ENDIANS {
+        let source = copy_fixture(&format!("shape_mixed/{source_endian}"), dir.path());
+        let opened = Table::open(TableOptions::new(&source)).expect("open shape_mixed fixture");
+
+        for format in [EndianFormat::LittleEndian, EndianFormat::BigEndian] {
+            let big_endian = format == EndianFormat::BigEndian;
+
+            let direct = dir
+                .path()
+                .join(format!("direct-{source_endian}-{format:?}"));
+            opened
+                .save(
+                    TableOptions::new(&direct)
+                        .with_data_manager(DataManagerKind::TiledShapeStMan)
+                        .with_tile_shape(vec![2, 3, 2])
+                        .with_endian_format(format),
+                )
+                .expect("direct save");
+
+            let memory = dir
+                .path()
+                .join(format!("memory-{source_endian}-{format:?}"));
+            opened
+                .to_memory()
+                .expect("to_memory")
+                .save(
+                    TableOptions::new(&memory)
+                        .with_data_manager(DataManagerKind::TiledShapeStMan)
+                        .with_tile_shape(vec![2, 3, 2])
+                        .with_endian_format(format),
+                )
+                .expect("to_memory save");
+
+            let ssm_path = dir.path().join(format!("ssm-{source_endian}-{format:?}"));
+            opened
+                .save(
+                    TableOptions::new(&ssm_path)
+                        .with_data_manager(DataManagerKind::StandardStMan)
+                        .with_endian_format(format),
+                )
+                .expect("SSM save");
+            let roundtrip = dir
+                .path()
+                .join(format!("roundtrip-{source_endian}-{format:?}"));
+            Table::open(TableOptions::new(&ssm_path))
+                .expect("open SSM")
+                .save(
+                    TableOptions::new(&roundtrip)
+                        .with_data_manager(DataManagerKind::TiledShapeStMan)
+                        .with_tile_shape(vec![2, 3, 2])
+                        .with_endian_format(format),
+                )
+                .expect("roundtrip save");
+
+            for rewritten in [&direct, &memory, &roundtrip] {
+                let dat = read_table_dat(&rewritten.join("table.dat")).expect("read table.dat");
+                assert!(
+                    dat.table_desc
+                        .private_keywords
+                        .get("Hypercolumn_TiledMixed")
+                        .is_some(),
+                    "missing Hypercolumn_TiledMixed in {}",
+                    rewritten.display()
+                );
+                assert!(
+                    dat.table_desc
+                        .columns
+                        .iter()
+                        .all(|col| col.data_manager_group == "TiledMixed")
+                );
+                let (_, header) = read_tiled_header(&rewritten.join("table.f0")).expect("header");
+                assert_eq!(header.hypercolumn_name, "TiledMixed");
+                assert_eq!(
+                    header.col_data_types,
+                    [
+                        CasacoreDataType::TpBool,
+                        CasacoreDataType::TpComplex,
+                        CasacoreDataType::TpFloat,
+                        CasacoreDataType::TpFloat,
+                    ]
+                );
+                // weight[0] = 0.5 immediately follows the 12 Complex32 pixels (96 bytes).
+                assert_tile0_f32_at(rewritten, 96, big_endian, 0.5);
+                assert_cells(rewritten, MIXED_ROWS, &MIXED_COLUMNS, |c, r| {
+                    mixed_cell(c, r, false)
+                });
+            }
+        }
+    }
+
+    // Contrasting control: clear private_keywords on a StandardStMan copy so source
+    // cells stay intact while resaving under TiledShapeStMan reverts to binding order
+    // (putting sigma before weight).
+    let stripped_src = copy_fixture("shape_mixed/little", &dir.path().join("stripped"));
+    let stripped_ssm = dir.path().join("stripped-ssm");
+    Table::open(TableOptions::new(&stripped_src))
+        .expect("open stripped")
+        .save(TableOptions::new(&stripped_ssm).with_data_manager(DataManagerKind::StandardStMan))
+        .expect("save stripped ssm");
+    let mut dat = read_table_dat(&stripped_ssm.join("table.dat")).expect("read ssm table.dat");
+    dat.table_desc.private_keywords = RecordValue::default();
+    write_table_dat(&stripped_ssm.join("table.dat"), &dat).expect("write stripped ssm table.dat");
+    let stripped_out = dir.path().join("stripped-rewritten");
+    Table::open(TableOptions::new(&stripped_ssm))
+        .expect("open stripped ssm")
+        .save(
+            TableOptions::new(&stripped_out)
+                .with_data_manager(DataManagerKind::TiledShapeStMan)
+                .with_tile_shape(vec![2, 3, 2]),
+        )
+        .expect("save stripped tiled");
+    let (_, header) = read_tiled_header(&stripped_out.join("table.f0")).expect("stripped header");
+    assert_eq!(header.hypercolumn_name, "flag");
+    // Without Hypercolumn_TiledMixed, binding order [flag, data, weight, sigma] reverses ties -> sigma[0] = 100.0 at 96.
+    assert_tile0_f32_at(&stripped_out, 96, false, 100.0);
+    assert_cells(&stripped_out, MIXED_ROWS, &MIXED_COLUMNS, |c, r| {
+        mixed_cell(c, r, false)
+    });
+}
+
+#[derive(Clone, Copy)]
+enum RustCoordVariant {
+    Column,
+    Shape,
+    Cell,
+    Data,
+}
+
+fn hypercolumn_coord_keywords(ndim: u32, has_time: bool, has_id: bool) -> casa_core::RecordValue {
+    use casa_core::{RecordField, RecordValue, ScalarValue};
+
+    let coords = if has_time {
+        vec!["pol".to_string(), "freq".to_string(), "time".to_string()]
+    } else {
+        vec!["pol".to_string(), "freq".to_string()]
+    };
+    let mut fields = vec![
+        RecordField::new("ndim", Value::Scalar(ScalarValue::UInt32(ndim))),
+        RecordField::new(
+            "data",
+            Value::Array(ArrayValue::from_string_vec(vec!["data".to_string()])),
+        ),
+        RecordField::new("coord", Value::Array(ArrayValue::from_string_vec(coords))),
+    ];
+    if has_id {
+        fields.push(RecordField::new(
+            "id",
+            Value::Array(ArrayValue::from_string_vec(vec!["id".to_string()])),
+        ));
+    }
+    RecordValue::new(vec![RecordField::new(
+        "TiledCoord",
+        Value::Record(RecordValue::new(fields)),
+    )])
+}
+
+fn coord_hypercube_values(
+    pol: &[i32],
+    freq: Option<&[f64]>,
+    time: Option<&[f64]>,
+    id: Option<i32>,
+) -> casa_core::RecordValue {
+    use casa_core::{RecordField, RecordValue, ScalarValue};
+
+    let mut fields = vec![RecordField::new(
+        "pol",
+        Value::Array(ArrayValue::from_i32_vec(pol.to_vec())),
+    )];
+    if let Some(freq) = freq {
+        fields.push(RecordField::new(
+            "freq",
+            Value::Array(ArrayValue::from_f64_vec(freq.to_vec())),
+        ));
+    }
+    if let Some(time) = time {
+        fields.push(RecordField::new(
+            "time",
+            Value::Array(ArrayValue::from_f64_vec(time.to_vec())),
+        ));
+    }
+    if let Some(id) = id {
+        fields.push(RecordField::new(
+            "id",
+            Value::Scalar(ScalarValue::Int32(id)),
+        ));
+    }
+    RecordValue::new(fields)
+}
+
+fn rust_coord_variant_and_cubes(kind: RustCoordVariant) -> (TiledVariant, Vec<TsmCubeInfo>) {
+    use casa_core::RecordValue;
+
+    match kind {
+        RustCoordVariant::Column => (
+            TiledVariant::Column {
+                default_tile_shape: vec![2, 2, 2],
+            },
+            vec![TsmCubeInfo {
+                values: coord_hypercube_values(
+                    &[10, 11],
+                    Some(&[100.5, 101.5]),
+                    Some(&[5000.0, 5001.5]),
+                    None,
+                ),
+                extensible: true,
+                cube_shape: vec![2, 2, 2],
+                tile_shape: vec![2, 2, 2],
+                file_seq_nr: 0,
+                file_offset: 0,
+            }],
+        ),
+        RustCoordVariant::Shape => (
+            TiledVariant::Shape {
+                default_tile_shape: vec![2, 2, 1],
+                nr_used_row_map: 3,
+                row_map: vec![0, 1, 2],
+                cube_map: vec![1, 0, 2],
+                pos_map: vec![0, 0, 0],
+            },
+            vec![
+                TsmCubeInfo {
+                    values: RecordValue::default(),
+                    extensible: false,
+                    cube_shape: vec![0, 0, 0],
+                    tile_shape: vec![2, 2, 1],
+                    file_seq_nr: -1,
+                    file_offset: 0,
+                },
+                TsmCubeInfo {
+                    values: coord_hypercube_values(
+                        &[10, 11],
+                        Some(&[100.5, 101.5]),
+                        Some(&[5000.0]),
+                        None,
+                    ),
+                    extensible: true,
+                    cube_shape: vec![2, 2, 1],
+                    tile_shape: vec![2, 2, 1],
+                    file_seq_nr: 0,
+                    file_offset: 0,
+                },
+                TsmCubeInfo {
+                    // Intentionally omit `freq` on cube 2 to cover undefined coord cells.
+                    values: coord_hypercube_values(&[20, 21], None, Some(&[5003.0]), None),
+                    extensible: true,
+                    cube_shape: vec![2, 2, 1],
+                    tile_shape: vec![2, 2, 1],
+                    file_seq_nr: 0,
+                    file_offset: 16,
+                },
+            ],
+        ),
+        RustCoordVariant::Cell => (
+            TiledVariant::Cell {
+                default_tile_shape: vec![2, 2],
+            },
+            vec![
+                TsmCubeInfo {
+                    values: coord_hypercube_values(&[10, 11], Some(&[100.5, 101.5]), None, None),
+                    extensible: false,
+                    cube_shape: vec![2, 2],
+                    tile_shape: vec![2, 2],
+                    file_seq_nr: 0,
+                    file_offset: 0,
+                },
+                TsmCubeInfo {
+                    values: coord_hypercube_values(&[20, 21], Some(&[200.5, 201.5]), None, None),
+                    extensible: false,
+                    cube_shape: vec![2, 2],
+                    tile_shape: vec![2, 2],
+                    file_seq_nr: 0,
+                    file_offset: 16,
+                },
+            ],
+        ),
+        RustCoordVariant::Data => (
+            TiledVariant::Data {
+                nrrow_last: 2,
+                row_map: vec![0, 1],
+                cube_map: vec![0, 1],
+                pos_map: vec![0, 0],
+            },
+            vec![
+                TsmCubeInfo {
+                    values: coord_hypercube_values(
+                        &[10, 11],
+                        Some(&[100.5, 101.5]),
+                        Some(&[5000.0]),
+                        Some(10),
+                    ),
+                    extensible: true,
+                    cube_shape: vec![2, 2, 1],
+                    tile_shape: vec![2, 2, 1],
+                    file_seq_nr: 0,
+                    file_offset: 0,
+                },
+                TsmCubeInfo {
+                    values: coord_hypercube_values(
+                        &[20, 21],
+                        Some(&[200.5, 201.5]),
+                        Some(&[5001.5]),
+                        Some(20),
+                    ),
+                    extensible: true,
+                    cube_shape: vec![2, 2, 1],
+                    tile_shape: vec![2, 2, 1],
+                    file_seq_nr: 0,
+                    file_offset: 16,
+                },
+            ],
+        ),
+    }
+}
+
+fn write_rust_coord_fixture(path: &Path, kind: RustCoordVariant, big_endian: bool) {
+    use std::collections::HashMap;
+
+    use crate::schema::{ColumnSchema, TableSchema};
+    use crate::storage::TABLE_INFO_FILE;
+    use crate::storage::table_control::{TableDatContents, write_table_dat};
+    use casa_core::{PrimitiveType, RecordField, RecordValue};
+
+    std::fs::create_dir_all(path).expect("create table dir");
+    let has_time = !matches!(kind, RustCoordVariant::Cell);
+    let has_id = matches!(kind, RustCoordVariant::Data);
+    let is_column = matches!(kind, RustCoordVariant::Column);
+    let ndim = if matches!(kind, RustCoordVariant::Cell) {
+        2
+    } else {
+        3
+    };
+    let nrrow = match kind {
+        RustCoordVariant::Column | RustCoordVariant::Data | RustCoordVariant::Cell => 2u64,
+        RustCoordVariant::Shape => 3u64, // row 1 is unmapped -> undefined cell test
+    };
+
+    let mut cols = vec![
+        if is_column {
+            ColumnSchema::array_fixed("data", PrimitiveType::Float32, vec![2, 2])
+        } else {
+            ColumnSchema::array_variable("data", PrimitiveType::Float32, Some(2))
+        },
+        if is_column {
+            ColumnSchema::array_fixed("pol", PrimitiveType::Int32, vec![2])
+        } else {
+            ColumnSchema::array_variable("pol", PrimitiveType::Int32, Some(1))
+        },
+        if is_column {
+            ColumnSchema::array_fixed("freq", PrimitiveType::Float64, vec![2])
+        } else {
+            ColumnSchema::array_variable("freq", PrimitiveType::Float64, Some(1))
+        },
+    ];
+    let mut col_types = vec![
+        CasacoreDataType::TpFloat,
+        CasacoreDataType::TpInt,
+        CasacoreDataType::TpDouble,
+    ];
+    if has_time {
+        cols.push(ColumnSchema::scalar("time", PrimitiveType::Float64));
+        col_types.push(CasacoreDataType::TpDouble);
+    }
+    if has_id {
+        cols.push(ColumnSchema::scalar("id", PrimitiveType::Int32));
+        col_types.push(CasacoreDataType::TpInt);
+    }
+    let schema = TableSchema::new(cols).expect("schema");
+    let dm_type_name = match kind {
+        RustCoordVariant::Column => "TiledColumnStMan",
+        RustCoordVariant::Shape => "TiledShapeStMan",
+        RustCoordVariant::Cell => "TiledCellStMan",
+        RustCoordVariant::Data => "TiledDataStMan",
+    };
+
+    let mut table_dat = TableDatContents::from_snapshot(
+        &schema,
+        &RecordValue::default(),
+        &HashMap::new(),
+        nrrow,
+        dm_type_name,
+        &[],
+        big_endian,
+    );
+    for col in &mut table_dat.table_desc.columns {
+        col.data_manager_group = "TiledCoord".to_string();
+    }
+    let hc_record = hypercolumn_coord_keywords(ndim, has_time, has_id);
+    if let Some(Value::Record(def)) = hc_record.get("TiledCoord") {
+        table_dat.table_desc.private_keywords = RecordValue::new(vec![RecordField::new(
+            "Hypercolumn_TiledCoord",
+            Value::Record(def.clone()),
+        )]);
+    }
+    write_table_dat(&path.join("table.dat"), &table_dat).expect("write table.dat");
+    std::fs::write(path.join(TABLE_INFO_FILE), "").expect("write table.info");
+
+    let mut payload = Vec::new();
+    let push_f32 = |buf: &mut Vec<u8>, value: f32| {
+        if big_endian {
+            buf.extend_from_slice(&value.to_be_bytes());
+        } else {
+            buf.extend_from_slice(&value.to_le_bytes());
+        }
+    };
+    for v in 0..8 {
+        push_f32(&mut payload, v as f32 + 1.0);
+    }
+    std::fs::write(path.join("table.f0_TSM0"), &payload).expect("write tile payload");
+
+    let (variant, cubes) = rust_coord_variant_and_cubes(kind);
+
+    let header = TiledStManHeader {
+        big_endian,
+        seq_nr: 0,
+        nrrow,
+        col_data_types: col_types,
+        hypercolumn_name: "TiledCoord".to_string(),
+        max_cache_size: 0,
+        nrdim: ndim,
+        files: vec![Some(TsmFileInfo {
+            seq_nr: 0,
+            length: payload.len() as i64,
+        })],
+        cubes,
+    };
+    write_tiled_header(&path.join("table.f0"), &variant, &header).expect("write tiled header");
+}
+
+#[test]
+fn coordinate_columns_read_across_all_tiled_variants_and_byte_orders() {
+    use crate::{RequiredScalarColumnValues, SelectedArray1DCells};
+    use casa_core::ScalarValue;
+
+    let dir = tempdir().expect("tempdir");
+    for (idx, &kind) in [
+        RustCoordVariant::Column,
+        RustCoordVariant::Shape,
+        RustCoordVariant::Cell,
+        RustCoordVariant::Data,
+    ]
+    .iter()
+    .enumerate()
+    {
+        for big_endian in [false, true] {
+            let table_path = dir.path().join(format!("coord-{idx}-{big_endian}"));
+            write_rust_coord_fixture(&table_path, kind, big_endian);
+
+            let whole = Table::open(TableOptions::new(&table_path)).expect("open whole");
+            let rows = whole.rows().expect("Table::rows");
+            let lazy = Table::open(TableOptions::new(&table_path)).expect("open lazy");
+            let pol_col = lazy.column_accessor("pol").expect("pol");
+            let freq_col = lazy.column_accessor("freq").expect("freq");
+
+            match kind {
+                RustCoordVariant::Column => {
+                    assert_eq!(rows.len(), 2);
+                    assert_eq!(
+                        pol_col
+                            .array_cells_owned_uncached(&[1, 0])
+                            .expect("pol batch"),
+                        vec![
+                            Some(ArrayValue::from_i32_vec(vec![10, 11])),
+                            Some(ArrayValue::from_i32_vec(vec![10, 11])),
+                        ]
+                    );
+                    let SelectedArray1DCells::Float64(block) = freq_col
+                        .array_cells_1d_typed_uncached(&[0, 1])
+                        .expect("freq 1d")
+                    else {
+                        panic!("expected Float64 1D");
+                    };
+                    assert_eq!(block.values(), &[100.5, 101.5, 100.5, 101.5]);
+                    assert_eq!(
+                        freq_col.array_shapes_uncached(&[0, 1]).expect("shapes"),
+                        vec![Some(vec![2]), Some(vec![2])]
+                    );
+                }
+                RustCoordVariant::Shape => {
+                    assert_eq!(rows.len(), 3);
+                    assert_eq!(
+                        rows[0].get("pol"),
+                        Some(&Value::Array(ArrayValue::from_i32_vec(vec![10, 11])))
+                    );
+                    assert!(rows[1].get("pol").is_none());
+                    assert!(rows[2].get("freq").is_none());
+                    assert_eq!(
+                        freq_col
+                            .array_cells_owned_uncached(&[0, 1, 2])
+                            .expect("freq batch"),
+                        vec![
+                            Some(ArrayValue::from_f64_vec(vec![100.5, 101.5])),
+                            None,
+                            None
+                        ]
+                    );
+                    assert_eq!(
+                        freq_col.array_shapes_uncached(&[0, 1, 2]).expect("shapes"),
+                        vec![Some(vec![2]), None, None]
+                    );
+                    assert_eq!(
+                        pol_col
+                            .array_shapes_uncached(&[0, 1, 2])
+                            .expect("pol shapes"),
+                        vec![Some(vec![2]), None, Some(vec![2])]
+                    );
+                    let time_col = lazy.column_accessor("time").expect("time");
+                    assert_eq!(
+                        time_col.scalar_cells_owned().expect("time cells"),
+                        vec![
+                            Some(ScalarValue::Float64(5000.0)),
+                            None,
+                            Some(ScalarValue::Float64(5003.0)),
+                        ]
+                    );
+                }
+                RustCoordVariant::Cell => {
+                    assert_eq!(rows.len(), 2);
+                    assert_eq!(
+                        pol_col.array_cell(1).expect("cell pol"),
+                        &ArrayValue::from_i32_vec(vec![20, 21])
+                    );
+                    let SelectedArray1DCells::Float64(block) = freq_col
+                        .array_cells_1d_typed_uncached(&[0, 1])
+                        .expect("freq 1d")
+                    else {
+                        panic!("expected Float64 1D");
+                    };
+                    assert_eq!(block.values(), &[100.5, 101.5, 200.5, 201.5]);
+                }
+                RustCoordVariant::Data => {
+                    assert_eq!(rows.len(), 2);
+                    assert_eq!(
+                        rows[0].get("id"),
+                        Some(&Value::Scalar(ScalarValue::Int32(10)))
+                    );
+                    assert_eq!(
+                        rows[1].get("id"),
+                        Some(&Value::Scalar(ScalarValue::Int32(20)))
+                    );
+                    let time_col = lazy.column_accessor("time").expect("time");
+                    assert_eq!(
+                        time_col
+                            .scalar_cells_owned_for_rows(&[1, 0])
+                            .expect("time rows"),
+                        vec![
+                            Some(ScalarValue::Float64(5001.5)),
+                            Some(ScalarValue::Float64(5000.0)),
+                        ]
+                    );
+                    let required = lazy
+                        .required_scalar_columns_owned(&["id", "time"])
+                        .expect("required");
+                    assert_eq!(
+                        required.get("id"),
+                        Some(&RequiredScalarColumnValues::Int32(vec![10, 20]))
+                    );
+                    assert_eq!(
+                        required.get("time"),
+                        Some(&RequiredScalarColumnValues::Float64(vec![5000.0, 5001.5]))
+                    );
+                }
+            }
+        }
+    }
+}

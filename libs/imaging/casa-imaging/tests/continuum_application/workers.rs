@@ -113,12 +113,25 @@ fn a_cube_whose_products_do_not_fit_every_lane_publishes() {
     let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
     let root = tempfile::tempdir().expect("test root");
     let measurement_set = thirty_two_channel_multi_row_measurement_set(root.path());
-    for budget in [24 << 20, 20 << 20] {
-        let name = root.path().join(format!("cube-{budget}"));
+    // Tighten down from the 4-worker + 4-lane boundary (`20 MiB`): `16 MiB`
+    // drops to 2 workers while `18 MiB` still fits 4 workers with 3 product
+    // lanes (#728 tightened product scratch from the old `24/20 MiB` window).
+    let (mut fewer, mut min_four) = (16_u64 << 20, 18_u64 << 20);
+    while min_four - fewer > (128 << 10) {
+        let middle = fewer + (min_four - fewer) / 2;
+        let probe_name = root.path().join(format!("cube-probe-{middle}"));
+        match run(&dirty_cube(&measurement_set, &probe_name), 4, middle) {
+            Ok(outcome) if outcome.workers == 4 => min_four = middle,
+            _ => fewer = middle,
+        }
+    }
+    for (tag, budget) in [("min-four", min_four), ("18mib", 18_u64 << 20)] {
+        let name = root.path().join(format!("cube-{tag}"));
         let outcome = run(&dirty_cube(&measurement_set, &name), 4, budget)
             .unwrap_or_else(|error| panic!("{budget} bytes: {error}"));
         assert_dirty_products(&name, &outcome.product_names());
         let summary = &outcome.summary;
+        assert_eq!(outcome.workers, 4, "{budget} bytes: expected 4 workers");
         assert!(
             (1..outcome.workers).contains(&summary.product_lanes),
             "{budget} bytes: products on {} lanes beside {} workers",
@@ -405,8 +418,8 @@ fn a_mosaic_weight_pass_on_region_owners_matches_one_worker() {
 
 /// #763 review (Astra, finding 3): a setup refused after the fit chose its
 /// workers still reports the choice and why. Briggs weighting at 512 pixels
-/// on a 4,096,000-byte budget: the fit finds that no count fits and takes
-/// one, and the imaging weights are then refused.
+/// with 4,096,000 bytes beside MAIN tile staging: the fit finds that no
+/// count fits and takes one, and the imaging weights are then refused.
 #[test]
 fn a_refused_setup_reports_the_workers_it_chose() {
     let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
@@ -427,7 +440,7 @@ fn a_refused_setup_reports_the_workers_it_chose() {
             }),
         ),
         4,
-        4_096_000,
+        4_096_000 + source_tile_staging(&measurement_set),
         &summary,
     );
     assert!(outcome.is_err(), "the budget does not hold the run");

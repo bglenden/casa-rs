@@ -6,15 +6,15 @@ use std::ops::Range;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::Arc;
 
 use super::integrations::Msv2Acquisitions;
-use casa_core::{ArrayValue, Complex32};
+use casa_core::Complex32;
 use casa_observation::{AntennaId, OrderedBaseline};
 use casa_tables::{
     RequiredScalarColumnDestination, RequiredScalarColumnValuesMut, SelectedArray1DCellsMut,
     SelectedArray2DCellsMut, Table, TableError, TableOptions, TableUseLock, TableWriteLock,
 };
-use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 
 use crate::{
     MeasurementSet, MeasurementSetColumnStorage, MeasurementSetColumnWriteMode,
@@ -73,8 +73,23 @@ impl Msv2PackedRows<'_> {
     /// # Errors
     /// MAIN's FLAG column cannot be read with the requested bounds.
     pub fn read_flags(&self, channels: usize, values: &mut Vec<bool>) -> Result<(), TableError> {
+        self.read_flags_channel_range(0, channels, values)
+    }
+
+    /// Read packed flags for channels `channel_start..channel_start + channels`
+    /// in `[row][channel][correlation]` order.
+    ///
+    /// # Errors
+    /// MAIN's FLAG column cannot be read with the requested bounds.
+    pub fn read_flags_channel_range(
+        &self,
+        channel_start: usize,
+        channels: usize,
+        values: &mut Vec<bool>,
+    ) -> Result<(), TableError> {
         self.read_cells(
             "FLAG",
+            channel_start,
             channels,
             SelectedArray2DCellsMut::RowChannelBool(values),
         )
@@ -90,8 +105,25 @@ impl Msv2PackedRows<'_> {
         channels: usize,
         values: &mut Vec<Complex32>,
     ) -> Result<(), TableError> {
+        self.read_visibilities_channel_range(column, 0, channels, values)
+    }
+
+    /// Read packed visibility values for channels
+    /// `channel_start..channel_start + channels` in
+    /// `[row][channel][correlation]` order.
+    ///
+    /// # Errors
+    /// The visibility column cannot be read with the requested bounds.
+    pub fn read_visibilities_channel_range(
+        &self,
+        column: &str,
+        channel_start: usize,
+        channels: usize,
+        values: &mut Vec<Complex32>,
+    ) -> Result<(), TableError> {
         self.read_cells(
             column,
+            channel_start,
             channels,
             SelectedArray2DCellsMut::RowChannelComplex32(values),
         )
@@ -100,13 +132,19 @@ impl Msv2PackedRows<'_> {
     fn read_cells(
         &self,
         column: &str,
+        channel_start: usize,
         channels: usize,
         values: SelectedArray2DCellsMut<'_>,
     ) -> Result<(), TableError> {
         self.ms
             .main_table()
             .column_accessor(column)?
-            .fill_array_cells_2d_channel_range_typed_uncached(self.rows, 0, channels, values)?;
+            .fill_array_cells_2d_channel_range_typed_uncached(
+                self.rows,
+                channel_start,
+                channels,
+                values,
+            )?;
         Ok(())
     }
 }
@@ -426,36 +464,60 @@ impl Msv2PackedPatch {
         })
     }
 
+    /// Stored tile shape `[correlation, channel, row]` of MAIN `column`, if tiled.
+    ///
+    /// # Errors
+    /// Inspecting the table descriptor or data manager header fails.
+    pub fn column_tile_shape(&self, column: &str) -> Result<Option<Vec<usize>>, TableError> {
+        self.ms.main_table().array_column_tile_shape(column)
+    }
+
+    /// Single-tile buffer size in bytes for MAIN `column`, if tiled.
+    ///
+    /// # Errors
+    /// Inspecting the table descriptor or data manager header fails.
+    pub fn column_tile_bytes(&self, column: &str) -> Result<Option<usize>, TableError> {
+        self.ms.main_table().array_column_tile_bytes(column)
+    }
+
     /// Plan a bounded mutation of a selection whose native inverse is owned
     /// by the adapter. The caller has already reserved the span's indices.
     ///
     /// # Errors
     /// The selected rows or the destination's batch budget are invalid.
     pub fn plan_visibilities(
+        &self,
         rows: &Msv2Acquisitions,
         layout: Msv2VisibilityLayout,
         available_bytes: usize,
     ) -> Result<MeasurementSetWritePlan, MeasurementSetWriteError> {
         let (correlations, channels) = layout.cell;
-        let bytes_per_row =
-            correlations * channels * size_of::<Complex32>() + size_of::<ArrayValue>();
-        MeasurementSetWritePlan::selected_row_mutation(
-            rows.0.clone().collect(),
-            layout
-                .columns()
-                .map(|column| MeasurementSetWriteColumnPlan {
+        let bytes_per_row = correlations * channels * size_of::<Complex32>();
+        let mut tiled_column_buffer_bytes = 0usize;
+        let columns = layout
+            .columns()
+            .map(|column| {
+                let tile_shape = self.column_tile_shape(column).ok().flatten();
+                if let Some(tile_bytes) = self.column_tile_bytes(column).ok().flatten() {
+                    tiled_column_buffer_bytes = tiled_column_buffer_bytes.max(tile_bytes);
+                }
+                MeasurementSetWriteColumnPlan {
                     name: column.into(),
                     bytes_per_row,
                     mode: MeasurementSetColumnWriteMode::Replace,
                     storage_manager: MeasurementSetColumnStorage::Persisted,
-                    tile_shape: None,
+                    tile_shape,
                     create_source_column: None,
-                })
-                .collect(),
+                }
+            })
+            .collect();
+        MeasurementSetWritePlan::selected_row_mutation(
+            rows.0.clone().collect(),
+            columns,
             MeasurementSetWriteResources {
                 available_bytes,
                 maximum_live_batches: 1,
-                tiled_column_buffer_bytes: 0,
+                tiled_column_buffer_bytes,
             },
         )
     }
@@ -488,8 +550,10 @@ impl Msv2PackedPatch {
                 stored: layout.incremental.then_some(scratch.stored.as_slice()),
             };
             process(batch, &mut scratch.predicted)?;
-            scratch.offset += native.rows.len();
-            Ok(visibility_cells(&scratch.predicted, layout))
+            let rows = native.rows.len();
+            scratch.offset += rows;
+            let predicted = std::mem::take(&mut scratch.predicted);
+            Ok(visibility_cells(predicted, rows, layout))
         })
     }
 
@@ -536,6 +600,33 @@ impl Msv2PackedPatch {
             },
         )?;
         Ok(telemetry)
+    }
+
+    /// View `rows` under MAIN's retained lock for batched column and
+    /// channel-range reads.
+    #[must_use]
+    pub fn rows_view<'a>(&'a self, rows: &'a [usize]) -> Msv2PackedRows<'a> {
+        Msv2PackedRows { ms: &self.ms, rows }
+    }
+
+    /// Directly patch a contiguous 2-D channel window in a single-column tiled
+    /// `Complex32` MAIN column (`DATA`, `CORRECTED_DATA`, or `MODEL_DATA`) under
+    /// MAIN's retained lock.
+    ///
+    /// Returns `Ok(false)` when the column storage cannot be patched directly.
+    ///
+    /// # Errors
+    /// Validation or tiled storage I/O fails.
+    pub fn patch_complex32_window(
+        &mut self,
+        column: &str,
+        patch: &casa_tables::TiledComplex32WindowPatch<'_>,
+    ) -> Result<bool, TableError> {
+        self.ms
+            .main_table_mut()
+            .prepare_write()
+            .using_write_lock(Some(&self.lock))
+            .patch_tiled_complex32_window(column, patch)
     }
 
     /// Release MAIN's lock after the last packed mutation.
@@ -664,39 +755,98 @@ impl VisibilityScratch {
 }
 
 fn visibility_cells(
-    values: &[Complex32],
+    values: Vec<Complex32>,
+    rows: usize,
     layout: Msv2VisibilityLayout,
 ) -> Vec<MeasurementSetMutationColumnBatch> {
     let (correlations, channels) = layout.cell;
-    let shape = IxDyn(&[correlations, channels]).f();
-    let cell = |values| {
-        ArrayValue::Complex32(
-            ArrayD::from_shape_vec(shape.clone(), values).expect("one predicted cell"),
-        )
-    };
-    let samples = correlations * channels;
-    let data: Vec<_> = values
-        .chunks_exact(samples)
-        .map(|values| cell(values.to_vec()))
-        .collect();
+    let cell_shape = [correlations, channels];
+    let shared = Arc::new(values);
     let mut columns =
         Vec::with_capacity(1 + usize::from(layout.corrected) + usize::from(layout.model));
     if layout.corrected {
-        columns.push(visibility_column("CORRECTED_DATA", data.clone()));
+        columns.push(MeasurementSetMutationColumnBatch {
+            name: "CORRECTED_DATA".into(),
+            values: MeasurementSetMutationColumnValues::Complex32Grid {
+                cell_shape,
+                values: Arc::clone(&shared),
+            },
+        });
     }
     if layout.model {
-        columns.push(visibility_column(
-            "MODEL_DATA",
-            vec![cell(vec![Complex32::new(1., 0.); samples]); data.len()],
-        ));
+        columns.push(MeasurementSetMutationColumnBatch {
+            name: "MODEL_DATA".into(),
+            values: MeasurementSetMutationColumnValues::Complex32Constant {
+                cell_shape,
+                value: Complex32::new(1., 0.),
+                row_count: rows,
+            },
+        });
     }
-    columns.insert(0, visibility_column("DATA", data));
+    columns.insert(
+        0,
+        MeasurementSetMutationColumnBatch {
+            name: "DATA".into(),
+            values: MeasurementSetMutationColumnValues::Complex32Grid {
+                cell_shape,
+                values: shared,
+            },
+        },
+    );
     columns
 }
 
-fn visibility_column(column: &str, data: Vec<ArrayValue>) -> MeasurementSetMutationColumnBatch {
-    MeasurementSetMutationColumnBatch {
-        name: column.into(),
-        values: MeasurementSetMutationColumnValues::Arrays(data),
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_simulation::synthetic::{
+        ObservationRequest, generate_unflagged, tutorial_vla_a_antennas,
+    };
+    use tempfile::tempdir;
+
+    #[test]
+    fn packed_plan_visibilities_aligns_to_data_tiles_and_charges_tile_buffer() {
+        let root = tempdir().expect("tempdir");
+        let path = root.path().join("packed_plan.ms");
+        let mut request = ObservationRequest::vla_ppdisk(
+            root.path().join("unused.fits"),
+            &path,
+            tutorial_vla_a_antennas(),
+        );
+        request.duration_seconds = 12.0;
+        request.integration_seconds = 1.0;
+        request.spectral_windows[0].channel_count = 64;
+        request.predict_model = false;
+        generate_unflagged(&request).expect("generate MS");
+
+        let rows = MeasurementSet::open(&path).expect("open").row_count();
+        let packed = Msv2PackedPatch::open(&path, rows, None).expect("open packed");
+        let tile_shape = packed
+            .column_tile_shape("DATA")
+            .expect("tile shape")
+            .expect("DATA is tiled");
+        let tile_bytes = packed
+            .column_tile_bytes("DATA")
+            .expect("tile bytes")
+            .expect("DATA tile bytes");
+        let tile_rows = tile_shape[2];
+        assert!(rows > tile_rows, "need > 1 tile row for alignment check");
+
+        let layout = Msv2VisibilityLayout {
+            cell: (tile_shape[0], tile_shape[1]),
+            incremental: false,
+            timed: false,
+            noise_antennas: None,
+            corrected: false,
+            model: false,
+        };
+        let row_bytes = tile_shape[0] * tile_shape[1] * size_of::<Complex32>();
+        let budget = tile_bytes + (tile_rows + 3) * row_bytes;
+        let plan = packed
+            .plan_visibilities(&Msv2Acquisitions(0..rows), layout, budget)
+            .expect("plan_visibilities");
+        assert_eq!(plan.tiled_column_buffer_bytes(), tile_bytes);
+        assert_eq!(plan.batch_rows(), tile_rows);
+        assert!(plan.maximum_resident_bytes() <= budget);
     }
 }

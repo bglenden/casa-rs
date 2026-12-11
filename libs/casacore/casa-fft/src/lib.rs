@@ -27,29 +27,32 @@ static F64_THREADS: OnceLock<c_int> = OnceLock::new();
 // a small bounded set of measured plans rather than replanning every channel.
 const CACHED_PLAN_PAIRS_PER_PRECISION: usize = 8;
 
-/// The most C heap FFTW keeps for one plan pair (twiddles and buffers):
-/// under 0.7 MB is measured for transforms up to 8192², the prime 8191²
-/// real transform keeping the most (the law
-/// `a_plan_pair_keeps_at_most_its_bytes`).
-pub const PLAN_PAIR_BYTES: usize = 1 << 20;
+/// The admitted C heap for a cached, single-threaded plan pair (twiddles
+/// and buffers). Linux FFTW keeps over 1 MiB for a measured prime 8191²
+/// real pair (#782); the macOS tests stay below 1 MiB.
+pub const PLAN_PAIR_BYTES: usize = if cfg!(target_os = "linux") {
+    2 << 20
+} else {
+    1 << 20
+};
 
-/// The most C heap FFTW keeps for the plans this crate caches for the
+/// The admitted C heap for the plans this crate caches for the
 /// process: [`PLAN_PAIR_BYTES`] for each of the plan pairs cached per
 /// precision, as measured for the transforms the law runs, up to 8192². A
 /// plan a live transform still holds after the cache drops it is the
 /// transform's.
 pub const PLAN_CACHE_BYTES: usize = 2 * CACHED_PLAN_PAIRS_PER_PRECISION * PLAN_PAIR_BYTES;
 
-/// The most C heap FFTW keeps for one plan pair on `threads` threads,
+/// The admitted C heap for one FFTW plan pair on `threads` threads,
 /// which a transform that owns its plans charges
 /// ([`Fft2::with_owned_plan`]). A threaded plan gives each thread's share
 /// of the problem its own sub-plans and twiddles. Linux FFTW 3.3.10 kept
 /// 0.84 MB for each thread and one more for the prime 8191² real pair (#780
-/// review), so a pair is charged [`PLAN_PAIR_BYTES`] for each thread and
-/// one more (the law `an_owned_threaded_plan_pair_keeps_at_most_its_bytes`).
+/// review), so a pair is charged 1 MiB for each thread and one more (the
+/// law `an_owned_threaded_plan_pair_keeps_at_most_its_bytes`).
 #[must_use]
 pub const fn plan_pair_bytes(threads: usize) -> usize {
-    (threads + 1) * PLAN_PAIR_BYTES
+    threads.saturating_add(1).saturating_mul(1 << 20)
 }
 
 /// Heap bytes planning a transform of `elements` values of `T` holds while
@@ -430,7 +433,9 @@ impl<T: FftScalar> Fft2<T> {
     }
 
     /// Validate a two-dimensional shape and the native FFT thread count the
-    /// caller chooses; one thread runs the transform on the calling thread.
+    /// caller chooses. A single-threaded transform runs on the caller and
+    /// can share its plan with the process cache. A threaded transform owns
+    /// its plan pair, charged at [`plan_pair_bytes`].
     pub fn with_threads(shape: [usize; 2], threads: usize) -> Result<Self, FftError> {
         let elements = shape[0]
             .checked_mul(shape[1])
@@ -449,7 +454,7 @@ impl<T: FftScalar> Fft2<T> {
             elements,
             threads,
             estimate: false,
-            owned: false,
+            owned: threads > 1,
             current: None,
         })
     }
@@ -500,6 +505,9 @@ impl<T: FftScalar> Fft2<T> {
         };
         if self.current.as_ref().is_none_or(|(held, _)| *held != key) {
             let plans = if self.owned {
+                // The owner's reservation holds one pair, even when a new
+                // alignment needs a different plan.
+                self.current = None;
                 Arc::new(Plans::create(key, self.elements)?)
             } else {
                 T::get_plan(key, self.elements)?
@@ -823,6 +831,7 @@ mod tests {
             .collect();
         let expected = plane.clone();
         let mut fft = Fft2::<f32>::with_threads(shape, 2).unwrap();
+        assert!(fft.owned);
         fft.transform(&mut plane, false).unwrap();
         fft.transform(&mut plane, true).unwrap();
         for (actual, expected) in plane.iter().zip(expected) {

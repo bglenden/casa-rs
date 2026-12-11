@@ -1,0 +1,29 @@
+{
+  "casa_version": "6.7.6.14",
+  "families": [
+    "binding",
+    "calibration",
+    "image",
+    "image-tool",
+    "ms"
+  ],
+  "suite_filters": {
+    "agentflagger": "test_tsys or test_bpass",
+    "image_statistics": "not test_CAS_11460"
+  },
+  "separate_harnesses": {
+    "tclean": {
+      "test_file": "resources/casa-compat/upstream-plot-imaging-tests/casa-6.7.6.14/test_task_tclean.py",
+      "scope_manifest": "resources/casa-compat/tclean-case-scope.json",
+      "notes": "Qualified via the tclean case-scope harness and imaging acceptance gates."
+    },
+    "plotms": {
+      "test_file": "resources/casa-compat/upstream-plot-imaging-tests/casaplotms-2.9.1/test_task_plotms.py",
+      "notes": "Requires casaplotms test fixtures and an offscreen/desktop Qt display."
+    }
+  },
+  "no_upstream_module": [
+    "simalma",
+    "uvsub"
+  ]
+}

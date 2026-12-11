@@ -30,8 +30,11 @@
 // Each table is written little-endian, or big-endian by the _big_endian
 // writer.
 #include "casacore_cpp_common.h"
+#include <casacore/casa/Arrays/Vector.h>
 #include <casacore/tables/DataMan/TiledCellStMan.h>
 #include <casacore/tables/DataMan/TiledColumnStMan.h>
+#include <casacore/tables/DataMan/TiledDataStMan.h>
+#include <casacore/tables/DataMan/TiledDataStManAccessor.h>
 #include <casacore/tables/DataMan/TiledShapeStMan.h>
 #include <casacore/tables/DataMan/TiledStManAccessor.h>
 
@@ -259,6 +262,226 @@ int32_t guarded(const char* operation, char** out_error,
     }
 }
 
+void verify_mixed_definition_impl(const std::string& path, MixedManager manager) {
+    verify_shape_mixed_impl(path, false);
+    casacore::Table table(path, casacore::Table::Old);
+    const casacore::TableDesc& td = table.tableDesc();
+    if (!td.isHypercolumn("TiledMixed")) {
+        throw std::runtime_error("missing hypercolumn definition TiledMixed");
+    }
+    casacore::Vector<casacore::String> hc_data, hc_coord, hc_id;
+    const uInt hc_ndim = td.hypercolumnDesc("TiledMixed", hc_data, hc_coord, hc_id);
+    const uInt expected_ndim = manager == MixedManager::Shape ? 3u : 2u;
+    if (hc_ndim != expected_ndim) {
+        throw std::runtime_error("TiledMixed ndim=" + std::to_string(hc_ndim) + ", expected " +
+                                 std::to_string(expected_ndim));
+    }
+    const char* expected_data[4] = {"flag", "sigma", "data", "weight"};
+    if (hc_data.nelements() != 4) {
+        throw std::runtime_error("TiledMixed data columns count mismatch");
+    }
+    for (uInt i = 0; i < 4; i++) {
+        if (static_cast<const std::string&>(hc_data(i)) != expected_data[i]) {
+            throw std::runtime_error("TiledMixed data[" + std::to_string(i) + "]=" +
+                                     std::string(hc_data(i)));
+        }
+    }
+    for (const casacore::String& name : hc_coord) {
+        if (!name.empty()) {
+            throw std::runtime_error("unexpected TiledMixed coord column: " + std::string(name));
+        }
+    }
+    for (const casacore::String& name : hc_id) {
+        if (!name.empty()) {
+            throw std::runtime_error("unexpected TiledMixed id column: " + std::string(name));
+        }
+    }
+    casacore::Record info = table.dataManagerInfo();
+    if (info.nfields() != 1) {
+        throw std::runtime_error("expected 1 data manager, found " + std::to_string(info.nfields()));
+    }
+    const casacore::Record& dm = info.subRecord(0);
+    const std::string dm_name = dm.asString("NAME");
+    const std::string dm_type = dm.asString("TYPE");
+    const std::string expected_type =
+        manager == MixedManager::Shape ? "TiledShapeStMan" : "TiledCellStMan";
+    if (dm_name != "TiledMixed" || dm_type != expected_type) {
+        throw std::runtime_error("expected DM TiledMixed/" + expected_type + ", found " +
+                                 dm_name + "/" + dm_type);
+    }
+}
+
+casacore::Vector<casacore::String> make_coord_names(bool with_time) {
+    casacore::Vector<casacore::String> coords(with_time ? 3 : 2);
+    coords(0) = "pol";
+    coords(1) = "freq";
+    if (with_time) {
+        coords(2) = "time";
+    }
+    return coords;
+}
+
+casacore::Vector<Int> make_pol_vec(uInt base, uInt len) {
+    casacore::Vector<Int> v(len);
+    for (uInt i = 0; i < len; i++) {
+        v(i) = static_cast<Int>(base + i);
+    }
+    return v;
+}
+
+casacore::Vector<Double> make_freq_vec(Double base, uInt len) {
+    casacore::Vector<Double> v(len);
+    for (uInt i = 0; i < len; i++) {
+        v(i) = base + 0.5 + static_cast<Double>(i);
+    }
+    return v;
+}
+
+enum class CoordManager { Column, Shape, Cell, Data };
+
+uInt coord_rows(CoordManager mgr) { return mgr == CoordManager::Cell ? 3u : 4u; }
+
+IPosition coord_data_shape(CoordManager mgr, uInt row) {
+    switch (mgr) {
+        case CoordManager::Column:
+            return IPosition(2, 2, 3);
+        case CoordManager::Shape:
+        case CoordManager::Data:
+            return row < 2 ? IPosition(2, 2, 3) : IPosition(2, 3, 2);
+        case CoordManager::Cell:
+            if (row == 0) return IPosition(2, 2, 3);
+            if (row == 1) return IPosition(2, 3, 2);
+            return IPosition(2, 2, 4);
+    }
+    return IPosition(2, 2, 3);
+}
+
+uInt coord_pol_base(CoordManager mgr, uInt row) {
+    if (mgr == CoordManager::Column) return 10u;
+    if (mgr == CoordManager::Cell) return (row + 1u) * 10u;
+    return row < 2 ? 10u : 20u;
+}
+
+Double coord_freq_base(CoordManager mgr, uInt row) {
+    if (mgr == CoordManager::Column) return 100.0;
+    if (mgr == CoordManager::Cell) return static_cast<Double>((row + 1u) * 100u);
+    return row < 2 ? 100.0 : 200.0;
+}
+
+void write_coord_impl(const std::string& path, casacore::Table::EndianFormat endian,
+                      CoordManager mgr) {
+    casacore::TableDesc td("", casacore::TableDesc::Scratch);
+    if (mgr == CoordManager::Column) {
+        const IPosition dshape(2, 2, 3);
+        const IPosition pshape(1, 2);
+        const IPosition fshape(1, 3);
+        td.addColumn(casacore::ArrayColumnDesc<Float>("data", dshape, casacore::ColumnDesc::FixedShape));
+        td.addColumn(casacore::ArrayColumnDesc<Int>("pol", pshape, casacore::ColumnDesc::FixedShape));
+        td.addColumn(casacore::ArrayColumnDesc<Double>("freq", fshape, casacore::ColumnDesc::FixedShape));
+    } else {
+        td.addColumn(casacore::ArrayColumnDesc<Float>("data", 2));
+        td.addColumn(casacore::ArrayColumnDesc<Int>("pol", 1));
+        td.addColumn(casacore::ArrayColumnDesc<Double>("freq", 1));
+    }
+    if (mgr != CoordManager::Cell) {
+        td.addColumn(casacore::ScalarColumnDesc<Double>("time"));
+    }
+    if (mgr == CoordManager::Data) {
+        td.addColumn(casacore::ScalarColumnDesc<Int>("id"));
+    }
+
+    const uInt hc_ndim = mgr == CoordManager::Cell ? 2u : 3u;
+    casacore::Vector<casacore::String> id_cols =
+        mgr == CoordManager::Data ? casacore::Vector<casacore::String>(1, "id")
+                                  : casacore::Vector<casacore::String>();
+    td.defineHypercolumn("TiledCoord", hc_ndim, casacore::Vector<casacore::String>(1, "data"),
+                         make_coord_names(mgr != CoordManager::Cell), id_cols);
+
+    casacore::SetupNewTable setup(path, td, casacore::Table::New);
+    if (mgr == CoordManager::Column) {
+        setup.bindAll(casacore::TiledColumnStMan("TiledCoord", IPosition(3, 2, 3, 2)));
+    } else if (mgr == CoordManager::Shape) {
+        setup.bindAll(casacore::TiledShapeStMan("TiledCoord", IPosition(3, 2, 3, 2)));
+    } else if (mgr == CoordManager::Cell) {
+        setup.bindAll(casacore::TiledCellStMan("TiledCoord", IPosition(2, 2, 2)));
+    } else {
+        setup.bindAll(casacore::TiledDataStMan("TiledCoord"));
+    }
+
+    const uInt nrows = coord_rows(mgr);
+    casacore::Table table(setup, casacore::Table::Plain, nrows, casacore::False, endian);
+    if (mgr == CoordManager::Data) {
+        casacore::TiledDataStManAccessor accessor(table, "TiledCoord");
+        casacore::Record first;
+        first.define("id", Int(10));
+        first.define("pol", make_pol_vec(10, 2));
+        first.define("freq", make_freq_vec(100.0, 3));
+        casacore::Vector<Double> t0(2);
+        t0(0) = 5000.0;
+        t0(1) = 5001.5;
+        first.define("time", t0);
+        accessor.addHypercube(IPosition(3, 2, 3, 2), IPosition(3, 2, 3, 1), first);
+
+        casacore::Record second;
+        second.define("id", Int(20));
+        second.define("pol", make_pol_vec(20, 3));
+        second.define("freq", make_freq_vec(200.0, 2));
+        casacore::Vector<Double> t1(2);
+        t1(0) = 5003.0;
+        t1(1) = 5004.5;
+        second.define("time", t1);
+        accessor.addHypercube(IPosition(3, 3, 2, 2), IPosition(3, 3, 2, 2), second);
+    }
+
+    casacore::ArrayColumn<Float> data(table, "data");
+    for (uInt row = 0; row < nrows; row++) {
+        const IPosition dshape = coord_data_shape(mgr, row);
+        data.put(row, make_cell<Float>(dshape, [row](uInt i) { return 100.0f * row + i; }));
+        if (mgr != CoordManager::Data) {
+            casacore::ArrayColumn<Int>(table, "pol")
+                .put(row, make_pol_vec(coord_pol_base(mgr, row), static_cast<uInt>(dshape(0))));
+            casacore::ArrayColumn<Double>(table, "freq")
+                .put(row, make_freq_vec(coord_freq_base(mgr, row), static_cast<uInt>(dshape(1))));
+            if (mgr != CoordManager::Cell) {
+                casacore::ScalarColumn<Double>(table, "time").put(row, 5000.0 + 1.5 * row);
+            }
+        }
+    }
+    table.flush();
+}
+
+void verify_coord_impl(const std::string& path, CoordManager mgr) {
+    casacore::Table table(path, casacore::Table::Old);
+    const uInt nrows = coord_rows(mgr);
+    if (table.nrow() != nrows) {
+        throw std::runtime_error("coord nrow mismatch");
+    }
+    for (uInt row = 0; row < nrows; row++) {
+        const IPosition dshape = coord_data_shape(mgr, row);
+        check_cell<Float>(table, "data", row, dshape, [row](uInt i) { return 100.0f * row + i; });
+        const uInt pol_base = coord_pol_base(mgr, row);
+        check_cell<Int>(table, "pol", row, IPosition(1, dshape(0)),
+                       [pol_base](uInt i) { return static_cast<Int>(pol_base + i); });
+        const Double freq_base = coord_freq_base(mgr, row);
+        check_cell<Double>(table, "freq", row, IPosition(1, dshape(1)),
+                           [freq_base](uInt i) { return freq_base + 0.5 + static_cast<Double>(i); });
+        if (mgr != CoordManager::Cell) {
+            const Double got = casacore::ScalarColumn<Double>(table, "time")(row);
+            const Double expected = 5000.0 + 1.5 * row;
+            if (got != expected) {
+                throw std::runtime_error("time row mismatch");
+            }
+        }
+        if (mgr == CoordManager::Data) {
+            const Int got = casacore::ScalarColumn<Int>(table, "id")(row);
+            const Int expected = row < 2 ? 10 : 20;
+            if (got != expected) {
+                throw std::runtime_error("id row mismatch");
+            }
+        }
+    }
+}
+
 }  // namespace
 
 extern "C" {
@@ -295,6 +518,90 @@ int32_t cpp_table_verify_tiled_shape_mixed(const char* path, char** out_error) {
 int32_t cpp_table_verify_tiled_shape_mixed_patched(const char* path, char** out_error) {
     return guarded("verify_tiled_shape_mixed_patched", out_error,
                    [](const std::string& p) { verify_shape_mixed_impl(p, true); }, path);
+}
+
+int32_t cpp_table_verify_tiled_shape_mixed_definition(const char* path, char** out_error) {
+    return guarded("verify_tiled_shape_mixed_definition", out_error, [](const std::string& p) {
+        verify_mixed_definition_impl(p, MixedManager::Shape);
+    }, path);
+}
+
+int32_t cpp_table_verify_tiled_cell_mixed_definition(const char* path, char** out_error) {
+    return guarded("verify_tiled_cell_mixed_definition", out_error, [](const std::string& p) {
+        verify_mixed_definition_impl(p, MixedManager::Cell);
+    }, path);
+}
+
+int32_t cpp_table_write_tiled_column_coord(const char* path, char** out_error) {
+    return guarded("write_tiled_column_coord", out_error, [](const std::string& p) {
+        write_coord_impl(p, casacore::Table::LittleEndian, CoordManager::Column);
+    }, path);
+}
+
+int32_t cpp_table_write_tiled_column_coord_big_endian(const char* path, char** out_error) {
+    return guarded("write_tiled_column_coord_big_endian", out_error, [](const std::string& p) {
+        write_coord_impl(p, casacore::Table::BigEndian, CoordManager::Column);
+    }, path);
+}
+
+int32_t cpp_table_verify_tiled_column_coord(const char* path, char** out_error) {
+    return guarded("verify_tiled_column_coord", out_error, [](const std::string& p) {
+        verify_coord_impl(p, CoordManager::Column);
+    }, path);
+}
+
+int32_t cpp_table_write_tiled_shape_coord(const char* path, char** out_error) {
+    return guarded("write_tiled_shape_coord", out_error, [](const std::string& p) {
+        write_coord_impl(p, casacore::Table::LittleEndian, CoordManager::Shape);
+    }, path);
+}
+
+int32_t cpp_table_write_tiled_shape_coord_big_endian(const char* path, char** out_error) {
+    return guarded("write_tiled_shape_coord_big_endian", out_error, [](const std::string& p) {
+        write_coord_impl(p, casacore::Table::BigEndian, CoordManager::Shape);
+    }, path);
+}
+
+int32_t cpp_table_verify_tiled_shape_coord(const char* path, char** out_error) {
+    return guarded("verify_tiled_shape_coord", out_error, [](const std::string& p) {
+        verify_coord_impl(p, CoordManager::Shape);
+    }, path);
+}
+
+int32_t cpp_table_write_tiled_cell_coord(const char* path, char** out_error) {
+    return guarded("write_tiled_cell_coord", out_error, [](const std::string& p) {
+        write_coord_impl(p, casacore::Table::LittleEndian, CoordManager::Cell);
+    }, path);
+}
+
+int32_t cpp_table_write_tiled_cell_coord_big_endian(const char* path, char** out_error) {
+    return guarded("write_tiled_cell_coord_big_endian", out_error, [](const std::string& p) {
+        write_coord_impl(p, casacore::Table::BigEndian, CoordManager::Cell);
+    }, path);
+}
+
+int32_t cpp_table_verify_tiled_cell_coord(const char* path, char** out_error) {
+    return guarded("verify_tiled_cell_coord", out_error, [](const std::string& p) {
+        verify_coord_impl(p, CoordManager::Cell);
+    }, path);
+}
+
+int32_t cpp_table_write_tiled_data_coord(const char* path, char** out_error) {
+    return guarded("write_tiled_data_coord", out_error, [](const std::string& p) {
+        write_coord_impl(p, casacore::Table::LittleEndian, CoordManager::Data);
+    }, path);
+}
+
+int32_t cpp_table_write_tiled_data_coord_big_endian(const char* path, char** out_error) {
+    return guarded("write_tiled_data_coord_big_endian", out_error, [](const std::string& p) {
+        write_coord_impl(p, casacore::Table::BigEndian, CoordManager::Data);
+    }, path);
+}
+
+int32_t cpp_table_verify_tiled_data_coord(const char* path, char** out_error) {
+    return guarded("verify_tiled_data_coord", out_error, [](const std::string& p) {
+        verify_coord_impl(p, CoordManager::Data);
+    }, path);
 }
 
 int32_t cpp_table_write_tiled_column_nodef(const char* path, char** out_error) {

@@ -79,6 +79,10 @@ pub struct WvrRequest {
     pub minimum_neighbors: usize,
     /// Minimum fraction of valid measurements for a direct radiometer.
     pub minimum_good_fraction: f64,
+    /// Optional directory overriding the lookup of `libair-ddefault.csv`
+    /// (for example from `WVRGCAL_DISPDIR`).
+    #[serde(default)]
+    pub dispersion_dir: Option<PathBuf>,
 }
 
 /// Per-antenna results from a WVR calibration.
@@ -202,7 +206,7 @@ fn execute(
         .map_err(MsError::from)?;
     let dispersion_path = request
         .disperse
-        .then(dispersion::DispersionTable::reference_path)
+        .then(|| dispersion::DispersionTable::reference_path(request.dispersion_dir.as_deref()))
         .transpose()?;
     let products = std::iter::once(request.output_table.as_path()).chain(logfile);
     for product in products {

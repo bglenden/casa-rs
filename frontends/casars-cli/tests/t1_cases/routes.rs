@@ -173,6 +173,7 @@ fn a_value_the_request_refuses_names_its_parameter_on_both_routes() {
     // Astra's #967 P3: `scales` passed the catalog's string type, then its
     // numeric list failed the request's own read without naming it.
     let directory = tempfile::tempdir().expect("run directory");
+    std::fs::create_dir(directory.path().join("input.ms")).expect("placeholder vis");
     let run = |args: &[&str], stdin: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_casars-imager"));
         command

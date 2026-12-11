@@ -427,7 +427,7 @@ fn json_run_refuses_what_it_cannot_resolve_before_the_task_runs() {
 
 #[test]
 fn json_run_reports_casas_direct_scalar_type_refusals() {
-    let surfaces = ["simobserve", "tclean", "split"];
+    let surfaces = ["simobserve", "tclean", "split", "flagdata"];
     let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
         panic!("a rejected value must not reach the task")
     })
@@ -484,6 +484,93 @@ fn json_run_reports_casas_direct_vector_type_refusals() {
         };
         assert_eq!(kind, TaskFailureKind::Validation);
         assert_eq!(message, case["message"].as_str().unwrap(), "{request}");
+    }
+}
+
+#[test]
+fn json_run_reports_missing_tclean_visibility_before_other_parameter_errors() {
+    let surfaces = ["tclean"];
+    let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
+        panic!("invalid parameters must not reach tclean")
+    })
+    .unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let request_path = workspace.path().join("request.json");
+    let missing = workspace.path().join("missing.ms");
+    let missing = missing.to_str().unwrap();
+    let existing = workspace.path().to_str().unwrap();
+    let second_ms = workspace.path().join("second.ms");
+    std::fs::create_dir(&second_ms).unwrap();
+    let comma_existing = format!("{existing},{}", second_ms.to_str().unwrap());
+    let empty = "all elements of the vis vector parameter must be a path that exists \
+                 (at least one element of \"['']\" does not exist)";
+    let uppercase_bare = "all elements of the vis vector parameter must be a path that exists \
+                          (at least one element of \"['Missing.ms']\" does not exist)";
+    let scalar = format!(
+        "all elements of the vis vector parameter must be a path that exists \
+         (at least one element of \"['{missing}']\" does not exist)"
+    );
+    let vector = format!(
+        "the vis parameter must be a path that exists ('['{existing}', '{missing}']' does not exist)"
+    );
+    for (values, parameter, expected) in [
+        (json!({"vis": "", "mask": 17}), "vis", Some(empty)),
+        (json!({"vis": "", "imsize": []}), "vis", Some(empty)),
+        (json!({"vis": "", "nterms": "abc"}), "vis", Some(empty)),
+        (
+            json!({"vis": "", "deconvolver": "unknown"}),
+            "vis",
+            Some(empty),
+        ),
+        (json!({"mask": 17}), "vis", Some(empty)),
+        (
+            json!({"vis": "Missing.ms", "mask": 17}),
+            "vis",
+            Some(uppercase_bare),
+        ),
+        (json!({"vis": missing, "mask": 17}), "vis", Some(&scalar)),
+        (
+            json!({"vis": [existing, missing], "mask": 17}),
+            "vis",
+            Some(&vector),
+        ),
+        (json!({"vis": existing, "mask": 17}), "mask", None),
+        (json!({"vis": comma_existing, "mask": 17}), "mask", None),
+        (json!({"vis": [existing], "mask": 17}), "mask", None),
+        (json!({"vis": missing, "unknown": true}), "unknown", None),
+        (
+            json!({"vis": "https://example.com/a.ms"}),
+            "vis",
+            Some(
+                "parameter \"vis\": URL values are forbidden in profiles: \"https://example.com/a.ms\"",
+            ),
+        ),
+        (
+            json!({"vis": "$HOME/a.ms"}),
+            "vis",
+            Some(
+                "parameter \"vis\": environment or executable expansion is forbidden in profiles: \"$HOME/a.ms\"",
+            ),
+        ),
+    ] {
+        let request = json!({"surface": "tclean", "values": values});
+        std::fs::write(&request_path, request.to_string()).unwrap();
+        let output = front_end.dispatch(&args(&["--json-run", request_path.to_str().unwrap()]));
+        assert_eq!(output.code, EXIT_VALIDATION_FAILED, "{request}");
+        let TaskReply::Failed {
+            kind,
+            message,
+            parameter: named,
+            ..
+        } = serde_json::from_str(&output.stdout).unwrap()
+        else {
+            panic!("{request}: expected a refusal");
+        };
+        assert_eq!(kind, TaskFailureKind::Validation);
+        assert_eq!(named.as_deref(), Some(parameter), "{request}");
+        if let Some(expected) = expected {
+            assert_eq!(message, expected, "{request}");
+        }
     }
 }
 

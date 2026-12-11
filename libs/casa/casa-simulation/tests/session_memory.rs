@@ -106,6 +106,8 @@ mod apply;
 mod apply_frequency;
 #[path = "session_memory_cases/captured_selection.rs"]
 mod captured_selection;
+#[path = "session_memory_cases/channel_bands.rs"]
+mod channel_bands;
 #[path = "session_memory_cases/coverage.rs"]
 mod coverage;
 #[path = "session_memory_cases/data_descriptions.rs"]

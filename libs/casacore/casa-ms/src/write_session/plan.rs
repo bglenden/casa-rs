@@ -17,6 +17,16 @@ impl MeasurementSetWritePlan {
         self.batch_rows
     }
 
+    /// Exact bytes in a full queued batch.
+    pub const fn batch_bytes(&self) -> usize {
+        self.batch_bytes
+    }
+
+    /// Explicit I/O buffer capacity reserved for tiled column operations.
+    pub const fn tiled_column_buffer_bytes(&self) -> usize {
+        self.tiled_column_buffer_bytes
+    }
+
     /// Maximum modeled writer-owned resident bytes.
     pub const fn maximum_resident_bytes(&self) -> usize {
         self.maximum_resident_bytes
@@ -276,7 +286,19 @@ impl MeasurementSetWritePlan {
                 "selected-row mutation bytes_per_row must be positive".to_string(),
             ));
         }
-        let per_batch_budget = resources.available_bytes / resources.maximum_live_batches;
+        let fixed_io_bytes = if selected_rows.is_empty() {
+            0
+        } else {
+            resources.tiled_column_buffer_bytes
+        };
+        if fixed_io_bytes > resources.available_bytes {
+            return Err(MeasurementSetWriteError::InvalidPlan(format!(
+                "tiled column buffers require {fixed_io_bytes} bytes; writer budget is {} bytes",
+                resources.available_bytes
+            )));
+        }
+        let streaming_budget = resources.available_bytes - fixed_io_bytes;
+        let per_batch_budget = streaming_budget / resources.maximum_live_batches;
         let mut batch_rows = per_batch_budget.checked_div(bytes_per_row).unwrap_or(0);
         if !selected_rows.is_empty() && batch_rows == 0 {
             return Err(MeasurementSetWriteError::InsufficientBudget {
@@ -297,14 +319,14 @@ impl MeasurementSetWritePlan {
         let batch_bytes = batch_rows
             .checked_mul(bytes_per_row)
             .ok_or(MeasurementSetWriteError::ByteOverflow)?;
-        let queue_capacity = resources
-            .available_bytes
+        let queue_capacity = streaming_budget
             .saturating_sub(batch_bytes)
             .checked_div(batch_bytes)
             .unwrap_or(0)
             .min(resources.maximum_live_batches.saturating_sub(1));
         let maximum_resident_bytes = batch_bytes
             .checked_mul(queue_capacity.saturating_add(1))
+            .and_then(|bytes| bytes.checked_add(fixed_io_bytes))
             .ok_or(MeasurementSetWriteError::ByteOverflow)?;
         Ok(Self {
             operation: MeasurementSetWriteOperation::SelectedRowMutation,
@@ -319,7 +341,7 @@ impl MeasurementSetWritePlan {
             visibility_tile_shape: Vec::new(),
             weight_tile_shape: Vec::new(),
             uvw_tile_shape: Vec::new(),
-            tiled_column_buffer_bytes: 0,
+            tiled_column_buffer_bytes: fixed_io_bytes,
             data_bands: 1,
             selected_rows,
             columns,
@@ -438,13 +460,23 @@ impl MeasurementSetWritePlan {
         }
         let streaming_budget = resources.available_bytes - scalar_buffer_bytes;
         let batch_budget = streaming_budget / resources.maximum_live_batches;
-        let mut batch_rows = batch_budget.checked_div(bytes_per_row).unwrap_or(0);
-        if row_count > 0 && batch_rows == 0 {
+        let budget_rows = batch_budget.checked_div(bytes_per_row).unwrap_or(0);
+        if row_count > 0 && budget_rows == 0 {
             return Err(MeasurementSetWriteError::InsufficientBudget {
                 bytes_per_row,
                 per_batch_budget: batch_budget,
             });
         }
+        let tile_rows = variable_array_tile_rows(&array_columns);
+        let target_rows = TARGET_BATCH_BYTES
+            .checked_div(bytes_per_row)
+            .unwrap_or(0)
+            .max(1);
+        let mut batch_rows = if budget_rows >= tile_rows {
+            (target_rows / tile_rows).clamp(1, budget_rows / tile_rows) * tile_rows
+        } else {
+            budget_rows.min(target_rows)
+        };
         batch_rows = batch_rows.min(row_count.max(1));
         let batch_bytes = batch_rows
             .checked_mul(bytes_per_row)
@@ -461,46 +493,16 @@ impl MeasurementSetWritePlan {
                 per_batch_budget: 0,
             });
         }
-        let maximum_resident_bytes = array_column_memory_budget_bytes
-            .checked_mul(array_columns.len())
-            .and_then(|bytes| bytes.checked_add(batch_bytes))
+        let modeled_array_resident = variable_array_modeled_resident_bytes(
+            &array_columns,
+            row_count,
+            array_column_memory_budget_bytes,
+        )?;
+        let maximum_resident_bytes = modeled_array_resident
+            .checked_add(batch_bytes)
             .and_then(|bytes| bytes.checked_add(scalar_buffer_bytes))
             .ok_or(MeasurementSetWriteError::ByteOverflow)?;
-        let mut columns = array_columns
-            .iter()
-            .map(|column| MeasurementSetWriteColumnPlan {
-                name: column.name.clone(),
-                bytes_per_row: column
-                    .shapes
-                    .iter()
-                    .map(|shape| shape.cell_shape.iter().product::<usize>())
-                    .max()
-                    .unwrap_or(0)
-                    * match column.value_type {
-                        StreamedTiledShapeValueType::Bool => 1,
-                        StreamedTiledShapeValueType::Float32
-                        | StreamedTiledShapeValueType::Int32 => 4,
-                        StreamedTiledShapeValueType::Float64
-                        | StreamedTiledShapeValueType::Complex32 => 8,
-                    },
-                mode: MeasurementSetColumnWriteMode::Create,
-                storage_manager: column.storage_manager,
-                tile_shape: column.shapes.first().map(|shape| shape.tile_shape.clone()),
-                create_source_column: None,
-            })
-            .collect::<Vec<_>>();
-        columns.extend(
-            scalar_columns
-                .iter()
-                .map(|column| MeasurementSetWriteColumnPlan {
-                    name: column.name.clone(),
-                    bytes_per_row: column.bytes_per_row(),
-                    mode: MeasurementSetColumnWriteMode::Create,
-                    storage_manager: MeasurementSetColumnStorage::Standard,
-                    tile_shape: None,
-                    create_source_column: None,
-                }),
-        );
+        let columns = variable_array_column_plans(&array_columns, &scalar_columns);
         Ok(Self {
             operation: MeasurementSetWriteOperation::Create,
             row_count,
@@ -535,4 +537,88 @@ impl MeasurementSetWritePlan {
         }
         self
     }
+}
+
+fn streamed_shape_element_bytes(value_type: StreamedTiledShapeValueType) -> usize {
+    match value_type {
+        StreamedTiledShapeValueType::Bool => 1,
+        StreamedTiledShapeValueType::Float32 | StreamedTiledShapeValueType::Int32 => 4,
+        StreamedTiledShapeValueType::Float64 | StreamedTiledShapeValueType::Complex32 => 8,
+    }
+}
+
+fn variable_array_tile_rows(array_columns: &[MeasurementSetArrayColumnPlan]) -> usize {
+    array_columns
+        .iter()
+        .flat_map(|column| {
+            let element_bytes = streamed_shape_element_bytes(column.value_type);
+            column.shapes.iter().map(move |shape| {
+                let row_bytes = shape
+                    .cell_shape
+                    .iter()
+                    .copied()
+                    .fold(1usize, usize::saturating_mul)
+                    .saturating_mul(element_bytes);
+                let tile = shape.tile_shape.last().copied().unwrap_or(1).max(1);
+                (row_bytes, tile)
+            })
+        })
+        .max_by_key(|&(row_bytes, _)| row_bytes)
+        .map_or(1, |(_, tile)| tile)
+}
+
+fn variable_array_modeled_resident_bytes(
+    array_columns: &[MeasurementSetArrayColumnPlan],
+    row_count: usize,
+    array_column_memory_budget_bytes: usize,
+) -> Result<usize, MeasurementSetWriteError> {
+    array_columns.iter().try_fold(0usize, |total, column| {
+        let column_resident = match StreamingTiledShapeWriter::resident_bytes(
+            column.value_type,
+            &column.layouts(),
+            row_count,
+        ) {
+            Ok((_, banded)) if banded <= array_column_memory_budget_bytes => banded,
+            Ok(_) | Err(_) => array_column_memory_budget_bytes,
+        };
+        total
+            .checked_add(column_resident)
+            .ok_or(MeasurementSetWriteError::ByteOverflow)
+    })
+}
+
+fn variable_array_column_plans(
+    array_columns: &[MeasurementSetArrayColumnPlan],
+    scalar_columns: &[MeasurementSetScalarColumnPlan],
+) -> Vec<MeasurementSetWriteColumnPlan> {
+    let mut columns = array_columns
+        .iter()
+        .map(|column| MeasurementSetWriteColumnPlan {
+            name: column.name.clone(),
+            bytes_per_row: column
+                .shapes
+                .iter()
+                .map(|shape| shape.cell_shape.iter().product::<usize>())
+                .max()
+                .unwrap_or(0)
+                * streamed_shape_element_bytes(column.value_type),
+            mode: MeasurementSetColumnWriteMode::Create,
+            storage_manager: column.storage_manager,
+            tile_shape: column.shapes.first().map(|shape| shape.tile_shape.clone()),
+            create_source_column: None,
+        })
+        .collect::<Vec<_>>();
+    columns.extend(
+        scalar_columns
+            .iter()
+            .map(|column| MeasurementSetWriteColumnPlan {
+                name: column.name.clone(),
+                bytes_per_row: column.bytes_per_row(),
+                mode: MeasurementSetColumnWriteMode::Create,
+                storage_manager: MeasurementSetColumnStorage::Standard,
+                tile_shape: None,
+                create_source_column: None,
+            }),
+    );
+    columns
 }

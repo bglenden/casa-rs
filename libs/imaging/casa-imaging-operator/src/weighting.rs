@@ -150,6 +150,16 @@ impl DensityGridShape {
         (cells as f64 * increment_rad) / cells as f64
     }
 
+    /// This shape for a single field (`fields: None`), used when weighing a
+    /// per-field cube density one field at a time (#1085).
+    #[must_use]
+    pub fn single_field(&self) -> Self {
+        Self {
+            fields: None,
+            ..self.clone()
+        }
+    }
+
     /// The density plane a sample on plane `plane` of one generation, from
     /// field key `field`, grids into and reads: under a per-field generation
     /// `plane` of its field's planes (`None` for a field without densities
@@ -308,6 +318,13 @@ impl DensityGrid {
         }
     }
 
+    /// Zero every cell and plane weight sum so this grid's allocation can be
+    /// reused for another field's cube density (#1085).
+    pub fn clear(&mut self) {
+        self.cells.fill(0.0);
+        self.sum_weights.fill(0.0);
+    }
+
     /// Add one block of density samples.
     ///
     /// Blocks carry one polarization whose weight is CASA's unpolarized input
@@ -382,7 +399,8 @@ impl DensityGrid {
 
     /// Briggs factors `f² = (5·10^{−robust})² / (Σd² / Σd)` per plane, with
     /// `Σd` the density sum (standard) or twice the input weight sum (cube),
-    /// and `d² = 1` (`rmode = "norm"`).
+    /// and `d² = 1` (`rmode = "norm"`). A cube plane with no input weight
+    /// sum uses `f² = 1` and `d² = 0`, as in `BriggsCubeWeightor`.
     #[must_use]
     pub fn robust_factors(&self, robust: f64) -> RobustFactors {
         let cells = self.shape.width * self.shape.height;
@@ -396,6 +414,8 @@ impl DensityGrid {
                 };
                 if sum > 0.0 && square_sum > 0.0 {
                     (5.0 * 10_f64.powf(-robust)).powi(2) / (square_sum / sum)
+                } else if self.shape.rule == DensityCellRule::Cube && sum <= 0.0 {
+                    1.0
                 } else {
                     0.0
                 }
@@ -405,6 +425,7 @@ impl DensityGrid {
             robust,
             f2,
             d2: 1.0,
+            cube_zero_sum: self.shape.rule == DensityCellRule::Cube,
         }
     }
 
@@ -419,18 +440,20 @@ impl DensityGrid {
             robust,
             f2: vec![f2; self.shape.total_planes()],
             d2: f64::from((2.0 * (noise_jy * noise_jy)) as f32),
+            cube_zero_sum: false,
         }
     }
 }
 
-/// CASA's Briggs factors for one robustness: `f²` per density plane and the
-/// offset `d²`, so that a sample whose cell has density `D` weighs
+/// CASA's Briggs factors for one robustness, with `f²` and `d²` applied
+/// per plane so that a sample whose cell has density `D` weighs
 /// `w / (D·f² + d²)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RobustFactors {
     robust: f64,
     f2: Vec<f64>,
     d2: f64,
+    cube_zero_sum: bool,
 }
 
 impl RobustFactors {
@@ -446,10 +469,23 @@ impl RobustFactors {
         self.f2[plane]
     }
 
-    /// `d²`: 1 for normalized Briggs, `2·noise²` for absolute Briggs.
+    /// The regular `d²` offset, 1 for normalized Briggs or `2·noise²` for
+    /// absolute Briggs. Use [`Self::offset_for_weight_sum`] for a specific
+    /// density plane.
     #[must_use]
     pub const fn offset(&self) -> f64 {
         self.d2
+    }
+
+    /// The effective `d²` offset of a density plane. Pass its input weight
+    /// sum from [`DensityGrid::sum_weights`].
+    #[must_use]
+    pub fn offset_for_weight_sum(&self, sum_weight: f64) -> f64 {
+        if self.cube_zero_sum && sum_weight <= 0.0 {
+            0.0
+        } else {
+            self.offset()
+        }
     }
 }
 
@@ -541,6 +577,10 @@ pub enum WeightingGeneration {
         /// Gaussian uv taper.
         taper: Option<Taper>,
     },
+    /// Per-(row, native channel) cube imaging weights evaluated in field order
+    /// from one field's density cube at a time (#1085), read via
+    /// [`crate::WeightSlots::StoredCube`].
+    StoredCube,
 }
 
 impl WeightingGeneration {
@@ -601,16 +641,29 @@ impl WeightingGeneration {
         })
     }
 
+    /// Take back the underlying [`DensityGrid`] so its allocation can be
+    /// reused for the next field (#1085).
+    #[must_use]
+    pub fn into_density_grid(self) -> Option<DensityGrid> {
+        match self {
+            Self::Density { grid, .. } => Some(grid),
+            Self::Natural { .. } | Self::Radial { .. } | Self::StoredCube => None,
+        }
+    }
+
     /// The padding of a per-channel density generation (CASA
     /// `BriggsCubeWeightor`), whose output samples take the nearest native
     /// channel's weight; `None` when native weights are interpolated
-    /// linearly (`VisImagingWeight`).
+    /// linearly (`VisImagingWeight`) or read from [`Self::StoredCube`].
     pub(crate) fn cube_padding(&self) -> Option<u32> {
         match self {
             Self::Density { grid, .. } if grid.shape.rule == DensityCellRule::Cube => {
                 Some(grid.shape.padding)
             }
-            Self::Natural { .. } | Self::Radial { .. } | Self::Density { .. } => None,
+            Self::Natural { .. }
+            | Self::Radial { .. }
+            | Self::Density { .. }
+            | Self::StoredCube => None,
         }
     }
 
@@ -622,7 +675,7 @@ impl WeightingGeneration {
     pub fn density_plane(&self, plane: u32, field: u32) -> Option<u32> {
         match self {
             Self::Density { grid, .. } => grid.shape.density_plane(plane, field),
-            Self::Natural { .. } | Self::Radial { .. } => Some(plane),
+            Self::Natural { .. } | Self::Radial { .. } | Self::StoredCube => Some(plane),
         }
     }
 
@@ -646,6 +699,7 @@ impl WeightingGeneration {
         let (weighted, taper) = match self {
             Self::Natural { taper } => (input, *taper),
             Self::Radial { taper } => (density_uv.radial_distance() * input, *taper),
+            Self::StoredCube => return 0.0,
             Self::Density {
                 grid,
                 robust,
@@ -671,7 +725,9 @@ impl WeightingGeneration {
                         let distance = bandwidth.map_or(1.0, |bandwidth| {
                             bandwidth.uv_distance_factor(&grid.shape, placement.u, placement.v)
                         });
-                        input / (density * factors.factor(plane) / distance + factors.offset())
+                        input
+                            / (density * factors.factor(plane) / distance
+                                + factors.offset_for_weight_sum(grid.sum_weights[plane]))
                     }
                 };
                 (weighted, *taper)

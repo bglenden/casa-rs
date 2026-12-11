@@ -99,10 +99,13 @@ impl CalibrationSpecification<'_> {
                 None,
                 self.uniform,
                 CalibrationOutputMode::Update,
-                Some(PriorCalibrationTool {
-                    legacy_iterator,
-                    selection,
-                }),
+                (
+                    Some(PriorCalibrationTool {
+                        legacy_iterator,
+                        selection,
+                    }),
+                    crate::calibration_service::GencalServiceOptions::default(),
+                ),
             )?;
         }
         Ok(())

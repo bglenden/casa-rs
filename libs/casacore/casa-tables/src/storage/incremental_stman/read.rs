@@ -168,9 +168,44 @@ pub(crate) fn read_ism_file_columns(
     Ok(result)
 }
 
-pub(crate) fn read_ism_scalar_column_rows(
+enum LoadedIsmLayout<'a> {
+    Retained(&'a retained::SelectedIsmLayout),
+    Parsed(retained::SelectedIsmLayout),
+}
+
+impl LoadedIsmLayout<'_> {
+    fn header(&self) -> &IsmHeader {
+        match self {
+            Self::Retained(layout) => &layout.header,
+            Self::Parsed(layout) => &layout.header,
+        }
+    }
+
+    fn index(&self) -> &IsmIndex {
+        match self {
+            Self::Retained(layout) => &layout.index,
+            Self::Parsed(layout) => &layout.index,
+        }
+    }
+}
+
+fn load_ism_layout<'a>(
+    file: &mut DataFile,
+    dm_blob: &[u8],
+    retained: Option<&'a RetainedIsmLayout>,
+) -> Result<LoadedIsmLayout<'a>, StorageError> {
+    if let Some(layout) = retained.and_then(|layout| layout.for_file(file)) {
+        return Ok(LoadedIsmLayout::Retained(layout));
+    }
+    Ok(LoadedIsmLayout::Parsed(retained::SelectedIsmLayout::read(
+        file, dm_blob,
+    )?))
+}
+
+pub(in crate::storage) fn read_ism_scalar_column_rows(
     file_path: &Path,
     dm_blob: &[u8],
+    retained: Option<&RetainedIsmLayout>,
     col_descs: &[&ColumnDescContents],
     target_col_idx: usize,
     selected_rows: &[usize],
@@ -201,6 +236,7 @@ pub(crate) fn read_ism_scalar_column_rows(
     let values_by_column = read_ism_scalar_columns_rows_uncached(
         file_path,
         dm_blob,
+        retained,
         col_descs,
         selected_rows,
         preserve_defaults,
@@ -220,9 +256,10 @@ pub(crate) fn read_ism_scalar_column_rows(
 
 /// Fill selected direct fixed-shape f64 cells from their original ISM buckets.
 /// The caller owns the packed output; only the current bucket is retained.
-pub(crate) fn fill_ism_f64_array_rows(
+pub(in crate::storage) fn fill_ism_f64_array_rows(
     file_path: &Path,
     dm_blob: &[u8],
+    retained: Option<&RetainedIsmLayout>,
     col_descs: &[&ColumnDescContents],
     target_col_idx: usize,
     selected_rows: &[usize],
@@ -255,35 +292,39 @@ pub(crate) fn fill_ism_f64_array_rows(
     if selected_rows.is_empty() {
         return Ok(axis0_count);
     }
-    let _dm_name = parse_ism_dm_blob(dm_blob)?;
     let mut file = DataFile::open(file_path)?;
-    let header = parse_ism_header(&mut file)?;
-    let index = parse_ism_index(&mut file, &header)?;
+    let layout = load_ism_layout(&mut file, dm_blob, retained)?;
+    let header = layout.header();
+    let index = layout.index();
     let mut requests: Vec<_> = selected_rows.iter().copied().enumerate().collect();
     requests.sort_unstable_by_key(|&(_, row)| row);
     let mut cached_interval = None;
+    let mut cached_bucket_start = 0usize;
+    let mut cached_bucket_end = 0usize;
     let mut cached_bucket = None;
     for (output_row, row) in requests {
-        let interval = index.rows.partition_point(|&start| start <= row as u64);
-        if interval == 0 || interval >= index.rows.len() {
-            return Err(StorageError::FormatMismatch(format!(
-                "ISM index has no bucket for row {row}"
-            )));
-        }
-        let interval = interval - 1;
-        if cached_interval != Some(interval) {
+        if cached_interval.is_none() || row < cached_bucket_start || row >= cached_bucket_end {
+            let interval = index.rows.partition_point(|&start| start <= row as u64);
+            if interval == 0 || interval >= index.rows.len() {
+                return Err(StorageError::FormatMismatch(format!(
+                    "ISM index has no bucket for row {row}"
+                )));
+            }
+            let interval = interval - 1;
             let bucket_nr = *index.bucket_nrs.get(interval).ok_or_else(|| {
                 StorageError::FormatMismatch("ISM selected array bucket is missing".into())
             })?;
-            let raw = read_ism_bucket(&mut file, &header, bucket_nr)?;
+            let raw = read_ism_bucket(&mut file, header, bucket_nr)?;
             cached_bucket = Some(parse_ism_bucket(&raw, col_descs.len(), header.big_endian)?);
             cached_interval = Some(interval);
+            cached_bucket_start = index.rows[interval] as usize;
+            cached_bucket_end = index.rows[interval + 1] as usize;
         }
         let bucket = cached_bucket.as_ref().expect("selected ISM bucket loaded");
         let column_index = bucket.col_indices.get(target_col_idx).ok_or_else(|| {
             StorageError::FormatMismatch("ISM selected array value index is missing".into())
         })?;
-        let relative_row = u32::try_from(row as u64 - index.rows[interval]).map_err(|_| {
+        let relative_row = u32::try_from(row - cached_bucket_start).map_err(|_| {
             StorageError::FormatMismatch("ISM selected array relative row overflow".into())
         })?;
         let value_interval = get_interval(column_index, relative_row);
@@ -312,9 +353,10 @@ pub(crate) fn fill_ism_f64_array_rows(
 
 /// Read selected required scalar columns without expanding every physical
 /// column or every row in an incremental bucket.
-pub(crate) fn read_ism_required_scalar_columns_rows(
+pub(in crate::storage) fn read_ism_required_scalar_columns_rows(
     file_path: &Path,
     dm_blob: &[u8],
+    retained: Option<&RetainedIsmLayout>,
     all_col_descs: &[&ColumnDescContents],
     requested_col_descs: &[(usize, &ColumnDescContents)],
     selected_rows: &[usize],
@@ -323,6 +365,7 @@ pub(crate) fn read_ism_required_scalar_columns_rows(
     read_ism_required_scalar_columns_rows_reusing(
         file_path,
         dm_blob,
+        retained,
         all_col_descs,
         requested_col_descs,
         selected_rows,
@@ -331,15 +374,15 @@ pub(crate) fn read_ism_required_scalar_columns_rows(
     Ok(outputs)
 }
 
-pub(crate) fn read_ism_required_scalar_columns_rows_reusing(
+pub(in crate::storage) fn read_ism_required_scalar_columns_rows_reusing(
     file_path: &Path,
     dm_blob: &[u8],
+    retained: Option<&RetainedIsmLayout>,
     all_col_descs: &[&ColumnDescContents],
     requested_col_descs: &[(usize, &ColumnDescContents)],
     selected_rows: &[usize],
     outputs: &mut HashMap<String, RequiredScalarColumnData>,
 ) -> Result<(), StorageError> {
-    let _dm_name = parse_ism_dm_blob(dm_blob)?;
     for (_, col_desc) in requested_col_descs {
         let values =
             outputs
@@ -373,12 +416,16 @@ pub(crate) fn read_ism_required_scalar_columns_rows_reusing(
         }
     }
     if selected_rows.is_empty() || outputs.is_empty() {
+        if retained.is_none() {
+            let _dm_name = parse_ism_dm_blob(dm_blob)?;
+        }
         return Ok(());
     }
 
     let mut file = DataFile::open(file_path)?;
-    let header = parse_ism_header(&mut file)?;
-    let index = parse_ism_index(&mut file, &header)?;
+    let layout = load_ism_layout(&mut file, dm_blob, retained)?;
+    let header = layout.header();
+    let index = layout.index();
     let contiguous_rows = selected_rows
         .windows(2)
         .all(|rows| rows[1] == rows[0].saturating_add(1));
@@ -387,8 +434,7 @@ pub(crate) fn read_ism_required_scalar_columns_rows_reusing(
             .checked_add(selected_rows.len())
             .ok_or_else(|| StorageError::FormatMismatch("ISM row range overflow".to_string()))?;
         let mut row_index = selected_rows[0];
-        let mut output_start = 0usize;
-        while row_index < selected_end {
+        let mut interval_idx = {
             let interval = index
                 .rows
                 .partition_point(|&start| start <= row_index as u64);
@@ -397,7 +443,18 @@ pub(crate) fn read_ism_required_scalar_columns_rows_reusing(
                     "ISM index has no bucket for row {row_index}"
                 )));
             }
-            let interval_idx = interval - 1;
+            interval - 1
+        };
+        let mut output_start = 0usize;
+        while row_index < selected_end {
+            if interval_idx + 1 >= index.rows.len()
+                || (index.rows[interval_idx] as usize) > row_index
+                || (index.rows[interval_idx + 1] as usize) <= row_index
+            {
+                return Err(StorageError::FormatMismatch(format!(
+                    "ISM index has no bucket for row {row_index}"
+                )));
+            }
             let bucket_start = index.rows[interval_idx] as usize;
             let bucket_end = (index.rows[interval_idx + 1] as usize).min(selected_end);
             let bucket_nr = *index.bucket_nrs.get(interval_idx).ok_or_else(|| {
@@ -405,7 +462,7 @@ pub(crate) fn read_ism_required_scalar_columns_rows_reusing(
                     "ISM bucket number missing for row interval {interval_idx}"
                 ))
             })?;
-            let raw_bucket = read_ism_bucket(&mut file, &header, bucket_nr)?;
+            let raw_bucket = read_ism_bucket(&mut file, header, bucket_nr)?;
             let bucket = parse_ism_bucket(&raw_bucket, all_col_descs.len(), header.big_endian)?;
             let relative_start = row_index - bucket_start;
             let row_count = bucket_end - row_index;
@@ -431,6 +488,7 @@ pub(crate) fn read_ism_required_scalar_columns_rows_reusing(
             }
             row_index = bucket_end;
             output_start += row_count;
+            interval_idx += 1;
         }
         return Ok(());
     }
@@ -444,18 +502,22 @@ pub(crate) fn read_ism_required_scalar_columns_rows_reusing(
 
     let mut cached_interval = None;
     let mut cached_bucket_start = 0usize;
+    let mut cached_bucket_end = 0usize;
     let mut cached_bucket = None;
     for (row_index, out_idx) in requests {
-        let interval = index
-            .rows
-            .partition_point(|&start| start <= row_index as u64);
-        if interval == 0 || interval >= index.rows.len() {
-            return Err(StorageError::FormatMismatch(format!(
-                "ISM index has no bucket for row {row_index}"
-            )));
-        }
-        let interval_idx = interval - 1;
-        if cached_interval != Some(interval_idx) {
+        if cached_interval.is_none()
+            || row_index < cached_bucket_start
+            || row_index >= cached_bucket_end
+        {
+            let interval = index
+                .rows
+                .partition_point(|&start| start <= row_index as u64);
+            if interval == 0 || interval >= index.rows.len() {
+                return Err(StorageError::FormatMismatch(format!(
+                    "ISM index has no bucket for row {row_index}"
+                )));
+            }
+            let interval_idx = interval - 1;
             let bucket_nr = *index.bucket_nrs.get(interval_idx).ok_or_else(|| {
                 StorageError::FormatMismatch(format!(
                     "ISM bucket number missing for row interval {interval_idx}"
@@ -463,7 +525,8 @@ pub(crate) fn read_ism_required_scalar_columns_rows_reusing(
             })?;
             cached_interval = Some(interval_idx);
             cached_bucket_start = index.rows[interval_idx] as usize;
-            let raw_bucket = read_ism_bucket(&mut file, &header, bucket_nr)?;
+            cached_bucket_end = index.rows[interval_idx + 1] as usize;
+            let raw_bucket = read_ism_bucket(&mut file, header, bucket_nr)?;
             cached_bucket = Some(parse_ism_bucket(
                 &raw_bucket,
                 all_col_descs.len(),
@@ -640,19 +703,138 @@ pub(crate) fn read_ism_scalar_column(
     Ok(Some(values))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn fill_ism_optional_scalar_range(
+    bucket: &IsmBucket,
+    col_desc: &ColumnDescContents,
+    col_idx: usize,
+    source_row_start: usize,
+    output_row_start: usize,
+    row_count: usize,
+    decode: IsmScalarCellDecode,
+    column_values: &mut [Option<ScalarValue>],
+) -> Result<(), StorageError> {
+    if col_idx >= bucket.col_indices.len() {
+        let value = decode_ism_scalar_bucket_cell(bucket, col_desc, col_idx, 0, decode)?;
+        column_values[output_row_start..output_row_start + row_count].fill(value);
+        return Ok(());
+    }
+    let col_index = &bucket.col_indices[col_idx];
+    let source_end = source_row_start + row_count;
+    let mut source_row = source_row_start;
+    let mut output_row = output_row_start;
+    while source_row < source_end {
+        let interval = get_interval(col_index, source_row as u32);
+        let run_end = col_index
+            .row_nrs
+            .get(interval + 1)
+            .map_or(source_end, |row| *row as usize)
+            .min(source_end);
+        if run_end <= source_row {
+            return Err(StorageError::FormatMismatch(format!(
+                "ISM column '{}' has non-increasing bucket row index at relative row {source_row}",
+                col_desc.col_name
+            )));
+        }
+        let run_rows = run_end - source_row;
+        let value =
+            decode_ism_scalar_bucket_cell(bucket, col_desc, col_idx, source_row as u32, decode)?;
+        column_values[output_row..output_row + run_rows].fill(value);
+        source_row = run_end;
+        output_row += run_rows;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_ism_optional_scalar_contiguous_rows(
+    file: &mut DataFile,
+    header: &IsmHeader,
+    index: &IsmIndex,
+    col_descs: &[&ColumnDescContents],
+    col_info: &[Option<CasacoreDataType>],
+    selected_rows: &[usize],
+    preserve_defaults: bool,
+    values_by_column: &mut [Vec<Option<ScalarValue>>],
+) -> Result<(), StorageError> {
+    let selected_end = selected_rows[0]
+        .checked_add(selected_rows.len())
+        .ok_or_else(|| StorageError::FormatMismatch("ISM row range overflow".to_string()))?;
+    let mut row_index = selected_rows[0];
+    let mut interval_idx = {
+        let interval = index
+            .rows
+            .partition_point(|&start| start <= row_index as u64);
+        if interval == 0 || interval >= index.rows.len() {
+            return Err(StorageError::FormatMismatch(format!(
+                "ISM index has no bucket for row {row_index}"
+            )));
+        }
+        interval - 1
+    };
+    let mut output_start = 0usize;
+    let big_endian = header.big_endian;
+    while row_index < selected_end {
+        if interval_idx + 1 >= index.rows.len()
+            || (index.rows[interval_idx] as usize) > row_index
+            || (index.rows[interval_idx + 1] as usize) <= row_index
+        {
+            return Err(StorageError::FormatMismatch(format!(
+                "ISM index has no bucket for row {row_index}"
+            )));
+        }
+        let bucket_start = index.rows[interval_idx] as usize;
+        let bucket_end = (index.rows[interval_idx + 1] as usize).min(selected_end);
+        let bucket_nr = *index.bucket_nrs.get(interval_idx).ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "ISM bucket number missing for row interval {interval_idx}"
+            ))
+        })?;
+        let raw_bucket = read_ism_bucket(file, header, bucket_nr)?;
+        let bucket = parse_ism_bucket(&raw_bucket, col_descs.len(), big_endian)?;
+        let relative_start = row_index - bucket_start;
+        let row_count = bucket_end - row_index;
+        for (col_idx, ((col_desc, scalar_dt), column_values)) in col_descs
+            .iter()
+            .zip(col_info.iter())
+            .zip(values_by_column.iter_mut())
+            .enumerate()
+        {
+            if let Some(dt) = *scalar_dt {
+                fill_ism_optional_scalar_range(
+                    &bucket,
+                    col_desc,
+                    col_idx,
+                    relative_start,
+                    output_start,
+                    row_count,
+                    IsmScalarCellDecode {
+                        dt,
+                        big_endian,
+                        preserve_defaults,
+                    },
+                    column_values,
+                )?;
+            }
+        }
+        row_index = bucket_end;
+        output_start += row_count;
+        interval_idx += 1;
+    }
+    Ok(())
+}
+
 pub(super) fn read_ism_scalar_columns_rows_uncached(
     file_path: &Path,
     dm_blob: &[u8],
+    retained: Option<&RetainedIsmLayout>,
     col_descs: &[&ColumnDescContents],
     selected_rows: &[usize],
     preserve_defaults: bool,
 ) -> Result<Vec<Vec<Option<ScalarValue>>>, StorageError> {
-    let _dm_name = parse_ism_dm_blob(dm_blob)?;
-    let mut file = DataFile::open(file_path)?;
-    let header = parse_ism_header(&mut file)?;
-    let index = parse_ism_index(&mut file, &header)?;
-    let big_endian = header.big_endian;
-
+    if selected_rows.is_empty() {
+        return Ok(vec![Vec::new(); col_descs.len()]);
+    }
     let col_info: Vec<Option<CasacoreDataType>> = col_descs
         .iter()
         .map(|col_desc| {
@@ -666,6 +848,32 @@ pub(super) fn read_ism_scalar_columns_rows_uncached(
         })
         .collect::<Result<_, StorageError>>()?;
 
+    let mut file = DataFile::open(file_path)?;
+    let layout = load_ism_layout(&mut file, dm_blob, retained)?;
+    let header = layout.header();
+    let index = layout.index();
+    let big_endian = header.big_endian;
+    let mut values_by_column = (0..col_descs.len())
+        .map(|_| vec![None; selected_rows.len()])
+        .collect::<Vec<_>>();
+
+    if selected_rows
+        .windows(2)
+        .all(|rows| rows[1] == rows[0].saturating_add(1))
+    {
+        fill_ism_optional_scalar_contiguous_rows(
+            &mut file,
+            header,
+            index,
+            col_descs,
+            &col_info,
+            selected_rows,
+            preserve_defaults,
+            &mut values_by_column,
+        )?;
+        return Ok(values_by_column);
+    }
+
     let mut requests: Vec<(usize, usize)> = selected_rows
         .iter()
         .copied()
@@ -678,31 +886,30 @@ pub(super) fn read_ism_scalar_columns_rows_uncached(
     let mut cached_bucket_start = 0usize;
     let mut cached_bucket_end = 0usize;
     let mut cached_bucket: Option<IsmBucket> = None;
-    let mut values_by_column = (0..col_descs.len())
-        .map(|_| vec![None; selected_rows.len()])
-        .collect::<Vec<_>>();
 
     for (row_index, out_idx) in requests {
-        let interval = index
-            .rows
-            .partition_point(|&start| start <= row_index as u64);
-        if interval == 0 || interval >= index.rows.len() {
-            return Err(StorageError::FormatMismatch(format!(
-                "ISM index has no bucket for row {row_index}"
-            )));
-        }
-        let interval_idx = interval - 1;
-        if interval_idx >= index.bucket_nrs.len() {
-            return Err(StorageError::FormatMismatch(format!(
-                "ISM bucket number missing for row interval {interval_idx}"
-            )));
-        }
-
-        if cached_interval != Some(interval_idx) {
+        if cached_interval.is_none()
+            || row_index < cached_bucket_start
+            || row_index >= cached_bucket_end
+        {
+            let interval = index
+                .rows
+                .partition_point(|&start| start <= row_index as u64);
+            if interval == 0 || interval >= index.rows.len() {
+                return Err(StorageError::FormatMismatch(format!(
+                    "ISM index has no bucket for row {row_index}"
+                )));
+            }
+            let interval_idx = interval - 1;
+            if interval_idx >= index.bucket_nrs.len() {
+                return Err(StorageError::FormatMismatch(format!(
+                    "ISM bucket number missing for row interval {interval_idx}"
+                )));
+            }
             cached_interval = Some(interval_idx);
             cached_bucket_start = index.rows[interval_idx] as usize;
             cached_bucket_end = index.rows[interval_idx + 1] as usize;
-            let raw_bucket = read_ism_bucket(&mut file, &header, index.bucket_nrs[interval_idx])?;
+            let raw_bucket = read_ism_bucket(&mut file, header, index.bucket_nrs[interval_idx])?;
             cached_bucket = Some(parse_ism_bucket(&raw_bucket, col_descs.len(), big_endian)?);
         }
 

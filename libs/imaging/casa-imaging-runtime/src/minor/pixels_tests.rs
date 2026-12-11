@@ -86,8 +86,10 @@ fn analytic_domain_probe_visits_only_the_first_valid_polarization() {
             noise: NoiseEstimate::Fast,
             automask: true,
             primary_beam: Some(beam),
+            saved_primary_beam: None,
             residual_pixel_mask: true,
             pbmask: 0.2,
+            retain_end_residual: false,
         };
         let normal = completion.normal_state();
         DOMAIN_BEAM_PROBES.with(|count| count.set(0));
@@ -261,13 +263,24 @@ fn automatic_mask_reads_the_saved_taylor_residual_in_image_units() {
         noise: NoiseEstimate::Fast,
         automask: true,
         primary_beam: None,
+        saved_primary_beam: None,
         residual_pixel_mask: false,
         pbmask: 0.0,
+        retain_end_residual: false,
     };
     let read = |setup: &MinorCycleSetup| {
-        super::super::taylor_principal_residual(completion.normal_state(), setup, 0, peak)
-            .unwrap()
-            .0[peak]
+        super::super::taylor_principal_residual(
+            completion.normal_state(),
+            setup,
+            PlaneKey {
+                domain: 0,
+                channel: 0,
+                polarization: 0,
+            },
+            peak,
+        )
+        .unwrap()
+        .0[peak]
     };
     assert_eq!(read(&setup), 2.0);
     setup.saved_weighted_residual = false;

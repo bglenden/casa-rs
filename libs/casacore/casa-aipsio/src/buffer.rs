@@ -87,6 +87,7 @@ pub fn detect_aipsio_byte_order(data: &[u8]) -> AipsIoObjectResult<ByteOrder> {
 /// through the same implementation used by stream-backed AipsIO.
 pub struct AipsIoSliceReader {
     io: AipsIo,
+    len: u64,
 }
 
 impl AipsIoSliceReader {
@@ -95,6 +96,7 @@ impl AipsIoSliceReader {
         validate_root_frame(data, byte_order).map_err(AipsIoObjectError::InvalidFrame)?;
         Ok(Self {
             io: AipsIo::new_read_only_with_order(Cursor::new(data.to_vec()), byte_order),
+            len: data.len() as u64,
         })
     }
 
@@ -151,10 +153,10 @@ impl AipsIoSliceReader {
     /// Read a nested `Block<uInt>` object.
     pub fn read_block_u32(&mut self) -> AipsIoObjectResult<Vec<u32>> {
         self.getstart("Block")?;
-        let count = self.read_u32()? as usize;
-        let mut values = Vec::with_capacity(count);
-        for _ in 0..count {
-            values.push(self.read_u32()?);
+        let count = self.block_len(4)?;
+        let mut values = vec![0; count];
+        for chunk in values.chunks_mut(1024) {
+            self.io.get_u32_into(chunk)?;
         }
         self.getend()?;
         Ok(values)
@@ -163,13 +165,29 @@ impl AipsIoSliceReader {
     /// Read a nested `Block<Int64>` object.
     pub fn read_block_u64(&mut self) -> AipsIoObjectResult<Vec<u64>> {
         self.getstart("Block")?;
-        let count = self.read_u32()? as usize;
-        let mut values = Vec::with_capacity(count);
-        for _ in 0..count {
-            values.push(self.read_u64()?);
+        let count = self.block_len(8)?;
+        let mut values = vec![0; count];
+        for chunk in values.chunks_mut(512) {
+            self.io.get_u64_into(chunk)?;
         }
         self.getend()?;
         Ok(values)
+    }
+
+    fn block_len(&mut self, width: u32) -> AipsIoObjectResult<usize> {
+        let count = self.read_u32()?;
+        let bytes = count
+            .checked_mul(width)
+            .ok_or(AipsIoObjectError::LengthOverflow)?;
+        if u64::from(bytes) > self.len.saturating_sub(self.io.getpos()?)
+            || self
+                .io
+                .remaining_object_bytes()?
+                .is_some_and(|remaining| bytes > remaining)
+        {
+            return Err(AipsIoObjectError::ReadBeyondEndOfObject);
+        }
+        Ok(count as usize)
     }
 }
 
@@ -246,9 +264,16 @@ mod tests {
             writer.putstart("Outer", 2).unwrap();
             writer.put_i32(-7);
             writer.putstart("Block", 1).unwrap();
-            writer.put_u32(2);
-            writer.put_u64(11);
-            writer.put_u64(13);
+            writer.put_u32(1303);
+            for value in 0..1303_u32 {
+                writer.put_u32(u32::MAX - value);
+            }
+            writer.putend().unwrap();
+            writer.putstart("Block", 1).unwrap();
+            writer.put_u32(827);
+            for value in 0..827_u64 {
+                writer.put_u64(u64::MAX - value);
+            }
             writer.putend().unwrap();
             writer.putend().unwrap();
             let bytes = writer.into_bytes();
@@ -257,7 +282,20 @@ mod tests {
             let mut reader = AipsIoSliceReader::from_detected(&bytes).unwrap();
             assert_eq!(reader.getstart("Outer").unwrap(), 2);
             assert_eq!(reader.read_i32().unwrap(), -7);
-            assert_eq!(reader.read_block_u64().unwrap(), vec![11, 13]);
+            assert!(
+                reader
+                    .read_block_u32()
+                    .unwrap()
+                    .into_iter()
+                    .eq((0..1303).map(|n| u32::MAX - n))
+            );
+            assert!(
+                reader
+                    .read_block_u64()
+                    .unwrap()
+                    .into_iter()
+                    .eq((0..827).map(|n| u64::MAX - n))
+            );
             reader.getend().unwrap();
         }
     }
@@ -280,6 +318,43 @@ mod tests {
             reader.getend(),
             Err(AipsIoObjectError::IncompleteObjectRead)
         ));
+
+        let mut writer = AipsIoBufferWriter::new(ByteOrder::BigEndian);
+        writer.putstart("Block", 1).unwrap();
+        writer.put_u32(3);
+        writer.put_u32(42);
+        writer.putend().unwrap();
+        let bytes = writer.into_bytes();
+        let mut reader = AipsIoSliceReader::from_detected(&bytes).unwrap();
+        assert!(matches!(
+            reader.read_block_u32(),
+            Err(AipsIoObjectError::ReadBeyondEndOfObject)
+        ));
+    }
+
+    #[test]
+    fn a_nested_block_cannot_claim_more_bytes_than_the_input() {
+        let mut writer = AipsIoBufferWriter::new(ByteOrder::BigEndian);
+        writer.putstart("Outer", 1).unwrap();
+        writer.putstart("Block", 1).unwrap();
+        writer.put_u32(1);
+        writer.put_u32(42);
+        writer.putend().unwrap();
+        writer.putend().unwrap();
+        let mut bytes = writer.into_bytes();
+        let name = bytes.windows(5).position(|part| part == b"Block").unwrap();
+        let count_at = name + 5 + 4; // Type name and version.
+        let length_at = name - 8; // Object length and type name length.
+        bytes[count_at..count_at + 4].copy_from_slice(&1024_u32.to_be_bytes());
+        for frame_length in [1024 * 4 + 21, MAGIC_VALUE] {
+            bytes[length_at..length_at + 4].copy_from_slice(&frame_length.to_be_bytes());
+            let mut reader = AipsIoSliceReader::from_detected(&bytes).unwrap();
+            reader.getstart("Outer").unwrap();
+            assert!(matches!(
+                reader.read_block_u32(),
+                Err(AipsIoObjectError::ReadBeyondEndOfObject)
+            ));
+        }
     }
 
     #[test]

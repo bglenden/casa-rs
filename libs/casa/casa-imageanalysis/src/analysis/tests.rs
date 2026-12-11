@@ -51,6 +51,68 @@ fn parse_indices_expands_casa_range() {
 }
 
 #[test]
+fn immath_preserves_the_beams_of_selected_channels_and_stokes() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("iquv.image");
+    let output = root.path().join("q.image");
+    let mut coordinates = CoordinateSystem::new();
+    coordinates.add_coordinate(DirectionCoordinate::new(
+        DirectionRef::J2000,
+        Projection::new(ProjectionType::SIN),
+        [1.2, -0.4],
+        [-2.0e-6, 2.0e-6],
+        [1.0, 0.0],
+    ));
+    coordinates.add_coordinate(StokesCoordinate::new(vec![
+        StokesType::I,
+        StokesType::Q,
+        StokesType::U,
+        StokesType::V,
+    ]));
+    coordinates.add_coordinate(SpectralCoordinate::new(
+        FrequencyRef::LSRK,
+        230.0e9,
+        2.0e6,
+        0.0,
+        230.0e9,
+    ));
+    let beams = ImageBeamSet::from_grid(
+        (0..3)
+            .map(|chan| {
+                (0..4)
+                    .map(|pol| GaussianBeam::new((2 + 4 * chan + pol) as f64 * 1e-6, 1e-6, 0.0))
+                    .collect()
+            })
+            .collect(),
+    );
+    let mut image = PagedImage::<f32>::create(vec![3, 2, 4, 3], coordinates, &source).unwrap();
+    image
+        .set_image_info(&ImageInfo {
+            beam_set: beams.clone(),
+            ..ImageInfo::default()
+        })
+        .unwrap();
+    image.save().unwrap();
+    drop(image);
+
+    let result = immath(&ImmathRequest {
+        imagename: vec![source],
+        outfile: output.clone(),
+        expr: "IM0".into(),
+        stokes: Some("Q".into()),
+        chans: Some("1~2".into()),
+        ..ImmathRequest::default()
+    })
+    .unwrap();
+    assert_eq!(result.shape, [3, 2, 1, 2]);
+    let image = PagedImage::<f32>::open(&output).unwrap();
+    let selected = image.image_info().unwrap().beam_set;
+    assert_eq!(selected.shape(), (2, 1));
+    assert_eq!(selected.beam(0, 0), beams.beam(1, 1));
+    assert_eq!(selected.beam(1, 0), beams.beam(2, 1));
+}
+
+#[test]
 fn image_analysis_task_dispatch_roundtrips_real_image_products() {
     let temp = tempfile::tempdir().unwrap();
     let source_path = temp.path().join("source.image");
@@ -610,6 +672,24 @@ fn fits_import_export_roundtrip_preserves_pixels_wcs_units_beam_and_object() {
     ] {
         assert_fits_key_matches(&first_fits, &second_fits, key);
     }
+}
+
+#[test]
+fn exportfits_treats_the_parent_as_a_literal_filesystem_path() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source.image");
+    create_spectral_test_image(&source);
+    let parent = root.path().join("reference [images] (staging)");
+    std::fs::create_dir(&parent).unwrap();
+    let destination = parent.join("image.fits");
+    export_fits(&source, &destination, false, false).unwrap();
+    let reader_path = root.path().join("readback.fits");
+    std::fs::copy(&destination, &reader_path).unwrap();
+    let fits = casa_images::read_fits_image(&reader_path).unwrap();
+    assert_eq!(fits.shape, [2, 2, 3]);
+    assert_eq!(fits.units, "Jy/beam");
+    assert_eq!(fits.pixels[[1, 1, 2]], 12.0);
+    assert_eq!(std::fs::read_dir(parent).unwrap().count(), 1);
 }
 
 /// A 2 by 2 FITS sky image of float pixels whose header holds `cards`,

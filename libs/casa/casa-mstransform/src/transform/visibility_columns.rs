@@ -133,15 +133,31 @@ impl VisibilityColumns {
         })
     }
 
-    pub(super) fn align_scalar_weights(&self, weight: &mut ArrayValue, sigma: &mut ArrayValue) {
+    pub(super) fn align_scalar_weights_slices(&self, weight: &mut [f32], sigma: &mut [f32]) {
         if self.corrected_becomes_data() {
-            if let ArrayValue::Float32(values) = weight {
-                *sigma = ArrayValue::Float32(values.mapv(sigma_from_weight));
+            for (dst_sigma, &src_weight) in sigma.iter_mut().zip(weight.iter()) {
+                *dst_sigma = sigma_from_weight(src_weight);
             }
-        } else if !self.preserves_both_scalars()
-            && let ArrayValue::Float32(values) = sigma
-        {
-            *weight = ArrayValue::Float32(values.mapv(weight_from_sigma));
+        } else if !self.preserves_both_scalars() {
+            for (dst_weight, &src_sigma) in weight.iter_mut().zip(sigma.iter()) {
+                *dst_weight = weight_from_sigma(src_sigma);
+            }
+        }
+    }
+
+    pub(super) fn align_scalar_weights(&self, weight: &mut ArrayValue, sigma: &mut ArrayValue) {
+        if let (ArrayValue::Float32(weight_arr), ArrayValue::Float32(sigma_arr)) = (weight, sigma) {
+            if let (Some(w), Some(s)) = (weight_arr.as_slice_mut(), sigma_arr.as_slice_mut())
+                && w.len() == s.len()
+            {
+                self.align_scalar_weights_slices(w, s);
+                return;
+            }
+            if self.corrected_becomes_data() {
+                *sigma_arr = weight_arr.mapv(sigma_from_weight);
+            } else if !self.preserves_both_scalars() {
+                *weight_arr = sigma_arr.mapv(weight_from_sigma);
+            }
         }
     }
 

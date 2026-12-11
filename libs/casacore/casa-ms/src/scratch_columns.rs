@@ -168,7 +168,7 @@ pub(crate) fn unbounded_destination(main: &Table, column: &str, created: bool) -
     };
     if !BOUNDED_WRITE_MANAGERS.contains(&manager.dm_type.as_str()) {
         return Some(format!(
-            "{storage}; only TiledShapeStMan and TiledColumnStMan columns are written in place"
+            "{storage}; this layout has no bounded selected-row write"
         ));
     }
     (created && manager.columns.len() != 1)

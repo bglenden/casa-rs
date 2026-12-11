@@ -40,13 +40,13 @@ pub use compiled_problem::{
 
 pub use geometry::{
     AxisOrder, CentreLaws, CompileGeometryError, CompiledGeometry, CompiledImageDomain,
-    DirectionCoordinateSpec, DirectionFrame, DopplerConvention, Epoch, FacetLayout, FacetWindow,
-    FrequencyFrame, GeometryInput, ImageAxis, ImageDomainRole, ImageDomainSpec, ImageShape,
-    ItrfPosition, MissingPointingPolicy, ObservationPointingLaw, PhaseCentreLaw, PointingCentreLaw,
-    PointingDirectionColumn, PointingDirectionSemantic, PointingExtrapolation,
-    PointingInterpolation, PointingTimeSampling, PsfPhaseCentreLaw, RestFrequency, SkyDirection,
-    SourceLsrkGrid, SpectralCoordinateSpec, SpectralFrameAnchor, SpectralWcs, TimeScale, UvwAxes,
-    UvwCoordinateLaw, UvwUnit, VisibilityPhaseConvention,
+    DirectionCoordinateSpec, DirectionFrame, DomainGridderOverride, DopplerConvention, Epoch,
+    FacetLayout, FacetWindow, FrequencyFrame, GeometryInput, ImageAxis, ImageDomainRole,
+    ImageDomainSpec, ImageShape, ItrfPosition, MissingPointingPolicy, ObservationPointingLaw,
+    PhaseCentreLaw, PointingCentreLaw, PointingDirectionColumn, PointingDirectionSemantic,
+    PointingExtrapolation, PointingInterpolation, PointingTimeSampling, PsfPhaseCentreLaw,
+    RestFrequency, SkyDirection, SourceLsrkGrid, SpectralCoordinateSpec, SpectralFrameAnchor,
+    SpectralWcs, TimeScale, UvwAxes, UvwCoordinateLaw, UvwUnit, VisibilityPhaseConvention,
 };
 pub use image_size::optimum_image_size;
 pub use restoring_beam::{FixedRestoringBeam, InvalidRestoringBeam};

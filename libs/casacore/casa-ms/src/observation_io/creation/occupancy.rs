@@ -16,7 +16,7 @@ use super::combine::Combined;
 use super::inputs::Input;
 use super::lockstep::{Sizing, WEIGHTS};
 use super::memory::{Ledger, grid_bytes};
-use super::msv2_rows::{Occupancy, Spans, acquired};
+use super::msv2_rows::{Occupancy, RowMap, Spans, acquired};
 use super::{PaddingRows, lockstep};
 use crate::observation_io::update::request_error;
 
@@ -364,7 +364,7 @@ fn acquisitions(
             ledger.during("a weights batch", batch, |_| {
                 count += contributor(
                     (source, *id, &groups, budget),
-                    (combination, baselines, &map.antennas),
+                    (combination, baselines, map),
                     &mut filled,
                     (&contributors[..position], *input),
                 )?;
@@ -378,10 +378,10 @@ fn acquisitions(
 /// The acquisitions of one contributor (input `input`, partition `id` of
 /// `observation`, read in batches of `budget`), each marked in `filled`
 /// when it is not empty and refused where it is already marked, naming the
-/// `earlier` contributors; antennas are the output's through `antennas`.
+/// `earlier` contributors; baselines are the output's through `map`.
 fn contributor(
     (source, id, groups, budget): (&Input, casa_observation::PartitionId, &[String], usize),
-    (combination, baselines, antennas): (&Combination, &[OrderedBaseline], &[i32]),
+    (combination, baselines, map): (&Combination, &[OrderedBaseline], &RowMap),
     filled: &mut [u64],
     (earlier, input): (&[(usize, casa_observation::PartitionId)], usize),
 ) -> Result<usize, ObservationError> {
@@ -418,13 +418,7 @@ fn contributor(
                     continue;
                 }
                 let time = combination.time(stored_time)?;
-                let antenna = |antenna: casa_observation::AntennaId| {
-                    casa_observation::AntennaId(antennas[antenna.0 as usize] as u32)
-                };
-                let remapped = OrderedBaseline {
-                    antenna1: antenna(baseline.antenna1),
-                    antenna2: antenna(baseline.antenna2),
-                };
+                let (remapped, _) = map.baseline(baseline);
                 let b = baselines
                     .binary_search(&remapped)
                     .map_err(|_| request_error("a batch's baseline is not on its grid"))?;

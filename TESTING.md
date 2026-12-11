@@ -159,7 +159,7 @@ checks public SIGINT, retry, aggregate backups and per-partition HISTORY.
 
 ```sh
 "$CASA_RS_CASA_PYTHON" tools/casa-compat/applycal_mms_oracle.py \
-    --work target/mms-applycal --native-bin target/debug/calibrate --interruptions
+    --work target/mms-applycal --interruptions
 ```
 
 The legacy solver SIGINT tests use fresh independent CASA 6.7.6.14 products.
@@ -248,6 +248,24 @@ Repeat the flag for additional paths within that suite's fixture directory.
 For timing, use release task binaries and `--trials 3`. Trials alternate the
 implementation order. The JSONL output records public task call times separately
 from setup and verification. Compare runs with passing assertions on both sides.
+
+**Unified release-qualification upstream runner.** All vendored CASA 6.7.6.14
+task and tool modules across the `binding`, `calibration`, `image`, `image-tool`,
+and `ms` families can be discovered and run together against
+`resources/casa-compat/upstream-release-scope.json`:
+
+```bash
+python3 tools/casa-compat/run_upstream_release_suites.py --list
+"$CASA_RS_CASA_PYTHON" tools/casa-compat/run_upstream_release_suites.py \
+  --casatestdata "$CASA_RS_TESTDATA_ROOT" --out target/upstream-release-suites
+```
+
+Pass `--no-casa` to run suites whose fixture setup and assertions are covered by
+`casars` using lightweight in-memory `casatools`/`casatasks`/`casaconfig` shims
+without an installed CASA runtime (or `--implementation both` to run CASA
+6.7.6.14 side-by-side). Each run retains per-suite logs, JUnit XMLs,
+`summary.json`, and `summary.md`. `tclean` and `plotms` continue to use their
+separate qualification harnesses under `resources/casa-compat/upstream-plot-imaging-tests/`.
 
 **Live calibration parity.** Run `cargo nextest run -p casa-parity --features
 live-casa --test calibration_oracle` with `CASA_RS_CASA_PYTHON` pointing

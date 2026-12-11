@@ -37,6 +37,7 @@ CASA_VERSION = "6.7.6.14"
 INVENTORY = REPO_ROOT / "resources" / "casa-compat" / f"casa-{CASA_VERSION}"
 SURFACES = REPO_ROOT / "surfaces" / "casa-contracts" / "resources" / "parameter-surfaces.json"
 DIRECT_TYPES = REPO_ROOT / "surfaces" / "casa-tasks" / "resources" / "casa-direct-types.json"
+TYPE_UNIONS = DIRECT_TYPES.with_name("casa-type-unions.json")
 SINGLE_REQUIRED_PATHS = REPO_ROOT / "surfaces" / "casa-tasks" / "resources" / "casa-single-required-paths.json"
 SEMANTICS = REPO_ROOT / "resources" / "casa-compat" / "semantics"
 TOOL_SIGNATURES = REPO_ROOT / "frontends" / "casars-python" / "python" / "tests" / "data"
@@ -89,6 +90,21 @@ def load_inventory() -> dict[str, dict[str, Any]]:
         record["parameters"] = named_parameters
         tasks[name] = record
     return tasks
+
+
+def load_unimplemented_tasks() -> list[str]:
+    index_path = INVENTORY / "inventory.json"
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    unimplemented = index.get("unimplemented_tasks")
+    if not isinstance(unimplemented, list) or not all(isinstance(name, str) and name for name in unimplemented):
+        raise InventoryError(f"{index_path} lacks a valid unimplemented_tasks list")
+    if sorted(unimplemented) != unimplemented or len(set(unimplemented)) != len(unimplemented):
+        raise InventoryError(f"{index_path} unimplemented_tasks must be sorted and unique")
+    recorded = set(index.get("tasks", []))
+    overlap = sorted(recorded & set(unimplemented))
+    if overlap:
+        raise InventoryError(f"{index_path} lists implemented tasks as unimplemented: {overlap}")
+    return unimplemented
 
 
 def load_surfaces() -> dict[str, dict[str, Any]]:
@@ -255,7 +271,12 @@ def render_tools(tools: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]
     return rows, sections
 
 
-def render(tasks: dict[str, dict[str, Any]], surfaces: dict[str, dict[str, Any]], tools: dict[str, dict[str, Any]]) -> str:
+def render(
+    tasks: dict[str, dict[str, Any]],
+    surfaces: dict[str, dict[str, Any]],
+    tools: dict[str, dict[str, Any]],
+    unimplemented_tasks: list[str] | None = None,
+) -> str:
     rows, sections = [], []
     covered = set()
     for surface_id in sorted(surfaces):
@@ -284,6 +305,27 @@ def render(tasks: dict[str, dict[str, Any]], surfaces: dict[str, dict[str, Any]]
     unused = sorted(set(tasks) - covered)
     if unused:
         raise InventoryError(f"the inventory records tasks no surface mimics: {unused}")
+    if unimplemented_tasks is None:
+        unimplemented_tasks = load_unimplemented_tasks()
+    unimplemented_rows = [
+        f"| `{name}` | unimplemented ([#2699](https://github.com/bglenden/casa-rs/issues/2699)) |"
+        for name in unimplemented_tasks
+    ]
+    unimplemented_part = [
+        "## Unimplemented CASA tasks",
+        "",
+        f"CASA {CASA_VERSION} defines {len(tasks) - 1 + len(unimplemented_tasks)} tasks in "
+        "`casatasks` (excluding `plotms`, which lives in `casaplotms`). "
+        f"`casa-rs` implements {len(tasks) - 1} of those `casatasks` (plus `plotms` and the "
+        "`casa-rs`-only tasks `calibrate`, `msconvert` and `msexplore`); the remaining "
+        f"{len(unimplemented_tasks)} `casatasks` are not implemented yet. "
+        "Valuable missing tasks are tracked in [#2699](https://github.com/bglenden/casa-rs/issues/2699).",
+        "",
+        "| CASA task | Status |",
+        "|---|---|",
+        *unimplemented_rows,
+        "",
+    ]
     tool_rows, tool_sections = render_tools(tools)
     statuses = casa_compat_semantics.TOOL_STATUSES
     tool_part = [
@@ -338,7 +380,9 @@ def render(tasks: dict[str, dict[str, Any]], surfaces: dict[str, dict[str, Any]]
         "outside the native range may lose its original spelling. "
         "For explicit scalar inputs checked by the task, a missing absolute or explicitly "
         "relative path gets CASA's wording when the schema has one direct required path. "
-        "Other required-path cases, unions and variants retain casa-rs's diagnostics (#1099). "
+        "Unions of text and text vectors, integers and integer vectors, and integers and text "
+        "report CASA's ordered alternatives when both fail their type checks. Other unions, "
+        "required-path cases and variants retain casa-rs's diagnostics (#1099). "
         "CASA accepts booleans as integers and coerces them to floats; where casa-rs refuses "
         "one, it keeps its own message. Exception classes follow the casa-rs Python contract.",
         "",
@@ -352,7 +396,36 @@ def render(tasks: dict[str, dict[str, Any]], surfaces: dict[str, dict[str, Any]]
         "## Tasks",
         "",
     ]
-    return "\n".join([*header, *sections, *tool_part]).rstrip() + "\n"
+    return "\n".join([*header, *sections, *unimplemented_part, *tool_part]).rstrip() + "\n"
+
+
+def type_unions(tasks: dict[str, Any], supported: dict[str, Any]) -> dict[str, dict[str, list[str]]]:
+    pairs = {
+        frozenset(("cStr", "cStrVec")),
+        frozenset(("cInt", "cIntVec")),
+        frozenset(("cInt", "cStr")),
+    }
+    result: dict[str, dict[str, list[str]]] = {}
+    for task_name, task in sorted(tasks.items()):
+        for parameter in task["parameters"]:
+            schema = parameter["schema"]
+            if not isinstance(schema, dict) or set(schema) != {"anyof"}:
+                continue
+            alternatives = schema["anyof"]
+            if not isinstance(alternatives, list) or len(alternatives) != 2:
+                continue
+            if not all(
+                isinstance(item, dict)
+                and item.get("type") in supported
+                and item.get("coerce") == supported[item["type"]]
+                and set(item) <= {"type", "coerce"}
+                for item in alternatives
+            ):
+                continue
+            kinds = [item["type"] for item in alternatives]
+            if frozenset(kinds) in pairs:
+                result.setdefault(task_name, {})[parameter["name"]] = kinds
+    return result
 
 
 def main() -> int:
@@ -384,6 +457,10 @@ def main() -> int:
         direct_text = json.dumps(direct_types, indent=2, ensure_ascii=False) + "\n"
         if not args.write and (not DIRECT_TYPES.is_file() or DIRECT_TYPES.read_text(encoding="utf-8") != direct_text):
             raise InventoryError(f"{DIRECT_TYPES.relative_to(REPO_ROOT)} is stale; run scripts/check-casa-inventory.py --write")
+        union_text = json.dumps(type_unions(tasks, supported), indent=2, ensure_ascii=False) + "\n"
+        if not args.write and (not TYPE_UNIONS.is_file() or TYPE_UNIONS.read_text(encoding="utf-8") != union_text):
+            raise InventoryError(f"{TYPE_UNIONS.relative_to(REPO_ROOT)} is stale; run scripts/check-casa-inventory.py --write")
+
         def requires_path(schema: Any) -> bool:
             if isinstance(schema, dict):
                 return schema.get("type") in ("cReqPath", "cReqPathVec") or any(
@@ -406,9 +483,11 @@ def main() -> int:
             or SINGLE_REQUIRED_PATHS.read_text(encoding="utf-8") != required_text
         ):
             raise InventoryError(f"{SINGLE_REQUIRED_PATHS.relative_to(REPO_ROOT)} is stale; run scripts/check-casa-inventory.py --write")
-        text = render(tasks, load_surfaces(), load_tool_signatures())
+        unimplemented_tasks = load_unimplemented_tasks()
+        text = render(tasks, load_surfaces(), load_tool_signatures(), unimplemented_tasks)
         if args.write:
             DIRECT_TYPES.write_text(direct_text, encoding="utf-8")
+            TYPE_UNIONS.write_text(union_text, encoding="utf-8")
             SINGLE_REQUIRED_PATHS.write_text(required_text, encoding="utf-8")
     except (InventoryError, OSError, ValueError, KeyError) as error:
         print(f"casa-inventory: {error}", file=sys.stderr)

@@ -34,6 +34,11 @@ pub struct LinearRefresh {
 }
 
 impl LinearRefresh {
+    /// Heap bytes of the transient component list collected during a sparse
+    /// [`Self::refresh`].
+    pub(crate) const SPARSE_SCRATCH_BYTES: u64 =
+        (SPARSE_COMPONENT_CAPACITY * size_of::<(usize, f32)>()) as u64;
+
     /// Heap bytes a refresh of `shape` planes holds at most: its two
     /// spectra on the largest padded grid any PSF origin needs, `2·n − 1`
     /// along each axis, the transform's planning scratch, and the sparse
@@ -100,6 +105,22 @@ impl LinearRefresh {
     #[must_use]
     pub fn serves(&self, shape: PlaneShape, peak: usize) -> bool {
         self.shape == shape && self.centre == shape.pixel(peak)
+    }
+
+    /// Discard any unrefreshed components so a prepared refresh starts clean.
+    pub(crate) fn clear(&mut self) {
+        if self.dense {
+            self.components.fill(Complex32::default());
+        } else if !self.sparse.is_empty() {
+            let stride = self.fft.real_row_stride();
+            let real: &mut [f32] = bytemuck::cast_slice_mut(&mut self.components);
+            for &index in &self.sparse {
+                let [x, y] = self.shape.pixel(index);
+                real[x * stride + y] = 0.0;
+            }
+        }
+        self.sparse.clear();
+        self.dense = false;
     }
 
     /// Add `flux` at storage index `index` to the pending batch.

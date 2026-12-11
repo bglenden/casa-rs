@@ -5,7 +5,8 @@ use std::ops::Range;
 
 use casa_imaging_deconvolution::resident_bytes_per_cell;
 use casa_imaging_operator::{
-    Basis, MeasurementOperator, ModeSet, Placement, PlaneRange, Tile, grid_planning_bytes,
+    Basis, CpuBackend, GridPrecision, MeasurementOperator, ModeSet, Placement, PlaneRange, Tile,
+    grid_planning_bytes, half_plane_planning_bytes,
 };
 
 use super::{BackendChoice, BlockShape, PassDomain};
@@ -54,6 +55,40 @@ pub const WEIGHT_SUM_WORK: u64 = 1;
 /// row-work pass both count with it, so their totals cannot drift apart.
 pub(super) fn placement_work([hx, hy]: [u16; 2]) -> u64 {
     (2 * u64::from(hx) + 1) * (2 * u64::from(hy) + 1) + PLACEMENT_WORK
+}
+
+/// Whether `backend` accumulates or degrids `operator` on a Hermitian half-plane
+/// grid in `modes`.
+pub(super) fn domain_uses_half_plane(
+    operator: &MeasurementOperator,
+    modes: ModeSet,
+    backend: BackendChoice,
+) -> bool {
+    backend == BackendChoice::Cpu && operator.supports_half_plane(modes)
+}
+
+/// Grid tile accumulated by `region`: `region.tile` on full planes, or the
+/// half-plane strip extended to row `ny` when `region` holds the top strip so
+/// reflected boundary anchors (`y = 0` reflected to `ny`) land inside the tile.
+pub(super) fn region_tile(
+    operator: &MeasurementOperator,
+    region: &Region,
+    halo: usize,
+    half_plane: bool,
+) -> Tile {
+    if !half_plane {
+        return region.tile;
+    }
+    let grid_shape = operator.geometry().grid_shape();
+    let ny = grid_shape[1];
+    let halo_x = usize::from(operator.cf().max_half_support()[0]);
+    let first = region.rows.start.saturating_sub(halo);
+    let last = if region.rows.end == ny {
+        ny + 1
+    } else {
+        (region.rows.end + halo).min(ny + 1)
+    };
+    Tile::half_plane_rows(grid_shape, halo_x, first, last)
 }
 
 /// How one pass divides an image domain's grid accumulation among owners
@@ -263,58 +298,52 @@ impl WaveDemand<'_> {
             .map_or(0, |domain| domain.operator.basis().planes())
     }
 
-    /// Bytes a wave of `planes` planes holds: the largest of its stages
-    /// (#738), beside what it holds throughout.
+    /// Bytes a wave of `planes` planes holds: the largest of its four
+    /// sequential stages (#738, #728):
     ///
-    /// Throughout the wave, each domain's prepared model grids, with a
-    /// model, for the wave's planes and its model halo on each side; on
-    /// Metal, their device copy, which the device degrids, and each owner's
-    /// ring and its copies of the kernel cells it meets
-    /// ([`casa_imaging_metal::ring_bytes`],
-    /// [`casa_imaging_metal::kernel_bytes`]; #793 review); and a
-    /// region-partitioned domain's gridding work by anchor row (#736). The
-    /// stages, summed over
-    /// image domains, since a domain finishes and appends while the others
-    /// hold their tiles or images:
-    /// - gridding: the owners' tiles of the wave's planes, beside the row
-    ///   chunks the wave places [`Self::block`]'s rows with, of
-    ///   [`Self::chunk_placements`] placements each;
-    /// - finishing, beside the chunks: a region pass's tiles and the merged
-    ///   accumulator they are added into, which one owner's whole-grid tile
-    ///   needs none of; then the accumulator beside its `f32` images; and
-    ///   for the transforms, one transform plane and one image per grid
-    ///   polarization for each transform that runs at once, and planning
-    ///   one grid transform ([`grid_planning_bytes`]), which the process
-    ///   does one at a time. Domains finish one after another; a plane
-    ///   pass's owners finish together on up to the workers, a region
-    ///   pass's merged accumulator alone (#745 review);
-    /// - appending: the images, the copy the normal state takes of them and,
-    ///   for a basis whose normal state is resident, that state at its
-    ///   stored size ([`casa_imaging_deconvolution::resident_bytes_per_cell`]);
-    ///   a channel-local state is paged, under its cube cache's charge.
+    /// 1. **Preparing models** (when `with_model`): every domain's prepared
+    ///    model grids for the wave's planes and its model halo on each side,
+    ///    beside the worst domain's temporary model images, channel-local
+    ///    sample plane, and model FFT workspace/planning scratch.
+    /// 2. **Gridding**: every domain's prepared model grids (and on Metal their
+    ///    device copy), each owner's tiles, half-plane or Metal kernel/ring
+    ///    scratch, weight-image tables, row-work histograms, and the row
+    ///    chunks and prediction scratch. `Wave::finish_gridding` completes
+    ///    prediction and frees chunks, prediction scratch, weight tables, and
+    ///    prepared model grids before finishing begins.
+    /// 3. **Finishing** (domain by domain, releasing each domain's owners
+    ///    before transforming its accumulator): for domain `i`, previously
+    ///    finished domains' `f32` images plus remaining domains' owner tiles
+    ///    and scratch, row-work histograms, and the larger of domain `i`'s
+    ///    merging (all owner tiles + merged host accumulator + owner scratch
+    ///    when `regions.len() > 1`) and transforming (the merged or lone
+    ///    accumulator + domain `i`'s `f32` images + FFT transforms and
+    ///    planning scratch).
+    /// 4. **Appending**: row-work histograms, every domain's `f32` images, the
+    ///    copy appended into resident normal state plus resident normal state
+    ///    ([`resident_bytes_per_cell`]), and any facet stitching per channel.
     ///
-    /// On Metal the accumulators are device memory and cost what a host
-    /// one does. What grows with the source's block is the source's
+    /// On Metal the accumulators are device memory and cost what a host one
+    /// does. What grows with the source's block is the source's
     /// ([`super::source_block_bytes`]).
     #[must_use]
     pub fn bytes(&self, planes: u32) -> u64 {
-        let mut stages = DomainStages::default();
-        let mut transforming = 0_u64;
-        let mut planning = 0_u64;
-        for domain in self.domains {
-            stages.add(self.domain_stages(domain, planes));
-            let operator = domain.operator;
-            let [width, height] = operator.geometry().image().shape;
-            let image_cells = (width * height) as u64;
-            let grid_cells = operator.geometry().cells() as u64;
-            let gpols = operator.polarization().grid_pols() as u64;
-            let at_once = match &domain.partition {
-                Partition::Planes { owners } => (*owners).min(self.workers),
-                Partition::Regions { .. } => 1,
-            } as u64;
-            transforming = transforming.max(at_once * (grid_cells * 16 + gpols * image_cells * 16));
-            planning = planning.max(grid_planning_bytes(operator.geometry().cells()));
-        }
+        let per_domain = self
+            .domains
+            .iter()
+            .map(|domain| self.domain_demand(domain, planes))
+            .collect::<Vec<_>>();
+        let row_work_all: u64 = per_domain.iter().map(|d| d.row_work).sum();
+        let preparing = if self.with_model {
+            per_domain.iter().map(|d| d.models).sum::<u64>()
+                + per_domain
+                    .iter()
+                    .map(|d| d.model_prepare_scratch)
+                    .max()
+                    .unwrap_or(0)
+        } else {
+            0
+        };
         let sets = if super::pipelines_owners(self.domains, self.backend, self.with_model) {
             self.chunk_sets.max(1)
         } else {
@@ -330,11 +359,32 @@ impl WaveDemand<'_> {
                 self.with_model,
                 self.chunk_placements,
             );
-        let transforms = planning + transforming;
-        stages.held
-            + (stages.gridding + chunks)
-                .max(stages.finishing + chunks + transforms)
-                .max(stages.appending + self.stitched_bytes_per_channel * u64::from(planes))
+        let gridding = row_work_all
+            + per_domain
+                .iter()
+                .map(|d| d.models + d.owner_scratch + d.weight_sums + d.tiles + d.extra)
+                .sum::<u64>()
+            + chunks;
+        let mut remaining_tiles: u64 = per_domain
+            .iter()
+            .map(|d| d.tiles + d.extra + d.owner_scratch)
+            .sum();
+        let mut finished_images = 0_u64;
+        let mut finishing = 0_u64;
+        for d in &per_domain {
+            remaining_tiles -= d.tiles + d.extra + d.owner_scratch;
+            let finish_domain = d.finish_merging_domain.max(d.finish_transforming_domain);
+            finishing =
+                finishing.max(row_work_all + finished_images + remaining_tiles + finish_domain);
+            finished_images += d.images;
+        }
+        let appending = row_work_all
+            + per_domain
+                .iter()
+                .map(|d| 2 * d.images + d.normal)
+                .sum::<u64>()
+            + self.stitched_bytes_per_channel * u64::from(planes);
+        preparing.max(gridding).max(finishing).max(appending)
     }
 
     /// Placements a row chunk of a wave of `planes` planes takes, and the
@@ -394,50 +444,35 @@ impl WaveDemand<'_> {
 
     /// What `domain` holds at each stage of a wave of `planes` planes
     /// ([`Self::bytes`]).
-    fn domain_stages(&self, domain: &PassDomain<'_>, planes: u32) -> DomainStages {
+    fn domain_demand(&self, domain: &PassDomain<'_>, planes: u32) -> DomainDemand {
         let operator = domain.operator;
         let precision = operator.precision();
         let one = PlaneRange::single(0);
         let planes_u64 = u64::from(planes);
-        let layout = |tile: Option<Tile>, modes: ModeSet| {
-            operator
-                .accumulator_layout(one, tile, modes)
-                .bytes(precision) as u64
+        let acc_half_plane = domain_uses_half_plane(operator, self.modes, self.backend);
+        let model_half_plane = domain_uses_half_plane(operator, ModeSet::DATA, self.backend);
+        let acc_layout = |tile: Option<Tile>| {
+            if acc_half_plane {
+                operator.accumulator_layout_half_plane(one, tile, self.modes)
+            } else {
+                operator.accumulator_layout(one, tile, self.modes)
+            }
         };
-        // Host f32 corrections belong to gridding owners, never model grids.
-        let cpu_extra = |tile| {
+        let layout_bytes = |tile: Option<Tile>| acc_layout(tile).bytes(precision) as u64;
+        // Host f32 corrections belong to gridding owners and merged host accumulators.
+        let cpu_extra = |tile: Option<Tile>| {
             casa_imaging_operator::GridAccumulator::cpu_correction_bytes(
-                operator.accumulator_layout(one, tile, self.modes).cells() as u64,
+                acc_layout(tile).cells() as u64,
                 precision,
             )
         };
-        let owner_layout = |tile| {
-            layout(tile, self.modes)
+        let owner_layout = |tile: Option<Tile>| {
+            layout_bytes(tile)
                 + if self.backend == BackendChoice::Metal {
                     0
                 } else {
                     cpu_extra(tile)
                 }
-        };
-        // Region merges always create a host accumulator, including Metal.
-        let accumulator = owner_layout(None) * planes_u64;
-        let (tiles, merging) = match &domain.partition {
-            Partition::Planes { .. } => (accumulator, accumulator),
-            Partition::Regions { regions, .. } => {
-                let tiles = regions
-                    .iter()
-                    .map(|region| owner_layout(Some(region.tile)))
-                    .sum::<u64>()
-                    * planes_u64;
-                // One owner's tile is the whole grid, which the wave
-                // finishes as it is: both key on the owner count.
-                let merged = if regions.len() > 1 {
-                    (layout(None, self.modes) + cpu_extra(None)) * planes_u64
-                } else {
-                    0
-                };
-                (tiles, tiles + merged)
-            }
         };
         let extra = if self.backend == BackendChoice::Metal {
             let extra = |tile| {
@@ -456,6 +491,8 @@ impl WaveDemand<'_> {
         };
         let [width, height] = operator.geometry().image().shape;
         let image_cells = (width * height) as u64;
+        let grid_cells = operator.geometry().cells();
+        let gpols = operator.polarization().grid_pols() as u64;
         let basis = operator.basis();
         let pols = operator.polarization().requested().len() as u64;
         // The weight image has the PSF's terms (`AccumulatorLayout`).
@@ -468,61 +505,137 @@ impl WaveDemand<'_> {
             }) as u64;
         let images = terms * pols * image_cells * size_of::<f32>() as u64 * planes_u64;
         let normal = normal_bytes(operator, self.modes.psf) * planes_u64;
-        let mut held = 0;
-        if self.with_model {
+        let complex_bytes = match precision {
+            GridPrecision::F32 => 8_u64,
+            GridPrecision::F64 => 16_u64,
+        };
+        let [nx, ny] = operator.geometry().grid_shape();
+        let half_cells = ((nx / 2 + 1) * ny) as u64;
+        let transforms = if acc_half_plane {
+            let at_once = match &domain.partition {
+                Partition::Planes { owners } => (*owners).min(self.workers),
+                Partition::Regions { .. } => self.workers.min((terms * planes_u64) as usize).max(1),
+            } as u64;
+            let accum_planes = if gpols > 1 { pols.min(gpols) } else { 0 };
+            let plane_transform = half_cells * complex_bytes + accum_planes * image_cells * 8;
+            half_plane_planning_bytes([nx, ny]) + at_once * plane_transform
+        } else {
+            grid_planning_bytes(grid_cells)
+        };
+
+        let owner_scratch = if self.backend == BackendChoice::Metal {
+            let npol = operator.polarization().correlations().len();
+            domain.partition.owners() as u64 * casa_imaging_metal::ring_bytes(npol)
+                + casa_imaging_metal::kernel_bytes(operator.cf())
+        } else if self.backend == BackendChoice::Cpu
+            && (acc_half_plane || (self.with_model && model_half_plane))
+        {
+            domain.partition.owners() as u64 * CpuBackend::half_plane_scratch_bytes(operator.cf())
+        } else {
+            0
+        };
+
+        let accumulator = owner_layout(None) * planes_u64;
+        let (tiles, finish_merging_domain, finish_transforming_domain) = match &domain.partition {
+            Partition::Planes { .. } => (
+                accumulator,
+                0,
+                accumulator + extra + owner_scratch + images + transforms,
+            ),
+            Partition::Regions { regions, halo } => {
+                let tiles = regions
+                    .iter()
+                    .map(|region| {
+                        owner_layout(Some(region_tile(operator, region, *halo, acc_half_plane)))
+                    })
+                    .sum::<u64>()
+                    * planes_u64;
+                if regions.len() > 1 {
+                    // Region merges always create a host accumulator, including Metal.
+                    let merged = (layout_bytes(None) + cpu_extra(None)) * planes_u64;
+                    let merging = tiles + merged;
+                    (
+                        tiles,
+                        merging + extra + owner_scratch,
+                        merged + images + transforms,
+                    )
+                } else {
+                    (tiles, 0, accumulator + extra + images + transforms)
+                }
+            }
+        };
+
+        let (models, model_prepare_scratch) = if self.with_model {
             let model_planes = planes
                 .saturating_add(2 * domain.resampler.model_halo(self.native_spacing_hz))
                 .min(self.planes());
-            // Metal degrids the model on the device, fused into the
-            // residual or in the chunks' prediction batches.
             let copies = if self.backend == BackendChoice::Metal {
                 2
             } else {
                 1
             };
-            held += copies * layout(None, ModeSet::DATA) * u64::from(model_planes);
-        }
-        if self.backend == BackendChoice::Metal {
-            // Each owner's backend keeps a ring and its own copy of every
-            // kernel cell it meets, at most the whole set.
-            let npol = operator.polarization().correlations().len();
-            held += domain.partition.owners() as u64
-                * (casa_imaging_metal::ring_bytes(npol)
-                    + casa_imaging_metal::kernel_bytes(operator.cf()));
-        }
-        // A domain split among region owners measures its gridding work by
-        // anchor row, which the pass hands to the next one's partition
-        // (#736).
-        if domain.partition.splits_rows() {
-            held += (operator.geometry().grid_shape()[1] * size_of::<u64>()) as u64;
-        }
-        // Each owner that grids the weight image sums its contributions in
-        // a table (`WeightSums`, #787): the region owner of the centre row,
-        // or every plane owner.
-        if self.modes.weight {
+            let model_bytes = if model_half_plane {
+                operator.accumulator_layout_half_plane(one, None, ModeSet::DATA)
+            } else {
+                operator.accumulator_layout(one, None, ModeSet::DATA)
+            }
+            .bytes(precision) as u64;
+            let sample_read = if matches!(basis, Basis::ChannelLocal { .. }) {
+                image_cells * size_of::<casa_imaging_model::ModelSample>() as u64
+            } else {
+                0
+            };
+            let model_images = basis.data_terms() as u64
+                * pols
+                * image_cells
+                * size_of::<f32>() as u64
+                * u64::from(model_planes)
+                + sample_read;
+            let model_fft = if model_half_plane {
+                let model_blocks = (model_planes as usize)
+                    .saturating_mul(basis.data_terms())
+                    .saturating_mul(gpols as usize);
+                let model_lanes = self.workers.min(model_blocks).max(1) as u64;
+                model_lanes * half_cells * complex_bytes + half_plane_planning_bytes([nx, ny])
+            } else {
+                grid_planning_bytes(operator.geometry().cells())
+            };
+            (
+                copies * model_bytes * u64::from(model_planes),
+                model_images + model_fft,
+            )
+        } else {
+            (0, 0)
+        };
+
+        let row_work = if domain.partition.splits_rows() {
+            (operator.geometry().grid_shape()[1] * size_of::<u64>()) as u64
+        } else {
+            0
+        };
+        let weight_sums = if self.modes.weight {
             let holders = match &domain.partition {
                 Partition::Planes { owners } => *owners,
                 Partition::Regions { .. } => 1,
             };
-            held += holders as u64
-                * super::wave::weight_sums_bytes(operator.polarization().correlations().len());
-        }
-        DomainStages {
-            held,
-            gridding: tiles + extra,
-            finishing: merging.max(
-                accumulator
-                    + images
-                    + if self.backend == BackendChoice::Metal
-                        && domain.partition.owners() > 1
-                        && matches!(domain.partition, Partition::Regions { .. })
-                    {
-                        cpu_extra(None) * planes_u64
-                    } else {
-                        0
-                    },
-            ) + extra,
-            appending: 2 * images + normal,
+            holders as u64
+                * super::wave::weight_sums_bytes(operator.polarization().correlations().len())
+        } else {
+            0
+        };
+
+        DomainDemand {
+            row_work,
+            models,
+            model_prepare_scratch,
+            owner_scratch,
+            weight_sums,
+            tiles,
+            extra,
+            images,
+            normal,
+            finish_merging_domain,
+            finish_transforming_domain,
         }
     }
 
@@ -553,28 +666,21 @@ fn normal_bytes(operator: &MeasurementOperator, psf: bool) -> u64 {
         * resident_bytes_per_cell(basis.data_terms(), basis.psf_terms(), psf)
 }
 
-/// What a wave holds at each of its stages ([`WaveDemand::bytes`]), summed
-/// over image domains: a domain finishes and appends while the others
-/// hold their tiles or images, so the sums bound every moment.
-#[derive(Clone, Copy, Default)]
-struct DomainStages {
-    /// Held through every stage.
-    held: u64,
-    /// The owners' tiles.
-    gridding: u64,
-    /// The merge, then the accumulator beside its images.
-    finishing: u64,
-    /// The images, their copy and the normal state.
-    appending: u64,
-}
-
-impl DomainStages {
-    fn add(&mut self, other: Self) {
-        self.held += other.held;
-        self.gridding += other.gridding;
-        self.finishing += other.finishing;
-        self.appending += other.appending;
-    }
+/// Per-domain byte contributions across a wave's four sequential stages
+/// ([`WaveDemand::bytes`]).
+#[derive(Clone, Copy)]
+struct DomainDemand {
+    row_work: u64,
+    models: u64,
+    model_prepare_scratch: u64,
+    owner_scratch: u64,
+    weight_sums: u64,
+    tiles: u64,
+    extra: u64,
+    images: u64,
+    normal: u64,
+    finish_merging_domain: u64,
+    finish_transforming_domain: u64,
 }
 
 impl Residency {
@@ -629,11 +735,15 @@ pub(super) enum Router {
     /// `starts[k]` is owner `k`'s first plane; owner ranges are contiguous.
     Planes { starts: Vec<u32> },
     /// `owner_of_row[y]` owns anchor row `y`; tiles extend `halo` rows.
-    Regions { owner_of_row: Vec<u16>, halo: usize },
+    Regions {
+        owner_of_row: Vec<u16>,
+        halo: usize,
+        half_plane: bool,
+    },
 }
 
 impl Router {
-    pub(super) fn new(partition: &Partition, wave: PlaneRange) -> Self {
+    pub(super) fn new(partition: &Partition, wave: PlaneRange, half_plane: bool) -> Self {
         match partition {
             Partition::Planes { owners } => {
                 let planes = wave.len();
@@ -653,6 +763,7 @@ impl Router {
                 Self::Regions {
                     owner_of_row,
                     halo: *halo,
+                    half_plane,
                 }
             }
         }
@@ -690,6 +801,7 @@ impl Router {
     /// Plane range and tile owner `owner` accumulates in `wave`.
     pub(super) fn target(
         &self,
+        operator: &MeasurementOperator,
         partition: &Partition,
         wave: PlaneRange,
         owner: usize,
@@ -699,9 +811,15 @@ impl Router {
                 let end = starts.get(owner + 1).copied().unwrap_or(wave.end);
                 (PlaneRange::new(starts[owner], end), None)
             }
-            (Self::Regions { .. }, Partition::Regions { regions, .. }) => {
-                (wave, Some(regions[owner].tile))
-            }
+            (
+                Self::Regions {
+                    halo, half_plane, ..
+                },
+                Partition::Regions { regions, .. },
+            ) => (
+                wave,
+                Some(region_tile(operator, &regions[owner], *halo, *half_plane)),
+            ),
             (Self::Regions { .. }, Partition::Planes { .. }) => {
                 unreachable!("router built from this partition")
             }
@@ -725,7 +843,11 @@ impl Router {
                 starts.partition_point(|start| *start <= placement.plane) - 1,
                 None,
             ),
-            Self::Regions { owner_of_row, halo } => {
+            Self::Regions {
+                owner_of_row,
+                halo,
+                half_plane,
+            } => {
                 let cf = operator.cf();
                 let [hx, hy] = cf.gridding_half_support(placement.cf);
                 debug_assert!(
@@ -740,7 +862,11 @@ impl Router {
                 // A clipped support's anchor can lie off the grid
                 // (`GridEdge::Clipped`); the owner of the nearest row holds
                 // every row of it that is on the grid.
-                let row = anchor.y.clamp(0, owner_of_row.len() as i64 - 1) as usize;
+                let row = if *half_plane {
+                    operator.half_plane_anchor_row(anchor)
+                } else {
+                    anchor.y.clamp(0, owner_of_row.len() as i64 - 1) as usize
+                };
                 (
                     usize::from(owner_of_row[row]),
                     Some((row, placement_work([hx, hy]))),
@@ -1024,7 +1150,7 @@ mod tests {
             .expect("a pass that grids the weight image");
         let partition = Partition::regions_balanced(&operator, 3, &weighed);
         let strips = rows_of(&partition);
-        let router = Router::new(&partition, PlaneRange::single(0));
+        let router = Router::new(&partition, PlaneRange::single(0), false);
         assert_eq!(
             router.weight_owner(),
             Some(1),
@@ -1063,7 +1189,7 @@ mod tests {
         let operator = spheroidal_operator();
         let ny = operator.geometry().grid_shape()[1];
         let partition = Partition::regions(&operator, 2);
-        let router = Router::new(&partition, PlaneRange::single(0));
+        let router = Router::new(&partition, PlaneRange::single(0), false);
         let placement = Placement {
             u: 0.0,
             v: 0.0,
@@ -1079,7 +1205,11 @@ mod tests {
         let oversampling = operator.cf().gridding_oversampling(placement.cf);
         let anchor = operator.geometry().locate(0.0, 0.0, oversampling).y as usize;
         assert_eq!(work, Some((anchor, 49 + PLACEMENT_WORK)));
-        let planes = Router::new(&Partition::Planes { owners: 2 }, PlaneRange::single(0));
+        let planes = Router::new(
+            &Partition::Planes { owners: 2 },
+            PlaneRange::single(0),
+            false,
+        );
         assert_eq!(planes.owner_and_work(&operator, &placement).1, None);
 
         // Below the centre, rows of one large kernel's taps per placement;

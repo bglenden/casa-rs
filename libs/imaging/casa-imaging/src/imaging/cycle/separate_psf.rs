@@ -108,7 +108,7 @@ pub(crate) fn form(
             ft_padding: runtime.ft_padding,
             diagnostics: runtime.diagnostics,
         },
-        (&|_| 0, None),
+        (&|_| super::super::setup::MinorDemand::default(), None),
         &mut None,
         true,
     )?;

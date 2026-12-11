@@ -10,7 +10,10 @@ use std::collections::BTreeMap;
 
 use casa_core::ScalarValue;
 use casa_core::measures::MjdHighPrec;
-use casa_observation::{Catalogue, ObservationError, PartitionId, VisibilityBatch};
+use casa_observation::{
+    AntennaId, Catalogue, Correlation, ObservationError, OrderedBaseline, PartitionId,
+    VisibilityBatch,
+};
 use casa_tables::StreamedScalarValues;
 use ndarray::{ArrayView2, ArrayView3, Axis};
 use num_complex::Complex32;
@@ -23,7 +26,7 @@ use crate::write_session::{
     MeasurementSetArrayColumnPlan, MeasurementSetWritePlan, ScalarColumnId,
     standard_main_scalar_column_plans,
 };
-use crate::{MeasurementSet, initial_model_visibility};
+use crate::{MeasurementSet, SubtableColumnOverrides, initial_model_visibility};
 
 /// The rows each output partition will hold, from its inputs' grids.
 pub(super) struct Occupancy {
@@ -88,6 +91,8 @@ pub(super) struct Placement {
     pub(super) groups: Vec<String>,
     /// Each data column's source, in data-column order.
     pub(super) columns: Vec<ColumnSource>,
+    /// Source indices for rows whose remapped antenna order is reversed.
+    pub(super) reversed: Option<[u8; Correlation::ALL.len()]>,
 }
 
 /// One input's identities in the output, and its weights' scale.
@@ -106,6 +111,36 @@ pub(super) struct RowMap {
     pub(super) partitions: Vec<Placement>,
     /// The factor every acquisition's weights are multiplied by.
     pub(super) weight_scale: f32,
+    pub(super) baseline_order: BaselineOrder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BaselineOrder {
+    /// The first MSv2 retains its stored order, as CASA's copy does.
+    Preserve,
+    /// CASA orders the antenna IDs of each appended MSv2 row.
+    Canonicalize,
+    /// Reorientation of MSv4 visibility data remains unsupported.
+    RequireAscending,
+}
+
+impl RowMap {
+    pub(super) fn baseline(&self, source: OrderedBaseline) -> (OrderedBaseline, bool) {
+        let antenna = |id: AntennaId| AntennaId(self.antennas[id.0 as usize] as u32);
+        let mut first = antenna(source.antenna1);
+        let mut second = antenna(source.antenna2);
+        let reversed = self.baseline_order == BaselineOrder::Canonicalize && first > second;
+        if reversed {
+            std::mem::swap(&mut first, &mut second);
+        }
+        (
+            OrderedBaseline {
+                antenna1: first,
+                antenna2: second,
+            },
+            reversed,
+        )
+    }
 }
 
 /// Whether a sample's weights (`[channel, correlation]`) are an
@@ -434,8 +469,21 @@ impl MainRows {
             self.keys
                 .row_flag
                 .push(preserved.is_some_and(|sample| sample.row_flag));
+            let (baseline, reversed) = map.baseline(coordinate.baseline);
+            let (metres, order) = if reversed {
+                let order = placement
+                    .reversed
+                    .as_ref()
+                    .expect("planned baseline reversal");
+                (
+                    uvw.metres_at(sample).map(|value| -value),
+                    &order[..shape[0]],
+                )
+            } else {
+                (uvw.metres_at(sample), &[][..])
+            };
             self.push_cells(
-                sample,
+                (sample, order),
                 shape,
                 (&values, flags, sample_weights),
                 (acquisition, map.weight_scale),
@@ -443,14 +491,12 @@ impl MainRows {
             )?;
             self.writer
                 .session
-                .push_f64_row("UVW", &[3], &uvw.metres_at(sample))
+                .push_f64_row("UVW", &[3], &metres)
                 .map_err(storage)?;
             let scan = batch.scan(sample).ok_or_else(|| missing("scans"))?;
             let keys = &mut self.keys;
-            keys.antenna1
-                .push(map.antennas[coordinate.baseline.antenna1.0 as usize]);
-            keys.antenna2
-                .push(map.antennas[coordinate.baseline.antenna2.0 as usize]);
+            keys.antenna1.push(baseline.antenna1.0 as i32);
+            keys.antenna2.push(baseline.antenna2.0 as i32);
             keys.field.push(map.fields[coordinate.field.0 as usize]);
             keys.scan
                 .push(map.scans[scan.0 as usize] + placement.scan_offset);
@@ -490,7 +536,7 @@ impl MainRows {
     /// divided by its square root, or derived where the input supplies none.
     fn push_cells(
         &mut self,
-        sample: usize,
+        (sample, order): (usize, &[u8]),
         shape: [usize; 2],
         (values, flags, weights): Cells<'_, '_>,
         (acquisition, scale): (bool, f32),
@@ -502,6 +548,15 @@ impl MainRows {
         let scratch = &mut self.scratch;
         for (column, values) in self.data_columns.iter().zip(values) {
             let cell = match values {
+                Some(values) if !order.is_empty() => {
+                    scratch.values.clear();
+                    for channel in values.index_axis(Axis(0), sample).outer_iter() {
+                        scratch
+                            .values
+                            .extend(order.iter().map(|&corr| channel[corr as usize].conj()));
+                    }
+                    &scratch.values
+                }
                 Some(values) => contiguous(values.index_axis(Axis(0), sample), &mut scratch.values),
                 None => &scratch.model,
             };
@@ -510,13 +565,24 @@ impl MainRows {
                 .push_complex32_row(column, &shape, cell)
                 .map_err(storage)?;
         }
-        let cell = if let Some(stored) = preserved {
-            stored.flags
-        } else if acquisition {
-            contiguous(flags.index_axis(Axis(0), sample), &mut scratch.flags)
+        let cell = if acquisition && order.is_empty() {
+            match preserved {
+                Some(stored) => stored.flags,
+                None => contiguous(flags.index_axis(Axis(0), sample), &mut scratch.flags),
+            }
         } else {
             scratch.flags.clear();
-            scratch.flags.resize(shape[0] * shape[1], true);
+            if acquisition {
+                match preserved {
+                    Some(stored) => scratch.flags.extend_from_slice(stored.flags),
+                    None => scratch
+                        .flags
+                        .extend(flags.index_axis(Axis(0), sample).iter().copied()),
+                }
+                swap_correlation_hands(&mut scratch.flags, order);
+            } else {
+                scratch.flags.resize(shape[0] * shape[1], true);
+            }
             &scratch.flags
         };
         self.writer
@@ -527,6 +593,18 @@ impl MainRows {
             .session
             .push_undefined_row("FLAG_CATEGORY")
             .map_err(storage)?;
+        self.push_uncertainties(shape, weights, (acquisition, scale), preserved, order)
+    }
+
+    fn push_uncertainties(
+        &mut self,
+        shape: [usize; 2],
+        weights: ArrayView2<'_, f32>,
+        (acquisition, scale): (bool, f32),
+        preserved: Option<super::stored_weights::StoredSample<'_>>,
+        order: &[u8],
+    ) -> Result<(), ObservationError> {
+        let scratch = &mut self.scratch;
         scratch.weights.clear();
         if acquisition {
             scratch
@@ -552,6 +630,8 @@ impl MainRows {
                 .sigmas
                 .extend(scratch.weights.iter().map(|weight| sigma(*weight)));
         }
+        swap_correlation_hands(&mut scratch.weights, order);
+        swap_correlation_hands(&mut scratch.sigmas, order);
         let correlations = [shape[0]];
         self.writer
             .session
@@ -581,6 +661,7 @@ impl MainRows {
                     .push_undefined_row(column)
                     .map_err(storage)?;
             } else {
+                swap_correlation_hands(&mut scratch.spectrum, order);
                 self.writer
                     .session
                     .push_f32_row(column, &shape, &scratch.spectrum)
@@ -669,15 +750,33 @@ impl MainRows {
     ///
     /// Fewer rows than planned (an input changed between the passes), or
     /// a write failure.
-    pub(super) fn finish(self, ms: &mut MeasurementSet) -> Result<usize, ObservationError> {
+    pub(super) fn finish(
+        self,
+        ms: &mut MeasurementSet,
+        generated: &SubtableColumnOverrides,
+    ) -> Result<usize, ObservationError> {
         if self.rows != self.planned {
             return Err(request_error(format!(
                 "{} rows written of the {} the occupancy pass counted",
                 self.rows, self.planned
             )));
         }
-        self.writer.finish(ms)?;
+        self.writer.finish_with_subtables(ms, generated)?;
         Ok(self.rows)
+    }
+}
+
+/// Transposition is an involution, so each pair of hands is swapped once.
+fn swap_correlation_hands<T>(values: &mut [T], order: &[u8]) {
+    if order.is_empty() {
+        return;
+    }
+    for channel in values.chunks_exact_mut(order.len()) {
+        for (target, &source) in order.iter().enumerate() {
+            if target < source as usize {
+                channel.swap(target, source as usize);
+            }
+        }
     }
 }
 

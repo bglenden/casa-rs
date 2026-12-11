@@ -68,7 +68,7 @@ fn replacements_preserve_aliases_undefined_cells_and_other_bucket_bytes() {
                 &blob,
                 &descs,
                 vec![
-                    Some(vec![(1, Some(replacement.clone())), (undefined_row, None)]),
+                    Some(vec![(1, Some(&replacement)), (undefined_row, None)]),
                     None,
                     None,
                 ],
@@ -118,7 +118,7 @@ fn replacements_preserve_aliases_undefined_cells_and_other_bucket_bytes() {
                 &path,
                 &blob,
                 &descs,
-                vec![Some(vec![(1, Some(replacement))]), None, None,],
+                vec![Some(vec![(1, Some(&replacement))]), None, None,],
                 big_endian
             )
             .unwrap()

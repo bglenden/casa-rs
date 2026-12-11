@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use super::table_control::PlainColumnEntry;
 use super::*;
 
 impl CompositeStorage {
@@ -54,6 +55,7 @@ impl CompositeStorage {
                 column,
                 selected_rows,
                 row_hint,
+                None,
             ),
             TableDatResult::Concat(concat) => {
                 self.load_concat_rows(table_path, &concat, selected_rows, |path, local| {
@@ -251,6 +253,48 @@ impl CompositeStorage {
     }
 }
 
+fn plain_tiled_manager(table_dat: &TableDatContents, column: &str) -> Option<u32> {
+    let entry = table_dat
+        .column_set
+        .columns
+        .iter()
+        .find(|entry| entry.original_name == column)?;
+    table_dat
+        .column_set
+        .data_managers
+        .iter()
+        .find(|dm| dm.seq_nr == entry.dm_seq_nr)
+        .filter(|dm| {
+            matches!(
+                dm.type_name.as_str(),
+                "TiledColumnStMan" | "TiledShapeStMan" | "TiledCellStMan" | "TiledDataStMan"
+            )
+        })
+        .map(|dm| dm.seq_nr)
+}
+
+fn with_tiled_column(
+    table_dat: &TableDatContents,
+    column: &str,
+    manager: u32,
+    inspect: impl FnOnce(&[(usize, &PlainColumnEntry)], usize) -> Result<usize, StorageError>,
+) -> Result<usize, StorageError> {
+    let target = table_dat
+        .table_desc
+        .columns
+        .iter()
+        .position(|desc| desc.col_name == column)
+        .ok_or_else(|| StorageError::FormatMismatch(format!("missing array column {column}")))?;
+    let bound: Vec<_> = table_dat
+        .column_set
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.dm_seq_nr == manager)
+        .collect();
+    inspect(&bound, target)
+}
+
 impl CompositeStorage {
     pub(super) fn load_plain_array_column(
         &self,
@@ -383,6 +427,7 @@ impl CompositeStorage {
             rows,
             undefined_cells,
             keywords: RecordValue::default(),
+            private_keywords: RecordValue::default(),
             column_keywords: HashMap::new(),
             schema: None,
             table_info: TableInfo::default(),
@@ -401,12 +446,13 @@ impl CompositeStorage {
         column: &str,
         selected_rows: &[usize],
         row_hint: Option<u64>,
+        tiled: Option<&TiledReadMetadata>,
     ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
         if selected_rows.is_empty() {
             return Ok(Vec::new());
         }
         if let Some(values) =
-            self.load_selected_array_cells(table_path, table_dat, column, selected_rows)?
+            self.load_selected_array_cells(table_path, table_dat, column, selected_rows, tiled)?
         {
             return Ok(values);
         }
@@ -419,15 +465,15 @@ impl CompositeStorage {
     /// Read the whole stored cells of `selected_rows`, row by row.
     ///
     /// `None` when only a whole-column read can serve them: a virtual column,
-    /// or a layout its data manager cannot read row by row (an unparsed
-    /// `StManAipsIO` layout, a `StandardStMan` string or record array, or any
-    /// other manager).
+    /// or a layout its data manager cannot read row by row (such as an
+    /// unparsed `StManAipsIO` layout).
     pub(super) fn load_selected_array_cells(
         &self,
         table_path: &Path,
         table_dat: &TableDatContents,
         column: &str,
         selected_rows: &[usize],
+        tiled: Option<&TiledReadMetadata>,
     ) -> Result<Option<Vec<Option<ArrayValue>>>, StorageError> {
         let desc_idx = table_dat
             .table_desc
@@ -476,6 +522,7 @@ impl CompositeStorage {
                 &compression,
                 col_desc.require_primitive_type()?,
                 selected_rows,
+                tiled,
             )?;
             return Ok(Some(cells));
         }
@@ -520,6 +567,7 @@ impl CompositeStorage {
                     &bound_cols,
                     desc_idx,
                     selected_rows,
+                    tiled,
                 )
                 .map(Some)
             }
@@ -531,6 +579,7 @@ impl CompositeStorage {
                 read_ssm_array_column_rows(
                     &data_path,
                     &dm.data,
+                    table_dat.standard.get(dm.seq_nr),
                     &group_col_descs,
                     target_col_idx,
                     selected_rows,
@@ -567,6 +616,7 @@ impl CompositeStorage {
         compression: &ComplexCompression,
         target_type: casa_core::PrimitiveType,
         rows: &[usize],
+        tiled: Option<&TiledReadMetadata>,
     ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
         if column_is_virtual(table_dat, &compression.stored) {
             return Err(StorageError::FormatMismatch(
@@ -579,6 +629,7 @@ impl CompositeStorage {
             &compression.stored,
             rows,
             None,
+            tiled,
         )?;
         let (scales, offsets) = match &compression.scale {
             ComplexScale::Fixed { scale, offset } => {
@@ -662,22 +713,35 @@ impl CompositeStorage {
         else {
             return Ok(0);
         };
-        let target = table_dat
-            .table_desc
-            .columns
-            .iter()
-            .position(|desc| desc.col_name == column)
-            .ok_or_else(|| {
-                StorageError::FormatMismatch(format!("missing array column {column}"))
-            })?;
-        let bound: Vec<_> = table_dat
-            .column_set
-            .columns
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.dm_seq_nr == dm)
-            .collect();
-        tiled_stman::cell_read_buffer_bytes(table_path, dm, &table_dat.table_desc, &bound, target)
+        with_tiled_column(&table_dat, column, dm, |bound, target| {
+            tiled_stman::cell_read_buffer_bytes(
+                table_path,
+                dm,
+                &table_dat.table_desc,
+                bound,
+                target,
+            )
+        })
+    }
+
+    pub(crate) fn plain_array_batch_read_buffer_bytes(
+        &self,
+        metadata: &RetainedTableReadMetadata,
+        column: &str,
+    ) -> Result<usize, StorageError> {
+        let table_dat = &metadata.table_dat;
+        let Some(dm) = plain_tiled_manager(table_dat, column) else {
+            return Ok(0);
+        };
+        with_tiled_column(table_dat, column, dm, |bound, target| {
+            tiled_stman::batch_read_buffer_bytes(
+                &metadata.tiled,
+                dm,
+                &table_dat.table_desc,
+                bound,
+                target,
+            )
+        })
     }
 
     /// The tile shape of array column `column`'s tiled storage manager, in
@@ -711,26 +775,7 @@ impl CompositeStorage {
         let TableDatResult::Plain(table_dat) = read_table_dat_dispatch(&control_path)? else {
             return Ok(None);
         };
-        let Some(entry) = table_dat
-            .column_set
-            .columns
-            .iter()
-            .find(|entry| entry.original_name == column)
-        else {
-            return Ok(None);
-        };
-        let tiled = table_dat
-            .column_set
-            .data_managers
-            .iter()
-            .find(|dm| dm.seq_nr == entry.dm_seq_nr)
-            .is_some_and(|dm| {
-                matches!(
-                    dm.type_name.as_str(),
-                    "TiledColumnStMan" | "TiledShapeStMan" | "TiledCellStMan" | "TiledDataStMan"
-                )
-            });
-        Ok(tiled.then_some(entry.dm_seq_nr))
+        Ok(plain_tiled_manager(&table_dat, column))
     }
 
     pub(crate) fn array_column_2d_channel_tile_width(
@@ -1019,15 +1064,22 @@ impl CompositeStorage {
                     crate::table::SelectedArray1D::new(shape.row_count, shape.axis0_count, values),
                 ))
             }
-            "TiledColumnStMan" | "TiledShapeStMan" => tiled_stman::load_tiled_column_rows_1d_typed(
-                table_path,
-                read_metadata,
-                dm,
-                &table_dat.table_desc,
-                &bound_cols,
-                desc_idx,
-                request.selected_rows,
-            ),
+            "TiledColumnStMan" | "TiledShapeStMan" => {
+                if let Some(cells) = tiled_stman::load_tiled_column_rows_1d_typed(
+                    table_path,
+                    read_metadata,
+                    dm,
+                    &table_dat.table_desc,
+                    &bound_cols,
+                    desc_idx,
+                    request.selected_rows,
+                )? {
+                    Ok(cells)
+                } else {
+                    self.whole_cell_read(table_path, table_dat, column, request.selected_rows)
+                        .load_1d()
+                }
+            }
             // The managers `selected_cells::cell_read_footprint` reports as
             // `WholeCells`.
             _ => self
@@ -1042,7 +1094,7 @@ impl CompositeStorage {
         table_dat: &TableDatContents,
         read_metadata: &TiledReadMetadata,
         request: SelectedArray1DRead<'_>,
-        destination: SelectedArray1DCellsMut<'_>,
+        mut destination: SelectedArray1DCellsMut<'_>,
     ) -> Result<SelectedArray1DShape, StorageError> {
         let column = request.column;
         let desc_idx = table_dat
@@ -1114,6 +1166,7 @@ impl CompositeStorage {
                 let axis0_count = incremental_stman::fill_ism_f64_array_rows(
                     &table_path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", dm.seq_nr)),
                     &dm.data,
+                    table_dat.incremental.get(dm.seq_nr),
                     &group_columns,
                     target,
                     request.selected_rows,
@@ -1124,16 +1177,23 @@ impl CompositeStorage {
                     axis0_count,
                 })
             }
-            "TiledColumnStMan" | "TiledShapeStMan" => tiled_stman::fill_tiled_column_rows_1d_typed(
-                table_path,
-                read_metadata,
-                dm,
-                &table_dat.table_desc,
-                &bound_cols,
-                desc_idx,
-                request.selected_rows,
-                destination,
-            ),
+            "TiledColumnStMan" | "TiledShapeStMan" => {
+                if let Some(shape) = tiled_stman::fill_tiled_column_rows_1d_typed(
+                    table_path,
+                    read_metadata,
+                    dm,
+                    &table_dat.table_desc,
+                    &bound_cols,
+                    desc_idx,
+                    request.selected_rows,
+                    destination.reborrow(),
+                )? {
+                    Ok(shape)
+                } else {
+                    self.whole_cell_read(table_path, table_dat, column, request.selected_rows)
+                        .fill_1d(destination)
+                }
+            }
             // The managers `selected_cells::cell_read_footprint` reports as
             // `WholeCells`.
             _ => self
@@ -1141,4 +1201,55 @@ impl CompositeStorage {
                 .fill_1d(destination),
         }
     }
+}
+
+/// Read records from the StandardStMan manager that owns `column`.
+pub(crate) fn load_standard_record_rows(
+    path: &Path,
+    table: &TableDatContents,
+    column: &str,
+    rows: &[usize],
+) -> Result<Vec<Option<RecordValue>>, StorageError> {
+    let binding = table
+        .column_set
+        .columns
+        .iter()
+        .find(|entry| entry.original_name == column)
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!("record column '{column}' has no binding"))
+        })?;
+    let manager = table
+        .column_set
+        .data_managers
+        .iter()
+        .find(|manager| manager.seq_nr == binding.dm_seq_nr && manager.type_name == "StandardStMan")
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "record column '{column}' has no StandardStMan manager"
+            ))
+        })?;
+    let descriptions: Vec<_> = table
+        .column_set
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.dm_seq_nr == manager.seq_nr)
+        .map(|(index, _)| &table.table_desc.columns[index])
+        .collect();
+    let index = descriptions
+        .iter()
+        .position(|desc| desc.col_name == column)
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!("record column '{column}' has no description"))
+        })?;
+    let file = path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", manager.seq_nr));
+    standard_stman::read_ssm_record_column_rows(
+        &file,
+        &manager.data,
+        table.standard.get(manager.seq_nr),
+        &descriptions,
+        index,
+        rows,
+    )?
+    .ok_or_else(|| StorageError::FormatMismatch(format!("column '{column}' has no stored records")))
 }

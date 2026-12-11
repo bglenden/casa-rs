@@ -82,6 +82,53 @@ pub fn wide_dense_operator(image: usize, support: u16, rng: &mut Rng) -> Measure
     )
 }
 
+fn geometry_of_shape(shape: [usize; 2]) -> GridGeometry {
+    GridGeometry::new(
+        ImageExtent {
+            shape,
+            increment_rad: INCREMENT_RAD,
+            reference_pixel: [shape[0] / 2, shape[1] / 2],
+        },
+        GridPadding::CasaComposite(PaddingFactor::TCLEAN),
+    )
+    .expect("valid geometry")
+}
+
+/// An `f32` operator over an `image_shape` grid with a single complex dense
+/// cell of shape `[sx, sy]`, pointing gradients and origin shift enabled (#765).
+pub fn dense_support_operator(
+    image_shape: [usize; 2],
+    support: [u16; 2],
+    oversampling: u16,
+    rng: &mut Rng,
+) -> MeasurementOperator {
+    let geometry = geometry_of_shape(image_shape);
+    let template = Spheroidal::new(&geometry, &routing());
+    let corr = template.image_correction();
+    let fine = casa_imaging_operator::CellLocation::fine_rows(oversampling);
+    let count = fine * fine * 2 * usize::from(support[0]) * usize::from(support[1]);
+    let data = (0..count)
+        .map(|_| Complex32::new(rng.signed() as f32, rng.signed() as f32))
+        .collect();
+    let leak =
+        |own: u8, other: u8| vec![vec![Some(own), Some(other)], vec![Some(other), Some(own)]];
+    let cf = CustomDense {
+        cell: DenseCell::new(data, support, oversampling, 2),
+        mueller: MuellerRouting {
+            adjoint: [leak(1, 0), leak(0, 1)],
+            forward: [leak(0, 0), leak(1, 1)],
+        },
+        correction: ImageCorrection::new(corr.x().to_vec(), corr.y().to_vec()),
+    };
+    MeasurementOperator::new(
+        geometry,
+        Basis::Constant,
+        routing(),
+        Box::new(cf),
+        GridPrecision::F32,
+    )
+}
+
 /// The kernel sets every law runs on.
 #[derive(Clone, Copy, Debug)]
 pub enum Kernels {
@@ -339,6 +386,45 @@ impl ConvolutionFunctionSet for Dense {
     /// weight taps.
     fn tap_footprint(&self) -> TapFootprint {
         TapFootprint::of(self.cells.iter().chain(&self.cells).map(DenseCell::layout))
+    }
+}
+
+struct CustomDense {
+    cell: DenseCell,
+    mueller: MuellerRouting,
+    correction: ImageCorrection,
+}
+
+impl ConvolutionFunctionSet for CustomDense {
+    fn key(&self, _row: &RowContext, _freq_hz: f64, _w_lambda: f64) -> CfKey {
+        CfKey::default()
+    }
+    fn taps<'s>(&'s self, _key: CfKey, _hold: &'s mut CellHold) -> TapLayout<'s> {
+        self.cell.layout()
+    }
+    fn max_half_support(&self) -> [u16; 2] {
+        self.cell.layout().half_support()
+    }
+    fn weight_taps<'s>(&'s self, _key: CfKey, _hold: &'s mut CellHold) -> Option<TapLayout<'s>> {
+        Some(self.cell.layout())
+    }
+    fn mueller(&self) -> &MuellerRouting {
+        &self.mueller
+    }
+    fn normalisation(&self) -> KernelNormalisation {
+        KernelNormalisation::KernelSum
+    }
+    fn pointing_ramp(&self) -> bool {
+        true
+    }
+    fn pointing_origin_shift(&self, _key: CfKey, weight: bool) -> bool {
+        weight
+    }
+    fn image_correction(&self) -> &ImageCorrection {
+        &self.correction
+    }
+    fn tap_footprint(&self) -> TapFootprint {
+        TapFootprint::of([self.cell.layout(), self.cell.layout()])
     }
 }
 

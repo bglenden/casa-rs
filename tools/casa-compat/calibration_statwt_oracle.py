@@ -4,7 +4,6 @@
 
 import argparse
 import inspect
-import os
 from pathlib import Path
 
 import casatasks as casa
@@ -273,13 +272,10 @@ def compare_selected_uvsub(root, base):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", required=True, type=Path)
-    parser.add_argument("--native-bin", required=True, type=Path)
     parser.add_argument("--large", action="store_true", help="include the 122,880-row spectral write")
     args = parser.parse_args()
     root = args.work.resolve()
     root.mkdir()
-    os.environ["CASARS_CALIBRATE_BIN"] = str(args.native_bin.resolve())
-    os.environ["CASARS_REQUIRE_TASK_BINARIES"] = "1"
     from casars import tasks as native
 
     assert casa.version_string() == "6.7.6.14"

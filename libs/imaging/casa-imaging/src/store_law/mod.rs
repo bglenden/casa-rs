@@ -2,9 +2,9 @@
 //! The store law (#932, #942): the batch geometry ([`GeometryPlan`]) of an
 //! observation's samples in its MeasurementSet equals their batch geometry
 //! in another store of the same observation (an MSv4 conversion), sample
-//! for sample, to [`TOLERANCE`]: what the store alone changes. Every sample
-//! of every partition is compared, on every channel; the request gives the
-//! geometry (phase centre, image domains, pointing), not the samples.
+//! for sample, to [`TOLERANCE`]: what the store alone changes. The request
+//! supplies the selected partitions and fields and the geometry. Their
+//! samples are compared on every native channel.
 //!
 //! A MeasurementSet sample is its MAIN row
 //! ([`Msv2Observation::main_row`]), so padding matches nothing. A sample of
@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
+use casa_core::measures::direction::MDirection;
 use casa_core::measures::{MeasuresProvider, MjdHighPrec};
 use casa_imaging_model::{
     BatchGeometry, CompiledProblem, GeometryPlan, GeometryTraversal, PointingCentreLaw,
@@ -35,8 +36,8 @@ use casa_imaging_model::{
 use casa_ms::observation_io::{Msv2Observation, OpenOptions};
 use casa_observation::{
     AccessRequest, AntennaEntry, AntennaId, BatchBuffers, Catalogue, ChannelOrder,
-    CorrelationRequest, FieldEphemeris, FieldSelection, Grouping, Observation, PartitionId,
-    PointingRequest, ReadEvent, Roles, TimeSelection, VisibilityBatch, WeightRequest,
+    CorrelationRequest, FieldEphemeris, FieldId, FieldSelection, Grouping, Observation,
+    PartitionId, PointingRequest, ReadEvent, Roles, TimeSelection, VisibilityBatch, WeightRequest,
 };
 
 use casa_imaging_runtime::Admitted;
@@ -125,7 +126,7 @@ struct Row {
     physical_row: u64,
     /// The row's time, MJD days in the observation's time scale.
     time_mjd_days: f64,
-    field: u32,
+    field: FieldId,
     raw_uvw_m: [f64; 3],
     projections: Vec<([f64; 3], f64)>,
     aw_pixels: Vec<Option<[f64; 2]>>,
@@ -136,13 +137,14 @@ struct Row {
     frequencies: Vec<(u32, f64)>,
 }
 
-/// Compare the batch geometry of every sample of `request`'s
-/// MeasurementSet with its batch geometry in `converted`, the same
-/// observation in another store (an MSv4 conversion). A converted partition
+/// Compare the batch geometry in `request`'s selected partitions and fields
+/// with their batch geometry in `converted`, an MSv4 conversion of the same
+/// observation. A converted partition
 /// is matched to the data description of the MeasurementSet's partitions of
 /// the same content, its channels in the same order or reversed
 /// ([`PartitionEntry::channel_order`](casa_observation::PartitionEntry::channel_order)),
 /// and a converted antenna to the MeasurementSet's of its name.
+/// Fields of matched samples are compared by their catalogued phase centres.
 ///
 /// # Errors
 ///
@@ -161,6 +163,12 @@ pub fn compare_stores(
         phase_table,
     } = input.observation;
     let observation = measurement_set(&stores)?;
+    let selection = crate::compile::resolve_partitions(&problem, 0, observation)?;
+    let partitions: Vec<_> = selection
+        .partitions
+        .iter()
+        .map(|partition| partition.id)
+        .collect();
     let inputs = PlanInputs {
         measures,
         phase_table,
@@ -170,10 +178,7 @@ pub fn compare_stores(
     let reference = batch_rows(
         &problem,
         observation,
-        (
-            &observation.catalogue().partition_ids(),
-            &FieldSelection::All,
-        ),
+        (&partitions, &selection.fields),
         |batch, sample| {
             let per_time = batch.samples_per_time();
             let baseline = batch.baselines[sample % per_time];
@@ -198,7 +203,7 @@ pub fn compare_stores(
         None,
     )?;
     let other = casa_ms::observation_io::open(converted, &OpenOptions::default())?;
-    let bridge = Bridge::new(observation, other.catalogue());
+    let bridge = Bridge::new(observation, &partitions, other.catalogue());
     let rows = batch_rows(
         &problem,
         other.as_ref(),
@@ -208,7 +213,12 @@ pub fn compare_stores(
         inputs,
         Some(&reference.rows),
     )?;
-    let mut comparison = compare(&reference.rows, &rows);
+    let mut comparison = compare(
+        &reference.rows,
+        &rows,
+        observation.catalogue(),
+        other.catalogue(),
+    );
     comparison.duplicates += reference.duplicates + shared;
     Ok(comparison)
 }
@@ -311,7 +321,12 @@ struct Found {
 }
 
 /// `actual`'s rows against `expected`'s.
-fn compare(expected: &Rows, actual: &Found) -> GeometryComparison {
+fn compare(
+    expected: &Rows,
+    actual: &Found,
+    reference: &Catalogue,
+    converted: &Catalogue,
+) -> GeometryComparison {
     let mut comparison = GeometryComparison {
         rows: expected.len(),
         duplicates: actual.duplicates,
@@ -319,11 +334,39 @@ fn compare(expected: &Rows, actual: &Found) -> GeometryComparison {
     };
     for (row, want) in expected {
         match actual.rows.get(row) {
-            Some(got) => compare_row(want, got, &mut comparison),
+            Some(got) => {
+                comparison.record(
+                    "field",
+                    field_difference(
+                        field_centre(reference, want.field),
+                        field_centre(converted, got.field),
+                    ),
+                    *row,
+                );
+                compare_row(want, got, &mut comparison);
+            }
             None => comparison.unmatched += 1,
         }
     }
     comparison
+}
+
+fn field_centre(catalogue: &Catalogue, id: FieldId) -> Option<&MDirection> {
+    catalogue
+        .fields
+        .get(id.0 as usize)
+        .map(|field| &field.phase_centre)
+}
+
+/// Compare unit vectors in the same frame so longitude wrap and store-local
+/// field numbering do not affect the field comparison.
+fn field_difference(expected: Option<&MDirection>, actual: Option<&MDirection>) -> f64 {
+    match (expected, actual) {
+        (Some(want), Some(got)) if want.refer() == got.refer() => {
+            norm(difference(want.cosines(), got.cosines()))
+        }
+        _ => f64::INFINITY,
+    }
 }
 
 /// The batch geometry of the rows of `partitions` of `observation` of
@@ -394,6 +437,9 @@ fn batch_rows(
                         .filter(|row| expected.is_none_or(|rows| rows.contains_key(row)))
                 })
                 .collect::<Vec<_>>();
+            if samples.iter().all(Option::is_none) {
+                continue;
+            }
             let rows = samples.iter().map(Option::is_some).collect::<Vec<_>>();
             let pointing = plan
                 .reads_pointing()
@@ -443,20 +489,17 @@ struct Bridge {
 }
 
 impl Bridge {
-    fn new(observation: &Msv2Observation, converted: &Catalogue) -> Self {
+    fn new(observation: &Msv2Observation, selected: &[PartitionId], converted: &Catalogue) -> Self {
         let reference = observation.catalogue();
         let data_descriptions = converted
             .partition_ids()
             .into_iter()
             .filter_map(|partition| {
                 let entry = converted.partition(partition);
-                let mut matching = reference
-                    .partition_ids()
-                    .into_iter()
-                    .filter_map(|candidate| {
-                        let order = reference.partition(candidate).channel_order(entry)?;
-                        Some((observation.data_description_id(candidate), order))
-                    });
+                let mut matching = selected.iter().filter_map(|&candidate| {
+                    let order = reference.partition(candidate).channel_order(entry)?;
+                    Some((observation.data_description_id(candidate), order))
+                });
                 let first = matching.next()?;
                 matching
                     .all(|other| other == first)
@@ -570,7 +613,7 @@ fn batch_row(
     Row {
         physical_row: row,
         time_mjd_days: batch.time.seconds_since(time, MjdHighPrec::new(0.0, 0.0)) / 86_400.0,
-        field: batch.field[time].0,
+        field: batch.field[time],
         raw_uvw_m: batch
             .group
             .uvw
@@ -614,7 +657,6 @@ fn compare_row(expected: &Row, actual: &Row, comparison: &mut GeometryComparison
     let row = expected.physical_row;
     let length = norm(expected.raw_uvw_m).max(1.0);
     let exact = |same: bool| if same { 0.0 } else { f64::INFINITY };
-    comparison.record("field", exact(expected.field == actual.field), row);
     comparison.record(
         "raw uvw",
         norm(difference(expected.raw_uvw_m, actual.raw_uvw_m)) / length,

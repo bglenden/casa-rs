@@ -126,7 +126,9 @@ pub use catalogue::{
     VisibilityUnits, WindowEntry, WindowId, alt_az_mount,
 };
 pub use creation::TimeBaselineGrid;
-pub use cursor::{BoundCursor, Observation, OwnedEvent, Step, Traversal, VisibilityCursor};
+pub use cursor::{
+    BoundCursor, Observation, OwnedEvent, ReadExecutor, Step, Traversal, VisibilityCursor,
+};
 pub use ephemeris::{EphemerisSample, FieldEphemeris};
 pub use grouping::{
     FragmentPosition, GroupCompletion, GroupFragment, GroupKey, ReadEvent, WorkToken,

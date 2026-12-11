@@ -12,24 +12,26 @@
 //! tolerance), and every selected data group: a missing `corrected` is
 //! written from `base` and a missing `model` as CASA's initial model
 //! (`VisSetUtil::initScrCols`), each a defaulted loss. Refused here, naming
-//! the inputs: a remapped baseline whose first antenna follows its second,
-//! an antenna whose receptors differ between inputs, processors that differ
-//! within an output partition, one column's units that differ, and UVW in
-//! different frames.
+//! the inputs: a reversed baseline without matching correlation hands or
+//! with distinct feed IDs, an antenna whose receptors differ between inputs,
+//! processors that differ within an output partition, one column's units
+//! that differ, and UVW in different frames.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use casa_core::ArrayValue;
 use casa_core::measures::MjdHighPrec;
 use casa_observation::{
-    Catalogue, DataGroupEntry, MergeTolerance, ObservationError, OrderedBaseline, PartitionEntry,
+    Catalogue, Correlation, DataGroupEntry, MergeTolerance, ObservationError, PartitionEntry,
     PartitionId, ScanEntry, ScanId, UvwFrame, VisibilityUnits, merge,
 };
 
 use super::Loss;
 use super::inputs::Input;
-use super::msv2_rows::{ColumnSource, Placement, RowMap, StateIds};
+use super::msv2_rows::{BaselineOrder, ColumnSource, Placement, RowMap, StateIds};
 use super::scans::{self, Incoming, Session};
-use crate::observation_io::update::request_error;
+use crate::observation_io::Msv2Observation;
+use crate::observation_io::update::{request_error, storage};
 
 /// What several inputs make.
 pub(super) struct Combined {
@@ -62,6 +64,83 @@ pub(super) fn column_name(group: &str) -> &'static str {
     }
 }
 
+/// Source correlation index for each output correlation after swapping antennas.
+fn reversed_correlations(
+    entry: &PartitionEntry,
+) -> Result<[u8; Correlation::ALL.len()], ObservationError> {
+    if entry.feeds.is_some_and(|[first, second]| first != second) {
+        return Err(ObservationError::Unsupported {
+            what: "reversing an MSv2 baseline with different feed IDs",
+        });
+    }
+    let missing = || ObservationError::Unsupported {
+        what: "reversing an MSv2 baseline without both cross-hand correlations",
+    };
+    let mut order = [0; Correlation::ALL.len()];
+    let order_len = entry.correlations.len();
+    if order_len > order.len() {
+        return Err(missing());
+    }
+    for (index, (&corr, target)) in entry.correlations.iter().zip(&mut order).enumerate() {
+        let opposite = match corr {
+            Correlation::RL => Some(Correlation::LR),
+            Correlation::LR => Some(Correlation::RL),
+            Correlation::XY => Some(Correlation::YX),
+            Correlation::YX => Some(Correlation::XY),
+            _ => None,
+        };
+        *target = match opposite {
+            Some(opposite) => entry.correlation_index(opposite).ok_or_else(missing)?,
+            None => index,
+        } as u8;
+    }
+    if order[..order_len]
+        .iter()
+        .enumerate()
+        .any(|(index, &source)| order[source as usize] as usize != index)
+    {
+        return Err(missing());
+    }
+    Ok(order)
+}
+
+/// CASA transposes the stored receptor pairs. Check that their first match
+/// agrees with the labels the output uses, before any rows are written.
+fn validate_correlation_products(
+    observation: &Msv2Observation,
+    id: PartitionId,
+    order: &[u8],
+) -> Result<(), ObservationError> {
+    let ms = observation.measurement_set();
+    let description = observation.data_description_id(id) as usize;
+    let polarization = ms
+        .data_description()
+        .map_err(storage)?
+        .polarization_id(description)
+        .map_err(storage)?;
+    let pol = ms.polarization().map_err(storage)?;
+    let bad =
+        || request_error("stored MSv2 CORR_PRODUCT disagrees with the reversed correlation axis");
+    let ArrayValue::Int32(pairs) = pol
+        .corr_product(usize::try_from(polarization).map_err(|_| bad())?)
+        .map_err(storage)?
+    else {
+        return Err(bad());
+    };
+    if pairs.shape() != [2, order.len()] {
+        return Err(bad());
+    }
+    for (target, &expected) in order.iter().enumerate() {
+        let source = (0..order.len()).find(|&index| {
+            pairs[[0, index]] == pairs[[1, target]] && pairs[[1, index]] == pairs[[0, target]]
+        });
+        if source != Some(expected as usize) {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
 /// Combine `inputs` into one MeasurementSet of the data groups `groups`
 /// (the first `base`), merging their entities within `tolerance`.
 ///
@@ -87,6 +166,7 @@ pub(super) fn combine(
     let mut building = Building::new(groups, inputs.len());
     for (index, catalogue) in catalogues.iter().enumerate() {
         let map = &merged.inputs[index];
+        let input = &inputs[index];
         let mut row = RowMap {
             antennas: map.antennas.iter().map(|id| id.0 as i32).collect(),
             fields: map.fields.iter().map(|id| id.0 as i32).collect(),
@@ -97,10 +177,15 @@ pub(super) fn combine(
                 .collect(),
             states: map.states.iter().map(|id| id.0 as i32).collect(),
             partitions: Vec::with_capacity(catalogue.partitions.len()),
-            weight_scale: inputs[index].weight_scale,
+            weight_scale: input.weight_scale,
+            baseline_order: match (input.msv2(), index) {
+                (None, _) => BaselineOrder::RequireAscending,
+                (Some(_), 0) => BaselineOrder::Preserve,
+                (Some(_), _) => BaselineOrder::Canonicalize,
+            },
         };
         for id in catalogue.partition_ids() {
-            let per_row = inputs[index]
+            let per_row = input
                 .msv2()
                 .is_some_and(|observation| observation.row_states(id).len() > 1);
             let placement = building.place(
@@ -109,6 +194,15 @@ pub(super) fn combine(
                 &offsets[index],
                 &row,
             )?;
+            if let Some(order) = &placement.reversed
+                && let Some(msv2) = input.msv2()
+            {
+                validate_correlation_products(
+                    msv2,
+                    id,
+                    &order[..catalogue.partition(id).correlations.len()],
+                )?;
+            }
             row.partitions.push(placement);
         }
         building.rows.push(row);
@@ -359,7 +453,7 @@ impl<'a> Building<'a> {
             }
         };
         let scan_offset = offsets[entry.observation.0 as usize];
-        self.join(output, (index, id), (catalogue, map), (row, scan_offset))?;
+        let reversed = self.join(output, (index, id), (catalogue, map), (row, scan_offset))?;
         let (groups, columns) = self.sources(entry, index)?;
         Ok(Placement {
             output,
@@ -368,6 +462,7 @@ impl<'a> Building<'a> {
             scan_offset,
             groups,
             columns,
+            reversed,
         })
     }
 
@@ -419,7 +514,7 @@ impl<'a> Building<'a> {
         (index, id): (usize, PartitionId),
         (catalogue, map): (&Catalogue, &casa_observation::InputMap),
         (row, scan_offset): (&RowMap, i32),
-    ) -> Result<(), ObservationError> {
+    ) -> Result<Option<[u8; Correlation::ALL.len()]>, ObservationError> {
         let entry = catalogue.partition(id);
         self.contributors[output].push((index, id));
         for scan in &entry.scans {
@@ -434,17 +529,28 @@ impl<'a> Building<'a> {
         for field in &entry.fields {
             partition.fields.push(map.fields[field.0 as usize]);
         }
+        let first_baseline = partition.baselines.len();
+        let mut reverses_baselines = false;
         for baseline in &entry.baselines {
-            let [antenna1, antenna2] = [baseline.antenna1, baseline.antenna2]
-                .map(|antenna| map.antennas[antenna.0 as usize]);
-            if antenna1 > antenna2 {
+            let (mapped, reversed) = row.baseline(*baseline);
+            if row.baseline_order == BaselineOrder::RequireAscending
+                && mapped.antenna1 > mapped.antenna2
+            {
                 return Err(ObservationError::Unsupported {
-                    what: "combining a baseline whose antennas the merge puts in the other order",
+                    what: "combining an MSv4 baseline whose antennas the merge puts in the other order",
                 });
             }
-            partition
-                .baselines
-                .push(OrderedBaseline { antenna1, antenna2 });
+            reverses_baselines |= reversed;
+            partition.baselines.push(mapped);
+        }
+        if reverses_baselines {
+            let added = &mut partition.baselines[first_baseline..];
+            added.sort_unstable();
+            if added.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err(request_error(
+                    "two input baselines map to one MSv2 baseline after reversal",
+                ));
+            }
         }
         for (antenna, receptors) in &entry.receptors {
             let antenna = map.antennas[antenna.0 as usize];
@@ -469,7 +575,9 @@ impl<'a> Building<'a> {
         partition.baselines.dedup();
         partition.states.sort_unstable();
         partition.states.dedup();
-        Ok(())
+        reverses_baselines
+            .then(|| reversed_correlations(entry))
+            .transpose()
     }
 
     /// The groups an input partition reads and each data column's source,

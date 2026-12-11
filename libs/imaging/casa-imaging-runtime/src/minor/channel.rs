@@ -135,7 +135,7 @@ pub(super) fn read(
             .get(&key)
             .ok_or(casa_imaging_deconvolution::Error::PsfPeak)?
             .peak();
-        taylor_principal_residual(normal, setup, key.polarization, peak)?
+        taylor_principal_residual(normal, setup, key, peak)?
     } else {
         let plane = normal.read_plane(key.domain, key.channel, key.polarization)?;
         let raw = plane.read_residual()?;
@@ -230,16 +230,22 @@ impl casa_imaging_deconvolution::AutoMaskChannel<MinorCycleRunError> for Shared<
             within,
         };
         let setup = reading.setup;
+        let domain_automask = self.plans.domain_is_automatic(key.domain);
         let mut statistics = PlaneStatistics::measure(
             &plane.residual,
             &support,
             pixels.residual_mask(setup.residual_pixel_mask),
             0.0,
-            setup.automask,
+            domain_automask,
         );
         if setup.nsigma > 0.0 {
             let domain_beam = reading.beams.is_none_or(|beams| beams[key.domain]);
-            let measured = pixels.noise(setup, self.plans.completed_major_cycles(), domain_beam);
+            let measured = pixels.noise(
+                setup,
+                domain_automask,
+                self.plans.completed_major_cycles(),
+                domain_beam,
+            );
             statistics.noise = match setup.noise {
                 NoiseEstimate::Fast => robust_noise(&plane.residual, measured),
                 NoiseEstimate::Robust => {
@@ -256,7 +262,7 @@ impl casa_imaging_deconvolution::AutoMaskChannel<MinorCycleRunError> for Shared<
             .get(&absolute)
             .expect("automatic PSFs are measured");
         let index = if reading.taylor {
-            key.polarization
+            key.polarization * reading.normal.domain_count() + key.domain
         } else {
             (key.polarization * reading.normal.domain_count() + key.domain)
                 * reading.normal.channel_count()

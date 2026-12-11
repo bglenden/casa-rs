@@ -283,7 +283,13 @@ pub fn solve_polarization_with_cancellation(
     request: &LeakageSolveRequest,
     cancellation: Option<&Cancellation>,
 ) -> Result<PolarizationSolveOutcome, GainSolveError> {
-    solve_with_control(ms, request, None, false, SolveControl(cancellation))
+    solve_with_control(
+        ms,
+        request,
+        None,
+        false,
+        SolveControl::with_cancellation(cancellation),
+    )
 }
 
 pub(crate) fn solve_polarization_with_activity(

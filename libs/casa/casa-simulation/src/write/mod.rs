@@ -18,6 +18,7 @@
 //!
 //! A session `openfromms` opened is patched in place instead ([`patch`]).
 
+mod bands;
 mod components;
 mod data;
 pub(crate) mod geometry;
@@ -88,6 +89,11 @@ pub(crate) fn write_measurement_set(session: &Simulator) -> SimulatorResult<()> 
     })?;
     let cell = cell_shape(session)?;
     let shape = cell.map(|cell| main_shape(session, &planned, cell));
+    if let Some(shape) = shape
+        && session.data_plan().has_banded_predictions()
+    {
+        return bands::write_fresh_bands(session, &planned, &shape, &window);
+    }
     let resources = &session.options().resources;
     let prediction = match cell {
         Some(cell) => DataStage::new(session, cell, resources.prediction_backend())?,
@@ -328,6 +334,7 @@ fn write_main<'s>(
         writer_write_s = written.write_seconds,
         writer_finalize_s = written.finalize_seconds,
         bytes_written = written.bytes_written,
+        channel_bands = 1_u64,
         total_s = started.elapsed().as_secs_f64(),
         "simulation pass"
     );
@@ -370,7 +377,7 @@ fn run_main<'s>(
         session.antennas(),
         session.options().measures.clone(),
     )?
-    .with_airmass(noise_varies_by_row(session.data_plan()));
+    .with_airmass(prediction.is_some() && noise_varies_by_row(session.data_plan()));
     let team = WorkerTeam::new(admission.cores.streaming_workers)
         .map_err(|error| SimulatorError::raised(format!("the worker team: {error}")))?;
     let receptors = prediction.as_ref().map(DataStage::shared_receptors);

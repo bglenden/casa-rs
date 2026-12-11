@@ -16,9 +16,12 @@
 //! </details>
 
 pub mod availability;
+#[cfg(test)]
+mod aw_auto_raise_law;
 mod compile;
 #[cfg(test)]
 mod counting_heap;
+mod deconvolve;
 mod imaging;
 #[cfg(test)]
 mod mask_image_law;
@@ -60,6 +63,10 @@ pub use casa_imaging_runtime::{
     RunSummary, SCIENCE_TRACE, STAGE_TIMING, SummaryTarget, TracedComponent,
 };
 pub use compile::{OutlierProblem, PrepareError};
+pub use deconvolve::{
+    DeconvolveError, DeconvolveOutcome, DeconvolveRequest, default_deconvolve_parameters,
+    execute_deconvolve,
+};
 pub use request::{
     AwCfSource, AwProjection, BackendRequest, DataColumn, Deconvolver, Gridder, ImagingRequest,
     InvalidRequest, MeasurementSetSelection, NativeAwCachePolicy, SaveModel, SpecMode,
@@ -323,7 +330,8 @@ pub struct NativeMinorCycleOutcome {
     /// The first components of the cycle.
     pub recorded_components: Vec<casa_imaging_runtime::TracedComponent>,
     /// Exact x-major reconstruction support used for component placement.
-    pub mask_support: Vec<bool>,
+    /// Consecutive cycles with the same support share one allocation.
+    pub mask_support: std::sync::Arc<[bool]>,
     /// Auto-multithreshold diagnostics, when that mask mode generated support.
     pub auto_mask: Option<casa_imaging_deconvolution::AutoMultithreshEvidence>,
 }

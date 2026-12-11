@@ -40,7 +40,7 @@ use num_complex::Complex32;
 
 use fixture::{
     Rows, Run, TestKernels, operator_of, operator_with, planes, prediction_block,
-    prediction_rows_at, prediction_shape, sparse_model, try_run, window_of,
+    prediction_rows_at, prediction_shape, sparse_model, try_run_on, window_of_for,
 };
 
 #[global_allocator]
@@ -237,7 +237,19 @@ fn the_row_work_pass_holds_at_most_its_admission_over_unequal_domains() {
         let baseline = LIVE.load(Ordering::Relaxed);
         PEAK.store(baseline, Ordering::Relaxed);
         MEASURING.store(true, Ordering::Relaxed);
-        let result = run_row_work_pass(&domains, &weighting, &mut rows, &team, &cancel);
+        let result = run_row_work_pass(
+            &domains,
+            &weighting,
+            &mut rows,
+            &team,
+            &cancel,
+            ModeSet {
+                data: true,
+                psf: true,
+                weight,
+            },
+            BackendChoice::Cpu,
+        );
         MEASURING.store(false, Ordering::Relaxed);
         let work = result.expect("row-work pass").rows;
         assert!(work.iter().all(Option::is_some), "both domains are split");
@@ -373,7 +385,7 @@ fn a_pass_with_a_model_holds_at_most_its_admission_over_wide_native_spectra() {
     let operator = operator_of(IMAGE, GridPrecision::F64, resampler.basis());
     let model = sparse_model(IMAGE, 2, 7);
     let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
-        Ok(window_of(&operator, &model, planes))
+        Ok(window_of_for(&operator, &model, planes, BackendChoice::Cpu))
     };
     for workers in [1, 2, 3] {
         let mut rows = Rows::at(74, 5, operator.geometry(), natives(NATIVES));
@@ -399,10 +411,11 @@ fn a_pass_with_a_model_holds_at_most_its_admission_over_wide_native_spectra() {
             native_spacing_hz: 1.0e4,
             ..Run::initial()
         };
+        let team = WorkerTeam::new(workers).expect("team");
         let baseline = LIVE.load(Ordering::Relaxed);
         PEAK.store(baseline, Ordering::Relaxed);
         MEASURING.store(true, Ordering::Relaxed);
-        let result = try_run(&domains, &mut rows, &run);
+        let result = try_run_on(&domains, &mut rows, &run, &team);
         MEASURING.store(false, Ordering::Relaxed);
         let (images, summary) = result.expect("pass");
         assert!(summary.samples > 0 && !images.is_empty());
@@ -448,14 +461,15 @@ fn the_block_predictor_holds_at_most_its_bytes() {
     for resampler in [direct, linear].map(SpectralResampler::predicting_autocorrelations) {
         let planes = resampler.basis().planes();
         let operators = [1, 2].map(|_| operator_of(IMAGE, GridPrecision::F32, resampler.basis()));
-        let models = [3, 5].map(|seed| {
-            window_of(
-                &operators[0],
-                &sparse_model(IMAGE, planes as usize, seed),
-                PlaneRange::new(0, planes),
-            )
-        });
         for &backend in &backends {
+            let models = [3, 5].map(|seed| {
+                window_of_for(
+                    &operators[0],
+                    &sparse_model(IMAGE, planes as usize, seed),
+                    PlaneRange::new(0, planes),
+                    backend,
+                )
+            });
             for (workers, domains) in [1, 2, 3]
                 .into_iter()
                 .flat_map(|workers| [(workers, 1), (workers, 2)])
@@ -708,7 +722,7 @@ fn a_pipelined_pass_holds_at_most_its_admission_at_two_sets() {
     );
     let model = sparse_model(IMAGE, 1, 11);
     let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
-        Ok(window_of(&operator, &model, planes))
+        Ok(window_of_for(&operator, &model, planes, BackendChoice::Cpu))
     };
     let cases: [(
         &str,
@@ -750,10 +764,11 @@ fn a_pipelined_pass_holds_at_most_its_admission_at_two_sets() {
             chunk_sets: 2,
             ..Run::initial()
         };
+        let team = WorkerTeam::new(workers).expect("team");
         let baseline = LIVE.load(Ordering::Relaxed);
         PEAK.store(baseline, Ordering::Relaxed);
         MEASURING.store(true, Ordering::Relaxed);
-        let result = try_run(&domains, &mut rows, &run);
+        let result = try_run_on(&domains, &mut rows, &run, &team);
         MEASURING.store(false, Ordering::Relaxed);
         let (images, summary) = result.expect("pass");
         assert!(summary.blocks > 1 && !images.is_empty());
@@ -903,5 +918,298 @@ fn density_pass_with_every_fields_cube(axis: SpectralAxis, padding: u32) {
             "{workers} workers: the density pass held {held} bytes against {admitted} \
              admitted, {one_field} for one field's cube"
         );
+    }
+}
+
+/// #1085 counting law: a field-ordered per-channel cube density pass holds at
+/// most `per_field_cube_weight_pass_bytes + source_block_bytes` (only ONE
+/// field's `f64` cube at a time instead of all 5 fields'), retains at most
+/// `store.retained_bytes()`, and major-cycle waves (resident and windowed) hold
+/// at most `WaveDemand::bytes(planes) + store.wave_bytes + source_block_bytes`
+/// while reproducing full-grid `run_density_pass` + `run_major_cycle` images.
+#[test]
+fn a_per_field_cube_weight_pass_holds_one_fields_cube_and_its_weight_store() {
+    if !alone("a_per_field_cube_weight_pass_holds_one_fields_cube_and_its_weight_store") {
+        return;
+    }
+    const CHANNELS: u32 = 8;
+    const PADDING: u32 = 2;
+    let linear = SpectralAxis::new(1.0e9, 4.0e4, CHANNELS).expect("uniform axis");
+    let tabular = SpectralAxis::tabular(
+        &[
+            1.0e9, 1.00004e9, 1.00007e9, 1.00009e9, 1.0001e9, 1.00011e9, 1.00012e9, 1.00013e9,
+        ],
+        4.0e4,
+    )
+    .expect("tabular axis");
+    for axis in [linear, tabular] {
+        per_field_cube_weight_counting_law(axis, PADDING);
+    }
+}
+
+fn join_major_cycle(
+    pass: &casa_imaging_runtime::pass::MajorCyclePass<'_>,
+    source: &mut dyn BoundedSource,
+    team: &WorkerTeam,
+) -> Result<casa_imaging_operator::NormalImages, PassError> {
+    let mut joined: Option<casa_imaging_operator::NormalImages> = None;
+    casa_imaging_runtime::pass::run_major_cycle(
+        pass,
+        source,
+        team,
+        &Cancel::new(),
+        &mut |_, images| {
+            match &mut joined {
+                Some(acc) => {
+                    assert_eq!(
+                        images.first_plane,
+                        acc.first_plane + acc.planes.len() as u32
+                    );
+                    acc.planes.extend(images.planes);
+                }
+                slot @ None => *slot = Some(images),
+            }
+            Ok(())
+        },
+        None,
+    )?;
+    Ok(joined.expect("cube images"))
+}
+
+fn per_field_cube_weight_counting_law(axis: SpectralAxis, padding: u32) {
+    use casa_imaging_operator::{DensityCellRule, DensityFieldKeys, DensityGridShape};
+    use casa_imaging_runtime::pass::{
+        CubeDensityRule, CubeWeightBacking, CubeWeightStore, MajorCyclePass, density_pass_bytes,
+        per_field_cube_weight_pass_bytes, run_density_pass, run_per_field_cube_weight_pass,
+    };
+
+    let channels = axis.channels();
+    let resampler = SpectralResampler::channel_local(axis, SpectralKernel::Linear);
+    let operator = operator_of(64, GridPrecision::F64, resampler.basis());
+    let shape = |fields| DensityGridShape {
+        width: 64,
+        height: 64,
+        planes: (channels + 2 * padding) as usize,
+        padding,
+        box_half_width: 0,
+        increment_rad: [-1.0e-5, 1.0e-5],
+        rule: DensityCellRule::Cube,
+        fields,
+    };
+    let field_keys = [0, 10, 100, 1000, 5000];
+    let fields = DensityFieldKeys::new(field_keys).expect("five fields");
+    let full_shape = shape(Some(fields));
+    let single_shape = shape(None);
+    assert_eq!(full_shape.bytes(), 5 * single_shape.bytes());
+    let spill_dir = tempfile::tempdir().expect("spill dir");
+    let teams = [1, 3].map(|workers| WorkerTeam::new(workers).expect("team"));
+    for team in &teams {
+        let workers = team.workers();
+        let mut rows = Rows::at(300, 29, operator.geometry(), natives(48));
+        rows.with_fields(&field_keys);
+        rows.reserve_history(64);
+        let block = rows.maximum_block();
+        let partition_count = rows.partition_count();
+        let max_entries = 300 * block.channels();
+        let full_density_bytes = density_pass_bytes(&resampler, &full_shape, block, workers);
+        let domains = [planes(&operator, &resampler, workers)];
+
+        let ref_grid = run_density_pass(
+            &operator,
+            &resampler,
+            full_shape.clone(),
+            &mut rows,
+            team,
+            &Cancel::new(),
+        )
+        .expect("ref density");
+        let ref_weighting =
+            WeightingGeneration::density(ref_grid, Some(0.5), None, None).expect("briggs");
+        let ref_pass = MajorCyclePass {
+            domains: &domains,
+            weighting: &ref_weighting,
+            modes: ModeSet::DATA_PSF,
+            refill_scalar_sum_weight: false,
+            model: None,
+            residency: Residency::All,
+            native_spacing_hz: 1.0e4,
+            backend: BackendChoice::Cpu,
+            metal_stage_timing: false,
+            weights: None,
+            cube_weights: None,
+            chunk_placements: CHUNK_PLACEMENTS,
+            chunk_sets: 1,
+        };
+        let ref_images = join_major_cycle(&ref_pass, &mut rows, team).expect("ref pass");
+
+        let rule = CubeDensityRule::Briggs {
+            robust: 0.5,
+            bandwidth: None,
+            taper: None,
+        };
+        for in_memory in [true, false] {
+            let (admitted_pass, admitted_retained) = per_field_cube_weight_pass_bytes(
+                &resampler,
+                &full_shape,
+                block,
+                workers,
+                in_memory,
+                max_entries,
+                partition_count,
+            );
+            let admitted = admitted_pass + source_block_bytes(block);
+            let backing = if in_memory {
+                CubeWeightBacking::InMemory
+            } else {
+                CubeWeightBacking::Spilled(spill_dir.path().to_path_buf())
+            };
+            let baseline = LIVE.load(Ordering::Relaxed);
+            PEAK.store(baseline, Ordering::Relaxed);
+            MEASURING.store(true, Ordering::Relaxed);
+            let store: CubeWeightStore = run_per_field_cube_weight_pass(
+                &operator,
+                &resampler,
+                full_shape.clone(),
+                &rule,
+                backing,
+                max_entries,
+                &mut rows,
+                team,
+                &Cancel::new(),
+            )
+            .expect("per-field cube weight pass");
+            MEASURING.store(false, Ordering::Relaxed);
+            let pass_held = PEAK.load(Ordering::Relaxed) - baseline;
+            let retained = LIVE.load(Ordering::Relaxed).saturating_sub(baseline);
+            eprintln!(
+                "{workers}w in_memory={in_memory}: pass peak {pass_held} / {admitted} B \
+                 (5-field grid {full_density_bytes} B), retained {retained} / {} B",
+                store.retained_bytes()
+            );
+            assert!(
+                pass_held <= admitted,
+                "{workers}w in_memory={in_memory}: pass held {pass_held} > {admitted}"
+            );
+            assert!(
+                pass_held < full_density_bytes,
+                "{workers}w in_memory={in_memory}: pass held {pass_held} >= 5-field grid \
+                 {full_density_bytes}"
+            );
+            assert_eq!(store.retained_bytes(), admitted_retained);
+            assert!(
+                retained <= store.retained_bytes(),
+                "{workers}w in_memory={in_memory}: retained {retained} > {}",
+                store.retained_bytes()
+            );
+
+            for residency in [Residency::All, Residency::Waves { planes_per_wave: 2 }] {
+                let demand = WaveDemand {
+                    domains: &domains,
+                    modes: ModeSet::DATA_PSF,
+                    with_model: false,
+                    native_spacing_hz: 1.0e4,
+                    workers,
+                    backend: BackendChoice::Cpu,
+                    block,
+                    chunk_placements: CHUNK_PLACEMENTS,
+                    chunk_sets: 1,
+                    stitched_bytes_per_channel: 0,
+                };
+                let planes_held = match residency {
+                    Residency::All => demand.planes(),
+                    Residency::Waves { planes_per_wave } => planes_per_wave,
+                };
+                let wave_admitted = demand.bytes(planes_held)
+                    + store.wave_bytes(block, workers)
+                    + source_block_bytes(block);
+                let pass = MajorCyclePass {
+                    domains: &domains,
+                    weighting: &WeightingGeneration::StoredCube,
+                    modes: ModeSet::DATA_PSF,
+                    refill_scalar_sum_weight: false,
+                    model: None,
+                    residency,
+                    native_spacing_hz: 1.0e4,
+                    backend: BackendChoice::Cpu,
+                    metal_stage_timing: false,
+                    weights: None,
+                    cube_weights: Some(&store),
+                    chunk_placements: CHUNK_PLACEMENTS,
+                    chunk_sets: 1,
+                };
+                let mut seen_planes = 0usize;
+                let mut diffs = (0.0_f64, 0.0_f64, 0.0_f64, true);
+                let wave_base = LIVE.load(Ordering::Relaxed);
+                PEAK.store(wave_base, Ordering::Relaxed);
+                MEASURING.store(true, Ordering::Relaxed);
+                casa_imaging_runtime::pass::run_major_cycle(
+                    &pass,
+                    &mut rows,
+                    team,
+                    &Cancel::new(),
+                    &mut |_, images| {
+                        verify_wave_slice(&images, &ref_images, &mut diffs);
+                        seen_planes += images.planes.len();
+                        Ok(())
+                    },
+                    None,
+                )
+                .expect("stored pass");
+                MEASURING.store(false, Ordering::Relaxed);
+                let wave_held = PEAK.load(Ordering::Relaxed) - wave_base;
+                let (max_sw_diff, max_data_diff, max_psf_diff, exact) = diffs;
+                eprintln!(
+                    "{workers}w in_memory={in_memory} {residency:?}: wave peak {wave_held} / \
+                     {wave_admitted} B"
+                );
+                assert!(
+                    wave_held <= wave_admitted,
+                    "{workers}w in_memory={in_memory} {residency:?}: wave held {wave_held} > \
+                     {wave_admitted}"
+                );
+                assert_eq!(seen_planes, ref_images.planes.len());
+                assert!(max_sw_diff <= 1.0e-12, "sumwt mismatch: {max_sw_diff}");
+                if workers == 1 {
+                    assert!(
+                        exact,
+                        "single-worker stored cube pass must match bit-for-bit"
+                    );
+                } else {
+                    assert!(max_data_diff <= 1.0e-10, "data diff: {max_data_diff}");
+                    assert!(max_psf_diff <= 1.0e-10, "psf diff: {max_psf_diff}");
+                }
+            }
+        }
+    }
+}
+
+fn verify_wave_slice(
+    images: &casa_imaging_operator::NormalImages,
+    reference: &casa_imaging_operator::NormalImages,
+    diffs: &mut (f64, f64, f64, bool),
+) {
+    for offset in 0..images.planes.len() {
+        let plane = images.first_plane as usize + offset;
+        diffs.0 = diffs
+            .0
+            .max((images.data_sumwt(offset, 0, 0) - reference.data_sumwt(plane, 0, 0)).abs());
+        let got_data = images.data(offset, 0, 0);
+        let ref_data = reference.data(plane, 0, 0);
+        diffs.3 &= got_data
+            .iter()
+            .map(|v| v.to_bits())
+            .eq(ref_data.iter().map(|v| v.to_bits()));
+        for (&a, &b) in got_data.iter().zip(ref_data.iter()) {
+            diffs.1 = diffs.1.max(f64::from(a - b).abs());
+        }
+        let got_psf = images.psf(offset, 0, 0);
+        let ref_psf = reference.psf(plane, 0, 0);
+        diffs.3 &= got_psf
+            .iter()
+            .map(|v| v.to_bits())
+            .eq(ref_psf.iter().map(|v| v.to_bits()));
+        for (&a, &b) in got_psf.iter().zip(ref_psf.iter()) {
+            diffs.2 = diffs.2.max(f64::from(a - b).abs());
+        }
     }
 }

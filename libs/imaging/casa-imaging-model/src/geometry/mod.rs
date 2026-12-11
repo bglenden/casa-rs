@@ -295,6 +295,17 @@ pub enum FacetLayout {
     },
 }
 
+/// Per-domain direction-independent convolution kernel override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DomainGridderOverride {
+    /// Inherit the problem's measurement-equation gridder.
+    Inherit,
+    /// Grid this domain with the standard spheroidal kernel (`standard`/`gridft`).
+    Standard,
+    /// Grid this domain with W-projection kernels (`wproject`).
+    WProjection(crate::WProjectionContract),
+}
+
 /// Uncompiled user-visible image-domain specification.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageDomainSpec {
@@ -304,6 +315,8 @@ pub struct ImageDomainSpec {
     facets: FacetLayout,
     axes: AxisOrder,
     psf_phase_centre: PsfPhaseCentreLaw,
+    gridder: DomainGridderOverride,
+    spectral: Option<SpectralCoordinateSpec>,
 }
 
 impl ImageDomainSpec {
@@ -323,6 +336,8 @@ impl ImageDomainSpec {
             facets,
             axes,
             psf_phase_centre: PsfPhaseCentreLaw::ImageDomainReference,
+            gridder: DomainGridderOverride::Inherit,
+            spectral: None,
         }
     }
 
@@ -360,6 +375,18 @@ impl ImageDomainSpec {
     #[must_use]
     pub const fn psf_phase_centre(&self) -> PsfPhaseCentreLaw {
         self.psf_phase_centre
+    }
+
+    /// Return the optional per-domain direction-independent gridder override.
+    #[must_use]
+    pub const fn gridder_override(&self) -> DomainGridderOverride {
+        self.gridder
+    }
+
+    /// Return the optional per-domain spectral coordinate override.
+    #[must_use]
+    pub const fn spectral(&self) -> Option<&SpectralCoordinateSpec> {
+        self.spectral.as_ref()
     }
 
     /// Replace the role in an uncompiled specification.
@@ -401,6 +428,21 @@ impl ImageDomainSpec {
     #[must_use]
     pub const fn with_psf_phase_centre(mut self, psf_phase_centre: PsfPhaseCentreLaw) -> Self {
         self.psf_phase_centre = psf_phase_centre;
+        self
+    }
+
+    /// Replace the per-domain direction-independent gridder override.
+    #[must_use]
+    pub const fn with_gridder_override(mut self, gridder: DomainGridderOverride) -> Self {
+        self.gridder = gridder;
+        self
+    }
+
+    /// Attach a per-domain spectral coordinate override evaluated at this
+    /// domain's phase centre.
+    #[must_use]
+    pub fn with_spectral(mut self, spectral: SpectralCoordinateSpec) -> Self {
+        self.spectral = Some(spectral);
         self
     }
 }
@@ -815,6 +857,8 @@ pub struct CompiledImageDomain {
     facets: Box<[FacetWindow]>,
     axes: AxisOrder,
     psf_phase_centre: SkyDirection,
+    gridder: DomainGridderOverride,
+    spectral: Option<SpectralCoordinateSpec>,
 }
 
 impl CompiledImageDomain {
@@ -862,6 +906,18 @@ impl CompiledImageDomain {
     pub const fn psf_phase_centre(&self) -> SkyDirection {
         self.psf_phase_centre
     }
+
+    /// Return the optional per-domain direction-independent gridder override.
+    #[must_use]
+    pub const fn gridder_override(&self) -> DomainGridderOverride {
+        self.gridder
+    }
+
+    /// Return the optional per-domain spectral coordinate override.
+    #[must_use]
+    pub const fn spectral(&self) -> Option<&SpectralCoordinateSpec> {
+        self.spectral.as_ref()
+    }
 }
 
 /// Immutable compiler-owned geometry accepted by planning and execution.
@@ -896,6 +952,16 @@ impl CompiledGeometry {
     #[must_use]
     pub const fn spectral(&self) -> &SpectralCoordinateSpec {
         &self.spectral
+    }
+
+    /// Return `domain`'s spectral coordinate override when present, otherwise
+    /// the main geometry's spectral coordinate law.
+    #[must_use]
+    pub fn domain_spectral<'a>(
+        &'a self,
+        domain: &'a CompiledImageDomain,
+    ) -> &'a SpectralCoordinateSpec {
+        domain.spectral().unwrap_or(&self.spectral)
     }
 }
 
@@ -997,6 +1063,9 @@ pub(crate) fn compile_geometry(
             (ImageDomainRole::Outlier(left), ImageDomainRole::Outlier(right)) => left.cmp(right),
         });
 
+    canonicalize_centres(&mut input.centres)?;
+    canonicalize_spectral(&mut input.spectral)?;
+
     let mut domains = Vec::with_capacity(input.domains.len());
     for domain in input.domains {
         if domain.shape.width == 0 || domain.shape.height == 0 {
@@ -1009,6 +1078,19 @@ pub(crate) fn compile_geometry(
             PsfPhaseCentreLaw::Fixed(direction) => direction.canonicalize()?,
         };
         let facets = compile_facets(domain.shape, domain.facets, direction)?;
+        let spectral = if let Some(mut domain_spectral) = domain.spectral {
+            canonicalize_spectral(&mut domain_spectral)?;
+            if domain_spectral.output_channels() != input.spectral.output_channels()
+                || domain_spectral.source_frame() != input.spectral.source_frame()
+                || domain_spectral.output_frame() != input.spectral.output_frame()
+                || domain_spectral.has_source_lsrk_grid() != input.spectral.has_source_lsrk_grid()
+            {
+                return Err(CompileGeometryError::InvalidSpectralWcs);
+            }
+            Some(domain_spectral)
+        } else {
+            None
+        };
         domains.push(CompiledImageDomain {
             role: domain.role,
             shape: domain.shape,
@@ -1016,11 +1098,11 @@ pub(crate) fn compile_geometry(
             facets,
             axes: domain.axes,
             psf_phase_centre,
+            gridder: domain.gridder,
+            spectral,
         });
     }
 
-    canonicalize_centres(&mut input.centres)?;
-    canonicalize_spectral(&mut input.spectral)?;
     Ok(CompiledGeometry {
         domains: domains.into_boxed_slice(),
         centres: input.centres,

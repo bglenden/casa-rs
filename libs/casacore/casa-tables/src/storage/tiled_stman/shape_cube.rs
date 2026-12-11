@@ -16,8 +16,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use super::{
-    StreamedPrimitiveTilePlan, StreamedTiledShapeCubeLayout, StreamedTiledShapeValueType,
-    StreamingTiledShapeWriter, compute_tile_layout, copy_cube_to_tile, linear_to_nd,
+    DirectShapeCubePayload, StreamedPrimitiveTilePlan, StreamedTiledShapeCubeLayout,
+    StreamedTiledShapeValueType, StreamingTiledShapeWriter, compute_tile_layout, copy_cube_to_tile,
+    linear_to_nd,
 };
 use crate::storage::StorageError;
 use crate::storage::canonical::write_bool_bits_from_bytes;
@@ -182,6 +183,36 @@ pub(super) fn buffered_bytes(working: usize, bands: usize, rows: usize) -> usize
 }
 
 impl StreamingTiledShapeWriter {
+    /// Heap for the retained cube layouts, address plans and file paths,
+    /// in addition to the row buffers and maps counted by [`Self::resident_bytes`].
+    /// `path_bytes` bounds the length of a temporary cube's full path.
+    pub fn layout_workspace_bytes(
+        value_type: StreamedTiledShapeValueType,
+        layouts: &[StreamedTiledShapeCubeLayout],
+        path_bytes: usize,
+    ) -> Result<usize, StorageError> {
+        const SHAPE_LOOKUP_BYTES: usize = 3 * (size_of::<(Vec<usize>, usize)>() + 1);
+        let mut bytes = 16usize;
+        for layout in layouts {
+            let geometry = Geometry::of(layout, value_type)?;
+            let rank = layout.cell_shape.len();
+            let tile_plan = size_of::<StreamedPrimitiveTilePlan>() + 2 * rank * size_of::<usize>();
+            // Finishing allocates the output descriptors while the input cube
+            // vector still owns its slots. The paths and extents move with them.
+            let cube = size_of::<DirectShapeCubeWriter>()
+                + size_of::<DirectShapeCubePayload>()
+                + 2 * size_of::<StreamedTiledShapeCubeLayout>()
+                + SHAPE_LOOKUP_BYTES
+                + (5 * rank + 3) * size_of::<usize>()
+                + size_of::<u32>();
+            bytes = bytes
+                .saturating_add(cube)
+                .saturating_add(path_bytes)
+                .saturating_add(geometry.non_row_tile_count().saturating_mul(tile_plan));
+        }
+        Ok(bytes)
+    }
+
     /// The bytes a writer of `value_type` cells in `layouts` works in: the
     /// least budget it writes its rows in, when they come as at most `runs`
     /// runs of consecutive rows of one cell shape (undefined rows one more
@@ -362,6 +393,99 @@ impl DirectShapeCubeWriter {
         self.rows_written += 1;
         if !self.band.is_empty() && self.rows_written.is_multiple_of(self.rows_per_tile) {
             self.write_band(row_tile_index)?;
+        }
+        Ok(())
+    }
+
+    /// Write `row_count` consecutive rows packed as `[row][cell...]` in the cube's cell order.
+    pub(super) fn write_rows(
+        &mut self,
+        value_type: StreamedTiledShapeValueType,
+        row_count: usize,
+        encoded: &[u8],
+        tile_row: &mut [u8],
+    ) -> Result<(), StorageError> {
+        if row_count == 0 {
+            return Ok(());
+        }
+        let elem_size = value_type.elem_size();
+        let row_bytes = encoded.len() / row_count;
+        if !self.band.is_empty()
+            && value_type != StreamedTiledShapeValueType::Bool
+            && self.tile_plans.len() == 1
+            && self.tile_plans[0].actual_extent == self.tile_shape[..self.cell_shape.len()]
+        {
+            let mut row_idx = 0usize;
+            while row_idx < row_count {
+                let row_tile_index = self.rows_written / self.rows_per_tile;
+                let row_in_tile = self.rows_written % self.rows_per_tile;
+                let chunk = (row_count - row_idx).min(self.rows_per_tile - row_in_tile);
+                let dst_start = row_in_tile * row_bytes;
+                let src_start = row_idx * row_bytes;
+                self.band[dst_start..dst_start + chunk * row_bytes]
+                    .copy_from_slice(&encoded[src_start..src_start + chunk * row_bytes]);
+                self.rows_written += chunk;
+                row_idx += chunk;
+                if self.rows_written.is_multiple_of(self.rows_per_tile) {
+                    self.write_band(row_tile_index)?;
+                }
+            }
+            return Ok(());
+        }
+        if !self.band.is_empty()
+            && self.cell_shape.len() == 2
+            && self.cell_shape[0] == self.tile_shape[0]
+            && self
+                .tile_plans
+                .iter()
+                .all(|plan| plan.cell_start[0] == 0 && plan.actual_extent[0] == self.cell_shape[0])
+        {
+            self.write_rows_2d_full_corr(value_type, elem_size, row_bytes, encoded)?;
+            return Ok(());
+        }
+        for row_slice in encoded.chunks_exact(row_bytes) {
+            self.write_row(value_type, row_slice, tile_row)?;
+        }
+        Ok(())
+    }
+
+    fn write_rows_2d_full_corr(
+        &mut self,
+        value_type: StreamedTiledShapeValueType,
+        elem_size: usize,
+        row_bytes: usize,
+        encoded: &[u8],
+    ) -> Result<(), StorageError> {
+        let corr = self.cell_shape[0];
+        let tile_row_bytes = self.tile_cell_nelem * elem_size;
+        for row_slice in encoded.chunks_exact(row_bytes) {
+            let row_tile_index = self.rows_written / self.rows_per_tile;
+            let row_in_tile = self.rows_written % self.rows_per_tile;
+            for (cell_tile_index, plan) in self.tile_plans.iter().enumerate() {
+                let src_start = plan.cell_start[1] * corr * elem_size;
+                let src_len = plan.actual_extent[1] * corr * elem_size;
+                let band_offset = cell_tile_index * self.bucket_size;
+                if value_type == StreamedTiledShapeValueType::Bool {
+                    let bit_offset = row_in_tile * self.tile_cell_nelem;
+                    let byte_offset = bit_offset / 8;
+                    let bit_in_byte = bit_offset % 8;
+                    let byte_count = (bit_in_byte + src_len).div_ceil(8);
+                    let start = band_offset + byte_offset;
+                    write_bool_bits_from_bytes(
+                        &mut self.band[start..start + byte_count],
+                        bit_in_byte,
+                        &row_slice[src_start..src_start + src_len],
+                    );
+                } else {
+                    let start = band_offset + row_in_tile * tile_row_bytes;
+                    self.band[start..start + src_len]
+                        .copy_from_slice(&row_slice[src_start..src_start + src_len]);
+                }
+            }
+            self.rows_written += 1;
+            if self.rows_written.is_multiple_of(self.rows_per_tile) {
+                self.write_band(row_tile_index)?;
+            }
         }
         Ok(())
     }
@@ -591,5 +715,178 @@ mod tests {
         };
         push_all("enough", least(runs)).expect("every run fits");
         assert!(push_all("short", least(runs - 1)).is_err(), "a run short");
+    }
+
+    #[test]
+    fn batch_pushes_match_row_by_row_across_types_and_endians() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for big_endian in [false, true] {
+            for value_type in [
+                StreamedTiledShapeValueType::Bool,
+                StreamedTiledShapeValueType::Float32,
+                StreamedTiledShapeValueType::Float64,
+                StreamedTiledShapeValueType::Complex32,
+            ] {
+                let (adjusted_layouts, schedule): (Vec<_>, &[Option<usize>]) =
+                    if value_type == StreamedTiledShapeValueType::Float64 {
+                        (
+                            vec![StreamedTiledShapeCubeLayout::new(vec![3], 10, vec![3, 4])],
+                            &[
+                                Some(0),
+                                Some(0),
+                                Some(0),
+                                None,
+                                None,
+                                Some(0),
+                                Some(0),
+                                Some(0),
+                                Some(0),
+                                Some(0),
+                            ],
+                        )
+                    } else {
+                        (
+                            vec![
+                                StreamedTiledShapeCubeLayout::new(vec![2, 6], 9, vec![2, 4, 3]),
+                                StreamedTiledShapeCubeLayout::new(vec![2, 4], 5, vec![2, 4, 2]),
+                            ],
+                            &ORDER,
+                        )
+                    };
+                let row_total = schedule.len();
+
+                let run = |mode_batch: bool| {
+                    let tag = format!("{value_type:?}.be_{big_endian}.batch_{mode_batch}");
+                    let mut writer = StreamingTiledShapeWriter::create(
+                        dir.path().join(tag),
+                        value_type,
+                        adjusted_layouts.clone(),
+                        1 << 20,
+                        big_endian,
+                    )
+                    .expect("create");
+                    let shapes: Vec<Vec<usize>> = adjusted_layouts
+                        .iter()
+                        .map(|layout| layout.cell_shape.clone())
+                        .collect();
+
+                    let mut idx = 0usize;
+                    while idx < row_total {
+                        if mode_batch {
+                            let mut end = idx + 1;
+                            while end < row_total && schedule[end] == schedule[idx] {
+                                end += 1;
+                            }
+                            let count = end - idx;
+                            match schedule[idx] {
+                                None => writer.push_undefined_rows(count).expect("undef batch"),
+                                Some(shape_idx) => {
+                                    let cell = &shapes[shape_idx];
+                                    let n: usize = cell.iter().product();
+                                    match value_type {
+                                        StreamedTiledShapeValueType::Bool => {
+                                            let vals: Vec<bool> = (idx..end)
+                                                .flat_map(|r| {
+                                                    (0..n).map(move |s| (r * 7 + s * 3) % 5 < 2)
+                                                })
+                                                .collect();
+                                            writer
+                                                .push_bool_rows(cell, count, &vals)
+                                                .expect("bool batch");
+                                        }
+                                        StreamedTiledShapeValueType::Float32 => {
+                                            let vals: Vec<f32> = (idx..end)
+                                                .flat_map(|r| {
+                                                    (0..n).map(move |s| r as f32 + s as f32 * 0.25)
+                                                })
+                                                .collect();
+                                            writer
+                                                .push_f32_rows(cell, count, &vals)
+                                                .expect("f32 batch");
+                                        }
+                                        StreamedTiledShapeValueType::Float64 => {
+                                            let vals: Vec<f64> = (idx..end)
+                                                .flat_map(|r| {
+                                                    (0..n).map(move |s| r as f64 - s as f64 * 0.125)
+                                                })
+                                                .collect();
+                                            writer
+                                                .push_f64_rows(cell, count, &vals)
+                                                .expect("f64 batch");
+                                        }
+                                        StreamedTiledShapeValueType::Complex32 => {
+                                            let vals: Vec<Complex32> = (idx..end)
+                                                .flat_map(|r| {
+                                                    (0..n).map(move |s| {
+                                                        Complex32::new(r as f32, s as f32 + 0.5)
+                                                    })
+                                                })
+                                                .collect();
+                                            writer
+                                                .push_complex32_rows(cell, count, &vals)
+                                                .expect("c32 batch");
+                                        }
+                                        StreamedTiledShapeValueType::Int32 => unreachable!(),
+                                    }
+                                }
+                            }
+                            idx = end;
+                        } else {
+                            match schedule[idx] {
+                                None => writer.push_undefined_row().expect("undef row"),
+                                Some(shape_idx) => {
+                                    let cell = &shapes[shape_idx];
+                                    let n: usize = cell.iter().product();
+                                    match value_type {
+                                        StreamedTiledShapeValueType::Bool => {
+                                            let vals: Vec<bool> =
+                                                (0..n).map(|s| (idx * 7 + s * 3) % 5 < 2).collect();
+                                            writer.push_bool_row(cell, &vals).expect("bool row");
+                                        }
+                                        StreamedTiledShapeValueType::Float32 => {
+                                            let vals: Vec<f32> = (0..n)
+                                                .map(|s| idx as f32 + s as f32 * 0.25)
+                                                .collect();
+                                            writer.push_f32_row(cell, &vals).expect("f32 row");
+                                        }
+                                        StreamedTiledShapeValueType::Float64 => {
+                                            let vals: Vec<f64> = (0..n)
+                                                .map(|s| idx as f64 - s as f64 * 0.125)
+                                                .collect();
+                                            writer.push_f64_row(cell, &vals).expect("f64 row");
+                                        }
+                                        StreamedTiledShapeValueType::Complex32 => {
+                                            let vals: Vec<Complex32> = (0..n)
+                                                .map(|s| Complex32::new(idx as f32, s as f32 + 0.5))
+                                                .collect();
+                                            writer
+                                                .push_complex32_row(cell, &vals)
+                                                .expect("c32 row");
+                                        }
+                                        StreamedTiledShapeValueType::Int32 => unreachable!(),
+                                    }
+                                }
+                            }
+                            idx += 1;
+                        }
+                    }
+
+                    let col = writer.finish().expect("finish");
+                    let files: Vec<Vec<u8>> = col
+                        .cubes
+                        .iter()
+                        .map(|cube| std::fs::read(&cube.temp_data_path).expect("read cube"))
+                        .collect();
+                    (col, files)
+                };
+
+                let (row_col, row_files) = run(false);
+                let (batch_col, batch_files) = run(true);
+                assert_eq!(row_files, batch_files, "{value_type:?} be={big_endian}");
+                assert_eq!(row_col.row_map, batch_col.row_map);
+                assert_eq!(row_col.cube_map, batch_col.cube_map);
+                assert_eq!(row_col.pos_map, batch_col.pos_map);
+            }
+        }
     }
 }

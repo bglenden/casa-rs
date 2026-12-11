@@ -166,7 +166,7 @@ impl VisibilityModels {
                 (
                     row,
                     SolveBaseKey::for_row(row, combine),
-                    SolveBucketKey::Infinite,
+                    SolveBucketKey::Infinite(0),
                 )
             })
             .collect();

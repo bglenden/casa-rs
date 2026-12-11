@@ -314,6 +314,27 @@ impl PolarizationRouting {
     pub fn sumwt_source(&self, requested: usize) -> SumwtSource {
         self.sumwt_source[requested]
     }
+
+    /// Whether every grid polarization plane transforms to a real-valued sky
+    /// distribution and all polarization conversions are purely real, so
+    /// the uv grid is Hermitian-symmetric.
+    #[must_use]
+    pub fn is_hermitian_real(&self) -> bool {
+        let real_planes = self.grid.iter().all(|plane| match plane {
+            GridPolarization::StokesI => true,
+            GridPolarization::Correlation(correlation) => !matches!(
+                correlation,
+                Correlation::XY | Correlation::YX | Correlation::RL | Correlation::LR
+            ),
+        });
+        real_planes
+            && self
+                .to_requested
+                .iter()
+                .chain(&self.to_requested_psf)
+                .chain(&self.from_requested)
+                .all(|coefficient| coefficient.im == 0.0)
+    }
 }
 
 /// `StokesImageUtil::ToStokesSumWt` for requested Stokes plane `index` of
@@ -560,5 +581,60 @@ fn from_coefficient(
         (FeedBasis::Linear, XY, StokesV) | (FeedBasis::Circular, RL, StokesU) => i,
         (FeedBasis::Linear, YX, StokesV) | (FeedBasis::Circular, LR, StokesU) => -i,
         _ => Complex64::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Correlation::{LL, LR, RL, RR, XX, XY, YX, YY};
+    use PolarizationCoordinate::{
+        CircularLl, CircularRl, CircularRr, LinearXx, LinearXy, LinearYy, StokesI, StokesQ,
+        StokesU, StokesV,
+    };
+
+    #[test]
+    fn hermitian_real_identifies_real_image_plane_routings() {
+        let real_cases = [
+            (vec![XX, YY], vec![StokesI]),
+            (vec![RR, LL], vec![StokesI]),
+            (vec![XX, XY, YX, YY], vec![StokesI]),
+            (vec![Correlation::I], vec![StokesI]),
+            (vec![XX, YY], vec![StokesI, StokesQ]),
+            (vec![RR, LL], vec![StokesI, StokesV]),
+            (vec![XX, YY], vec![LinearXx, LinearYy]),
+            (vec![RR, LL], vec![CircularRr, CircularLl]),
+        ];
+        for (corrs, req) in real_cases {
+            let routing = PolarizationRouting::compile(&corrs, &req).expect("routing");
+            assert!(
+                routing.is_hermitian_real(),
+                "expected hermitian-real for {corrs:?} -> {req:?}"
+            );
+        }
+
+        let complex_cases = [
+            (
+                vec![XX, XY, YX, YY],
+                vec![StokesI, StokesQ, StokesU, StokesV],
+            ),
+            (
+                vec![RR, RL, LR, LL],
+                vec![StokesI, StokesQ, StokesU, StokesV],
+            ),
+            (vec![XX, XY, YX, YY], vec![StokesU]),
+            (vec![XX, XY, YX, YY], vec![StokesV]),
+            (vec![RR, RL, LR, LL], vec![StokesQ]),
+            (vec![RR, RL, LR, LL], vec![StokesU]),
+            (vec![XX, XY, YX, YY], vec![LinearXy]),
+            (vec![RR, RL, LR, LL], vec![CircularRl]),
+        ];
+        for (corrs, req) in complex_cases {
+            let routing = PolarizationRouting::compile(&corrs, &req).expect("routing");
+            assert!(
+                !routing.is_hermitian_real(),
+                "expected non-hermitian for {corrs:?} -> {req:?}"
+            );
+        }
     }
 }

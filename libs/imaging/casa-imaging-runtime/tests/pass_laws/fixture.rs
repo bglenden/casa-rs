@@ -27,7 +27,7 @@ pub const INCREMENT_RAD: [f64; 2] = [-2.0e-5, 2.0e-5];
 pub const CHANNELS: usize = 6;
 pub const FIRST_HZ: f64 = 1.0e9;
 pub const WIDTH_HZ: f64 = 4.0e6;
-const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+pub const SPEED_OF_LIGHT: f64 = 299_792_458.0;
 
 pub struct Rng(pub u64);
 
@@ -53,6 +53,8 @@ pub struct Row {
     pub values: Vec<Complex32>,
     pub weights: Vec<f32>,
     pub flags: Vec<bool>,
+    pub field: u32,
+    pub field_row: u64,
 }
 
 /// The most rows a [`Rows`] block holds.
@@ -64,9 +66,11 @@ const BLOCK_ROWS: usize = 37;
 pub struct Rows {
     pub rows: Vec<Row>,
     pub frequencies: Vec<f64>,
+    channels: Vec<u32>,
     /// Rows per block, at most 37.
     pub block_rows: usize,
     next: usize,
+    field_filter: Option<u32>,
     pub restricted: Vec<bool>,
     /// What each traversal asked for; a flags-and-weights traversal
     /// delivers zero values.
@@ -95,8 +99,9 @@ impl Rows {
         let [sx, sy] = geometry.scale();
         let top_hz = frequencies.iter().fold(0.0_f64, |top, f| top.max(*f));
         let cells = frequencies.len() * 2;
+        let channels = (0..frequencies.len() as u32).collect();
         let rows = (0..count)
-            .map(|_| {
+            .map(|index| {
                 let u = rng.signed() * 0.4 * nx as f64 / sx.abs() * SPEED_OF_LIGHT / top_hz;
                 let v = rng.signed() * 0.4 * ny as f64 / sy.abs() * SPEED_OF_LIGHT / top_hz;
                 let weight = (0.5 + rng.unit()) as f32;
@@ -112,17 +117,43 @@ impl Rows {
                         .collect(),
                     weights: vec![weight; cells],
                     flags: (0..cells).map(|_| rng.unit() < 0.05).collect(),
+                    field: 0,
+                    field_row: index as u64,
                 }
             })
             .collect();
         Self {
             rows,
             frequencies,
+            channels,
             block_rows: BLOCK_ROWS,
             next: 0,
+            field_filter: None,
             restricted: Vec::new(),
             contents: Vec::new(),
         }
+    }
+
+    /// Assign fields round-robin across `fields`, updating each row's
+    /// per-field arrival ordinal (`field_row`).
+    #[allow(dead_code, reason = "used by pass_memory counting-law tests")]
+    pub fn with_fields(&mut self, fields: &[u32]) {
+        assert!(!fields.is_empty());
+        let mut counts = vec![0_u64; fields.len()];
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            let slot = index % fields.len();
+            row.field = fields[slot];
+            row.field_row = counts[slot];
+            counts[slot] += 1;
+        }
+    }
+
+    /// Preallocate traversal history so repeated `begin`/`begin_for_field`
+    /// calls do not reallocate test bookkeeping during heap measurements.
+    #[allow(dead_code, reason = "used by pass_memory counting-law tests")]
+    pub fn reserve_history(&mut self, additional: usize) {
+        self.restricted.reserve(additional);
+        self.contents.reserve(additional);
     }
 
     /// Project every row on a further domain: its baseline rotated by
@@ -145,6 +176,8 @@ impl Rows {
     /// Native row `index` as domain `domain`'s operator reads it.
     pub fn native(&self, domain: usize, index: usize) -> NativeRow<'_> {
         let row = &self.rows[index];
+        let mut ctx = context(index);
+        ctx.field = row.field;
         NativeRow {
             selection_centres_hz: None,
             uvw_m: row.projections[domain].uvw_m,
@@ -155,7 +188,7 @@ impl Rows {
             weights: &row.weights,
             flags: &row.flags,
             row_flag: false,
-            context: context(index),
+            context: ctx,
         }
     }
 
@@ -223,28 +256,58 @@ impl BoundedSource for Rows {
         content: SampleContent,
     ) -> Result<(), SourceError> {
         self.next = 0;
+        self.field_filter = None;
         self.restricted.push(restrict);
         self.contents.push(content);
         Ok(())
     }
 
+    fn begin_for_field(
+        &mut self,
+        planes: PlaneRange,
+        restrict: bool,
+        content: SampleContent,
+        field: u32,
+    ) -> Result<(), SourceError> {
+        self.begin(planes, restrict, content)?;
+        self.field_filter = Some(field);
+        Ok(())
+    }
+
+    fn partition_channels(&self, partition: u32) -> Option<&[u32]> {
+        (partition == 0).then_some(&self.channels)
+    }
+
     fn fill(&mut self, block: &mut NativeBlock) -> Result<bool, SourceError> {
-        if self.next == self.rows.len() {
-            return Ok(false);
-        }
-        let channels = (0..self.frequencies.len() as u32).collect::<Vec<_>>();
-        block.reset(self.rows[0].projections.len(), &channels, &[0, 1]);
-        let end = (self.next + self.block_rows.min(BLOCK_ROWS)).min(self.rows.len());
+        let cap = self.block_rows.min(BLOCK_ROWS);
         let unread = self.contents.last() == Some(&SampleContent::FlagsAndWeights);
-        for (index, row) in self.rows[self.next..end].iter().enumerate() {
-            let zeros = vec![Complex32::default(); row.values.len()];
+        let mut initialized = false;
+        let zeros = if unread {
+            vec![Complex32::default(); self.frequencies.len() * 2]
+        } else {
+            Vec::new()
+        };
+        while self.next < self.rows.len() && (!initialized || block.len() < cap) {
+            let index = self.next;
+            self.next += 1;
+            let row = &self.rows[index];
+            if self.field_filter.is_some_and(|field| row.field != field) {
+                continue;
+            }
+            if !initialized {
+                block.reset(self.rows[0].projections.len(), &self.channels, &[0, 1]);
+                initialized = true;
+            }
+            let mut ctx = context(index);
+            ctx.field = row.field;
             block.push_row(
                 NativeRowHeader {
                     selection_centres_hz: None,
                     row_flag: false,
-                    context: context(self.next + index),
+                    context: ctx,
+                    field_row: row.field_row,
                     address: RowAddress {
-                        physical_row: (self.next + index) as u64,
+                        physical_row: index as u64,
                         data_description: 0,
                     },
                 },
@@ -255,8 +318,7 @@ impl BoundedSource for Rows {
                 &row.flags,
             );
         }
-        self.next = end;
-        Ok(true)
+        Ok(initialized)
     }
 
     fn maximum_block(&self) -> BlockShape {
@@ -512,6 +574,10 @@ impl ConvolutionFunctionSet for TestKernels {
     fn weight_image_magnitude(&self) -> bool {
         self.inner.weight_image_magnitude()
     }
+
+    fn hermitian_symmetry(&self) -> casa_imaging_operator::HermitianSymmetry {
+        self.inner.hermitian_symmetry()
+    }
 }
 
 /// [`operator_with`] the [`TestKernels`] on the fixture's `IMAGE`² grid.
@@ -617,6 +683,29 @@ pub fn window_of(
         .expect("model window")
 }
 
+/// Prepared model grids matching `backend`'s model representation for `operator`.
+#[allow(dead_code)]
+pub fn window_of_for(
+    operator: &MeasurementOperator,
+    model: &ModelImages,
+    planes: PlaneRange,
+    backend: BackendChoice,
+) -> PreparedModelGrids {
+    let window = ModelImages {
+        first_plane: planes.start,
+        planes: model.planes[planes.start as usize..planes.end as usize].to_vec(),
+    };
+    if casa_imaging_runtime::pass::model_uses_half_plane(operator, backend) {
+        operator
+            .prepare_model_half_plane(&window, ModelPrescale::Unit)
+            .expect("half-plane model window")
+    } else {
+        operator
+            .prepare_model(&window, ModelPrescale::Unit)
+            .expect("model window")
+    }
+}
+
 /// A plane-partitioned domain for `workers` owners.
 pub fn planes<'a>(
     operator: &'a MeasurementOperator,
@@ -696,6 +785,7 @@ pub fn try_run_on(
         backend: run.backend,
         metal_stage_timing: false,
         weights: run.weights,
+        cube_weights: None,
         chunk_placements: run.chunk_placements,
         chunk_sets: run.chunk_sets,
     };
@@ -830,6 +920,7 @@ pub fn prediction_block(rows: &Rows, range: std::ops::Range<usize>) -> NativeBlo
                 selection_centres_hz: None,
                 row_flag: row_kind(index) == RowKind::Flagged,
                 context: row_context,
+                field_row: row.field_row,
                 address: RowAddress {
                     physical_row: index as u64,
                     data_description: 0,

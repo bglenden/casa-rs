@@ -14,6 +14,8 @@ use num_complex::Complex32;
 use super::layouts::{many_rows, relayout};
 use super::{Key, Sample, fixture, per_times, request, samples};
 
+mod standard_model;
+
 /// One target's values for one batch, owned.
 enum Owned {
     Visibilities(Array3<Complex32>),
@@ -603,10 +605,8 @@ fn a_misshapen_patch_is_refused_before_its_padding_is_checked() {
 
 /// An MSv2 column the session cannot write in place in bounded memory is
 /// refused when the session opens, before anything is cleared or written:
-/// an existing `MODEL_DATA` or
-/// `CORRECTED_DATA` in `StandardStMan` or `StManAipsIO`, and a `MODEL_DATA`
-/// to create when `DATA` is in `StandardStMan`. MAIN's description is
-/// unchanged after each refusal.
+/// an existing scratch column in AipsIO or packed StandardStMan storage.
+/// MAIN's description is unchanged after each refusal.
 #[test]
 fn an_unbounded_destination_is_refused_before_anything_changes() {
     let root = tempfile::tempdir().expect("root");
@@ -615,11 +615,12 @@ fn an_unbounded_destination_is_refused_before_anything_changes() {
         ..UpdateTarget::new("model", WritableRole::Visibilities)
     };
     let corrected = UpdateTarget::new("corrected", WritableRole::Visibilities);
-    for (label, destinations, manager, target, refused) in [
+    for (label, destinations, manager, packed, target, refused) in [
         (
             "standard-model",
             &["MODEL_DATA"][..],
             DataManagerKind::StandardStMan,
+            true,
             &model,
             "MODEL_DATA",
         ),
@@ -627,6 +628,7 @@ fn an_unbounded_destination_is_refused_before_anything_changes() {
             "aipsio-model",
             &["MODEL_DATA"][..],
             DataManagerKind::StManAipsIO,
+            false,
             &model,
             "MODEL_DATA",
         ),
@@ -634,20 +636,16 @@ fn an_unbounded_destination_is_refused_before_anything_changes() {
             "standard-corrected",
             &["CORRECTED_DATA"][..],
             DataManagerKind::StandardStMan,
+            true,
             &corrected,
             "CORRECTED_DATA",
-        ),
-        // No MODEL_DATA, and DATA in StandardStMan: its clone would be too.
-        (
-            "standard-data",
-            &[][..],
-            DataManagerKind::StandardStMan,
-            &model,
-            "MODEL_DATA",
         ),
     ] {
         let path = many_rows(root.path(), label, 1, 10.0);
         relayout(&path, destinations, manager);
+        if packed {
+            casa_tables::Table::pack_staged_multifile(&path, 4096).expect("pack MAIN");
+        }
         let description = std::fs::read(path.join("table.dat")).expect("MAIN's description");
         let opened = open_update(&path, &OpenOptions::default(), std::slice::from_ref(target));
         assert!(

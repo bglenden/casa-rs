@@ -12,9 +12,9 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use casa_core::{ScalarValue, Value};
-use casa_ms::MeasurementSet;
+use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_ms::observation_io::{Msv2Observation, OpenOptions};
+use casa_ms::{MeasurementSet, OptionalMainColumn, SubtableId, build_table_schema};
 use casa_observation::{
     AntennaId, Observation, ObservationError, PointingDirection, PointingRequest,
 };
@@ -124,6 +124,74 @@ fn the_msv2_adapter_holds_at_most_its_bounds() {
     partially_filled_tree_nodes_fit_their_bound();
     many_small_partitions_fit_the_retained_charge(&root.path().join("partitions"));
     first_row_lookup_allocates_nothing(&root.path().join("first-row"));
+    spectral_content_checks_fit_the_opening_grant(&root.path().join("spectral-content"));
+}
+
+fn spectral_content_checks_fit_the_opening_grant(root: &Path) {
+    std::fs::create_dir(root).expect("fixture directory");
+    let path = pointed_track(root, 2);
+    let mut ms = MeasurementSet::open(&path).expect("edit fixture");
+    let observation = ms.subtable_mut(SubtableId::Observation).unwrap();
+    let row = observation.row_accessor().row(0).unwrap().clone();
+    observation.add_row(row).unwrap();
+    let definition = build_table_schema(&[*OptionalMainColumn::WeightSpectrum.column_def()])
+        .unwrap()
+        .column("WEIGHT_SPECTRUM")
+        .unwrap()
+        .clone();
+    let main = ms.main_table_mut();
+    main.add_column(definition, None).unwrap();
+    main.row_accessor_mut()
+        .set_cell(
+            0,
+            "WEIGHT_SPECTRUM",
+            Value::Array(ArrayValue::Float32(ndarray::ArrayD::zeros(vec![2, 0]))),
+        )
+        .unwrap();
+    let first_later_row = main.row_count() / 2;
+    for row in first_later_row..main.row_count() {
+        main.row_accessor_mut()
+            .set_cell(row, "OBSERVATION_ID", Value::Scalar(ScalarValue::Int32(1)))
+            .unwrap();
+    }
+    // The second observation has a large stored cell. Opening only checks
+    // whether it holds data; a later batch is responsible for reading it.
+    main.row_accessor_mut()
+        .set_cell(
+            first_later_row,
+            "WEIGHT_SPECTRUM",
+            Value::Array(ArrayValue::Float32(ndarray::ArrayD::from_elem(
+                vec![2, 1 << 20],
+                1.0,
+            ))),
+        )
+        .unwrap();
+    let standard = root.join("spectral.ms");
+    ms.save_as_standard(&standard)
+        .expect("save both cell shapes");
+    drop(ms);
+
+    let (observation, peak) = peak_of(|| {
+        let mut granted = 0;
+        let mut refused = None;
+        let opened = Msv2Observation::open_granted(
+            &standard,
+            &OpenOptions::default(),
+            &mut budget_grant(usize::MAX, &mut granted, &mut refused),
+        )
+        .expect("open the two observations");
+        (opened, granted)
+    });
+    let (opened, granted) = observation;
+    let partitions = &opened.catalogue().partitions;
+    assert_eq!(partitions.len(), 2);
+    assert_eq!(partitions[0].data_groups[0].weights, "WEIGHT");
+    assert_eq!(partitions[1].data_groups[0].weights, "WEIGHT_SPECTRUM");
+    eprintln!("wide spectral content probe: opening held {peak} bytes and asked for {granted}");
+    assert!(
+        peak <= granted as u64,
+        "opening held {peak} bytes and asked for {granted}"
+    );
 }
 
 /// Looking up a physical row borrows the admitted index, even when the

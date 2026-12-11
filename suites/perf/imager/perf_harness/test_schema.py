@@ -19,6 +19,7 @@ from perf_harness import (
     load_workload_manifest,
     validate_workload_manifest,
 )
+from perf_harness.evidence_storage import requirement_for_storage_label
 from test_support import canonical_workload_result
 
 
@@ -320,6 +321,20 @@ class SchemaTests(unittest.TestCase):
                 load_run_result(result)
             with self.assertRaises(ValueError):
                 atomic_write_json(result, {"value": float("nan")})
+
+    def test_legacy_command_preserves_validated_evidence_storage(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = pathlib.Path(temporary) / "result.json"
+            result = canonical_workload_result()
+            requirement = requirement_for_storage_label("vlass-archive", dry_run=True)
+            result["command"]["evidence_storage"] = requirement
+            self.assertEqual(
+                requirement,
+                load_run_result(_write_result(path, result))["command"]["evidence_storage"],
+            )
+            requirement["minimum_free_bytes"] = 0
+            with self.assertRaisesRegex(ContractError, "evidence_storage: minimum_free_bytes"):
+                load_run_result(_write_result(path, result))
 
     def test_failure_states_require_typed_failure_record(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -910,7 +925,7 @@ class SchemaTests(unittest.TestCase):
             self.assertEqual(
                 {
                     "comparison": "expected",
-                    "left": "Jy/beam",
+                    "left": "",
                     "right": "",
                 },
                 metadata["products"][suffix]["unit"],
@@ -927,7 +942,7 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(
             {
                 "comparison": "presence",
-                "left": "present",
+                "left": "absent",
                 "right": "absent",
             },
             metadata["products"][".residual"]["restoring_beam"],

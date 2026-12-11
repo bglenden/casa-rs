@@ -160,6 +160,20 @@ impl CellNoise {
         correlations: usize,
         cell: &mut [Complex32],
     ) {
+        self.add_to_row_channels(row, autocorrelation, correlations, 0, cell);
+    }
+
+    /// [`Self::add_to_row`] for a contiguous slice of row `row`'s channels
+    /// starting at channel `first_channel`, writing bit-for-bit the same
+    /// draws as slicing a full-row [`Self::add_to_row`].
+    pub fn add_to_row_channels(
+        &self,
+        row: u64,
+        autocorrelation: bool,
+        correlations: usize,
+        first_channel: usize,
+        cell: &mut [Complex32],
+    ) {
         // Adding σ·N with σ = 0 changes nothing but the sign of a zero.
         if self.sigma == 0.0 || correlations == 0 {
             return;
@@ -168,6 +182,7 @@ impl CellNoise {
             row,
             autocorrelation,
             correlations,
+            first_channel,
             Uniform(self.sigma),
             cell,
         );
@@ -192,17 +207,38 @@ impl CellNoise {
         channel_scale: &[f32],
         cell: &mut [Complex32],
     ) {
+        self.add_to_row_channels_scaled(row, autocorrelation, correlations, 0, channel_scale, cell);
+    }
+
+    /// [`Self::add_to_row_scaled`] for a contiguous slice of row `row`'s
+    /// channels starting at `first_channel`, indexing `channel_scale` by each
+    /// sample's absolute channel.
+    ///
+    /// # Panics
+    ///
+    /// When `channel_scale` has fewer values than `first_channel` plus the
+    /// cell's whole channels.
+    pub fn add_to_row_channels_scaled(
+        &self,
+        row: u64,
+        autocorrelation: bool,
+        correlations: usize,
+        first_channel: usize,
+        channel_scale: &[f32],
+        cell: &mut [Complex32],
+    ) {
         if self.sigma == 0.0 || correlations == 0 {
             return;
         }
         assert!(
-            channel_scale.len() >= cell.len() / correlations,
+            channel_scale.len() >= first_channel + cell.len() / correlations,
             "a scale for every channel of the cell"
         );
         self.add_shapes(
             row,
             autocorrelation,
             correlations,
+            first_channel,
             Scaled {
                 sigma: self.sigma,
                 channel_scale,
@@ -220,14 +256,22 @@ impl CellNoise {
         row: u64,
         autocorrelation: bool,
         correlations: usize,
+        first_channel: usize,
         sigma: S,
         cell: &mut [Complex32],
     ) {
         match (correlations, autocorrelation) {
-            (1, false) => self.add_batches(row, 1, false, sigma, cell),
-            (2, false) => self.add_batches(row, 2, false, sigma, cell),
-            (4, false) => self.add_batches(row, 4, false, sigma, cell),
-            _ => self.add_batches(row, correlations, autocorrelation, sigma, cell),
+            (1, false) => self.add_batches(row, 1, false, first_channel, sigma, cell),
+            (2, false) => self.add_batches(row, 2, false, first_channel, sigma, cell),
+            (4, false) => self.add_batches(row, 4, false, first_channel, sigma, cell),
+            _ => self.add_batches(
+                row,
+                correlations,
+                autocorrelation,
+                first_channel,
+                sigma,
+                cell,
+            ),
         }
     }
 
@@ -239,6 +283,7 @@ impl CellNoise {
         row: u64,
         correlations: usize,
         autocorrelation: bool,
+        first_channel: usize,
         sigma: S,
         cell: &mut [Complex32],
     ) {
@@ -252,11 +297,15 @@ impl CellNoise {
         let channels = cell.len() / correlations;
         let mut batches = cell[..channels * correlations].chunks_exact_mut(LANES * correlations);
         for (index, samples) in (&mut batches).enumerate() {
-            batch.add(index * LANES, samples, LANES);
+            batch.add(first_channel + index * LANES, samples, LANES);
         }
         let tail = batches.into_remainder();
         if !tail.is_empty() {
-            batch.add_partial(channels - channels % LANES, tail, channels % LANES);
+            batch.add_partial(
+                first_channel + channels - channels % LANES,
+                tail,
+                channels % LANES,
+            );
         }
     }
 }

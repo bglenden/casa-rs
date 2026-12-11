@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! CASA ConvolveGridder's one-pixel BOX kernel and inverse-sinc correction.
 use crate::convolution::{
-    CellHold, ConvolutionFunctionSet, ImageCorrection, KernelNormalisation, MuellerRouting,
-    RowContext, TapFootprint, TapLayout,
+    CellHold, ConvolutionFunctionSet, HermitianSymmetry, ImageCorrection, KernelNormalisation,
+    MuellerRouting, RowContext, TapFootprint, TapLayout,
 };
 use crate::{CfKey, GridGeometry, PolarizationRouting};
 
@@ -78,5 +78,8 @@ impl ConvolutionFunctionSet for Boxcar {
     }
     fn tap_footprint(&self) -> TapFootprint {
         TapFootprint::of([self.taps(CfKey::default(), &mut CellHold::new())])
+    }
+    fn hermitian_symmetry(&self) -> HermitianSymmetry {
+        HermitianSymmetry::Even
     }
 }

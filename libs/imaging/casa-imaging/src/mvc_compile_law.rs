@@ -301,7 +301,8 @@ fn mvc_taylor_completion_is_reduced_and_admitted() {
                 source.selection().clone(),
                 source.columns(),
                 source.corrected_data_present(),
-            ),
+            )
+            .with_corrected_data_creation(source.corrected_data_creatable()),
         ]))
         .unwrap();
     let other_taylor = compile(ProblemInput::new(

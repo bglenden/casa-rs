@@ -1096,6 +1096,10 @@ impl ConvolutionFunctionSet for MosaicPb {
                 .map(DenseCell::layout),
         )
     }
+
+    fn hermitian_symmetry(&self) -> crate::convolution::HermitianSymmetry {
+        crate::convolution::HermitianSymmetry::General
+    }
 }
 
 #[cfg(test)]

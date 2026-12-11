@@ -289,6 +289,7 @@ fn alternate_observation(
                 source.columns(),
                 source.corrected_data_present(),
             )
+            .with_corrected_data_creation(source.corrected_data_creatable())
         })
         .collect();
     compile_observation(ObservationSnapshotInput::new(sources))

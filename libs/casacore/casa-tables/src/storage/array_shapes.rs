@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Payload-free array-cell metadata through the ordinary manager bindings.
-use super::table_control::{ColumnDescContents, DataManagerEntry};
+use super::table_control::{
+    ColumnDescContents, DataManagerEntry, TableLink, read_selected_ref_rows, read_table_dat,
+    read_table_link,
+};
 use super::*;
 
 struct Binding<'a> {
@@ -83,7 +86,136 @@ impl<'a> Binding<'a> {
     }
 }
 
+fn standard_array_binding<'a>(
+    table: &'a TableDatContents,
+    column: &str,
+) -> Result<Binding<'a>, StorageError> {
+    if table.uses_multifile() {
+        return Err(StorageError::FormatMismatch(
+            "shape-checked StandardStMan reads require separate managers".into(),
+        ));
+    }
+    let binding = Binding::of(table, column)?;
+    if binding.manager.type_name != "StandardStMan" {
+        return Err(StorageError::FormatMismatch(format!(
+            "column '{column}' is not stored in StandardStMan"
+        )));
+    }
+    Ok(binding)
+}
+
 impl CompositeStorage {
+    pub(crate) fn standard_array_workspace_bytes(
+        &self,
+        table_path: &Path,
+        table: &TableDatContents,
+        column: &str,
+    ) -> Result<usize, StorageError> {
+        let binding = standard_array_binding(table, column)?;
+        let data = table_path.join(format!(
+            "{TABLE_DATA_FILE_PREFIX}{}",
+            binding.manager.seq_nr
+        ));
+        let columns = binding.columns.len();
+        // Binding temporarily owns two arrays of descriptor references.
+        let references = columns.saturating_mul(2 * size_of::<usize>());
+        Ok(
+            standard_stman::selected_array_workspace_bytes(&data, binding.manager.data.len())?
+                .saturating_add(references),
+        )
+    }
+
+    pub(crate) fn standard_array_write_workspace_bytes(
+        &self,
+        table_path: &Path,
+        table: &TableDatContents,
+        column: &str,
+        selected_rows: usize,
+    ) -> Result<Option<usize>, StorageError> {
+        if table.uses_multifile() {
+            return Ok(None);
+        }
+        let binding = standard_array_binding(table, column)?;
+        // The selected save's sparse array path also requires every other
+        // descriptor in the manager to be an ordinary column.
+        if binding
+            .columns
+            .iter()
+            .any(|descriptor| descriptor.is_record())
+        {
+            return Ok(None);
+        }
+        let data = table_path.join(format!(
+            "{TABLE_DATA_FILE_PREFIX}{}",
+            binding.manager.seq_nr
+        ));
+        if !standard_stman::supports_sparse_array_update(&data, binding.columns[binding.column])? {
+            return Ok(None);
+        }
+        let fixed = self.standard_array_workspace_bytes(table_path, table, column)?;
+        Ok(Some(fixed.saturating_add(selected_rows.saturating_mul(
+            standard_stman::ARRAY_UPDATE_BYTES_PER_CELL,
+        ))))
+    }
+
+    pub(crate) fn standard_string_bucket_bytes(
+        &self,
+        table_path: &Path,
+        table: &TableDatContents,
+        column: &str,
+    ) -> Option<usize> {
+        let dm_seq_nr = table
+            .column_set
+            .columns
+            .iter()
+            .find(|entry| entry.original_name == column)?
+            .dm_seq_nr;
+        let manager = table
+            .column_set
+            .data_managers
+            .iter()
+            .find(|dm| dm.seq_nr == dm_seq_nr)?;
+        if manager.type_name != "StandardStMan" {
+            return None;
+        }
+        if let Some(bytes) = table.standard.string_bucket_bytes(dm_seq_nr) {
+            return Some(bytes);
+        }
+        if table.uses_multifile() {
+            return None;
+        }
+        let data_path = table_path.join(format!("{TABLE_DATA_FILE_PREFIX}{dm_seq_nr}"));
+        standard_stman::string_bucket_bytes_from_file(&data_path)
+    }
+
+    pub(crate) fn standard_array_cells_with_shape(
+        &self,
+        table_path: &Path,
+        table: &TableDatContents,
+        column: &str,
+        rows: &[usize],
+        shape: &[usize],
+    ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
+        let binding = standard_array_binding(table, column)?;
+        let data = table_path.join(format!(
+            "{TABLE_DATA_FILE_PREFIX}{}",
+            binding.manager.seq_nr
+        ));
+        standard_stman::read_ssm_array_rows_with_shape(
+            &data,
+            &binding.manager.data,
+            &binding.columns,
+            binding.column,
+            rows,
+            shape,
+        )?
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!(
+                "shape-checked StandardStMan array reads are unavailable for '{column}'"
+            ))
+        })
+    }
+
     pub(crate) fn plain_array_cell_shapes_uncached(
         &self,
         table_path: &Path,
@@ -94,9 +226,27 @@ impl CompositeStorage {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let binding = Binding::of(&metadata.table_dat, column)?;
+        let mut binding = Binding::of(&metadata.table_dat, column)?;
+        let keywords = &binding.columns[binding.column].keywords;
+        if binding.manager.type_name == "CompressFloat" {
+            let stored = super::virtual_compress::compressed_float_column(keywords, column)?;
+            binding = Binding::of(&metadata.table_dat, &stored)?;
+        } else if binding.manager.type_name.starts_with("ScaledArrayEngine") {
+            let stored = super::virtual_scaled_array::scaled_array_stored_column(keywords, column)?;
+            binding = Binding::of(&metadata.table_dat, &stored)?;
+        }
         let manager = binding.manager;
         match manager.type_name.as_str() {
+            "ForwardColumnEngine" => {
+                let forwarded = binding.columns[binding.column];
+                let origin = super::virtual_forward::get_forward_table_name(
+                    &forwarded.keywords,
+                    &forwarded.col_name,
+                )?;
+                let path = add_directory_for_link(&origin, table_path);
+                let layout = read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))?;
+                self.load_array_shapes_in_layout(&path, layout, &forwarded.col_name, rows)
+            }
             "StManAipsIO" => {
                 let data = table_path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", manager.seq_nr));
                 let descriptors = binding
@@ -161,10 +311,205 @@ impl CompositeStorage {
                     .asdm_column(binding.columns[binding.column])?,
                 rows,
             ),
+            "ForwardColumnIndexedRowEngine" => {
+                self.indexed_forward_array_shapes(table_path, metadata, &binding, rows)
+            }
+            "VirtualTaQLColumn" => Err(StorageError::ArrayShapeUnavailable(
+                manager.type_name.clone(),
+            )),
             other => Err(StorageError::UnsupportedDataManager(format!(
                 "metadata-only array shapes for {other}"
             ))),
         }
+    }
+
+    fn indexed_forward_array_shapes(
+        &self,
+        table_path: &Path,
+        metadata: &RetainedTableReadMetadata,
+        binding: &Binding<'_>,
+        rows: &[usize],
+    ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
+        let unavailable = || StorageError::ArrayShapeUnavailable(binding.manager.type_name.clone());
+        let table = &metadata.table_dat;
+        let forwarded = binding.columns[binding.column];
+        let row_column = super::virtual_forward::indexed_row_column_name(
+            Some(&table.table_desc.table_keywords),
+            &table.table_desc.columns,
+            forwarded,
+            binding.manager.seq_nr,
+        )?;
+        if column_is_virtual(table, row_column) {
+            return Err(unavailable());
+        }
+
+        let origin = super::virtual_forward::indexed_forward_table_name(forwarded)?;
+        let path = add_directory_for_link(&origin, table_path);
+        let indices = self.load_plain_scalar_column_rows_in_layout(
+            table_path, table, row_column, rows, None, true,
+        )?;
+        let mapped: Vec<_> = indices
+            .iter()
+            .zip(rows)
+            .map(|(index, &row)| {
+                index
+                    .as_ref()
+                    .and_then(super::virtual_forward::indexed_row)
+                    .unwrap_or(row)
+            })
+            .collect();
+        let backing = path.join(TABLE_CONTROL_FILE);
+        match read_table_link(&backing)? {
+            TableLink::Plain => self.direct_indexed_shapes(
+                &path,
+                &forwarded.col_name,
+                mapped.into_iter().map(Some),
+                unavailable,
+            ),
+            TableLink::Reference { .. } => self.direct_reference_indexed_shapes(
+                &path,
+                &forwarded.col_name,
+                &mapped,
+                unavailable,
+            ),
+            TableLink::Concatenation => {
+                self.indexed_concat_shapes(&path, &forwarded.col_name, &mapped, unavailable)
+            }
+        }
+    }
+
+    fn indexed_concat_shapes(
+        &self,
+        path: &Path,
+        column: &str,
+        rows: &[usize],
+        unavailable: impl Fn() -> StorageError,
+    ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
+        let TableDatResult::Concat(concat) =
+            read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))?
+        else {
+            return Err(unavailable());
+        };
+        self.load_concat_rows_with_count(
+            path,
+            &concat,
+            rows,
+            |member| {
+                let control = member.join(TABLE_CONTROL_FILE);
+                match read_table_link(&control)? {
+                    TableLink::Plain => {
+                        let table = table_control::read_table_dat(&control)?;
+                        Ok(table.effective_row_count(member, None) as usize)
+                    }
+                    // casacore writes the saved reference length in the outer
+                    // header. It does not change when its plain parent grows.
+                    TableLink::Reference { row_count, .. } => {
+                        usize::try_from(row_count).map_err(|_| {
+                            StorageError::FormatMismatch(
+                                "reference row count does not fit usize".into(),
+                            )
+                        })
+                    }
+                    TableLink::Concatenation => Err(unavailable()),
+                }
+            },
+            |member, selected| match read_table_link(&member.join(TABLE_CONTROL_FILE))? {
+                TableLink::Plain => self.direct_indexed_shapes(
+                    member,
+                    column,
+                    selected.iter().copied().map(Some),
+                    &unavailable,
+                ),
+                TableLink::Reference { .. } => {
+                    self.direct_reference_indexed_shapes(member, column, selected, &unavailable)
+                }
+                TableLink::Concatenation => Err(unavailable()),
+            },
+        )
+    }
+
+    fn direct_reference_indexed_shapes(
+        &self,
+        path: &Path,
+        column: &str,
+        rows: &[usize],
+        unavailable: impl FnOnce() -> StorageError,
+    ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
+        let Some(selected) = read_selected_ref_rows(&path.join(TABLE_CONTROL_FILE), column, rows)?
+        else {
+            return Ok(vec![None; rows.len()]);
+        };
+        let parent = add_directory_for_link(&selected.parent_relative_path, path);
+        if !matches!(
+            read_table_link(&parent.join(TABLE_CONTROL_FILE))?,
+            TableLink::Plain
+        ) {
+            return Err(unavailable());
+        }
+        self.direct_indexed_shapes(
+            &parent,
+            &selected.parent_column,
+            selected.rows.into_iter(),
+            unavailable,
+        )
+    }
+
+    fn direct_indexed_shapes(
+        &self,
+        path: &Path,
+        column: &str,
+        mapped: impl ExactSizeIterator<Item = Option<usize>>,
+        unavailable: impl FnOnce() -> StorageError,
+    ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
+        let mut path = path.to_path_buf();
+        let mut seen = HashSet::new();
+        let mut origin_rows = usize::MAX;
+        let mut shapes = vec![None; mapped.len()];
+        let origin = loop {
+            let control = path.join(TABLE_CONTROL_FILE);
+            let TableLink::Plain = read_table_link(&control)? else {
+                return Err(unavailable());
+            };
+            let origin = read_table_dat(&control)?;
+            if !origin
+                .table_desc
+                .columns
+                .iter()
+                .any(|descriptor| descriptor.col_name == column)
+            {
+                return Ok(shapes);
+            }
+            origin_rows = origin_rows.min(origin.effective_row_count(&path, None) as usize);
+            let source = Binding::of(&origin, column)?;
+            match source.manager.type_name.as_str() {
+                "ForwardColumnEngine" => {
+                    if !seen.insert(fs::canonicalize(&path)?) {
+                        return Err(unavailable());
+                    }
+                    let forwarded = source.columns[source.column];
+                    let target = super::virtual_forward::get_forward_table_name(
+                        &forwarded.keywords,
+                        &forwarded.col_name,
+                    )?;
+                    path = add_directory_for_link(&target, &path);
+                }
+                "ForwardColumnIndexedRowEngine" => return Err(unavailable()),
+                _ => break origin,
+            }
+        };
+        let (slots, mapped_rows): (Vec<_>, Vec<_>) = mapped
+            .enumerate()
+            .filter_map(|(slot, row)| row.filter(|&row| row < origin_rows).map(|row| (slot, row)))
+            .unzip();
+        if !mapped_rows.is_empty() {
+            let origin = RetainedTableReadMetadata::open(&path, origin)?;
+            let selected =
+                self.plain_array_cell_shapes_uncached(&path, &origin, column, &mapped_rows)?;
+            for (slot, shape) in slots.into_iter().zip(selected) {
+                shapes[slot] = shape;
+            }
+        }
+        Ok(shapes)
     }
 
     pub(crate) fn plain_array_cell_is_defined_uncached(

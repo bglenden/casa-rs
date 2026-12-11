@@ -9,6 +9,46 @@ fn make_coords() -> CoordinateSystem {
 }
 
 #[test]
+fn tiled_shape_image_reads_map_from_the_first_table_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("tiled-shape.image");
+    let shape = vec![4, 4];
+    let mut table = Table::with_schema(
+        TableSchema::new(vec![ColumnSchema::array_fixed(
+            MAP_COLUMN,
+            PrimitiveType::Float32,
+            shape.clone(),
+        )])
+        .unwrap(),
+    );
+    for index in 0..2 {
+        let pixels = ArrayD::from_shape_fn(IxDyn(&shape), |pixel| {
+            (pixel[0] + 4 * pixel[1] + 100 * index) as f32
+        });
+        table
+            .add_row(RecordValue::new(vec![RecordField::new(
+                MAP_COLUMN,
+                Value::Array(ArrayValue::Float32(pixels)),
+            )]))
+            .unwrap();
+    }
+    table
+        .save(
+            TableOptions::new(&path)
+                .with_data_manager(DataManagerKind::TiledShapeStMan)
+                .with_tile_shape(vec![2, 2, 1]),
+        )
+        .unwrap();
+    drop(table);
+
+    let header = PagedImage::<f32>::read_header(&path, 0).unwrap();
+    assert_eq!(header.shape, shape);
+    let image = PagedImage::<f32>::open(&path).unwrap();
+    let pixels = image.get_slice(&[1, 1], &[2, 2]).unwrap();
+    assert_eq!(pixels, ndarray::arr2(&[[5.0, 9.0], [6.0, 10.0]]).into_dyn());
+}
+
+#[test]
 fn restoring_beam_edits_do_not_replace_malformed_image_info() {
     let directory = tempfile::tempdir().unwrap();
     let mut image =

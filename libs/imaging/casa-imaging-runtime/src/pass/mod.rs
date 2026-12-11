@@ -19,6 +19,7 @@
 //! block prediction through [`BlockPredictor`].
 
 mod block;
+mod cube_weights;
 mod partition;
 mod prediction;
 mod row_work;
@@ -34,8 +35,18 @@ use casa_imaging_operator::{
     SpectralResampler, WeightingGeneration,
 };
 
+/// Whether `backend` prepares and degrids Hermitian half-plane model grids for `operator`.
+#[must_use]
+pub fn model_uses_half_plane(operator: &MeasurementOperator, backend: BackendChoice) -> bool {
+    partition::domain_uses_half_plane(operator, ModeSet::DATA, backend)
+}
+
 pub use block::{BlockShape, DomainProjection, NativeBlock, NativeRowHeader, RowAddress};
 pub use casa_imaging_metal::{MetalNoiseRow, MetalNoiseTerm};
+pub use cube_weights::{
+    CubeDensityRule, CubeWeightBacking, CubeWeightStore, per_field_cube_weight_pass_bytes,
+    run_per_field_cube_weight_pass,
+};
 pub use partition::{PLACEMENT_WORK, Partition, Region, Residency, WEIGHT_SUM_WORK, WaveDemand};
 pub use prediction::{BlockPredictor, DeviceNoise, DomainModel, PredictionDomain};
 pub use row_work::{
@@ -126,6 +137,9 @@ pub enum PassError {
     /// a panic during accumulation propagate instead.
     #[error("an owner's accumulation panicked")]
     OwnerPanicked,
+    /// Spilled cube weight storage failed.
+    #[error("cube weight storage: {0}")]
+    WeightStore(#[from] std::io::Error),
 }
 
 /// What one traversal of a [`BoundedSource`] reads of each sample.
@@ -164,9 +178,43 @@ pub trait BoundedSource: Send {
         content: SampleContent,
     ) -> Result<(), SourceError>;
 
+    /// Start a traversal restricted to rows of global field key `field`,
+    /// preserving each partition's row order and per-field row numbering
+    /// (#1085).
+    fn begin_for_field(
+        &mut self,
+        planes: PlaneRange,
+        restrict: bool,
+        content: SampleContent,
+        _field: u32,
+    ) -> Result<(), SourceError> {
+        self.begin(planes, restrict, content)
+    }
+
+    /// Number of selected partitions in this source (`1` by default).
+    fn partition_count(&self) -> usize {
+        1
+    }
+
+    /// Sorted native channel indices stored for `partition`, if known before
+    /// blocks are streamed.
+    fn partition_channels(&self, _partition: u32) -> Option<&[u32]> {
+        None
+    }
+
     /// Fill `block` with the next rows of the traversal; `Ok(false)` once
     /// the traversal is exhausted.
     fn fill(&mut self, block: &mut NativeBlock) -> Result<bool, SourceError>;
+
+    /// Fill `block`, optionally using `team` to parallelize independent
+    /// storage decode work. Defaults to [`Self::fill`].
+    fn fill_with(
+        &mut self,
+        block: &mut NativeBlock,
+        _team: Option<&WorkerTeam>,
+    ) -> Result<bool, SourceError> {
+        self.fill(block)
+    }
 
     /// The largest block any traversal fills, known before one begins: a
     /// pass allocates its per-block storage for it and admits that storage
@@ -233,6 +281,9 @@ pub struct MajorCyclePass<'a> {
     /// The run's kept imaging weights, which a single-wave pass over one
     /// image domain fills or reads ([`WeightCache`]).
     pub weights: Option<&'a WeightCache>,
+    /// Precomputed per-(row, native channel) imaging weights of a per-field
+    /// cube density run ([`CubeWeightStore`], #1085).
+    pub cube_weights: Option<&'a CubeWeightStore>,
     /// Placements a row chunk takes at once: [`CHUNK_PLACEMENTS`], or what
     /// the pass's admission planned ([`WaveDemand::plan_chunks`]).
     pub chunk_placements: usize,
@@ -394,7 +445,7 @@ pub fn run_major_cycle(
         summary.blocks += if wave.pipelines(visibilities.is_some(), team) {
             wave.stream_pipelined(source, cancel, timing, team)?
         } else {
-            stream_blocks(source, cancel, timing, |block| {
+            stream_blocks(source, cancel, timing, Some(team), |block| {
                 wave.consume(block, team, visibilities.as_deref_mut())
             })?
         };
@@ -411,7 +462,9 @@ pub fn run_major_cycle(
                 }
             }
         }
-        for (domain, domain_images) in wave.finish(team)?.into_iter().enumerate() {
+        let gridded = wave.finish_gridding(team)?;
+        drop(models);
+        for (domain, domain_images) in gridded.finish(team)?.into_iter().enumerate() {
             images(domain, domain_images)?;
         }
     }
@@ -578,7 +631,7 @@ pub fn run_density_pass(
     let mut chunks = (0..count)
         .map(|_| (0..0, SampleBuffer::with_capacity(1, placements)))
         .collect::<Vec<_>>();
-    stream_blocks(source, cancel, false, |block| {
+    stream_blocks(source, cancel, false, Some(team), |block| {
         for slice in slices(block.len(), count, rows_per_chunk) {
             let mut used = 0;
             for ((range, _), rows) in chunks.iter_mut().zip(chunk_ranges(slice, count)) {

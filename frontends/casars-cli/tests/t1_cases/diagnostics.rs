@@ -332,8 +332,35 @@ fn auto_grids_on_the_gpu_where_it_can_and_the_summary_says_which() {
         Err(stderr) if !cfg!(target_os = "macos") || stderr.contains("Metal 3 device") => "cpu",
         Err(stderr) => panic!("GPU probe failed: {stderr}"),
     };
+    let outlier = observation.scratch("auto-outlier.txt");
+    std::fs::write(
+        &outlier,
+        "imagename=auto-field\nimsize=128\nphasecenter=J2000 18h00m00s -23d00m10s\n",
+    )
+    .expect("outlier definition");
+    let outlier = outlier.to_str().expect("UTF-8 outlier path");
     for (name, flags, expected) in [
         ("auto", &["--backend", "auto"][..], device),
+        (
+            "auto-iquv",
+            &["--backend", "auto", "--stokes", "IQUV"][..],
+            device,
+        ),
+        (
+            "auto-outlier",
+            &["--backend", "auto", "--outlierfile", outlier][..],
+            device,
+        ),
+        (
+            "auto-model-data",
+            &["--backend", "auto", "--savemodel", "modelcolumn"][..],
+            device,
+        ),
+        (
+            "auto-iv",
+            &["--backend", "auto", "--stokes", "IV"][..],
+            "cpu",
+        ),
         (
             "auto-wproject",
             &[

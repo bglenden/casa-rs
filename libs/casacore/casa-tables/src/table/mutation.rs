@@ -207,6 +207,7 @@ impl Table {
                 set.remove(name);
             }
             self.inner.remove_column_keywords(name);
+            self.inner.remove_column_from_hypercolumns(name);
             for group in &mut self.dm_info {
                 group.columns.retain(|column| column != name);
             }
@@ -238,6 +239,7 @@ impl Table {
         schema.remove_column(name)?;
         self.inner.set_schema(Some(schema));
         self.inner.remove_column_keywords(name);
+        self.inner.remove_column_from_hypercolumns(name);
         for group in &mut self.dm_info {
             group.columns.retain(|column| column != name);
         }
@@ -303,6 +305,7 @@ impl Table {
                 }
             }
             self.inner.rename_column_keywords(old, new.to_string());
+            self.inner.rename_column_in_hypercolumns(old, new);
             for group in &mut self.dm_info {
                 for column in &mut group.columns {
                     if column == old {

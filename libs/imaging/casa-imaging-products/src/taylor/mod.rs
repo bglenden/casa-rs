@@ -3,7 +3,7 @@
 //! Product-local completion of one released MT-MFS normal family.
 
 use casa_imaging_deconvolution::invert_taylor_hessian;
-use casa_imaging_deconvolution::{FinalNormalStateWindow, PlaneShape};
+use casa_imaging_deconvolution::{FinalNormalDomainState, PlaneShape};
 use casa_imaging_model::{
     ProductBlankingPolicy, ProductNormalization, ProductRole, ProductSupportComparison,
     ProductTerm, ProductValidityRule, TaylorSupportReference,
@@ -15,7 +15,10 @@ use crate::error::ProductsError;
 use crate::normalization::{
     MosaicSensitivity, ResidualFamily, normalize_plane, normalized_psf_value, psf_peak,
 };
-use crate::restore::{fft_convolve, gaussian_beam_image, rescale_residual_to_beam};
+use crate::restore::{
+    RestorationFft, can_skip_model_convolution, rescale_residual_to_beam_with_fft,
+    restore_model_plane,
+};
 use crate::source::ContinuumProductInputs;
 
 mod blank;
@@ -133,27 +136,28 @@ struct TaylorFamily {
 }
 
 impl TaylorFamily {
-    /// Polarization `polarization`'s family.
+    /// Polarization `polarization`'s family in `domain`.
     fn read(
         inputs: &ContinuumProductInputs<'_>,
-        (state, polarization): (&FinalNormalStateWindow<'_>, usize),
+        (domain, polarization): (FinalNormalDomainState<'_>, usize),
         primary_beam_model: Option<AnalyticPrimaryBeamModel>,
         directional: Option<MosaicSensitivity<'_>>,
         residual_sum_weight: Option<f64>,
     ) -> Result<Self, ProductsError> {
-        let principal_sum_weight = state
+        let owner = domain.owner();
+        let principal_sum_weight = domain
             .normal_moment(0, polarization)
             .expect("the zeroth normal moment")
             .sum_weight();
-        let moments = state.normal_moment_count();
+        let moments = owner.normal_moment_count();
         let mut psf = Vec::with_capacity(moments);
         let mut weight = Vec::with_capacity(moments);
         let mut sum_weights = Vec::with_capacity(moments);
         for moment in 0..moments {
-            let source = state
+            let source = domain
                 .normal_moment(moment, polarization)
                 .expect("every normal moment");
-            let published = state
+            let published = domain
                 .published_sum_weight(moment, polarization)
                 .expect("every normal moment's published sum of weights");
             let approximation = source
@@ -194,9 +198,10 @@ impl TaylorFamily {
         let products = inputs.problem().products();
         let (normalization, policy) =
             (products.normalization(), products.validity().primary_beam());
-        let residual = (0..state.coefficient_term_count())
+        let term_count = owner.coefficient_term_count();
+        let residual = (0..term_count)
             .map(|term| {
-                let residual = state
+                let residual = domain
                     .coefficient_term(term, polarization)
                     .expect("every coefficient term")
                     .residual();
@@ -226,8 +231,9 @@ impl TaylorFamily {
                 }
             })
             .collect::<Result<Vec<_>, ProductsError>>()?;
-        let mut model = (0..state.coefficient_term_count())
-            .map(|term| model_term(inputs, (term, polarization), state.shape()))
+        let domain_ordinal = domain.ordinal();
+        let mut model = (0..term_count)
+            .map(|term| model_term(inputs, (domain_ordinal, term, polarization), domain.shape()))
             .collect::<Result<Vec<_>, _>>()?;
         // CASA restores and publishes the flat-noise and pbsquare model in
         // apparent units, through the PB (flat noise) or PB² (pbsquare)
@@ -318,26 +324,40 @@ fn restored_terms(
     (fitted, beam): (RestoringBeam, RestoringBeam),
     shape: [usize; 2],
     cell_size_rad: [f64; 2],
+    fft_threads: usize,
+    restore_fft: &mut Option<RestorationFft>,
 ) -> Result<Vec<Vec<f32>>, ProductsError> {
-    let kernel = gaussian_beam_image(shape, &beam, cell_size_rad);
     model
         .iter()
         .zip(principal_residual)
         .map(|(model, residual)| {
-            let rescaled;
             let residual = if beam == fitted {
-                residual.as_slice()
+                residual.clone()
             } else {
-                rescaled = rescale_residual_to_beam(residual, shape, cell_size_rad, fitted, beam)?
-                    .into_values();
-                rescaled.as_slice()
+                let fft = restore_fft
+                    .get_or_insert_with(|| RestorationFft::for_taylor(shape, fft_threads));
+                rescale_residual_to_beam_with_fft(
+                    residual,
+                    shape,
+                    cell_size_rad,
+                    fitted,
+                    beam,
+                    fft,
+                )?
+                .into_values()
             };
-            let mut image = fft_convolve(model, kernel.as_slice().expect("contiguous"), shape);
-            image
-                .iter_mut()
-                .zip(residual)
-                .for_each(|(image, residual)| *image += residual);
-            Ok(image)
+            if can_skip_model_convolution(model, &residual) {
+                return Ok(residual);
+            }
+            let fft =
+                restore_fft.get_or_insert_with(|| RestorationFft::for_taylor(shape, fft_threads));
+            Ok(restore_model_plane(
+                model,
+                residual,
+                &beam,
+                cell_size_rad,
+                fft,
+            ))
         })
         .collect()
 }
@@ -483,16 +503,16 @@ struct SolvedFamily<'a> {
 }
 
 impl<'a> SolvedFamily<'a> {
-    /// Read polarization `polarization`'s family from `state`, solve its
+    /// Read polarization `polarization`'s family from `domain`, solve its
     /// principal residuals and fit its PSF's beam when a member records one.
     fn read(
         inputs: &ContinuumProductInputs<'_>,
-        state: &'a FinalNormalStateWindow<'_>,
+        domain: FinalNormalDomainState<'a>,
         polarization: usize,
         planned: &crate::PlannedContinuumGeneration,
     ) -> Result<Self, ProductsError> {
         let primary_beam_model = planned.primary_beam_model;
-        let principal_normal = state
+        let principal_normal = domain
             .normal_moment(0, polarization)
             .expect("the zeroth normal moment");
         let principal_sum_weight = principal_normal.sum_weight();
@@ -500,12 +520,16 @@ impl<'a> SolvedFamily<'a> {
         // WTCF normal sum scales PSF/sensitivity products, while the CFS
         // publication sum scales dirty/residual image products. They are
         // equal for non-AW direct Taylor reconstruction.
-        let published_sum_weight = state
+        let published_sum_weight = domain
             .published_sum_weight(0, polarization)
             .expect("the zeroth published sum of weights");
-        let residual_sum_weight = inputs
-            .taylor_residual_sum_weight()
-            .unwrap_or(published_sum_weight);
+        let residual_sum_weight = if domain.ordinal() == 0 {
+            inputs
+                .taylor_residual_sum_weight()
+                .unwrap_or(published_sum_weight)
+        } else {
+            published_sum_weight
+        };
         // Every Stokes plane of a Taylor term has the first correlation's
         // sum of weights (`MultiTermFTNew`). With none, CASA writes every
         // plane as zeros, whatever the other correlations hold; casa-rs
@@ -527,7 +551,7 @@ impl<'a> SolvedFamily<'a> {
         )?;
         let family = TaylorFamily::read(
             inputs,
-            (state, polarization),
+            (domain, polarization),
             primary_beam_model,
             directional,
             planned
@@ -540,7 +564,7 @@ impl<'a> SolvedFamily<'a> {
             .iter()
             .map(|value| *value as f32)
             .collect::<Vec<_>>();
-        let [nx, ny] = state.shape();
+        let [nx, ny] = domain.shape();
         let central_patch = inputs
             .problem()
             .science()
@@ -551,17 +575,19 @@ impl<'a> SolvedFamily<'a> {
             principal_residuals(&family.psf, &family.residual, central_patch)?;
         let list = inputs.problem().product_list();
         let needs_beam = list.publication().members().iter().any(|id| {
-            list.entries()[id.ordinal()].beam() != casa_imaging_model::ProductBeamRule::None
+            let entry = &list.entries()[id.ordinal()];
+            entry.axes().domain() == domain.role()
+                && entry.beam() != casa_imaging_model::ProductBeamRule::None
         });
         let fit = if !needs_beam {
             PlaneBeam::Blank
-        } else if let Some(saved) = inputs.saved_psf_beams(0) {
+        } else if let Some(saved) = inputs.saved_psf_beams(domain.ordinal()) {
             PlaneBeam::Fitted(saved[polarization])
         } else {
             fit_plane_beam(
                 &family.psf[0],
-                state.shape(),
-                inputs.cell_size_rad_for_domain(domain_role(state)),
+                domain.shape(),
+                inputs.cell_size_rad_for_domain(domain.role()),
                 planned.psf_cutoff,
             )?
         };
@@ -576,15 +602,16 @@ impl<'a> SolvedFamily<'a> {
         })
     }
 
-    /// Restore every term with `restoring_beam` (none when the products
-    /// restore nothing) and form the PB, PB-corrected and spectral-index
-    /// planes.
-    fn restore(
+    /// Form the PB, PB-corrected, spectral-index and CLEAN-mask planes from
+    /// already-restored terms.
+    #[allow(clippy::too_many_arguments)]
+    fn finish(
         self,
         inputs: &ContinuumProductInputs<'_>,
-        state: &FinalNormalStateWindow<'_>,
+        domain: FinalNormalDomainState<'_>,
         fitted_beam: Option<RestoringBeam>,
         restoring_beam: Option<RestoringBeam>,
+        restored: Vec<Vec<f32>>,
         planned: &crate::PlannedContinuumGeneration,
         output: &crate::CasaImageWriter,
     ) -> Result<TaylorPlane, ProductsError> {
@@ -597,23 +624,15 @@ impl<'a> SolvedFamily<'a> {
             principal_residual,
             fit: _,
         } = self;
-        let domain_role = domain_role(state);
+        let domain_role = domain.role();
         let primary_beam_model = planned.primary_beam_model;
-        let shape = state.shape();
+        let shape = domain.shape();
         let cells = shape[0] * shape[1];
-        let terms = state.coefficient_term_count();
-        let restored = match fitted_beam.zip(restoring_beam) {
-            Some(beams) => restored_terms(
-                &family.model,
-                &principal_residual,
-                beams,
-                shape,
-                inputs.cell_size_rad_for_domain(domain_role),
-            )?,
-            None => vec![vec![0.0; cells]; terms],
-        };
+        let terms = domain.owner().coefficient_term_count();
 
-        let saved_beam = inputs.saved_mosaic_beam();
+        let saved_beam = (domain.ordinal() == 0)
+            .then(|| inputs.saved_mosaic_beam())
+            .flatten();
         let (pb0, primary_beam_validity, pb_corrected) = if let Some(beam) =
             saved_beam.filter(|_| {
                 publishes(inputs, |role| {
@@ -716,36 +735,30 @@ impl<'a> SolvedFamily<'a> {
     }
 }
 
-/// The role of a Taylor run's one image domain.
-fn domain_role<'a>(
-    state: &'a FinalNormalStateWindow<'_>,
-) -> &'a casa_imaging_model::ImageDomainRole {
-    state
-        .domain(0)
-        .expect("a Taylor run images one domain")
-        .role()
-}
-
 impl TaylorProducts {
     pub(crate) fn build(
         inputs: &ContinuumProductInputs<'_>,
+        domain_ordinal: usize,
         planned: &crate::PlannedContinuumGeneration,
+        storage_plan: crate::ProductStoragePlan,
         output: &crate::CasaImageWriter,
     ) -> Result<Self, ProductsError> {
         let primary_beam_model = planned.primary_beam_model;
         let state = inputs.normal_state();
-        // Binding the inputs established one domain, `terms` coefficient
-        // terms and 2·terms − 1 normal moments per polarization.
         let state = &state.read_window(state.slab().core_range())?;
-        if inputs.taylor_primary_beam().is_some()
+        let domain = state
+            .domain(domain_ordinal)
+            .expect("a canonical image domain");
+        if domain_ordinal == 0
+            && inputs.taylor_primary_beam().is_some()
             && inputs.taylor_residual_sum_weight() == Some(1.0)
             && state.polarization_count() == 1
-            && state.published_sum_weight(0, 0) == Some(0.0)
+            && domain.published_sum_weight(0, 0) == Some(0.0)
         {
-            return blank::build(inputs, state, primary_beam_model);
+            return blank::build(inputs, domain, primary_beam_model);
         }
         let solved = (0..state.polarization_count())
-            .map(|polarization| SolvedFamily::read(inputs, state, polarization, planned))
+            .map(|polarization| SolvedFamily::read(inputs, domain, polarization, planned))
             .collect::<Result<Vec<_>, _>>()?;
         // The restoring-beam policy applies across the polarizations as
         // across any image's planes: each its own, one enclosing them all,
@@ -753,18 +766,52 @@ impl TaylorProducts {
         let fits = solved.iter().map(|family| family.fit).collect::<Vec<_>>();
         let fitted = settle_beams(&fits, fits.len());
         let restoring = crate::generation::restoring_beams(inputs, &fitted)?;
-        let planes = solved
-            .into_iter()
+        let fft_threads = storage_plan.fft_threads(1);
+        let shape = domain.shape();
+        let cells = shape[0] * shape[1];
+        let terms = state.coefficient_term_count();
+        let cell_size = inputs.cell_size_rad_for_domain(domain.role());
+        let mut restoration_fft = None;
+        let restored_by_polarization = solved
+            .iter()
             .enumerate()
             .map(|(polarization, family)| {
                 let beam = restoring.get(polarization).copied().flatten();
-                family.restore(inputs, state, fitted[polarization], beam, planned, output)
+                match fitted[polarization].zip(beam) {
+                    Some(beams) => restored_terms(
+                        &family.family.model,
+                        &family.principal_residual,
+                        beams,
+                        shape,
+                        cell_size,
+                        fft_threads,
+                        &mut restoration_fft,
+                    ),
+                    None => Ok(vec![vec![0.0; cells]; terms]),
+                }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
-            shape: state.shape(),
-            planes,
-        })
+        // Drop the restoration FFT and cached beam spectra before PB, alpha
+        // and mask construction allocate their planes.
+        drop(restoration_fft);
+        let planes = solved
+            .into_iter()
+            .zip(restored_by_polarization)
+            .enumerate()
+            .map(|(polarization, (family, restored))| {
+                let beam = restoring.get(polarization).copied().flatten();
+                family.finish(
+                    inputs,
+                    domain,
+                    fitted[polarization],
+                    beam,
+                    restored,
+                    planned,
+                    output,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { shape, planes })
     }
 
     /// Each polarization's fitted beam, in the reconstruction's order.
@@ -979,18 +1026,17 @@ fn taylor_alpha_products(
     (alpha, alpha_error, validity)
 }
 
-/// Model term `coefficient` of polarization `polarization`, x-major. A
-/// Taylor run images one domain (the availability gate and the inputs'
-/// binding).
+/// Model term `coefficient` of polarization `polarization` in domain `domain`,
+/// x-major.
 fn model_term(
     inputs: &ContinuumProductInputs<'_>,
-    (coefficient, polarization): (usize, usize),
+    (domain, coefficient, polarization): (usize, usize, usize),
     shape: [usize; 2],
 ) -> Result<Vec<f32>, ProductsError> {
     let mut plane = vec![0.0; shape[0] * shape[1]];
     let samples = inputs
         .final_model()
-        .read_plane(0, coefficient, polarization)?;
+        .read_plane(domain, coefficient, polarization)?;
     for y in 0..shape[1] {
         for x in 0..shape[0] {
             plane[x * shape[1] + y] = samples[y * shape[0] + x].value().value() as f32;

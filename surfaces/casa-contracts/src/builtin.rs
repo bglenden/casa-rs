@@ -874,6 +874,7 @@ mod tests {
                         matches!(
                             surface.id(),
                             "tclean"
+                                | "deconvolve"
                                 | "simobserve"
                                 | "simanalyze"
                                 | "simalma"
