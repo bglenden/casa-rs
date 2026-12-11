@@ -1813,6 +1813,11 @@ def _validate_tclean_vis(values: dict[str, Any], argument: Any) -> None:
         isinstance(path, (str, PathLike)) for path in argument
     ):
         names = [os.fspath(path) for path in argument]
+    elif isinstance(argument, (int, float, list, tuple)):
+        if isinstance(argument, tuple):
+            _refuse_vis_paths(repr(argument), repr(list(argument)))
+        _refuse_vis_paths(str(argument), str(argument))
+        return
     else:
         return
     paths = [os.path.expanduser(path) for path in names]
@@ -1824,9 +1829,11 @@ def _validate_tclean_vis(values: dict[str, Any], argument: Any) -> None:
         and not all(_is_literal_path(path) for path in paths)
         and not all(path and os.path.exists(path) for path in paths)
     ):
+        # CASA's expand_pathvec resolves the entire vector if one path
+        # is missing. Its resolver keeps ./ and ../ in existing paths.
         paths = [
-            _resolve_relative_data_path(path)
-            if not _is_literal_path(path) and not os.path.exists(path)
+            os.path.join(os.getcwd(), path) if os.path.exists(path)
+            else _resolve_relative_data_path(path) if path and not os.path.isabs(path)
             else path
             for path in paths
         ]
@@ -1836,18 +1843,21 @@ def _validate_tclean_vis(values: dict[str, Any], argument: Any) -> None:
             if scalar
             else (repr(names) if isinstance(argument, list) else repr(tuple(names)))
         )
-        key2 = repr(paths)
-        if key1 == key2:
-            raise AssertionError(
-                f"the vis parameter must be a path that exists ('{key1}' does not exist)"
-            )
-        displayed = max(key1, key2)
-        raise AssertionError(
-            "all elements of the vis vector parameter must be a path that exists "
-            f'(at least one element of "{displayed}" does not exist)'
-        )
+        _refuse_vis_paths(key1, repr(paths))
     if paths != names:
         values["vis"] = paths[0] if scalar else paths
+
+
+def _refuse_vis_paths(key1: str, key2: str) -> None:
+    if key1 == key2:
+        raise AssertionError(
+            f"the vis parameter must be a path that exists ('{key1}' does not exist)"
+        )
+    displayed = max(key1, key2)
+    raise AssertionError(
+        "all elements of the vis vector parameter must be a path that exists "
+        f'(at least one element of "{displayed}" does not exist)'
+    )
 
 
 def _resolve_relative_data_path(path: str) -> str:

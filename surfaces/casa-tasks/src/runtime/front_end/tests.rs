@@ -514,6 +514,16 @@ fn json_run_reports_missing_tclean_visibility_before_other_parameter_errors() {
         "the vis parameter must be a path that exists ('['{existing}', '{missing}']' does not exist)"
     );
     for (values, parameter, expected) in [
+        (
+            json!({"vis": 17, "mask": 17}),
+            "vis",
+            Some("the vis parameter must be a path that exists ('17' does not exist)"),
+        ),
+        (
+            json!({"vis": [17], "mask": 17}),
+            "vis",
+            Some("the vis parameter must be a path that exists ('[17]' does not exist)"),
+        ),
         (json!({"vis": "", "mask": 17}), "vis", Some(empty)),
         (json!({"vis": "", "imsize": []}), "vis", Some(empty)),
         (json!({"vis": "", "nterms": "abc"}), "vis", Some(empty)),
@@ -1170,6 +1180,10 @@ fn command_line_reports_missing_tclean_visibility_before_other_parameter_errors(
     assert_eq!(
         run(&["--vis=['./input.ms', './missing.ms']", "--nterms=abc"]),
         "Error: the vis parameter must be a path that exists ('['./input.ms', './missing.ms']' does not exist)"
+    );
+    assert_eq!(
+        run(&["--vis=['input.ms', '/missing.ms']", "--nterms=abc"]),
+        r#"Error: all elements of the vis vector parameter must be a path that exists (at least one element of "['input.ms', '/missing.ms']" does not exist)"#
     );
     assert!(run(&["--vis=missing.ms", "--unknown"]).contains("unknown"));
 }

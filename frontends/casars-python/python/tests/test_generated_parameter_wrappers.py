@@ -281,6 +281,13 @@ def test_tclean_vis_missing_path_precedence_and_data_dir_vector(
 
     cases: list[tuple[Any, str]] = [
         (
+            ["existing.ms", "/missing.ms"],
+            'all elements of the vis vector parameter must be a path that exists '
+            """(at least one element of "['existing.ms', '/missing.ms']" does not exist)""",
+        ),
+        (17, "the vis parameter must be a path that exists ('17' does not exist)"),
+        ([17], "the vis parameter must be a path that exists ('[17]' does not exist)"),
+        (
             "",
             'all elements of the vis vector parameter must be a path that exists '
             '(at least one element of "[\'\']" does not exist)',

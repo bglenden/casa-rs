@@ -30,14 +30,25 @@ pub(super) fn tclean_visibility_refusal(
             _ => return None,
         },
     };
-    if cli::checked_value(bundle, vis_binding, &value).is_err() {
-        return None;
-    }
     if request
         .values
         .keys()
         .any(|name| !bindings.iter().any(|binding| binding.name == *name))
     {
+        return None;
+    }
+    if cli::checked_value(bundle, vis_binding, &value).is_err() {
+        let invalid = |item: &ParameterValue| {
+            matches!(
+                item,
+                ParameterValue::Bool(_) | ParameterValue::Integer(_) | ParameterValue::Float(_)
+            )
+        };
+        if invalid(&value)
+            || matches!(&value, ParameterValue::Array(items) if items.iter().any(invalid))
+        {
+            return Some(path_error(&python_repr(&value)));
+        }
         return None;
     }
     visibility_refusal(&value, Path::new(""))
@@ -118,9 +129,8 @@ fn visibility_refusal(value: &ParameterValue, workspace: &Path) -> Option<String
     };
     if (scalar && paths[0].contains(','))
         || paths.iter().any(|path| {
-            (!scalar && !is_literal_path(path))
-                // Leave spellings with their own normalization to the ordinary resolver.
-                || path.starts_with('~')
+            // Leave spellings with their own normalization to the ordinary resolver.
+            path.starts_with('~')
                 || path.trim() != *path
                 || path.contains('\'')
                 || path.chars().any(char::is_control)
@@ -131,24 +141,44 @@ fn visibility_refusal(value: &ParameterValue, workspace: &Path) -> Option<String
     {
         return None;
     }
-    if scalar {
-        let path = paths[0];
-        let list_repr = python_repr(&ParameterValue::Array(vec![value.clone()]));
-        let displayed = if path > list_repr.as_str() {
-            path.to_owned()
-        } else {
-            list_repr
-        };
-        Some(format!(
-            "all elements of the vis vector parameter must be a path that exists \
-             (at least one element of \"{displayed}\" does not exist)"
-        ))
+    let (original, expanded) = if scalar {
+        (
+            paths[0].to_owned(),
+            python_repr(&ParameterValue::Array(vec![value.clone()])),
+        )
     } else {
-        let displayed = python_repr(value);
-        Some(format!(
-            "the vis parameter must be a path that exists ('{displayed}' does not exist)"
-        ))
+        let original = python_repr(value);
+        if paths.iter().all(|path| is_literal_path(path)) {
+            return Some(path_error(&original));
+        }
+        // expand_pathvec resolves *every* entry once a non-literal vector
+        // has a missing path. Keep ./ in the spelling returned by CASA.
+        let base = std::env::current_dir().ok()?.join(workspace);
+        let expanded = paths
+            .into_iter()
+            .map(|path| {
+                let candidate = base.join(path);
+                if !path.is_empty() && candidate.exists() {
+                    ParameterValue::String(candidate.to_string_lossy().into_owned())
+                } else {
+                    ParameterValue::String(path.to_owned())
+                }
+            })
+            .collect();
+        (original, python_repr(&ParameterValue::Array(expanded)))
+    };
+    if original == expanded {
+        return Some(path_error(&original));
     }
+    let displayed = original.max(expanded);
+    Some(format!(
+        "all elements of the vis vector parameter must be a path that exists \
+         (at least one element of \"{displayed}\" does not exist)"
+    ))
+}
+
+fn path_error(displayed: &str) -> String {
+    format!("the vis parameter must be a path that exists ('{displayed}' does not exist)")
 }
 
 fn is_literal_path(path: &str) -> bool {
