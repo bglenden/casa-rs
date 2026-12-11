@@ -1139,7 +1139,7 @@ fn column_cells(
         let cells = main.column_accessor(&column.name).map_err(storage)?;
         if is_standard_scratch(main, &column.name) {
             cells
-                .read_standard_array_cells_with_shape(&rows, &shape)
+                .read_checked_array_cells_with_shape(&rows, &shape)
                 .map_err(storage)?
         } else {
             cells.array_cells_owned_uncached(&rows).map_err(storage)?

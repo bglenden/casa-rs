@@ -39,8 +39,10 @@ pub(super) struct StandardScratch<'a> {
 /// Corrected visibilities also need a bounded reader for the DATA manager.
 fn supports_seed(table: &Table, model: bool) -> bool {
     table.data_manager_info().iter().any(|manager| {
-        (manager.dm_type == "StandardStMan"
-            || (model && matches!(manager.dm_type.as_str(), "StManAipsIO" | "IncrementalStMan")))
+        (matches!(
+            manager.dm_type.as_str(),
+            "StandardStMan" | "IncrementalStMan"
+        ) || (model && manager.dm_type == "StManAipsIO"))
             && manager.columns.iter().any(|name| name == "DATA")
     })
 }
@@ -117,7 +119,7 @@ impl<'a> StandardScratch<'a> {
                 read_workspace: table
                     .column_accessor("DATA")
                     .map_err(storage)?
-                    .standard_array_workspace_bytes()
+                    .checked_array_workspace_bytes()
                     .map_err(storage)?,
             }
         };
@@ -431,7 +433,7 @@ fn seed_corrected<'a>(
         rows.clear();
         rows.extend(start..end);
         let cells = source
-            .read_standard_array_cells_with_shape(&rows, &shape)
+            .read_checked_array_cells_with_shape(&rows, &shape)
             .map_err(storage)?;
         for (row, cell) in rows.iter().zip(cells) {
             let Some(ArrayValue::Complex32(cell)) = cell else {

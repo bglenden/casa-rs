@@ -86,32 +86,35 @@ impl<'a> Binding<'a> {
     }
 }
 
-fn standard_array_binding<'a>(
+fn checked_array_binding<'a>(
     table: &'a TableDatContents,
     column: &str,
 ) -> Result<Binding<'a>, StorageError> {
     if table.uses_multifile() {
         return Err(StorageError::FormatMismatch(
-            "shape-checked StandardStMan reads require separate managers".into(),
+            "shape-checked array reads require separate managers".into(),
         ));
     }
     let binding = Binding::of(table, column)?;
-    if binding.manager.type_name != "StandardStMan" {
+    if binding.manager.type_name != "StandardStMan"
+        && !(binding.manager.type_name == "IncrementalStMan"
+            && incremental_stman::is_ism_indirect_array(binding.columns[binding.column]))
+    {
         return Err(StorageError::FormatMismatch(format!(
-            "column '{column}' is not stored in StandardStMan"
+            "column '{column}' requires StandardStMan or indirect IncrementalStMan"
         )));
     }
     Ok(binding)
 }
 
 impl CompositeStorage {
-    pub(crate) fn standard_array_workspace_bytes(
+    pub(crate) fn checked_array_workspace_bytes(
         &self,
         table_path: &Path,
         table: &TableDatContents,
         column: &str,
     ) -> Result<usize, StorageError> {
-        let binding = standard_array_binding(table, column)?;
+        let binding = checked_array_binding(table, column)?;
         let data = table_path.join(format!(
             "{TABLE_DATA_FILE_PREFIX}{}",
             binding.manager.seq_nr
@@ -119,6 +122,11 @@ impl CompositeStorage {
         let columns = binding.columns.len();
         // Binding temporarily owns two arrays of descriptor references.
         let references = columns.saturating_mul(2 * size_of::<usize>());
+        if binding.manager.type_name == "IncrementalStMan" {
+            // Same fixed reader allowance as SSM (buffered array file, AipsIO
+            // header and paths). The index and bucket are probed in place.
+            return Ok(references.saturating_add(64 << 10));
+        }
         Ok(
             standard_stman::selected_array_workspace_bytes(&data, binding.manager.data.len())?
                 .saturating_add(references),
@@ -135,7 +143,10 @@ impl CompositeStorage {
         if table.uses_multifile() {
             return Ok(None);
         }
-        let binding = standard_array_binding(table, column)?;
+        let binding = checked_array_binding(table, column)?;
+        if binding.manager.type_name != "StandardStMan" {
+            return Ok(None);
+        }
         // The selected save's sparse array path also requires every other
         // descriptor in the manager to be an ordinary column.
         if binding
@@ -152,7 +163,7 @@ impl CompositeStorage {
         if !standard_stman::supports_sparse_array_update(&data, binding.columns[binding.column])? {
             return Ok(None);
         }
-        let fixed = self.standard_array_workspace_bytes(table_path, table, column)?;
+        let fixed = self.checked_array_workspace_bytes(table_path, table, column)?;
         Ok(Some(fixed.saturating_add(selected_rows.saturating_mul(
             standard_stman::ARRAY_UPDATE_BYTES_PER_CELL,
         ))))
@@ -188,7 +199,7 @@ impl CompositeStorage {
         standard_stman::string_bucket_bytes_from_file(&data_path)
     }
 
-    pub(crate) fn standard_array_cells_with_shape(
+    pub(crate) fn checked_array_cells_with_shape(
         &self,
         table_path: &Path,
         table: &TableDatContents,
@@ -196,11 +207,20 @@ impl CompositeStorage {
         rows: &[usize],
         shape: &[usize],
     ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
-        let binding = standard_array_binding(table, column)?;
+        let binding = checked_array_binding(table, column)?;
         let data = table_path.join(format!(
             "{TABLE_DATA_FILE_PREFIX}{}",
             binding.manager.seq_nr
         ));
+        if binding.manager.type_name == "IncrementalStMan" {
+            return incremental_stman::read_ism_array_rows_with_shape(
+                &data,
+                binding.columns[binding.column],
+                binding.column,
+                rows,
+                shape,
+            );
+        }
         standard_stman::read_ssm_array_rows_with_shape(
             &data,
             &binding.manager.data,
@@ -211,7 +231,7 @@ impl CompositeStorage {
         )?
         .ok_or_else(|| {
             StorageError::FormatMismatch(format!(
-                "shape-checked StandardStMan array reads are unavailable for '{column}'"
+                "shape-checked StandardStMan or indirect IncrementalStMan array reads are unavailable for '{column}'"
             ))
         })
     }

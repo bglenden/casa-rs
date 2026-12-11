@@ -87,10 +87,10 @@ impl TableImpl {
         }
     }
 
-    pub(crate) fn standard_array_workspace_bytes(&self, column: &str) -> Result<usize, TableError> {
+    pub(crate) fn checked_array_workspace_bytes(&self, column: &str) -> Result<usize, TableError> {
         let source = self.metadata_source(column)?;
         CompositeStorage
-            .standard_array_workspace_bytes(&source.path, source.plain_table_dat()?, column)
+            .checked_array_workspace_bytes(&source.path, source.plain_table_dat()?, column)
             .map_err(TableError::from)
     }
 
@@ -116,7 +116,7 @@ impl TableImpl {
         CompositeStorage.standard_string_bucket_bytes(&source.path, table_dat, column)
     }
 
-    pub(crate) fn standard_array_cells_with_shape(
+    pub(crate) fn checked_array_cells_with_shape(
         &self,
         column: &str,
         rows: &[usize],
@@ -125,11 +125,11 @@ impl TableImpl {
         let source = self.metadata_source(column)?;
         if self.rows_reshaped() {
             return Err(TableError::Storage(
-                "shape-checked StandardStMan reads require unchanged rows".into(),
+                "shape-checked array reads require unchanged rows".into(),
             ));
         }
         CompositeStorage
-            .standard_array_cells_with_shape(
+            .checked_array_cells_with_shape(
                 &source.path,
                 source.plain_table_dat()?,
                 column,

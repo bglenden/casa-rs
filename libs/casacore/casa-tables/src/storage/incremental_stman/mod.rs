@@ -16,7 +16,9 @@
 //! `ISMColumn`.
 
 mod array_rows;
-pub(crate) use array_rows::{read_ism_array_column_rows, read_ism_array_column_shapes};
+pub(crate) use array_rows::{
+    read_ism_array_column_rows, read_ism_array_column_shapes, read_ism_array_rows_with_shape,
+};
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -618,7 +620,7 @@ pub(crate) enum IsmColumnResult {
 /// every array column without the Direct option, of fixed shape or not
 /// (`ArrayColumnData::createDataManagerColumn`). Its bucket values are the
 /// offsets of its cells in the `table.fNi` array file, 0 for no array.
-fn is_ism_indirect_array(desc: &ColumnDescContents) -> bool {
+pub(super) fn is_ism_indirect_array(desc: &ColumnDescContents) -> bool {
     desc.is_array && desc.option & 1 == 0
 }
 

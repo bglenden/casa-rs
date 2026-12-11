@@ -15,15 +15,13 @@ fn legacy_data_can_seed_an_independently_tiled_model() {
     check_independent_model(DataManagerKind::IncrementalStMan, "IncrementalStMan");
 }
 
-fn check_independent_model(manager: DataManagerKind, expected_manager: &str) {
+fn relayout_data(path: &std::path::Path, manager: DataManagerKind) {
     use casa_tables::{ColumnBinding, Table, TableOptions};
-    let root = tempfile::tempdir().expect("root");
-    let path = fixture(root.path(), "ms_trial.ms");
-    let mut main = Table::open(TableOptions::new(&path)).unwrap();
+    let mut main = Table::open(TableOptions::new(path)).unwrap();
     main.rows().unwrap();
     main.prepare_write()
         .save_with_bindings(
-            TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan),
+            TableOptions::new(path).with_data_manager(DataManagerKind::StandardStMan),
             &std::collections::HashMap::from([(
                 "DATA".to_string(),
                 ColumnBinding {
@@ -33,7 +31,12 @@ fn check_independent_model(manager: DataManagerKind, expected_manager: &str) {
             )]),
         )
         .unwrap();
-    drop(main);
+}
+
+fn check_independent_model(manager: DataManagerKind, expected_manager: &str) {
+    let root = tempfile::tempdir().expect("root");
+    let path = fixture(root.path(), "ms_trial.ms");
+    relayout_data(&path, manager);
     let before = read(&path, "base", 0..8);
     let target = UpdateTarget {
         create: true,
@@ -119,9 +122,18 @@ fn a_packed_standardstman_model_is_refused_before_clearing_metadata() {
 
 #[test]
 fn standardstman_data_seeds_corrected_values_alongside_a_new_model() {
+    check_corrected_seed(DataManagerKind::StandardStMan);
+}
+
+#[test]
+fn incremental_data_seeds_corrected_values_alongside_a_new_model() {
+    check_corrected_seed(DataManagerKind::IncrementalStMan);
+}
+
+fn check_corrected_seed(manager: DataManagerKind) {
     let root = tempfile::tempdir().expect("root");
     let path = fixture(root.path(), "ms_trial.ms");
-    relayout(&path, &[], DataManagerKind::StandardStMan);
+    relayout_data(&path, manager);
     let before = read(&path, "base", 0..8);
     let targets = ["corrected", "model"].map(|group| UpdateTarget {
         create: true,

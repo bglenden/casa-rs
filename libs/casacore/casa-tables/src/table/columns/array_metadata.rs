@@ -5,13 +5,11 @@ use std::borrow::Cow;
 use super::*;
 
 impl TableColumn<'_> {
-    /// Storage workspace for a shape-checked StandardStMan array read,
+    /// Storage workspace for a shape-checked StandardStMan or indirect IncrementalStMan array read,
     /// beyond the selected cells and their row/cell slots.
     #[doc(hidden)]
-    pub fn standard_array_workspace_bytes(&self) -> Result<usize, TableError> {
-        self.table
-            .inner
-            .standard_array_workspace_bytes(&self.column)
+    pub fn checked_array_workspace_bytes(&self) -> Result<usize, TableError> {
+        self.table.inner.checked_array_workspace_bytes(&self.column)
     }
 
     /// Temporary StandardStMan metadata and selected-row workspace for a
@@ -34,11 +32,11 @@ impl TableColumn<'_> {
         self.table.inner.standard_string_bucket_bytes(&self.column)
     }
 
-    /// Read persisted StandardStMan cells with an admitted shape. A
+    /// Read persisted StandardStMan or indirect IncrementalStMan cells with an admitted shape. A
     /// defined cell with a different shape is refused before payload reads.
     /// The table's caller must hold its write or read lock.
     #[doc(hidden)]
-    pub fn read_standard_array_cells_with_shape(
+    pub fn read_checked_array_cells_with_shape(
         &self,
         rows: &[usize],
         shape: &[usize],
@@ -48,7 +46,7 @@ impl TableColumn<'_> {
         }
         self.table
             .inner
-            .standard_array_cells_with_shape(&self.column, rows, shape)
+            .checked_array_cells_with_shape(&self.column, rows, shape)
     }
 
     /// Upper bound on tiled I/O scratch for one uncached array-cell read,
