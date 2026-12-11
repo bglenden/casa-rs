@@ -86,7 +86,8 @@ might be of interest if:
 Prebuilt Python wheels target macOS on Apple silicon and Linux x86_64. See
 [Install](docs/install.md) for Python wheels, Rust library usage, source
 builds, and runtime data. Published wheels are attached to
-[GitHub releases](https://github.com/bglenden/casa-rs/releases).
+[GitHub releases](https://github.com/bglenden/casa-rs/releases), and recent
+release highlights are summarized in the [changelog](CHANGELOG.md).
 
 The entire casa-rs Python runtime ships as a single self-contained wheel with
 only `numpy` as a required dependency — tens of megabytes instead of CASA's
