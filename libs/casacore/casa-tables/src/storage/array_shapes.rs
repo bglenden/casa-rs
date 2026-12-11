@@ -314,9 +314,12 @@ impl CompositeStorage {
             "ForwardColumnIndexedRowEngine" => {
                 self.indexed_forward_array_shapes(table_path, metadata, &binding, rows)
             }
-            "VirtualTaQLColumn" => Err(StorageError::ArrayShapeUnavailable(
-                manager.type_name.clone(),
-            )),
+            "VirtualTaQLColumn" => super::taql_shapes::shapes(
+                table_path,
+                metadata,
+                binding.columns[binding.column],
+                rows,
+            ),
             other => Err(StorageError::UnsupportedDataManager(format!(
                 "metadata-only array shapes for {other}"
             ))),

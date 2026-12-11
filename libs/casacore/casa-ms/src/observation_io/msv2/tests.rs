@@ -72,10 +72,8 @@ fn spectral_content_can_be_evaluated_for_dynamic_virtual_arrays() {
         let reopened = Table::open(TableOptions::new(&path)).unwrap();
         let column = reopened.column_accessor("WEIGHT_SPECTRUM").unwrap();
         if computed {
-            assert!(matches!(
-                column.array_cell_has_content_uncached(0),
-                Err(casa_tables::TableError::ArrayShapeUnavailable { .. })
-            ));
+            assert!(!column.array_cell_has_content_uncached(0).unwrap());
+            assert!(column.array_cell_has_content_uncached(1).unwrap());
         } else {
             assert!(column.array_cell_has_content_uncached(0).unwrap());
             assert!(!column.array_cell_has_content_uncached(1).unwrap());

@@ -174,9 +174,9 @@ impl Msv2Observation {
     /// memory admits each increase. An error from `grant` refuses the
     /// opening with nothing more allocated.
     /// The spectral-weight probe inspects shapes without loading array values
-    /// when the storage manager exposes shape metadata. Indexed forwarded and
-    /// computed TaQL arrays retain a value probe. Admission for that probe and
-    /// for some projected and legacy metadata is tracked in
+    /// for stored arrays, forwarding chains with stored row maps and TaQL
+    /// expressions whose shapes follow from their operands. Other computed
+    /// arrays retain a value probe. Its admission is tracked in
     /// [#1041](https://github.com/bglenden/casa-rs/issues/1041).
     ///
     /// # Errors

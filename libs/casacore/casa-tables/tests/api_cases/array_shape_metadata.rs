@@ -810,3 +810,52 @@ fn indexed_forward_through_ordinary_forward_reads_selected_ref_rows() {
     let column = reopened.column_accessor("DATA").unwrap();
     assert!(column.array_shapes_uncached(&[0]).is_err());
 }
+
+#[test]
+fn computed_array_shapes_need_no_numerical_tiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = table(&[Some(vec![2, 4096]), Some(vec![2, 0])], false);
+    for (name, expression) in [
+        ("alias", "DATA"),
+        ("scaled", "DATA * 2.0 + DATA"),
+        ("reversed", "transpose(DATA)"),
+        ("wide", "array(1.0, 2, 1048576)"),
+    ] {
+        source
+            .add_column(
+                ColumnSchema::array_variable(name, PrimitiveType::Float32, Some(2)),
+                None,
+            )
+            .unwrap();
+        source.bind_taql_column(name, expression).unwrap();
+    }
+    let path = dir.path().join("computed");
+    save(&source, &path, DataManagerKind::TiledShapeStMan);
+    let mut removed = 0;
+    for entry in std::fs::read_dir(&path).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name().to_string_lossy().contains("_TSM") {
+            std::fs::remove_file(entry.path()).unwrap();
+            removed += 1;
+        }
+    }
+    assert!(removed > 0);
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    for name in ["alias", "scaled", "reversed", "wide"] {
+        let col = reopened.column_accessor(name).unwrap();
+        let (full, empty) = match name {
+            "wide" => (vec![2, 1048576], vec![2, 1048576]),
+            "reversed" => (vec![4096, 2], vec![0, 2]),
+            _ => (vec![2, 4096], vec![2, 0]),
+        };
+        assert_eq!(
+            col.array_shapes_uncached(&[1, 0, 1]).unwrap(),
+            [Some(empty.clone()), Some(full), Some(empty)],
+            "{name}"
+        );
+        assert_eq!(
+            col.array_cell_has_content_uncached(1).unwrap(),
+            name == "wide"
+        );
+    }
+}

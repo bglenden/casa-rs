@@ -83,7 +83,9 @@ impl VirtualColumnEngine for VirtualTaQLColumnEngine {
     }
 }
 
-fn parse_expression(desc: &ColumnDescContents) -> Result<taql::ast::CalcStatement, StorageError> {
+pub(super) fn parse_expression(
+    desc: &ColumnDescContents,
+) -> Result<taql::ast::CalcStatement, StorageError> {
     let name = &desc.col_name;
     let expr = desc
         .keywords
@@ -138,6 +140,23 @@ fn expr_value_to_value(val: &ExprValue, desc: &ColumnDescContents) -> Result<Val
     }
 }
 
+pub(super) fn validate_shape(shape: &[usize], desc: &ColumnDescContents) -> Result<(), String> {
+    if (desc.nrdim > 0 && shape.len() != desc.nrdim as usize)
+        || (!desc.shape.is_empty()
+            && !shape
+                .iter()
+                .copied()
+                .map(i32::try_from)
+                .eq(desc.shape.iter().copied().map(Ok)))
+    {
+        return Err(format!(
+            "result shape {:?} does not match declared shape {:?} and rank {}",
+            shape, desc.shape, desc.nrdim
+        ));
+    }
+    Ok(())
+}
+
 fn materialize_array(
     array: &taql::eval::ArrayValue,
     desc: &ColumnDescContents,
@@ -145,19 +164,7 @@ fn materialize_array(
     let ptype = desc
         .require_primitive_type()
         .map_err(|error| error.to_string())?;
-    if (desc.nrdim > 0 && array.shape.len() != desc.nrdim as usize)
-        || (!desc.shape.is_empty()
-            && !array.shape.iter().copied().map(i32::try_from).eq(desc
-                .shape
-                .iter()
-                .copied()
-                .map(Ok)))
-    {
-        return Err(format!(
-            "result shape {:?} does not match declared shape {:?} and rank {}",
-            array.shape, desc.shape, desc.nrdim
-        ));
-    }
+    validate_shape(&array.shape, desc)?;
     let accepts: fn(&ExprValue) -> bool = match ptype {
         PrimitiveType::Bool => |value| matches!(value, ExprValue::Bool(_)),
         PrimitiveType::UInt8
