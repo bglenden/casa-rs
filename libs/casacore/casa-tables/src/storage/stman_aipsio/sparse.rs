@@ -560,29 +560,48 @@ pub(super) fn parse_direct_array_layout(
     let mut extents = Vec::new();
     let mut row_start = 0usize;
     while row_start < nrrow {
-        let raw_count = read_be_u32(file)? as usize;
-        let row_count = if raw_count == 0 {
-            nrrow - row_start
-        } else {
-            raw_count
-        };
-        let total_elements = read_be_u32(file)? as usize;
-        if total_elements != row_count * elements_per_row {
+        let Some(extent) =
+            direct_extent(file, nrrow, row_start, elements_per_row, row_width_bytes)?
+        else {
             return Ok(None);
-        }
-        let values_start = file.stream_position()?;
-        file.seek(SeekFrom::Current((row_count * row_width_bytes) as i64))?;
-        extents.push(ExtentLayout {
-            row_start,
-            row_count,
-            values_start,
-            row_width_bytes,
-        });
-        row_start += row_count;
+        };
+        row_start += extent.row_count;
+        extents.push(extent);
     }
     Ok(Some(SparseColumnLayout::DirectArrayFixed {
         data_type,
         extents,
+    }))
+}
+
+/// Read the next extent header and advance to its end, leaving the
+/// numerical payload on disk.
+pub(super) fn direct_extent(
+    file: &mut std::fs::File,
+    count: usize,
+    row_start: usize,
+    elements: usize,
+    row_width_bytes: usize,
+) -> Result<Option<ExtentLayout>, StorageError> {
+    let raw = read_be_u32(file)? as usize;
+    let row_count = if raw == 0 { count - row_start } else { raw };
+    let total = read_be_u32(file)? as usize;
+    if row_count > count - row_start || row_count.checked_mul(elements) != Some(total) {
+        return Ok(None);
+    }
+    let values_start = file.stream_position()?;
+    let skip = row_count
+        .checked_mul(row_width_bytes)
+        .and_then(|n| i64::try_from(n).ok())
+        .ok_or_else(|| {
+            StorageError::FormatMismatch("direct array extent length overflow".into())
+        })?;
+    file.seek(SeekFrom::Current(skip))?;
+    Ok(Some(ExtentLayout {
+        row_start,
+        row_count,
+        values_start,
+        row_width_bytes,
     }))
 }
 

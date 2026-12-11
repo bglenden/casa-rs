@@ -930,6 +930,7 @@ fn checked_legacy_array_batches_respect_shapes_and_row_order() {
         (DataManagerKind::IncrementalStMan, true),
         (DataManagerKind::IncrementalStMan, false),
         (DataManagerKind::StManAipsIO, false),
+        (DataManagerKind::StManAipsIO, true),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("arrays");

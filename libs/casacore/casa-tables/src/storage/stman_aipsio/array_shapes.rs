@@ -42,6 +42,20 @@ pub(crate) fn read_stman_array_rows_with_shape(
 ) -> Result<Vec<Option<ArrayValue>>, StorageError> {
     let kind =
         CasacoreDataType::from_primitive_type(columns[column].require_primitive_type()?, false);
+    if columns[column].option & 1 != 0 {
+        let desc = columns[column];
+        if !desc
+            .shape
+            .iter()
+            .map(|&n| n as usize)
+            .eq(shape.iter().copied())
+        {
+            return Err(StorageError::FormatMismatch(
+                "StManAipsIO direct array shape mismatch".into(),
+            ));
+        }
+        return read_direct_selected(path, columns.len(), column, rows, shape, desc);
+    }
     read_indirect_selected(
         path,
         columns.len(),
@@ -59,6 +73,87 @@ pub(crate) fn read_stman_array_rows_with_shape(
     .ok_or_else(|| StorageError::FormatMismatch("expected indirect StManAipsIO array".into()))
 }
 
+fn array_column(
+    path: &Path,
+    column_count: usize,
+    column: usize,
+) -> Result<(std::fs::File, ObjectHeader, usize, CasacoreDataType), StorageError> {
+    let (mut file, _, count, types) = sparse_header(path, column_count)?;
+    for _ in 0..column {
+        let header = read_object_header(&mut file)?;
+        file.seek(SeekFrom::Start(header.object_end))?;
+    }
+    let header = read_object_header(&mut file)?;
+    Ok((file, header, count, types[column]))
+}
+
+fn read_direct_selected(
+    path: &Path,
+    column_count: usize,
+    column: usize,
+    rows: &[usize],
+    shape: &[usize],
+    desc: &ColumnDescContents,
+) -> Result<Vec<Option<ArrayValue>>, StorageError> {
+    let invalid = || {
+        StorageError::FormatMismatch(format!(
+            "invalid direct StManAipsIO layout for '{}'",
+            desc.col_name
+        ))
+    };
+    let (mut file, header, count, kind) = array_column(path, column_count, column)?;
+    if header.type_name != "StManColumnArrayAipsIO"
+        || kind != CasacoreDataType::from_primitive_type(desc.require_primitive_type()?, false)
+    {
+        return Err(invalid());
+    }
+    let inner = read_object_header(&mut file)?;
+    if inner.type_name != "StManColumnAipsIO" || read_be_u32(&mut file)? as usize != count {
+        return Err(invalid());
+    }
+    let elements = shape
+        .iter()
+        .try_fold(1usize, |n, &d| n.checked_mul(d))
+        .ok_or_else(invalid)?;
+    let width = scalar_fixed_width_bytes(kind)
+        .and_then(|w| w.checked_mul(elements))
+        .ok_or_else(invalid)?;
+    let mut bytes = vec![0; width];
+    let mut requests: Vec<_> = rows.iter().copied().enumerate().collect();
+    requests.sort_unstable_by_key(|&(_, row)| row);
+    let mut result = vec![None; rows.len()];
+    let mut next = file.stream_position()?;
+    let mut end = 0;
+    let mut extent = None;
+    for (slot, row) in requests {
+        if row >= count {
+            return Err(invalid());
+        }
+        while row >= end {
+            file.seek(SeekFrom::Start(next))?;
+            let current =
+                direct_extent(&mut file, count, end, elements, width)?.ok_or_else(invalid)?;
+            next = file.stream_position()?;
+            if next > inner.object_end {
+                return Err(invalid());
+            }
+            end += current.row_count;
+            extent = Some(current);
+        }
+        let current = extent.as_ref().ok_or_else(invalid)?;
+        let offset = current.values_start + ((row - current.row_start) * width) as u64;
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(&mut bytes)?;
+        result[slot] = Some(decode_fixed_array_value(
+            kind,
+            shape,
+            &bytes,
+            &desc.col_name,
+        )?);
+    }
+    Ok(result)
+}
+
 /// Walk the offset stream once in row order. The only per-request storage
 /// beside the output slots is the sorted (row, destination) list.
 fn read_indirect_selected<T>(
@@ -72,12 +167,7 @@ fn read_indirect_selected<T>(
         CasacoreDataType,
     ) -> Result<Option<T>, StorageError>,
 ) -> Result<Option<Vec<Option<T>>>, StorageError> {
-    let (mut file, _, count, types) = sparse_header(path, column_count)?;
-    for _ in 0..column {
-        let header = read_object_header(&mut file)?;
-        file.seek(SeekFrom::Start(header.object_end))?;
-    }
-    let header = read_object_header(&mut file)?;
+    let (mut file, header, count, kind) = array_column(path, column_count, column)?;
     if header.type_name != "StManColumnIndArrayAipsIO" {
         return Ok(None);
     }
@@ -140,11 +230,7 @@ fn read_indirect_selected<T>(
             if reader.is_none() {
                 reader = Some(StManArrayFileReader::open(&array_path, true)?);
             }
-            result[slot] = read(
-                reader.as_mut().expect("array file opened"),
-                offset,
-                types[column],
-            )?;
+            result[slot] = read(reader.as_mut().expect("array file opened"), offset, kind)?;
         }
     }
     Ok(Some(result))

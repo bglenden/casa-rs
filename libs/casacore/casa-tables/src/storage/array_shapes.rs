@@ -98,12 +98,10 @@ fn checked_array_binding<'a>(
     let binding = Binding::of(table, column)?;
     if !matches!(
         binding.manager.type_name.as_str(),
-        "StandardStMan" | "IncrementalStMan"
-    ) && !(binding.manager.type_name == "StManAipsIO"
-        && binding.columns[binding.column].option & 1 == 0)
-    {
+        "StandardStMan" | "IncrementalStMan" | "StManAipsIO"
+    ) {
         return Err(StorageError::FormatMismatch(format!(
-            "column '{column}' requires StandardStMan, IncrementalStMan or indirect StManAipsIO"
+            "column '{column}' requires StandardStMan, IncrementalStMan or StManAipsIO"
         )));
     }
     Ok(binding)
