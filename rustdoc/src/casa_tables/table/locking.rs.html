@@ -875,7 +875,7 @@
 <a href=#875 id=875 data-nosnippet>875</a>        <span class="kw">for </span>(rows, <span class="kw-2">mut </span>columns) <span class="kw">in </span>groups {
 <a href=#876 id=876 data-nosnippet>876</a>            columns.sort_unstable();
 <a href=#877 id=877 data-nosnippet>877</a>            <span class="kw">let </span>columns: Vec&lt;<span class="kw">_</span>&gt; = columns.iter().map(String::as_str).collect();
-<a href=#878 id=878 data-nosnippet>878</a>            <span class="self">self</span>.persist_selected_rows(<span class="kw-2">&amp;</span>columns, <span class="kw-2">&amp;</span>rows, allow_rewrite)<span class="question-mark">?</span>;
+<a href=#878 id=878 data-nosnippet>878</a>            <span class="self">self</span>.persist_selected_rows(<span class="kw-2">&amp;</span>columns, <span class="kw-2">&amp;</span>rows, allow_rewrite, <span class="bool-val">true</span>)<span class="question-mark">?</span>;
 <a href=#879 id=879 data-nosnippet>879</a>        }
 <a href=#880 id=880 data-nosnippet>880</a>        <span class="kw">if </span>dirty.metadata {
 <a href=#881 id=881 data-nosnippet>881</a>            <span class="self">self</span>.save_metadata_under_lock(TableOptions::new(path))<span class="question-mark">?</span>;

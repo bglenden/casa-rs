@@ -7,41 +7,38 @@
 <a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>casa_tables::Table;
 <a href=#8 id=8 data-nosnippet>8</a>
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use super</span>::{MeasurementSet, apply_column_metadata};
-<a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span><span class="kw">crate</span>::column_def::build_table_schema;
-<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span><span class="kw">crate</span>::error::{MsError, MsResult};
-<a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span><span class="kw">crate</span>::schema::{<span class="self">self</span>, SubtableId};
-<a href=#13 id=13 data-nosnippet>13</a>
-<a href=#14 id=14 data-nosnippet>14</a><span class="kw">impl </span>MeasurementSet {
-<a href=#15 id=15 data-nosnippet>15</a>    <span class="doccomment">/// Add optional subtable `id`, empty, with its required columns in
-<a href=#16 id=16 data-nosnippet>16</a>    /// casacore's order and their measure and unit keywords, named by
-<a href=#17 id=17 data-nosnippet>17</a>    /// MAIN's keyword as [`MeasurementSet::create`] names a subtable. It is
-<a href=#18 id=18 data-nosnippet>18</a>    /// written with the MeasurementSet on the next [`MeasurementSet::save`];
-<a href=#19 id=19 data-nosnippet>19</a>    /// optional columns are the caller's to add.
-<a href=#20 id=20 data-nosnippet>20</a>    ///
-<a href=#21 id=21 data-nosnippet>21</a>    /// # Errors
-<a href=#22 id=22 data-nosnippet>22</a>    ///
-<a href=#23 id=23 data-nosnippet>23</a>    /// [`MsError::InvalidInput`] when `id` is a required subtable or the
-<a href=#24 id=24 data-nosnippet>24</a>    /// MeasurementSet has it already.
-<a href=#25 id=25 data-nosnippet>25</a>    </span><span class="kw">pub fn </span>add_optional_subtable(<span class="kw-2">&amp;mut </span><span class="self">self</span>, id: SubtableId) -&gt; MsResult&lt;<span class="kw-2">&amp;mut </span>Table&gt; {
-<a href=#26 id=26 data-nosnippet>26</a>        <span class="kw">if </span>id.is_required() || <span class="self">self</span>.subtables.contains_key(<span class="kw-2">&amp;</span>id) {
-<a href=#27 id=27 data-nosnippet>27</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(MsError::InvalidInput(<span class="macro">format!</span>(
-<a href=#28 id=28 data-nosnippet>28</a>                <span class="string">"{} is required or present already; only an absent optional subtable is added"</span>,
-<a href=#29 id=29 data-nosnippet>29</a>                id.name()
-<a href=#30 id=30 data-nosnippet>30</a>            )));
-<a href=#31 id=31 data-nosnippet>31</a>        }
-<a href=#32 id=32 data-nosnippet>32</a>        <span class="kw">let </span><span class="kw-2">mut </span>table = Table::with_schema(build_table_schema(
-<a href=#33 id=33 data-nosnippet>33</a>            <span class="kw-2">&amp;</span>schema::required_columns_in_casacore_order(id),
-<a href=#34 id=34 data-nosnippet>34</a>        )<span class="question-mark">?</span>);
-<a href=#35 id=35 data-nosnippet>35</a>        apply_column_metadata(<span class="kw-2">&amp;mut </span>table, schema::required_columns(id));
-<a href=#36 id=36 data-nosnippet>36</a>        apply_column_metadata(<span class="kw-2">&amp;mut </span>table, schema::optional_columns(id));
-<a href=#37 id=37 data-nosnippet>37</a>        <span class="self">self</span>.main.keywords_mut().push(RecordField::new(
-<a href=#38 id=38 data-nosnippet>38</a>            id.name(),
-<a href=#39 id=39 data-nosnippet>39</a>            Value::table_ref(id.name().to_string()),
-<a href=#40 id=40 data-nosnippet>40</a>        ));
-<a href=#41 id=41 data-nosnippet>41</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(path) = <span class="kw-2">&amp;</span><span class="self">self</span>.path {
-<a href=#42 id=42 data-nosnippet>42</a>            <span class="self">self</span>.subtable_paths.insert(id, path.join(id.name()));
-<a href=#43 id=43 data-nosnippet>43</a>        }
-<a href=#44 id=44 data-nosnippet>44</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.subtables.entry(id).or_insert(table))
-<a href=#45 id=45 data-nosnippet>45</a>    }
-<a href=#46 id=46 data-nosnippet>46</a>}
+<a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span><span class="kw">crate</span>::error::{MsError, MsResult};
+<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span><span class="kw">crate</span>::schema::{<span class="self">self</span>, SubtableId};
+<a href=#12 id=12 data-nosnippet>12</a>
+<a href=#13 id=13 data-nosnippet>13</a><span class="kw">impl </span>MeasurementSet {
+<a href=#14 id=14 data-nosnippet>14</a>    <span class="doccomment">/// Add optional subtable `id`, empty, with its required columns in
+<a href=#15 id=15 data-nosnippet>15</a>    /// casacore's order and their measure and unit keywords, named by
+<a href=#16 id=16 data-nosnippet>16</a>    /// MAIN's keyword as [`MeasurementSet::create`] names a subtable. It is
+<a href=#17 id=17 data-nosnippet>17</a>    /// written with the MeasurementSet on the next [`MeasurementSet::save`];
+<a href=#18 id=18 data-nosnippet>18</a>    /// optional columns are the caller's to add.
+<a href=#19 id=19 data-nosnippet>19</a>    ///
+<a href=#20 id=20 data-nosnippet>20</a>    /// # Errors
+<a href=#21 id=21 data-nosnippet>21</a>    ///
+<a href=#22 id=22 data-nosnippet>22</a>    /// [`MsError::InvalidInput`] when `id` is a required subtable or the
+<a href=#23 id=23 data-nosnippet>23</a>    /// MeasurementSet has it already.
+<a href=#24 id=24 data-nosnippet>24</a>    </span><span class="kw">pub fn </span>add_optional_subtable(<span class="kw-2">&amp;mut </span><span class="self">self</span>, id: SubtableId) -&gt; MsResult&lt;<span class="kw-2">&amp;mut </span>Table&gt; {
+<a href=#25 id=25 data-nosnippet>25</a>        <span class="kw">if </span>id.is_required() || <span class="self">self</span>.subtables.contains_key(<span class="kw-2">&amp;</span>id) {
+<a href=#26 id=26 data-nosnippet>26</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(MsError::InvalidInput(<span class="macro">format!</span>(
+<a href=#27 id=27 data-nosnippet>27</a>                <span class="string">"{} is required or present already; only an absent optional subtable is added"</span>,
+<a href=#28 id=28 data-nosnippet>28</a>                id.name()
+<a href=#29 id=29 data-nosnippet>29</a>            )));
+<a href=#30 id=30 data-nosnippet>30</a>        }
+<a href=#31 id=31 data-nosnippet>31</a>        <span class="kw">let </span><span class="kw-2">mut </span>table = Table::with_schema(schema::required_subtable_schema(id)<span class="question-mark">?</span>);
+<a href=#32 id=32 data-nosnippet>32</a>        apply_column_metadata(<span class="kw-2">&amp;mut </span>table, schema::required_columns(id));
+<a href=#33 id=33 data-nosnippet>33</a>        apply_column_metadata(<span class="kw-2">&amp;mut </span>table, schema::optional_columns(id));
+<a href=#34 id=34 data-nosnippet>34</a>        <span class="self">self</span>.main.keywords_mut().push(RecordField::new(
+<a href=#35 id=35 data-nosnippet>35</a>            id.name(),
+<a href=#36 id=36 data-nosnippet>36</a>            Value::table_ref(id.name().to_string()),
+<a href=#37 id=37 data-nosnippet>37</a>        ));
+<a href=#38 id=38 data-nosnippet>38</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(path) = <span class="kw-2">&amp;</span><span class="self">self</span>.path {
+<a href=#39 id=39 data-nosnippet>39</a>            <span class="self">self</span>.subtable_paths.insert(id, path.join(id.name()));
+<a href=#40 id=40 data-nosnippet>40</a>        }
+<a href=#41 id=41 data-nosnippet>41</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.subtables.entry(id).or_insert(table))
+<a href=#42 id=42 data-nosnippet>42</a>    }
+<a href=#43 id=43 data-nosnippet>43</a>}
 </code></pre></div></section></main></body></html>

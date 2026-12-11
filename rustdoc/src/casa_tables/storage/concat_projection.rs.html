@@ -73,98 +73,117 @@
 <a href=#73 id=73 data-nosnippet>73</a>        path: <span class="kw-2">&amp;</span>Path,
 <a href=#74 id=74 data-nosnippet>74</a>        concat: <span class="kw-2">&amp;</span>ConcatTableDatContents,
 <a href=#75 id=75 data-nosnippet>75</a>        selected: <span class="kw-2">&amp;</span>[usize],
-<a href=#76 id=76 data-nosnippet>76</a>        <span class="kw-2">mut </span>read: <span class="kw">impl </span>FnMut(<span class="kw-2">&amp;</span>Path, <span class="kw-2">&amp;</span>[usize]) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="prelude-ty">Option</span>&lt;T&gt;&gt;, StorageError&gt;,
+<a href=#76 id=76 data-nosnippet>76</a>        read: <span class="kw">impl </span>FnMut(<span class="kw-2">&amp;</span>Path, <span class="kw-2">&amp;</span>[usize]) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="prelude-ty">Option</span>&lt;T&gt;&gt;, StorageError&gt;,
 <a href=#77 id=77 data-nosnippet>77</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="prelude-ty">Option</span>&lt;T&gt;&gt;, StorageError&gt; {
-<a href=#78 id=78 data-nosnippet>78</a>        <span class="comment">// Group the caller's slots by physical table while retaining their
-<a href=#79 id=79 data-nosnippet>79</a>        // original order and duplicates in the returned block.
-<a href=#80 id=80 data-nosnippet>80</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>order = selected.iter().copied().enumerate().collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#81 id=81 data-nosnippet>81</a>        order.sort_unstable_by_key(|<span class="kw-2">&amp;</span>(<span class="kw">_</span>, row)| row);
-<a href=#82 id=82 data-nosnippet>82</a>        <span class="kw">let </span><span class="kw-2">mut </span>pending = order.as_slice();
-<a href=#83 id=83 data-nosnippet>83</a>        <span class="kw">let </span><span class="kw-2">mut </span>values = (<span class="number">0</span>..selected.len()).map(|<span class="kw">_</span>| <span class="prelude-val">None</span>).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#84 id=84 data-nosnippet>84</a>        <span class="kw">let </span><span class="kw-2">mut </span>offset = <span class="number">0</span>;
-<a href=#85 id=85 data-nosnippet>85</a>        <span class="kw">for </span>member <span class="kw">in </span><span class="kw-2">&amp;</span>concat.table_paths {
-<a href=#86 id=86 data-nosnippet>86</a>            <span class="kw">if </span>pending.is_empty() {
-<a href=#87 id=87 data-nosnippet>87</a>                <span class="kw">break</span>;
-<a href=#88 id=88 data-nosnippet>88</a>            }
-<a href=#89 id=89 data-nosnippet>89</a>            <span class="kw">let </span>path = add_directory_for_link(member, path);
-<a href=#90 id=90 data-nosnippet>90</a>            <span class="kw">let </span>row_end = offset + <span class="self">self</span>.load_metadata_only(<span class="kw-2">&amp;</span>path)<span class="question-mark">?</span>.row_count;
-<a href=#91 id=91 data-nosnippet>91</a>            <span class="kw">let </span>count = pending.partition_point(|<span class="kw-2">&amp;</span>(<span class="kw">_</span>, row)| row &lt; row_end);
-<a href=#92 id=92 data-nosnippet>92</a>            <span class="kw">if </span>count &gt; <span class="number">0 </span>{
-<a href=#93 id=93 data-nosnippet>93</a>                <span class="kw">let </span>local = pending[..count]
-<a href=#94 id=94 data-nosnippet>94</a>                    .iter()
-<a href=#95 id=95 data-nosnippet>95</a>                    .map(|<span class="kw-2">&amp;</span>(<span class="kw">_</span>, row)| row - offset)
-<a href=#96 id=96 data-nosnippet>96</a>                    .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#97 id=97 data-nosnippet>97</a>                <span class="kw">let </span>loaded = read(<span class="kw-2">&amp;</span>path, <span class="kw-2">&amp;</span>local)<span class="question-mark">?</span>;
-<a href=#98 id=98 data-nosnippet>98</a>                <span class="kw">for </span>((slot, <span class="kw">_</span>), value) <span class="kw">in </span>pending[..count].iter().copied().zip(loaded) {
-<a href=#99 id=99 data-nosnippet>99</a>                    values[slot] = value;
-<a href=#100 id=100 data-nosnippet>100</a>                }
-<a href=#101 id=101 data-nosnippet>101</a>                pending = <span class="kw-2">&amp;</span>pending[count..];
-<a href=#102 id=102 data-nosnippet>102</a>            }
-<a href=#103 id=103 data-nosnippet>103</a>            offset = row_end;
-<a href=#104 id=104 data-nosnippet>104</a>        }
-<a href=#105 id=105 data-nosnippet>105</a>        <span class="prelude-val">Ok</span>(values)
-<a href=#106 id=106 data-nosnippet>106</a>    }
-<a href=#107 id=107 data-nosnippet>107</a>
-<a href=#108 id=108 data-nosnippet>108</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>load_array_shapes_for_projection(
-<a href=#109 id=109 data-nosnippet>109</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#110 id=110 data-nosnippet>110</a>        table_path: <span class="kw-2">&amp;</span>Path,
-<a href=#111 id=111 data-nosnippet>111</a>        column: <span class="kw-2">&amp;</span>str,
-<a href=#112 id=112 data-nosnippet>112</a>        rows: <span class="kw-2">&amp;</span>[usize],
-<a href=#113 id=113 data-nosnippet>113</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;Vec&lt;<span class="prelude-ty">Option</span>&lt;Vec&lt;usize&gt;&gt;&gt;&gt;, StorageError&gt; {
-<a href=#114 id=114 data-nosnippet>114</a>        <span class="kw">let </span>layout = read_table_dat_dispatch(<span class="kw-2">&amp;</span>table_path.join(TABLE_CONTROL_FILE))<span class="question-mark">?</span>;
-<a href=#115 id=115 data-nosnippet>115</a>        <span class="kw">if </span><span class="macro">matches!</span>(layout, TableDatResult::Plain(<span class="kw">_</span>)) {
-<a href=#116 id=116 data-nosnippet>116</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#117 id=117 data-nosnippet>117</a>        }
-<a href=#118 id=118 data-nosnippet>118</a>        <span class="self">self</span>.load_array_shapes_in_layout(table_path, layout, column, rows)
-<a href=#119 id=119 data-nosnippet>119</a>            .map(<span class="prelude-val">Some</span>)
-<a href=#120 id=120 data-nosnippet>120</a>    }
-<a href=#121 id=121 data-nosnippet>121</a>
-<a href=#122 id=122 data-nosnippet>122</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>load_array_shapes_in_layout(
-<a href=#123 id=123 data-nosnippet>123</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#124 id=124 data-nosnippet>124</a>        table_path: <span class="kw-2">&amp;</span>Path,
-<a href=#125 id=125 data-nosnippet>125</a>        layout: TableDatResult,
-<a href=#126 id=126 data-nosnippet>126</a>        column: <span class="kw-2">&amp;</span>str,
-<a href=#127 id=127 data-nosnippet>127</a>        rows: <span class="kw-2">&amp;</span>[usize],
-<a href=#128 id=128 data-nosnippet>128</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="prelude-ty">Option</span>&lt;Vec&lt;usize&gt;&gt;&gt;, StorageError&gt; {
-<a href=#129 id=129 data-nosnippet>129</a>        <span class="kw">match </span>layout {
-<a href=#130 id=130 data-nosnippet>130</a>            TableDatResult::Plain(table_dat) =&gt; {
-<a href=#131 id=131 data-nosnippet>131</a>                <span class="kw">let </span>metadata = RetainedTableReadMetadata::open(table_path, table_dat)<span class="question-mark">?</span>;
-<a href=#132 id=132 data-nosnippet>132</a>                <span class="self">self</span>.plain_array_cell_shapes_uncached(table_path, <span class="kw-2">&amp;</span>metadata, column, rows)
-<a href=#133 id=133 data-nosnippet>133</a>            }
-<a href=#134 id=134 data-nosnippet>134</a>            TableDatResult::Concat(concat) =&gt; {
-<a href=#135 id=135 data-nosnippet>135</a>                <span class="self">self</span>.load_concat_rows(table_path, <span class="kw-2">&amp;</span>concat, rows, |path, selected| {
-<a href=#136 id=136 data-nosnippet>136</a>                    <span class="kw">let </span>layout = read_table_dat_dispatch(<span class="kw-2">&amp;</span>path.join(TABLE_CONTROL_FILE))<span class="question-mark">?</span>;
-<a href=#137 id=137 data-nosnippet>137</a>                    <span class="self">self</span>.load_array_shapes_in_layout(path, layout, column, selected)
-<a href=#138 id=138 data-nosnippet>138</a>                })
-<a href=#139 id=139 data-nosnippet>139</a>            }
-<a href=#140 id=140 data-nosnippet>140</a>            TableDatResult::Ref(reference) =&gt; {
-<a href=#141 id=141 data-nosnippet>141</a>                <span class="kw">if </span>!reference.column_names.iter().any(|name| name == column) {
-<a href=#142 id=142 data-nosnippet>142</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="macro">vec!</span>[<span class="prelude-val">None</span>; rows.len()]);
-<a href=#143 id=143 data-nosnippet>143</a>                }
-<a href=#144 id=144 data-nosnippet>144</a>                <span class="kw">let </span>parent = add_directory_for_link(<span class="kw-2">&amp;</span>reference.parent_relative_path, table_path);
-<a href=#145 id=145 data-nosnippet>145</a>                <span class="kw">let </span>layout = read_table_dat_dispatch(<span class="kw-2">&amp;</span>parent.join(TABLE_CONTROL_FILE))<span class="question-mark">?</span>;
-<a href=#146 id=146 data-nosnippet>146</a>                <span class="self">self</span>.load_array_shapes_in_layout(
-<a href=#147 id=147 data-nosnippet>147</a>                    <span class="kw-2">&amp;</span>parent,
-<a href=#148 id=148 data-nosnippet>148</a>                    layout,
-<a href=#149 id=149 data-nosnippet>149</a>                    reference.parent_column(column),
-<a href=#150 id=150 data-nosnippet>150</a>                    <span class="kw-2">&amp;</span>reference.parent_rows(rows)<span class="question-mark">?</span>,
-<a href=#151 id=151 data-nosnippet>151</a>                )
+<a href=#78 id=78 data-nosnippet>78</a>        <span class="self">self</span>.load_concat_rows_with_count(
+<a href=#79 id=79 data-nosnippet>79</a>            path,
+<a href=#80 id=80 data-nosnippet>80</a>            concat,
+<a href=#81 id=81 data-nosnippet>81</a>            selected,
+<a href=#82 id=82 data-nosnippet>82</a>            |member| <span class="prelude-val">Ok</span>(<span class="self">self</span>.load_metadata_only(member)<span class="question-mark">?</span>.row_count),
+<a href=#83 id=83 data-nosnippet>83</a>            read,
+<a href=#84 id=84 data-nosnippet>84</a>        )
+<a href=#85 id=85 data-nosnippet>85</a>    }
+<a href=#86 id=86 data-nosnippet>86</a>
+<a href=#87 id=87 data-nosnippet>87</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>load_concat_rows_with_count&lt;T&gt;(
+<a href=#88 id=88 data-nosnippet>88</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#89 id=89 data-nosnippet>89</a>        path: <span class="kw-2">&amp;</span>Path,
+<a href=#90 id=90 data-nosnippet>90</a>        concat: <span class="kw-2">&amp;</span>ConcatTableDatContents,
+<a href=#91 id=91 data-nosnippet>91</a>        selected: <span class="kw-2">&amp;</span>[usize],
+<a href=#92 id=92 data-nosnippet>92</a>        <span class="kw-2">mut </span>row_count: <span class="kw">impl </span>FnMut(<span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;usize, StorageError&gt;,
+<a href=#93 id=93 data-nosnippet>93</a>        <span class="kw-2">mut </span>read: <span class="kw">impl </span>FnMut(<span class="kw-2">&amp;</span>Path, <span class="kw-2">&amp;</span>[usize]) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="prelude-ty">Option</span>&lt;T&gt;&gt;, StorageError&gt;,
+<a href=#94 id=94 data-nosnippet>94</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="prelude-ty">Option</span>&lt;T&gt;&gt;, StorageError&gt; {
+<a href=#95 id=95 data-nosnippet>95</a>        <span class="comment">// Group the caller's slots by physical table while retaining their
+<a href=#96 id=96 data-nosnippet>96</a>        // original order and duplicates in the returned block.
+<a href=#97 id=97 data-nosnippet>97</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>order = selected.iter().copied().enumerate().collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#98 id=98 data-nosnippet>98</a>        order.sort_unstable_by_key(|<span class="kw-2">&amp;</span>(<span class="kw">_</span>, row)| row);
+<a href=#99 id=99 data-nosnippet>99</a>        <span class="kw">let </span><span class="kw-2">mut </span>pending = order.as_slice();
+<a href=#100 id=100 data-nosnippet>100</a>        <span class="kw">let </span><span class="kw-2">mut </span>values = (<span class="number">0</span>..selected.len()).map(|<span class="kw">_</span>| <span class="prelude-val">None</span>).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#101 id=101 data-nosnippet>101</a>        <span class="kw">let </span><span class="kw-2">mut </span>offset = <span class="number">0usize</span>;
+<a href=#102 id=102 data-nosnippet>102</a>        <span class="kw">for </span>member <span class="kw">in </span><span class="kw-2">&amp;</span>concat.table_paths {
+<a href=#103 id=103 data-nosnippet>103</a>            <span class="kw">if </span>pending.is_empty() {
+<a href=#104 id=104 data-nosnippet>104</a>                <span class="kw">break</span>;
+<a href=#105 id=105 data-nosnippet>105</a>            }
+<a href=#106 id=106 data-nosnippet>106</a>            <span class="kw">let </span>path = add_directory_for_link(member, path);
+<a href=#107 id=107 data-nosnippet>107</a>            <span class="kw">let </span>row_end = offset.checked_add(row_count(<span class="kw-2">&amp;</span>path)<span class="question-mark">?</span>).ok_or_else(|| {
+<a href=#108 id=108 data-nosnippet>108</a>                StorageError::FormatMismatch(<span class="string">"concat table row count overflows usize"</span>.to_string())
+<a href=#109 id=109 data-nosnippet>109</a>            })<span class="question-mark">?</span>;
+<a href=#110 id=110 data-nosnippet>110</a>            <span class="kw">let </span>count = pending.partition_point(|<span class="kw-2">&amp;</span>(<span class="kw">_</span>, row)| row &lt; row_end);
+<a href=#111 id=111 data-nosnippet>111</a>            <span class="kw">if </span>count &gt; <span class="number">0 </span>{
+<a href=#112 id=112 data-nosnippet>112</a>                <span class="kw">let </span>local = pending[..count]
+<a href=#113 id=113 data-nosnippet>113</a>                    .iter()
+<a href=#114 id=114 data-nosnippet>114</a>                    .map(|<span class="kw-2">&amp;</span>(<span class="kw">_</span>, row)| row - offset)
+<a href=#115 id=115 data-nosnippet>115</a>                    .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#116 id=116 data-nosnippet>116</a>                <span class="kw">let </span>loaded = read(<span class="kw-2">&amp;</span>path, <span class="kw-2">&amp;</span>local)<span class="question-mark">?</span>;
+<a href=#117 id=117 data-nosnippet>117</a>                <span class="kw">for </span>((slot, <span class="kw">_</span>), value) <span class="kw">in </span>pending[..count].iter().copied().zip(loaded) {
+<a href=#118 id=118 data-nosnippet>118</a>                    values[slot] = value;
+<a href=#119 id=119 data-nosnippet>119</a>                }
+<a href=#120 id=120 data-nosnippet>120</a>                pending = <span class="kw-2">&amp;</span>pending[count..];
+<a href=#121 id=121 data-nosnippet>121</a>            }
+<a href=#122 id=122 data-nosnippet>122</a>            offset = row_end;
+<a href=#123 id=123 data-nosnippet>123</a>        }
+<a href=#124 id=124 data-nosnippet>124</a>        <span class="prelude-val">Ok</span>(values)
+<a href=#125 id=125 data-nosnippet>125</a>    }
+<a href=#126 id=126 data-nosnippet>126</a>
+<a href=#127 id=127 data-nosnippet>127</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>load_array_shapes_for_projection(
+<a href=#128 id=128 data-nosnippet>128</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#129 id=129 data-nosnippet>129</a>        table_path: <span class="kw-2">&amp;</span>Path,
+<a href=#130 id=130 data-nosnippet>130</a>        column: <span class="kw-2">&amp;</span>str,
+<a href=#131 id=131 data-nosnippet>131</a>        rows: <span class="kw-2">&amp;</span>[usize],
+<a href=#132 id=132 data-nosnippet>132</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;Vec&lt;<span class="prelude-ty">Option</span>&lt;Vec&lt;usize&gt;&gt;&gt;&gt;, StorageError&gt; {
+<a href=#133 id=133 data-nosnippet>133</a>        <span class="kw">let </span>layout = read_table_dat_dispatch(<span class="kw-2">&amp;</span>table_path.join(TABLE_CONTROL_FILE))<span class="question-mark">?</span>;
+<a href=#134 id=134 data-nosnippet>134</a>        <span class="kw">if </span><span class="macro">matches!</span>(layout, TableDatResult::Plain(<span class="kw">_</span>)) {
+<a href=#135 id=135 data-nosnippet>135</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#136 id=136 data-nosnippet>136</a>        }
+<a href=#137 id=137 data-nosnippet>137</a>        <span class="self">self</span>.load_array_shapes_in_layout(table_path, layout, column, rows)
+<a href=#138 id=138 data-nosnippet>138</a>            .map(<span class="prelude-val">Some</span>)
+<a href=#139 id=139 data-nosnippet>139</a>    }
+<a href=#140 id=140 data-nosnippet>140</a>
+<a href=#141 id=141 data-nosnippet>141</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>load_array_shapes_in_layout(
+<a href=#142 id=142 data-nosnippet>142</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#143 id=143 data-nosnippet>143</a>        table_path: <span class="kw-2">&amp;</span>Path,
+<a href=#144 id=144 data-nosnippet>144</a>        layout: TableDatResult,
+<a href=#145 id=145 data-nosnippet>145</a>        column: <span class="kw-2">&amp;</span>str,
+<a href=#146 id=146 data-nosnippet>146</a>        rows: <span class="kw-2">&amp;</span>[usize],
+<a href=#147 id=147 data-nosnippet>147</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="prelude-ty">Option</span>&lt;Vec&lt;usize&gt;&gt;&gt;, StorageError&gt; {
+<a href=#148 id=148 data-nosnippet>148</a>        <span class="kw">match </span>layout {
+<a href=#149 id=149 data-nosnippet>149</a>            TableDatResult::Plain(table_dat) =&gt; {
+<a href=#150 id=150 data-nosnippet>150</a>                <span class="kw">let </span>metadata = RetainedTableReadMetadata::open(table_path, table_dat)<span class="question-mark">?</span>;
+<a href=#151 id=151 data-nosnippet>151</a>                <span class="self">self</span>.plain_array_cell_shapes_uncached(table_path, <span class="kw-2">&amp;</span>metadata, column, rows)
 <a href=#152 id=152 data-nosnippet>152</a>            }
-<a href=#153 id=153 data-nosnippet>153</a>        }
-<a href=#154 id=154 data-nosnippet>154</a>    }
-<a href=#155 id=155 data-nosnippet>155</a>}
-<a href=#156 id=156 data-nosnippet>156</a>
-<a href=#157 id=157 data-nosnippet>157</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>merge_member_schema(
-<a href=#158 id=158 data-nosnippet>158</a>    combined: <span class="kw-2">&amp;mut </span><span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::TableSchema&gt;,
-<a href=#159 id=159 data-nosnippet>159</a>    member: <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::TableSchema&gt;,
-<a href=#160 id=160 data-nosnippet>160</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
-<a href=#161 id=161 data-nosnippet>161</a>    <span class="kw">if let </span>(<span class="prelude-val">Some</span>(combined), <span class="prelude-val">Some</span>(member)) = (combined, member)
-<a href=#162 id=162 data-nosnippet>162</a>        &amp;&amp; combined.merge_concatenation(<span class="kw-2">&amp;</span>member)
-<a href=#163 id=163 data-nosnippet>163</a>    {
-<a href=#164 id=164 data-nosnippet>164</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#165 id=165 data-nosnippet>165</a>    }
-<a href=#166 id=166 data-nosnippet>166</a>    <span class="prelude-val">Err</span>(StorageError::Schema(
-<a href=#167 id=167 data-nosnippet>167</a>        <span class="string">"incompatible concatenated table columns"</span>.into(),
-<a href=#168 id=168 data-nosnippet>168</a>    ))
-<a href=#169 id=169 data-nosnippet>169</a>}
+<a href=#153 id=153 data-nosnippet>153</a>            TableDatResult::Concat(concat) =&gt; {
+<a href=#154 id=154 data-nosnippet>154</a>                <span class="self">self</span>.load_concat_rows(table_path, <span class="kw-2">&amp;</span>concat, rows, |path, selected| {
+<a href=#155 id=155 data-nosnippet>155</a>                    <span class="kw">let </span>layout = read_table_dat_dispatch(<span class="kw-2">&amp;</span>path.join(TABLE_CONTROL_FILE))<span class="question-mark">?</span>;
+<a href=#156 id=156 data-nosnippet>156</a>                    <span class="self">self</span>.load_array_shapes_in_layout(path, layout, column, selected)
+<a href=#157 id=157 data-nosnippet>157</a>                })
+<a href=#158 id=158 data-nosnippet>158</a>            }
+<a href=#159 id=159 data-nosnippet>159</a>            TableDatResult::Ref(reference) =&gt; {
+<a href=#160 id=160 data-nosnippet>160</a>                <span class="kw">if </span>!reference.column_names.iter().any(|name| name == column) {
+<a href=#161 id=161 data-nosnippet>161</a>                    <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="macro">vec!</span>[<span class="prelude-val">None</span>; rows.len()]);
+<a href=#162 id=162 data-nosnippet>162</a>                }
+<a href=#163 id=163 data-nosnippet>163</a>                <span class="kw">let </span>parent = add_directory_for_link(<span class="kw-2">&amp;</span>reference.parent_relative_path, table_path);
+<a href=#164 id=164 data-nosnippet>164</a>                <span class="kw">let </span>layout = read_table_dat_dispatch(<span class="kw-2">&amp;</span>parent.join(TABLE_CONTROL_FILE))<span class="question-mark">?</span>;
+<a href=#165 id=165 data-nosnippet>165</a>                <span class="self">self</span>.load_array_shapes_in_layout(
+<a href=#166 id=166 data-nosnippet>166</a>                    <span class="kw-2">&amp;</span>parent,
+<a href=#167 id=167 data-nosnippet>167</a>                    layout,
+<a href=#168 id=168 data-nosnippet>168</a>                    reference.parent_column(column),
+<a href=#169 id=169 data-nosnippet>169</a>                    <span class="kw-2">&amp;</span>reference.parent_rows(rows)<span class="question-mark">?</span>,
+<a href=#170 id=170 data-nosnippet>170</a>                )
+<a href=#171 id=171 data-nosnippet>171</a>            }
+<a href=#172 id=172 data-nosnippet>172</a>        }
+<a href=#173 id=173 data-nosnippet>173</a>    }
+<a href=#174 id=174 data-nosnippet>174</a>}
+<a href=#175 id=175 data-nosnippet>175</a>
+<a href=#176 id=176 data-nosnippet>176</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>merge_member_schema(
+<a href=#177 id=177 data-nosnippet>177</a>    combined: <span class="kw-2">&amp;mut </span><span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::TableSchema&gt;,
+<a href=#178 id=178 data-nosnippet>178</a>    member: <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::TableSchema&gt;,
+<a href=#179 id=179 data-nosnippet>179</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
+<a href=#180 id=180 data-nosnippet>180</a>    <span class="kw">if let </span>(<span class="prelude-val">Some</span>(combined), <span class="prelude-val">Some</span>(member)) = (combined, member)
+<a href=#181 id=181 data-nosnippet>181</a>        &amp;&amp; combined.merge_concatenation(<span class="kw-2">&amp;</span>member)
+<a href=#182 id=182 data-nosnippet>182</a>    {
+<a href=#183 id=183 data-nosnippet>183</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#184 id=184 data-nosnippet>184</a>    }
+<a href=#185 id=185 data-nosnippet>185</a>    <span class="prelude-val">Err</span>(StorageError::Schema(
+<a href=#186 id=186 data-nosnippet>186</a>        <span class="string">"incompatible concatenated table columns"</span>.into(),
+<a href=#187 id=187 data-nosnippet>187</a>    ))
+<a href=#188 id=188 data-nosnippet>188</a>}
 </code></pre></div></section></main></body></html>

@@ -168,7 +168,7 @@
 <a href=#168 id=168 data-nosnippet>168</a>    };
 <a href=#169 id=169 data-nosnippet>169</a>    <span class="kw">if </span>!BOUNDED_WRITE_MANAGERS.contains(<span class="kw-2">&amp;</span>manager.dm_type.as_str()) {
 <a href=#170 id=170 data-nosnippet>170</a>        <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="macro">format!</span>(
-<a href=#171 id=171 data-nosnippet>171</a>            <span class="string">"{storage}; only TiledShapeStMan and TiledColumnStMan columns are written in place"
+<a href=#171 id=171 data-nosnippet>171</a>            <span class="string">"{storage}; this layout has no bounded selected-row write"
 <a href=#172 id=172 data-nosnippet>172</a>        </span>));
 <a href=#173 id=173 data-nosnippet>173</a>    }
 <a href=#174 id=174 data-nosnippet>174</a>    (created &amp;&amp; manager.columns.len() != <span class="number">1</span>)

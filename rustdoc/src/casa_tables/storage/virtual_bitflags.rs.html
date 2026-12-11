@@ -193,289 +193,290 @@
 <a href=#193 id=193 data-nosnippet>193</a>    ) -&gt; VirtualContext&lt;<span class="lifetime">'a</span>&gt; {
 <a href=#194 id=194 data-nosnippet>194</a>        VirtualContext {
 <a href=#195 id=195 data-nosnippet>195</a>            col_descs,
-<a href=#196 id=196 data-nosnippet>196</a>            rows,
-<a href=#197 id=197 data-nosnippet>197</a>            table_path: std::path::Path::new(<span class="string">"/tmp/test_bitflags"</span>),
-<a href=#198 id=198 data-nosnippet>198</a>            nrrow,
-<a href=#199 id=199 data-nosnippet>199</a>        }
-<a href=#200 id=200 data-nosnippet>200</a>    }
-<a href=#201 id=201 data-nosnippet>201</a>
-<a href=#202 id=202 data-nosnippet>202</a>    <span class="kw">fn </span>make_col_desc(
-<a href=#203 id=203 data-nosnippet>203</a>        col_name: <span class="kw-2">&amp;</span>str,
-<a href=#204 id=204 data-nosnippet>204</a>        keywords: RecordValue,
-<a href=#205 id=205 data-nosnippet>205</a>    ) -&gt; <span class="kw">super</span>::<span class="kw">super</span>::table_control::ColumnDescContents {
-<a href=#206 id=206 data-nosnippet>206</a>        <span class="kw">use </span><span class="kw">super</span>::<span class="kw">super</span>::data_type::CasacoreDataType;
-<a href=#207 id=207 data-nosnippet>207</a>        <span class="kw">super</span>::<span class="kw">super</span>::table_control::ColumnDescContents {
-<a href=#208 id=208 data-nosnippet>208</a>            class_name: String::new(),
-<a href=#209 id=209 data-nosnippet>209</a>            col_name: col_name.to_string(),
-<a href=#210 id=210 data-nosnippet>210</a>            comment: String::new(),
-<a href=#211 id=211 data-nosnippet>211</a>            data_manager_type: <span class="string">"BitFlagsEngine&lt;uChar"</span>.to_string(),
-<a href=#212 id=212 data-nosnippet>212</a>            data_manager_group: <span class="string">"BitFlagsEngine"</span>.to_string(),
-<a href=#213 id=213 data-nosnippet>213</a>            data_type: CasacoreDataType::TpBool,
-<a href=#214 id=214 data-nosnippet>214</a>            option: <span class="number">0</span>,
-<a href=#215 id=215 data-nosnippet>215</a>            nrdim: -<span class="number">1</span>,
-<a href=#216 id=216 data-nosnippet>216</a>            shape: Vec::new(),
-<a href=#217 id=217 data-nosnippet>217</a>            max_length: <span class="number">0</span>,
-<a href=#218 id=218 data-nosnippet>218</a>            keywords,
-<a href=#219 id=219 data-nosnippet>219</a>            is_array: <span class="bool-val">true</span>,
-<a href=#220 id=220 data-nosnippet>220</a>            primitive_type: <span class="prelude-val">Some</span>(casa_core::PrimitiveType::Bool),
-<a href=#221 id=221 data-nosnippet>221</a>        }
-<a href=#222 id=222 data-nosnippet>222</a>    }
-<a href=#223 id=223 data-nosnippet>223</a>
-<a href=#224 id=224 data-nosnippet>224</a>    <span class="kw">fn </span>make_plain_col(seq: u32) -&gt; <span class="kw">super</span>::<span class="kw">super</span>::table_control::PlainColumnEntry {
-<a href=#225 id=225 data-nosnippet>225</a>        <span class="kw">super</span>::<span class="kw">super</span>::table_control::PlainColumnEntry {
-<a href=#226 id=226 data-nosnippet>226</a>            original_name: String::new(),
-<a href=#227 id=227 data-nosnippet>227</a>            dm_seq_nr: seq,
-<a href=#228 id=228 data-nosnippet>228</a>            is_array: <span class="bool-val">true</span>,
-<a href=#229 id=229 data-nosnippet>229</a>        }
-<a href=#230 id=230 data-nosnippet>230</a>    }
-<a href=#231 id=231 data-nosnippet>231</a>
-<a href=#232 id=232 data-nosnippet>232</a>    <span class="attr">#[test]
-<a href=#233 id=233 data-nosnippet>233</a>    </span><span class="kw">fn </span>test_bitflags_uint8_array() {
-<a href=#234 id=234 data-nosnippet>234</a>        <span class="comment">// Stored column: UInt8 array [0x01, 0x02, 0x04, 0x08]
-<a href=#235 id=235 data-nosnippet>235</a>        // Read mask: 0x05 (bits 0 and 2)
-<a href=#236 id=236 data-nosnippet>236</a>        // Expected: [true, false, true, false]
-<a href=#237 id=237 data-nosnippet>237</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>kw = RecordValue::default();
-<a href=#238 id=238 data-nosnippet>238</a>        kw.push(RecordField::new(
-<a href=#239 id=239 data-nosnippet>239</a>            KW_STORED_COL.to_string(),
-<a href=#240 id=240 data-nosnippet>240</a>            Value::Scalar(ScalarValue::String(<span class="string">"BIT_FLAGS"</span>.to_string())),
-<a href=#241 id=241 data-nosnippet>241</a>        ));
-<a href=#242 id=242 data-nosnippet>242</a>        kw.push(RecordField::new(
-<a href=#243 id=243 data-nosnippet>243</a>            KW_READ_MASK.to_string(),
-<a href=#244 id=244 data-nosnippet>244</a>            Value::Scalar(ScalarValue::UInt32(<span class="number">0x05</span>)),
-<a href=#245 id=245 data-nosnippet>245</a>        ));
-<a href=#246 id=246 data-nosnippet>246</a>
-<a href=#247 id=247 data-nosnippet>247</a>        <span class="kw">let </span>col_desc = make_col_desc(<span class="string">"FLAG"</span>, kw);
-<a href=#248 id=248 data-nosnippet>248</a>        <span class="kw">let </span>pc = make_plain_col(<span class="number">1</span>);
-<a href=#249 id=249 data-nosnippet>249</a>
-<a href=#250 id=250 data-nosnippet>250</a>        <span class="kw">let </span>stored_arr =
-<a href=#251 id=251 data-nosnippet>251</a>            ArrayD::from_shape_vec(ndarray::IxDyn(<span class="kw-2">&amp;</span>[<span class="number">4</span>]), <span class="macro">vec!</span>[<span class="number">0x01u8</span>, <span class="number">0x02</span>, <span class="number">0x04</span>, <span class="number">0x08</span>]).unwrap();
-<a href=#252 id=252 data-nosnippet>252</a>        <span class="kw">let </span><span class="kw-2">mut </span>stored_row = RecordValue::default();
-<a href=#253 id=253 data-nosnippet>253</a>        stored_row.push(RecordField::new(
-<a href=#254 id=254 data-nosnippet>254</a>            <span class="string">"BIT_FLAGS"</span>.to_string(),
-<a href=#255 id=255 data-nosnippet>255</a>            Value::Array(ArrayValue::UInt8(stored_arr)),
-<a href=#256 id=256 data-nosnippet>256</a>        ));
-<a href=#257 id=257 data-nosnippet>257</a>
-<a href=#258 id=258 data-nosnippet>258</a>        <span class="kw">let </span>stored_rows = <span class="macro">vec!</span>[stored_row];
-<a href=#259 id=259 data-nosnippet>259</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = <span class="macro">vec!</span>[RecordValue::default()];
-<a href=#260 id=260 data-nosnippet>260</a>
-<a href=#261 id=261 data-nosnippet>261</a>        <span class="kw">let </span>descs = [col_desc.clone()];
-<a href=#262 id=262 data-nosnippet>262</a>        <span class="kw">let </span>ctx = make_context(<span class="kw-2">&amp;</span>descs, <span class="kw-2">&amp;</span>stored_rows, <span class="number">1</span>);
-<a href=#263 id=263 data-nosnippet>263</a>        <span class="kw">let </span>engine = BitFlagsEngine;
-<a href=#264 id=264 data-nosnippet>264</a>        engine
-<a href=#265 id=265 data-nosnippet>265</a>            .materialize(<span class="kw-2">&amp;</span>ctx, <span class="kw-2">&amp;</span>[(<span class="number">0</span>, <span class="kw-2">&amp;</span>pc)], <span class="kw-2">&amp;mut </span>rows)
-<a href=#266 id=266 data-nosnippet>266</a>            .expect(<span class="string">"materialize should succeed"</span>);
-<a href=#267 id=267 data-nosnippet>267</a>
-<a href=#268 id=268 data-nosnippet>268</a>        <span class="kw">let </span>flag_val = rows[<span class="number">0</span>].get(<span class="string">"FLAG"</span>).expect(<span class="string">"FLAG column missing"</span>);
-<a href=#269 id=269 data-nosnippet>269</a>        <span class="kw">match </span>flag_val {
-<a href=#270 id=270 data-nosnippet>270</a>            Value::Array(ArrayValue::Bool(arr)) =&gt; {
-<a href=#271 id=271 data-nosnippet>271</a>                <span class="macro">assert_eq!</span>(arr.as_slice().unwrap(), <span class="kw-2">&amp;</span>[<span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>]);
-<a href=#272 id=272 data-nosnippet>272</a>            }
-<a href=#273 id=273 data-nosnippet>273</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"expected Bool array, got {other:?}"</span>),
-<a href=#274 id=274 data-nosnippet>274</a>        }
-<a href=#275 id=275 data-nosnippet>275</a>    }
-<a href=#276 id=276 data-nosnippet>276</a>
-<a href=#277 id=277 data-nosnippet>277</a>    <span class="attr">#[test]
-<a href=#278 id=278 data-nosnippet>278</a>    </span><span class="kw">fn </span>test_bitflags_int16_scalar() {
-<a href=#279 id=279 data-nosnippet>279</a>        <span class="comment">// Stored: Int16 scalar = 0x0003 (bits 0 and 1 set)
-<a href=#280 id=280 data-nosnippet>280</a>        // Mask: 0x02 (bit 1 only)
-<a href=#281 id=281 data-nosnippet>281</a>        // Expected: true
-<a href=#282 id=282 data-nosnippet>282</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>kw = RecordValue::default();
-<a href=#283 id=283 data-nosnippet>283</a>        kw.push(RecordField::new(
-<a href=#284 id=284 data-nosnippet>284</a>            KW_STORED_COL.to_string(),
-<a href=#285 id=285 data-nosnippet>285</a>            Value::Scalar(ScalarValue::String(<span class="string">"FLAGS_INT"</span>.to_string())),
-<a href=#286 id=286 data-nosnippet>286</a>        ));
-<a href=#287 id=287 data-nosnippet>287</a>        kw.push(RecordField::new(
-<a href=#288 id=288 data-nosnippet>288</a>            KW_READ_MASK.to_string(),
-<a href=#289 id=289 data-nosnippet>289</a>            Value::Scalar(ScalarValue::UInt32(<span class="number">0x02</span>)),
-<a href=#290 id=290 data-nosnippet>290</a>        ));
-<a href=#291 id=291 data-nosnippet>291</a>
-<a href=#292 id=292 data-nosnippet>292</a>        <span class="kw">let </span>col_desc = make_col_desc(<span class="string">"FLAG"</span>, kw);
-<a href=#293 id=293 data-nosnippet>293</a>        <span class="kw">let </span>pc = make_plain_col(<span class="number">1</span>);
-<a href=#294 id=294 data-nosnippet>294</a>
-<a href=#295 id=295 data-nosnippet>295</a>        <span class="kw">let </span><span class="kw-2">mut </span>stored_row = RecordValue::default();
-<a href=#296 id=296 data-nosnippet>296</a>        stored_row.push(RecordField::new(
-<a href=#297 id=297 data-nosnippet>297</a>            <span class="string">"FLAGS_INT"</span>.to_string(),
-<a href=#298 id=298 data-nosnippet>298</a>            Value::Scalar(ScalarValue::Int16(<span class="number">0x0003</span>)),
-<a href=#299 id=299 data-nosnippet>299</a>        ));
-<a href=#300 id=300 data-nosnippet>300</a>
-<a href=#301 id=301 data-nosnippet>301</a>        <span class="kw">let </span>stored_rows = <span class="macro">vec!</span>[stored_row];
-<a href=#302 id=302 data-nosnippet>302</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = <span class="macro">vec!</span>[RecordValue::default()];
-<a href=#303 id=303 data-nosnippet>303</a>
-<a href=#304 id=304 data-nosnippet>304</a>        <span class="kw">let </span>descs = [col_desc.clone()];
-<a href=#305 id=305 data-nosnippet>305</a>        <span class="kw">let </span>ctx = make_context(<span class="kw-2">&amp;</span>descs, <span class="kw-2">&amp;</span>stored_rows, <span class="number">1</span>);
-<a href=#306 id=306 data-nosnippet>306</a>        BitFlagsEngine
-<a href=#307 id=307 data-nosnippet>307</a>            .materialize(<span class="kw-2">&amp;</span>ctx, <span class="kw-2">&amp;</span>[(<span class="number">0</span>, <span class="kw-2">&amp;</span>pc)], <span class="kw-2">&amp;mut </span>rows)
-<a href=#308 id=308 data-nosnippet>308</a>            .unwrap();
-<a href=#309 id=309 data-nosnippet>309</a>
-<a href=#310 id=310 data-nosnippet>310</a>        <span class="kw">match </span>rows[<span class="number">0</span>].get(<span class="string">"FLAG"</span>).unwrap() {
-<a href=#311 id=311 data-nosnippet>311</a>            Value::Scalar(ScalarValue::Bool(b)) =&gt; <span class="macro">assert!</span>(<span class="kw-2">*</span>b),
-<a href=#312 id=312 data-nosnippet>312</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"expected Bool scalar, got {other:?}"</span>),
-<a href=#313 id=313 data-nosnippet>313</a>        }
-<a href=#314 id=314 data-nosnippet>314</a>    }
-<a href=#315 id=315 data-nosnippet>315</a>
-<a href=#316 id=316 data-nosnippet>316</a>    <span class="attr">#[test]
-<a href=#317 id=317 data-nosnippet>317</a>    </span><span class="kw">fn </span>test_bitflags_int32_no_match() {
-<a href=#318 id=318 data-nosnippet>318</a>        <span class="comment">// Stored: Int32 scalar = 0x0010
-<a href=#319 id=319 data-nosnippet>319</a>        // Mask: 0x000F
-<a href=#320 id=320 data-nosnippet>320</a>        // Expected: false (no overlap)
-<a href=#321 id=321 data-nosnippet>321</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>kw = RecordValue::default();
-<a href=#322 id=322 data-nosnippet>322</a>        kw.push(RecordField::new(
-<a href=#323 id=323 data-nosnippet>323</a>            KW_STORED_COL.to_string(),
-<a href=#324 id=324 data-nosnippet>324</a>            Value::Scalar(ScalarValue::String(<span class="string">"FLAGS32"</span>.to_string())),
-<a href=#325 id=325 data-nosnippet>325</a>        ));
-<a href=#326 id=326 data-nosnippet>326</a>        kw.push(RecordField::new(
-<a href=#327 id=327 data-nosnippet>327</a>            KW_READ_MASK.to_string(),
-<a href=#328 id=328 data-nosnippet>328</a>            Value::Scalar(ScalarValue::UInt32(<span class="number">0x000F</span>)),
-<a href=#329 id=329 data-nosnippet>329</a>        ));
-<a href=#330 id=330 data-nosnippet>330</a>
-<a href=#331 id=331 data-nosnippet>331</a>        <span class="kw">let </span>col_desc = make_col_desc(<span class="string">"FLAG"</span>, kw);
-<a href=#332 id=332 data-nosnippet>332</a>        <span class="kw">let </span>pc = make_plain_col(<span class="number">1</span>);
-<a href=#333 id=333 data-nosnippet>333</a>
-<a href=#334 id=334 data-nosnippet>334</a>        <span class="kw">let </span><span class="kw-2">mut </span>stored_row = RecordValue::default();
-<a href=#335 id=335 data-nosnippet>335</a>        stored_row.push(RecordField::new(
-<a href=#336 id=336 data-nosnippet>336</a>            <span class="string">"FLAGS32"</span>.to_string(),
-<a href=#337 id=337 data-nosnippet>337</a>            Value::Scalar(ScalarValue::Int32(<span class="number">0x0010</span>)),
-<a href=#338 id=338 data-nosnippet>338</a>        ));
-<a href=#339 id=339 data-nosnippet>339</a>
-<a href=#340 id=340 data-nosnippet>340</a>        <span class="kw">let </span>stored_rows = <span class="macro">vec!</span>[stored_row];
-<a href=#341 id=341 data-nosnippet>341</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = <span class="macro">vec!</span>[RecordValue::default()];
-<a href=#342 id=342 data-nosnippet>342</a>
-<a href=#343 id=343 data-nosnippet>343</a>        <span class="kw">let </span>descs = [col_desc.clone()];
-<a href=#344 id=344 data-nosnippet>344</a>        <span class="kw">let </span>ctx = make_context(<span class="kw-2">&amp;</span>descs, <span class="kw-2">&amp;</span>stored_rows, <span class="number">1</span>);
-<a href=#345 id=345 data-nosnippet>345</a>        BitFlagsEngine
-<a href=#346 id=346 data-nosnippet>346</a>            .materialize(<span class="kw-2">&amp;</span>ctx, <span class="kw-2">&amp;</span>[(<span class="number">0</span>, <span class="kw-2">&amp;</span>pc)], <span class="kw-2">&amp;mut </span>rows)
-<a href=#347 id=347 data-nosnippet>347</a>            .unwrap();
-<a href=#348 id=348 data-nosnippet>348</a>
-<a href=#349 id=349 data-nosnippet>349</a>        <span class="kw">match </span>rows[<span class="number">0</span>].get(<span class="string">"FLAG"</span>).unwrap() {
-<a href=#350 id=350 data-nosnippet>350</a>            Value::Scalar(ScalarValue::Bool(b)) =&gt; <span class="macro">assert!</span>(!<span class="kw-2">*</span>b),
-<a href=#351 id=351 data-nosnippet>351</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"expected Bool scalar, got {other:?}"</span>),
-<a href=#352 id=352 data-nosnippet>352</a>        }
-<a href=#353 id=353 data-nosnippet>353</a>    }
-<a href=#354 id=354 data-nosnippet>354</a>
-<a href=#355 id=355 data-nosnippet>355</a>    <span class="attr">#[test]
-<a href=#356 id=356 data-nosnippet>356</a>    </span><span class="kw">fn </span>test_bitflags_default_mask_all_bits() {
-<a href=#357 id=357 data-nosnippet>357</a>        <span class="comment">// No _BitFlagsEngine_ReadMask keyword → default 0xFFFFFFFF
-<a href=#358 id=358 data-nosnippet>358</a>        // Any non-zero stored value should produce true.
-<a href=#359 id=359 data-nosnippet>359</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>kw = RecordValue::default();
-<a href=#360 id=360 data-nosnippet>360</a>        kw.push(RecordField::new(
-<a href=#361 id=361 data-nosnippet>361</a>            KW_STORED_COL.to_string(),
-<a href=#362 id=362 data-nosnippet>362</a>            Value::Scalar(ScalarValue::String(<span class="string">"FLAGS"</span>.to_string())),
-<a href=#363 id=363 data-nosnippet>363</a>        ));
-<a href=#364 id=364 data-nosnippet>364</a>
-<a href=#365 id=365 data-nosnippet>365</a>        <span class="kw">let </span>col_desc = make_col_desc(<span class="string">"FLAG"</span>, kw);
-<a href=#366 id=366 data-nosnippet>366</a>        <span class="kw">let </span>pc = make_plain_col(<span class="number">1</span>);
-<a href=#367 id=367 data-nosnippet>367</a>
-<a href=#368 id=368 data-nosnippet>368</a>        <span class="kw">let </span>stored_arr = ArrayD::from_shape_vec(ndarray::IxDyn(<span class="kw-2">&amp;</span>[<span class="number">3</span>]), <span class="macro">vec!</span>[<span class="number">0u8</span>, <span class="number">1</span>, <span class="number">255</span>]).unwrap();
-<a href=#369 id=369 data-nosnippet>369</a>        <span class="kw">let </span><span class="kw-2">mut </span>stored_row = RecordValue::default();
-<a href=#370 id=370 data-nosnippet>370</a>        stored_row.push(RecordField::new(
-<a href=#371 id=371 data-nosnippet>371</a>            <span class="string">"FLAGS"</span>.to_string(),
-<a href=#372 id=372 data-nosnippet>372</a>            Value::Array(ArrayValue::UInt8(stored_arr)),
-<a href=#373 id=373 data-nosnippet>373</a>        ));
-<a href=#374 id=374 data-nosnippet>374</a>
-<a href=#375 id=375 data-nosnippet>375</a>        <span class="kw">let </span>stored_rows = <span class="macro">vec!</span>[stored_row];
-<a href=#376 id=376 data-nosnippet>376</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = <span class="macro">vec!</span>[RecordValue::default()];
-<a href=#377 id=377 data-nosnippet>377</a>
-<a href=#378 id=378 data-nosnippet>378</a>        <span class="kw">let </span>descs = [col_desc.clone()];
-<a href=#379 id=379 data-nosnippet>379</a>        <span class="kw">let </span>ctx = make_context(<span class="kw-2">&amp;</span>descs, <span class="kw-2">&amp;</span>stored_rows, <span class="number">1</span>);
-<a href=#380 id=380 data-nosnippet>380</a>        BitFlagsEngine
-<a href=#381 id=381 data-nosnippet>381</a>            .materialize(<span class="kw-2">&amp;</span>ctx, <span class="kw-2">&amp;</span>[(<span class="number">0</span>, <span class="kw-2">&amp;</span>pc)], <span class="kw-2">&amp;mut </span>rows)
-<a href=#382 id=382 data-nosnippet>382</a>            .unwrap();
-<a href=#383 id=383 data-nosnippet>383</a>
-<a href=#384 id=384 data-nosnippet>384</a>        <span class="kw">match </span>rows[<span class="number">0</span>].get(<span class="string">"FLAG"</span>).unwrap() {
-<a href=#385 id=385 data-nosnippet>385</a>            Value::Array(ArrayValue::Bool(arr)) =&gt; {
-<a href=#386 id=386 data-nosnippet>386</a>                <span class="macro">assert_eq!</span>(arr.as_slice().unwrap(), <span class="kw-2">&amp;</span>[<span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>]);
-<a href=#387 id=387 data-nosnippet>387</a>            }
-<a href=#388 id=388 data-nosnippet>388</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"expected Bool array, got {other:?}"</span>),
-<a href=#389 id=389 data-nosnippet>389</a>        }
-<a href=#390 id=390 data-nosnippet>390</a>    }
-<a href=#391 id=391 data-nosnippet>391</a>
-<a href=#392 id=392 data-nosnippet>392</a>    <span class="attr">#[test]
-<a href=#393 id=393 data-nosnippet>393</a>    </span><span class="kw">fn </span>test_bitflags_multiple_rows() {
-<a href=#394 id=394 data-nosnippet>394</a>        <span class="kw">let </span><span class="kw-2">mut </span>kw = RecordValue::default();
-<a href=#395 id=395 data-nosnippet>395</a>        kw.push(RecordField::new(
-<a href=#396 id=396 data-nosnippet>396</a>            KW_STORED_COL.to_string(),
-<a href=#397 id=397 data-nosnippet>397</a>            Value::Scalar(ScalarValue::String(<span class="string">"BF"</span>.to_string())),
-<a href=#398 id=398 data-nosnippet>398</a>        ));
-<a href=#399 id=399 data-nosnippet>399</a>        kw.push(RecordField::new(
-<a href=#400 id=400 data-nosnippet>400</a>            KW_READ_MASK.to_string(),
-<a href=#401 id=401 data-nosnippet>401</a>            Value::Scalar(ScalarValue::UInt32(<span class="number">0x01</span>)),
-<a href=#402 id=402 data-nosnippet>402</a>        ));
-<a href=#403 id=403 data-nosnippet>403</a>
-<a href=#404 id=404 data-nosnippet>404</a>        <span class="kw">let </span>col_desc = make_col_desc(<span class="string">"FLAG"</span>, kw);
-<a href=#405 id=405 data-nosnippet>405</a>        <span class="kw">let </span>pc = make_plain_col(<span class="number">1</span>);
-<a href=#406 id=406 data-nosnippet>406</a>
-<a href=#407 id=407 data-nosnippet>407</a>        <span class="kw">let </span>stored_rows: Vec&lt;RecordValue&gt; = (<span class="number">0</span>..<span class="number">3</span>)
-<a href=#408 id=408 data-nosnippet>408</a>            .map(|i| {
-<a href=#409 id=409 data-nosnippet>409</a>                <span class="kw">let </span><span class="kw-2">mut </span>r = RecordValue::default();
-<a href=#410 id=410 data-nosnippet>410</a>                r.push(RecordField::new(
-<a href=#411 id=411 data-nosnippet>411</a>                    <span class="string">"BF"</span>.to_string(),
-<a href=#412 id=412 data-nosnippet>412</a>                    Value::Scalar(ScalarValue::UInt8(i <span class="kw">as </span>u8)),
-<a href=#413 id=413 data-nosnippet>413</a>                ));
-<a href=#414 id=414 data-nosnippet>414</a>                r
-<a href=#415 id=415 data-nosnippet>415</a>            })
-<a href=#416 id=416 data-nosnippet>416</a>            .collect();
-<a href=#417 id=417 data-nosnippet>417</a>
-<a href=#418 id=418 data-nosnippet>418</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows: Vec&lt;RecordValue&gt; = (<span class="number">0</span>..<span class="number">3</span>).map(|<span class="kw">_</span>| RecordValue::default()).collect();
-<a href=#419 id=419 data-nosnippet>419</a>
-<a href=#420 id=420 data-nosnippet>420</a>        <span class="kw">let </span>descs = [col_desc.clone()];
-<a href=#421 id=421 data-nosnippet>421</a>        <span class="kw">let </span>ctx = make_context(<span class="kw-2">&amp;</span>descs, <span class="kw-2">&amp;</span>stored_rows, <span class="number">3</span>);
-<a href=#422 id=422 data-nosnippet>422</a>        BitFlagsEngine
-<a href=#423 id=423 data-nosnippet>423</a>            .materialize(<span class="kw-2">&amp;</span>ctx, <span class="kw-2">&amp;</span>[(<span class="number">0</span>, <span class="kw-2">&amp;</span>pc)], <span class="kw-2">&amp;mut </span>rows)
-<a href=#424 id=424 data-nosnippet>424</a>            .unwrap();
-<a href=#425 id=425 data-nosnippet>425</a>
-<a href=#426 id=426 data-nosnippet>426</a>        <span class="comment">// Row 0: stored=0, 0&amp;1=0 → false
-<a href=#427 id=427 data-nosnippet>427</a>        // Row 1: stored=1, 1&amp;1=1 → true
-<a href=#428 id=428 data-nosnippet>428</a>        // Row 2: stored=2, 2&amp;1=0 → false
-<a href=#429 id=429 data-nosnippet>429</a>        </span><span class="kw">let </span>expected = [<span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>];
-<a href=#430 id=430 data-nosnippet>430</a>        <span class="kw">for </span>(i, exp) <span class="kw">in </span>expected.iter().enumerate() {
-<a href=#431 id=431 data-nosnippet>431</a>            <span class="kw">match </span>rows[i].get(<span class="string">"FLAG"</span>).unwrap() {
-<a href=#432 id=432 data-nosnippet>432</a>                Value::Scalar(ScalarValue::Bool(b)) =&gt; <span class="macro">assert_eq!</span>(b, exp, <span class="string">"row {i}"</span>),
-<a href=#433 id=433 data-nosnippet>433</a>                other =&gt; <span class="macro">panic!</span>(<span class="string">"row {i}: expected Bool scalar, got {other:?}"</span>),
-<a href=#434 id=434 data-nosnippet>434</a>            }
-<a href=#435 id=435 data-nosnippet>435</a>        }
-<a href=#436 id=436 data-nosnippet>436</a>    }
-<a href=#437 id=437 data-nosnippet>437</a>
-<a href=#438 id=438 data-nosnippet>438</a>    <span class="attr">#[test]
-<a href=#439 id=439 data-nosnippet>439</a>    </span><span class="kw">fn </span>test_bitflags_uint32_array() {
-<a href=#440 id=440 data-nosnippet>440</a>        <span class="kw">let </span><span class="kw-2">mut </span>kw = RecordValue::default();
-<a href=#441 id=441 data-nosnippet>441</a>        kw.push(RecordField::new(
-<a href=#442 id=442 data-nosnippet>442</a>            KW_STORED_COL.to_string(),
-<a href=#443 id=443 data-nosnippet>443</a>            Value::Scalar(ScalarValue::String(<span class="string">"BF32"</span>.to_string())),
-<a href=#444 id=444 data-nosnippet>444</a>        ));
-<a href=#445 id=445 data-nosnippet>445</a>        kw.push(RecordField::new(
-<a href=#446 id=446 data-nosnippet>446</a>            KW_READ_MASK.to_string(),
-<a href=#447 id=447 data-nosnippet>447</a>            Value::Scalar(ScalarValue::UInt32(<span class="number">0xFF00</span>)),
-<a href=#448 id=448 data-nosnippet>448</a>        ));
-<a href=#449 id=449 data-nosnippet>449</a>
-<a href=#450 id=450 data-nosnippet>450</a>        <span class="kw">let </span>col_desc = make_col_desc(<span class="string">"FLAG"</span>, kw);
-<a href=#451 id=451 data-nosnippet>451</a>        <span class="kw">let </span>pc = make_plain_col(<span class="number">1</span>);
-<a href=#452 id=452 data-nosnippet>452</a>
-<a href=#453 id=453 data-nosnippet>453</a>        <span class="kw">let </span>stored_arr = ArrayD::from_shape_vec(
-<a href=#454 id=454 data-nosnippet>454</a>            ndarray::IxDyn(<span class="kw-2">&amp;</span>[<span class="number">4</span>]),
-<a href=#455 id=455 data-nosnippet>455</a>            <span class="macro">vec!</span>[<span class="number">0x00FFu32</span>, <span class="number">0x0100</span>, <span class="number">0xFF00</span>, <span class="number">0x0000</span>],
-<a href=#456 id=456 data-nosnippet>456</a>        )
-<a href=#457 id=457 data-nosnippet>457</a>        .unwrap();
-<a href=#458 id=458 data-nosnippet>458</a>        <span class="kw">let </span><span class="kw-2">mut </span>stored_row = RecordValue::default();
-<a href=#459 id=459 data-nosnippet>459</a>        stored_row.push(RecordField::new(
-<a href=#460 id=460 data-nosnippet>460</a>            <span class="string">"BF32"</span>.to_string(),
-<a href=#461 id=461 data-nosnippet>461</a>            Value::Array(ArrayValue::UInt32(stored_arr)),
-<a href=#462 id=462 data-nosnippet>462</a>        ));
-<a href=#463 id=463 data-nosnippet>463</a>
-<a href=#464 id=464 data-nosnippet>464</a>        <span class="kw">let </span>stored_rows = <span class="macro">vec!</span>[stored_row];
-<a href=#465 id=465 data-nosnippet>465</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = <span class="macro">vec!</span>[RecordValue::default()];
-<a href=#466 id=466 data-nosnippet>466</a>
-<a href=#467 id=467 data-nosnippet>467</a>        <span class="kw">let </span>descs = [col_desc.clone()];
-<a href=#468 id=468 data-nosnippet>468</a>        <span class="kw">let </span>ctx = make_context(<span class="kw-2">&amp;</span>descs, <span class="kw-2">&amp;</span>stored_rows, <span class="number">1</span>);
-<a href=#469 id=469 data-nosnippet>469</a>        BitFlagsEngine
-<a href=#470 id=470 data-nosnippet>470</a>            .materialize(<span class="kw-2">&amp;</span>ctx, <span class="kw-2">&amp;</span>[(<span class="number">0</span>, <span class="kw-2">&amp;</span>pc)], <span class="kw-2">&amp;mut </span>rows)
-<a href=#471 id=471 data-nosnippet>471</a>            .unwrap();
-<a href=#472 id=472 data-nosnippet>472</a>
-<a href=#473 id=473 data-nosnippet>473</a>        <span class="kw">match </span>rows[<span class="number">0</span>].get(<span class="string">"FLAG"</span>).unwrap() {
-<a href=#474 id=474 data-nosnippet>474</a>            Value::Array(ArrayValue::Bool(arr)) =&gt; {
-<a href=#475 id=475 data-nosnippet>475</a>                <span class="macro">assert_eq!</span>(arr.as_slice().unwrap(), <span class="kw-2">&amp;</span>[<span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>]);
-<a href=#476 id=476 data-nosnippet>476</a>            }
-<a href=#477 id=477 data-nosnippet>477</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"expected Bool array, got {other:?}"</span>),
-<a href=#478 id=478 data-nosnippet>478</a>        }
-<a href=#479 id=479 data-nosnippet>479</a>    }
-<a href=#480 id=480 data-nosnippet>480</a>}
+<a href=#196 id=196 data-nosnippet>196</a>            table_keywords: <span class="prelude-val">None</span>,
+<a href=#197 id=197 data-nosnippet>197</a>            rows,
+<a href=#198 id=198 data-nosnippet>198</a>            table_path: std::path::Path::new(<span class="string">"/tmp/test_bitflags"</span>),
+<a href=#199 id=199 data-nosnippet>199</a>            nrrow,
+<a href=#200 id=200 data-nosnippet>200</a>        }
+<a href=#201 id=201 data-nosnippet>201</a>    }
+<a href=#202 id=202 data-nosnippet>202</a>
+<a href=#203 id=203 data-nosnippet>203</a>    <span class="kw">fn </span>make_col_desc(
+<a href=#204 id=204 data-nosnippet>204</a>        col_name: <span class="kw-2">&amp;</span>str,
+<a href=#205 id=205 data-nosnippet>205</a>        keywords: RecordValue,
+<a href=#206 id=206 data-nosnippet>206</a>    ) -&gt; <span class="kw">super</span>::<span class="kw">super</span>::table_control::ColumnDescContents {
+<a href=#207 id=207 data-nosnippet>207</a>        <span class="kw">use </span><span class="kw">super</span>::<span class="kw">super</span>::data_type::CasacoreDataType;
+<a href=#208 id=208 data-nosnippet>208</a>        <span class="kw">super</span>::<span class="kw">super</span>::table_control::ColumnDescContents {
+<a href=#209 id=209 data-nosnippet>209</a>            class_name: String::new(),
+<a href=#210 id=210 data-nosnippet>210</a>            col_name: col_name.to_string(),
+<a href=#211 id=211 data-nosnippet>211</a>            comment: String::new(),
+<a href=#212 id=212 data-nosnippet>212</a>            data_manager_type: <span class="string">"BitFlagsEngine&lt;uChar"</span>.to_string(),
+<a href=#213 id=213 data-nosnippet>213</a>            data_manager_group: <span class="string">"BitFlagsEngine"</span>.to_string(),
+<a href=#214 id=214 data-nosnippet>214</a>            data_type: CasacoreDataType::TpBool,
+<a href=#215 id=215 data-nosnippet>215</a>            option: <span class="number">0</span>,
+<a href=#216 id=216 data-nosnippet>216</a>            nrdim: -<span class="number">1</span>,
+<a href=#217 id=217 data-nosnippet>217</a>            shape: Vec::new(),
+<a href=#218 id=218 data-nosnippet>218</a>            max_length: <span class="number">0</span>,
+<a href=#219 id=219 data-nosnippet>219</a>            keywords,
+<a href=#220 id=220 data-nosnippet>220</a>            is_array: <span class="bool-val">true</span>,
+<a href=#221 id=221 data-nosnippet>221</a>            primitive_type: <span class="prelude-val">Some</span>(casa_core::PrimitiveType::Bool),
+<a href=#222 id=222 data-nosnippet>222</a>        }
+<a href=#223 id=223 data-nosnippet>223</a>    }
+<a href=#224 id=224 data-nosnippet>224</a>
+<a href=#225 id=225 data-nosnippet>225</a>    <span class="kw">fn </span>make_plain_col(seq: u32) -&gt; <span class="kw">super</span>::<span class="kw">super</span>::table_control::PlainColumnEntry {
+<a href=#226 id=226 data-nosnippet>226</a>        <span class="kw">super</span>::<span class="kw">super</span>::table_control::PlainColumnEntry {
+<a href=#227 id=227 data-nosnippet>227</a>            original_name: String::new(),
+<a href=#228 id=228 data-nosnippet>228</a>            dm_seq_nr: seq,
+<a href=#229 id=229 data-nosnippet>229</a>            is_array: <span class="bool-val">true</span>,
+<a href=#230 id=230 data-nosnippet>230</a>        }
+<a href=#231 id=231 data-nosnippet>231</a>    }
+<a href=#232 id=232 data-nosnippet>232</a>
+<a href=#233 id=233 data-nosnippet>233</a>    <span class="attr">#[test]
+<a href=#234 id=234 data-nosnippet>234</a>    </span><span class="kw">fn </span>test_bitflags_uint8_array() {
+<a href=#235 id=235 data-nosnippet>235</a>        <span class="comment">// Stored column: UInt8 array [0x01, 0x02, 0x04, 0x08]
+<a href=#236 id=236 data-nosnippet>236</a>        // Read mask: 0x05 (bits 0 and 2)
+<a href=#237 id=237 data-nosnippet>237</a>        // Expected: [true, false, true, false]
+<a href=#238 id=238 data-nosnippet>238</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>kw = RecordValue::default();
+<a href=#239 id=239 data-nosnippet>239</a>        kw.push(RecordField::new(
+<a href=#240 id=240 data-nosnippet>240</a>            KW_STORED_COL.to_string(),
+<a href=#241 id=241 data-nosnippet>241</a>            Value::Scalar(ScalarValue::String(<span class="string">"BIT_FLAGS"</span>.to_string())),
+<a href=#242 id=242 data-nosnippet>242</a>        ));
+<a href=#243 id=243 data-nosnippet>243</a>        kw.push(RecordField::new(
+<a href=#244 id=244 data-nosnippet>244</a>            KW_READ_MASK.to_string(),
+<a href=#245 id=245 data-nosnippet>245</a>            Value::Scalar(ScalarValue::UInt32(<span class="number">0x05</span>)),
+<a href=#246 id=246 data-nosnippet>246</a>        ));
+<a href=#247 id=247 data-nosnippet>247</a>
+<a href=#248 id=248 data-nosnippet>248</a>        <span class="kw">let </span>col_desc = make_col_desc(<span class="string">"FLAG"</span>, kw);
+<a href=#249 id=249 data-nosnippet>249</a>        <span class="kw">let </span>pc = make_plain_col(<span class="number">1</span>);
+<a href=#250 id=250 data-nosnippet>250</a>
+<a href=#251 id=251 data-nosnippet>251</a>        <span class="kw">let </span>stored_arr =
+<a href=#252 id=252 data-nosnippet>252</a>            ArrayD::from_shape_vec(ndarray::IxDyn(<span class="kw-2">&amp;</span>[<span class="number">4</span>]), <span class="macro">vec!</span>[<span class="number">0x01u8</span>, <span class="number">0x02</span>, <span class="number">0x04</span>, <span class="number">0x08</span>]).unwrap();
+<a href=#253 id=253 data-nosnippet>253</a>        <span class="kw">let </span><span class="kw-2">mut </span>stored_row = RecordValue::default();
+<a href=#254 id=254 data-nosnippet>254</a>        stored_row.push(RecordField::new(
+<a href=#255 id=255 data-nosnippet>255</a>            <span class="string">"BIT_FLAGS"</span>.to_string(),
+<a href=#256 id=256 data-nosnippet>256</a>            Value::Array(ArrayValue::UInt8(stored_arr)),
+<a href=#257 id=257 data-nosnippet>257</a>        ));
+<a href=#258 id=258 data-nosnippet>258</a>
+<a href=#259 id=259 data-nosnippet>259</a>        <span class="kw">let </span>stored_rows = <span class="macro">vec!</span>[stored_row];
+<a href=#260 id=260 data-nosnippet>260</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = <span class="macro">vec!</span>[RecordValue::default()];
+<a href=#261 id=261 data-nosnippet>261</a>
+<a href=#262 id=262 data-nosnippet>262</a>        <span class="kw">let </span>descs = [col_desc.clone()];
+<a href=#263 id=263 data-nosnippet>263</a>        <span class="kw">let </span>ctx = make_context(<span class="kw-2">&amp;</span>descs, <span class="kw-2">&amp;</span>stored_rows, <span class="number">1</span>);
+<a href=#264 id=264 data-nosnippet>264</a>        <span class="kw">let </span>engine = BitFlagsEngine;
+<a href=#265 id=265 data-nosnippet>265</a>        engine
+<a href=#266 id=266 data-nosnippet>266</a>            .materialize(<span class="kw-2">&amp;</span>ctx, <span class="kw-2">&amp;</span>[(<span class="number">0</span>, <span class="kw-2">&amp;</span>pc)], <span class="kw-2">&amp;mut </span>rows)
+<a href=#267 id=267 data-nosnippet>267</a>            .expect(<span class="string">"materialize should succeed"</span>);
+<a href=#268 id=268 data-nosnippet>268</a>
+<a href=#269 id=269 data-nosnippet>269</a>        <span class="kw">let </span>flag_val = rows[<span class="number">0</span>].get(<span class="string">"FLAG"</span>).expect(<span class="string">"FLAG column missing"</span>);
+<a href=#270 id=270 data-nosnippet>270</a>        <span class="kw">match </span>flag_val {
+<a href=#271 id=271 data-nosnippet>271</a>            Value::Array(ArrayValue::Bool(arr)) =&gt; {
+<a href=#272 id=272 data-nosnippet>272</a>                <span class="macro">assert_eq!</span>(arr.as_slice().unwrap(), <span class="kw-2">&amp;</span>[<span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>]);
+<a href=#273 id=273 data-nosnippet>273</a>            }
+<a href=#274 id=274 data-nosnippet>274</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"expected Bool array, got {other:?}"</span>),
+<a href=#275 id=275 data-nosnippet>275</a>        }
+<a href=#276 id=276 data-nosnippet>276</a>    }
+<a href=#277 id=277 data-nosnippet>277</a>
+<a href=#278 id=278 data-nosnippet>278</a>    <span class="attr">#[test]
+<a href=#279 id=279 data-nosnippet>279</a>    </span><span class="kw">fn </span>test_bitflags_int16_scalar() {
+<a href=#280 id=280 data-nosnippet>280</a>        <span class="comment">// Stored: Int16 scalar = 0x0003 (bits 0 and 1 set)
+<a href=#281 id=281 data-nosnippet>281</a>        // Mask: 0x02 (bit 1 only)
+<a href=#282 id=282 data-nosnippet>282</a>        // Expected: true
+<a href=#283 id=283 data-nosnippet>283</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>kw = RecordValue::default();
+<a href=#284 id=284 data-nosnippet>284</a>        kw.push(RecordField::new(
+<a href=#285 id=285 data-nosnippet>285</a>            KW_STORED_COL.to_string(),
+<a href=#286 id=286 data-nosnippet>286</a>            Value::Scalar(ScalarValue::String(<span class="string">"FLAGS_INT"</span>.to_string())),
+<a href=#287 id=287 data-nosnippet>287</a>        ));
+<a href=#288 id=288 data-nosnippet>288</a>        kw.push(RecordField::new(
+<a href=#289 id=289 data-nosnippet>289</a>            KW_READ_MASK.to_string(),
+<a href=#290 id=290 data-nosnippet>290</a>            Value::Scalar(ScalarValue::UInt32(<span class="number">0x02</span>)),
+<a href=#291 id=291 data-nosnippet>291</a>        ));
+<a href=#292 id=292 data-nosnippet>292</a>
+<a href=#293 id=293 data-nosnippet>293</a>        <span class="kw">let </span>col_desc = make_col_desc(<span class="string">"FLAG"</span>, kw);
+<a href=#294 id=294 data-nosnippet>294</a>        <span class="kw">let </span>pc = make_plain_col(<span class="number">1</span>);
+<a href=#295 id=295 data-nosnippet>295</a>
+<a href=#296 id=296 data-nosnippet>296</a>        <span class="kw">let </span><span class="kw-2">mut </span>stored_row = RecordValue::default();
+<a href=#297 id=297 data-nosnippet>297</a>        stored_row.push(RecordField::new(
+<a href=#298 id=298 data-nosnippet>298</a>            <span class="string">"FLAGS_INT"</span>.to_string(),
+<a href=#299 id=299 data-nosnippet>299</a>            Value::Scalar(ScalarValue::Int16(<span class="number">0x0003</span>)),
+<a href=#300 id=300 data-nosnippet>300</a>        ));
+<a href=#301 id=301 data-nosnippet>301</a>
+<a href=#302 id=302 data-nosnippet>302</a>        <span class="kw">let </span>stored_rows = <span class="macro">vec!</span>[stored_row];
+<a href=#303 id=303 data-nosnippet>303</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = <span class="macro">vec!</span>[RecordValue::default()];
+<a href=#304 id=304 data-nosnippet>304</a>
+<a href=#305 id=305 data-nosnippet>305</a>        <span class="kw">let </span>descs = [col_desc.clone()];
+<a href=#306 id=306 data-nosnippet>306</a>        <span class="kw">let </span>ctx = make_context(<span class="kw-2">&amp;</span>descs, <span class="kw-2">&amp;</span>stored_rows, <span class="number">1</span>);
+<a href=#307 id=307 data-nosnippet>307</a>        BitFlagsEngine
+<a href=#308 id=308 data-nosnippet>308</a>            .materialize(<span class="kw-2">&amp;</span>ctx, <span class="kw-2">&amp;</span>[(<span class="number">0</span>, <span class="kw-2">&amp;</span>pc)], <span class="kw-2">&amp;mut </span>rows)
+<a href=#309 id=309 data-nosnippet>309</a>            .unwrap();
+<a href=#310 id=310 data-nosnippet>310</a>
+<a href=#311 id=311 data-nosnippet>311</a>        <span class="kw">match </span>rows[<span class="number">0</span>].get(<span class="string">"FLAG"</span>).unwrap() {
+<a href=#312 id=312 data-nosnippet>312</a>            Value::Scalar(ScalarValue::Bool(b)) =&gt; <span class="macro">assert!</span>(<span class="kw-2">*</span>b),
+<a href=#313 id=313 data-nosnippet>313</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"expected Bool scalar, got {other:?}"</span>),
+<a href=#314 id=314 data-nosnippet>314</a>        }
+<a href=#315 id=315 data-nosnippet>315</a>    }
+<a href=#316 id=316 data-nosnippet>316</a>
+<a href=#317 id=317 data-nosnippet>317</a>    <span class="attr">#[test]
+<a href=#318 id=318 data-nosnippet>318</a>    </span><span class="kw">fn </span>test_bitflags_int32_no_match() {
+<a href=#319 id=319 data-nosnippet>319</a>        <span class="comment">// Stored: Int32 scalar = 0x0010
+<a href=#320 id=320 data-nosnippet>320</a>        // Mask: 0x000F
+<a href=#321 id=321 data-nosnippet>321</a>        // Expected: false (no overlap)
+<a href=#322 id=322 data-nosnippet>322</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>kw = RecordValue::default();
+<a href=#323 id=323 data-nosnippet>323</a>        kw.push(RecordField::new(
+<a href=#324 id=324 data-nosnippet>324</a>            KW_STORED_COL.to_string(),
+<a href=#325 id=325 data-nosnippet>325</a>            Value::Scalar(ScalarValue::String(<span class="string">"FLAGS32"</span>.to_string())),
+<a href=#326 id=326 data-nosnippet>326</a>        ));
+<a href=#327 id=327 data-nosnippet>327</a>        kw.push(RecordField::new(
+<a href=#328 id=328 data-nosnippet>328</a>            KW_READ_MASK.to_string(),
+<a href=#329 id=329 data-nosnippet>329</a>            Value::Scalar(ScalarValue::UInt32(<span class="number">0x000F</span>)),
+<a href=#330 id=330 data-nosnippet>330</a>        ));
+<a href=#331 id=331 data-nosnippet>331</a>
+<a href=#332 id=332 data-nosnippet>332</a>        <span class="kw">let </span>col_desc = make_col_desc(<span class="string">"FLAG"</span>, kw);
+<a href=#333 id=333 data-nosnippet>333</a>        <span class="kw">let </span>pc = make_plain_col(<span class="number">1</span>);
+<a href=#334 id=334 data-nosnippet>334</a>
+<a href=#335 id=335 data-nosnippet>335</a>        <span class="kw">let </span><span class="kw-2">mut </span>stored_row = RecordValue::default();
+<a href=#336 id=336 data-nosnippet>336</a>        stored_row.push(RecordField::new(
+<a href=#337 id=337 data-nosnippet>337</a>            <span class="string">"FLAGS32"</span>.to_string(),
+<a href=#338 id=338 data-nosnippet>338</a>            Value::Scalar(ScalarValue::Int32(<span class="number">0x0010</span>)),
+<a href=#339 id=339 data-nosnippet>339</a>        ));
+<a href=#340 id=340 data-nosnippet>340</a>
+<a href=#341 id=341 data-nosnippet>341</a>        <span class="kw">let </span>stored_rows = <span class="macro">vec!</span>[stored_row];
+<a href=#342 id=342 data-nosnippet>342</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = <span class="macro">vec!</span>[RecordValue::default()];
+<a href=#343 id=343 data-nosnippet>343</a>
+<a href=#344 id=344 data-nosnippet>344</a>        <span class="kw">let </span>descs = [col_desc.clone()];
+<a href=#345 id=345 data-nosnippet>345</a>        <span class="kw">let </span>ctx = make_context(<span class="kw-2">&amp;</span>descs, <span class="kw-2">&amp;</span>stored_rows, <span class="number">1</span>);
+<a href=#346 id=346 data-nosnippet>346</a>        BitFlagsEngine
+<a href=#347 id=347 data-nosnippet>347</a>            .materialize(<span class="kw-2">&amp;</span>ctx, <span class="kw-2">&amp;</span>[(<span class="number">0</span>, <span class="kw-2">&amp;</span>pc)], <span class="kw-2">&amp;mut </span>rows)
+<a href=#348 id=348 data-nosnippet>348</a>            .unwrap();
+<a href=#349 id=349 data-nosnippet>349</a>
+<a href=#350 id=350 data-nosnippet>350</a>        <span class="kw">match </span>rows[<span class="number">0</span>].get(<span class="string">"FLAG"</span>).unwrap() {
+<a href=#351 id=351 data-nosnippet>351</a>            Value::Scalar(ScalarValue::Bool(b)) =&gt; <span class="macro">assert!</span>(!<span class="kw-2">*</span>b),
+<a href=#352 id=352 data-nosnippet>352</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"expected Bool scalar, got {other:?}"</span>),
+<a href=#353 id=353 data-nosnippet>353</a>        }
+<a href=#354 id=354 data-nosnippet>354</a>    }
+<a href=#355 id=355 data-nosnippet>355</a>
+<a href=#356 id=356 data-nosnippet>356</a>    <span class="attr">#[test]
+<a href=#357 id=357 data-nosnippet>357</a>    </span><span class="kw">fn </span>test_bitflags_default_mask_all_bits() {
+<a href=#358 id=358 data-nosnippet>358</a>        <span class="comment">// No _BitFlagsEngine_ReadMask keyword → default 0xFFFFFFFF
+<a href=#359 id=359 data-nosnippet>359</a>        // Any non-zero stored value should produce true.
+<a href=#360 id=360 data-nosnippet>360</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>kw = RecordValue::default();
+<a href=#361 id=361 data-nosnippet>361</a>        kw.push(RecordField::new(
+<a href=#362 id=362 data-nosnippet>362</a>            KW_STORED_COL.to_string(),
+<a href=#363 id=363 data-nosnippet>363</a>            Value::Scalar(ScalarValue::String(<span class="string">"FLAGS"</span>.to_string())),
+<a href=#364 id=364 data-nosnippet>364</a>        ));
+<a href=#365 id=365 data-nosnippet>365</a>
+<a href=#366 id=366 data-nosnippet>366</a>        <span class="kw">let </span>col_desc = make_col_desc(<span class="string">"FLAG"</span>, kw);
+<a href=#367 id=367 data-nosnippet>367</a>        <span class="kw">let </span>pc = make_plain_col(<span class="number">1</span>);
+<a href=#368 id=368 data-nosnippet>368</a>
+<a href=#369 id=369 data-nosnippet>369</a>        <span class="kw">let </span>stored_arr = ArrayD::from_shape_vec(ndarray::IxDyn(<span class="kw-2">&amp;</span>[<span class="number">3</span>]), <span class="macro">vec!</span>[<span class="number">0u8</span>, <span class="number">1</span>, <span class="number">255</span>]).unwrap();
+<a href=#370 id=370 data-nosnippet>370</a>        <span class="kw">let </span><span class="kw-2">mut </span>stored_row = RecordValue::default();
+<a href=#371 id=371 data-nosnippet>371</a>        stored_row.push(RecordField::new(
+<a href=#372 id=372 data-nosnippet>372</a>            <span class="string">"FLAGS"</span>.to_string(),
+<a href=#373 id=373 data-nosnippet>373</a>            Value::Array(ArrayValue::UInt8(stored_arr)),
+<a href=#374 id=374 data-nosnippet>374</a>        ));
+<a href=#375 id=375 data-nosnippet>375</a>
+<a href=#376 id=376 data-nosnippet>376</a>        <span class="kw">let </span>stored_rows = <span class="macro">vec!</span>[stored_row];
+<a href=#377 id=377 data-nosnippet>377</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = <span class="macro">vec!</span>[RecordValue::default()];
+<a href=#378 id=378 data-nosnippet>378</a>
+<a href=#379 id=379 data-nosnippet>379</a>        <span class="kw">let </span>descs = [col_desc.clone()];
+<a href=#380 id=380 data-nosnippet>380</a>        <span class="kw">let </span>ctx = make_context(<span class="kw-2">&amp;</span>descs, <span class="kw-2">&amp;</span>stored_rows, <span class="number">1</span>);
+<a href=#381 id=381 data-nosnippet>381</a>        BitFlagsEngine
+<a href=#382 id=382 data-nosnippet>382</a>            .materialize(<span class="kw-2">&amp;</span>ctx, <span class="kw-2">&amp;</span>[(<span class="number">0</span>, <span class="kw-2">&amp;</span>pc)], <span class="kw-2">&amp;mut </span>rows)
+<a href=#383 id=383 data-nosnippet>383</a>            .unwrap();
+<a href=#384 id=384 data-nosnippet>384</a>
+<a href=#385 id=385 data-nosnippet>385</a>        <span class="kw">match </span>rows[<span class="number">0</span>].get(<span class="string">"FLAG"</span>).unwrap() {
+<a href=#386 id=386 data-nosnippet>386</a>            Value::Array(ArrayValue::Bool(arr)) =&gt; {
+<a href=#387 id=387 data-nosnippet>387</a>                <span class="macro">assert_eq!</span>(arr.as_slice().unwrap(), <span class="kw-2">&amp;</span>[<span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>]);
+<a href=#388 id=388 data-nosnippet>388</a>            }
+<a href=#389 id=389 data-nosnippet>389</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"expected Bool array, got {other:?}"</span>),
+<a href=#390 id=390 data-nosnippet>390</a>        }
+<a href=#391 id=391 data-nosnippet>391</a>    }
+<a href=#392 id=392 data-nosnippet>392</a>
+<a href=#393 id=393 data-nosnippet>393</a>    <span class="attr">#[test]
+<a href=#394 id=394 data-nosnippet>394</a>    </span><span class="kw">fn </span>test_bitflags_multiple_rows() {
+<a href=#395 id=395 data-nosnippet>395</a>        <span class="kw">let </span><span class="kw-2">mut </span>kw = RecordValue::default();
+<a href=#396 id=396 data-nosnippet>396</a>        kw.push(RecordField::new(
+<a href=#397 id=397 data-nosnippet>397</a>            KW_STORED_COL.to_string(),
+<a href=#398 id=398 data-nosnippet>398</a>            Value::Scalar(ScalarValue::String(<span class="string">"BF"</span>.to_string())),
+<a href=#399 id=399 data-nosnippet>399</a>        ));
+<a href=#400 id=400 data-nosnippet>400</a>        kw.push(RecordField::new(
+<a href=#401 id=401 data-nosnippet>401</a>            KW_READ_MASK.to_string(),
+<a href=#402 id=402 data-nosnippet>402</a>            Value::Scalar(ScalarValue::UInt32(<span class="number">0x01</span>)),
+<a href=#403 id=403 data-nosnippet>403</a>        ));
+<a href=#404 id=404 data-nosnippet>404</a>
+<a href=#405 id=405 data-nosnippet>405</a>        <span class="kw">let </span>col_desc = make_col_desc(<span class="string">"FLAG"</span>, kw);
+<a href=#406 id=406 data-nosnippet>406</a>        <span class="kw">let </span>pc = make_plain_col(<span class="number">1</span>);
+<a href=#407 id=407 data-nosnippet>407</a>
+<a href=#408 id=408 data-nosnippet>408</a>        <span class="kw">let </span>stored_rows: Vec&lt;RecordValue&gt; = (<span class="number">0</span>..<span class="number">3</span>)
+<a href=#409 id=409 data-nosnippet>409</a>            .map(|i| {
+<a href=#410 id=410 data-nosnippet>410</a>                <span class="kw">let </span><span class="kw-2">mut </span>r = RecordValue::default();
+<a href=#411 id=411 data-nosnippet>411</a>                r.push(RecordField::new(
+<a href=#412 id=412 data-nosnippet>412</a>                    <span class="string">"BF"</span>.to_string(),
+<a href=#413 id=413 data-nosnippet>413</a>                    Value::Scalar(ScalarValue::UInt8(i <span class="kw">as </span>u8)),
+<a href=#414 id=414 data-nosnippet>414</a>                ));
+<a href=#415 id=415 data-nosnippet>415</a>                r
+<a href=#416 id=416 data-nosnippet>416</a>            })
+<a href=#417 id=417 data-nosnippet>417</a>            .collect();
+<a href=#418 id=418 data-nosnippet>418</a>
+<a href=#419 id=419 data-nosnippet>419</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows: Vec&lt;RecordValue&gt; = (<span class="number">0</span>..<span class="number">3</span>).map(|<span class="kw">_</span>| RecordValue::default()).collect();
+<a href=#420 id=420 data-nosnippet>420</a>
+<a href=#421 id=421 data-nosnippet>421</a>        <span class="kw">let </span>descs = [col_desc.clone()];
+<a href=#422 id=422 data-nosnippet>422</a>        <span class="kw">let </span>ctx = make_context(<span class="kw-2">&amp;</span>descs, <span class="kw-2">&amp;</span>stored_rows, <span class="number">3</span>);
+<a href=#423 id=423 data-nosnippet>423</a>        BitFlagsEngine
+<a href=#424 id=424 data-nosnippet>424</a>            .materialize(<span class="kw-2">&amp;</span>ctx, <span class="kw-2">&amp;</span>[(<span class="number">0</span>, <span class="kw-2">&amp;</span>pc)], <span class="kw-2">&amp;mut </span>rows)
+<a href=#425 id=425 data-nosnippet>425</a>            .unwrap();
+<a href=#426 id=426 data-nosnippet>426</a>
+<a href=#427 id=427 data-nosnippet>427</a>        <span class="comment">// Row 0: stored=0, 0&amp;1=0 → false
+<a href=#428 id=428 data-nosnippet>428</a>        // Row 1: stored=1, 1&amp;1=1 → true
+<a href=#429 id=429 data-nosnippet>429</a>        // Row 2: stored=2, 2&amp;1=0 → false
+<a href=#430 id=430 data-nosnippet>430</a>        </span><span class="kw">let </span>expected = [<span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>];
+<a href=#431 id=431 data-nosnippet>431</a>        <span class="kw">for </span>(i, exp) <span class="kw">in </span>expected.iter().enumerate() {
+<a href=#432 id=432 data-nosnippet>432</a>            <span class="kw">match </span>rows[i].get(<span class="string">"FLAG"</span>).unwrap() {
+<a href=#433 id=433 data-nosnippet>433</a>                Value::Scalar(ScalarValue::Bool(b)) =&gt; <span class="macro">assert_eq!</span>(b, exp, <span class="string">"row {i}"</span>),
+<a href=#434 id=434 data-nosnippet>434</a>                other =&gt; <span class="macro">panic!</span>(<span class="string">"row {i}: expected Bool scalar, got {other:?}"</span>),
+<a href=#435 id=435 data-nosnippet>435</a>            }
+<a href=#436 id=436 data-nosnippet>436</a>        }
+<a href=#437 id=437 data-nosnippet>437</a>    }
+<a href=#438 id=438 data-nosnippet>438</a>
+<a href=#439 id=439 data-nosnippet>439</a>    <span class="attr">#[test]
+<a href=#440 id=440 data-nosnippet>440</a>    </span><span class="kw">fn </span>test_bitflags_uint32_array() {
+<a href=#441 id=441 data-nosnippet>441</a>        <span class="kw">let </span><span class="kw-2">mut </span>kw = RecordValue::default();
+<a href=#442 id=442 data-nosnippet>442</a>        kw.push(RecordField::new(
+<a href=#443 id=443 data-nosnippet>443</a>            KW_STORED_COL.to_string(),
+<a href=#444 id=444 data-nosnippet>444</a>            Value::Scalar(ScalarValue::String(<span class="string">"BF32"</span>.to_string())),
+<a href=#445 id=445 data-nosnippet>445</a>        ));
+<a href=#446 id=446 data-nosnippet>446</a>        kw.push(RecordField::new(
+<a href=#447 id=447 data-nosnippet>447</a>            KW_READ_MASK.to_string(),
+<a href=#448 id=448 data-nosnippet>448</a>            Value::Scalar(ScalarValue::UInt32(<span class="number">0xFF00</span>)),
+<a href=#449 id=449 data-nosnippet>449</a>        ));
+<a href=#450 id=450 data-nosnippet>450</a>
+<a href=#451 id=451 data-nosnippet>451</a>        <span class="kw">let </span>col_desc = make_col_desc(<span class="string">"FLAG"</span>, kw);
+<a href=#452 id=452 data-nosnippet>452</a>        <span class="kw">let </span>pc = make_plain_col(<span class="number">1</span>);
+<a href=#453 id=453 data-nosnippet>453</a>
+<a href=#454 id=454 data-nosnippet>454</a>        <span class="kw">let </span>stored_arr = ArrayD::from_shape_vec(
+<a href=#455 id=455 data-nosnippet>455</a>            ndarray::IxDyn(<span class="kw-2">&amp;</span>[<span class="number">4</span>]),
+<a href=#456 id=456 data-nosnippet>456</a>            <span class="macro">vec!</span>[<span class="number">0x00FFu32</span>, <span class="number">0x0100</span>, <span class="number">0xFF00</span>, <span class="number">0x0000</span>],
+<a href=#457 id=457 data-nosnippet>457</a>        )
+<a href=#458 id=458 data-nosnippet>458</a>        .unwrap();
+<a href=#459 id=459 data-nosnippet>459</a>        <span class="kw">let </span><span class="kw-2">mut </span>stored_row = RecordValue::default();
+<a href=#460 id=460 data-nosnippet>460</a>        stored_row.push(RecordField::new(
+<a href=#461 id=461 data-nosnippet>461</a>            <span class="string">"BF32"</span>.to_string(),
+<a href=#462 id=462 data-nosnippet>462</a>            Value::Array(ArrayValue::UInt32(stored_arr)),
+<a href=#463 id=463 data-nosnippet>463</a>        ));
+<a href=#464 id=464 data-nosnippet>464</a>
+<a href=#465 id=465 data-nosnippet>465</a>        <span class="kw">let </span>stored_rows = <span class="macro">vec!</span>[stored_row];
+<a href=#466 id=466 data-nosnippet>466</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = <span class="macro">vec!</span>[RecordValue::default()];
+<a href=#467 id=467 data-nosnippet>467</a>
+<a href=#468 id=468 data-nosnippet>468</a>        <span class="kw">let </span>descs = [col_desc.clone()];
+<a href=#469 id=469 data-nosnippet>469</a>        <span class="kw">let </span>ctx = make_context(<span class="kw-2">&amp;</span>descs, <span class="kw-2">&amp;</span>stored_rows, <span class="number">1</span>);
+<a href=#470 id=470 data-nosnippet>470</a>        BitFlagsEngine
+<a href=#471 id=471 data-nosnippet>471</a>            .materialize(<span class="kw-2">&amp;</span>ctx, <span class="kw-2">&amp;</span>[(<span class="number">0</span>, <span class="kw-2">&amp;</span>pc)], <span class="kw-2">&amp;mut </span>rows)
+<a href=#472 id=472 data-nosnippet>472</a>            .unwrap();
+<a href=#473 id=473 data-nosnippet>473</a>
+<a href=#474 id=474 data-nosnippet>474</a>        <span class="kw">match </span>rows[<span class="number">0</span>].get(<span class="string">"FLAG"</span>).unwrap() {
+<a href=#475 id=475 data-nosnippet>475</a>            Value::Array(ArrayValue::Bool(arr)) =&gt; {
+<a href=#476 id=476 data-nosnippet>476</a>                <span class="macro">assert_eq!</span>(arr.as_slice().unwrap(), <span class="kw-2">&amp;</span>[<span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>]);
+<a href=#477 id=477 data-nosnippet>477</a>            }
+<a href=#478 id=478 data-nosnippet>478</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"expected Bool array, got {other:?}"</span>),
+<a href=#479 id=479 data-nosnippet>479</a>        }
+<a href=#480 id=480 data-nosnippet>480</a>    }
+<a href=#481 id=481 data-nosnippet>481</a>}
 </code></pre></div></section></main></body></html>

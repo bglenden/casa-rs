@@ -581,341 +581,345 @@
 <a href=#581 id=581 data-nosnippet>581</a>}
 <a href=#582 id=582 data-nosnippet>582</a>
 <a href=#583 id=583 data-nosnippet>583</a><span class="kw">impl </span>MeasurementSet {
-<a href=#584 id=584 data-nosnippet>584</a>    <span class="doccomment">/// Fill caller-owned columnar visibility buffers for selected rows/channels.
-<a href=#585 id=585 data-nosnippet>585</a>    ///
-<a href=#586 id=586 data-nosnippet>586</a>    /// Channelized arrays (`DATA`, `FLAG`, and `WEIGHT_SPECTRUM`) use the
-<a href=#587 id=587 data-nosnippet>587</a>    /// table layer's typed selected-channel API. Complex visibility samples and
-<a href=#588 id=588 data-nosnippet>588</a>    /// per-channel flags/weights are laid out as `[channel][row][corr]` so
-<a href=#589 id=589 data-nosnippet>589</a>    /// plane-oriented imaging code can scan one output channel group without a
-<a href=#590 id=590 data-nosnippet>590</a>    /// per-row structure penalty.
-<a href=#591 id=591 data-nosnippet>591</a>    </span><span class="attr">#[expect(
-<a href=#592 id=592 data-nosnippet>592</a>        clippy::too_many_lines,
-<a href=#593 id=593 data-nosnippet>593</a>        reason = <span class="string">"predates the function-length limit; #705"
-<a href=#594 id=594 data-nosnippet>594</a>    </span>)]
-<a href=#595 id=595 data-nosnippet>595</a>    </span><span class="kw">pub fn </span>fill_visibility_buffer(
-<a href=#596 id=596 data-nosnippet>596</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#597 id=597 data-nosnippet>597</a>        request: <span class="kw-2">&amp;</span>VisibilityBufferRequest,
-<a href=#598 id=598 data-nosnippet>598</a>        buffer: <span class="kw-2">&amp;mut </span>VisibilityBuffer,
-<a href=#599 id=599 data-nosnippet>599</a>    ) -&gt; MsResult&lt;VisibilityBufferFillReport&gt; {
-<a href=#600 id=600 data-nosnippet>600</a>        <span class="kw">if </span>request.channel_count == <span class="number">0 </span>{
-<a href=#601 id=601 data-nosnippet>601</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(MsError::InvalidInput(
-<a href=#602 id=602 data-nosnippet>602</a>                <span class="string">"channel_count must be greater than zero"</span>.to_string(),
-<a href=#603 id=603 data-nosnippet>603</a>            ));
-<a href=#604 id=604 data-nosnippet>604</a>        }
-<a href=#605 id=605 data-nosnippet>605</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>row_index <span class="kw">in </span><span class="kw-2">&amp;</span>request.row_indices {
-<a href=#606 id=606 data-nosnippet>606</a>            <span class="kw">if </span>row_index &gt;= <span class="self">self</span>.row_count() {
-<a href=#607 id=607 data-nosnippet>607</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(MsError::InvalidIndex {
-<a href=#608 id=608 data-nosnippet>608</a>                    index: row_index,
-<a href=#609 id=609 data-nosnippet>609</a>                    max: <span class="self">self</span>.row_count(),
-<a href=#610 id=610 data-nosnippet>610</a>                    context: <span class="string">"main-table row index"</span>.to_string(),
-<a href=#611 id=611 data-nosnippet>611</a>                });
-<a href=#612 id=612 data-nosnippet>612</a>            }
-<a href=#613 id=613 data-nosnippet>613</a>        }
-<a href=#614 id=614 data-nosnippet>614</a>
-<a href=#615 id=615 data-nosnippet>615</a>        <span class="kw">let </span>total_started = Instant::now();
-<a href=#616 id=616 data-nosnippet>616</a>        <span class="kw">let </span>capacity_before = collect_capacities(buffer);
-<a href=#617 id=617 data-nosnippet>617</a>        <span class="kw">let </span><span class="kw-2">mut </span>explicit_adaptation_copy_bytes =
-<a href=#618 id=618 data-nosnippet>618</a>            u64::try_from(request.row_indices.len().saturating_mul(size_of::&lt;usize&gt;()))
-<a href=#619 id=619 data-nosnippet>619</a>                .unwrap_or(u64::MAX);
-<a href=#620 id=620 data-nosnippet>620</a>        <span class="kw">let </span><span class="kw-2">mut </span>timings = VisibilityBufferTimings::default();
-<a href=#621 id=621 data-nosnippet>621</a>        <span class="kw">let </span><span class="kw-2">mut </span>columns = Vec::new();
-<a href=#622 id=622 data-nosnippet>622</a>        buffer.clear_for_request(request);
-<a href=#623 id=623 data-nosnippet>623</a>
-<a href=#624 id=624 data-nosnippet>624</a>        <span class="kw">let </span>data_existing = buffer.data.take();
-<a href=#625 id=625 data-nosnippet>625</a>        <span class="kw">let </span>flags_existing = buffer.flags.take();
-<a href=#626 id=626 data-nosnippet>626</a>        <span class="kw">let </span>weight_spectrum_existing = buffer.weight_spectrum.take();
-<a href=#627 id=627 data-nosnippet>627</a>        <span class="kw">let </span>uvw_existing = buffer.uvw.take();
-<a href=#628 id=628 data-nosnippet>628</a>        <span class="kw">let </span>scalar_existing = ScalarColumnExistingBuffers {
-<a href=#629 id=629 data-nosnippet>629</a>            antenna1: buffer.antenna1.take(),
-<a href=#630 id=630 data-nosnippet>630</a>            antenna2: buffer.antenna2.take(),
-<a href=#631 id=631 data-nosnippet>631</a>            data_desc_ids: buffer.data_desc_ids.take(),
-<a href=#632 id=632 data-nosnippet>632</a>            field_ids: buffer.field_ids.take(),
-<a href=#633 id=633 data-nosnippet>633</a>            flag_row: buffer.flag_row.take(),
-<a href=#634 id=634 data-nosnippet>634</a>            time: buffer.time.take(),
-<a href=#635 id=635 data-nosnippet>635</a>            interval: buffer.interval.take(),
-<a href=#636 id=636 data-nosnippet>636</a>            exposure: buffer.exposure.take(),
-<a href=#637 id=637 data-nosnippet>637</a>            array_ids: buffer.array_ids.take(),
-<a href=#638 id=638 data-nosnippet>638</a>            observation_ids: buffer.observation_ids.take(),
-<a href=#639 id=639 data-nosnippet>639</a>            scan_numbers: buffer.scan_numbers.take(),
-<a href=#640 id=640 data-nosnippet>640</a>            state_ids: buffer.state_ids.take(),
-<a href=#641 id=641 data-nosnippet>641</a>        };
-<a href=#642 id=642 data-nosnippet>642</a>        <span class="kw">let </span>weights_existing = buffer.weights.take();
-<a href=#643 id=643 data-nosnippet>643</a>        <span class="kw">let </span>read_weight_spectrum = request.include_weight_spectrum
-<a href=#644 id=644 data-nosnippet>644</a>            &amp;&amp; main_table_has_column(<span class="self">self</span>.main_table(), <span class="string">"WEIGHT_SPECTRUM"</span>);
-<a href=#645 id=645 data-nosnippet>645</a>        <span class="kw">if </span>request.include_weight_spectrum &amp;&amp; !read_weight_spectrum {
-<a href=#646 id=646 data-nosnippet>646</a>            buffer.weight_spectrum = <span class="prelude-val">None</span>;
-<a href=#647 id=647 data-nosnippet>647</a>        }
-<a href=#648 id=648 data-nosnippet>648</a>        <span class="kw">let </span>read_scalars = request.include_antenna_ids
-<a href=#649 id=649 data-nosnippet>649</a>            || request.include_data_desc_ids
-<a href=#650 id=650 data-nosnippet>650</a>            || request.include_field_ids
-<a href=#651 id=651 data-nosnippet>651</a>            || request.include_flag_row
-<a href=#652 id=652 data-nosnippet>652</a>            || request.include_time
-<a href=#653 id=653 data-nosnippet>653</a>            || request.include_interval
-<a href=#654 id=654 data-nosnippet>654</a>            || request.include_exposure
-<a href=#655 id=655 data-nosnippet>655</a>            || request.include_array_ids
-<a href=#656 id=656 data-nosnippet>656</a>            || request.include_observation_ids
-<a href=#657 id=657 data-nosnippet>657</a>            || request.include_scan_numbers
-<a href=#658 id=658 data-nosnippet>658</a>            || request.include_state_ids;
-<a href=#659 id=659 data-nosnippet>659</a>
-<a href=#660 id=660 data-nosnippet>660</a>        <span class="kw">let </span>dispatch = tracing::dispatcher::get_default(Clone::clone);
-<a href=#661 id=661 data-nosnippet>661</a>        <span class="kw">let </span>parallel_reads = thread::scope(|scope| {
-<a href=#662 id=662 data-nosnippet>662</a>            <span class="kw">let </span>data_handle = request.include_data.then(|| {
-<a href=#663 id=663 data-nosnippet>663</a>                <span class="kw">let </span>dispatch = <span class="kw-2">&amp;</span>dispatch;
-<a href=#664 id=664 data-nosnippet>664</a>                scope.spawn(<span class="kw">move </span>|| {
-<a href=#665 id=665 data-nosnippet>665</a>                    tracing::dispatcher::with_default(dispatch, || {
-<a href=#666 id=666 data-nosnippet>666</a>                        <span class="kw">let </span>started = Instant::now();
-<a href=#667 id=667 data-nosnippet>667</a>                        read_complex_channel_column(
-<a href=#668 id=668 data-nosnippet>668</a>                            <span class="self">self</span>,
-<a href=#669 id=669 data-nosnippet>669</a>                            request.data_column.name(),
-<a href=#670 id=670 data-nosnippet>670</a>                            <span class="kw-2">&amp;</span>request.row_indices,
-<a href=#671 id=671 data-nosnippet>671</a>                            request.channel_start,
-<a href=#672 id=672 data-nosnippet>672</a>                            request.channel_count,
-<a href=#673 id=673 data-nosnippet>673</a>                            data_existing,
-<a href=#674 id=674 data-nosnippet>674</a>                        )
-<a href=#675 id=675 data-nosnippet>675</a>                        .map(|result| (result, started.elapsed()))
-<a href=#676 id=676 data-nosnippet>676</a>                    })
-<a href=#677 id=677 data-nosnippet>677</a>                })
-<a href=#678 id=678 data-nosnippet>678</a>            });
-<a href=#679 id=679 data-nosnippet>679</a>            <span class="kw">let </span>flags_handle = request.include_flags.then(|| {
-<a href=#680 id=680 data-nosnippet>680</a>                <span class="kw">let </span>dispatch = <span class="kw-2">&amp;</span>dispatch;
-<a href=#681 id=681 data-nosnippet>681</a>                scope.spawn(<span class="kw">move </span>|| {
-<a href=#682 id=682 data-nosnippet>682</a>                    tracing::dispatcher::with_default(dispatch, || {
-<a href=#683 id=683 data-nosnippet>683</a>                        <span class="kw">let </span>started = Instant::now();
-<a href=#684 id=684 data-nosnippet>684</a>                        read_bool_channel_column(
-<a href=#685 id=685 data-nosnippet>685</a>                            <span class="self">self</span>,
-<a href=#686 id=686 data-nosnippet>686</a>                            <span class="string">"FLAG"</span>,
-<a href=#687 id=687 data-nosnippet>687</a>                            <span class="kw-2">&amp;</span>request.row_indices,
-<a href=#688 id=688 data-nosnippet>688</a>                            request.channel_start,
-<a href=#689 id=689 data-nosnippet>689</a>                            request.channel_count,
-<a href=#690 id=690 data-nosnippet>690</a>                            flags_existing,
-<a href=#691 id=691 data-nosnippet>691</a>                        )
-<a href=#692 id=692 data-nosnippet>692</a>                        .map(|result| (result, started.elapsed()))
-<a href=#693 id=693 data-nosnippet>693</a>                    })
-<a href=#694 id=694 data-nosnippet>694</a>                })
-<a href=#695 id=695 data-nosnippet>695</a>            });
-<a href=#696 id=696 data-nosnippet>696</a>            <span class="kw">let </span>weights_handle = request.include_weights.then(|| {
-<a href=#697 id=697 data-nosnippet>697</a>                <span class="kw">let </span>dispatch = <span class="kw-2">&amp;</span>dispatch;
-<a href=#698 id=698 data-nosnippet>698</a>                scope.spawn(<span class="kw">move </span>|| {
-<a href=#699 id=699 data-nosnippet>699</a>                    tracing::dispatcher::with_default(dispatch, || {
-<a href=#700 id=700 data-nosnippet>700</a>                        <span class="kw">let </span>started = Instant::now();
-<a href=#701 id=701 data-nosnippet>701</a>                        read_float_row_column(
-<a href=#702 id=702 data-nosnippet>702</a>                            <span class="self">self</span>,
-<a href=#703 id=703 data-nosnippet>703</a>                            <span class="string">"WEIGHT"</span>,
-<a href=#704 id=704 data-nosnippet>704</a>                            <span class="kw-2">&amp;</span>request.row_indices,
-<a href=#705 id=705 data-nosnippet>705</a>                            weights_existing,
-<a href=#706 id=706 data-nosnippet>706</a>                        )
-<a href=#707 id=707 data-nosnippet>707</a>                        .map(|result| (result, started.elapsed()))
-<a href=#708 id=708 data-nosnippet>708</a>                    })
-<a href=#709 id=709 data-nosnippet>709</a>                })
-<a href=#710 id=710 data-nosnippet>710</a>            });
-<a href=#711 id=711 data-nosnippet>711</a>            <span class="kw">let </span>weight_spectrum_handle = read_weight_spectrum.then(|| {
-<a href=#712 id=712 data-nosnippet>712</a>                <span class="kw">let </span>dispatch = <span class="kw-2">&amp;</span>dispatch;
-<a href=#713 id=713 data-nosnippet>713</a>                scope.spawn(<span class="kw">move </span>|| {
-<a href=#714 id=714 data-nosnippet>714</a>                    tracing::dispatcher::with_default(dispatch, || {
-<a href=#715 id=715 data-nosnippet>715</a>                        <span class="kw">let </span>started = Instant::now();
-<a href=#716 id=716 data-nosnippet>716</a>                        read_float_channel_column(
-<a href=#717 id=717 data-nosnippet>717</a>                            <span class="self">self</span>,
-<a href=#718 id=718 data-nosnippet>718</a>                            <span class="string">"WEIGHT_SPECTRUM"</span>,
-<a href=#719 id=719 data-nosnippet>719</a>                            <span class="kw-2">&amp;</span>request.row_indices,
-<a href=#720 id=720 data-nosnippet>720</a>                            request.channel_start,
-<a href=#721 id=721 data-nosnippet>721</a>                            request.channel_count,
-<a href=#722 id=722 data-nosnippet>722</a>                            weight_spectrum_existing,
-<a href=#723 id=723 data-nosnippet>723</a>                        )
-<a href=#724 id=724 data-nosnippet>724</a>                        .map(|result| (result, started.elapsed()))
-<a href=#725 id=725 data-nosnippet>725</a>                    })
-<a href=#726 id=726 data-nosnippet>726</a>                })
-<a href=#727 id=727 data-nosnippet>727</a>            });
-<a href=#728 id=728 data-nosnippet>728</a>            <span class="kw">let </span>uvw_handle = request.include_uvw.then(|| {
-<a href=#729 id=729 data-nosnippet>729</a>                <span class="kw">let </span>dispatch = <span class="kw-2">&amp;</span>dispatch;
-<a href=#730 id=730 data-nosnippet>730</a>                scope.spawn(<span class="kw">move </span>|| {
-<a href=#731 id=731 data-nosnippet>731</a>                    tracing::dispatcher::with_default(dispatch, || {
-<a href=#732 id=732 data-nosnippet>732</a>                        <span class="kw">let </span>started = Instant::now();
-<a href=#733 id=733 data-nosnippet>733</a>                        read_uvw_column(<span class="self">self</span>, <span class="kw-2">&amp;</span>request.row_indices, uvw_existing)
-<a href=#734 id=734 data-nosnippet>734</a>                            .map(|result| (result, started.elapsed()))
-<a href=#735 id=735 data-nosnippet>735</a>                    })
-<a href=#736 id=736 data-nosnippet>736</a>                })
-<a href=#737 id=737 data-nosnippet>737</a>            });
-<a href=#738 id=738 data-nosnippet>738</a>            <span class="kw">let </span>scalar_handle = read_scalars.then(|| {
-<a href=#739 id=739 data-nosnippet>739</a>                <span class="kw">let </span>dispatch = <span class="kw-2">&amp;</span>dispatch;
-<a href=#740 id=740 data-nosnippet>740</a>                scope.spawn(<span class="kw">move </span>|| {
-<a href=#741 id=741 data-nosnippet>741</a>                    tracing::dispatcher::with_default(dispatch, || {
-<a href=#742 id=742 data-nosnippet>742</a>                        <span class="kw">let </span>started = Instant::now();
-<a href=#743 id=743 data-nosnippet>743</a>                        read_scalar_columns(<span class="self">self</span>, request, scalar_existing)
-<a href=#744 id=744 data-nosnippet>744</a>                            .map(|result| (result, started.elapsed()))
-<a href=#745 id=745 data-nosnippet>745</a>                    })
-<a href=#746 id=746 data-nosnippet>746</a>                })
-<a href=#747 id=747 data-nosnippet>747</a>            });
-<a href=#748 id=748 data-nosnippet>748</a>            <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, MsError&gt;(ParallelVisibilityReads {
-<a href=#749 id=749 data-nosnippet>749</a>                data: join_visibility_buffer_worker(data_handle)<span class="question-mark">?</span>,
-<a href=#750 id=750 data-nosnippet>750</a>                flags: join_visibility_buffer_worker(flags_handle)<span class="question-mark">?</span>,
-<a href=#751 id=751 data-nosnippet>751</a>                weights: join_visibility_buffer_worker(weights_handle)<span class="question-mark">?</span>,
-<a href=#752 id=752 data-nosnippet>752</a>                weight_spectrum: join_visibility_buffer_worker(weight_spectrum_handle)<span class="question-mark">?</span>,
-<a href=#753 id=753 data-nosnippet>753</a>                uvw: join_visibility_buffer_worker(uvw_handle)<span class="question-mark">?</span>,
-<a href=#754 id=754 data-nosnippet>754</a>                scalars: join_visibility_buffer_worker(scalar_handle)<span class="question-mark">?</span>,
-<a href=#755 id=755 data-nosnippet>755</a>            })
-<a href=#756 id=756 data-nosnippet>756</a>        })<span class="question-mark">?</span>;
-<a href=#757 id=757 data-nosnippet>757</a>
-<a href=#758 id=758 data-nosnippet>758</a>        <span class="kw">let </span><span class="kw-2">mut </span>corr_count = <span class="number">0usize</span>;
-<a href=#759 id=759 data-nosnippet>759</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(((data, row_corr_count, report), elapsed)) = parallel_reads.data {
-<a href=#760 id=760 data-nosnippet>760</a>            timings.data_ns = elapsed_ns(elapsed);
-<a href=#761 id=761 data-nosnippet>761</a>            corr_count = merge_corr_count(corr_count, row_corr_count)<span class="question-mark">?</span>;
-<a href=#762 id=762 data-nosnippet>762</a>            buffer.data = <span class="prelude-val">Some</span>(data);
-<a href=#763 id=763 data-nosnippet>763</a>            columns.push(report);
-<a href=#764 id=764 data-nosnippet>764</a>        }
-<a href=#765 id=765 data-nosnippet>765</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(((flags, row_corr_count, report), elapsed)) = parallel_reads.flags {
-<a href=#766 id=766 data-nosnippet>766</a>            timings.flags_ns = elapsed_ns(elapsed);
-<a href=#767 id=767 data-nosnippet>767</a>            corr_count = merge_corr_count(corr_count, row_corr_count)<span class="question-mark">?</span>;
-<a href=#768 id=768 data-nosnippet>768</a>            buffer.flags = <span class="prelude-val">Some</span>(flags);
-<a href=#769 id=769 data-nosnippet>769</a>            columns.push(report);
-<a href=#770 id=770 data-nosnippet>770</a>        }
-<a href=#771 id=771 data-nosnippet>771</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(((weights, row_corr_count, report, copied_bytes), elapsed)) =
-<a href=#772 id=772 data-nosnippet>772</a>            parallel_reads.weights
-<a href=#773 id=773 data-nosnippet>773</a>        {
-<a href=#774 id=774 data-nosnippet>774</a>            timings.weights_ns = elapsed_ns(elapsed);
-<a href=#775 id=775 data-nosnippet>775</a>            corr_count = merge_corr_count(corr_count, row_corr_count)<span class="question-mark">?</span>;
-<a href=#776 id=776 data-nosnippet>776</a>            buffer.weights = <span class="prelude-val">Some</span>(weights);
-<a href=#777 id=777 data-nosnippet>777</a>            explicit_adaptation_copy_bytes = explicit_adaptation_copy_bytes
-<a href=#778 id=778 data-nosnippet>778</a>                .checked_add(copied_bytes)
-<a href=#779 id=779 data-nosnippet>779</a>                .ok_or_else(|| {
-<a href=#780 id=780 data-nosnippet>780</a>                    invalid_input(<span class="string">"visibility adaptation copy bytes overflow"</span>.to_string())
-<a href=#781 id=781 data-nosnippet>781</a>                })<span class="question-mark">?</span>;
-<a href=#782 id=782 data-nosnippet>782</a>            columns.push(report);
-<a href=#783 id=783 data-nosnippet>783</a>        }
-<a href=#784 id=784 data-nosnippet>784</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>((weights, elapsed)) = parallel_reads.weight_spectrum {
-<a href=#785 id=785 data-nosnippet>785</a>            timings.weight_spectrum_ns = elapsed_ns(elapsed);
-<a href=#786 id=786 data-nosnippet>786</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>((weights, row_corr_count, report, copied_bytes)) = weights {
-<a href=#787 id=787 data-nosnippet>787</a>                <span class="macro">debug_assert_eq!</span>(copied_bytes, <span class="number">0</span>);
-<a href=#788 id=788 data-nosnippet>788</a>                corr_count = merge_corr_count(corr_count, row_corr_count)<span class="question-mark">?</span>;
-<a href=#789 id=789 data-nosnippet>789</a>                buffer.weight_spectrum = <span class="prelude-val">Some</span>(weights);
-<a href=#790 id=790 data-nosnippet>790</a>                columns.push(report);
-<a href=#791 id=791 data-nosnippet>791</a>            }
-<a href=#792 id=792 data-nosnippet>792</a>        }
-<a href=#793 id=793 data-nosnippet>793</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(((uvw, report), elapsed)) = parallel_reads.uvw {
-<a href=#794 id=794 data-nosnippet>794</a>            timings.uvw_ns = elapsed_ns(elapsed);
-<a href=#795 id=795 data-nosnippet>795</a>            explicit_adaptation_copy_bytes = explicit_adaptation_copy_bytes
-<a href=#796 id=796 data-nosnippet>796</a>                .checked_add(report.logical_output_bytes)
-<a href=#797 id=797 data-nosnippet>797</a>                .ok_or_else(|| {
-<a href=#798 id=798 data-nosnippet>798</a>                    invalid_input(<span class="string">"visibility adaptation copy bytes overflow"</span>.to_string())
-<a href=#799 id=799 data-nosnippet>799</a>                })<span class="question-mark">?</span>;
-<a href=#800 id=800 data-nosnippet>800</a>            buffer.uvw = <span class="prelude-val">Some</span>(uvw);
-<a href=#801 id=801 data-nosnippet>801</a>            columns.push(report);
-<a href=#802 id=802 data-nosnippet>802</a>        }
-<a href=#803 id=803 data-nosnippet>803</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>((scalars, elapsed)) = parallel_reads.scalars {
-<a href=#804 id=804 data-nosnippet>804</a>            timings.scalar_ns = elapsed_ns(elapsed);
-<a href=#805 id=805 data-nosnippet>805</a>            explicit_adaptation_copy_bytes = scalars.reports.iter().try_fold(
-<a href=#806 id=806 data-nosnippet>806</a>                explicit_adaptation_copy_bytes,
-<a href=#807 id=807 data-nosnippet>807</a>                |total, report| {
-<a href=#808 id=808 data-nosnippet>808</a>                    <span class="kw">if </span>scalar_output_reuses_retained_buffer(
-<a href=#809 id=809 data-nosnippet>809</a>                        report.column.as_str(),
-<a href=#810 id=810 data-nosnippet>810</a>                        request.row_indices.len(),
-<a href=#811 id=811 data-nosnippet>811</a>                        <span class="kw-2">&amp;</span>capacity_before,
-<a href=#812 id=812 data-nosnippet>812</a>                    ) {
-<a href=#813 id=813 data-nosnippet>813</a>                        total
-<a href=#814 id=814 data-nosnippet>814</a>                            .checked_add(report.logical_output_bytes)
-<a href=#815 id=815 data-nosnippet>815</a>                            .ok_or_else(|| {
-<a href=#816 id=816 data-nosnippet>816</a>                                invalid_input(
-<a href=#817 id=817 data-nosnippet>817</a>                                    <span class="string">"visibility adaptation copy bytes overflow"</span>.to_string(),
-<a href=#818 id=818 data-nosnippet>818</a>                                )
-<a href=#819 id=819 data-nosnippet>819</a>                            })
-<a href=#820 id=820 data-nosnippet>820</a>                    } <span class="kw">else </span>{
-<a href=#821 id=821 data-nosnippet>821</a>                        <span class="prelude-val">Ok</span>(total)
-<a href=#822 id=822 data-nosnippet>822</a>                    }
-<a href=#823 id=823 data-nosnippet>823</a>                },
-<a href=#824 id=824 data-nosnippet>824</a>            )<span class="question-mark">?</span>;
-<a href=#825 id=825 data-nosnippet>825</a>            buffer.antenna1 = scalars.antenna1;
-<a href=#826 id=826 data-nosnippet>826</a>            buffer.antenna2 = scalars.antenna2;
-<a href=#827 id=827 data-nosnippet>827</a>            buffer.data_desc_ids = scalars.data_desc_ids;
-<a href=#828 id=828 data-nosnippet>828</a>            buffer.field_ids = scalars.field_ids;
-<a href=#829 id=829 data-nosnippet>829</a>            buffer.flag_row = scalars.flag_row;
-<a href=#830 id=830 data-nosnippet>830</a>            buffer.time = scalars.time;
-<a href=#831 id=831 data-nosnippet>831</a>            buffer.interval = scalars.interval;
-<a href=#832 id=832 data-nosnippet>832</a>            buffer.exposure = scalars.exposure;
-<a href=#833 id=833 data-nosnippet>833</a>            buffer.array_ids = scalars.array_ids;
-<a href=#834 id=834 data-nosnippet>834</a>            buffer.observation_ids = scalars.observation_ids;
-<a href=#835 id=835 data-nosnippet>835</a>            buffer.scan_numbers = scalars.scan_numbers;
-<a href=#836 id=836 data-nosnippet>836</a>            buffer.state_ids = scalars.state_ids;
-<a href=#837 id=837 data-nosnippet>837</a>            columns.extend(scalars.reports);
-<a href=#838 id=838 data-nosnippet>838</a>        }
-<a href=#839 id=839 data-nosnippet>839</a>
-<a href=#840 id=840 data-nosnippet>840</a>        validate_source_partition(request, corr_count)<span class="question-mark">?</span>;
-<a href=#841 id=841 data-nosnippet>841</a>        buffer.corr_count = corr_count;
-<a href=#842 id=842 data-nosnippet>842</a>        <span class="kw">let </span>logical_output_bytes = columns
-<a href=#843 id=843 data-nosnippet>843</a>            .iter()
-<a href=#844 id=844 data-nosnippet>844</a>            .map(|column| column.logical_output_bytes)
-<a href=#845 id=845 data-nosnippet>845</a>            .sum::&lt;u64&gt;();
-<a href=#846 id=846 data-nosnippet>846</a>        <span class="kw">let </span>modeled_physical_read_bytes = columns
+<a href=#584 id=584 data-nosnippet>584</a>    <span class="kw">fn </span>read_visibility_columns(
+<a href=#585 id=585 data-nosnippet>585</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#586 id=586 data-nosnippet>586</a>        request: <span class="kw-2">&amp;</span>VisibilityBufferRequest,
+<a href=#587 id=587 data-nosnippet>587</a>        buffer: <span class="kw-2">&amp;mut </span>VisibilityBuffer,
+<a href=#588 id=588 data-nosnippet>588</a>    ) -&gt; MsResult&lt;ParallelVisibilityReads&gt; {
+<a href=#589 id=589 data-nosnippet>589</a>        <span class="kw">let </span>data_existing = buffer.data.take();
+<a href=#590 id=590 data-nosnippet>590</a>        <span class="kw">let </span>flags_existing = buffer.flags.take();
+<a href=#591 id=591 data-nosnippet>591</a>        <span class="kw">let </span>weight_spectrum_existing = buffer.weight_spectrum.take();
+<a href=#592 id=592 data-nosnippet>592</a>        <span class="kw">let </span>uvw_existing = buffer.uvw.take();
+<a href=#593 id=593 data-nosnippet>593</a>        <span class="kw">let </span>scalar_existing = ScalarColumnExistingBuffers {
+<a href=#594 id=594 data-nosnippet>594</a>            antenna1: buffer.antenna1.take(),
+<a href=#595 id=595 data-nosnippet>595</a>            antenna2: buffer.antenna2.take(),
+<a href=#596 id=596 data-nosnippet>596</a>            data_desc_ids: buffer.data_desc_ids.take(),
+<a href=#597 id=597 data-nosnippet>597</a>            field_ids: buffer.field_ids.take(),
+<a href=#598 id=598 data-nosnippet>598</a>            flag_row: buffer.flag_row.take(),
+<a href=#599 id=599 data-nosnippet>599</a>            time: buffer.time.take(),
+<a href=#600 id=600 data-nosnippet>600</a>            interval: buffer.interval.take(),
+<a href=#601 id=601 data-nosnippet>601</a>            exposure: buffer.exposure.take(),
+<a href=#602 id=602 data-nosnippet>602</a>            array_ids: buffer.array_ids.take(),
+<a href=#603 id=603 data-nosnippet>603</a>            observation_ids: buffer.observation_ids.take(),
+<a href=#604 id=604 data-nosnippet>604</a>            scan_numbers: buffer.scan_numbers.take(),
+<a href=#605 id=605 data-nosnippet>605</a>            state_ids: buffer.state_ids.take(),
+<a href=#606 id=606 data-nosnippet>606</a>        };
+<a href=#607 id=607 data-nosnippet>607</a>        <span class="kw">let </span>weights_existing = buffer.weights.take();
+<a href=#608 id=608 data-nosnippet>608</a>        <span class="kw">let </span>read_weight_spectrum = request.include_weight_spectrum
+<a href=#609 id=609 data-nosnippet>609</a>            &amp;&amp; main_table_has_column(<span class="self">self</span>.main_table(), <span class="string">"WEIGHT_SPECTRUM"</span>);
+<a href=#610 id=610 data-nosnippet>610</a>        <span class="kw">if </span>request.include_weight_spectrum &amp;&amp; !read_weight_spectrum {
+<a href=#611 id=611 data-nosnippet>611</a>            buffer.weight_spectrum = <span class="prelude-val">None</span>;
+<a href=#612 id=612 data-nosnippet>612</a>        }
+<a href=#613 id=613 data-nosnippet>613</a>        <span class="kw">let </span>read_scalars = request.include_antenna_ids
+<a href=#614 id=614 data-nosnippet>614</a>            || request.include_data_desc_ids
+<a href=#615 id=615 data-nosnippet>615</a>            || request.include_field_ids
+<a href=#616 id=616 data-nosnippet>616</a>            || request.include_flag_row
+<a href=#617 id=617 data-nosnippet>617</a>            || request.include_time
+<a href=#618 id=618 data-nosnippet>618</a>            || request.include_interval
+<a href=#619 id=619 data-nosnippet>619</a>            || request.include_exposure
+<a href=#620 id=620 data-nosnippet>620</a>            || request.include_array_ids
+<a href=#621 id=621 data-nosnippet>621</a>            || request.include_observation_ids
+<a href=#622 id=622 data-nosnippet>622</a>            || request.include_scan_numbers
+<a href=#623 id=623 data-nosnippet>623</a>            || request.include_state_ids;
+<a href=#624 id=624 data-nosnippet>624</a>
+<a href=#625 id=625 data-nosnippet>625</a>        <span class="kw">let </span>dispatch = tracing::dispatcher::get_default(Clone::clone);
+<a href=#626 id=626 data-nosnippet>626</a>        thread::scope(|scope| {
+<a href=#627 id=627 data-nosnippet>627</a>            <span class="kw">let </span>data_handle = request.include_data.then(|| {
+<a href=#628 id=628 data-nosnippet>628</a>                <span class="kw">let </span>dispatch = <span class="kw-2">&amp;</span>dispatch;
+<a href=#629 id=629 data-nosnippet>629</a>                scope.spawn(<span class="kw">move </span>|| {
+<a href=#630 id=630 data-nosnippet>630</a>                    tracing::dispatcher::with_default(dispatch, || {
+<a href=#631 id=631 data-nosnippet>631</a>                        <span class="kw">let </span>started = Instant::now();
+<a href=#632 id=632 data-nosnippet>632</a>                        read_complex_channel_column(
+<a href=#633 id=633 data-nosnippet>633</a>                            <span class="self">self</span>,
+<a href=#634 id=634 data-nosnippet>634</a>                            request.data_column.name(),
+<a href=#635 id=635 data-nosnippet>635</a>                            <span class="kw-2">&amp;</span>request.row_indices,
+<a href=#636 id=636 data-nosnippet>636</a>                            request.channel_start,
+<a href=#637 id=637 data-nosnippet>637</a>                            request.channel_count,
+<a href=#638 id=638 data-nosnippet>638</a>                            data_existing,
+<a href=#639 id=639 data-nosnippet>639</a>                        )
+<a href=#640 id=640 data-nosnippet>640</a>                        .map(|result| (result, started.elapsed()))
+<a href=#641 id=641 data-nosnippet>641</a>                    })
+<a href=#642 id=642 data-nosnippet>642</a>                })
+<a href=#643 id=643 data-nosnippet>643</a>            });
+<a href=#644 id=644 data-nosnippet>644</a>            <span class="kw">let </span>flags_handle = request.include_flags.then(|| {
+<a href=#645 id=645 data-nosnippet>645</a>                <span class="kw">let </span>dispatch = <span class="kw-2">&amp;</span>dispatch;
+<a href=#646 id=646 data-nosnippet>646</a>                scope.spawn(<span class="kw">move </span>|| {
+<a href=#647 id=647 data-nosnippet>647</a>                    tracing::dispatcher::with_default(dispatch, || {
+<a href=#648 id=648 data-nosnippet>648</a>                        <span class="kw">let </span>started = Instant::now();
+<a href=#649 id=649 data-nosnippet>649</a>                        read_bool_channel_column(
+<a href=#650 id=650 data-nosnippet>650</a>                            <span class="self">self</span>,
+<a href=#651 id=651 data-nosnippet>651</a>                            <span class="string">"FLAG"</span>,
+<a href=#652 id=652 data-nosnippet>652</a>                            <span class="kw-2">&amp;</span>request.row_indices,
+<a href=#653 id=653 data-nosnippet>653</a>                            request.channel_start,
+<a href=#654 id=654 data-nosnippet>654</a>                            request.channel_count,
+<a href=#655 id=655 data-nosnippet>655</a>                            flags_existing,
+<a href=#656 id=656 data-nosnippet>656</a>                        )
+<a href=#657 id=657 data-nosnippet>657</a>                        .map(|result| (result, started.elapsed()))
+<a href=#658 id=658 data-nosnippet>658</a>                    })
+<a href=#659 id=659 data-nosnippet>659</a>                })
+<a href=#660 id=660 data-nosnippet>660</a>            });
+<a href=#661 id=661 data-nosnippet>661</a>            <span class="kw">let </span>weights_handle = request.include_weights.then(|| {
+<a href=#662 id=662 data-nosnippet>662</a>                <span class="kw">let </span>dispatch = <span class="kw-2">&amp;</span>dispatch;
+<a href=#663 id=663 data-nosnippet>663</a>                scope.spawn(<span class="kw">move </span>|| {
+<a href=#664 id=664 data-nosnippet>664</a>                    tracing::dispatcher::with_default(dispatch, || {
+<a href=#665 id=665 data-nosnippet>665</a>                        <span class="kw">let </span>started = Instant::now();
+<a href=#666 id=666 data-nosnippet>666</a>                        read_float_row_column(
+<a href=#667 id=667 data-nosnippet>667</a>                            <span class="self">self</span>,
+<a href=#668 id=668 data-nosnippet>668</a>                            <span class="string">"WEIGHT"</span>,
+<a href=#669 id=669 data-nosnippet>669</a>                            <span class="kw-2">&amp;</span>request.row_indices,
+<a href=#670 id=670 data-nosnippet>670</a>                            weights_existing,
+<a href=#671 id=671 data-nosnippet>671</a>                        )
+<a href=#672 id=672 data-nosnippet>672</a>                        .map(|result| (result, started.elapsed()))
+<a href=#673 id=673 data-nosnippet>673</a>                    })
+<a href=#674 id=674 data-nosnippet>674</a>                })
+<a href=#675 id=675 data-nosnippet>675</a>            });
+<a href=#676 id=676 data-nosnippet>676</a>            <span class="kw">let </span>weight_spectrum_handle = read_weight_spectrum.then(|| {
+<a href=#677 id=677 data-nosnippet>677</a>                <span class="kw">let </span>dispatch = <span class="kw-2">&amp;</span>dispatch;
+<a href=#678 id=678 data-nosnippet>678</a>                scope.spawn(<span class="kw">move </span>|| {
+<a href=#679 id=679 data-nosnippet>679</a>                    tracing::dispatcher::with_default(dispatch, || {
+<a href=#680 id=680 data-nosnippet>680</a>                        <span class="kw">let </span>started = Instant::now();
+<a href=#681 id=681 data-nosnippet>681</a>                        read_float_channel_column(
+<a href=#682 id=682 data-nosnippet>682</a>                            <span class="self">self</span>,
+<a href=#683 id=683 data-nosnippet>683</a>                            <span class="string">"WEIGHT_SPECTRUM"</span>,
+<a href=#684 id=684 data-nosnippet>684</a>                            <span class="kw-2">&amp;</span>request.row_indices,
+<a href=#685 id=685 data-nosnippet>685</a>                            request.channel_start,
+<a href=#686 id=686 data-nosnippet>686</a>                            request.channel_count,
+<a href=#687 id=687 data-nosnippet>687</a>                            weight_spectrum_existing,
+<a href=#688 id=688 data-nosnippet>688</a>                        )
+<a href=#689 id=689 data-nosnippet>689</a>                        .map(|result| (result, started.elapsed()))
+<a href=#690 id=690 data-nosnippet>690</a>                    })
+<a href=#691 id=691 data-nosnippet>691</a>                })
+<a href=#692 id=692 data-nosnippet>692</a>            });
+<a href=#693 id=693 data-nosnippet>693</a>            <span class="kw">let </span>uvw_handle = request.include_uvw.then(|| {
+<a href=#694 id=694 data-nosnippet>694</a>                <span class="kw">let </span>dispatch = <span class="kw-2">&amp;</span>dispatch;
+<a href=#695 id=695 data-nosnippet>695</a>                scope.spawn(<span class="kw">move </span>|| {
+<a href=#696 id=696 data-nosnippet>696</a>                    tracing::dispatcher::with_default(dispatch, || {
+<a href=#697 id=697 data-nosnippet>697</a>                        <span class="kw">let </span>started = Instant::now();
+<a href=#698 id=698 data-nosnippet>698</a>                        read_uvw_column(<span class="self">self</span>, <span class="kw-2">&amp;</span>request.row_indices, uvw_existing)
+<a href=#699 id=699 data-nosnippet>699</a>                            .map(|result| (result, started.elapsed()))
+<a href=#700 id=700 data-nosnippet>700</a>                    })
+<a href=#701 id=701 data-nosnippet>701</a>                })
+<a href=#702 id=702 data-nosnippet>702</a>            });
+<a href=#703 id=703 data-nosnippet>703</a>            <span class="kw">let </span>scalar_handle = read_scalars.then(|| {
+<a href=#704 id=704 data-nosnippet>704</a>                <span class="kw">let </span>dispatch = <span class="kw-2">&amp;</span>dispatch;
+<a href=#705 id=705 data-nosnippet>705</a>                scope.spawn(<span class="kw">move </span>|| {
+<a href=#706 id=706 data-nosnippet>706</a>                    tracing::dispatcher::with_default(dispatch, || {
+<a href=#707 id=707 data-nosnippet>707</a>                        <span class="kw">let </span>started = Instant::now();
+<a href=#708 id=708 data-nosnippet>708</a>                        read_scalar_columns(<span class="self">self</span>, request, scalar_existing)
+<a href=#709 id=709 data-nosnippet>709</a>                            .map(|result| (result, started.elapsed()))
+<a href=#710 id=710 data-nosnippet>710</a>                    })
+<a href=#711 id=711 data-nosnippet>711</a>                })
+<a href=#712 id=712 data-nosnippet>712</a>            });
+<a href=#713 id=713 data-nosnippet>713</a>            <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, MsError&gt;(ParallelVisibilityReads {
+<a href=#714 id=714 data-nosnippet>714</a>                data: join_visibility_buffer_worker(data_handle)<span class="question-mark">?</span>,
+<a href=#715 id=715 data-nosnippet>715</a>                flags: join_visibility_buffer_worker(flags_handle)<span class="question-mark">?</span>,
+<a href=#716 id=716 data-nosnippet>716</a>                weights: join_visibility_buffer_worker(weights_handle)<span class="question-mark">?</span>,
+<a href=#717 id=717 data-nosnippet>717</a>                weight_spectrum: join_visibility_buffer_worker(weight_spectrum_handle)<span class="question-mark">?</span>,
+<a href=#718 id=718 data-nosnippet>718</a>                uvw: join_visibility_buffer_worker(uvw_handle)<span class="question-mark">?</span>,
+<a href=#719 id=719 data-nosnippet>719</a>                scalars: join_visibility_buffer_worker(scalar_handle)<span class="question-mark">?</span>,
+<a href=#720 id=720 data-nosnippet>720</a>            })
+<a href=#721 id=721 data-nosnippet>721</a>        })
+<a href=#722 id=722 data-nosnippet>722</a>    }
+<a href=#723 id=723 data-nosnippet>723</a>
+<a href=#724 id=724 data-nosnippet>724</a>    <span class="doccomment">/// Fill caller-owned columnar visibility buffers for selected rows/channels.
+<a href=#725 id=725 data-nosnippet>725</a>    ///
+<a href=#726 id=726 data-nosnippet>726</a>    /// Channelized arrays (`DATA`, `FLAG`, and `WEIGHT_SPECTRUM`) use the
+<a href=#727 id=727 data-nosnippet>727</a>    /// table layer's typed selected-channel API. Complex visibility samples and
+<a href=#728 id=728 data-nosnippet>728</a>    /// per-channel flags/weights are laid out as `[channel][row][corr]` so
+<a href=#729 id=729 data-nosnippet>729</a>    /// plane-oriented imaging code can scan one output channel group without a
+<a href=#730 id=730 data-nosnippet>730</a>    /// per-row structure penalty.
+<a href=#731 id=731 data-nosnippet>731</a>    </span><span class="kw">pub fn </span>fill_visibility_buffer(
+<a href=#732 id=732 data-nosnippet>732</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#733 id=733 data-nosnippet>733</a>        request: <span class="kw-2">&amp;</span>VisibilityBufferRequest,
+<a href=#734 id=734 data-nosnippet>734</a>        buffer: <span class="kw-2">&amp;mut </span>VisibilityBuffer,
+<a href=#735 id=735 data-nosnippet>735</a>    ) -&gt; MsResult&lt;VisibilityBufferFillReport&gt; {
+<a href=#736 id=736 data-nosnippet>736</a>        <span class="kw">if </span>request.channel_count == <span class="number">0 </span>{
+<a href=#737 id=737 data-nosnippet>737</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(MsError::InvalidInput(
+<a href=#738 id=738 data-nosnippet>738</a>                <span class="string">"channel_count must be greater than zero"</span>.to_string(),
+<a href=#739 id=739 data-nosnippet>739</a>            ));
+<a href=#740 id=740 data-nosnippet>740</a>        }
+<a href=#741 id=741 data-nosnippet>741</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>row_index <span class="kw">in </span><span class="kw-2">&amp;</span>request.row_indices {
+<a href=#742 id=742 data-nosnippet>742</a>            <span class="kw">if </span>row_index &gt;= <span class="self">self</span>.row_count() {
+<a href=#743 id=743 data-nosnippet>743</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(MsError::InvalidIndex {
+<a href=#744 id=744 data-nosnippet>744</a>                    index: row_index,
+<a href=#745 id=745 data-nosnippet>745</a>                    max: <span class="self">self</span>.row_count(),
+<a href=#746 id=746 data-nosnippet>746</a>                    context: <span class="string">"main-table row index"</span>.to_string(),
+<a href=#747 id=747 data-nosnippet>747</a>                });
+<a href=#748 id=748 data-nosnippet>748</a>            }
+<a href=#749 id=749 data-nosnippet>749</a>        }
+<a href=#750 id=750 data-nosnippet>750</a>
+<a href=#751 id=751 data-nosnippet>751</a>        <span class="kw">let </span>total_started = Instant::now();
+<a href=#752 id=752 data-nosnippet>752</a>        <span class="kw">let </span>capacity_before = collect_capacities(buffer);
+<a href=#753 id=753 data-nosnippet>753</a>        <span class="kw">let </span><span class="kw-2">mut </span>explicit_adaptation_copy_bytes =
+<a href=#754 id=754 data-nosnippet>754</a>            u64::try_from(request.row_indices.len().saturating_mul(size_of::&lt;usize&gt;()))
+<a href=#755 id=755 data-nosnippet>755</a>                .unwrap_or(u64::MAX);
+<a href=#756 id=756 data-nosnippet>756</a>        <span class="kw">let </span><span class="kw-2">mut </span>timings = VisibilityBufferTimings::default();
+<a href=#757 id=757 data-nosnippet>757</a>        <span class="kw">let </span><span class="kw-2">mut </span>columns = Vec::new();
+<a href=#758 id=758 data-nosnippet>758</a>        buffer.clear_for_request(request);
+<a href=#759 id=759 data-nosnippet>759</a>
+<a href=#760 id=760 data-nosnippet>760</a>        <span class="kw">let </span>parallel_reads = <span class="self">self</span>.read_visibility_columns(request, buffer)<span class="question-mark">?</span>;
+<a href=#761 id=761 data-nosnippet>761</a>
+<a href=#762 id=762 data-nosnippet>762</a>        <span class="kw">let </span><span class="kw-2">mut </span>corr_count = <span class="number">0usize</span>;
+<a href=#763 id=763 data-nosnippet>763</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(((data, row_corr_count, report), elapsed)) = parallel_reads.data {
+<a href=#764 id=764 data-nosnippet>764</a>            timings.data_ns = elapsed_ns(elapsed);
+<a href=#765 id=765 data-nosnippet>765</a>            corr_count = merge_corr_count(corr_count, row_corr_count)<span class="question-mark">?</span>;
+<a href=#766 id=766 data-nosnippet>766</a>            buffer.data = <span class="prelude-val">Some</span>(data);
+<a href=#767 id=767 data-nosnippet>767</a>            columns.push(report);
+<a href=#768 id=768 data-nosnippet>768</a>        }
+<a href=#769 id=769 data-nosnippet>769</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(((flags, row_corr_count, report), elapsed)) = parallel_reads.flags {
+<a href=#770 id=770 data-nosnippet>770</a>            timings.flags_ns = elapsed_ns(elapsed);
+<a href=#771 id=771 data-nosnippet>771</a>            corr_count = merge_corr_count(corr_count, row_corr_count)<span class="question-mark">?</span>;
+<a href=#772 id=772 data-nosnippet>772</a>            buffer.flags = <span class="prelude-val">Some</span>(flags);
+<a href=#773 id=773 data-nosnippet>773</a>            columns.push(report);
+<a href=#774 id=774 data-nosnippet>774</a>        }
+<a href=#775 id=775 data-nosnippet>775</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(((weights, row_corr_count, report, copied_bytes), elapsed)) =
+<a href=#776 id=776 data-nosnippet>776</a>            parallel_reads.weights
+<a href=#777 id=777 data-nosnippet>777</a>        {
+<a href=#778 id=778 data-nosnippet>778</a>            timings.weights_ns = elapsed_ns(elapsed);
+<a href=#779 id=779 data-nosnippet>779</a>            corr_count = merge_corr_count(corr_count, row_corr_count)<span class="question-mark">?</span>;
+<a href=#780 id=780 data-nosnippet>780</a>            buffer.weights = <span class="prelude-val">Some</span>(weights);
+<a href=#781 id=781 data-nosnippet>781</a>            explicit_adaptation_copy_bytes = explicit_adaptation_copy_bytes
+<a href=#782 id=782 data-nosnippet>782</a>                .checked_add(copied_bytes)
+<a href=#783 id=783 data-nosnippet>783</a>                .ok_or_else(|| {
+<a href=#784 id=784 data-nosnippet>784</a>                    invalid_input(<span class="string">"visibility adaptation copy bytes overflow"</span>.to_string())
+<a href=#785 id=785 data-nosnippet>785</a>                })<span class="question-mark">?</span>;
+<a href=#786 id=786 data-nosnippet>786</a>            columns.push(report);
+<a href=#787 id=787 data-nosnippet>787</a>        }
+<a href=#788 id=788 data-nosnippet>788</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>((weights, elapsed)) = parallel_reads.weight_spectrum {
+<a href=#789 id=789 data-nosnippet>789</a>            timings.weight_spectrum_ns = elapsed_ns(elapsed);
+<a href=#790 id=790 data-nosnippet>790</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>((weights, row_corr_count, report, copied_bytes)) = weights {
+<a href=#791 id=791 data-nosnippet>791</a>                <span class="macro">debug_assert_eq!</span>(copied_bytes, <span class="number">0</span>);
+<a href=#792 id=792 data-nosnippet>792</a>                corr_count = merge_corr_count(corr_count, row_corr_count)<span class="question-mark">?</span>;
+<a href=#793 id=793 data-nosnippet>793</a>                buffer.weight_spectrum = <span class="prelude-val">Some</span>(weights);
+<a href=#794 id=794 data-nosnippet>794</a>                columns.push(report);
+<a href=#795 id=795 data-nosnippet>795</a>            }
+<a href=#796 id=796 data-nosnippet>796</a>        }
+<a href=#797 id=797 data-nosnippet>797</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(((uvw, report), elapsed)) = parallel_reads.uvw {
+<a href=#798 id=798 data-nosnippet>798</a>            timings.uvw_ns = elapsed_ns(elapsed);
+<a href=#799 id=799 data-nosnippet>799</a>            explicit_adaptation_copy_bytes = explicit_adaptation_copy_bytes
+<a href=#800 id=800 data-nosnippet>800</a>                .checked_add(report.logical_output_bytes)
+<a href=#801 id=801 data-nosnippet>801</a>                .ok_or_else(|| {
+<a href=#802 id=802 data-nosnippet>802</a>                    invalid_input(<span class="string">"visibility adaptation copy bytes overflow"</span>.to_string())
+<a href=#803 id=803 data-nosnippet>803</a>                })<span class="question-mark">?</span>;
+<a href=#804 id=804 data-nosnippet>804</a>            buffer.uvw = <span class="prelude-val">Some</span>(uvw);
+<a href=#805 id=805 data-nosnippet>805</a>            columns.push(report);
+<a href=#806 id=806 data-nosnippet>806</a>        }
+<a href=#807 id=807 data-nosnippet>807</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>((scalars, elapsed)) = parallel_reads.scalars {
+<a href=#808 id=808 data-nosnippet>808</a>            timings.scalar_ns = elapsed_ns(elapsed);
+<a href=#809 id=809 data-nosnippet>809</a>            explicit_adaptation_copy_bytes = scalars.reports.iter().try_fold(
+<a href=#810 id=810 data-nosnippet>810</a>                explicit_adaptation_copy_bytes,
+<a href=#811 id=811 data-nosnippet>811</a>                |total, report| {
+<a href=#812 id=812 data-nosnippet>812</a>                    <span class="kw">if </span>scalar_output_reuses_retained_buffer(
+<a href=#813 id=813 data-nosnippet>813</a>                        report.column.as_str(),
+<a href=#814 id=814 data-nosnippet>814</a>                        request.row_indices.len(),
+<a href=#815 id=815 data-nosnippet>815</a>                        <span class="kw-2">&amp;</span>capacity_before,
+<a href=#816 id=816 data-nosnippet>816</a>                    ) {
+<a href=#817 id=817 data-nosnippet>817</a>                        total
+<a href=#818 id=818 data-nosnippet>818</a>                            .checked_add(report.logical_output_bytes)
+<a href=#819 id=819 data-nosnippet>819</a>                            .ok_or_else(|| {
+<a href=#820 id=820 data-nosnippet>820</a>                                invalid_input(
+<a href=#821 id=821 data-nosnippet>821</a>                                    <span class="string">"visibility adaptation copy bytes overflow"</span>.to_string(),
+<a href=#822 id=822 data-nosnippet>822</a>                                )
+<a href=#823 id=823 data-nosnippet>823</a>                            })
+<a href=#824 id=824 data-nosnippet>824</a>                    } <span class="kw">else </span>{
+<a href=#825 id=825 data-nosnippet>825</a>                        <span class="prelude-val">Ok</span>(total)
+<a href=#826 id=826 data-nosnippet>826</a>                    }
+<a href=#827 id=827 data-nosnippet>827</a>                },
+<a href=#828 id=828 data-nosnippet>828</a>            )<span class="question-mark">?</span>;
+<a href=#829 id=829 data-nosnippet>829</a>            buffer.antenna1 = scalars.antenna1;
+<a href=#830 id=830 data-nosnippet>830</a>            buffer.antenna2 = scalars.antenna2;
+<a href=#831 id=831 data-nosnippet>831</a>            buffer.data_desc_ids = scalars.data_desc_ids;
+<a href=#832 id=832 data-nosnippet>832</a>            buffer.field_ids = scalars.field_ids;
+<a href=#833 id=833 data-nosnippet>833</a>            buffer.flag_row = scalars.flag_row;
+<a href=#834 id=834 data-nosnippet>834</a>            buffer.time = scalars.time;
+<a href=#835 id=835 data-nosnippet>835</a>            buffer.interval = scalars.interval;
+<a href=#836 id=836 data-nosnippet>836</a>            buffer.exposure = scalars.exposure;
+<a href=#837 id=837 data-nosnippet>837</a>            buffer.array_ids = scalars.array_ids;
+<a href=#838 id=838 data-nosnippet>838</a>            buffer.observation_ids = scalars.observation_ids;
+<a href=#839 id=839 data-nosnippet>839</a>            buffer.scan_numbers = scalars.scan_numbers;
+<a href=#840 id=840 data-nosnippet>840</a>            buffer.state_ids = scalars.state_ids;
+<a href=#841 id=841 data-nosnippet>841</a>            columns.extend(scalars.reports);
+<a href=#842 id=842 data-nosnippet>842</a>        }
+<a href=#843 id=843 data-nosnippet>843</a>
+<a href=#844 id=844 data-nosnippet>844</a>        validate_source_partition(request, corr_count)<span class="question-mark">?</span>;
+<a href=#845 id=845 data-nosnippet>845</a>        buffer.corr_count = corr_count;
+<a href=#846 id=846 data-nosnippet>846</a>        <span class="kw">let </span>logical_output_bytes = columns
 <a href=#847 id=847 data-nosnippet>847</a>            .iter()
-<a href=#848 id=848 data-nosnippet>848</a>            .map(|column| column.modeled_physical_read_bytes)
+<a href=#848 id=848 data-nosnippet>848</a>            .map(|column| column.logical_output_bytes)
 <a href=#849 id=849 data-nosnippet>849</a>            .sum::&lt;u64&gt;();
-<a href=#850 id=850 data-nosnippet>850</a>        <span class="kw">let </span>capacity_after = collect_capacities(buffer);
-<a href=#851 id=851 data-nosnippet>851</a>        <span class="kw">let </span>allocation = allocation_report(capacity_before, capacity_after);
-<a href=#852 id=852 data-nosnippet>852</a>        timings.total_ns = elapsed_ns(total_started.elapsed());
-<a href=#853 id=853 data-nosnippet>853</a>
-<a href=#854 id=854 data-nosnippet>854</a>        <span class="prelude-val">Ok</span>(VisibilityBufferFillReport {
-<a href=#855 id=855 data-nosnippet>855</a>            row_count: request.row_indices.len(),
-<a href=#856 id=856 data-nosnippet>856</a>            channel_start: request.channel_start,
-<a href=#857 id=857 data-nosnippet>857</a>            channel_count: request.channel_count,
-<a href=#858 id=858 data-nosnippet>858</a>            corr_count,
-<a href=#859 id=859 data-nosnippet>859</a>            data_column: request.data_column.name().to_string(),
-<a href=#860 id=860 data-nosnippet>860</a>            timings,
-<a href=#861 id=861 data-nosnippet>861</a>            logical_output_bytes,
-<a href=#862 id=862 data-nosnippet>862</a>            modeled_physical_read_bytes,
-<a href=#863 id=863 data-nosnippet>863</a>            explicit_adaptation_copy_bytes,
-<a href=#864 id=864 data-nosnippet>864</a>            implicit_copy_bytes: <span class="number">0</span>,
-<a href=#865 id=865 data-nosnippet>865</a>            columns,
-<a href=#866 id=866 data-nosnippet>866</a>            allocation,
-<a href=#867 id=867 data-nosnippet>867</a>        })
-<a href=#868 id=868 data-nosnippet>868</a>    }
-<a href=#869 id=869 data-nosnippet>869</a>}
-<a href=#870 id=870 data-nosnippet>870</a>
-<a href=#871 id=871 data-nosnippet>871</a><span class="kw">fn </span>ensure_row_shape(
-<a href=#872 id=872 data-nosnippet>872</a>    column_name: <span class="kw-2">&amp;</span>str,
-<a href=#873 id=873 data-nosnippet>873</a>    row_slot: usize,
-<a href=#874 id=874 data-nosnippet>874</a>    shape: <span class="kw-2">&amp;</span>[usize],
-<a href=#875 id=875 data-nosnippet>875</a>    corr_count: usize,
-<a href=#876 id=876 data-nosnippet>876</a>) -&gt; MsResult&lt;()&gt; {
-<a href=#877 id=877 data-nosnippet>877</a>    <span class="kw">if </span>shape == [corr_count] {
-<a href=#878 id=878 data-nosnippet>878</a>        <span class="prelude-val">Ok</span>(())
-<a href=#879 id=879 data-nosnippet>879</a>    } <span class="kw">else </span>{
-<a href=#880 id=880 data-nosnippet>880</a>        <span class="prelude-val">Err</span>(invalid_input(<span class="macro">format!</span>(
-<a href=#881 id=881 data-nosnippet>881</a>            <span class="string">"{column_name} row {row_slot} shape {shape:?}; expected [{corr_count}]"
-<a href=#882 id=882 data-nosnippet>882</a>        </span>)))
-<a href=#883 id=883 data-nosnippet>883</a>    }
-<a href=#884 id=884 data-nosnippet>884</a>}
-<a href=#885 id=885 data-nosnippet>885</a>
-<a href=#886 id=886 data-nosnippet>886</a><span class="kw">fn </span>channel_row_corr_index(
-<a href=#887 id=887 data-nosnippet>887</a>    channel_slot: usize,
-<a href=#888 id=888 data-nosnippet>888</a>    row_slot: usize,
-<a href=#889 id=889 data-nosnippet>889</a>    corr_slot: usize,
-<a href=#890 id=890 data-nosnippet>890</a>    row_count: usize,
-<a href=#891 id=891 data-nosnippet>891</a>    corr_count: usize,
-<a href=#892 id=892 data-nosnippet>892</a>) -&gt; usize {
-<a href=#893 id=893 data-nosnippet>893</a>    (channel_slot * row_count + row_slot) * corr_count + corr_slot
-<a href=#894 id=894 data-nosnippet>894</a>}
-<a href=#895 id=895 data-nosnippet>895</a>
-<a href=#896 id=896 data-nosnippet>896</a><span class="kw">fn </span>merge_corr_count(current: usize, next: usize) -&gt; MsResult&lt;usize&gt; {
-<a href=#897 id=897 data-nosnippet>897</a>    <span class="kw">if </span>current == <span class="number">0 </span>|| current == next {
-<a href=#898 id=898 data-nosnippet>898</a>        <span class="prelude-val">Ok</span>(next)
-<a href=#899 id=899 data-nosnippet>899</a>    } <span class="kw">else </span>{
-<a href=#900 id=900 data-nosnippet>900</a>        <span class="prelude-val">Err</span>(invalid_input(<span class="macro">format!</span>(
-<a href=#901 id=901 data-nosnippet>901</a>            <span class="string">"correlation count mismatch: {current} versus {next}"
-<a href=#902 id=902 data-nosnippet>902</a>        </span>)))
-<a href=#903 id=903 data-nosnippet>903</a>    }
-<a href=#904 id=904 data-nosnippet>904</a>}
-<a href=#905 id=905 data-nosnippet>905</a>
-<a href=#906 id=906 data-nosnippet>906</a><span class="kw">fn </span>invalid_input(message: String) -&gt; MsError {
-<a href=#907 id=907 data-nosnippet>907</a>    MsError::InvalidInput(message)
+<a href=#850 id=850 data-nosnippet>850</a>        <span class="kw">let </span>modeled_physical_read_bytes = columns
+<a href=#851 id=851 data-nosnippet>851</a>            .iter()
+<a href=#852 id=852 data-nosnippet>852</a>            .map(|column| column.modeled_physical_read_bytes)
+<a href=#853 id=853 data-nosnippet>853</a>            .sum::&lt;u64&gt;();
+<a href=#854 id=854 data-nosnippet>854</a>        <span class="kw">let </span>capacity_after = collect_capacities(buffer);
+<a href=#855 id=855 data-nosnippet>855</a>        <span class="kw">let </span>allocation = allocation_report(capacity_before, capacity_after);
+<a href=#856 id=856 data-nosnippet>856</a>        timings.total_ns = elapsed_ns(total_started.elapsed());
+<a href=#857 id=857 data-nosnippet>857</a>
+<a href=#858 id=858 data-nosnippet>858</a>        <span class="prelude-val">Ok</span>(VisibilityBufferFillReport {
+<a href=#859 id=859 data-nosnippet>859</a>            row_count: request.row_indices.len(),
+<a href=#860 id=860 data-nosnippet>860</a>            channel_start: request.channel_start,
+<a href=#861 id=861 data-nosnippet>861</a>            channel_count: request.channel_count,
+<a href=#862 id=862 data-nosnippet>862</a>            corr_count,
+<a href=#863 id=863 data-nosnippet>863</a>            data_column: request.data_column.name().to_string(),
+<a href=#864 id=864 data-nosnippet>864</a>            timings,
+<a href=#865 id=865 data-nosnippet>865</a>            logical_output_bytes,
+<a href=#866 id=866 data-nosnippet>866</a>            modeled_physical_read_bytes,
+<a href=#867 id=867 data-nosnippet>867</a>            explicit_adaptation_copy_bytes,
+<a href=#868 id=868 data-nosnippet>868</a>            implicit_copy_bytes: <span class="number">0</span>,
+<a href=#869 id=869 data-nosnippet>869</a>            columns,
+<a href=#870 id=870 data-nosnippet>870</a>            allocation,
+<a href=#871 id=871 data-nosnippet>871</a>        })
+<a href=#872 id=872 data-nosnippet>872</a>    }
+<a href=#873 id=873 data-nosnippet>873</a>}
+<a href=#874 id=874 data-nosnippet>874</a>
+<a href=#875 id=875 data-nosnippet>875</a><span class="kw">fn </span>ensure_row_shape(
+<a href=#876 id=876 data-nosnippet>876</a>    column_name: <span class="kw-2">&amp;</span>str,
+<a href=#877 id=877 data-nosnippet>877</a>    row_slot: usize,
+<a href=#878 id=878 data-nosnippet>878</a>    shape: <span class="kw-2">&amp;</span>[usize],
+<a href=#879 id=879 data-nosnippet>879</a>    corr_count: usize,
+<a href=#880 id=880 data-nosnippet>880</a>) -&gt; MsResult&lt;()&gt; {
+<a href=#881 id=881 data-nosnippet>881</a>    <span class="kw">if </span>shape == [corr_count] {
+<a href=#882 id=882 data-nosnippet>882</a>        <span class="prelude-val">Ok</span>(())
+<a href=#883 id=883 data-nosnippet>883</a>    } <span class="kw">else </span>{
+<a href=#884 id=884 data-nosnippet>884</a>        <span class="prelude-val">Err</span>(invalid_input(<span class="macro">format!</span>(
+<a href=#885 id=885 data-nosnippet>885</a>            <span class="string">"{column_name} row {row_slot} shape {shape:?}; expected [{corr_count}]"
+<a href=#886 id=886 data-nosnippet>886</a>        </span>)))
+<a href=#887 id=887 data-nosnippet>887</a>    }
+<a href=#888 id=888 data-nosnippet>888</a>}
+<a href=#889 id=889 data-nosnippet>889</a>
+<a href=#890 id=890 data-nosnippet>890</a><span class="kw">fn </span>channel_row_corr_index(
+<a href=#891 id=891 data-nosnippet>891</a>    channel_slot: usize,
+<a href=#892 id=892 data-nosnippet>892</a>    row_slot: usize,
+<a href=#893 id=893 data-nosnippet>893</a>    corr_slot: usize,
+<a href=#894 id=894 data-nosnippet>894</a>    row_count: usize,
+<a href=#895 id=895 data-nosnippet>895</a>    corr_count: usize,
+<a href=#896 id=896 data-nosnippet>896</a>) -&gt; usize {
+<a href=#897 id=897 data-nosnippet>897</a>    (channel_slot * row_count + row_slot) * corr_count + corr_slot
+<a href=#898 id=898 data-nosnippet>898</a>}
+<a href=#899 id=899 data-nosnippet>899</a>
+<a href=#900 id=900 data-nosnippet>900</a><span class="kw">fn </span>merge_corr_count(current: usize, next: usize) -&gt; MsResult&lt;usize&gt; {
+<a href=#901 id=901 data-nosnippet>901</a>    <span class="kw">if </span>current == <span class="number">0 </span>|| current == next {
+<a href=#902 id=902 data-nosnippet>902</a>        <span class="prelude-val">Ok</span>(next)
+<a href=#903 id=903 data-nosnippet>903</a>    } <span class="kw">else </span>{
+<a href=#904 id=904 data-nosnippet>904</a>        <span class="prelude-val">Err</span>(invalid_input(<span class="macro">format!</span>(
+<a href=#905 id=905 data-nosnippet>905</a>            <span class="string">"correlation count mismatch: {current} versus {next}"
+<a href=#906 id=906 data-nosnippet>906</a>        </span>)))
+<a href=#907 id=907 data-nosnippet>907</a>    }
 <a href=#908 id=908 data-nosnippet>908</a>}
 <a href=#909 id=909 data-nosnippet>909</a>
-<a href=#910 id=910 data-nosnippet>910</a><span class="kw">fn </span>column_type_error(column_name: <span class="kw-2">&amp;</span>str, expected: <span class="kw-2">&amp;</span>str, found: PrimitiveType) -&gt; MsError {
-<a href=#911 id=911 data-nosnippet>911</a>    MsError::ColumnTypeMismatch {
-<a href=#912 id=912 data-nosnippet>912</a>        column: column_name.to_string(),
-<a href=#913 id=913 data-nosnippet>913</a>        table: <span class="string">"MAIN"</span>.to_string(),
-<a href=#914 id=914 data-nosnippet>914</a>        expected: expected.to_string(),
-<a href=#915 id=915 data-nosnippet>915</a>        found: <span class="macro">format!</span>(<span class="string">"{found:?}"</span>),
-<a href=#916 id=916 data-nosnippet>916</a>    }
-<a href=#917 id=917 data-nosnippet>917</a>}
-<a href=#918 id=918 data-nosnippet>918</a>
-<a href=#919 id=919 data-nosnippet>919</a><span class="attr">#[cfg(test)]
-<a href=#920 id=920 data-nosnippet>920</a></span><span class="kw">mod </span>tests;
+<a href=#910 id=910 data-nosnippet>910</a><span class="kw">fn </span>invalid_input(message: String) -&gt; MsError {
+<a href=#911 id=911 data-nosnippet>911</a>    MsError::InvalidInput(message)
+<a href=#912 id=912 data-nosnippet>912</a>}
+<a href=#913 id=913 data-nosnippet>913</a>
+<a href=#914 id=914 data-nosnippet>914</a><span class="kw">fn </span>column_type_error(column_name: <span class="kw-2">&amp;</span>str, expected: <span class="kw-2">&amp;</span>str, found: PrimitiveType) -&gt; MsError {
+<a href=#915 id=915 data-nosnippet>915</a>    MsError::ColumnTypeMismatch {
+<a href=#916 id=916 data-nosnippet>916</a>        column: column_name.to_string(),
+<a href=#917 id=917 data-nosnippet>917</a>        table: <span class="string">"MAIN"</span>.to_string(),
+<a href=#918 id=918 data-nosnippet>918</a>        expected: expected.to_string(),
+<a href=#919 id=919 data-nosnippet>919</a>        found: <span class="macro">format!</span>(<span class="string">"{found:?}"</span>),
+<a href=#920 id=920 data-nosnippet>920</a>    }
+<a href=#921 id=921 data-nosnippet>921</a>}
+<a href=#922 id=922 data-nosnippet>922</a>
+<a href=#923 id=923 data-nosnippet>923</a><span class="attr">#[cfg(test)]
+<a href=#924 id=924 data-nosnippet>924</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

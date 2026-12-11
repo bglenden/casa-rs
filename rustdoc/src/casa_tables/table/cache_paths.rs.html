@@ -243,7 +243,7 @@
 <a href=#243 id=243 data-nosnippet>243</a>        <span class="kw">for _ in </span><span class="number">0</span>..<span class="number">128 </span>{
 <a href=#244 id=244 data-nosnippet>244</a>            <span class="kw">match </span>read_table_link(<span class="kw-2">&amp;</span>next.join(TABLE_CONTROL_FILE))<span class="question-mark">? </span>{
 <a href=#245 id=245 data-nosnippet>245</a>                TableLink::Plain =&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="bool-val">false</span>),
-<a href=#246 id=246 data-nosnippet>246</a>                TableLink::Reference(parent) =&gt; {
+<a href=#246 id=246 data-nosnippet>246</a>                TableLink::Reference { parent, .. } =&gt; {
 <a href=#247 id=247 data-nosnippet>247</a>                    next = table_cache_name(<span class="kw-2">&amp;</span>add_directory_for_link(<span class="kw-2">&amp;</span>parent, <span class="kw-2">&amp;</span>next))<span class="question-mark">?</span>;
 <a href=#248 id=248 data-nosnippet>248</a>                }
 <a href=#249 id=249 data-nosnippet>249</a>                TableLink::Concatenation =&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="bool-val">true</span>),

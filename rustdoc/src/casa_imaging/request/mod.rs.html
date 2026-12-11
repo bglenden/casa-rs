@@ -100,8 +100,8 @@
 <a href=#100 id=100 data-nosnippet>100</a>    <span class="doccomment">/// A CASA outlier file naming further image domains.
 <a href=#101 id=101 data-nosnippet>101</a>    </span><span class="attr">#[serde(deserialize_with = <span class="string">"optional"</span>)]
 <a href=#102 id=102 data-nosnippet>102</a>    </span><span class="kw">pub </span>outlierfile: <span class="prelude-ty">Option</span>&lt;PathBuf&gt;,
-<a href=#103 id=103 data-nosnippet>103</a>    <span class="doccomment">/// The `FIELD_ID` whose phase centre is the image centre, a field of the
-<a href=#104 id=104 data-nosnippet>104</a>    /// first MeasurementSet imaged, as CASA's `defineImage` reads it.
+<a href=#103 id=103 data-nosnippet>103</a>    <span class="doccomment">/// The `FIELD_ID` whose phase direction sets the image centre. It may
+<a href=#104 id=104 data-nosnippet>104</a>    /// name a FIELD row outside the visibility selection.
 <a href=#105 id=105 data-nosnippet>105</a>    </span><span class="attr">#[serde(deserialize_with = <span class="string">"optional"</span>)]
 <a href=#106 id=106 data-nosnippet>106</a>    </span><span class="kw">pub </span>phasecenter_field: <span class="prelude-ty">Option</span>&lt;i32&gt;,
 <a href=#107 id=107 data-nosnippet>107</a>    <span class="doccomment">/// The selected `DATA_DESC_ID` of every MeasurementSet.
