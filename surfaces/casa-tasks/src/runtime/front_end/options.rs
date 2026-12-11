@@ -88,8 +88,8 @@ impl TaskCommandLine {
         let source = source.unwrap_or(BaseSource::Defaults);
         let workspace = workspace
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let overrides = if run && bundle.surface.id() == "tclean" {
-            super::required_paths::tclean_overrides(bundle, &parameter_args, &workspace, &source)?
+        let overrides = if run {
+            super::required_paths::run_overrides(bundle, &parameter_args, &workspace, &source)?
         } else {
             parse_parameter_cli_overrides(bundle, &parameter_args)?
         };

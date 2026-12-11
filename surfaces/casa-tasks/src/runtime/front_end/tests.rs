@@ -1251,3 +1251,50 @@ fn json_run_typed_variant_preserves_combined_refusals_and_duplicate_guard() {
         request["values"]["hdvalue"] = json!(1);
     }
 }
+
+#[test]
+fn required_pair_uses_sorted_error_keys_and_respects_the_workspace() {
+    let surfaces = ["feather"];
+    let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
+        panic!("missing paths must not reach feather")
+    })
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let request = dir.path().join("request.json");
+    let high = dir.path().join("z");
+    let low = dir.path().join("a");
+    for (name, path) in [("lowres", &high), ("lowres", &low)] {
+        let values = json!({"highres": high, "lowres": low});
+        std::fs::write(
+            &request,
+            json!({"surface":"feather","values":values}).to_string(),
+        )
+        .unwrap();
+        let output = front_end.dispatch(&args(&["--json-run", request.to_str().unwrap()]));
+        let TaskReply::Failed {
+            message, parameter, ..
+        } = serde_json::from_str(&output.stdout).unwrap()
+        else {
+            panic!("expected path refusal")
+        };
+        assert_eq!(parameter.as_deref(), Some(name));
+        assert_eq!(
+            message,
+            format!(
+                "the {name} parameter must be a path that exists ('{}' does not exist)",
+                path.display()
+            )
+        );
+        std::fs::write(&high, "").unwrap();
+    }
+    let output = front_end.dispatch(&args(&[
+        "--workspace",
+        dir.path().to_str().unwrap(),
+        "--highres=./z",
+        "--lowres=./a",
+    ]));
+    assert_eq!(
+        output.stderr.join("\n"),
+        "Error: the lowres parameter must be a path that exists ('./a' does not exist)"
+    );
+}

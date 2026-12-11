@@ -869,6 +869,9 @@ where
         if let Err((name, message)) = apply_typed_values(bundle, &request, &mut overrides) {
             return refuse(&request.surface, message, Some(name));
         }
+        if let Some((name, message)) = required_paths::json_pair_refusal(bundle, &request) {
+            return refuse(&request.surface, message, Some(name.into()));
+        }
         if let Some(message) = required_paths::tclean_visibility_refusal(bundle, &request) {
             return refuse(&request.surface, message, Some("vis".into()));
         }

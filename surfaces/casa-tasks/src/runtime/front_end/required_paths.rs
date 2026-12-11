@@ -57,7 +57,7 @@ pub(super) fn tclean_visibility_refusal(
 /// Resolve explicit CLI paths relative to --workspace before entering it.
 /// An inherited visibility may come from Last or a profile, so only use the
 /// empty default when we know it applies.
-pub(super) fn tclean_overrides(
+fn tclean_overrides(
     bundle: &SurfaceContractBundle,
     args: &[OsString],
     workspace: &Path,
@@ -186,4 +186,92 @@ fn is_literal_path(path: &str) -> bool {
         || Path::new(path).is_absolute()
         || path.starts_with("./")
         || path.starts_with("../")
+}
+
+fn required_pair(surface: &str) -> Option<[&'static str; 2]> {
+    Some(match surface {
+        "feather" => ["highres", "lowres"],
+        "listcal" => ["vis", "caltable"],
+        "appendantab" => ["vis", "antab"],
+        "smoothcal" | "rerefant" | "polfromgain" => ["vis", "tablein"],
+        _ => return None,
+    })
+}
+
+/// CASA's formatter selects the last parameter and the last missing path
+/// independently from sorted error keys. Only literal paths are unambiguous
+/// without CASA's data resolver.
+fn pair_refusal(
+    names: [&'static str; 2],
+    paths: [&str; 2],
+    workspace: &Path,
+) -> Option<(&'static str, String)> {
+    let mut missing = None;
+    let mut parameter = None;
+    for (name, path) in names.into_iter().zip(paths) {
+        if !is_literal_path(path) || path.contains(',') || path.trim() != path {
+            return None;
+        }
+        if path.is_empty() || !workspace.join(path).exists() {
+            missing = missing.max(Some(path));
+            parameter = parameter.max(Some(name));
+        }
+    }
+    let name = parameter?;
+    let path = missing?;
+    Some((
+        name,
+        format!("the {name} parameter must be a path that exists ('{path}' does not exist)"),
+    ))
+}
+
+pub(super) fn json_pair_refusal(
+    bundle: &SurfaceContractBundle,
+    request: &TaskRunRequest,
+) -> Option<(&'static str, String)> {
+    let names = required_pair(&request.surface)?;
+    let bindings = bundle.surface.bindings();
+    if request
+        .values
+        .keys()
+        .any(|name| !bindings.iter().any(|b| b.name == *name))
+    {
+        return None;
+    }
+    let inputs = names.map(|name| {
+        let path = request.values.get(name)?.as_str()?;
+        let binding = bindings.iter().find(|b| b.name == name)?;
+        cli::checked_value(bundle, binding, &ParameterValue::String(path.to_owned())).ok()?;
+        Some(path)
+    });
+    pair_refusal(names, [inputs[0]?, inputs[1]?], Path::new(""))
+}
+
+pub(super) fn run_overrides(
+    bundle: &SurfaceContractBundle,
+    args: &[OsString],
+    workspace: &Path,
+    source: &BaseSource,
+) -> Result<ResolutionPatch, String> {
+    if bundle.surface.id() == "tclean" {
+        return tclean_overrides(bundle, args, workspace, source);
+    }
+    let Some(names) = required_pair(bundle.surface.id()) else {
+        return cli::parse_parameter_cli_overrides(bundle, args);
+    };
+    let mut paths = [None, None];
+    let patch = cli::parse_cli_values(bundle, args, |binding, text| {
+        let value = cli::validated_cli_value(bundle, binding, text)?;
+        if let Some(index) = names.iter().position(|name| *name == binding.name) {
+            paths[index] = Some(text.to_owned());
+        }
+        Ok(Some(value))
+    })?;
+    if let [Some(first), Some(second)] = &paths
+        && names.iter().all(|name| patch.values.contains_key(*name))
+        && let Some((_, message)) = pair_refusal(names, [first, second], workspace)
+    {
+        return Err(message);
+    }
+    Ok(patch)
 }
