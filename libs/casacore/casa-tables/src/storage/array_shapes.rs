@@ -357,17 +357,34 @@ impl CompositeStorage {
             forwarded,
             binding.manager.seq_nr,
         )?;
+        let origin = super::virtual_forward::indexed_forward_table_name(forwarded)?;
+        let path = add_directory_for_link(&origin, table_path);
         if column_is_virtual(table, row_column) {
+            let is_taql = table
+                .column_set
+                .columns
+                .iter()
+                .find(|entry| entry.original_name == row_column)
+                .is_some_and(|entry| {
+                    table.column_set.data_managers.iter().any(|dm| {
+                        dm.seq_nr == entry.dm_seq_nr && dm.type_name == "VirtualTaQLColumn"
+                    })
+                });
+            if is_taql {
+                return Ok((
+                    path,
+                    super::taql_shapes::indexed_rows(table_path, table, row_column, rows)?,
+                ));
+            }
             return Err(StorageError::ArrayShapeUnavailable(
                 binding.manager.type_name.clone(),
             ));
         }
-
-        let origin = super::virtual_forward::indexed_forward_table_name(forwarded)?;
-        let path = add_directory_for_link(&origin, table_path);
-        let indices = self.load_plain_scalar_column_rows_in_layout(
-            table_path, table, row_column, rows, None, true,
-        )?;
+        let indices = self
+            .selected_stored_scalars(table_path, table, row_column, rows, true)?
+            .ok_or_else(|| {
+                StorageError::ArrayShapeUnavailable(binding.manager.type_name.clone())
+            })?;
         let mapped: Vec<_> = indices
             .iter()
             .zip(rows)
