@@ -1,7 +1,7 @@
 # Release process
 
 Truth class: normative
-Last reality check: 2026-12-03
+Last reality check: 2026-12-11
 Verification: just docs-check
 
 ## Define the release scope and milestone
@@ -100,17 +100,39 @@ See [Install](install.md) for checkout builds and published wheels. Run
    creates a local tag when it bumps the version. Prepare the versioned commit
    directly for this workflow.
 2. Run the [Python Release workflow](https://github.com/bglenden/casa-rs/blob/main/.github/workflows/python-release.yml)
-   manually on the candidate. GitHub Actions builds the Linux x86_64 wheels
-   in a manylinux2014 container with glibc 2.17. An Apple silicon runner
-   builds the macOS wheels. A separate Ubuntu job builds the source
-   distribution. Download the wheels, source distribution, and accompanying
-   FFTW source and build recipe from Actions. Verify the package versions
-   and licenses, and confirm that publication was skipped.
+   manually on the candidate and download its Linux `x86_64` wheels
+   (`manylinux2014` with glibc 2.17), source distribution, and accompanying
+   FFTW source (`fftw-3.3.11.tar.gz`) and build recipe (`scripts/build-fftw.sh`)
+   from Actions. Confirm that publication was skipped.
+   - **Preferred macOS wheel route (local Apple silicon):** Because GitHub's
+     hosted macOS `arm64` runner pool is frequently capacity-constrained,
+     building and smoke-testing the `macosx_11_0_arm64` (`cp310`–`cp312`)
+     wheels locally on an Apple silicon Mac from the exact candidate commit is
+     the preferred path for future releases (if the hosted `macos-arm64` job is
+     still queued after Linux `x86_64` and `sdist` finish, download the Linux
+     and `sdist` artifacts and cancel the rehearsal workflow run):
+     1. Build static NEON FFTW in a clean scratch prefix under `target/` using
+        `MACOSX_DEPLOYMENT_TARGET=11.0 bash scripts/build-fftw.sh <prefix>`.
+     2. With `MACOSX_DEPLOYMENT_TARGET=11.0`, `CMAKE_OSX_DEPLOYMENT_TARGET=11.0`,
+        and `PKG_CONFIG_PATH=<prefix>/lib/pkgconfig`, build the `cp310`, `cp311`,
+        and `cp312` `aarch64-apple-darwin` release wheels with `maturin build`
+        against `frontends/casars-python/Cargo.toml`.
+     3. Inspect the extracted `_core*.so` (`otool -L` links only `/usr/lib/...`
+        and `/System/Library/Frameworks/...`, `otool -l` shows
+        `LC_BUILD_VERSION` `minos 11.0`, `nm` confirms NEON `n1fv_*` symbols)
+        and run `scripts/test-release-python-wheels.sh` across CPython
+        3.10–3.12.
+   - Alternatively, if the hosted Apple silicon runner finishes cleanly without
+     capacity delays, download its `release-assets-macos-arm64` artifact
+     instead. For every wheel and `sdist` (whether CI-built or local), verify
+     package `Version` metadata and bundled license files (`LICENSE`,
+     `COPYING.LESSER`, `THIRD_PARTY_NOTICES.md`).
 3. Dispatch CI with `scope=release` for the full hosted checks, including
    smoke and coverage. Collect the required
    [release evidence](https://github.com/bglenden/casa-rs/blob/main/TESTING.md#releases-and-waivers),
    including C++ interoperability and CASA parity. Run the artifact checks
-   below against the downloaded rehearsal builds.
+   below against the qualified builds (running Metal and macOS checks outside
+   sandboxes on Apple silicon).
 
 ### RC acceptance checks
 
@@ -187,10 +209,24 @@ it and the version tag at that exact commit and push them together.
 For an existing release branch, verify it points to the approved
 commit, then create and push the version tag.
 
-The tagged workflow reruns the release gates, builds the assets, and
-publishes them. Add the prepared notes and tester brief to the change
-list the workflow generates for the GitHub release. RC tags publish a
-GitHub prerelease. PyPI publication is reserved for final tags.
+- **Preferred hybrid publication route:** Because the candidate commit was
+  already qualified by hosted CI (`scope=release`), hosted Linux `x86_64` +
+  `sdist` builds, and local Apple silicon `arm64` wheel builds/acceptance
+  checks, publish the GitHub release directly via `gh release create` with all
+  9 verified assets (3 CI Linux `manylinux2014_x86_64` wheels, CI `sdist`, 3
+  locally-built `macosx_11_0_arm64` wheels, `fftw-3.3.11.tar.gz`, and
+  `build-fftw.sh`) and the finished notes (`--prerelease` for RCs; `--generate-notes`
+  to append PR summaries). Cancel the redundant tag-triggered
+  `python-release.yml` run after pushing the tag so it does not queue on
+  hosted macOS runners or race with the published release. For final releases
+  when PyPI publication is enabled, upload the verified wheels and `sdist`
+  with `maturin upload`.
+- **Hosted-only fallback route:** When hosted macOS `arm64` capacity is
+  unconstrained or automated PyPI Trusted Publishing is used exclusively, let
+  the tag-triggered `python-release.yml` workflow rerun the release gates,
+  build the assets, and publish the release, then add the prepared notes and
+  tester brief to the generated GitHub release. RC tags always publish a GitHub
+  prerelease; PyPI publication is reserved for final tags.
 
 ## Verify publication
 
