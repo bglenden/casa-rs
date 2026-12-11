@@ -1222,3 +1222,32 @@ fn json_run_combines_casa_choices_bounds_and_types_with_variants() {
         assert_eq!(message, expected, "{request}");
     }
 }
+
+#[test]
+fn json_run_typed_variant_preserves_combined_refusals_and_duplicate_guard() {
+    let surfaces = ["imhead"];
+    let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
+        panic!("invalid parameters must not reach imhead")
+    })
+    .unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("request.json");
+    let mut request = json!({
+        "surface":"imhead",
+        "values":{"imagename": workspace.path(), "hdkey":17, "verbose":"bad"},
+        "typed_values":{"hdvalue":ParameterValue::Integer(1)}
+    });
+    for expected in [
+        "{'hdkey': ['must be of cStr type'], 'verbose': ['must be of cBool type']}",
+        "parameter \"hdvalue\" occurs in both value maps",
+    ] {
+        std::fs::write(&path, request.to_string()).unwrap();
+        let output = front_end.dispatch(&args(&["--json-run", path.to_str().unwrap()]));
+        let TaskReply::Failed { message, .. } = serde_json::from_str(&output.stdout).unwrap()
+        else {
+            panic!("expected validation error")
+        };
+        assert_eq!(message, expected);
+        request["values"]["hdvalue"] = json!(1);
+    }
+}

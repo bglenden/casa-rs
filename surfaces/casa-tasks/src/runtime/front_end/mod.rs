@@ -863,6 +863,12 @@ where
                 None,
             );
         };
+        // Validate the typed transport once, before reporting task errors.
+        // Valid typed variants can accompany independent plain JSON refusals.
+        let mut overrides = ResolutionPatch::default();
+        if let Err((name, message)) = apply_typed_values(bundle, &request, &mut overrides) {
+            return refuse(&request.surface, message, Some(name));
+        }
         if let Some(message) = required_paths::tclean_visibility_refusal(bundle, &request) {
             return refuse(&request.surface, message, Some("vis".into()));
         }
@@ -873,7 +879,6 @@ where
         }
         // Several variants can share one pass over the original JSON.
         let raw = std::cell::LazyCell::new(|| serde_json::from_str::<RawValues<'_>>(&text).ok());
-        let mut overrides = ResolutionPatch::default();
         for (name, value) in &request.values {
             let Some(binding) = bundle
                 .surface
@@ -962,9 +967,6 @@ where
                 return refuse(&request.surface, error, Some(name.clone()));
             }
             overrides.values.insert(name.clone(), value);
-        }
-        if let Err((name, message)) = apply_typed_values(bundle, &request, &mut overrides) {
-            return refuse(&request.surface, message, Some(name));
         }
         drop(text);
         let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -1153,7 +1155,7 @@ fn combined_json_type_refusals<'a>(
         combine_type_refusals, direct_type, parse_variant_json, type_refusal, value_refusal,
     };
 
-    if request.values.len() < 2 || !request.typed_values.is_empty() {
+    if request.values.len() < 2 {
         return None;
     }
     let mut messages = Vec::new();

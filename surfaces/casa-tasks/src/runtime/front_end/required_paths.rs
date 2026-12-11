@@ -17,8 +17,8 @@ pub(super) fn tclean_visibility_refusal(
     bundle: &SurfaceContractBundle,
     request: &TaskRunRequest,
 ) -> Option<String> {
-    // Leave typed transport and unknown parameter names to protocol validation.
-    if request.surface != "tclean" || !request.typed_values.is_empty() {
+    // Leave unknown parameter names to protocol validation.
+    if request.surface != "tclean" {
         return None;
     }
     let bindings = bundle.surface.bindings();
