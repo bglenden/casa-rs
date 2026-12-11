@@ -876,3 +876,41 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         );
     }
 }
+
+#[test]
+fn mapped_visibility_shapes_preserve_empty_and_undefined_backing_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    for manager in [DataManagerKind::StandardStMan, DataManagerKind::StManAipsIO] {
+        let path = dir.path().join(format!("{manager:?}"));
+        let mut source = Table::with_schema(
+            TableSchema::new(vec![
+                ColumnSchema::array_variable("wide", PrimitiveType::Complex64, Some(2)),
+                ColumnSchema::array_variable("view", PrimitiveType::Complex32, Some(2)),
+            ])
+            .unwrap(),
+        );
+        for width in [3, 0] {
+            source
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "wide",
+                    Value::Array(ArrayValue::Complex64(ArrayD::zeros(IxDyn(&[2, width])))),
+                )]))
+                .unwrap();
+        }
+        source.add_row(RecordValue::default()).unwrap();
+        source.bind_mapped_array_column("view", "wide").unwrap();
+        source
+            .save(TableOptions::new(&path).with_data_manager(manager))
+            .unwrap();
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        let view = reopened.column_accessor("view").unwrap();
+        assert_eq!(
+            view.array_shapes_uncached(&[2, 1, 0, 1]).unwrap(),
+            [None, Some(vec![2, 0]), Some(vec![2, 3]), Some(vec![2, 0])]
+        );
+        for row in 0..3 {
+            assert_eq!(view.array_cell_is_defined_uncached(row).unwrap(), row != 2);
+            assert_eq!(view.array_cell_has_content_uncached(row).unwrap(), row == 0);
+        }
+    }
+}

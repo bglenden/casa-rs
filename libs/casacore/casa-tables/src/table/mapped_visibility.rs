@@ -93,7 +93,7 @@ impl Table {
             .any(|column| self.is_mapped_visibility(column))
     }
 
-    fn mapped_columns(&self) -> Result<Vec<(&str, &str)>, TableError> {
+    pub(super) fn mapped_columns(&self) -> Result<Vec<(&str, &str)>, TableError> {
         if self.virtual_columns.is_empty() {
             return Ok(Vec::new());
         }

@@ -248,7 +248,14 @@ impl CompositeStorage {
         }
         let mut binding = Binding::of(&metadata.table_dat, column)?;
         let keywords = &binding.columns[binding.column].keywords;
-        if binding.manager.type_name == "CompressFloat" {
+        if binding.manager.type_name == virtual_mapped_array::MAPPED_VISIBILITY {
+            // Forwarded and concatenated members enter here without a TableColumn.
+            let stored = virtual_mapped_array::backing_column(
+                binding.columns[binding.column],
+                &metadata.table_dat.table_desc.columns,
+            )?;
+            binding = Binding::of(&metadata.table_dat, stored)?;
+        } else if binding.manager.type_name == "CompressFloat" {
             let stored = super::virtual_compress::compressed_float_column(keywords, column)?;
             binding = Binding::of(&metadata.table_dat, &stored)?;
         } else if binding.manager.type_name.starts_with("ScaledArrayEngine") {
