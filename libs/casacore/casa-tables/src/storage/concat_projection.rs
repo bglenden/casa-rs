@@ -73,24 +73,30 @@ impl CompositeStorage {
         path: &Path,
         concat: &ConcatTableDatContents,
         selected: &[usize],
-        read: impl FnMut(&Path, &[usize]) -> Result<Vec<Option<T>>, StorageError>,
+        mut read: impl FnMut(&Path, &[usize]) -> Result<Vec<Option<T>>, StorageError>,
     ) -> Result<Vec<Option<T>>, StorageError> {
-        self.load_concat_rows_with_count(
-            path,
-            concat,
+        let mut members = concat.table_paths.iter();
+        self.load_member_rows(
             selected,
-            |member| Ok(self.load_metadata_only(member)?.row_count),
-            read,
+            || {
+                let Some(member) = members.next() else {
+                    return Ok(None);
+                };
+                let path = add_directory_for_link(member, path);
+                let count = self.load_metadata_only(&path)?.row_count;
+                Ok(Some((path, count)))
+            },
+            |path, rows| read(&path, rows),
         )
     }
 
-    pub(super) fn load_concat_rows_with_count<T>(
+    /// Consume members only up to the last requested row. The source may
+    /// traverse nested concatenations without building a flat table list.
+    pub(super) fn load_member_rows<T, M>(
         &self,
-        path: &Path,
-        concat: &ConcatTableDatContents,
         selected: &[usize],
-        mut row_count: impl FnMut(&Path) -> Result<usize, StorageError>,
-        mut read: impl FnMut(&Path, &[usize]) -> Result<Vec<Option<T>>, StorageError>,
+        mut next: impl FnMut() -> Result<Option<(M, usize)>, StorageError>,
+        mut read: impl FnMut(M, &[usize]) -> Result<Vec<Option<T>>, StorageError>,
     ) -> Result<Vec<Option<T>>, StorageError> {
         // Group the caller's slots by physical table while retaining their
         // original order and duplicates in the returned block.
@@ -99,12 +105,11 @@ impl CompositeStorage {
         let mut pending = order.as_slice();
         let mut values = (0..selected.len()).map(|_| None).collect::<Vec<_>>();
         let mut offset = 0usize;
-        for member in &concat.table_paths {
-            if pending.is_empty() {
+        while !pending.is_empty() {
+            let Some((member, length)) = next()? else {
                 break;
-            }
-            let path = add_directory_for_link(member, path);
-            let row_end = offset.checked_add(row_count(&path)?).ok_or_else(|| {
+            };
+            let row_end = offset.checked_add(length).ok_or_else(|| {
                 StorageError::FormatMismatch("concat table row count overflows usize".to_string())
             })?;
             let count = pending.partition_point(|&(_, row)| row < row_end);
@@ -113,7 +118,7 @@ impl CompositeStorage {
                     .iter()
                     .map(|&(_, row)| row - offset)
                     .collect::<Vec<_>>();
-                let loaded = read(&path, &local)?;
+                let loaded = read(member, &local)?;
                 for ((slot, _), value) in pending[..count].iter().copied().zip(loaded) {
                     values[slot] = value;
                 }

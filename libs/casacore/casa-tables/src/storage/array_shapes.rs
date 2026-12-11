@@ -362,6 +362,7 @@ impl CompositeStorage {
         match read_table_link(&backing)? {
             TableLink::Plain => self.direct_indexed_shapes(
                 &path,
+                read_table_dat(&backing)?,
                 &forwarded.col_name,
                 mapped.into_iter().map(Some),
                 unavailable,
@@ -390,40 +391,68 @@ impl CompositeStorage {
         else {
             return Err(unavailable());
         };
-        self.load_concat_rows_with_count(
-            path,
-            &concat,
+        // Like ConcatTable::openTables, use live leaf lengths, not the saved
+        // concat count. Only the current ancestry is cyclic: siblings may
+        // legitimately reference the same table more than once.
+        let mut stack = vec![(
+            path.to_owned(),
+            fs::canonicalize(path)?,
+            concat.table_paths.into_iter(),
+        )];
+        self.load_member_rows(
             rows,
-            |member| {
+            || loop {
+                let Some((base, _, members)) = stack.last_mut() else {
+                    return Ok(None);
+                };
+                let Some(name) = members.next() else {
+                    stack.pop();
+                    continue;
+                };
+                let member = add_directory_for_link(&name, base);
                 let control = member.join(TABLE_CONTROL_FILE);
                 match read_table_link(&control)? {
                     TableLink::Plain => {
-                        let table = table_control::read_table_dat(&control)?;
-                        Ok(table.effective_row_count(member, None) as usize)
+                        let table = read_table_dat(&control)?;
+                        let count = table.effective_row_count(&member, None) as usize;
+                        return Ok(Some(((member, Some(table)), count)));
                     }
-                    // casacore writes the saved reference length in the outer
-                    // header. It does not change when its plain parent grows.
+                    // The saved reference length remains fixed when its parent grows.
                     TableLink::Reference { row_count, .. } => {
-                        usize::try_from(row_count).map_err(|_| {
+                        let count = usize::try_from(row_count).map_err(|_| {
                             StorageError::FormatMismatch(
                                 "reference row count does not fit usize".into(),
                             )
-                        })
+                        })?;
+                        return Ok(Some(((member, None), count)));
                     }
-                    TableLink::Concatenation => Err(unavailable()),
+                    TableLink::Concatenation => {
+                        let child = fs::canonicalize(&member)?;
+                        if stack.iter().any(|(_, ancestor, _)| ancestor == &child) {
+                            return Err(StorageError::FormatMismatch(
+                                "cyclic concatenation".into(),
+                            ));
+                        }
+                        let TableDatResult::Concat(nested) = read_table_dat_dispatch(&control)?
+                        else {
+                            return Err(unavailable());
+                        };
+                        stack.push((member, child, nested.table_paths.into_iter()));
+                    }
                 }
             },
-            |member, selected| match read_table_link(&member.join(TABLE_CONTROL_FILE))? {
-                TableLink::Plain => self.direct_indexed_shapes(
-                    member,
-                    column,
-                    selected.iter().copied().map(Some),
-                    &unavailable,
-                ),
-                TableLink::Reference { .. } => {
-                    self.direct_reference_indexed_shapes(member, column, selected, &unavailable)
+            |(member, plain), selected| {
+                if let Some(table) = plain {
+                    self.direct_indexed_shapes(
+                        &member,
+                        table,
+                        column,
+                        selected.iter().copied().map(Some),
+                        &unavailable,
+                    )
+                } else {
+                    self.direct_reference_indexed_shapes(&member, column, selected, &unavailable)
                 }
-                TableLink::Concatenation => Err(unavailable()),
             },
         )
     }
@@ -448,6 +477,7 @@ impl CompositeStorage {
         }
         self.direct_indexed_shapes(
             &parent,
+            read_table_dat(&parent.join(TABLE_CONTROL_FILE))?,
             &selected.parent_column,
             selected.rows.into_iter(),
             unavailable,
@@ -457,6 +487,7 @@ impl CompositeStorage {
     fn direct_indexed_shapes(
         &self,
         path: &Path,
+        mut origin: TableDatContents,
         column: &str,
         mapped: impl ExactSizeIterator<Item = Option<usize>>,
         unavailable: impl FnOnce() -> StorageError,
@@ -465,12 +496,7 @@ impl CompositeStorage {
         let mut seen = HashSet::new();
         let mut origin_rows = usize::MAX;
         let mut shapes = vec![None; mapped.len()];
-        let origin = loop {
-            let control = path.join(TABLE_CONTROL_FILE);
-            let TableLink::Plain = read_table_link(&control)? else {
-                return Err(unavailable());
-            };
-            let origin = read_table_dat(&control)?;
+        loop {
             if !origin
                 .table_desc
                 .columns
@@ -492,11 +518,16 @@ impl CompositeStorage {
                         &forwarded.col_name,
                     )?;
                     path = add_directory_for_link(&target, &path);
+                    let control = path.join(TABLE_CONTROL_FILE);
+                    let TableLink::Plain = read_table_link(&control)? else {
+                        return Err(unavailable());
+                    };
+                    origin = read_table_dat(&control)?;
                 }
                 "ForwardColumnIndexedRowEngine" => return Err(unavailable()),
-                _ => break origin,
+                _ => break,
             }
-        };
+        }
         let (slots, mapped_rows): (Vec<_>, Vec<_>) = mapped
             .enumerate()
             .filter_map(|(slot, row)| row.filter(|&row| row < origin_rows).map(|row| (slot, row)))

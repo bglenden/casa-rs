@@ -288,15 +288,20 @@ fn indexed_forward_shapes_follow_selected_rows_without_reading_tiles() {
 
 #[test]
 fn indexed_forward_shapes_follow_concat_members_without_reading_tiles() {
-    assert_indexed_concat_member_shapes(false);
+    assert_indexed_concat_member_shapes(false, false);
 }
 
 #[test]
 fn indexed_forward_shapes_follow_saved_reference_members_without_reading_tiles() {
-    assert_indexed_concat_member_shapes(true);
+    assert_indexed_concat_member_shapes(true, false);
 }
 
-fn assert_indexed_concat_member_shapes(reference: bool) {
+#[test]
+fn indexed_forward_shapes_follow_repeated_nested_concats_without_reading_tiles() {
+    assert_indexed_concat_member_shapes(true, true);
+}
+
+fn assert_indexed_concat_member_shapes(reference: bool, nested: bool) {
     let directory = tempfile::tempdir().unwrap();
     let left = directory.path().join("left");
     let right = directory.path().join("right");
@@ -335,6 +340,19 @@ fn assert_indexed_concat_member_shapes(reference: bool) {
     .unwrap()
     .save(TableOptions::new(&backing))
     .unwrap();
+    let backing = if nested {
+        let outer = directory.path().join("outer");
+        Table::concat(vec![
+            Table::open(TableOptions::new(&backing)).unwrap(),
+            Table::open(TableOptions::new(&backing)).unwrap(),
+        ])
+        .unwrap()
+        .save(TableOptions::new(&outer))
+        .unwrap();
+        outer
+    } else {
+        backing
+    };
     let path = directory.path().join("indexed");
     let mut forward = Table::with_schema(
         TableSchema::new(vec![
@@ -346,7 +364,11 @@ fn assert_indexed_concat_member_shapes(reference: bool) {
     forward
         .bind_forward_column_indexed("DATA", &backing, "source_row")
         .unwrap();
-    for index in [3, 0, 1, 2, u32::MAX] {
+    for index in if nested {
+        [7, 0, 5, 2, u32::MAX]
+    } else {
+        [3, 0, 1, 2, u32::MAX]
+    } {
         forward
             .add_row(RecordValue::new(vec![RecordField::new(
                 "source_row",
