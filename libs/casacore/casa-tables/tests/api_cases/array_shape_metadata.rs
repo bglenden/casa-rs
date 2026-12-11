@@ -2,8 +2,7 @@
 //! Shapes come from storage headers, with row order and undefinedness intact.
 use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
 use casa_tables::{
-    ColumnBinding, ColumnOptions, ColumnSchema, DataManagerKind, Table, TableError, TableOptions,
-    TableSchema,
+    ColumnBinding, ColumnOptions, ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema,
 };
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use std::path::Path;
@@ -251,6 +250,12 @@ fn indexed_forward_shapes_follow_selected_rows_without_reading_tiles() {
 
     for (name, backing, first, last) in [
         ("indexed", origin, vec![2, 3], vec![1, 4096]),
+        (
+            "twice",
+            directory.path().join("indexed"),
+            vec![1, 4096],
+            vec![2, 3],
+        ),
         ("forwarded_indexed", second_hop, vec![2, 3], vec![1, 4096]),
         ("projected_indexed", projection, vec![1, 4096], vec![2, 3]),
     ] {
@@ -742,7 +747,7 @@ fn indexed_forward_writes_row_map_under_the_engine_sequence() {
 }
 
 #[test]
-fn indexed_forward_through_ordinary_forward_to_ref_skips_row_map() {
+fn indexed_forward_through_ordinary_forward_reads_selected_ref_rows() {
     let directory = tempfile::tempdir().unwrap();
     let origin = directory.path().join("origin");
     save(
@@ -784,8 +789,14 @@ fn indexed_forward_through_ordinary_forward_to_ref_skips_row_map() {
         .save(TableOptions::new(&indexed).with_data_manager(DataManagerKind::StandardStMan))
         .unwrap();
 
-    // Truncate the RefTable row-map tail after saving; shape probing must stop
-    // at the RefTable link header instead of loading its row map.
+    let reopened = Table::open(TableOptions::new(&indexed)).unwrap();
+    let column = reopened.column_accessor("DATA").unwrap();
+    assert_eq!(
+        column.array_shapes_uncached(&[0, 0]).unwrap(),
+        [Some(vec![2, 3]), Some(vec![2, 3])]
+    );
+
+    // A truncated map is corrupt storage, not a reason to decode the table.
     let ref_control = projected.join("table.dat");
     let len = std::fs::metadata(&ref_control).unwrap().len();
     std::fs::OpenOptions::new()
@@ -797,9 +808,5 @@ fn indexed_forward_through_ordinary_forward_to_ref_skips_row_map() {
 
     let reopened = Table::open(TableOptions::new(&indexed)).unwrap();
     let column = reopened.column_accessor("DATA").unwrap();
-    let err = column.array_shapes_uncached(&[0]).unwrap_err();
-    assert!(
-        matches!(err, TableError::ArrayShapeUnavailable { .. }),
-        "expected ArrayShapeUnavailable, got {err:?}"
-    );
+    assert!(column.array_shapes_uncached(&[0]).is_err());
 }

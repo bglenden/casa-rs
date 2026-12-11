@@ -330,8 +330,23 @@ impl CompositeStorage {
         binding: &Binding<'_>,
         rows: &[usize],
     ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
-        let unavailable = || StorageError::ArrayShapeUnavailable(binding.manager.type_name.clone());
-        let table = &metadata.table_dat;
+        let (path, mapped) = self.indexed_rows(table_path, &metadata.table_dat, binding, rows)?;
+        self.forwarded_shapes(
+            path,
+            None,
+            &binding.columns[binding.column].col_name,
+            &mapped,
+            &HashSet::new(),
+        )
+    }
+
+    fn indexed_rows(
+        &self,
+        table_path: &Path,
+        table: &TableDatContents,
+        binding: &Binding<'_>,
+        rows: &[usize],
+    ) -> Result<(PathBuf, Vec<usize>), StorageError> {
         let forwarded = binding.columns[binding.column];
         let row_column = super::virtual_forward::indexed_row_column_name(
             Some(&table.table_desc.table_keywords),
@@ -340,7 +355,9 @@ impl CompositeStorage {
             binding.manager.seq_nr,
         )?;
         if column_is_virtual(table, row_column) {
-            return Err(unavailable());
+            return Err(StorageError::ArrayShapeUnavailable(
+                binding.manager.type_name.clone(),
+            ));
         }
 
         let origin = super::virtual_forward::indexed_forward_table_name(forwarded)?;
@@ -358,25 +375,101 @@ impl CompositeStorage {
                     .unwrap_or(row)
             })
             .collect();
-        let backing = path.join(TABLE_CONTROL_FILE);
-        match read_table_link(&backing)? {
-            TableLink::Plain => self.direct_indexed_shapes(
-                &path,
-                read_table_dat(&backing)?,
-                &forwarded.col_name,
-                mapped.into_iter().map(Some),
-                unavailable,
-            ),
-            TableLink::Reference { .. } => self.direct_reference_indexed_shapes(
-                &path,
-                &forwarded.col_name,
-                &mapped,
-                unavailable,
-            ),
-            TableLink::Concatenation => {
-                self.indexed_concat_shapes(&path, &forwarded.col_name, &mapped, unavailable)
+        Ok((path, mapped))
+    }
+
+    /// Compose each row map over the surviving request slots. Out-of-range
+    /// indices at any intermediate table stay undefined at the destination.
+    fn forwarded_shapes(
+        &self,
+        mut path: PathBuf,
+        mut plain: Option<TableDatContents>,
+        column: &str,
+        rows: &[usize],
+        ancestors: &HashSet<PathBuf>,
+    ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
+        let mut seen = ancestors.clone();
+        let mut column = column.to_owned();
+        let mut slots: Vec<_> = (0..rows.len()).collect();
+        let mut rows = rows.to_vec();
+        let mut shapes = vec![None; rows.len()];
+        while !rows.is_empty() {
+            let control = path.join(TABLE_CONTROL_FILE);
+            let table = if let Some(table) = plain.take() {
+                table
+            } else {
+                match read_table_link(&control)? {
+                    TableLink::Plain => read_table_dat(&control)?,
+                    TableLink::Reference { .. } => {
+                        check_forward_path(&mut seen, &path)?;
+                        let Some(reference) = read_selected_ref_rows(&control, &column, &rows)?
+                        else {
+                            break;
+                        };
+                        path = add_directory_for_link(&reference.parent_relative_path, &path);
+                        column = reference.parent_column;
+                        (slots, rows) = slots
+                            .into_iter()
+                            .zip(reference.rows)
+                            .filter_map(|(slot, row)| row.map(|row| (slot, row)))
+                            .unzip();
+                        continue;
+                    }
+                    TableLink::Concatenation => {
+                        check_forward_path(&mut seen, &path)?;
+                        let selected = self.indexed_concat_shapes(&path, &column, &rows, &seen)?;
+                        for (slot, shape) in slots.into_iter().zip(selected) {
+                            shapes[slot] = shape;
+                        }
+                        break;
+                    }
+                }
+            };
+            if !table
+                .table_desc
+                .columns
+                .iter()
+                .any(|desc| desc.col_name == column)
+            {
+                break;
+            }
+            let count = table.effective_row_count(&path, None) as usize;
+            if rows.iter().any(|&row| row >= count) {
+                (slots, rows) = slots
+                    .into_iter()
+                    .zip(rows)
+                    .filter(|&(_, row)| row < count)
+                    .unzip();
+                if rows.is_empty() {
+                    break;
+                }
+            }
+            let source = Binding::of(&table, &column)?;
+            match source.manager.type_name.as_str() {
+                "ForwardColumnEngine" => {
+                    check_forward_path(&mut seen, &path)?;
+                    let target = super::virtual_forward::get_forward_table_name(
+                        &source.columns[source.column].keywords,
+                        &column,
+                    )?;
+                    path = add_directory_for_link(&target, &path);
+                }
+                "ForwardColumnIndexedRowEngine" => {
+                    check_forward_path(&mut seen, &path)?;
+                    (path, rows) = self.indexed_rows(&path, &table, &source, &rows)?;
+                }
+                _ => {
+                    let metadata = RetainedTableReadMetadata::open(&path, table)?;
+                    let selected =
+                        self.plain_array_cell_shapes_uncached(&path, &metadata, &column, &rows)?;
+                    for (slot, shape) in slots.into_iter().zip(selected) {
+                        shapes[slot] = shape;
+                    }
+                    break;
+                }
             }
         }
+        Ok(shapes)
     }
 
     fn indexed_concat_shapes(
@@ -384,12 +477,14 @@ impl CompositeStorage {
         path: &Path,
         column: &str,
         rows: &[usize],
-        unavailable: impl Fn() -> StorageError,
+        ancestors: &HashSet<PathBuf>,
     ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
         let TableDatResult::Concat(concat) =
             read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))?
         else {
-            return Err(unavailable());
+            return Err(StorageError::FormatMismatch(
+                "expected concatenation".into(),
+            ));
         };
         // Like ConcatTable::openTables, use live leaf lengths, not the saved
         // concat count. Only the current ancestry is cyclic: siblings may
@@ -435,112 +530,18 @@ impl CompositeStorage {
                         }
                         let TableDatResult::Concat(nested) = read_table_dat_dispatch(&control)?
                         else {
-                            return Err(unavailable());
+                            return Err(StorageError::FormatMismatch(
+                                "expected concatenation".into(),
+                            ));
                         };
                         stack.push((member, child, nested.table_paths.into_iter()));
                     }
                 }
             },
             |(member, plain), selected| {
-                if let Some(table) = plain {
-                    self.direct_indexed_shapes(
-                        &member,
-                        table,
-                        column,
-                        selected.iter().copied().map(Some),
-                        &unavailable,
-                    )
-                } else {
-                    self.direct_reference_indexed_shapes(&member, column, selected, &unavailable)
-                }
+                self.forwarded_shapes(member, plain, column, selected, ancestors)
             },
         )
-    }
-
-    fn direct_reference_indexed_shapes(
-        &self,
-        path: &Path,
-        column: &str,
-        rows: &[usize],
-        unavailable: impl FnOnce() -> StorageError,
-    ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
-        let Some(selected) = read_selected_ref_rows(&path.join(TABLE_CONTROL_FILE), column, rows)?
-        else {
-            return Ok(vec![None; rows.len()]);
-        };
-        let parent = add_directory_for_link(&selected.parent_relative_path, path);
-        if !matches!(
-            read_table_link(&parent.join(TABLE_CONTROL_FILE))?,
-            TableLink::Plain
-        ) {
-            return Err(unavailable());
-        }
-        self.direct_indexed_shapes(
-            &parent,
-            read_table_dat(&parent.join(TABLE_CONTROL_FILE))?,
-            &selected.parent_column,
-            selected.rows.into_iter(),
-            unavailable,
-        )
-    }
-
-    fn direct_indexed_shapes(
-        &self,
-        path: &Path,
-        mut origin: TableDatContents,
-        column: &str,
-        mapped: impl ExactSizeIterator<Item = Option<usize>>,
-        unavailable: impl FnOnce() -> StorageError,
-    ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
-        let mut path = path.to_path_buf();
-        let mut seen = HashSet::new();
-        let mut origin_rows = usize::MAX;
-        let mut shapes = vec![None; mapped.len()];
-        loop {
-            if !origin
-                .table_desc
-                .columns
-                .iter()
-                .any(|descriptor| descriptor.col_name == column)
-            {
-                return Ok(shapes);
-            }
-            origin_rows = origin_rows.min(origin.effective_row_count(&path, None) as usize);
-            let source = Binding::of(&origin, column)?;
-            match source.manager.type_name.as_str() {
-                "ForwardColumnEngine" => {
-                    if !seen.insert(fs::canonicalize(&path)?) {
-                        return Err(unavailable());
-                    }
-                    let forwarded = source.columns[source.column];
-                    let target = super::virtual_forward::get_forward_table_name(
-                        &forwarded.keywords,
-                        &forwarded.col_name,
-                    )?;
-                    path = add_directory_for_link(&target, &path);
-                    let control = path.join(TABLE_CONTROL_FILE);
-                    let TableLink::Plain = read_table_link(&control)? else {
-                        return Err(unavailable());
-                    };
-                    origin = read_table_dat(&control)?;
-                }
-                "ForwardColumnIndexedRowEngine" => return Err(unavailable()),
-                _ => break,
-            }
-        }
-        let (slots, mapped_rows): (Vec<_>, Vec<_>) = mapped
-            .enumerate()
-            .filter_map(|(slot, row)| row.filter(|&row| row < origin_rows).map(|row| (slot, row)))
-            .unzip();
-        if !mapped_rows.is_empty() {
-            let origin = RetainedTableReadMetadata::open(&path, origin)?;
-            let selected =
-                self.plain_array_cell_shapes_uncached(&path, &origin, column, &mapped_rows)?;
-            for (slot, shape) in slots.into_iter().zip(selected) {
-                shapes[slot] = shape;
-            }
-        }
-        Ok(shapes)
     }
 
     pub(crate) fn plain_array_cell_is_defined_uncached(
@@ -567,4 +568,13 @@ impl CompositeStorage {
         }
         metadata.shape_cell_is_defined(binding.manager.seq_nr, binding.column, row)
     }
+}
+
+fn check_forward_path(seen: &mut HashSet<PathBuf>, path: &Path) -> Result<(), StorageError> {
+    if !seen.insert(fs::canonicalize(path)?) {
+        return Err(StorageError::FormatMismatch(
+            "cyclic array forwarding".into(),
+        ));
+    }
+    Ok(())
 }
